@@ -154,13 +154,13 @@ export function formatWorkingCursorAction(
  */
 const WORKING_CURSOR_PALETTE = [
   "#d46a3c", // Claude warm terracotta-orange
-  "#3668c4", // Codex cobalt blue
-  "#287f62", // Cursor emerald green
-  "#7c4fb3", // Gemini violet purple
-  "#c04372", // Grok crimson magenta
-  "#4d7226", // forest olive
-  "#1c7487", // ocean cyan
-  "#8f5b22", // burnt umber
+  "#2563eb", // Codex vivid cobalt blue
+  "#059669", // Cursor vivid emerald green
+  "#7c3aed", // Gemini vivid violet purple
+  "#db2777", // Grok vivid crimson magenta
+  "#0891b2", // ocean cyan-teal
+  "#d97706", // vivid amber-gold
+  "#e11d48", // rose crimson
 ] as const;
 
 const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
@@ -170,6 +170,41 @@ const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
   [/^gemini\b/i, 3],
   [/^grok\b/i, 4],
 ];
+
+const OPAQUE_UUID_ACTOR_PATTERN = /^(?:agent:|user:)?(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})(?::\S+)?$/iu;
+
+/**
+ * True when `value` is an internal UUID / channel-instance identifier (such as
+ * `d2efd7ec-f81b-21e8-0d96-169886005dad:8`) that must never be shown as a human-facing
+ * cursor flag label.
+ */
+export function isOpaqueWorkingActorId(value: string | null | undefined): boolean {
+  const trimmed = value?.trim().replace(/^@+/, "") ?? "";
+  if (!trimmed) return true;
+  return OPAQUE_UUID_ACTOR_PATTERN.test(trimmed);
+}
+
+function cleanActorNameCandidate(value: string | null | undefined): string | undefined {
+  const cleaned = value?.trim().replace(/^@+/, "") ?? "";
+  return cleaned && !isOpaqueWorkingActorId(cleaned) ? cleaned : undefined;
+}
+
+/**
+ * Resolves a human-readable display name (`agentName:instance` or person name) for a
+ * working-presence record, preferring live Channel presence / roster resolution over
+ * wire `actor.name` and guaranteeing raw channel/instance UUIDs never leak to the UI.
+ */
+export function resolveWorkingActorDisplayName(
+  record: WorkingPresenceRecord,
+  resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
+): string {
+  return (
+    cleanActorNameCandidate(resolveActorName?.(record))
+    ?? cleanActorNameCandidate(record.actor.name)
+    ?? cleanActorNameCandidate(record.actor.id)
+    ?? (record.actor.kind === "user" ? "Member" : "Agent")
+  );
+}
 
 function preferredWorkingCursorSlot(actorKey: string, actorName?: string): number {
   const cleanName = actorName?.trim().replace(/^@+/, "") ?? "";
@@ -189,6 +224,7 @@ function preferredWorkingCursorSlot(actorKey: string, actorName?: string): numbe
  */
 export function assignWorkingCursorColors(
   records: readonly WorkingPresenceRecord[],
+  options?: { readonly resolveActorName?: (record: WorkingPresenceRecord) => string | undefined },
 ): ReadonlyMap<string, string> {
   const byActor = new Map<string, WorkingPresenceRecord>();
   for (const record of records) {
@@ -203,7 +239,8 @@ export function assignWorkingCursorColors(
   const usedSlots = new Set<number>();
   const colors = new Map<string, string>();
   for (const [actorKey, record] of ordered) {
-    const preferred = preferredWorkingCursorSlot(actorKey, record.actor.name);
+    const resolvedName = resolveWorkingActorDisplayName(record, options?.resolveActorName);
+    const preferred = preferredWorkingCursorSlot(actorKey, resolvedName);
     let chosen = preferred;
     for (let offset = 0; offset < WORKING_CURSOR_PALETTE.length; offset += 1) {
       const candidate = (preferred + offset) % WORKING_CURSOR_PALETTE.length;
@@ -331,7 +368,6 @@ export function mapRawRangeToRendered(
   const end = Math.max(start, vb + 1);
   return { start, end };
 }
-
 function pickPrimaryWorkingCursor(
   records: readonly WorkingPresenceRecord[],
   currentUserId?: string | null,
@@ -356,6 +392,8 @@ function pickPrimaryWorkingCursor(
 export interface WorkingCursorBlockPresentation {
   readonly text: string;
   readonly actorName: string;
+  readonly actorId: string;
+  readonly verbText: string;
   readonly waitingOnViewer: boolean;
   readonly color: string;
   readonly actorKind: "agent" | "user";
@@ -368,34 +406,9 @@ export interface WorkingCursorPresentationOptions {
   readonly actorColors?: ReadonlyMap<string, string>;
 }
 
-const RAW_WORKING_ACTOR_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::\S+)?|user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
-
-function cleanActorNameCandidate(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const cleaned = value.trim().replace(/^@+/, "");
-  if (!cleaned || RAW_WORKING_ACTOR_ID_RE.test(cleaned)) return undefined;
-  return cleaned;
-}
-
 /**
- * Resolves a human-readable display name for a working-presence actor and
- * guarantees raw channel/instance UUIDs (`d2efd7ec-...:8`) never leak into UI.
- */
-export function resolveWorkingActorDisplayName(
-  record: WorkingPresenceRecord,
-  resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
-): string {
-  return (
-    cleanActorNameCandidate(record.actor.name)
-    ?? cleanActorNameCandidate(resolveActorName?.(record))
-    ?? cleanActorNameCandidate(record.actor.id)
-    ?? (record.actor.kind === "user" ? "Member" : "Agent")
-  );
-}
-
-/**
- * Full block-level collaborative cursor presentation (left vertical bar color,
- * top-left flag text, waiting highlight, and inline blinking caret flag) shared
+ * Full block-level collaborative cursor presentation (inline breathing caret,
+ * persistent flag with avatar + actor name + verb, and waiting highlight) shared
  * by both Agent and Human cursors.
  */
 export function workingCursorBlockPresentation(
@@ -418,6 +431,9 @@ export function workingCursorBlockPresentation(
     case "thinking":
       verbText = "思考中";
       break;
+    case "tool":
+      verbText = primary.object?.trim() ? primary.object.trim().slice(0, 28) : "运行工具";
+      break;
     case "reading":
       verbText = "在看";
       break;
@@ -433,6 +449,8 @@ export function workingCursorBlockPresentation(
   return {
     text: `${rawName} ${verbText}${suffix}`,
     actorName: rawName,
+    actorId: primary.actor.id,
+    verbText: `${verbText}${suffix}`,
     waitingOnViewer,
     color: workingCursorColor(primary, options?.actorColors),
     actorKind: primary.actor.kind,

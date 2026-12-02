@@ -2,6 +2,13 @@
    once. The row that shows the content and the skeleton that stands in for it
    while it loads both read these, so a skeleton cannot drift from its row. */
 
+/** Desktop Channel reading column: matches Pages (`max-w-3xl`, 48rem = 768px)
+    plus the document's side reading margin (`--app-doc-inset`, 32px at 768px
+    growing to 40px at ≥1024px) so prose, folded rows, event rows, approvals
+    and the tail draft share one centered column on desktop and stay flush to
+    `--mobile-content-inset` on phones. */
+export const DOCUMENT_COLUMN_CLASS_NAME =
+  "mx-auto w-full max-w-[calc(48rem+2*var(--app-doc-inset,1.25rem))]";
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
 /** One reading rhythm for every pointer, as on a page: every block ends with 4px, a new speaker

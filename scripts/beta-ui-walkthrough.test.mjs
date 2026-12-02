@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   extractChannelsFromPayload,
   hasBetaQaSecrets,
+  redactConnectTokens,
   redactSecrets,
   renderBetaWalkthroughSummary,
   resolveChannelPathFromCatalog,
@@ -50,6 +51,18 @@ test("redactSecrets scrubs email and password occurrences from error text", () =
     ["qa@example.test", "SuperSecret123!"],
   );
   assert.equal(scrubbed, "Login failed for [REDACTED] with password=[REDACTED]");
+});
+
+test("redactConnectTokens redacts --connect and -Connect pairing tokens across spaces and newlines", () => {
+  assert.equal(
+    redactConnectTokens("curl -fsSL https://xmatrix.sh/install.sh | bash -s -- --connect\n09b0c0c7eeee44f58f331d3751648522"),
+    "curl -fsSL https://xmatrix.sh/install.sh | bash -s -- --connect\n[REDACTED]",
+  );
+  assert.equal(
+    redactConnectTokens("irm https://xmatrix.sh/install.ps1 | iex; xmatrix -Connect abcdef1234567890"),
+    "irm https://xmatrix.sh/install.ps1 | iex; xmatrix -Connect [REDACTED]",
+  );
+  assert.equal(redactConnectTokens("ordinary --connect short"), "ordinary --connect short");
 });
 
 test("extractChannelsFromPayload normalizes channels, items, single channel, and array payloads", () => {

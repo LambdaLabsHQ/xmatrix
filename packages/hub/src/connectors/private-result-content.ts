@@ -29,6 +29,24 @@ export async function writeConnectorPrivateResult(env: Env, input: {
   }
 }
 
+async function decodeConnectorPrivateResult(
+  bucket: NonNullable<Env["RELAY_PAYLOAD_BUCKET"]>,
+  ref: Record<string, unknown>,
+): Promise<string> {
+  if (!Number.isSafeInteger(ref.encodedBytes) || Number(ref.encodedBytes) > MAX_PRIVATE_CONNECTOR_RECORD_BYTES) {
+    throw new ProviderRequestError(502, "Private result is invalid");
+  }
+  const object = await bucket.get(String(ref.objectKey));
+  if (!object || object.size !== ref.encodedBytes) throw new ProviderRequestError(503, "Private result is unavailable");
+  const bytes = await object.arrayBuffer();
+  if (await sha256Hex(new Uint8Array(bytes)) !== ref.checksum) throw new ProviderRequestError(502, "Private result verification failed");
+  let record: unknown;
+  try { record = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* Fail without parser snippets. */ }
+  if (!record || typeof record !== "object" || (record as { version?: unknown }).version !== 1 ||
+      typeof (record as { detail?: unknown }).detail !== "string") throw new ProviderRequestError(502, "Private result is invalid");
+  return (record as { detail: string }).detail;
+}
+
 /** A dedicated Human read, reauthorized after immutable bytes arrive from R2. */
 export async function readConnectorPrivateResult(env: Env, input: {
   channelId: string; messageId: string; ownerUserId: string;
@@ -38,17 +56,41 @@ export async function readConnectorPrivateResult(env: Env, input: {
   const read = () => content.connectorResultRef({ requestId: crypto.randomUUID(), channelId: input.channelId,
     messageId: input.messageId, principal: { kind: "user", id: input.ownerUserId } });
   const ref = await read();
-  if (!Number.isSafeInteger(ref.encodedBytes) || Number(ref.encodedBytes) > MAX_PRIVATE_CONNECTOR_RECORD_BYTES) {
-    throw new ProviderRequestError(502, "Private result is invalid");
-  }
-  const object = await env.RELAY_PAYLOAD_BUCKET.get(String(ref.objectKey));
-  if (!object || object.size !== ref.encodedBytes) throw new ProviderRequestError(503, "Private result is unavailable");
-  const bytes = await object.arrayBuffer();
-  if (await sha256Hex(new Uint8Array(bytes)) !== ref.checksum) throw new ProviderRequestError(502, "Private result verification failed");
-  let record: unknown;
-  try { record = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* Fail without parser snippets. */ }
-  if (!record || typeof record !== "object" || (record as { version?: unknown }).version !== 1 ||
-      typeof (record as { detail?: unknown }).detail !== "string") throw new ProviderRequestError(502, "Private result is invalid");
+  const detail = await decodeConnectorPrivateResult(env.RELAY_PAYLOAD_BUCKET, ref);
   await read();
-  return { detail: (record as { detail: string }).detail };
+  return { detail };
+}
+
+/** Batch Human read for a Channel window, with the same owner-only auth and post-R2 reauthorization. */
+export async function readConnectorPrivateResults(env: Env, input: {
+  channelId: string; messageIds: readonly string[]; ownerUserId: string;
+}): Promise<{ results: Record<string, string> }> {
+  if (!env.RELAY_PAYLOAD_BUCKET) throw new ProviderRequestError(503, "Private result storage is unavailable");
+  const bucket = env.RELAY_PAYLOAD_BUCKET;
+  const content = relayContentRepository(env);
+  const readRefs = (ids: readonly string[]) => content.connectorResultRefs({
+    requestId: crypto.randomUUID(), channelId: input.channelId, messageIds: ids,
+    principal: { kind: "user", id: input.ownerUserId },
+  });
+  const refs = await readRefs(input.messageIds);
+  const entries = Object.entries(refs);
+  if (entries.length === 0) return { results: {} };
+  const decoded = await Promise.all(entries.map(async ([messageId, ref]) => {
+    try {
+      const detail = await decodeConnectorPrivateResult(bucket, ref);
+      return [messageId, ref.checksum, detail] as const;
+    } catch {
+      return null;
+    }
+  }));
+  const valid = decoded.filter((item): item is readonly [string, unknown, string] => item !== null);
+  if (valid.length === 0) return { results: {} };
+  const confirmed = await readRefs(valid.map(([messageId]) => messageId));
+  const results: Record<string, string> = {};
+  for (const [messageId, checksum, detail] of valid) {
+    if (confirmed[messageId] && confirmed[messageId].checksum === checksum) {
+      results[messageId] = detail;
+    }
+  }
+  return { results };
 }

@@ -861,30 +861,49 @@ export class PostgresContentRepository {
 
   /** The original calling Human retains access while the Channel and receipt remain readable.
    * Agent tokens and public blob routes cannot collect another invocation's result. */
-  async connectorResultRef(input: {
-    requestId: string; channelId: string; messageId: string; principal: ContentPrincipal;
-  }): Promise<Record<string, unknown>> {
+  private async readConnectorResultRefs(input: {
+    requestId: string; channelId: string; messageIds: readonly string[]; principal: ContentPrincipal;
+  }): Promise<Record<string, Record<string, unknown>>> {
     if (input.principal.kind !== "user") throw new ContentControlError("forbidden", 403, "Private results require their Human owner");
     const requestId = text(input.requestId, "requestId", 200);
-    const channelId = text(input.channelId, "channelId"), messageId = text(input.messageId, "messageId");
+    const channelId = text(input.channelId, "channelId");
+    const uniqueIds = [...new Set(input.messageIds.map(id => text(id, "messageId")))];
+    if (uniqueIds.length === 0 || uniqueIds.length > 50) {
+      throw new ContentControlError("invalid_command", 400, "messageIds must list between 1 and 50 message ids");
+    }
     const scopeId = restrictedChannelContentScope(channelId, input.principal.id);
     const scope = await this.resolveScope(requestId, scopeId);
     return this.spaces.transaction(requestId, "content.connector-result.read", scope.spaceId, async tx => {
       await this.authorize(tx, scope, input.principal, "content_history_read");
-      const rows = await tx.query<QueryResultRow>({ name: "content_connector_result_ref_v2",
+      const rows = await tx.query<QueryResultRow>({ name: "content_connector_result_refs_v1",
         text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
           JOIN data.content_objects o ON o.space_id=r.space_id AND o.object_id=r.child_object_id
           JOIN data.messages m ON m.space_id=r.space_id AND m.channel_id=$2 AND m.message_id=r.owner_id
             AND m.container_kind='channel'
           WHERE r.space_id=$1 AND r.root_set_id=$3 AND r.generation=0
-            AND r.owner_kind='connector_result' AND r.owner_id=$4 AND r.ref_id='connector-result:'||$4
+            AND r.owner_kind='connector_result' AND r.owner_id = ANY($4::text[]) AND r.ref_id='connector-result:'||r.owner_id
             AND m.author_kind='app' AND m.deleted_at IS NULL AND m.recalled_at IS NULL
-            AND r.created_at > $5::timestamptz LIMIT 1`,
-        values: [scope.spaceId, channelId, scopeId, messageId,
-          new Date(Date.now() - DECISION_RETENTION_MS).toISOString()], maxRows: 1 });
-      if (!rows[0]) throw new ContentControlError("not_found", 404, "Private result is unavailable");
-      return serializeRef(rows[0]);
+            AND r.created_at > $5::timestamptz`,
+        values: [scope.spaceId, channelId, scopeId, uniqueIds,
+          new Date(Date.now() - DECISION_RETENTION_MS).toISOString()], maxRows: uniqueIds.length });
+      return Object.fromEntries(rows.map(row => [String(row.owner_id), serializeRef(row)]));
     });
+  }
+
+  async connectorResultRef(input: {
+    requestId: string; channelId: string; messageId: string; principal: ContentPrincipal;
+  }): Promise<Record<string, unknown>> {
+    const messageId = text(input.messageId, "messageId");
+    const refs = await this.readConnectorResultRefs({ ...input, messageIds: [messageId] });
+    const ref = refs[messageId];
+    if (!ref) throw new ContentControlError("not_found", 404, "Private result is unavailable");
+    return ref;
+  }
+
+  async connectorResultRefs(input: {
+    requestId: string; channelId: string; messageIds: readonly string[]; principal: ContentPrincipal;
+  }): Promise<Record<string, Record<string, unknown>>> {
+    return this.readConnectorResultRefs(input);
   }
 
   /** Dedicated forensic access; generic private blob reads remain owner-only. */

@@ -25,6 +25,8 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT"; path: RegEx
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/page-links(?:\/agents)?$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/faces$/u },
   { method: "GET", path: /^\/api\/channels\/[^/]+\/history$/u },
+  { method: "GET", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+\/connector-result$/u },
+  { method: "POST", path: /^\/api\/channels\/[^/]+\/connector-results\/query$/u },
   // The edge must see the person's own connection to tell the regime of where they are.
   { method: "GET", path: /^\/api\/me\/diagnostics$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/page-edits\/query$/u },
