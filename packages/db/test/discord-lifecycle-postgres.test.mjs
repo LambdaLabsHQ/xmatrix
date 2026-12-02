@@ -21,7 +21,7 @@ async function fixture(run) {
     await sql(`CREATE TABLE data.space_deletions(space_id text)`);
     await sql(`CREATE TABLE data.app_connector_connections(connection_id text PRIMARY KEY,space_id text,
       provider_id text,status text,version bigint,search_rank_sequence text,created_by text,
-      updated_at timestamptz,last_checked_at timestamptz,error text)`);
+      created_at timestamptz,updated_at timestamptz,last_checked_at timestamptz,error text)`);
     await sql(`CREATE TABLE data.app_connector_credentials(connection_id text PRIMARY KEY,space_id text,
       field_names_json jsonb,encrypted_value_json jsonb,version bigint,updated_by text,created_at timestamptz,updated_at timestamptz)`);
     for (const migration of ['0140_expand_connector_oauth_installations.sql', '0141_expand_vercel_event_scope.sql',
@@ -39,7 +39,7 @@ async function fixture(run) {
     const create = async (space, options = {}) => {
       await sql(`INSERT INTO data.space_members VALUES($1,'owner','owner')`, [space]);
       await sql(`INSERT INTO data.app_connector_connections(connection_id,space_id,provider_id,status,version,
-        search_rank_sequence,created_by,updated_at) VALUES($1||':discord',$1,'discord','configured',1,$2,'owner',now())`, [space, `${space}-generation`]);
+        search_rank_sequence,created_by,created_at,updated_at) VALUES($1||':discord',$1,'discord','configured',1,$2,'owner',now(),now())`, [space, `${space}-generation`]);
       return install(space, options);
     };
     const install = async (space, options = {}) => {
@@ -175,7 +175,7 @@ integration('Space deletion and grant binding tampering fail closed; invalid ide
 integration('Discord retires all bindings beyond 50 with its revocation watermark', async () => fixture(async f => {
   await f.create('bounded');
   await f.sql(`INSERT INTO data.app_connector_connections SELECT 'overflow-'||n||':discord','overflow-'||n,
-    provider_id,status,version,'overflow-'||n,created_by,updated_at,last_checked_at,error
+    provider_id,status,version,'overflow-'||n,created_by,created_at,updated_at,last_checked_at,error
     FROM data.app_connector_connections CROSS JOIN generate_series(1,150) n WHERE space_id='bounded'`);
   await f.sql(`INSERT INTO data.app_connector_credentials SELECT 'overflow-'||n||':discord','overflow-'||n,
     field_names_json,encrypted_value_json,version,updated_by,created_at,updated_at
