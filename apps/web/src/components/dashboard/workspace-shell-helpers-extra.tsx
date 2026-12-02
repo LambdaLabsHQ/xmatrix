@@ -4,7 +4,10 @@ import type {
   WorkspaceSearchResult,
 } from "./workspace-shell-search-model";
 
-import { formatRelativeAge, formatZonedDateTime } from "./time-display";
+import { formatZonedDateTime } from "./time-display";
+import { shortId } from "./workspace-shell-message-model";
+import { relativeTime } from "./workspace-shell-presence";
+import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 
 import {
   channelMatchesSearch,
@@ -51,19 +54,11 @@ import {
 // Pure helpers inlined here to avoid helpers-extra ↔ recovered import cycles.
 // Canonical exports for the rest of the shell remain in workspace-shell-recovered.
 
-function shortId(id: string): string {
-  return id.slice(0, 8);
-}
-
 /* An evidence line quoted into a channel or a ticket loses its surroundings,
    so it carries its zone. */
 function formatDateTime(value: string): string {
   if (!Number.isFinite(Date.parse(value))) return "Unavailable";
   return formatZonedDateTime(value, undefined, undefined, { month: "short" });
-}
-
-function relativeTime(value: string): string {
-  return formatRelativeAge(value) ?? value;
 }
 
 function eventMetadataString(
@@ -722,38 +717,28 @@ export function latestChannelMentionTimestampMs(channelId: string, events: reado
   return latest;
 }
 
-export function readChannelReadCounts(userId: string): Record<string, number> {
-  if (typeof window === "undefined") return {};
-
+function readNonNegativeNumberMap(key: string): Record<string, number> {
+  const raw = readScopedStorage(key);
+  if (!raw) return {};
   try {
-    const raw = window.localStorage.getItem(channelReadCountsStorageKey(userId));
-    if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-
-    const counts: Record<string, number> = {};
-    for (const [channelId, value] of Object.entries(parsed)) {
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        counts[channelId] = value;
-      }
+    const out: Record<string, number> = {};
+    for (const [k, value] of Object.entries(parsed)) {
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) out[k] = value;
     }
-    return counts;
+    return out;
   } catch {
     return {};
   }
 }
 
-export function writeChannelReadCounts(userId: string, readCounts: Record<string, number>) {
-  if (typeof window === "undefined") return;
+export function readChannelReadCounts(userId: string): Record<string, number> {
+  return readNonNegativeNumberMap(channelReadCountsStorageKey(userId));
+}
 
-  try {
-    window.localStorage.setItem(
-      channelReadCountsStorageKey(userId),
-      JSON.stringify(readCounts)
-    );
-  } catch {
-    // Losing a local read cursor is non-fatal; the channel list will still render.
-  }
+export function writeChannelReadCounts(userId: string, readCounts: Record<string, number>) {
+  writeScopedStorage(channelReadCountsStorageKey(userId), JSON.stringify(readCounts));
 }
 
 export function workingSpaceStorageKey(userId: string): string {
@@ -761,13 +746,8 @@ export function workingSpaceStorageKey(userId: string): string {
 }
 
 export function readWorkingSpaceCache(userId: string): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(workingSpaceStorageKey(userId));
-    return raw && raw.trim() ? raw : null;
-  } catch {
-    return null;
-  }
+  const raw = readScopedStorage(workingSpaceStorageKey(userId));
+  return raw && raw.trim() ? raw : null;
 }
 
 /**
@@ -837,30 +817,15 @@ export function conversationAddress(location: string): string | null {
 }
 
 export function readLastConversation(userId: string): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return conversationAddress(window.localStorage.getItem(`${LAST_CONVERSATION_STORAGE_PREFIX}${userId}`) ?? "");
-  } catch {
-    return null;
-  }
+  return conversationAddress(readScopedStorage(`${LAST_CONVERSATION_STORAGE_PREFIX}${userId}`) ?? "");
 }
 
 export function writeLastConversation(userId: string, address: string) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${LAST_CONVERSATION_STORAGE_PREFIX}${userId}`, address);
-  } catch {
-    // Without it the next launch opens the list, as before.
-  }
+  writeScopedStorage(`${LAST_CONVERSATION_STORAGE_PREFIX}${userId}`, address);
 }
 
 export function writeWorkingSpaceCache(userId: string, spaceId: string) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(workingSpaceStorageKey(userId), spaceId);
-  } catch {
-    // a lost working-space hint just falls back to the first space
-  }
+  writeScopedStorage(workingSpaceStorageKey(userId), spaceId);
 }
 
 export async function persistWorkingSpace(
@@ -881,37 +846,11 @@ export async function persistWorkingSpace(
 }
 
 export function readChannelMentionClearedAt(userId: string): Record<string, number> {
-  if (typeof window === "undefined") return {};
-
-  try {
-    const raw = window.localStorage.getItem(channelMentionClearedStorageKey(userId));
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-
-    const clearedAt: Record<string, number> = {};
-    for (const [channelId, value] of Object.entries(parsed)) {
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        clearedAt[channelId] = value;
-      }
-    }
-    return clearedAt;
-  } catch {
-    return {};
-  }
+  return readNonNegativeNumberMap(channelMentionClearedStorageKey(userId));
 }
 
 export function writeChannelMentionClearedAt(userId: string, clearedAt: Record<string, number>) {
-  if (typeof window === "undefined") return;
-
-  try {
-    window.localStorage.setItem(
-      channelMentionClearedStorageKey(userId),
-      JSON.stringify(clearedAt)
-    );
-  } catch {
-    // Losing local mention acknowledgement only affects sidebar badge color.
-  }
+  writeScopedStorage(channelMentionClearedStorageKey(userId), JSON.stringify(clearedAt));
 }
 
 export function channelMentionClearedStorageKey(userId: string): string {

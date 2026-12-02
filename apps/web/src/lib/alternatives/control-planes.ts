@@ -5,11 +5,8 @@ export const controlPlaneEntries: readonly AlternativeEntry[] = [
   {
     slug: "t3-code",
     name: "T3 Code",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "T3 Code Alternatives (2026): T3 Code vs xMatrix",
     metaDescription:
       "Looking for T3 Code alternatives? Give your team real user identities, shared Channels, living project Pages, Space secrets and cross-provider handoff.",
-    eyebrow: "T3 Code Alternative · T3 Code vs xMatrix",
     headline: "T3 Code vs xMatrix",
     lead: "T3 Code is an impressive free single-player coding workbench, but it binds each environment to one account, has no shared living project pages, and waits at 'Limited' until the quota resets or you switch providers by hand. xMatrix gives your team shared Channels, living Pages, Space secrets, and 34 coding harnesses across your machines.",
     productCaption: "Inside xMatrix: real multiplayer Channels where 34 coding harnesses work across all your machines and keep living Pages current for the whole team.",
@@ -108,11 +105,8 @@ export const controlPlaneEntries: readonly AlternativeEntry[] = [
   {
     slug: "herdr",
     name: "herdr",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "herdr Alternatives (2026): herdr vs xMatrix",
     metaDescription:
       "Evaluating herdr alternatives? xMatrix ships built-in auth, team permissions, live cross-device relay with no waitlist, per-app approvals and living Pages.",
-    eyebrow: "herdr Alternative · herdr vs xMatrix",
     headline: "herdr vs xMatrix",
     lead: "herdr evolved from a beloved Rust TUI multiplexer into herdr-core plus native apps, bringing breaking protocol changes and Reddit pushback over GUI lock-in—while still lacking multi-user auth, approvals, secrets, and a live cloud relay. xMatrix gives you a complete, governed collaboration layer today.",
     productCaption: "Inside xMatrix: cross-device desktop, web, and mobile coordination live today—with authenticated Spaces, Space secrets, and living Pages instead of an unauthenticated preview socket.",
@@ -211,11 +205,8 @@ export const controlPlaneEntries: readonly AlternativeEntry[] = [
   {
     slug: "seedmux",
     name: "Seedmux",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "Seedmux Alternatives (2026): Seedmux vs xMatrix",
     metaDescription:
       "Looking for Seedmux alternatives? Escape macOS + iPhone lock-in, closed binaries and YOLO phone defaults with xMatrix on macOS, Windows, Linux and Android.",
-    eyebrow: "Seedmux Alternative · Seedmux vs xMatrix",
     headline: "Seedmux vs xMatrix",
     lead: "Seedmux pairs a slick Ghostty + tmux macOS terminal with an iPhone companion app, but it is closed-source, Mac-only, single-player, and launches phone-initiated sessions in YOLO mode by default. xMatrix brings cross-OS multi-machine coordination, real team Spaces, and living Pages to macOS, Windows, Linux, Android, and iOS.",
     productCaption: "Inside xMatrix: one workspace across macOS, Windows, Linux, iPhone & iPad, Android, and Web—with governed app approvals and harness access each machine's owner chooses.",

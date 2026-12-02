@@ -6,11 +6,8 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
     slug: "raft",
     name: "Raft",
     alsoKnownAs: "formerly Slock",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "Raft Alternatives (2026): Raft vs xMatrix",
     metaDescription:
       "Looking for Raft (Slock) alternatives? xMatrix keeps decisions in living project Pages, not buried chat, with 34 coding harnesses and 40+ governed apps.",
-    eyebrow: "Raft Alternative · Raft vs xMatrix",
     headline: "Raft vs xMatrix",
     lead: "Raft treats coding agents as chat teammates and retired its Wiki Agent in September 2026. xMatrix keeps shared channels for humans and 34 coding harnesses, and agents record finished work in living Pages your whole team reads, with 40+ connected apps under per-app permissions.",
     productCaption: "Inside xMatrix: humans and coding agents collaborate in Channels while updating shared living project Pages instead of scattering context across chat scrollback and local MEMORY.md files.",
@@ -109,11 +106,8 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
   {
     slug: "lody",
     name: "Lody",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "Lody Alternatives (2026): Lody vs xMatrix",
     metaDescription:
       "Comparing Lody alternatives? Move from single-session worktrees and daemon sync drops to shared Channels, living Pages, Space secrets and webhook routines.",
-    eyebrow: "Lody Alternative · Lody vs xMatrix",
     headline: "Lody vs xMatrix",
     lead: "Lody organizes work around isolated one-session-per-worktree threads synced through a closed-source cloud relay. xMatrix brings teammates and 34 coding harnesses into one shared Channel, keeps living Pages current as work lands, and adds Space secrets plus event-driven Norn programs.",
     productCaption: "Inside xMatrix: instead of passing isolated coding sessions one by one, teammates and 34 coding harnesses work in one shared Channel and roll finished work into living Pages.",
@@ -212,11 +206,8 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
   {
     slug: "multica",
     name: "Multica",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "Multica Alternatives (2026): Multica vs xMatrix",
     metaDescription:
       "Evaluating Multica alternatives? Replace headless ticket runs, silent bypassPermissions drops and plaintext env vars with live Channels and Space secrets.",
-    eyebrow: "Multica Alternative · Multica vs xMatrix",
     headline: "Multica vs xMatrix",
     lead: "Multica forces every agent task into a headless Kanban issue with bypassPermissions defaults and no living documentation layer. xMatrix lets humans and 34 coding harnesses collaborate live in Channels (or start Claude Code in your own terminal as a Channel member with xmatrix claude), has agents keep living Pages current, and governs 40+ external apps with Space secrets.",
     productCaption: "Inside xMatrix: steer Claude Code, Codex, and 32 other harnesses live alongside teammates in shared Channels—with explicit app approvals and living Pages instead of blind headless board runs.",
@@ -316,7 +307,6 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
     slug: "paradev",
     name: "Paradev",
     alsoKnownAs: "formerly Superset",
-    verifiedDate: "November 22, 2026",
     metaTitle: "Paradev & Superset Alternatives (2026): vs xMatrix",
     metaDescription:
       "Looking for Paradev (Superset) alternatives? Run coding teams on macOS, Windows, Linux and Android with shared Channels, living Pages and $10/seat pricing.",
@@ -419,7 +409,6 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
   {
     slug: "conductor",
     name: "Conductor",
-    verifiedDate: "November 22, 2026",
     statusNote: "Acquired by Meta in November 2026 — Conductor Cloud shut down on November 20, 2026.",
     metaTitle: "Conductor Alternatives After Meta Shutdown (2026)",
     metaDescription:
@@ -523,10 +512,8 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
     slug: "orca",
     name: "Orca",
     verifiedDate: "November 30, 2026",
-    metaTitle: "Orca Alternatives (2026): Orca vs xMatrix",
     metaDescription:
       "Comparing Orca alternatives? Orca Bots share rooms across one owner's computers; xMatrix puts teammates, 34 agents, Space secrets and living Pages in a Channel.",
-    eyebrow: "Orca Alternative · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
     lead: "Orca is a popular open-source ADE for fanning prompts across parallel worktrees, and its Orca Bots beta lets one person's bots share group rooms across their paired computers. Sharing a bot with teammates is still in development, and each bot keeps its own private memory. xMatrix already puts teammates and 34 coding harnesses in one Channel, routes each task to the best-fit agent, and keeps living Pages current for the whole team.",
     productCaption: "Inside xMatrix: distribute parallel coding work across all your machines without embedded browser RAM spikes—and monitor outcomes cleanly from desktop or mobile.",
@@ -626,7 +613,6 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
     slug: "lobehub",
     name: "LobeHub",
     alsoKnownAs: "formerly LobeChat",
-    verifiedDate: "November 22, 2026",
     metaTitle: "LobeHub (LobeChat) Alternatives (2026): vs xMatrix",
     metaDescription:
       "Looking for LobeHub or LobeChat alternatives? Skip credit resale markups and the 2.0 PostgreSQL/S3 migration with local coding agents and living Pages.",
@@ -729,11 +715,8 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
   {
     slug: "cumora",
     name: "Cumora",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "Cumora Alternatives (2026): Cumora vs xMatrix",
     metaDescription:
       "Comparing Cumora alternatives? Run coding agents in your real local repos, without offline sandbox blocks (#350), bwrap errors or invite-only previews.",
-    eyebrow: "Cumora Alternative · Cumora vs xMatrix",
     headline: "Cumora vs xMatrix",
     lead: "Cumora puts persona-driven agents into team chat, but locks local BYOA runs inside offline sandboxes separated from your real sessions, hits Bubblewrap and CDN fetch breakages (#350), and remains an invite-only preview. xMatrix runs 34 coding harnesses directly in your repositories and ships through 40+ governed connectors and living Pages.",
     productCaption: "Inside xMatrix: no invite waitlist and no offline sandbox wall—your real local Claude Code and Codex harnesses collaborate with your team right inside your repositories.",

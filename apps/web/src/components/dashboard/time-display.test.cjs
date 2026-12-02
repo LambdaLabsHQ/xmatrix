@@ -1,8 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-
-const timeDisplay = compileTsModules(__dirname, ["time-display"]);
+require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   ageInDays,
@@ -10,9 +8,7 @@ const {
   formatLocalClock,
   formatRelativeAge,
   formatZonedDateTime,
-} = timeDisplay.exports;
-
-test.after(timeDisplay.dispose);
+} = require("./time-display.ts");
 
 const NOW = Date.parse("2026-09-18T20:28:34Z");
 

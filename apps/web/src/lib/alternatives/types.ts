@@ -46,11 +46,11 @@ interface AlternativeFaq {
 
 export interface AlternativeLocaleCopy {
   alsoKnownAs?: string;
-  verifiedDate: string;
+  verifiedDate?: string;
   statusNote?: string;
-  metaTitle: string;
+  metaTitle?: string;
   metaDescription: string;
-  eyebrow: string;
+  eyebrow?: string;
   headline: string;
   lead: string;
   productCaption: string;
@@ -69,6 +69,9 @@ export interface AlternativeEntry extends AlternativeLocaleCopy {
 }
 
 export interface AlternativePage extends AlternativeEntry {
+  verifiedDate: string;
+  metaTitle: string;
+  eyebrow: string;
   routeSlug: string;
   basePath: string;
   href: string;

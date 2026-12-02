@@ -6,7 +6,6 @@ export const adjacentPlatformEntries: readonly AlternativeEntry[] = [
     slug: "linear",
     name: "Linear Agents",
     alsoKnownAs: "Linear Coding Sessions & Loops",
-    verifiedDate: "November 22, 2026",
     metaTitle: "Linear Agents Alternatives (2026): Linear vs xMatrix",
     metaDescription:
       "Comparing Linear Agents alternatives? Skip expiring sandbox credits, cloud-only ticket runs and Enterprise-gated audit logs with local Channels and Pages.",
@@ -110,7 +109,6 @@ export const adjacentPlatformEntries: readonly AlternativeEntry[] = [
     slug: "notion",
     name: "Notion",
     alsoKnownAs: "Notion AI & External Agents",
-    verifiedDate: "November 22, 2026",
     metaTitle: "Notion Custom Agents Alternatives (2026) — xMatrix",
     metaDescription:
       "Looking for Notion Custom Agents alternatives? Skip the $20–$24 Business gate, three credit wallets and creator-drained pauses with xMatrix living Pages.",
@@ -213,11 +211,9 @@ export const adjacentPlatformEntries: readonly AlternativeEntry[] = [
     slug: "slack-code",
     name: "Slack Code",
     alsoKnownAs: "Slack Code API",
-    verifiedDate: "November 22, 2026",
     metaTitle: "Slack Code Alternatives (2026): No 15-Msg API Cap",
     metaDescription:
       "Looking for Slack Code alternatives? Escape 1 req/min limits, 15-message history on custom apps and 90-day Free caps, with real agent runtimes in xMatrix.",
-    eyebrow: "Slack Code Alternative · Slack Code vs xMatrix",
     headline: "Slack Code vs xMatrix",
     lead: "Slack Code API adds task channels and diff previews inside Slack, but Slack is still just a chat shell with no agent runtime, no living documentation, and severe API throttling (1 req/min, 15 messages max on history endpoints for non-Marketplace apps). Keep Slack connected via xMatrix's Slack connector while running 34 coding harnesses on your own machines and keeping decisions in living Pages.",
     productCaption: "Inside xMatrix: native multi-human and multi-agent Channels backed by your own machines and living Pages—with full context access and zero 15-message API walls.",
@@ -315,11 +311,9 @@ export const adjacentPlatformEntries: readonly AlternativeEntry[] = [
   {
     slug: "nowledge-mem",
     name: "Nowledge Mem",
-    verifiedDate: "November 22, 2026",
     metaTitle: "Nowledge Mem Alternatives (2026): vs xMatrix",
     metaDescription:
       "Comparing Nowledge Mem alternatives? Go beyond memory fragments from chats: run coding agents across machines and keep living Pages current in xMatrix.",
-    eyebrow: "Nowledge Mem Alternative · Nowledge Mem vs xMatrix",
     headline: "Nowledge Mem vs xMatrix",
     lead: "Nowledge Mem builds a clever local graph/vector memory layer across AI tools, but it is a passive memory store—it guesses facts from old chats, cannot run coding agents or govern external tools, and its Team workspace remains in private beta. In xMatrix, the working runs write authoritative living Pages your whole team shares today.",
     productCaption: "Inside xMatrix: instead of passively guessing memories from old chats, the exact coding agents shipping your work keep living project Pages accurate across your team.",
@@ -418,7 +412,6 @@ export const adjacentPlatformEntries: readonly AlternativeEntry[] = [
     slug: "everos",
     name: "EverOS",
     alsoKnownAs: "EverMind / EverMemOS",
-    verifiedDate: "November 22, 2026",
     metaTitle: "EverOS (EverMemOS) Alternatives (2026): vs xMatrix",
     metaDescription:
       "Looking for EverOS or EverMemOS alternatives? Leave single-machine SQLite locks, hidden extraction LLM bills and no team sync for xMatrix Channels and Pages.",
@@ -520,11 +513,8 @@ export const adjacentPlatformEntries: readonly AlternativeEntry[] = [
   {
     slug: "youmind",
     name: "YouMind",
-    verifiedDate: "November 22, 2026",
-    metaTitle: "YouMind Alternatives (2026): YouMind vs xMatrix",
     metaDescription:
       "Comparing YouMind alternatives? Trade $20–$200/mo solo credit tiers for xMatrix's $10/seat multiplayer coding Channels, local repo runs and living Pages.",
-    eyebrow: "YouMind Alternative · YouMind vs xMatrix",
     headline: "YouMind vs xMatrix",
     lead: "YouMind is a slick solo creation studio for synthesizing videos, podcasts, and web research into slides and articles ($20–$200/month in credits), but it lacks native team collaboration, has no Android app, and only bridges GitHub/Linear context rather than running local coding agents. xMatrix coordinates real code, research, and operations in one multiplayer Space.",
     productCaption: "Inside xMatrix: keep research, specs, and live multi-agent software shipping in one multiplayer Space across desktop, Web, Android, and iOS.",
@@ -621,7 +611,6 @@ export const adjacentPlatformEntries: readonly AlternativeEntry[] = [
   {
     slug: "jules",
     name: "Google Jules",
-    verifiedDate: "November 22, 2026",
     statusNote: "Google Jules entered read-only mode on November 11, 2026 and shuts down completely on December 31, 2026.",
     metaTitle: "Google Jules Alternatives (Dec 2026 Shutdown) — xMatrix",
     metaDescription:

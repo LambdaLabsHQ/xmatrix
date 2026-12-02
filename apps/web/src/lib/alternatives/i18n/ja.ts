@@ -3,11 +3,8 @@ import type { AlternativeLocaleCopy, AlternativeSlug } from "../types";
 export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLocaleCopy>> = {
   raft: {
     alsoKnownAs: "旧 Slock",
-    verifiedDate: "2026年11月22日",
-    metaTitle: "Raft 代替 (2026)：Raft vs xMatrix",
     metaDescription:
       "Raft（旧 Slock）の代替ツールをお探しですか？埋もれるチャットや廃止された Wiki Agent の代わりに、生きたページ、34 種類のコーディングエージェント、40 以上の連携アプリを備える xMatrix と比較します。",
-    eyebrow: "Raft 代替 · Raft vs xMatrix",
     headline: "Raft vs xMatrix",
     lead: "Raft はコーディングエージェントをチャットのチームメイトとして扱い、2026年9月に Wiki Agent を廃止しました。xMatrix は人と 34 種類のコーディングエージェントの共有チャンネルを残しつつ、エージェントが完了した作業をチーム全員が読める「生きたページ」に記録し、40 以上の連携アプリをアプリ別の権限で統制します。",
     productCaption:
@@ -107,11 +104,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   lody: {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "Lody 代替 (2026)：Lody vs xMatrix",
     metaDescription:
       "Lody の代替ツールを比較中ですか？単一セッション worktree やデーモン同期切れから卒業し、共有マルチ人間チャンネル・生きたページ・Space シークレット・Webhook 自動化を備える xMatrix へ。",
-    eyebrow: "Lody 代替 · Lody vs xMatrix",
     headline: "Lody vs xMatrix",
     lead: "Lody はクローズドソースのクラウドリレー経由で 1 worktree＝1 セッションのスレッドを同期する設計です。xMatrix はチームメンバーと 34 種類のコーディングエージェントを 1 つの共有チャンネルに集め、成果が届くたびに生きたページを最新化し、Space シークレットやイベント駆動の Norn プログラムも備えています。",
     productCaption:
@@ -211,11 +205,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   multica: {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "Multica 代替 (2026)：Multica vs xMatrix",
     metaDescription:
       "Multica の代替ツールを検討中ですか？ヘッドレスチケット実行、サイレントな bypassPermissions 脱落（#9559）、平文環境変数から卒業し、ライブチャンネル・生きたページ・Space シークレットを備える xMatrix へ。",
-    eyebrow: "Multica 代替 · Multica vs xMatrix",
     headline: "Multica vs xMatrix",
     lead: "Multica はあらゆるエージェントタスクを bypassPermissions 既定のヘッドレスなカンバン Issue に押し込め、生きたドキュメント層を持ちません。xMatrix は人と 34 種類のコーディングエージェントがチャンネルでリアルタイムに協業し（xmatrix claude で自分のターミナルの Claude Code をチャンネルメンバーとして起動可能）、エージェントが生きたページを最新に保ち、40 以上の連携アプリを Space シークレットで統制します。",
     productCaption:
@@ -316,7 +307,6 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   paradev: {
     alsoKnownAs: "旧 Superset",
-    verifiedDate: "2026年11月22日",
     metaTitle: "Paradev (Superset) 代替 (2026)：Paradev vs xMatrix",
     metaDescription:
       "Paradev（旧 Superset）の代替ツールをお探しですか？macOS・Windows・Linux・Android 横断で共有チャンネル・生きたページ・40 以上のアプリ承認を月額 $10/席で使える xMatrix へ。",
@@ -420,7 +410,6 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   conductor: {
-    verifiedDate: "2026年11月22日",
     statusNote: "2026年11月に Meta に買収され、Conductor Cloud は 2026年11月20日に終了しました。",
     metaTitle: "Conductor 代替ツール (2026)：Meta 終了後の移行先 xMatrix",
     metaDescription:
@@ -525,10 +514,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   orca: {
     verifiedDate: "2026年11月30日",
-    metaTitle: "Orca 代替 (2026)：Orca vs xMatrix",
     metaDescription:
       "Orca の代替をお探しですか？Orca Bots のグループルームは 1 人の所有者の PC 間だけ。xMatrix は同僚、34 種のエージェント、Space シークレット、生きたページを 1 つのチャンネルに。",
-    eyebrow: "Orca 代替 · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
     lead: "Orca は並列 worktree へプロンプトを一斉送信できる人気オープンソース ADE で、Orca Bots ベータでは 1 人の Bot たちが、ペアリング済みの自分の PC をまたいでグループルームに同居できます。Bot を同僚と共有する機能はまだ開発中で、各 Bot の記憶もその Bot だけのものです。xMatrix はすでに同僚と 34 種類のコーディングエージェントを 1 つのチャンネルに集め、タスクごとに最適なエージェントへルーティングし、チーム全員で読む生きたページを最新に保ちます。",
     productCaption:
@@ -629,7 +616,6 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   lobehub: {
     alsoKnownAs: "旧 LobeChat",
-    verifiedDate: "2026年11月22日",
     metaTitle: "LobeHub (LobeChat) 代替 (2026)：LobeHub vs xMatrix",
     metaDescription:
       "LobeHub（旧 LobeChat）の代替ツールをお探しですか？クレジット転売の上乗せ、2.0 の PostgreSQL/S3 構築負担、RAG チャンク汚染を避け、既存コーディング契約をそのまま活かせる xMatrix へ。",
@@ -733,11 +719,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   cumora: {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "Cumora 代替 (2026)：Cumora vs xMatrix",
     metaDescription:
       "Cumora（yetone/cumora）の代替ツールをお探しですか？オフラインサンドボックスの遮断（#350）、bwrap エラー、招待制プレビューを避け、本物のローカルリポジトリで動く xMatrix へ。",
-    eyebrow: "Cumora 代替 · Cumora vs xMatrix",
     headline: "Cumora vs xMatrix",
     lead: "Cumora はペルソナ型エージェントをチームチャットに持ち込みますが、ローカル BYOA 実行を実作業から隔離したオフラインサンドボックスに閉じ込め、Bubblewrap や CDN 取得の不具合（#350）を抱えたまま招待制プレビューに留まっています。xMatrix は 34 種類のコーディングエージェントを実リポジトリ上で直接実行し、40 以上の連携アプリと生きたページで出荷まで完結します。",
     productCaption:
@@ -837,11 +820,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "t3-code": {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "T3 Code 代替 (2026)：T3 Code vs xMatrix",
     metaDescription:
       "T3 Code の代替ツールをお探しですか？固有のユーザー ID、共有チャンネル（GitHub Discussions #27974）、生きたプロジェクトページ（#15858）、Space シークレット、プロバイダー間引き継ぎ（#15846）を xMatrix で実現。",
-    eyebrow: "T3 Code 代替 · T3 Code vs xMatrix",
     headline: "T3 Code vs xMatrix",
     lead: "T3 Code は優れた無料の個人向けコーディングワークベンチですが、各環境が 1 アカウントに紐づき、共有の生きたプロジェクトページがなく、クォータが切れるとリセットか手動切り替えまで「Limited」で待ちます。xMatrix はチームに共有チャンネル、生きたページ、Space シークレット、そして複数マシン横断の 34 種類のコーディングエージェントを提供します。",
     productCaption:
@@ -941,11 +921,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   herdr: {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "herdr 代替 (2026)：herdr vs xMatrix",
     metaDescription:
       "herdr（herdr-core）の代替ツールを評価中ですか？内蔵認証、チーム権限、ウェイトリストなしで今すぐ使えるクロスデバイス連携、アプリ別承認、生きたページを xMatrix で。",
-    eyebrow: "herdr 代替 · herdr vs xMatrix",
     headline: "herdr vs xMatrix",
     lead: "herdr は人気 Rust 製 TUI マルチプレクサから herdr-core＋ネイティブアプリへと進化しましたが、破壊的なプロトコル変更や GUI ロックインへの Reddit 反発を招きつつ、複数ユーザー認証・承認・シークレット・本番クラウドリレーはまだ揃っていません。xMatrix は統制の効いた協業基盤を今すぐ提供します。",
     productCaption:
@@ -1045,11 +1022,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   seedmux: {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "Seedmux 代替 (2026)：Seedmux vs xMatrix",
     metaDescription:
       "Seedmux の代替ツールをお探しですか？macOS＋iPhone ロックイン、クローズドソース、スマホ起動の YOLO 既定設定を脱し、macOS・Windows・Linux・Android・iOS 対応の xMatrix へ。",
-    eyebrow: "Seedmux 代替 · Seedmux vs xMatrix",
     headline: "Seedmux vs xMatrix",
     lead: "Seedmux は洗練された Ghostty + tmux 製 macOS 端末と iPhone コンパニオンを組み合わせていますが、クローズドソースで Mac 専用・単一ユーザー向けであり、スマホ起動セッションが既定で YOLO モードになります。xMatrix は macOS・Windows・Linux・Android・iOS を横断する複数マシン協業、チーム Space、生きたページを提供します。",
     productCaption:
@@ -1149,7 +1123,6 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   linear: {
     alsoKnownAs: "Linear Coding Sessions & Loops",
-    verifiedDate: "2026年11月22日",
     metaTitle: "Linear Agents 代替 (2026)：Linear vs xMatrix",
     metaDescription:
       "Linear Agents の代替ツールを比較中ですか？12 か月失効のプリペイドクレジット、クラウド専用チケット実行、Enterprise 限定監査ログを避け、ローカル実行・ライブチャンネル・生きたページの xMatrix へ。",
@@ -1254,7 +1227,6 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   notion: {
     alsoKnownAs: "Notion AI & External Agents",
-    verifiedDate: "2026年11月22日",
     metaTitle: "Notion Custom Agents 代替 (2026)：Notion vs xMatrix",
     metaDescription:
       "Notion Custom Agents の代替ツールをお探しですか？月額 $20〜$24 の Business 壁、3 つのクレジット財布、作成者枯渇による途中停止、モバイル制限を解消する xMatrix の生きたページ。",
@@ -1358,11 +1330,9 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   "slack-code": {
     alsoKnownAs: "Slack Code API",
-    verifiedDate: "2026年11月22日",
     metaTitle: "Slack Code 代替 (2026)：15件API制限のない xMatrix",
     metaDescription:
       "Slack Code の代替ツールをお探しですか？非 Marketplace アプリに対する 1 req/分・15 件履歴制限、Free の 90 日制限、エージェント実行基盤不在を解決する xMatrix。",
-    eyebrow: "Slack Code 代替 · Slack Code vs xMatrix",
     headline: "Slack Code vs xMatrix",
     lead: "Slack Code API は Slack 内にタスクチャンネルと差分プレビューを追加しますが、Slack 本体はあくまでチャット UI であり、エージェント実行基盤も生きたドキュメントもなく、非 Marketplace アプリには厳しい API 制限（履歴エンドポイント 1 リクエスト/分・最大 15 件）が課されています。Slack コネクタで Slack と連携したまま、自分のマシン上で 34 種類のコーディングエージェントを動かし、決定事項を生きたページに残せます。",
     productCaption:
@@ -1461,11 +1431,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "nowledge-mem": {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "Nowledge Mem 代替 (2026)：Nowledge Mem vs xMatrix",
     metaDescription:
       "Nowledge Mem の代替ツールを比較中ですか？チャットから記憶の断片を推測抽出するだけでなく、複数マシンでコーディングエージェントを実行し公式な生きたページを最新化する xMatrix。",
-    eyebrow: "Nowledge Mem 代替 · Nowledge Mem vs xMatrix",
     headline: "Nowledge Mem vs xMatrix",
     lead: "Nowledge Mem は AI ツール横断の巧みなローカルグラフ／ベクトル記憶層を作りますが、あくまで受動的なメモリ保管庫であり、過去チャットから事実を推測するだけでコーディングエージェント実行も外部ツール統制もできず、Team ワークスペースもプライベートベータのままです。xMatrix では作業を行う実行自身が公式な生きたページを書き、チーム全員で今日から共有できます。",
     productCaption:
@@ -1565,7 +1532,6 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   everos: {
     alsoKnownAs: "EverMind / EverMemOS",
-    verifiedDate: "2026年11月22日",
     metaTitle: "EverOS (EverMemOS) 代替 (2026)：EverOS vs xMatrix",
     metaDescription:
       "EverOS・EverMemOS の代替ツールをお探しですか？単一マシン SQLite ロック、裏で回り続ける抽出 LLM 課金、チーム同期不在を超え、xMatrix のチャンネルと生きたページへ。",
@@ -1668,11 +1634,8 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   youmind: {
-    verifiedDate: "2026年11月22日",
-    metaTitle: "YouMind 代替 (2026)：YouMind vs xMatrix",
     metaDescription:
       "YouMind の代替ツールを比較中ですか？月額 $20〜$200 の個人クレジット課金や Android・チーム非対応から離れ、月額 $10/席の共有コーディングチャンネル・ローカルリポジトリ実行・生きたページの xMatrix へ。",
-    eyebrow: "YouMind 代替 · YouMind vs xMatrix",
     headline: "YouMind vs xMatrix",
     lead: "YouMind は動画・ポッドキャスト・Web 調査をスライドや記事へまとめる洗練された個人向けクリエイションスタジオ（月額 $20〜$200 のクレジット制）ですが、ネイティブなチーム協業も Android アプリもなく、ローカルコーディングエージェントを実行する代わりに GitHub/Linear の文脈を橋渡しするだけです。xMatrix は実コード・リサーチ・運用を 1 つのマルチプレイヤー Space で統括します。",
     productCaption:
@@ -1770,7 +1733,6 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   jules: {
-    verifiedDate: "2026年11月22日",
     statusNote:
       "Google Jules は 2026年11月11日に読み取り専用モードに入り、2026年12月31日に完全終了します。",
     metaTitle: "Google Jules 代替ツール (2026年12月終了)：xMatrix 移行ガイド",
