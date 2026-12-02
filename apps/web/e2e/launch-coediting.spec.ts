@@ -364,20 +364,23 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
       await page.waitForTimeout(stepMs);
 
       if (!verifiedSimultaneous && tick === (isVideoMode ? 22 : 7)) {
-        // Mid-wave 1: all 5 Agents simultaneously show distinct inline carets + selection ink washes!
-        const activeCarets = page.locator('[data-working-cursor-caret="true"]');
-        const activeInks = page.locator('[data-working-cursor-ink="true"][data-ink-active="true"]');
+        // Mid-wave 1: all 5 Agents simultaneously show distinct end-of-line carets + flags with ZERO text/row highlighting!
+        const activeCarets = page.locator('[data-working-cursor-caret="true"][data-cursor-state="active"]');
         await expect(activeCarets).toHaveCount(5);
-        await expect.poll(() => activeInks.count()).toBeGreaterThanOrEqual(5);
+        await expect(page.locator('[data-working-cursor-ink="true"]')).toHaveCount(0);
 
         const colors = await activeCarets.evaluateAll((nodes) =>
           nodes.map((node) => getComputedStyle(node.querySelector(".ProseMirror-yjs-cursor")!).borderLeftColor),
         );
         expect(new Set(colors).size).toBe(5);
 
-        // Zero "思考中" / "正在改" / "正在写" text anywhere in the document!
+        // Every active collaborator shows an always-visible colored flag with avatar + name + status,
+        // and zero stray `edited HH:MM` timestamps appear under prose blocks.
+        await expect(page.locator('[data-working-cursor-flag="true"]')).toHaveCount(5);
+        await expect(page.locator('[data-working-cursor-flag="true"] .identity-avatar')).toHaveCount(5);
         const timelineText = await page.locator(".app-message-timeline").innerText();
-        expect(timelineText).not.toMatch(/思考中|正在改|正在写|edited\s+\d/i);
+        expect(timelineText).toContain("正在改");
+        expect(timelineText).not.toMatch(/edited\s+\d/i);
 
         if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
           await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/launch-5agents-1280.png` });
@@ -387,8 +390,9 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
     }
 
     expect(verifiedSimultaneous).toBe(true);
-    // Final state: ink faded out, final settled document clean with zero leftover carets after 2s linger.
-    await expect(page.locator('[data-working-cursor-caret="true"]')).toHaveCount(0, { timeout: 5_000 });
+    // Final state: zero active carets and zero text highlights remain.
+    await expect(page.locator('[data-working-cursor-caret="true"][data-cursor-state="active"]')).toHaveCount(0, { timeout: 5_000 });
+    await expect(page.locator('[data-working-cursor-ink="true"]')).toHaveCount(0);
     await expect(page.locator('[id="message:launch-stands"]')).toContainText("Everything has shipped.");
     await expect(page.locator('[id="message:launch-ws-codex"]')).toContainText("TestFlight 2.4 ✓");
     await expect(page.locator('[id="message:launch-ws-grok"]')).toContainText("1,004 Spaces live, 0 incidents ✓");

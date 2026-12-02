@@ -4,9 +4,9 @@
  * Shared rich-message presentation (markdown body).
  * Lives below composer/timeline so both views can import without forming an SCC.
  */
-import { memo, type ReactNode } from "react";
+import { memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import renderMarkdown, { type Components } from "react-markdown";
-import { nornRunBlock, type ConnectorInvocation } from "@xmatrix/protocol";
+import { nornRunBlock, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
@@ -21,7 +21,7 @@ import { citingComponents, remarkDiscussionCitations } from "./discussion-citati
 import { messageUrlTransform, picturingComponents, recordMessagePictures } from "./inline-pictures";
 import {
   PageCollaborativeCursor,
-  pageCollaborativeCursorHastNode,
+  type CollaborativeCursorNodeOptions,
 } from "../pages/collaborative-cursor";
 
 export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
@@ -37,23 +37,28 @@ export function WorkingCursorCaret({ color, className }: { color: string; classN
 export interface RichMessageCollaborativeCursor {
   readonly color: string;
   readonly actorKind: "agent" | "user";
-  /** Actor name carried on the caret's top flag (flashes ~1.5s on start and reveals on hover). */
+  /** Actor name carried on the caret's persistent flag. */
   readonly label?: string;
-  readonly flashLabel?: boolean;
-  /** True while actively writing/editing (caret blinks via `page-agent-caret`); false while settling. */
+  /** Concise live activity status (e.g. "正在写", "正在改", "思考中"). */
+  readonly statusText?: string;
+  /** Collaborator avatar rendered inside the inline flag pill. */
+  readonly face?: FaceOf;
+  /** True while actively working/writing/editing (caret breathes + vivid solid pill); false when parked/idle. */
   readonly live: boolean;
-  /** True while selection-like ink wash is lit; false triggers smooth fade-out while caret lingers ~2s. */
-  readonly inkActive: boolean;
-  /** Character offset in rendered prose where newly written/edited words begin. */
-  readonly inkStartOffset?: number;
+  /** True when the cursor is parked/idle on the collaborator's latest block. */
+  readonly parked?: boolean;
   /** Accessible status label (e.g. "Writing") when the block is live-streaming. */
   readonly statusAriaLabel?: string;
+  /** Opens collaborator / Agent instance details when clicking the cursor flag. */
+  readonly onFlagClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  /** Additional parked/collaborating cursors resting on the same block. */
+  readonly extraCursors?: readonly CollaborativeCursorNodeOptions[];
 }
 
 const CARET_BLOCK_CONTAINERS = new Set([
   "p", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "td", "th", "dd", "dt", "section", "ul", "ol",
 ]);
-const INK_SKIP_TAGS = new Set(["pre", "svg", "style", "script"]);
+const COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 
 interface HastNode {
   type?: string;
@@ -63,78 +68,20 @@ interface HastNode {
   children?: HastNode[];
 }
 
-function wrapInkSpan(text: string, color: string, inkActive: boolean): HastNode {
-  return {
-    type: "element",
-    tagName: "span",
-    properties: {
-      "data-working-cursor-ink": "true",
-      "data-ink-active": inkActive ? "true" : "false",
-      className: [
-        "rounded-[2px]",
-        "[box-decoration-break:clone]",
-        "[-webkit-box-decoration-break:clone]",
-        "transition-[background-color]",
-        "duration-700",
-        "ease-out",
-      ],
-      style: inkActive
-        ? `background-color:color-mix(in oklab,${color} 24%,transparent)`
-        : "background-color:transparent",
-    },
-    children: [{ type: "text", value: text }],
-  };
-}
-
 /**
- * Applies the live collaborative ink selection wash over newly written/edited text
- * (fading out smoothly when `inkActive` flips false) and appends the Pages square-flag
- * caret immediately after the final rendered character.
+ * Appends a custom cursor marker node immediately after the final visible rendered
+ * character so React renders the full interactive `<PageCollaborativeCursor>`
+ * (with `<Face>` avatar, name, and live status) at the exact end of the line,
+ * with zero text or row background highlighting.
  */
-function rehypeCollaborativeCursor(cursor: RichMessageCollaborativeCursor) {
+function rehypeCollaborativeCursor() {
   return (tree: HastNode) => {
-    const startOffset = Math.max(0, cursor.inkStartOffset ?? 0);
-    let offset = 0;
-
-    const visit = (node: HastNode) => {
-      if (!Array.isArray(node.children)) return;
-      if (node.type === "element" && node.tagName && INK_SKIP_TAGS.has(node.tagName)) return;
-      const nextChildren: HastNode[] = [];
-      for (const child of node.children) {
-        if (child.type === "text" && typeof child.value === "string") {
-          const text = child.value;
-          const nodeStart = offset;
-          const nodeEnd = offset + text.length;
-          offset = nodeEnd;
-          if (nodeEnd <= startOffset || !text.trim()) {
-            nextChildren.push(child);
-            continue;
-          }
-          if (nodeStart < startOffset) {
-            const split = startOffset - nodeStart;
-            nextChildren.push({ type: "text", value: text.slice(0, split) });
-            nextChildren.push(wrapInkSpan(text.slice(split), cursor.color, cursor.inkActive));
-          } else {
-            nextChildren.push(wrapInkSpan(text, cursor.color, cursor.inkActive));
-          }
-          continue;
-        }
-        visit(child);
-        nextChildren.push(child);
-      }
-      node.children = nextChildren;
+    const caretMarker: HastNode = {
+      type: "element",
+      tagName: COLLABORATIVE_CURSOR_TAG,
+      properties: {},
+      children: [],
     };
-
-    visit(tree);
-
-    const caretNode: HastNode = pageCollaborativeCursorHastNode({
-      color: cursor.color,
-      actorKind: cursor.actorKind,
-      label: cursor.label,
-      flashLabel: cursor.flashLabel,
-      live: cursor.live,
-      statusAriaLabel: cursor.statusAriaLabel,
-    });
     let host: HastNode = tree;
     while (Array.isArray(host.children) && host.children.length > 0) {
       let lastNonWhitespace: HastNode | undefined;
@@ -157,8 +104,48 @@ function rehypeCollaborativeCursor(cursor: RichMessageCollaborativeCursor) {
       break;
     }
     host.children ??= [];
-    host.children.push(caretNode);
+    while (host.children.length > 0) {
+      const tail = host.children[host.children.length - 1]!;
+      if (tail.type === "text" && (!tail.value || !tail.value.trim())) {
+        host.children.pop();
+        continue;
+      }
+      break;
+    }
+    host.children.push(caretMarker);
   };
+}
+
+function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor): ReactNode {
+  return (
+    <>
+      <PageCollaborativeCursor
+        color={cursor.color}
+        actorKind={cursor.actorKind}
+        label={cursor.label}
+        statusText={cursor.statusText}
+        face={cursor.face}
+        live={cursor.live}
+        parked={cursor.parked}
+        statusAriaLabel={cursor.statusAriaLabel}
+        onFlagClick={cursor.onFlagClick}
+      />
+      {cursor.extraCursors?.map((extra, index) => (
+        <PageCollaborativeCursor
+          key={`${extra.actorKind}:${extra.label ?? index}`}
+          color={extra.color}
+          actorKind={extra.actorKind}
+          label={extra.label}
+          statusText={extra.statusText}
+          face={extra.face}
+          live={extra.live}
+          parked={extra.parked}
+          statusAriaLabel={extra.statusAriaLabel}
+          onFlagClick={extra.onFlagClick}
+        />
+      ))}
+    </>
+  );
 }
 
 type RichMessageInput = {
@@ -210,14 +197,7 @@ export function prepareRichMessageContent({
       content: (
         <div className={RICH_MESSAGE_CLASS_NAME}>
           <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-            <PageCollaborativeCursor
-              color={collaborativeCursor.color}
-              actorKind={collaborativeCursor.actorKind}
-              label={collaborativeCursor.label}
-              flashLabel={collaborativeCursor.flashLabel}
-              live={collaborativeCursor.live}
-              statusAriaLabel={collaborativeCursor.statusAriaLabel}
-            />
+            {renderCollaborativeCursorCluster(collaborativeCursor)}
           </p>
         </div>
       ),
@@ -238,39 +218,31 @@ export function prepareRichMessageContent({
     : renderedBody;
 
   const rehypePlugins = collaborativeCursor
-    ? [[recordMessagePictures, picturedPlaces], [rehypeCollaborativeCursor, collaborativeCursor]]
+    ? [[recordMessagePictures, picturedPlaces], rehypeCollaborativeCursor]
     : [[recordMessagePictures, picturedPlaces]];
+
+  const baseComponents = citingComponents(picturingComponents(components));
+  const resolvedComponents = collaborativeCursor
+    ? ({
+        ...baseComponents,
+        [COLLABORATIVE_CURSOR_TAG]: () => renderCollaborativeCursorCluster(collaborativeCursor),
+      } as Components)
+    : baseComponents;
 
   const prose = !markdownBody.trim()
     ? (collaborativeCursor ? (
       <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-        <PageCollaborativeCursor
-          color={collaborativeCursor.color}
-          actorKind={collaborativeCursor.actorKind}
-          label={collaborativeCursor.label}
-          flashLabel={collaborativeCursor.flashLabel}
-          live={collaborativeCursor.live}
-          statusAriaLabel={collaborativeCursor.statusAriaLabel}
-        />
+        {renderCollaborativeCursorCluster(collaborativeCursor)}
       </p>
     ) : null)
     : renderPlainText ? (
     <pre className="message-plain-text m-0! border-0! bg-transparent! shadow-none! text-inherit! whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
       <MentionRichText text={markdownBody} rawMarkdown />
-      {collaborativeCursor && (
-        <PageCollaborativeCursor
-          color={collaborativeCursor.color}
-          actorKind={collaborativeCursor.actorKind}
-          label={collaborativeCursor.label}
-          flashLabel={collaborativeCursor.flashLabel}
-          live={collaborativeCursor.live}
-          statusAriaLabel={collaborativeCursor.statusAriaLabel}
-        />
-      )}
+      {collaborativeCursor && renderCollaborativeCursorCluster(collaborativeCursor)}
     </pre>
   ) : renderMarkdown({ children: markdownBody, remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
     rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>, urlTransform: messageUrlTransform,
-    components: citingComponents(picturingComponents(components)) });
+    components: resolvedComponents });
 
   const content = (
     <div
