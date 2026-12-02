@@ -670,6 +670,11 @@ async function moveChannelSpaceFacts(
       values, maxRows: 0,
     });
     await transaction.query({
+      name: "channel_move_message_moves_v1",
+      text: `UPDATE data.message_moves ${CHANNEL_MOVE_FACT_SQL}`,
+      values, maxRows: 0,
+    });
+    await transaction.query({
       name: "channel_move_message_attachments_v1",
       text: `UPDATE data.message_attachments ${CHANNEL_MOVE_FACT_SQL}`,
       values, maxRows: 0,

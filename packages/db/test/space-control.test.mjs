@@ -582,6 +582,7 @@ test("Cross-Space Channel moves reassign Space-scoped message facts", async () =
   for (const name of [
     "channel_move_messages_v1", "channel_move_message_reactions_v1",
     "channel_move_message_annotations_v1", "channel_move_message_mutations_v1",
+    "channel_move_message_moves_v1",
     "channel_move_message_attachments_v1", "channel_move_message_attachment_refs_v1",
     "channel_move_delivery_cursors_v1", "channel_move_message_attention_v1",
     "channel_move_message_attention_revisions_v1", "channel_move_channel_content_counters_v1",

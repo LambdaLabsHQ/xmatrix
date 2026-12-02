@@ -70,6 +70,8 @@ pub(crate) struct ClosedReply {
     pub(crate) edit: Option<String>,
     pub(crate) control: Option<Box<MarkedControl>>,
     pub(crate) body: String,
+    /// Whether live streaming frames were eligible for this draft.
+    pub(crate) streamed: bool,
 }
 
 impl ClosedReply {
@@ -96,6 +98,11 @@ struct Draft {
     attrs: SayAttrs,
     /// The reply so far, without the whitespace it began with.
     text: String,
+    /// Whether live preview frames stream for this draft (false for edits,
+    /// controls, cross-channel sends, and coalesced follow-up progress blocks).
+    streamed: bool,
+    /// Existing progress block id when this draft is coalescing in place.
+    coalesced_target: Option<String>,
 }
 
 struct WorkSpan {
@@ -558,7 +565,9 @@ impl Reporter {
                     }
                 }
                 SayEvent::ReplyOpened(attrs) => {
-                    let streamed = attrs.streams_in(&self.channel_id);
+                    let coalesced_target =
+                        crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
+                    let streamed = attrs.streams_in(&self.channel_id) && coalesced_target.is_none();
                     if streamed {
                         // Commit any accumulated tool work before the reply so the
                         // work entry lands in sequence order ahead of the reply it produced.
@@ -571,6 +580,8 @@ impl Reporter {
                         message_id: new_id(),
                         attrs,
                         text: String::new(),
+                        streamed,
+                        coalesced_target,
                     });
                     self.set_state(LiveOutputState::Writing, None, None, None);
                     if streamed {
@@ -584,7 +595,7 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        if draft.attrs.streams_in(&self.channel_id) {
+                        if draft.streamed {
                             self.dirty = true;
                         }
                     }
@@ -593,6 +604,27 @@ impl Reporter {
                     if let Some(draft) = self.draft.take() {
                         ends.push(self.close(draft));
                     }
+                }
+                SayEvent::Control(control) => {
+                    self.ensure_work_span();
+                    ends.push(ReplyEnd::Closed(ClosedReply {
+                        reply: ReplyRef {
+                            message_id: new_id(),
+                            reply_to: None,
+                            segment_id: self.segment_id.clone(),
+                        },
+                        after: None,
+                        under: None,
+                        final_reply: false,
+                        launch: false,
+                        wait: false,
+                        channel: None,
+                        attachments: Vec::new(),
+                        edit: None,
+                        control: Some(control),
+                        body: String::new(),
+                        streamed: false,
+                    }));
                 }
                 SayEvent::ReplyUnclosed => {
                     if let Some(draft) = self.draft.take() {
@@ -612,7 +644,7 @@ impl Reporter {
     }
 
     fn is_streamed_draft(&self, draft: &Draft) -> bool {
-        draft.attrs.streams_in(&self.channel_id)
+        draft.streamed
     }
 
     fn close(&mut self, draft: Draft) -> ReplyEnd {
@@ -664,6 +696,7 @@ impl Reporter {
             edit: draft.attrs.edit,
             control: draft.attrs.control,
             body: body.to_string(),
+            streamed: is_streamed,
         })
     }
 
@@ -688,7 +721,13 @@ impl Reporter {
         } else {
             self.draft
                 .as_ref()
-                .and_then(|draft| draft.attrs.edit.clone())
+                .and_then(|draft| {
+                    draft
+                        .attrs
+                        .edit
+                        .clone()
+                        .or_else(|| draft.coalesced_target.clone())
+                })
                 .or_else(|| self.anchor_message_id.clone())
         };
         let reply_message_id = reply.map(|reply| reply.message_id.clone());

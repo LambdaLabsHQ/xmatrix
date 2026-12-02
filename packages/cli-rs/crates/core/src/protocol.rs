@@ -832,6 +832,10 @@ pub struct ChannelMessage {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub edited_by: Option<MessageSender>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub moved_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub moved_by: Option<MessageSender>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub recalled_at: Option<String>,
     /// A permanent-deletion tombstone, without payload or task-source evidence.
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -855,6 +859,15 @@ pub fn block_placement_tags(message: &ChannelMessage) -> String {
         tags.push_str(&format!(" [under={id}]"));
     }
     tags
+}
+
+/// Whether the message's latest non-tombstone mutation was a block move (rather than a body edit).
+pub fn latest_mutation_is_move(message: &ChannelMessage) -> bool {
+    match (message.moved_at.as_deref(), message.edited_at.as_deref()) {
+        (Some(_), None) => true,
+        (Some(moved), Some(edited)) => moved >= edited,
+        _ => false,
+    }
 }
 
 /// Metadata provenance of an activity entry (docs/design/conversation-activity.md).

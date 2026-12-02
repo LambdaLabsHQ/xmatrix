@@ -65,3 +65,30 @@ test("live delivery preserves block position, structural parent, and write-time 
   }
   assert.equal(parseAgentChannelLiveDelivery({ ...envelope, position: "bad key!" }).position, undefined);
 });
+
+test("live update delivery accepts movedAt and movedBy alone or alongside editedAt, never on tombstones", () => {
+  const movedBy = { kind: "agent", label: "crystallizer", instanceId: "ch:2" };
+  const moveUpdate = {
+    ...envelope,
+    deliveryKind: "update",
+    entityVersion: 3,
+    position: "00000000000000000011",
+    parentMessageId: "m-parent",
+    afterMessageId: "m-anchor",
+    movedAt: "2026-12-02T00:10:00.000Z",
+    movedBy,
+  };
+  for (const parse of [parseAgentChannelLiveDelivery, parseHumanChannelLiveDelivery]) {
+    const parsed = parse(moveUpdate);
+    assert.ok(parsed);
+    assert.equal(parsed.deliveryKind, "update");
+    assert.equal(parsed.movedAt, moveUpdate.movedAt);
+    assert.deepEqual(parsed.movedBy, movedBy);
+    assert.equal(parsed.afterMessageId, "m-anchor");
+    assert.equal(parsed.parentMessageId, "m-parent");
+    const editedThenMoved = parse({ ...moveUpdate, editedAt: "2026-12-02T00:05:00.000Z" });
+    assert.equal(editedThenMoved?.movedAt, moveUpdate.movedAt);
+    assert.equal(editedThenMoved?.editedAt, "2026-12-02T00:05:00.000Z");
+    assert.equal(parse({ ...moveUpdate, body: "", recalledAt: "2026-12-02T00:11:00.000Z" }), undefined);
+  }
+});

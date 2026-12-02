@@ -1112,6 +1112,8 @@ export type AgentChannelLiveDeliveryInput = {
   deliveryKind?: "update";
   editedAt?: string;
   editedBy?: Record<string, unknown>;
+  movedAt?: string;
+  movedBy?: Record<string, unknown>;
   recalledAt?: string;
   deletedAt?: string;
   channelId: string;

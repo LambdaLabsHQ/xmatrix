@@ -26,18 +26,30 @@ use xmatrix_cli_core::protocol::SerializedAgent;
 
 use crate::runtime_live_output::{ClosedReply, ReplyEnd};
 use crate::runtime_page_stream_write::{locked, tell};
+use crate::runtime_say_marker::SayAttrs;
 
 /// Longer than a send waits for the Run's first presentation and its append.
 const SETTLE_WITHIN: Duration = Duration::from_secs(45);
 /// Bounded wait for the daemon auth refresh loop to rotate an expired Run token.
 const AUTH_REFRESH_WAIT: Duration = Duration::from_secs(5);
 const AUTH_REFRESH_POLL: Duration = Duration::from_millis(50);
+/// Keep coalesced progress blocks comfortably under the Hub's 64 KiB body limit.
+const MAX_COALESCED_BODY_BYTES: usize = 60 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProgressBlock {
+    execution_id: String,
+    message_id: String,
+    body: String,
+}
 
 struct Outgoing {
     relay: Arc<AgentInstanceConnectionClient>,
     agent: SerializedAgent,
     channel_id: String,
     reply: ClosedReply,
+    /// The execution active when the reply closed, for progress-block coalescing.
+    execution_id: Option<String>,
     /// The execution the reply ends, as it stood when the reply closed.
     final_for: Option<String>,
 }
@@ -52,9 +64,23 @@ static QUEUE: LazyLock<Mutex<Option<mpsc::UnboundedSender<Job>>>> = LazyLock::ne
 /// The Channel whose turn is running, and the execution a final reply in it
 /// ends: what the turn's prompt names as its execution reference.
 static FINAL_REFERENCE: LazyLock<Mutex<Option<(String, String)>>> = LazyLock::new(Default::default);
+/// Per-Channel tracked progress block for the active execution so subsequent
+/// non-final progress `⟦say⟧` segments append in place instead of creating
+/// separate messages.
+static PROGRESS_BLOCKS: LazyLock<Mutex<HashMap<String, ProgressBlock>>> =
+    LazyLock::new(Default::default);
 
 /// The Run's execution changed. `reference`: the Channel it answers, and its id.
 pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
+    if let Some((channel_id, execution_id)) = reference.as_ref() {
+        let mut blocks = locked(&PROGRESS_BLOCKS);
+        if blocks
+            .get(channel_id)
+            .is_some_and(|block| block.execution_id != *execution_id)
+        {
+            blocks.remove(channel_id);
+        }
+    }
     *locked(&FINAL_REFERENCE) = reference;
 }
 
@@ -63,6 +89,155 @@ fn final_reference(channel_id: &str) -> Option<String> {
         .as_ref()
         .filter(|(channel, _)| channel == channel_id)
         .map(|(_, execution)| execution.clone())
+}
+
+fn attrs_eligible_for_progress_coalesce(attrs: &SayAttrs) -> bool {
+    !attrs.final_reply
+        && attrs.edit.is_none()
+        && attrs.control.is_none()
+        && attrs.reply_to.is_none()
+        && attrs.channel.is_none()
+        && !attrs.launch
+        && !attrs.wait
+        && attrs.after.is_none()
+        && attrs.under.is_none()
+        && attrs.attachments.is_empty()
+}
+
+fn reply_eligible_for_progress_coalesce(reply: &ClosedReply, body: &str) -> bool {
+    !reply.final_reply
+        && reply.edit.is_none()
+        && reply.control.is_none()
+        && reply.reply.reply_to.is_none()
+        && reply.channel.is_none()
+        && !reply.launch
+        && !reply.wait
+        && reply.after.is_none()
+        && reply.under.is_none()
+        && reply.attachments.is_empty()
+        && !contains_wake_mention(body)
+}
+
+/// Returns the existing progress block id for `channel_id` when a newly opened
+/// `⟦say⟧` draft is structurally eligible to append into it, so live output
+/// avoids opening a duplicate temporary message bubble.
+pub(crate) fn coalesced_progress_target(channel_id: &str, attrs: &SayAttrs) -> Option<String> {
+    if !attrs_eligible_for_progress_coalesce(attrs) {
+        return None;
+    }
+    let execution_id = final_reference(channel_id)?;
+    locked(&PROGRESS_BLOCKS)
+        .get(channel_id)
+        .filter(|block| block.execution_id == execution_id)
+        .map(|block| block.message_id.clone())
+}
+
+fn is_mention_open_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '(' | '['
+                | '{'
+                | '"'
+                | '\''
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '、'
+                | '，'
+                | '。'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+        )
+}
+
+/// Whether `body` contains an operational `@mention` outside code spans,
+/// fenced code blocks, and blockquotes that may notify or wake someone.
+/// Replies that address someone stay standalone messages rather than coalescing
+/// into the execution's progress block.
+pub(crate) fn contains_wake_mention(body: &str) -> bool {
+    if !body.contains('@') && !body.contains('＠') {
+        return false;
+    }
+    let mut fence: Option<(char, usize)> = None;
+    for raw_line in body.lines() {
+        let trimmed_indent = raw_line.trim_start_matches(' ');
+        let indent = raw_line.len() - trimmed_indent.len();
+        if let Some((mark, len)) = fence {
+            if indent <= 3 {
+                let run = trimmed_indent.chars().take_while(|&c| c == mark).count();
+                if run >= len && trimmed_indent[run..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+        if indent <= 3
+            && let Some(first) = trimmed_indent.chars().next()
+            && (first == '`' || first == '~')
+        {
+            let run = trimmed_indent.chars().take_while(|&c| c == first).count();
+            if run >= 3 && !(first == '`' && trimmed_indent[run..].contains('`')) {
+                fence = Some((first, run));
+                continue;
+            }
+        }
+        // Blockquoted text is non-operational in xMatrix's mention scanner.
+        if indent <= 3 && trimmed_indent.starts_with('>') {
+            continue;
+        }
+        let chars: Vec<char> = raw_line.chars().collect();
+        let mut i = 0;
+        let mut inline_ticks: Option<usize> = None;
+        while i < chars.len() {
+            if chars[i] == '`' {
+                let start = i;
+                while i < chars.len() && chars[i] == '`' {
+                    i += 1;
+                }
+                let run = i - start;
+                match inline_ticks {
+                    None => inline_ticks = Some(run),
+                    Some(open) if open == run => inline_ticks = None,
+                    Some(_) => {}
+                }
+                continue;
+            }
+            if inline_ticks.is_none() && (chars[i] == '@' || chars[i] == '＠') {
+                let boundary_ok = i == 0 || is_mention_open_boundary(chars[i - 1]);
+                let target_ok = chars
+                    .get(i + 1)
+                    .is_some_and(|next| next.is_alphanumeric() || *next == '_');
+                if boundary_ok && target_ok {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+fn is_missing_or_uneditable(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("not found")
+        || lower.contains("cannot be edited")
+        || lower.contains("not editable")
+        || lower.contains("404")
+        || lower.contains("409")
 }
 
 #[derive(Default)]
@@ -197,20 +372,22 @@ pub(crate) fn ended(
     for end in ends {
         match end {
             ReplyEnd::Closed(reply) => {
-                // A final reply ends the execution the turn's prompt named,
-                // only when appending to the current Channel. A turn that was
-                // given none has nothing to end: its reply is sent as an
-                // ordinary one.
-                let final_for = (reply.final_reply
-                    && reply.edit.is_none()
-                    && reply.targets_channel(channel_id))
-                .then(|| final_reference(channel_id))
-                .flatten();
+                // Capture the active execution id when the reply closes so both
+                // `final` resolution and progress-block coalescing stay immune to
+                // turn teardown clearing `FINAL_REFERENCE` while the queue drains.
+                let execution_id = reply
+                    .targets_channel(channel_id)
+                    .then(|| final_reference(channel_id))
+                    .flatten();
+                let final_for = (reply.final_reply && reply.edit.is_none())
+                    .then(|| execution_id.clone())
+                    .flatten();
                 enqueue(Job::Send(Box::new(Outgoing {
                     relay: relay.clone(),
                     agent: agent.clone(),
                     channel_id: channel_id.to_string(),
                     reply,
+                    execution_id,
                     final_for,
                 })));
             }
@@ -305,6 +482,7 @@ async fn deliver(send: Outgoing) {
         agent,
         channel_id,
         reply,
+        execution_id,
         final_for,
     } = send;
     if let Some(control) = reply.control.as_deref() {
@@ -363,7 +541,24 @@ async fn deliver(send: Outgoing) {
                 })
                 .await;
                 match result {
-                    Ok(summary) => controlled(&channel_id, &summary),
+                    Ok(summary) => {
+                        if let MarkedControl::DeleteMessage {
+                            message_id,
+                            channel,
+                            ..
+                        } = other
+                        {
+                            let target = channel.as_deref().unwrap_or(&channel_id);
+                            let mut blocks = locked(&PROGRESS_BLOCKS);
+                            if blocks
+                                .get(target)
+                                .is_some_and(|block| block.message_id == *message_id)
+                            {
+                                blocks.remove(target);
+                            }
+                        }
+                        controlled(&channel_id, &summary);
+                    }
                     Err(reason) => notify(
                         &relay,
                         &channel_id,
@@ -374,9 +569,71 @@ async fn deliver(send: Outgoing) {
         }
         return;
     }
-    let local_streamed = reply.edit.is_none() && reply.targets_channel(&channel_id);
+    let local_streamed = reply.streamed;
     let target_channel = reply.channel.as_deref().unwrap_or(&channel_id);
     let rendered_body = message_body(&reply.body);
+    let coalesce_exec_id = execution_id
+        .as_deref()
+        .filter(|_| reply_eligible_for_progress_coalesce(&reply, &rendered_body));
+    // Runtime-enforced progress coalescing: within the same execution reference,
+    // subsequent qualifying non-final progress segments append (separated by a
+    // blank line) onto the first progress block instead of appending new blocks.
+    if let Some(exec_id) = coalesce_exec_id {
+        let existing = locked(&PROGRESS_BLOCKS)
+            .get(&channel_id)
+            .filter(|block| block.execution_id == exec_id)
+            .cloned();
+        if let Some(prev) = existing {
+            let combined = format!("{}\n\n{}", prev.body, rendered_body);
+            if combined.len() <= MAX_COALESCED_BODY_BYTES {
+                let edit_result =
+                    with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
+                        let channel_id = &channel_id;
+                        let prev_id = &prev.message_id;
+                        let combined = &combined;
+                        async move {
+                            edit_marked_reply(&hub_url, &token, channel_id, prev_id, combined).await
+                        }
+                    })
+                    .await;
+                match edit_result {
+                    Ok(()) => {
+                        if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(&channel_id)
+                            && block.execution_id == exec_id
+                            && block.message_id == prev.message_id
+                        {
+                            block.body = combined;
+                        }
+                        if local_streamed {
+                            crate::runtime_live_output::reply_abandoned(
+                                &relay,
+                                &channel_id,
+                                &reply.reply,
+                            );
+                        }
+                        self::sent(&channel_id, &prev.message_id, &reply.body);
+                        return;
+                    }
+                    Err(reason) if is_missing_or_uneditable(&reason) => {
+                        // The progress block was deleted or recalled; clear it and
+                        // fall through to post a fresh block so nothing is lost.
+                        locked(&PROGRESS_BLOCKS).remove(&channel_id);
+                    }
+                    Err(reason) => {
+                        if local_streamed {
+                            crate::runtime_live_output::reply_abandoned(
+                                &relay,
+                                &channel_id,
+                                &reply.reply,
+                            );
+                        }
+                        notify(&relay, &channel_id, refusal_prompt(&prev.message_id, &reason));
+                        return;
+                    }
+                }
+            }
+        }
+    }
     let delivered_id = reply.edit.as_deref().unwrap_or(&reply.reply.message_id);
     let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
     let sent = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
@@ -420,6 +677,32 @@ async fn deliver(send: Outgoing) {
     .await;
     match sent {
         Ok(notice) => {
+            if let Some(edit_id) = reply.edit.as_deref() {
+                if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(target_channel)
+                    && block.message_id == edit_id
+                {
+                    block.body = rendered_body;
+                }
+            } else if let Some(exec_id) = coalesce_exec_id {
+                locked(&PROGRESS_BLOCKS).insert(
+                    channel_id.clone(),
+                    ProgressBlock {
+                        execution_id: exec_id.to_string(),
+                        message_id: reply.reply.message_id.clone(),
+                        body: rendered_body,
+                    },
+                );
+            } else if reply.final_reply
+                && let Some(exec_id) = execution_id.as_deref()
+            {
+                let mut blocks = locked(&PROGRESS_BLOCKS);
+                if blocks
+                    .get(&channel_id)
+                    .is_some_and(|block| block.execution_id == exec_id)
+                {
+                    blocks.remove(&channel_id);
+                }
+            }
             self::sent(&channel_id, delivered_id, &reply.body);
             if let Some(notice) = notice {
                 notify(&relay, &channel_id, format!("[Reply] {notice}"));
@@ -580,5 +863,304 @@ mod tests {
             *seen.lock().unwrap(),
             vec!["expired-token".to_string(), "fresh-token".to_string()]
         );
+    }
+
+    #[test]
+    fn wake_mention_detection_distinguishes_operational_mentions_from_code_and_emails() {
+        for waking in [
+            "@Daniel please review",
+            "请 @claude:7 看看",
+            "（@everyone）全员同步",
+            "ping ＠张三 now",
+            "line 1\n@builder:2 done",
+        ] {
+            assert!(
+                contains_wake_mention(waking),
+                "expected wake mention in: {waking}"
+            );
+        }
+        for non_waking in [
+            "plain progress update",
+            "contact ada@example.com for details",
+            "mention syntax is `@claude:7` in code",
+            "```\n@Daniel inside fence\n```",
+            "> @claude:7 inside blockquote",
+            "bare @ sign without name",
+        ] {
+            assert!(
+                !contains_wake_mention(non_waking),
+                "did not expect wake mention in: {non_waking}"
+            );
+        }
+    }
+
+    #[test]
+    fn progress_coalescing_excludes_targeted_and_mention_replies_and_suppresses_live_bubble() {
+        let channel = "coalesce-eligibility-channel";
+        let exec_id = "11111111-1111-4111-8111-111111111111";
+        set_final_reference(Some((channel.into(), exec_id.into())));
+        locked(&PROGRESS_BLOCKS).insert(
+            channel.into(),
+            ProgressBlock {
+                execution_id: exec_id.into(),
+                message_id: "prog-1".into(),
+                body: "Step 1".into(),
+            },
+        );
+        assert_eq!(
+            coalesced_progress_target(channel, &SayAttrs::default()).as_deref(),
+            Some("prog-1")
+        );
+        for excluded in [
+            SayAttrs {
+                final_reply: true,
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                reply_to: Some("m-1".into()),
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                channel: Some("other".into()),
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                launch: true,
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                wait: true,
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                after: Some("m-1".into()),
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                under: Some("m-1".into()),
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                attachments: vec!["/tmp/a.png".into()],
+                ..SayAttrs::default()
+            },
+            SayAttrs {
+                edit: Some("m-1".into()),
+                ..SayAttrs::default()
+            },
+        ] {
+            assert_eq!(coalesced_progress_target(channel, &excluded), None);
+        }
+
+        // Reporter skips streaming a duplicate bubble when coalescing onto `prog-1`.
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        let ends = reporter.text("⟦say⟧Step 2⟦/say⟧");
+        assert_eq!(ends.len(), 1);
+        match &ends[0] {
+            ReplyEnd::Closed(closed) => {
+                assert!(!closed.streamed, "coalesced progress draft must not stream a duplicate bubble");
+                assert!(reply_eligible_for_progress_coalesce(closed, "Step 2"));
+                assert!(!reply_eligible_for_progress_coalesce(closed, "@claude:7 check this"));
+            }
+            other => panic!("expected closed reply, got {other:?}"),
+        }
+
+        // Switching to a new execution clears the prior progress block.
+        set_final_reference(Some((
+            channel.into(),
+            "22222222-2222-4222-8222-222222222222".into(),
+        )));
+        assert_eq!(coalesced_progress_target(channel, &SayAttrs::default()), None);
+        set_final_reference(None);
+    }
+
+    #[tokio::test]
+    async fn progress_replies_append_in_place_and_skip_mentions_and_final() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        crate::ensure_reqwest_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::<(String, String, serde_json::Value)>::new()));
+        let recorded_server = recorded.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok(Ok((mut stream, _))) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+                else {
+                    break;
+                };
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut content_length = 0usize;
+                let mut header_end = None;
+                loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        for line in headers.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_length
+                    {
+                        break;
+                    }
+                }
+                let end = header_end.unwrap_or(raw.len());
+                let head = String::from_utf8_lossy(&raw[..end]).to_string();
+                let body_str = String::from_utf8_lossy(&raw[end..]).to_string();
+                let first_line = head.lines().next().unwrap_or_default();
+                let mut tokens = first_line.split_whitespace();
+                let method = tokens.next().unwrap_or_default().to_string();
+                let path = tokens.next().unwrap_or_default().to_string();
+                let json_body: serde_json::Value =
+                    serde_json::from_str(&body_str).unwrap_or(serde_json::Value::Null);
+                recorded_server
+                    .lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), json_body.clone()));
+                let resp_body = if method == "POST" {
+                    let msg_id = json_body["clientMessageId"].as_str().unwrap_or("m-x");
+                    serde_json::json!({
+                        "message": {
+                            "messageId": msg_id,
+                            "channelId": "99999999-9999-4999-8999-999999999999",
+                            "sequence": 1
+                        }
+                    })
+                    .to_string()
+                } else {
+                    serde_json::json!({ "ok": true }).to_string()
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let ws_url = format!("ws://{addr}/ws/agent-instances");
+        let relay = Arc::new(AgentInstanceConnectionClient::new(
+            ws_url,
+            "test-token".into(),
+            "antigravity".into(),
+            "acp".into(),
+            None,
+        ));
+        let agent = SerializedAgent {
+            id: "agent-1".into(),
+            instance_id: Some("chan-coalesce:1".into()),
+            user_id: "user-1".into(),
+            name: "antigravity".into(),
+            agent_type: "acp".into(),
+            lifetime: None,
+            email: "agent@example.com".into(),
+            metadata: serde_json::json!({}),
+            connected_at: "2026-12-02T00:00:00Z".into(),
+            last_seen_at: "2026-12-02T00:00:00Z".into(),
+            status: "busy".into(),
+            avatar_url: None,
+            runtime_state: None,
+            model: None,
+            usage: None,
+            instances: None,
+        };
+        let channel = "99999999-9999-4999-8999-999999999999";
+        let exec_id = "33333333-3333-4333-8333-333333333333";
+        locked(&PROGRESS_BLOCKS).remove(channel);
+        set_final_reference(Some((channel.into(), exec_id.into())));
+
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        let send_text = |rep: &mut crate::runtime_live_output::Reporter, text: &str| -> ClosedReply {
+            let ends = rep.text(text);
+            match ends.into_iter().next().unwrap() {
+                ReplyEnd::Closed(reply) => reply,
+                other => panic!("expected closed reply, got {other:?}"),
+            }
+        };
+
+        // 1. First progress segment -> POST
+        let r1 = send_text(&mut reporter, "⟦say⟧Found root cause.⟦/say⟧");
+        let first_id = r1.reply.message_id.clone();
+        deliver(Outgoing {
+            relay: relay.clone(),
+            agent: agent.clone(),
+            channel_id: channel.into(),
+            reply: r1,
+            execution_id: Some(exec_id.into()),
+            final_for: None,
+        })
+        .await;
+
+        // 2. Second progress segment -> PATCH appending with blank line
+        let r2 = send_text(&mut reporter, "⟦say⟧Applied fix and running tests.⟦/say⟧");
+        assert!(!r2.streamed, "second progress block must not stream a duplicate bubble");
+        deliver(Outgoing {
+            relay: relay.clone(),
+            agent: agent.clone(),
+            channel_id: channel.into(),
+            reply: r2,
+            execution_id: Some(exec_id.into()),
+            final_for: None,
+        })
+        .await;
+
+        // 3. Segment with @mention -> standalone POST (not coalesced)
+        let r3 = send_text(&mut reporter, "⟦say⟧@claude:7 please verify this edge case.⟦/say⟧");
+        deliver(Outgoing {
+            relay: relay.clone(),
+            agent: agent.clone(),
+            channel_id: channel.into(),
+            reply: r3,
+            execution_id: Some(exec_id.into()),
+            final_for: None,
+        })
+        .await;
+
+        // 4. Final reply -> standalone POST and clears tracked progress block
+        let r4 = send_text(&mut reporter, "⟦say final⟧All checks green.⟦/say⟧");
+        deliver(Outgoing {
+            relay: relay.clone(),
+            agent: agent.clone(),
+            channel_id: channel.into(),
+            reply: r4,
+            execution_id: Some(exec_id.into()),
+            final_for: None,
+        })
+        .await;
+        server.await.unwrap();
+
+        let ops = recorded.lock().unwrap();
+        assert_eq!(ops.len(), 4, "recorded ops: {ops:?}");
+        assert_eq!(ops[0].0, "POST");
+        assert_eq!(ops[0].2["body"], "Found root cause.");
+        assert_eq!(ops[1].0, "PATCH");
+        assert!(ops[1].1.ends_with(&format!("/messages/{first_id}")));
+        assert_eq!(
+            ops[1].2["body"],
+            "Found root cause.\n\nApplied fix and running tests."
+        );
+        assert_eq!(ops[2].0, "POST");
+        assert_eq!(ops[2].2["body"], "@claude:7 please verify this edge case.");
+        assert_eq!(ops[3].0, "POST");
+        assert_eq!(ops[3].2["body"], "All checks green.");
+        assert_eq!(coalesced_progress_target(channel, &SayAttrs::default()), None);
+        set_final_reference(None);
     }
 }
