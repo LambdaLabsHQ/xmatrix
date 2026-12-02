@@ -3205,9 +3205,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     return resolved;
   }
 
-  async function openMessageThreadInChannel(parentChannel: ChannelSnapshot | null, message: TimelineItem) {
+  async function openMessageThread(message: TimelineItem) {
     try {
-      const threadChannel = await findMessageThreadChannel(parentChannel, message);
+      const threadChannel = await findMessageThreadChannel(s.selectedChannel, message);
       if (!threadChannel) return;
       const nextPath = channelAppPath(threadChannel, s.spaces);
       setView("messages");
@@ -3221,79 +3221,40 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   /**
    * Applies one change to a sent message and merges the Hub's updated copy
-   * into the channel's history; `onMergedMessages` sees the result only while
-   * that channel is still selected.
+   * into the channel's history.
    */
-  async function changeMessageInChannel(
-    channel: ChannelSnapshot | null,
+  async function changeMessageInSelectedChannel(
     message: TimelineItem,
     change: (accessToken: string, channelId: string, messageId: string) => Promise<ChannelMessage>,
-    onMergedMessages?: (messages: ChannelMessage[]) => void
   ) {
+    const channel = s.selectedChannel;
     if (!s.token || !channel || !message.messageId || message.isEvent) return;
 
     try {
       const updatedMessage = await change(s.token, channel.id, message.messageId);
-      const mergedMessages = mergeAndRememberChannelHistory(channel.id, [updatedMessage]);
-      if (s.selectedChannelIdRef.current === channel.id) {
-        onMergedMessages?.(mergedMessages);
-      }
+      mergeAndRememberChannelHistory(channel.id, [updatedMessage]);
       setHistoryError(null);
     } catch (err) {
       setHistoryError(userErrorMessage(err, "Couldn't update the message"));
     }
   }
 
-  async function toggleMessageReactionInChannel(
-    channel: ChannelSnapshot | null,
-    message: TimelineItem,
-    emoji: string,
-    onMergedMessages?: (messages: ChannelMessage[]) => void
-  ) {
-    await changeMessageInChannel(
-      channel,
+  async function toggleMessageReaction(message: TimelineItem, emoji: string) {
+    await changeMessageInSelectedChannel(
       message,
       (accessToken, channelId, messageId) => reactToChannelMessage(accessToken, channelId, messageId, emoji),
-      onMergedMessages,
-    );
-  }
-
-  async function openMessageThread(message: TimelineItem) {
-    await openMessageThreadInChannel(s.selectedChannel, message);
-  }
-
-  async function toggleMessageReaction(message: TimelineItem, emoji: string) {
-    await toggleMessageReactionInChannel(s.selectedChannel, message, emoji);
-  }
-
-  async function editMessageInChannel(
-    channel: ChannelSnapshot | null,
-    message: TimelineItem,
-    body: string,
-    onMergedMessages?: (messages: ChannelMessage[]) => void
-  ) {
-    await changeMessageInChannel(
-      channel,
-      message,
-      (accessToken, channelId, messageId) => updateChannelMessage(accessToken, channelId, messageId, body),
-      onMergedMessages,
     );
   }
 
   async function editMessage(message: TimelineItem, body: string) {
-    await editMessageInChannel(s.selectedChannel, message, body);
-  }
-
-  async function recallMessageInChannel(
-    channel: ChannelSnapshot | null,
-    message: TimelineItem,
-    onMergedMessages?: (messages: ChannelMessage[]) => void
-  ) {
-    await changeMessageInChannel(channel, message, recallChannelMessage, onMergedMessages);
+    await changeMessageInSelectedChannel(
+      message,
+      (accessToken, channelId, messageId) => updateChannelMessage(accessToken, channelId, messageId, body),
+    );
   }
 
   async function recallMessage(message: TimelineItem) {
-    await recallMessageInChannel(s.selectedChannel, message);
+    await changeMessageInSelectedChannel(message, recallChannelMessage);
   }
 
   const desktopPlatform = s.desktopContext?.platform || s.desktopBridge?.platform;

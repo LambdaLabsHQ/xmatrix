@@ -1045,6 +1045,21 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [space?.id, channel?.spaceId, token, onOpenPage]);
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
+  const sharedRowProps = useMemo(() => ({
+    onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
+    currentUserIdentityId, token, mediaStore, isJoined,
+    onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
+    onUnsentAction: stableOnUnsentAction, onReply: stableOnReply, onOpenThread: stableOnOpenThread,
+    onMentionSender: stableOnMentionSender, onRebornSender: stableOnRebornSender,
+    onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
+    onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
+    onJumpToMessage: stableOnJumpToMessage,
+  }), [
+    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
+    stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnReply, stableOnOpenThread,
+    stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
+    stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
+  ]);
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
@@ -1060,27 +1075,16 @@ export const MessageTimeline = memo(function MessageTimeline({
         <div className="mb-2 border-b border-border/70 pb-3">
           <p className="px-5 pb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Thread started from</p>
           <MessageRow
+            {...sharedRowProps}
             message={threadRootMessage} agentLaunches={NO_LAUNCHES} agentStops={NO_STOPS} invocationRejections={NO_REJECTIONS}
-            launchStatusUnavailable={false} onRetryAgentLaunch={retryAgentLaunch} contextOnly initiallyExpanded
-            compactLayout={compactLayout} onHandleApprovalInSidePanel={onHandleApprovalInSidePanel}
-            currentUserIdentityId={currentUserIdentityId} channel={threadRootChannel} token={token} mediaStore={mediaStore}
-            isJoined={isJoined} onReact={stableOnReact} onEdit={stableOnEdit} onRecall={stableOnRecall}
-            onUnsentAction={stableOnUnsentAction} onReply={stableOnReply} onOpenThread={stableOnOpenThread}
-            onMentionSender={stableOnMentionSender} onRebornSender={stableOnRebornSender} reborningSender={false}
-            onQuestionnaireAnswer={stableOnQuestionnaireAnswer} onOpenAgentTrace={stableOnOpenAgentTrace}
-            onOpenHumanProfile={stableOnOpenHumanProfile} onOpenInternalAppLink={stableOnOpenInternalAppLink}
-            onJumpToMessage={stableOnJumpToMessage}
+            launchStatusUnavailable={false} contextOnly initiallyExpanded
+            channel={threadRootChannel} reborningSender={false}
           />
         </div>
       )}
       </div>
     </div>
-  ), [
-    mobileHeaderSlot, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, retryAgentLaunch, compactLayout,
-    onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined, stableOnReact, stableOnEdit,
-    stableOnRecall, stableOnUnsentAction, stableOnReply, stableOnOpenThread, stableOnMentionSender, stableOnRebornSender,
-    stableOnQuestionnaireAnswer, stableOnOpenAgentTrace, stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
-  ]);
+  ), [mobileHeaderSlot, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
 
   const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
   const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
@@ -1172,7 +1176,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
         <MessageRow
+          {...sharedRowProps}
           message={message}
+          channel={rowChannel}
           agentLaunches={agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES}
           pageEdits={pageEditsByMessage.get(messageKey)}
           agentStops={stopsByMessage.get(messageKey) ?? NO_STOPS}
@@ -1181,7 +1187,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           continuationInvocations={continuationsByMessage.get(messageKey) ?? NO_CONTINUATIONS}
           messageTargetEvidence={messageTargetEvidence.get(messageKey)}
           launchStatusUnavailable={agentLaunchQuery.isError}
-          onRetryAgentLaunch={retryAgentLaunch} onLaunchAnyway={launchAnyway} onRunCommand={onRunChannelCommand}
+          onLaunchAnyway={launchAnyway} onRunCommand={onRunChannelCommand}
           onResendRefusedSummon={resendRefusedSummon} ownsRefusedSummon={ownsRefusedSummon}
           askOffered={asksByMessage.get(messageKey)?.canAsk === true}
           askCatalogReady={registrationCatalog.isSuccess}
@@ -1189,24 +1195,17 @@ export const MessageTimeline = memo(function MessageTimeline({
           onAskAgent={askAgent} launchWindow={launchWindow} launchOptions={launchOptions} onLaunchChoice={chooseFirstLaunch}
           followed={Boolean(launchWindow) && rows[rows.length - 1]?.id !== message.id}
           onComposeMention={onComposeMention} initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
-          foldsDiscussionHead={inPageMargin} compactLayout={compactLayout}
+          foldsDiscussionHead={inPageMargin}
           inlineComposerConfig={unifiedDocumentFlow && message.messageId && inlineDraft?.messageId === message.messageId ? inlineDraft : undefined}
           onCloseInlineComposer={closeInlineReply}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
-          onHandleApprovalInSidePanel={onHandleApprovalInSidePanel} turnContinued={continuedTurnFailures.has(message.id)}
+          turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
-          currentUserIdentityId={currentUserIdentityId} channel={rowChannel} token={token} mediaStore={mediaStore}
-          isJoined={isJoined} onReact={stableOnReact} onEdit={stableOnEdit} onRecall={stableOnRecall}
-          onUnsentAction={stableOnUnsentAction} onReply={stableOnReply} onOpenThread={stableOnOpenThread}
-          onMentionSender={stableOnMentionSender} onRebornSender={stableOnRebornSender}
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
-          onQuestionnaireAnswer={stableOnQuestionnaireAnswer} onOpenAgentTrace={stableOnOpenAgentTrace}
-          onOpenHumanProfile={stableOnOpenHumanProfile} onOpenInternalAppLink={stableOnOpenInternalAppLink}
-          onJumpToMessage={stableOnJumpToMessage}
         />
       </div>
       </div>
