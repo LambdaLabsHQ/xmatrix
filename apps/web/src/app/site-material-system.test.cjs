@@ -13,7 +13,7 @@ const heroSource = source("../components/landing/hero.tsx");
 const heroDownloadSource = source("../components/landing/hero-download.tsx");
 
 test("public routes share one warm material layer", () => {
-  assert.match(layoutSource, /import "@\/app\/themes\/wood\.css";\s*import "@\/app\/themes\/site\.css";/);
+  assert.match(layoutSource, /import "@\/app\/themes\/materials\.css";\s*import "@\/app\/themes\/site\.css";/);
   assert.match(layoutSource, /<body className="site-canvas antialiased">/);
   assert.match(tokensCss, /--site-wood:/);
   assert.match(tokensCss, /--site-paper:/);

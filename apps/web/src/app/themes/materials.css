@@ -2,7 +2,7 @@
 
 /* ============================================================
    MATERIAL STRUCTURE — written once, themed via --m-* variables.
-   Wood values live in wood.css; this file only defines shared structure.
+   Wood values live in tokens.css; this file only defines shared structure.
    ============================================================ */
 
 /* Mobile: panels SLIDE (drawer) and pages scroll as a whole — every material
@@ -27,12 +27,12 @@ html[data-app-theme] .xmatrix-app :is(label, div):is(.rounded-md, .rounded-lg):h
   box-shadow: none !important;
 }
 
-html[data-app-theme] .xmatrix-app :is(.app-page-title, .app-empty-state) :is(h1, h2, p) {
+html[data-app-theme] .xmatrix-app .app-empty-state :is(h1, h2, p) {
   color: var(--m-plaque-ink);
   text-shadow: none;
 }
 
-html[data-app-theme] .xmatrix-app :is(.app-page-title, .app-empty-state) p {
+html[data-app-theme] .xmatrix-app .app-empty-state p {
   color: var(--m-plaque-ink-sub);
 }
 
@@ -496,7 +496,7 @@ html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) :is(inp
 }
 
 /* glass facts: read-only summaries, options, review blocks, list wells */
-html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) :is(.app-dialog-inset, .app-dialog-scroll) {
+html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) .app-dialog-inset {
   border-radius: 14px !important;
   border-color: transparent !important;
   background: var(--app-liquid-fact-bg) !important;
@@ -509,8 +509,8 @@ html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) :is(.ap
   transform: none !important;
 }
 
-html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) :is(.app-dialog-inset, .app-dialog-scroll)::before,
-html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) :is(.app-dialog-inset, .app-dialog-scroll)::after {
+html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) .app-dialog-inset::before,
+html[data-app-theme] .xmatrix-app :is(.app-dialog-panel, .app-form-page) .app-dialog-inset::after {
   content: none !important;
   display: none !important;
 }
