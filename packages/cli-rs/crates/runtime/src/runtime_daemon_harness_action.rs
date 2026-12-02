@@ -17,8 +17,8 @@ use xmatrix_cli_core::machine_daemon_connection::{
 use xmatrix_cli_core::quota_access;
 
 use crate::runtime_daemon_harness_inventory::{
-    harness_command, inventory, probe, read_latest_version, resolve_launcher,
-    resolve_recipe_program,
+    LatestRead, harness_command, inventory, probe, read_latest_release, read_latest_version,
+    resolve_launcher, resolve_recipe_program,
 };
 use crate::runtime_daemon_harness_policy::{
     HarnessPolicy, daemon_runs_updates, schedules_updates, set_json_control,
@@ -776,8 +776,17 @@ pub(crate) async fn release(preset_id: &str, harness_busy: bool) -> HarnessActio
     };
     let latest = match &management.latest {
         None => None,
-        Some(_) => match read_latest_version(preset).await {
-            None => {
+        Some(_) => match read_latest_release(preset).await {
+            LatestRead::Ready(version) => Some(version),
+            LatestRead::PendingPlatformPackage => {
+                let mut pending = with_tail(
+                    result(&preset.id, action, HarnessActionStatus::Succeeded),
+                    "waiting for this platform's package to publish",
+                );
+                pending.item = probed_item(preset).await;
+                return pending;
+            }
+            LatestRead::Unavailable => {
                 let mut failed = with_tail(
                     result(&preset.id, action, HarnessActionStatus::Failed),
                     "the registry did not answer",
@@ -785,12 +794,27 @@ pub(crate) async fn release(preset_id: &str, harness_busy: bool) -> HarnessActio
                 failed.item = probed_item(preset).await;
                 return failed;
             }
-            latest => latest,
         },
     };
     let mut outcome = apply_release(preset, management, latest.as_deref(), harness_busy).await;
     outcome.item = probed_item(preset).await;
     outcome
+}
+
+fn should_apply_release(
+    owned: bool,
+    installed: bool,
+    version: Option<&str>,
+    probe_status: &str,
+    latest: Option<&str>,
+) -> bool {
+    if !owned || !installed {
+        return false;
+    }
+    if version.is_none() {
+        return probe_status == "failed";
+    }
+    latest.is_none_or(|latest| version != Some(latest))
 }
 
 async fn apply_release(
@@ -801,12 +825,15 @@ async fn apply_release(
 ) -> HarnessActionResult {
     let action = HarnessAction::Release;
     let policy = HarnessPolicy::load();
-    let installed = probe(preset, &policy).await.version;
+    let probed = probe(preset, &policy).await;
     let owned = daemon_runs_updates(preset, &policy) && resolve_launcher(preset).is_some();
-    if !owned
-        || installed.is_none()
-        || latest.is_some_and(|latest| installed.as_deref() == Some(latest))
-    {
+    if !should_apply_release(
+        owned,
+        probed.installed,
+        probed.version.as_deref(),
+        probed.probe_status,
+        latest,
+    ) {
         return result(&preset.id, action, HarnessActionStatus::Succeeded);
     }
     let Some(recipe) = management.update.current() else {
@@ -825,6 +852,7 @@ async fn apply_release(
         );
     };
     let update = run_recipe(&preset.id, HarnessAction::Update, recipe, ACTION_TIMEOUT).await;
+    let update = verify_launcher(preset, recipe, update).await;
     eprintln!(
         "Automatic {} update {:?} (exit {:?})",
         preset.id, update.status, update.exit_code
@@ -1089,6 +1117,67 @@ mod tests {
         assert!(matches!(
             platform,
             None | Some("linux" | "macos" | "windows")
+        ));
+    }
+
+    #[test]
+    fn automatic_release_repairs_failed_install_without_looping_on_unrecognized_probes() {
+        assert!(should_apply_release(
+            true,
+            true,
+            Some("0.172.0"),
+            "ok",
+            Some("0.173.0")
+        ));
+        assert!(!should_apply_release(
+            true,
+            true,
+            Some("0.173.0"),
+            "ok",
+            Some("0.173.0")
+        ));
+        assert!(should_apply_release(
+            true,
+            true,
+            Some("0.173.0"),
+            "ok",
+            None
+        ));
+        // A broken install (e.g. missing optional platform binary) has no version and probe_status == "failed".
+        assert!(should_apply_release(
+            true,
+            true,
+            None,
+            "failed",
+            Some("0.173.0")
+        ));
+        assert!(!should_apply_release(
+            true,
+            true,
+            None,
+            "unrecognized",
+            Some("0.173.0")
+        ));
+        assert!(!should_apply_release(
+            true,
+            true,
+            None,
+            "timeout",
+            Some("0.173.0")
+        ));
+        assert!(!should_apply_release(
+            true,
+            false,
+            None,
+            "failed",
+            Some("0.173.0")
+        ));
+        assert!(!should_apply_release(
+            false,
+            true,
+            None,
+            "failed",
+            Some("0.173.0")
         ));
     }
 }
