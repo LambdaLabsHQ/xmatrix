@@ -157,6 +157,7 @@ import {
   reactToChannelMessage,
   rebornBodyForMessageSender,
   recallChannelMessage,
+  undoChannelMessage,
   registerWorkspace,
   replaceBrowserPath,
   replaceChannel,
@@ -340,6 +341,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   const handleTimelineRecall = useStableCallback((message: TimelineItem) => {
     void recallMessage(message);
+  });
+
+  const handleTimelineUndoBlock = useStableCallback(async (
+    message: TimelineItem,
+    options?: { targetRevision?: number; expectedEntityVersion?: number },
+  ) => {
+    await undoBlockMessage(message, options);
   });
 
   const handleTimelineUnsentAction = useStableCallback((message: TimelineItem, action: UnsentMessageAction) => {
@@ -3265,6 +3273,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     await changeMessageInSelectedChannel(message, recallChannelMessage);
   }
 
+  async function undoBlockMessage(
+    message: TimelineItem,
+    options?: { targetRevision?: number; expectedEntityVersion?: number },
+  ) {
+    const channel = s.selectedChannel;
+    if (!s.token || !channel || !message.messageId || message.isEvent) return;
+    const updatedMessage = await undoChannelMessage(s.token, channel.id, message.messageId, options);
+    mergeAndRememberChannelHistory(channel.id, [updatedMessage]);
+    setHistoryError(null);
+  }
+
   const desktopPlatform = s.desktopContext?.platform || s.desktopBridge?.platform;
   const isMacDesktop = desktopPlatform === "darwin";
   // The window frame the page draws into: macOS insets its traffic lights,
@@ -3286,6 +3305,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
+    handleTimelineUndoBlock,
     handleTimelineUnsentAction,
     handleTimelineReply,
     handleTimelineWriteHere,
