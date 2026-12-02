@@ -909,3 +909,61 @@ test("Instance quota persistence uses its Run binding and leaves no per-Instance
   assert.deepEqual(JSON.parse(write.values[1]), { model: "m", usage: { totalTokens: 7, contextUsedTokens: 3 } });
   assert.equal(write.values[4], "owner");
 });
+
+// HUB-FD: recordInstancePresentation hit 55P03 lock timeout on runtime_instance_presentation_v6
+// with no lock-timeout replay; its database-only write must replay once on 55P03 (and bound at 2
+// attempts), never replay non-55P03 answered errors, and run its quota-binding read as single_read.
+test("recordInstancePresentation replays once on 55P03 lock timeout and uses single_read for quota binding (HUB-FD)", async () => {
+  const input = {
+    requestId: "pres-retry",
+    actorUserId: "owner",
+    spaceId: "space-1",
+    instanceId: "instance-1",
+    at: new Date().toISOString(),
+    presentation: { model: "m", usage: { totalTokens: 7 } },
+  };
+  let attempts = 0;
+  const recovering = database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+      return [{ instance_id: "instance-1", run_id: "bound-run" }];
+    }
+    if (query.name === "runtime_instance_quota_binding_v1") {
+      return [{ owner_user_id: "owner", machine_id: "bound-machine", harness: "claude" }];
+    }
+    return [];
+  });
+  const ok = await new PostgresRuntimeRepository(recovering).recordInstancePresentation(input);
+  assert.equal(ok.recorded, true);
+  assert.equal(attempts, 2);
+  const quotaContext = recovering.calls.find(entry => entry.context?.operation === "runtime.instance.quota-binding")?.context;
+  assert.equal(quotaContext?.statement, "single_read");
+
+  let exhaustedAttempts = 0;
+  const exhausted = database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      exhaustedAttempts += 1;
+      throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
+    }
+    return [];
+  });
+  await assert.rejects(() => new PostgresRuntimeRepository(exhausted).recordInstancePresentation(input),
+    error => error.code === "55P03");
+  assert.equal(exhaustedAttempts, 2, "55P03 replay is bounded to one retry");
+
+  let rejectedAttempts = 0;
+  const answered = database(query => {
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name === "runtime_instance_presentation_v6") {
+      rejectedAttempts += 1;
+      throw Object.assign(new Error("check violation"), { code: "23514" });
+    }
+    return [];
+  });
+  await assert.rejects(() => new PostgresRuntimeRepository(answered).recordInstancePresentation(input),
+    error => error.code === "23514");
+  assert.equal(rejectedAttempts, 1, "answered non-55P03 errors are never replayed");
+});

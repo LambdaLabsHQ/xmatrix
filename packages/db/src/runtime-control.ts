@@ -752,7 +752,9 @@ export class PostgresRuntimeRepository {
     const { presenceVersion: _version, presenceSequence: _sequence, ...rest } = reported ?? {};
     const presentation = reported === null ? null : rest;
     const placement = await this.spaces.resolve(requestId, "runtime.instance.presentation", spaceId);
-    const written = await this.spaces.transaction(requestId, "runtime.instance.presentation", placement, async (tx) => {
+    // HUB-FD: 55P03 aborts this database-only write before COMMIT and releases
+    // the Instance row lock, so one fresh session may run it again.
+    const written = await retryBeforeCommit(() => this.spaces.transaction(requestId, "runtime.instance.presentation", placement, async (tx) => {
       const rows = await tx.query<QueryResultRow>({
         name: "runtime_instance_presentation_v6",
         // Hibernation omits the runtime catalogs from live presentation.
@@ -783,10 +785,10 @@ export class PostgresRuntimeRepository {
         ? (await loadAgentInstanceRecordsById(tx, spaceId, [String(rows[0].channel_id)], [instanceId])).records[0]
         : undefined;
       return { rows, record };
-    });
+    }), { lockTimeout: true });
     const { rows, record } = written;
     const binding = rows[0] && input.presentation?.usage ? await this.database.transaction({
-      requestId, operation: "runtime.instance.quota-binding",
+      requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
       placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
     }, tx => tx.query<QueryResultRow>({ name: "runtime_instance_quota_binding_v1", text: `SELECT
         b.owner_user_id,b.machine_id,b.harness FROM data.run_agent_registrations b
