@@ -419,9 +419,14 @@ async function productionStateOf(tag, token) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
     if (attempt) await new Promise((resolve) => setTimeout(resolve, 5_000));
     if (Date.now() >= deadline) break;
+    // Query unfiltered workflow runs with cache-busting instead of `?branch=` /
+    // `?event=`: GitHub's secondary filter index can lag 20-30+ minutes for
+    // freshly dispatched tag runs while the unfiltered runs list is immediate.
     const { workflow_runs: runs } = await api(
-      `/actions/workflows/production-release.yml/runs?branch=${encodeURIComponent(tag)}&event=workflow_dispatch&per_page=20`, token);
-    const latest = [...runs].sort((left, right) => right.id - left.id)[0];
+      `/actions/workflows/production-release.yml/runs?per_page=100&_xmatrix_read=${randomUUID()}`, token);
+    const matching = runs.filter((run) =>
+      (!run.head_branch || run.head_branch === tag) && (!run.event || run.event === "workflow_dispatch"));
+    const latest = [...matching].sort((left, right) => right.id - left.id)[0];
     if (!latest) continue;
     if (latest.status !== "completed") return "active";
     return latest.conclusion === "success" ? "success" : "failed";
@@ -446,8 +451,9 @@ async function activeReleases(root, token) {
   let runs;
   try {
     ({ workflow_runs: runs } = await api(
-      fresh("/actions/workflows/production-release.yml/runs?event=workflow_dispatch&per_page=20"), token));
-    runs = await Promise.all(runs.filter((run) => run.status !== "completed")
+      fresh("/actions/workflows/production-release.yml/runs?per_page=20"), token));
+    runs = await Promise.all(runs
+      .filter((run) => run.status !== "completed" && (!run.event || run.event === "workflow_dispatch"))
       .map((run) => api(fresh(`/actions/runs/${run.id}`), token)));
   } catch (error) {
     console.log(`::warning::Active releases could not be listed (${error.message}); no intent is deferred.`);
