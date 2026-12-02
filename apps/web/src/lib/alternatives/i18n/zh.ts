@@ -3,11 +3,8 @@ import type { AlternativeLocaleCopy, AlternativeSlug } from "../types";
 export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLocaleCopy>> = {
   raft: {
     alsoKnownAs: "原名 Slock",
-    verifiedDate: "2026 年 11 月 22 日",
-    metaTitle: "Raft 替代方案 (2026)：Raft vs xMatrix",
     metaDescription:
       "正在寻找 Raft (Slock) 替代方案或平替？对比 Raft vs xMatrix：用持续更新的活页面替代沉底聊天与已下线的 Wiki Agent，支持 34 种编程智能体与 40+ 个受控应用。",
-    eyebrow: "Raft 替代方案 · Raft vs xMatrix",
     headline: "Raft vs xMatrix",
     lead: "Raft 把编程智能体当作群聊成员，并在 2026 年 9 月下线了 Wiki Agent。xMatrix 同样提供人与 34 种编程智能体共享的协作频道，智能体还会把完成的工作记录进全队共读的活页面，并按应用权限接入 40+ 个已连接应用。",
     productCaption:
@@ -107,11 +104,8 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   lody: {
-    verifiedDate: "2026 年 11 月 22 日",
-    metaTitle: "Lody 替代方案 (2026)：Lody vs xMatrix",
     metaDescription:
       "对比 Lody 替代方案？告别单会话 worktree 孤岛与守护进程断连，迁往 xMatrix 的多人共享频道、活页面、Space 密钥与事件驱动 Norn 程序。",
-    eyebrow: "Lody 替代方案 · Lody vs xMatrix",
     headline: "Lody vs xMatrix",
     lead: "Lody 围绕孤立的“单会话单 worktree”线程组织工作，并通过闭源云中继同步。xMatrix 将团队成员与 34 种编程智能体汇聚到同一个共享频道，由智能体随工作落地保持活页面最新，并配备 Space 密钥与事件驱动的 Norn 程序。",
     productCaption:
@@ -211,11 +205,8 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   multica: {
-    verifiedDate: "2026 年 11 月 22 日",
-    metaTitle: "Multica 替代方案 (2026)：Multica vs xMatrix",
     metaDescription:
       "正在评估 Multica 替代方案或寻找类似 Multica 的平替工具？告别无头工单运行、静默丢弃 bypassPermissions 限制 (#9559) 与明文环境变量，升级到 xMatrix 实时频道、活页面与 Space 密钥。",
-    eyebrow: "Multica 替代方案 · Multica vs xMatrix",
     headline: "Multica vs xMatrix",
     lead: "Multica 迫使每项智能体任务都变成默认开启 bypassPermissions 的无头看板工单，且没有活页面文档层。xMatrix 让团队成员与 34 种编程智能体在频道中实时协作（也可以用 xmatrix claude 在你自己的终端里启动 Claude Code，作为频道成员加入），由智能体持续更新活页面，并以 Space 密钥统一管控 40+ 个外部应用。",
     productCaption:
@@ -316,7 +307,6 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   paradev: {
     alsoKnownAs: "原名 Superset",
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "Paradev / Superset 替代方案 (2026)：对比 xMatrix",
     metaDescription:
       "寻找 Paradev (Superset) 平替或替代品？在 macOS、Windows、Linux 和 Android 上以 $10/席运行编程智能体团队，配共享频道、活页面与 40+ 个应用审批。",
@@ -420,7 +410,6 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   conductor: {
-    verifiedDate: "2026 年 11 月 22 日",
     statusNote: "已于 2026 年 11 月被 Meta 收购——Conductor Cloud 已于 2026 年 11 月 20 日正式关停。",
     metaTitle: "Conductor 替代方案：Meta 关停云端后迁往 xMatrix (2026)",
     metaDescription:
@@ -525,10 +514,8 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   orca: {
     verifiedDate: "2026 年 11 月 30 日",
-    metaTitle: "Orca 替代方案 (2026)：Orca vs xMatrix",
     metaDescription:
       "对比 Orca 替代方案？Orca Bots 只能在同一个人的多台电脑间共享群组房间；xMatrix 让同事、34 种编程智能体、Space 密钥和活页面同处一个频道。",
-    eyebrow: "Orca 替代方案 · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
     lead: "Orca 是一款热门的开源 ADE，擅长把单条提示词扇出到多个并行 worktree；它的 Orca Bots 测试版让一个人的多个 Bot 跨自己已配对的电脑共处群组房间。把 Bot 分享给同事仍在开发中，每个 Bot 的记忆也只属于它自己。xMatrix 已经让同事和 34 种编程智能体同处一个频道，为每项任务路由最合适的一位，并持续为全队更新活页面。",
     productCaption:
@@ -629,7 +616,6 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   lobehub: {
     alsoKnownAs: "原名 LobeChat",
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "LobeHub / LobeChat 替代方案 (2026)：对比 xMatrix",
     metaDescription:
       "寻找 LobeHub 或 LobeChat 替代方案？摆脱积分转售加价、2.0 PostgreSQL/S3 部署门槛与 RAG 切片污染，用 xMatrix 协调你自己的本地编程智能体与活页面。",
@@ -733,11 +719,8 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   cumora: {
-    verifiedDate: "2026 年 11 月 22 日",
-    metaTitle: "Cumora 替代方案 (2026)：Cumora vs xMatrix",
     metaDescription:
       "对比 Cumora (yetone/cumora) 替代方案？让编程智能体直接在你的真实本地仓库工作，告别离线沙箱拦截 (#350)、bwrap 报错与邀请制预览。",
-    eyebrow: "Cumora 替代方案 · Cumora vs xMatrix",
     headline: "Cumora vs xMatrix",
     lead: "Cumora 把人格化智能体引入了团队群聊，但将本地 BYOA 运行锁在脱离真实工作目录的离线沙箱里，频繁遭遇 Bubblewrap 和 CDN 拉取报错 (#350)，且仍处于邀请制预览阶段。xMatrix 直接在你的代码仓库中运行 34 种编程智能体，并通过 40+ 个受控连接器与活页面持续交付。",
     productCaption:
@@ -835,11 +818,8 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "t3-code": {
-    verifiedDate: "2026 年 11 月 22 日",
-    metaTitle: "T3 Code 替代方案 (2026)：T3 Code vs xMatrix",
     metaDescription:
       "正在找 T3 Code 替代品或类似 T3 Code 的团队平替工具？一次性补齐真实成员身份、共享频道 (#27974)、项目活页面 (#15858)、Space 密钥与跨服务商接力 (#15846)。",
-    eyebrow: "T3 Code 替代方案 · T3 Code vs xMatrix",
     headline: "T3 Code vs xMatrix",
     lead: "T3 Code 是一款出色的免费单人编码工作台，但每个环境只绑定单一账号、缺少共享项目活页面，且额度用完后线程停在 Limited，只能等重置或手动换一家。xMatrix 为团队提供共享频道、活页面、Space 密钥，并在你的所有机器上原生运行 34 种编程智能体。",
     productCaption:
@@ -939,11 +919,8 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   herdr: {
-    verifiedDate: "2026 年 11 月 22 日",
-    metaTitle: "herdr 替代方案 (2026)：herdr vs xMatrix",
     metaDescription:
       "正在评估 herdr (herdr-core) 替代方案？在 xMatrix 中即刻获得内置认证、团队权限、无需候补名单的跨设备中继、按应用审批与活页面。",
-    eyebrow: "herdr 替代方案 · herdr vs xMatrix",
     headline: "herdr vs xMatrix",
     lead: "herdr 从广受喜爱的 Rust TUI 终端复用器演变为 herdr-core 与原生客户端，带来破坏性协议变更与社区对 GUI 锁定的反弹，同时仍缺少多用户认证、审批、密钥与已上线的云中继。xMatrix 今天就能给你完整的受控协作层。",
     productCaption:
@@ -1040,11 +1017,9 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   seedmux: {
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "Seedmux 替代方案 (2026)：跨系统团队与移动端管控",
     metaDescription:
       "正在寻找 Seedmux 替代方案？告别 macOS + iPhone 生态锁定、闭源二进制与手机端默认 YOLO 模式，在 macOS、Windows、Linux、Android 与 iOS 上全面运行 xMatrix。",
-    eyebrow: "Seedmux 替代方案 · Seedmux vs xMatrix",
     headline: "Seedmux vs xMatrix",
     lead: "Seedmux 将精致的 Ghostty + tmux macOS 终端与 iPhone 伴侣应用结合在一起，但它闭源、仅限 Mac、面向单人，且手机端发起的会话默认开启 YOLO 模式。xMatrix 将跨系统多机协作、真实团队 Space 与活页面带到 macOS、Windows、Linux、Android 和 iOS。",
     productCaption:
@@ -1144,7 +1119,6 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   linear: {
     alsoKnownAs: "Linear Coding Sessions 与 Loops",
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "Linear Agents 替代方案 (2026)：本地机器与实时频道",
     metaDescription:
       "正在对比 Linear Agents 替代方案或平替？摆脱 12 个月过期的预付沙箱余额、纯云端工单执行与企业版专属审计日志，用 xMatrix 在本地机器运行实时频道与活页面。",
@@ -1249,7 +1223,6 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   notion: {
     alsoKnownAs: "Notion AI 与 External Agents",
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "Notion Custom Agents 替代方案 (2026) — xMatrix",
     metaDescription:
       "寻找 Notion Custom Agents 平替或替代品？告别 $20–$24 Business 门槛、三套积分钱包、消耗创建者个人额度导致中断以及移动端限制，换用 xMatrix 活页面。",
@@ -1353,11 +1326,9 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   "slack-code": {
     alsoKnownAs: "Slack Code API",
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "Slack Code 替代方案 (2026)：告别 15 条 API 限流",
     metaDescription:
       "寻找 Slack Code 替代方案？告别 Slack 对自定义应用每分钟 1 次、每次 15 条历史消息的严苛限流、免费版 90 天限制与运行时缺失，改用 xMatrix。",
-    eyebrow: "Slack Code 替代方案 · Slack Code vs xMatrix",
     headline: "Slack Code vs xMatrix",
     lead: "Slack Code API 在 Slack 里增加了任务频道与 diff 预览，但 Slack 本质仍是聊天外壳——没有智能体运行时、没有活页面，还对非 Marketplace 应用祭出极严苛的 API 限流（历史接口每分钟 1 次、每次最多 15 条消息）。你可以通过 xMatrix 的原生 Slack 连接器继续联动 Slack，同时在自有机器上运行 34 种编程智能体并把决策沉淀在活页面。",
     productCaption:
@@ -1456,11 +1427,9 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "nowledge-mem": {
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "Nowledge Mem 替代方案 (2026)：对比 xMatrix",
     metaDescription:
       "对比 Nowledge Mem 替代方案？别再只从旧聊天里被动猜测记忆碎片——在 xMatrix 中跨机运行编程智能体并实时维护权威活页面。",
-    eyebrow: "Nowledge Mem 替代方案 · Nowledge Mem vs xMatrix",
     headline: "Nowledge Mem vs xMatrix",
     lead: "Nowledge Mem 打造了一套精巧的跨工具本地图谱/向量记忆层，但它本质上是被动记忆库——只能从旧聊天里猜测事实，无法运行编程智能体或管控外部工具，且团队工作区仍处于私密内测阶段。在 xMatrix 中，亲手交付工作的运行会直接写就全队今日即可共享的权威活页面。",
     productCaption:
@@ -1560,7 +1529,6 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   everos: {
     alsoKnownAs: "EverMind / EverMemOS",
-    verifiedDate: "2026 年 11 月 22 日",
     metaTitle: "EverOS (EverMemOS) 替代方案 (2026)：对比 xMatrix",
     metaDescription:
       "寻找 EverOS 或 EverMemOS 替代方案？摆脱单机 SQLite 目录锁、持续后台记忆抽取 Token 账单与团队同步缺失，迁往 xMatrix 频道与活页面。",
@@ -1663,11 +1631,8 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   youmind: {
-    verifiedDate: "2026 年 11 月 22 日",
-    metaTitle: "YouMind 替代方案 (2026)：YouMind vs xMatrix",
     metaDescription:
       "对比 YouMind 替代方案？告别 $20–$200/月单人积分档以及 Android 与团队协作缺口，用 $10/席的 xMatrix 实现多人编码频道、本地仓库运行与活页面。",
-    eyebrow: "YouMind 替代方案 · YouMind vs xMatrix",
     headline: "YouMind vs xMatrix",
     lead: "YouMind 是一款精致的单人创作工作室，擅长把视频、播客和网页资料提炼成幻灯片与文章（$20–$200/月积分档），但它缺少原生团队协作、没有 Android 应用，对 GitHub/Linear 也仅限于桥接上下文而非运行本地编程智能体。xMatrix 在一个多人 Space 里打通代码、研究与运营。",
     productCaption:
@@ -1765,7 +1730,6 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   jules: {
-    verifiedDate: "2026 年 11 月 22 日",
     statusNote: "Google Jules 已于 2026 年 11 月 11 日进入只读模式，并将于 2026 年 12 月 31 日彻底关停。",
     metaTitle: "Google Jules 替代方案 (2026 年底关停迁移) — xMatrix",
     metaDescription:

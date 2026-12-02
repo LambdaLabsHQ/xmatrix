@@ -1,11 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-
-const compiled = compileTsModules(__dirname, ["agent-quota-usage"]);
-const { agentBalanceReadings, agentUsageReadings, agentUsageGlance, formatResetIn } = compiled.exports;
-
-test.after(compiled.dispose);
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { agentBalanceReadings, agentUsageReadings, agentUsageGlance, formatResetIn } = require("./agent-quota-usage.ts");
 
 const now = Date.parse("2026-09-29T12:00:00Z");
 const at = (minutes) => new Date(now + minutes * 60_000).toISOString();

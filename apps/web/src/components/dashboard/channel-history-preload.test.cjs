@@ -1,9 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-const compiled = compileTsModules(__dirname, ["channel-history-preload"]);
-const { ChannelHistoryPreload } = compiled.exports;
-test.after(compiled.dispose);
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { ChannelHistoryPreload } = require("./channel-history-preload.ts");
 
 test("route metadata and history share an in-flight read, consumed once", async () => {
   const preload = new ChannelHistoryPreload();

@@ -16,6 +16,21 @@ export const FOOTER_ALTERNATIVE_SLUGS: readonly AlternativeSlug[] = [
   "cumora",
 ];
 
+const same = (label: string, href: string): readonly (readonly AlternativeSource[])[] => {
+  const source = [{ label, href }] as const;
+  return [source, source, source];
+};
+
+const gh = (repo: string, label = `GitHub · ${repo}`): AlternativeSource => ({
+  label,
+  href: `https://github.com/${repo}`,
+});
+
+const t3Discussion = (id: number, full = false): AlternativeSource => ({
+  label: full ? `GitHub Discussion · t3code#${id}` : `t3code#${id}`,
+  href: `https://github.com/pingdotgg/t3code/discussions/${id}`,
+});
+
 /**
  * Verified official docs, pricing pages, changelogs, GitHub issues, and GitHub
  * Discussions backing each competitor's three pain points (checked 2026-11-22).
@@ -30,100 +45,50 @@ export const alternativePainPointSources: Readonly<
   ],
   lody: [
     [{ label: "Lody Docs", href: "https://lody.ai/docs/" }],
-    [{ label: "GitHub · LodyAI/Lody#507", href: "https://github.com/LodyAI/Lody/issues/507" }],
+    [gh("LodyAI/Lody/issues/507", "GitHub · LodyAI/Lody#507")],
     [{ label: "Lody Docs", href: "https://lody.ai/docs/" }],
   ],
   multica: [
-    [{ label: "GitHub · multica-ai/multica#9559", href: "https://github.com/multica-ai/multica/issues/9559" }],
-    [{ label: "GitHub · multica-ai/multica", href: "https://github.com/multica-ai/multica" }],
-    [{ label: "GitHub · multica-ai/multica#838", href: "https://github.com/multica-ai/multica/issues/838" }],
+    [gh("multica-ai/multica/issues/9559", "GitHub · multica-ai/multica#9559")],
+    [gh("multica-ai/multica")],
+    [gh("multica-ai/multica/issues/838", "GitHub · multica-ai/multica#838")],
   ],
   paradev: [
     [{ label: "Paradev Pricing", href: "https://paradev.com/pricing" }],
-    [{ label: "GitHub · ParadevAI/Paradev", href: "https://github.com/ParadevAI/Paradev" }],
+    [gh("ParadevAI/Paradev")],
     [{ label: "Paradev Pricing", href: "https://paradev.com/pricing" }],
   ],
-  conductor: [
-    [{ label: "Conductor", href: "https://www.conductor.build/" }],
-    [{ label: "Conductor", href: "https://www.conductor.build/" }],
-    [{ label: "Conductor", href: "https://www.conductor.build/" }],
-  ],
+  conductor: same("Conductor", "https://www.conductor.build/"),
   orca: [
     [
       { label: "Orca v1.4.271 release notes", href: "https://github.com/stablyai/orca/releases/tag/v1.4.271" },
-      { label: "GitHub · stablyai/orca#48256", href: "https://github.com/stablyai/orca/pull/48256" },
+      gh("stablyai/orca/pull/48256", "GitHub · stablyai/orca#48256"),
     ],
-    [{ label: "GitHub · stablyai/orca#26498", href: "https://github.com/stablyai/orca/issues/26498" }],
+    [gh("stablyai/orca/issues/26498", "GitHub · stablyai/orca#26498")],
     [{ label: "Orca v1.4.271 release notes", href: "https://github.com/stablyai/orca/releases/tag/v1.4.271" }],
   ],
-  lobehub: [
-    [{ label: "GitHub · lobehub/lobehub", href: "https://github.com/lobehub/lobehub" }],
-    [{ label: "GitHub · lobehub/lobehub", href: "https://github.com/lobehub/lobehub" }],
-    [{ label: "GitHub · lobehub/lobehub", href: "https://github.com/lobehub/lobehub" }],
-  ],
+  lobehub: same("GitHub · lobehub/lobehub", "https://github.com/lobehub/lobehub"),
   cumora: [
-    [{ label: "GitHub · yetone/cumora#350", href: "https://github.com/yetone/cumora/issues/350" }],
-    [{ label: "GitHub · yetone/cumora", href: "https://github.com/yetone/cumora" }],
-    [{ label: "GitHub · yetone/cumora", href: "https://github.com/yetone/cumora" }],
+    [gh("yetone/cumora/issues/350", "GitHub · yetone/cumora#350")],
+    [gh("yetone/cumora")],
+    [gh("yetone/cumora")],
   ],
   "t3-code": [
-    [
-      { label: "GitHub Discussion · t3code#27974", href: "https://github.com/pingdotgg/t3code/discussions/27974" },
-      { label: "t3code#12283", href: "https://github.com/pingdotgg/t3code/discussions/12283" },
-      { label: "t3code#27708", href: "https://github.com/pingdotgg/t3code/discussions/27708" },
-    ],
-    [
-      { label: "GitHub Discussion · t3code#15846", href: "https://github.com/pingdotgg/t3code/discussions/15846" },
-      { label: "t3code#24453", href: "https://github.com/pingdotgg/t3code/discussions/24453" },
-      { label: "t3code#18949", href: "https://github.com/pingdotgg/t3code/discussions/18949" },
-    ],
-    [
-      { label: "GitHub Discussion · t3code#15858", href: "https://github.com/pingdotgg/t3code/discussions/15858" },
-    ],
+    [t3Discussion(27974, true), t3Discussion(12283), t3Discussion(27708)],
+    [t3Discussion(15846, true), t3Discussion(24453), t3Discussion(18949)],
+    [t3Discussion(15858, true)],
   ],
   herdr: [
-    [{ label: "GitHub · herdrdev/herdr", href: "https://github.com/herdrdev/herdr" }],
+    [gh("herdrdev/herdr")],
     [{ label: "Herdr", href: "https://herdr.dev/" }],
-    [{ label: "GitHub · herdrdev/herdr", href: "https://github.com/herdrdev/herdr" }],
+    [gh("herdrdev/herdr")],
   ],
-  seedmux: [
-    [{ label: "Seedmux", href: "https://seedmux.com/" }],
-    [{ label: "Seedmux", href: "https://seedmux.com/" }],
-    [{ label: "Seedmux", href: "https://seedmux.com/" }],
-  ],
-  linear: [
-    [{ label: "Linear Agents Docs", href: "https://linear.app/docs/agents-in-linear" }],
-    [{ label: "Linear Agents Docs", href: "https://linear.app/docs/agents-in-linear" }],
-    [{ label: "Linear Agents Docs", href: "https://linear.app/docs/agents-in-linear" }],
-  ],
-  notion: [
-    [{ label: "Notion Releases", href: "https://www.notion.com/releases" }],
-    [{ label: "Notion Releases", href: "https://www.notion.com/releases" }],
-    [{ label: "Notion Releases", href: "https://www.notion.com/releases" }],
-  ],
-  "slack-code": [
-    [{ label: "Slack Code API", href: "https://slack.com/blog/developers/slack-code-api" }],
-    [{ label: "Slack Code API", href: "https://slack.com/blog/developers/slack-code-api" }],
-    [{ label: "Slack Code API", href: "https://slack.com/blog/developers/slack-code-api" }],
-  ],
-  "nowledge-mem": [
-    [{ label: "Nowledge Mem Docs", href: "https://mem.nowledge.co/docs" }],
-    [{ label: "Nowledge Mem Docs", href: "https://mem.nowledge.co/docs" }],
-    [{ label: "Nowledge Mem Docs", href: "https://mem.nowledge.co/docs" }],
-  ],
-  everos: [
-    [{ label: "GitHub · EverMind-AI/EverOS", href: "https://github.com/EverMind-AI/EverOS" }],
-    [{ label: "GitHub · EverMind-AI/EverOS", href: "https://github.com/EverMind-AI/EverOS" }],
-    [{ label: "GitHub · EverMind-AI/EverOS", href: "https://github.com/EverMind-AI/EverOS" }],
-  ],
-  youmind: [
-    [{ label: "YouMind Pricing", href: "https://youmind.com/pricing" }],
-    [{ label: "YouMind Pricing", href: "https://youmind.com/pricing" }],
-    [{ label: "YouMind Pricing", href: "https://youmind.com/pricing" }],
-  ],
-  jules: [
-    [{ label: "Google Jules Changelog", href: "https://jules.google/docs/changelog/#jules-turndown" }],
-    [{ label: "Google Jules Changelog", href: "https://jules.google/docs/changelog/#jules-turndown" }],
-    [{ label: "Google Jules Changelog", href: "https://jules.google/docs/changelog/#jules-turndown" }],
-  ],
+  seedmux: same("Seedmux", "https://seedmux.com/"),
+  linear: same("Linear Agents Docs", "https://linear.app/docs/agents-in-linear"),
+  notion: same("Notion Releases", "https://www.notion.com/releases"),
+  "slack-code": same("Slack Code API", "https://slack.com/blog/developers/slack-code-api"),
+  "nowledge-mem": same("Nowledge Mem Docs", "https://mem.nowledge.co/docs"),
+  everos: same("GitHub · EverMind-AI/EverOS", "https://github.com/EverMind-AI/EverOS"),
+  youmind: same("YouMind Pricing", "https://youmind.com/pricing"),
+  jules: same("Google Jules Changelog", "https://jules.google/docs/changelog/#jules-turndown"),
 };

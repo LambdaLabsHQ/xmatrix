@@ -1,6 +1,7 @@
 "use client";
 import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName } from "@xmatrix/protocol";
 import { isExtensionCompanion } from "@/lib/extension-embed";
+import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 import type { UnsentMessageAction } from "./message-unsent-notice";
 import { loadImage as loadImageForClipboard, canvasToBlob as canvasToBlobForClipboard } from "./image-canvas";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE, glideTimelineLanding, timelineLayoutMoved } from "./timeline-send-rise";
@@ -96,23 +97,17 @@ export let inMemoryRelayClientProfileId: string | undefined;
 export function browserRelayClientProfileId(): string {
   if (inMemoryRelayClientProfileId) return inMemoryRelayClientProfileId;
   if (typeof window === "undefined") throw new Error("browser profile is unavailable");
+  const existing = readScopedStorage(RELAY_CLIENT_PROFILE_STORAGE_KEY);
+  if (existing && /^browser-profile:[a-f0-9]{32}$/u.test(existing)) {
+    inMemoryRelayClientProfileId = existing;
+    return existing;
+  }
   const bytes = new Uint8Array(16);
   window.crypto.getRandomValues(bytes);
-  const create = () => `browser-profile:${lowercaseHex(bytes)}`;
-  try {
-    const existing = window.localStorage.getItem(RELAY_CLIENT_PROFILE_STORAGE_KEY);
-    if (existing && /^browser-profile:[a-f0-9]{32}$/u.test(existing)) {
-      inMemoryRelayClientProfileId = existing;
-      return existing;
-    }
-    const created = create();
-    window.localStorage.setItem(RELAY_CLIENT_PROFILE_STORAGE_KEY, created);
-    inMemoryRelayClientProfileId = created;
-    return created;
-  } catch {
-    inMemoryRelayClientProfileId = create();
-    return inMemoryRelayClientProfileId;
-  }
+  const created = `browser-profile:${lowercaseHex(bytes)}`;
+  writeScopedStorage(RELAY_CLIENT_PROFILE_STORAGE_KEY, created);
+  inMemoryRelayClientProfileId = created;
+  return created;
 }
 
 /** Names this browser profile's durable tail cache for one user of one Hub. */
@@ -131,12 +126,11 @@ export function clampDesktopSidebarWidth(value: number): number {
 }
 
 export function readStoredDesktopSidebarWidth(): number {
-  if (typeof window === "undefined") return DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX;
   // Read the raw string first. `Number(null)` and `Number("")` are both 0, and
   // 0 is finite, so coercing before the absent check sent every sidebar the
   // user had never dragged through the clamp and out at the *minimum* width.
   // The default was unreachable: only a stored value could ever produce it.
-  const stored = window.localStorage.getItem(DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY);
+  const stored = readScopedStorage(DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY);
   if (stored === null || stored.trim() === "") return DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX;
   const parsed = Number(stored);
   return Number.isFinite(parsed) ? clampDesktopSidebarWidth(parsed) : DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX;

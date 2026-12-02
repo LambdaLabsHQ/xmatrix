@@ -1,12 +1,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-
-const compiled = compileTsModules(__dirname, ["my-agents-registrations", "time-display"]);
-const { machineSwitch, registrationActions, registrationActivity, registrationSettingsMode, registrationSwitch,
-  registrationListed, registrationRowTitle, registrationStatus } = compiled.exports;
-
-test.after(compiled.dispose);
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { machineSwitch, registrationActions, registrationActivity, registrationModelChoices, registrationSettingsMode, registrationSwitch,
+  registrationListed, registrationRowTitle, registrationStatus } = require("./my-agents-registrations.ts");
 
 function registration(overrides = {}) {
   return {
@@ -165,7 +161,6 @@ test("quota status names exhausted windows and drops windows that have reset", (
 });
 
 test("the Default model menu lists the catalog, declared models and the saved value once each", () => {
-  const { registrationModelChoices } = compiled.exports;
   const catalog = [
     { model: "gpt-5.5", description: "Frontier", efforts: [] },
     { model: "gpt-5.5-mini", description: "", efforts: [] },

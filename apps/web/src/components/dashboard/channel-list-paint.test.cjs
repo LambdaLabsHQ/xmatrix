@@ -1,10 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-
-const compiled = compileTsModules(__dirname, ["channel-list-paint"]);
-const { channelRowsForPaint } = compiled.exports;
-test.after(compiled.dispose);
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { channelRowsForPaint } = require("./channel-list-paint.ts");
 
 test("painted rows stay until a loaded answer replaces them", () => {
   const live = [{ id: "live" }];

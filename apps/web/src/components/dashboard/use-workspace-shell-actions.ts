@@ -2439,6 +2439,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }
 
+  function setLifecycleError(message: string | null) {
+    setAgentsError(message);
+    setHistoryError(message);
+  }
+
   function stopAgentInstance(
     agentId: string,
     instance: SerializedAgentInstance,
@@ -2448,9 +2453,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const liveAgent = s.realtimeAgents.get(agentId);
     const body = agentInstanceStopBody(liveAgent, instance, agentLabel);
     if (!body) {
-      const message = "This instance has no channel address to stop.";
-      setAgentsError(message);
-      setHistoryError(message);
+      setLifecycleError("This instance has no channel address to stop.");
       return;
     }
     void sendLifecycleMention(body, instance.id, s.setStoppingAgentInstanceIds);
@@ -2461,16 +2464,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     body: string,
     instanceId: string,
     setBusy: Dispatch<SetStateAction<ReadonlySet<string>>>,
+    fallbackError: Parameters<typeof userErrorMessage>[1] = "Couldn't send the request to the Agent",
   ) {
     setBusy((busy) => withBusyInstance(busy, instanceId, true));
-    setAgentsError(null);
-    setHistoryError(null);
+    setLifecycleError(null);
     try {
       await sendChannelMessage({ body });
     } catch (err) {
-      const message = userErrorMessage(err, "Couldn't send the request to the Agent");
-      setAgentsError(message);
-      setHistoryError(message);
+      setLifecycleError(userErrorMessage(err, fallbackError));
     } finally {
       setBusy((busy) => withBusyInstance(busy, instanceId, false));
     }
@@ -2496,17 +2497,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const channelInstanceId = instance.channelInstanceId?.trim();
     if (!channelInstanceId || !/^[1-9]\d*$/.test(channelInstanceId)) {
-      const message = "This instance has no channel instance number to reborn.";
-      setAgentsError(message);
-      setHistoryError(message);
+      setLifecycleError("This instance has no channel instance number to reborn.");
       return;
     }
 
     const mentionName = lifecycleMentionName(agentId, agentLabel);
     if (!mentionName || mentionName.toLowerCase() === "xmatrix") {
-      const message = "This agent cannot be reborn from the work controls.";
-      setAgentsError(message);
-      setHistoryError(message);
+      setLifecycleError("This agent cannot be reborn from the work controls.");
       return;
     }
 
@@ -2526,9 +2523,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const channelInstanceId = instance.channelInstanceId?.trim();
     const mentionName = lifecycleMentionName(agentId, agentLabel);
     if (!channelInstanceId || !/^[1-9]\d*$/.test(channelInstanceId) || !mentionName || mentionName.toLowerCase() === "xmatrix") {
-      const message = "This instance cannot be handed off from the work controls.";
-      setAgentsError(message);
-      setHistoryError(message);
+      setLifecycleError("This instance cannot be handed off from the work controls.");
       return;
     }
 
@@ -2557,26 +2552,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       : undefined;
     const rebornBody = rebornBodyForMessageSender(message, instance?.rest || instance?.offlineReason ? undefined : instance?.status);
     if (!rebornBody) {
-      const error = "This message sender cannot be reborn.";
-      setAgentsError(error);
-      setHistoryError(error);
+      setLifecycleError("This message sender cannot be reborn.");
       return;
     }
 
     const busyKey = message.senderInstanceId || message.senderMention || message.messageId || message.author;
     if (lifecycleRequestInFlight(busyKey)) return;
-    setReborningAgentInstanceIds((busy) => withBusyInstance(busy, busyKey, true));
-    setAgentsError(null);
-    setHistoryError(null);
-    try {
-      await sendChannelMessage({ body: rebornBody });
-    } catch (err) {
-      const error = userErrorMessage(err, "Couldn't restart the Agent");
-      setAgentsError(error);
-      setHistoryError(error);
-    } finally {
-      setReborningAgentInstanceIds((busy) => withBusyInstance(busy, busyKey, false));
-    }
+    await sendLifecycleMention(rebornBody, busyKey, setReborningAgentInstanceIds, "Couldn't restart the Agent");
   }
 
   function openAgentCreate() {

@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-const analytics = compileTsModules(__dirname, ["platform-admin-analytics"]);
+require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   adminActivationFunnel,
@@ -15,9 +14,7 @@ const {
   adminRegisteredSeries,
   adminWeeklyRetention,
   formatAdminChange,
-} = analytics.exports;
-
-test.after(analytics.dispose);
+} = require("./platform-admin-analytics.ts");
 
 function series(length, endDate, fill = () => ({})) {
   const end = adminDayNumber(endDate);

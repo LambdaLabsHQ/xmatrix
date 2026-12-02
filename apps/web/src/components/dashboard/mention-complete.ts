@@ -953,62 +953,48 @@ function resolveAgentCommandCompletion(
     commandNode.next?.source ||
     undefined;
 
-  if (argumentSource === "agent-models") {
+  if (argumentSource === "agent-models" || argumentSource === "agent-efforts") {
+    const isModel = argumentSource === "agent-models";
     if (argumentQuery.includes(" ")) {
-      return { active, candidates: [], stage: "argument", stageLabel: "Model selected" };
+      return { active, candidates: [], stage: "argument", stageLabel: isModel ? "Model selected" : "Effort selected" };
     }
     const token = commandNode.token.startsWith("/") ? commandNode.token : `/${commandNode.token}`;
-    const candidates = (target.instance.models || []).flatMap<MentionCandidate>((model) => {
-      const modelName = model.model?.trim();
-      if (!modelName) return [];
-      const selected =
-        modelName.toLowerCase() === target.instance.model?.trim().toLowerCase() ||
-        model.id?.trim().toLowerCase() === target.instance.model?.trim().toLowerCase();
-      return [{
-        ...candidateBase,
-        id: `${target.agent.id}:${target.instance.id}:model-${model.id || modelName}`,
-        name: model.displayName?.trim() || modelName,
-        mention: `${target.mention} ${token} ${modelName}`,
-        action: "agent-model-switch",
-        description: selected ? "Current model" : `Switch to ${modelName}`,
-        completionSuffix: " " as const,
-        schemaNodeId: `${commandNode.id}:${model.id || modelName}`,
-      }];
-    });
+    const candidates: MentionCandidate[] = isModel
+      ? (target.instance.models || []).flatMap<MentionCandidate>((model) => {
+          const modelName = model.model?.trim();
+          if (!modelName) return [];
+          const selected =
+            modelName.toLowerCase() === target.instance.model?.trim().toLowerCase() ||
+            model.id?.trim().toLowerCase() === target.instance.model?.trim().toLowerCase();
+          return [{
+            ...candidateBase,
+            id: `${target.agent.id}:${target.instance.id}:model-${model.id || modelName}`,
+            name: model.displayName?.trim() || modelName,
+            mention: `${target.mention} ${token} ${modelName}`,
+            action: "agent-model-switch",
+            description: selected ? "Current model" : `Switch to ${modelName}`,
+            completionSuffix: " " as const,
+            schemaNodeId: `${commandNode.id}:${model.id || modelName}`,
+          }];
+        })
+      : instanceEffortOptions(target.instance).map<MentionCandidate>((option) => {
+          const selected = option.effort.toLowerCase() === target.instance.effort?.trim().toLowerCase();
+          return {
+            ...candidateBase,
+            id: `${target.agent.id}:${target.instance.id}:effort-${option.effort}`,
+            name: option.effort,
+            mention: `${target.mention} ${token} ${option.effort}`,
+            action: "agent-effort-switch",
+            description: selected ? "Current effort" : option.description || `Switch to ${option.effort}`,
+            completionSuffix: " " as const,
+            schemaNodeId: `${commandNode.id}:${option.effort}`,
+          };
+        });
     return {
       active,
       candidates: filterMentionCandidates(candidates, argumentQuery),
-      stage: "agent-model",
-      stageLabel: `@${target.mention} models`,
-    };
-  }
-
-  if (argumentSource === "agent-efforts") {
-    if (argumentQuery.includes(" ")) {
-      return { active, candidates: [], stage: "argument", stageLabel: "Effort selected" };
-    }
-    const token = commandNode.token.startsWith("/") ? commandNode.token : `/${commandNode.token}`;
-    const candidates = instanceEffortOptions(target.instance).map<MentionCandidate>((option) => {
-      const selected =
-        option.effort.toLowerCase() === target.instance.effort?.trim().toLowerCase();
-      return {
-        ...candidateBase,
-        id: `${target.agent.id}:${target.instance.id}:effort-${option.effort}`,
-        name: option.effort,
-        mention: `${target.mention} ${token} ${option.effort}`,
-        action: "agent-effort-switch",
-        description: selected
-          ? "Current effort"
-          : option.description || `Switch to ${option.effort}`,
-        completionSuffix: " " as const,
-        schemaNodeId: `${commandNode.id}:${option.effort}`,
-      };
-    });
-    return {
-      active,
-      candidates: filterMentionCandidates(candidates, argumentQuery),
-      stage: "agent-effort",
-      stageLabel: `@${target.mention} efforts`,
+      stage: isModel ? "agent-model" : "agent-effort",
+      stageLabel: `@${target.mention} ${isModel ? "models" : "efforts"}`,
     };
   }
 

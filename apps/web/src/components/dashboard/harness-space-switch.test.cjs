@@ -1,12 +1,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-
-const compiled = compileTsModules(__dirname, ["harness-space-switch", "my-agents-registrations", "time-display"]);
+require("./typescript-require.cjs").installTypeScriptRequire();
 const { harnessSpaceCreateCommand, harnessSpaceKey, harnessSpaceRegistration, harnessSpaceSwitch,
-  harnessTurnsOnAfterInstall } = compiled.exports;
-
-test.after(compiled.dispose);
+  harnessTurnsOnAfterInstall } = require("./harness-space-switch.ts");
 
 const key = { spaceId: "space", ownerUserId: "owner", machineId: "machine-1", harness: "codex" };
 

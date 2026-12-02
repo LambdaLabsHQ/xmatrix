@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-const overview = compileTsModules(__dirname, ["platform-admin-overview", "time-display"]);
+require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   adminTableCsv,
@@ -11,9 +10,7 @@ const {
   formatAdminCount,
   platformAdminStatTiles,
   sortAdminRows,
-} = overview.exports;
-
-test.after(overview.dispose);
+} = require("./platform-admin-overview.ts");
 
 function space(overrides) {
   return {

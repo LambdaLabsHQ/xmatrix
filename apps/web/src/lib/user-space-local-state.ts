@@ -2,28 +2,39 @@
  * Space-only key has no provable owner and is deliberately never adopted. */
 export type UserSpaceLocalScope = { userId: string | null | undefined; spaceId: string | null | undefined };
 
+export function readScopedStorage(key: string | null): string | null {
+  if (!key || typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function writeScopedStorage(key: string | null, value: string): void {
+  if (!key || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // A full or blocked store must not interrupt sending, searching or calling an Agent.
+  }
+}
+
 export function userSpaceLocalState<T>(name: string, decode: (value: unknown) => T | undefined) {
   const key = ({ userId, spaceId }: UserSpaceLocalScope) => userId && spaceId
     ? `xmatrix:user-space:${JSON.stringify([name, userId, spaceId])}` : null;
   return {
     read(scope: UserSpaceLocalScope): T | undefined {
-      const address = key(scope);
-      if (!address) return undefined;
+      const text = readScopedStorage(key(scope));
+      if (!text) return undefined;
       try {
-        const text = typeof window === "undefined" ? null : window.localStorage.getItem(address);
-        return text ? decode(JSON.parse(text)) : undefined;
+        return decode(JSON.parse(text));
       } catch {
         return undefined;
       }
     },
     write(scope: UserSpaceLocalScope, value: T): void {
-      const address = key(scope);
-      if (!address) return;
-      try {
-        if (typeof window !== "undefined") window.localStorage.setItem(address, JSON.stringify(value));
-      } catch {
-        // A full or blocked store must not interrupt sending, searching or calling an Agent.
-      }
+      writeScopedStorage(key(scope), JSON.stringify(value));
     },
   };
 }
