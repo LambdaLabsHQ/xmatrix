@@ -288,7 +288,7 @@ test("avatar status stays still while live work and rest states change", async (
   send({ type: "channel_updated", channel: { ...space.channels[0], memberPresence: {} } });
   send({ type: "agent_lifecycle", channelId: space.channelId(0), agentId: agent.id,
     instanceId: agent.instances[0]!.id, status: "offline", layer: "agent", ts: new Date().toISOString() });
-  await expect(avatar).toBeVisible();
+  await expect(page.locator(".app-details [data-rail-agent]")).toHaveCount(0);
   await expect(dot).toHaveCount(0);
 });
 

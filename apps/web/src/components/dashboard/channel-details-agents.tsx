@@ -543,7 +543,11 @@ const RailAgentRow = memo(function RailAgentRow({
                 aria-label={`Controls for ${controlLabel}`}
                 onBlur={(event) => {
                   const next = event.relatedTarget as Node | null;
-                  if (next && event.currentTarget.contains(next)) return;
+                  // On iOS Safari / WKWebView, tapping an armed button blurs
+                  // focus with relatedTarget === null before click fires;
+                  // outside taps and Escape are already handled by
+                  // listenForOverlayDismissal above.
+                  if (!next || event.currentTarget.contains(next)) return;
                   setArmedAction(null);
                 }}
               >
