@@ -104,7 +104,6 @@ const iosTabBarSource = fs.readFileSync(
 const globalsCss = fs.readFileSync(path.join(sourceRoot, "app/globals.css"), "utf8");
 const liquidGlassCss = fs.readFileSync(path.join(sourceRoot, "app/liquid-glass.css"), "utf8");
 const materialsCss = fs.readFileSync(path.join(sourceRoot, "app/themes/materials.css"), "utf8");
-const woodThemeCss = fs.readFileSync(path.join(sourceRoot, "app/themes/wood.css"), "utf8");
 const landingCardSources = [
   "desktop-download.tsx",
   "pricing.tsx",
@@ -145,6 +144,5 @@ module.exports = {
   globalsCss,
   liquidGlassCss,
   materialsCss,
-  woodThemeCss,
   landingCardSources,
 };

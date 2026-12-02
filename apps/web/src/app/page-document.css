@@ -488,12 +488,6 @@ html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .message
   border-radius: 999px;
   font-size: 0.625rem;
 }
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-author-avatar {
-  margin-top: 0 !important;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-continuation-gutter {
-  width: 1.5rem !important;
-}
 html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-meta {
   min-height: 1.5rem;
   flex-wrap: nowrap;

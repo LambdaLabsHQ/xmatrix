@@ -239,7 +239,7 @@ test("a dialog action outranks the chrome sweep and stays one glass", () => {
   /* The design owner sent the espresso stamp back (2026-10-01): actions are
      the board's glass with dark ink, destructive ones only change the ink. */
   assert.doesNotMatch(materials, /--m-stamp-/);
-  assert.doesNotMatch(tree.readRelative("app/themes/wood.css"), /--m-stamp-/);
+  assert.doesNotMatch(tree.readRelative("app/tokens.css"), /--m-stamp-/);
   assert.doesNotMatch(materials, /linear-gradient\(180deg, oklch\(0\.52 0\.16 28\)/);
 });
 
