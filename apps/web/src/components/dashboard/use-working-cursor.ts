@@ -33,6 +33,7 @@ const NO_PARTITION: WorkingCursorViewportPartition = {
   below: [],
   aboveBlockIds: [],
   belowBlockIds: [],
+  topClippedBlockIds: [],
 };
 const noopUnsubscribe = () => {};
 
@@ -172,6 +173,7 @@ export function useWorkingCursorViewportPartition(
       setPartition((prev) => (
         prev.aboveBlockIds.join("\n") === next.aboveBlockIds.join("\n")
         && prev.belowBlockIds.join("\n") === next.belowBlockIds.join("\n")
+        && prev.topClippedBlockIds.join("\n") === next.topClippedBlockIds.join("\n")
         && prev.inView.length === next.inView.length
           ? prev
           : next

@@ -122,6 +122,7 @@ import {
   MessageSquareText,
   Paperclip,
   RefreshCw,
+  Search,
   Video,
   X,
 } from "lucide-react";
@@ -2081,6 +2082,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   onRunChannelCommand,
   onManageApps,
   onDeleteChannel,
+  onOpenSearch,
   wideOnly = false,
   mobileOverlayOpen = false,
   mobileOverlayMode = "details",
@@ -2109,6 +2111,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   onRunChannelCommand?: (body: string) => void;
   onManageApps: () => void;
   onDeleteChannel?: () => void;
+  onOpenSearch?: () => void;
   wideOnly?: boolean;
   /** Mobile "More" or Run Status Bar entry: present this rail as a full-screen sheet. */
   mobileOverlayOpen?: boolean;
@@ -2219,7 +2222,7 @@ export const ChannelDetails = memo(function ChannelDetails({
 
   const detailsBody = (
       <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
-        <div className={cn("app-material-scroll-content min-h-full space-y-4", mobileOverlayOpen ? "px-[var(--mobile-content-inset,1.75rem)] py-4 md:p-4" : "p-4")}>
+        <div className="app-material-scroll-content min-h-full space-y-4 p-4">
           {!runsOnlyOverlay && (summaryParagraphs.length > 0 || aboutSummaryBusy || aboutSummaryError) && (
           <DetailBlock
             title="Summary"
@@ -2406,12 +2409,26 @@ export const ChannelDetails = memo(function ChannelDetails({
             >
               <ChevronLeft className="size-5" />
             </button>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2 className="truncate text-base font-semibold">{overlayHeading}</h2>
               <p className="truncate text-sm text-muted-foreground" title={mobileOverlayChannelLabel}>
                 {mobileOverlayChannelLabel}
               </p>
             </div>
+            {!runsOnlyOverlay && onOpenSearch && (
+              <button
+                type="button"
+                title="Search workspace"
+                aria-label="Search workspace"
+                onClick={() => {
+                  onCloseMobileOverlay();
+                  onOpenSearch();
+                }}
+                className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground active:opacity-70"
+              >
+                <Search className="size-5" aria-hidden="true" />
+              </button>
+            )}
           </header>
           <div className="app-mobile-channel-details-sheet flex min-h-0 flex-1 flex-col">
             {detailsBody}

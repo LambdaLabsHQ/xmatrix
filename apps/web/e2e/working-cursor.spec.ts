@@ -328,17 +328,19 @@ test("tall active block keeps cursor tag unclipped at scrollport top (P2-7) and 
     },
   });
 
-  const tag = tallRow.locator("[data-working-cursor-label]");
-  await expect(tag).toBeVisible();
+  // When the tall active block's top edge scrolls above the scrollport, its tag moves out of
+  // prose into [data-timeline-top-slot] (zero prose overlap, zero top-edge clipping).
+  const topSlotTag = page.locator('[data-timeline-top-slot] [data-working-cursor-label][data-working-cursor-top-slot="true"]');
+  await expect(topSlotTag).toBeVisible();
+  await expect(tallRow.locator("[data-working-cursor-label]")).toHaveCount(0);
+
   const nornCodeScroll = page.locator('[id="message:p2-norn-block"] .message-code-scroll');
   await expect(nornCodeScroll).toBeVisible();
 
-  // Scroll the timeline so the top of the tall active block is well above the scrollport top,
-  // while its lower half + Norn code block are visible inside the viewport.
   const geometry = await page.evaluate(() => {
     const scroller = document.querySelector<HTMLElement>(".app-message-timeline")!;
     const row = document.getElementById("message:p2-tall-block")!;
-    const label = row.querySelector<HTMLElement>("[data-working-cursor-label]")!;
+    const label = document.querySelector<HTMLElement>('[data-timeline-top-slot] [data-working-cursor-label][data-working-cursor-top-slot="true"]')!;
     const codeScroll = document.querySelector<HTMLElement>('#message\\:p2-norn-block .message-code-scroll')!;
     const sRect = scroller.getBoundingClientRect();
     const rRect = row.getBoundingClientRect();
@@ -348,10 +350,7 @@ test("tall active block keeps cursor tag unclipped at scrollport top (P2-7) and 
     const scrolledLeft = codeScroll.scrollLeft;
     return {
       rowTopAboveScrollport: rRect.top < sRect.top - 100,
-      labelTop: lRect.top,
-      labelBottom: lRect.bottom,
-      scrollportTop: sRect.top,
-      scrollportBottom: sRect.bottom,
+      labelBottomAtOrAboveScrollportTop: lRect.bottom <= sRect.top + 1,
       initialOverflow,
       scrolledLeft,
       pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
@@ -359,14 +358,29 @@ test("tall active block keeps cursor tag unclipped at scrollport top (P2-7) and 
     };
   });
 
-  // P2-7: tall active block's top scrolled off-screen, yet cursor label stays unclipped inside scrollport.
+  // P2-7: tall active block's top scrolled off-screen -> tag rides outside scrollport in top slot.
   expect(geometry.rowTopAboveScrollport).toBe(true);
-  expect(geometry.labelTop).toBeGreaterThanOrEqual(geometry.scrollportTop - 1);
-  expect(geometry.labelBottom).toBeLessThanOrEqual(geometry.scrollportBottom + 1);
+  expect(geometry.labelBottomAtOrAboveScrollportTop).toBe(true);
+
+  // Scrolling the tall block's top back into view returns the tag to the block's own top-right rail.
+  await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>(".app-message-timeline")!;
+    scroller.scrollTop = 0;
+  });
+  await expect(tallRow.locator("[data-working-cursor-label]")).toBeVisible();
+  await expect(topSlotTag).toHaveCount(0);
 
   // P2-8: long single-line Norn code block scrolls horizontally with full text reachable and zero page overflow.
   expect(geometry.initialOverflow).toBe(true);
   expect(geometry.scrolledLeft).toBeGreaterThan(100);
   expect(geometry.pageHorizontalOverflow).toBe(false);
   expect(geometry.codeTextContainsEndToken).toBe(true);
+
+  // Ctrl+K opens workspace search even while focus is inside the editable composer.
+  const composer = page.getByRole("textbox", { name: "Message composer" });
+  await composer.click();
+  await page.keyboard.press("Control+k");
+  await expect(page.locator("[data-workspace-search-input]")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-workspace-search-input]")).toHaveCount(0);
 });
