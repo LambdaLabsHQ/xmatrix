@@ -26,7 +26,7 @@ export function ChannelApprovalsDock({ summaries, status, children }: {
   return (
     <section aria-label="Pending approvals" className={cn(
       // The heading is a list's; here its rows start at the sheet's own edge.
-      "app-channel-approvals pointer-events-auto overflow-y-auto overscroll-contain px-3 py-2.5",
+      "app-channel-approvals pointer-events-auto mx-[1.375rem] overflow-y-auto overscroll-contain rounded-2xl px-4 py-3 md:mx-0 md:px-3 md:py-2.5",
       "[--app-list-row-end:0px] [--app-list-row-start:0px]",
       collapsed ? "max-h-[30dvh]" : "max-h-[40dvh]",
     )}>

@@ -4,7 +4,7 @@
             return;
         }
         let identity_url = "https://github.com/acme/checkout.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("co");
         let layout = layout_for(identity_url, &pools);
 
@@ -57,5 +57,4 @@
             .await
             .unwrap();
         assert_ne!(other.worktree_path, first.worktree_path);
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }

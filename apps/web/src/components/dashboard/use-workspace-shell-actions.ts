@@ -351,9 +351,21 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (!targetChannelId) return;
     composerDraftAtom.updateChannel(
       channelKey(targetChannelId),
-      (draft) => patchDraft(draft, { replyTarget: message }),
+      (draft) => patchDraft(draft, { replyTarget: message, writeTargetMode: "reply" }),
       { persist: "none" },
     );
+  });
+
+  const handleTimelineWriteHere = useStableCallback((message: TimelineItem) => {
+    const targetChannelId = message.channelId ?? s.selectedChannelIdRef.current;
+    if (!targetChannelId) return;
+    const key = channelKey(targetChannelId);
+    composerDraftAtom.updateChannel(
+      key,
+      (draft) => patchDraft(draft, { replyTarget: message, writeTargetMode: "under" }),
+      { persist: "none" },
+    );
+    composerDraftAtom.focusChannel(key);
   });
 
   /* Jumping to a quoted message inside the open channel arms the same intent a
@@ -2759,7 +2771,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const uploads = fromComposer ? composerSnapshot?.uploads : undefined;
     const pendingLaunch = fromComposer ? composerSnapshot?.pendingLaunch : undefined;
     const afterMessageId = fromComposer ? composerSnapshot?.afterMessageId : undefined;
-    const underMessageId = fromComposer ? composerSnapshot?.underMessageId : undefined;
     const replySnapshot = fromComposer && s.historyRenderAuthorized
       ? (composerSnapshot?.replyTarget !== undefined ? composerSnapshot.replyTarget : currentDraft.replyTarget)
       : null;
@@ -2782,8 +2793,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       }
     }
     const appMentions = parseAppMentions(body, APP_CONNECTORS);
-    const replyToMessageId = replySnapshot?.messageId;
-    const replyTo = replySnapshot?.messageId
+    const underMessageId = fromComposer
+      ? (composerSnapshot?.underMessageId
+        ?? (currentDraft.writeTargetMode === "under" ? replySnapshot?.messageId : undefined))
+      : undefined;
+    const replyToMessageId = underMessageId || afterMessageId ? undefined : replySnapshot?.messageId;
+    const replyTo = replyToMessageId && replySnapshot
       ? {
           messageId: replySnapshot.messageId,
           author: replySnapshot.author,
@@ -2852,6 +2867,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       attachments,
       ...(uploads?.length ? { uploads } : {}),
       replyToMessageId,
+      ...(underMessageId ? { underMessageId } : {}),
       replyTo,
       ...(afterMessageId ? { afterMessageId } : {}),
       ...(underMessageId ? { underMessageId } : {}),
@@ -3299,6 +3315,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineRecall,
     handleTimelineUnsentAction,
     handleTimelineReply,
+    handleTimelineWriteHere,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
     handleTimelineDiscussPassage,

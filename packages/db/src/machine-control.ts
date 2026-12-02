@@ -399,61 +399,83 @@ class MachineResultMismatchError extends MachineControlError {
 
 const snakeCase = (field: string) => field.replace(/[A-Z]/gu, letter => `_${letter.toLowerCase()}`);
 
+const PARSED_RESULTS: Record<string, {
+  keys: readonly string[];
+  message: string;
+  parse: (issued: Record<string, unknown>, payload: Record<string, unknown>) => void;
+}> = {
+  quota_probe: {
+    keys: ["type", "requestId", "probe", "relayLease"],
+    message: "Quota result differs from the issued probe",
+    parse: (issued, payload) => {
+      parseRoutingQuotaProbeResponse(payload.probe, parseRoutingQuotaProbeRequest(issued.probe), Date.now());
+    },
+  },
+  harness_action: {
+    keys: ["type", "requestId", "result", "relayLease"],
+    message: "Harness result differs from the issued action",
+    parse: (issued, payload) => {
+      parseHarnessActionResult(payload.result, issuedHarnessAction(issued));
+    },
+  },
+  worktree_action: {
+    keys: ["type", "requestId", "result", "relayLease"],
+    message: "Worktree result differs from the issued action",
+    parse: (issued, payload) => {
+      parseWorktreeActionResult(payload.result, parseWorktreeActionRequest(issued));
+    },
+  },
+  log_excerpt: {
+    keys: ["type", "requestId", "result", "relayLease"],
+    message: "Log excerpt result is invalid",
+    parse: (issued, payload) => {
+      parseLogExcerptRequest(issued);
+      parseLogExcerptResult(payload.result);
+    },
+  },
+  text_task: {
+    keys: ["type", "requestId", "result", "relayLease"],
+    message: "Text task result differs from the issued task",
+    parse: (issued, payload) => {
+      parseTextTaskResult(payload.result, parseTextTaskRequest(issued));
+    },
+  },
+};
+
+async function requireOnlineDaemonCapability(
+  tx: DatabaseTransaction,
+  ownerUserId: string,
+  machineId: string,
+  name: string,
+  capability: string,
+  code: string,
+  message: string,
+): Promise<void> {
+  const capable = await tx.query({
+    name,
+    text: `SELECT 1 FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
+      AND status='online' AND capabilities_json ? $3 FOR SHARE`,
+    values: [ownerUserId, machineId, capability],
+    maxRows: 1,
+  });
+  if (!capable[0]) throw new MachineControlError(code, 409, message);
+}
+
 function exactResult(commandType: string, issued: Record<string, unknown>, eventType: string,
   payload: Record<string, unknown>, controlId: string, phase: "complete" | "replay") {
   const mismatch = (message: string, check: string) =>
     new MachineResultMismatchError(message, `${phase}.${check}`, commandType);
   if (eventType !== RESULT_TYPES[commandType]) throw mismatch("Machine result does not match the leased command", "type");
   if (payload.requestId !== controlId) throw mismatch("Machine result does not match the leased command", "request_id");
-  if (commandType === "quota_probe") {
+  const parsed = PARSED_RESULTS[commandType];
+  if (parsed) {
     try {
-      parseRoutingQuotaProbeResponse(payload.probe, parseRoutingQuotaProbeRequest(issued.probe), Date.now());
-      if (Object.keys(payload).some(key => !["type", "requestId", "probe", "relayLease"].includes(key))) {
-        throw new Error("Unexpected quota result field");
+      parsed.parse(issued, payload);
+      if (Object.keys(payload).some(key => !parsed.keys.includes(key))) {
+        throw new Error(`Unexpected ${commandType} result field`);
       }
     } catch {
-      throw mismatch("Quota result differs from the issued probe", "quota_probe");
-    }
-  }
-  if (commandType === "harness_action") {
-    try {
-      parseHarnessActionResult(payload.result, issuedHarnessAction(issued));
-      if (Object.keys(payload).some(key => !["type", "requestId", "result", "relayLease"].includes(key))) {
-        throw new Error("Unexpected harness result field");
-      }
-    } catch {
-      throw mismatch("Harness result differs from the issued action", "harness_action");
-    }
-  }
-  if (commandType === "worktree_action") {
-    try {
-      parseWorktreeActionResult(payload.result, parseWorktreeActionRequest(issued));
-      if (Object.keys(payload).some(key => !["type", "requestId", "result", "relayLease"].includes(key))) {
-        throw new Error("Unexpected worktree result field");
-      }
-    } catch {
-      throw mismatch("Worktree result differs from the issued action", "worktree_action");
-    }
-  }
-  if (commandType === "log_excerpt") {
-    try {
-      parseLogExcerptRequest(issued);
-      parseLogExcerptResult(payload.result);
-      if (Object.keys(payload).some(key => !["type", "requestId", "result", "relayLease"].includes(key))) {
-        throw new Error("Unexpected log excerpt result field");
-      }
-    } catch {
-      throw mismatch("Log excerpt result is invalid", "log_excerpt");
-    }
-  }
-  if (commandType === "text_task") {
-    try {
-      parseTextTaskResult(payload.result, parseTextTaskRequest(issued));
-      if (Object.keys(payload).some(key => !["type", "requestId", "result", "relayLease"].includes(key))) {
-        throw new Error("Unexpected text task result field");
-      }
-    } catch {
-      throw mismatch("Text task result differs from the issued task", "text_task");
+      throw mismatch(parsed.message, commandType);
     }
   }
   if (commandType === "sleep" && (typeof payload.slept !== "boolean" ||
@@ -1240,61 +1262,25 @@ export class PostgresMachineControlRepository {
       } catch {
         throw new MachineControlError("invalid_harness_action", 400, "Harness action names an unknown preset or action");
       }
-      const requiresCursorLauncher = payload.presetId === "cursor" && payload.action === "update";
-      if (requiresCursorLauncher) {
-        const safe = await tx.query({ name: "machine_harness_cursor_launcher_v2", text: `SELECT 1
-          FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-            AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-        values: [ownerUserId, machineId, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY], maxRows: 1 });
-        if (!safe[0]) throw new MachineControlError("harness_action_unavailable", 409,
-          "Update this machine's daemon before updating Cursor");
+      const harnessCapabilityChecks: Array<[boolean, string, string, string]> = [
+        [payload.presetId === "cursor" && payload.action === "update", "machine_harness_cursor_launcher_v2",
+          MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, "Update this machine's daemon before updating Cursor"],
+        [payload.action === "uninstall", "machine_harness_uninstall_v2",
+          MACHINE_HARNESS_UNINSTALL_CAPABILITY, "Update this machine's daemon before uninstalling harnesses"],
+        [HARNESS_LOGIN_ACTIONS.includes(payload.action as never), "machine_harness_login_v1",
+          MACHINE_HARNESS_LOGIN_CAPABILITY, "Update this machine's daemon before signing in to harnesses from here"],
+        [HARNESS_QUOTA_ACCESS_ACTIONS.includes(payload.action as never), "machine_harness_quota_access_v1",
+          MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, "Update this machine's daemon before allowing it to read a harness's sign-in for its quota"],
+        [payload.action === "check", "machine_harness_check_v1",
+          MACHINE_HARNESS_CHECK_CAPABILITY, "Update this machine's daemon before checking a harness's sign-in from here"],
+        [payload.action === "release", "machine_harness_release_v1",
+          MACHINE_HARNESS_RELEASE_CAPABILITY, "This machine's daemon cannot receive harness releases yet"],
+        [true, "machine_harness_action_daemon_v2",
+          MACHINE_HARNESS_ACTION_CAPABILITY, "The Machine is offline or its xMatrix daemon cannot manage harnesses yet"],
+      ];
+      for (const [needed, name, capability, message] of harnessCapabilityChecks) {
+        if (needed) await requireOnlineDaemonCapability(tx, ownerUserId, machineId, name, capability, "harness_action_unavailable", message);
       }
-      if (payload.action === "uninstall") {
-        const capable = await tx.query({ name: "machine_harness_uninstall_v2", text: `SELECT 1
-          FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-            AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-        values: [ownerUserId, machineId, MACHINE_HARNESS_UNINSTALL_CAPABILITY], maxRows: 1 });
-        if (!capable[0]) throw new MachineControlError("harness_action_unavailable", 409,
-          "Update this machine's daemon before uninstalling harnesses");
-      }
-      if (HARNESS_LOGIN_ACTIONS.includes(payload.action as never)) {
-        const capable = await tx.query({ name: "machine_harness_login_v1", text: `SELECT 1
-          FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-            AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-        values: [ownerUserId, machineId, MACHINE_HARNESS_LOGIN_CAPABILITY], maxRows: 1 });
-        if (!capable[0]) throw new MachineControlError("harness_action_unavailable", 409,
-          "Update this machine's daemon before signing in to harnesses from here");
-      }
-      if (HARNESS_QUOTA_ACCESS_ACTIONS.includes(payload.action as never)) {
-        const capable = await tx.query({ name: "machine_harness_quota_access_v1", text: `SELECT 1
-          FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-            AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-        values: [ownerUserId, machineId, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY], maxRows: 1 });
-        if (!capable[0]) throw new MachineControlError("harness_action_unavailable", 409,
-          "Update this machine's daemon before allowing it to read a harness's sign-in for its quota");
-      }
-      if (payload.action === "check") {
-        const capable = await tx.query({ name: "machine_harness_check_v1", text: `SELECT 1
-          FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-            AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-        values: [ownerUserId, machineId, MACHINE_HARNESS_CHECK_CAPABILITY], maxRows: 1 });
-        if (!capable[0]) throw new MachineControlError("harness_action_unavailable", 409,
-          "Update this machine's daemon before checking a harness's sign-in from here");
-      }
-      if (payload.action === "release") {
-        const capable = await tx.query({ name: "machine_harness_release_v1", text: `SELECT 1
-          FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-            AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-        values: [ownerUserId, machineId, MACHINE_HARNESS_RELEASE_CAPABILITY], maxRows: 1 });
-        if (!capable[0]) throw new MachineControlError("harness_action_unavailable", 409,
-          "This machine's daemon cannot receive harness releases yet");
-      }
-      const current = await tx.query({ name: "machine_harness_action_daemon_v2", text: `SELECT 1
-        FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-          AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-      values: [ownerUserId, machineId, MACHINE_HARNESS_ACTION_CAPABILITY], maxRows: 1 });
-      if (!current[0]) throw new MachineControlError("harness_action_unavailable", 409,
-        "The Machine is offline or its xMatrix daemon cannot manage harnesses yet");
     }
     if (commandType === "text_task") {
       try {
@@ -1306,11 +1292,8 @@ export class PostgresMachineControlRepository {
       } catch {
         throw new MachineControlError("invalid_text_task", 400, "Text task is invalid");
       }
-      const capable = await tx.query({ name: "machine_text_task_daemon_v1", text: `SELECT 1
-        FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-          AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-      values: [ownerUserId, machineId, MACHINE_TEXT_TASK_CAPABILITY], maxRows: 1 });
-      if (!capable[0]) throw new MachineControlError("text_task_unavailable", 409,
+      await requireOnlineDaemonCapability(tx, ownerUserId, machineId, "machine_text_task_daemon_v1",
+        MACHINE_TEXT_TASK_CAPABILITY, "text_task_unavailable",
         "The Machine is offline or its xMatrix daemon cannot take text tasks yet");
     }
     if (commandType === "sleep") {
@@ -1321,11 +1304,8 @@ export class PostgresMachineControlRepository {
             !["type", "requestId", "runId", "executionKey", "instanceId", "idleForMillis"].includes(key))) {
         throw new MachineControlError("invalid_sleep_command", 400, "Sleep command is invalid");
       }
-      const capable = await tx.query({ name: "machine_sleep_daemon_v1", text: `SELECT 1
-        FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-          AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-      values: [ownerUserId, machineId, MACHINE_SLEEP_CAPABILITY], maxRows: 1 });
-      if (!capable[0]) throw new MachineControlError("sleep_unavailable", 409,
+      await requireOnlineDaemonCapability(tx, ownerUserId, machineId, "machine_sleep_daemon_v1",
+        MACHINE_SLEEP_CAPABILITY, "sleep_unavailable",
         "The Machine is offline or its xMatrix daemon does not sleep Runs on the Hub's word yet");
     }
     if (commandType === "log_excerpt") {
@@ -1338,11 +1318,8 @@ export class PostgresMachineControlRepository {
       } catch {
         throw new MachineControlError("invalid_log_excerpt", 400, "Log excerpt request is invalid");
       }
-      const capable = await tx.query({ name: "machine_log_excerpt_daemon_v1", text: `SELECT 1
-        FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-          AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-      values: [ownerUserId, machineId, MACHINE_LOG_EXCERPT_CAPABILITY], maxRows: 1 });
-      if (!capable[0]) throw new MachineControlError("log_excerpt_unavailable", 409,
+      await requireOnlineDaemonCapability(tx, ownerUserId, machineId, "machine_log_excerpt_daemon_v1",
+        MACHINE_LOG_EXCERPT_CAPABILITY, "log_excerpt_unavailable",
         "Update this machine's xMatrix daemon before reading its logs from here");
     }
     if (commandType === "worktree_action") {
@@ -1355,11 +1332,8 @@ export class PostgresMachineControlRepository {
       } catch {
         throw new MachineControlError("invalid_worktree_action", 400, "Worktree action is invalid");
       }
-      const current = await tx.query({ name: "machine_worktree_action_daemon_v1", text: `SELECT 1
-        FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-          AND status='online' AND capabilities_json ? $3 FOR SHARE`,
-      values: [ownerUserId, machineId, MACHINE_WORKTREE_ACTION_CAPABILITY], maxRows: 1 });
-      if (!current[0]) throw new MachineControlError("worktree_action_unavailable", 409,
+      await requireOnlineDaemonCapability(tx, ownerUserId, machineId, "machine_worktree_action_daemon_v1",
+        MACHINE_WORKTREE_ACTION_CAPABILITY, "worktree_action_unavailable",
         "The Machine is offline or its xMatrix daemon cannot manage worktrees yet");
     }
     if (commandType === "recover_reply") {

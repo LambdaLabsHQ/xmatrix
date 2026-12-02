@@ -3,8 +3,7 @@ use std::net::TcpListener;
 
 use serde_json::{Value, json};
 
-#[path = "../../core/tests/support/http_fixture.rs"]
-mod http_fixture;
+use xmatrix_test_support::http as http_fixture;
 
 // The CLI upload contract is separate from the Hub's ACL owner test: the CLI
 // must send the real bytes, bind the Page ref, and print usable Markdown.

@@ -60,12 +60,14 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
 
   await page.screenshot({ path: test.info().outputPath("mobile-message-rhythm.png") });
 
-  // A tap on a message opens its actions side by side, directly under it.
+  // A tap on a message opens its provenance and actions side by side, directly under it.
   await first.locator(".rich-message").tap();
   const actions = first.getByRole("toolbar", { name: "Message actions" });
   await expect(actions).toBeVisible();
+  await expect(actions.getByTestId("mobile-block-provenance")).toContainText("claude");
   await expect(page.getByRole("menu")).toHaveCount(0);
   const buttons = actions.getByRole("button");
+  await expect(buttons.getByText("Write here", { exact: true })).toBeVisible();
   await expect(buttons.getByText("Reply", { exact: true })).toBeVisible();
   await expect(buttons.getByText("Copy", { exact: true })).toBeVisible();
   const layout = await first.evaluate((row) => {
@@ -75,7 +77,7 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
       .map((button) => Math.round(button.getBoundingClientRect().top));
     return { below: toolbar.top >= body.bottom - 0.5, oneRow: new Set(tops).size === 1, count: tops.length };
   });
-  expect(layout).toEqual({ below: true, oneRow: true, count: 3 });
+  expect(layout).toEqual({ below: true, oneRow: true, count: 4 });
   await expect(rows.nth(1).getByRole("toolbar")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("mobile-message-inline-actions.png") });
 

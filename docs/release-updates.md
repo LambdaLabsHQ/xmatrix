@@ -4,10 +4,20 @@
 
 Channels on desktop Web complete the transition from a chat stream with a floating bottom input box to an executable living document:
 
-- **Desktop removes bottom floating input box (`tailSlot`)**: on desktop main Channel views, the floating bottom glass composer capsule is retired; opening a Channel places the caret directly in a flat-paper left-rule draft block at the tail of the document stream (mounted persistently via `TimelineRowSlot` across empty, opening-tail, and `Virtuoso` states with zero handover jump), while mobile viewports preserve the bottom composer.
+- **Desktop removes bottom floating input box (`tailSlot`)**: on desktop main Channel views, the floating bottom glass composer capsule is retired; opening a Channel places the caret directly in a flat-paper left-rule draft block at the tail of the document stream, while mobile viewports preserve the bottom composer.
 - **Single total order (`position ?? defaultMessagePosition(sequence), messageId`) & stay-in-place `after:` / `under:`**: Web history (`order=position` on `user_focus_channel` and initial `/history`), pending `OutgoingMessage`s, and `buildTimeline` share one total order (`compareHistoryOrder`) so blocks written `under:` or `after:` an earlier block (e.g. block #40) stay anchored there instead of jumping to the bottom by `sentAt`, without yanking the reader's scroll position.
 - **Single-item internal collapse (`DocumentProvenanceBar`)**: when an Agent block sits directly under a concise human prompt in document order, the prompt retires into a single-line expandable `↳` provenance bar above the resulting block with zero chat-style author prefix.
 - **Pure-paper inline block draft (`Edit ≠ Eval`) & command fork re-run**: `+` (`Write at block`) opens a flat-paper left-rule draft (`Under block` / `After block`) with zero nested glass box; single-line conversational drafts run on `Enter`, while multi-line drafts, fenced code / `norn` blocks, and REPL command blocks keep plain `Enter` as newline edit and evaluate via `Eval` or `Cmd/Ctrl+Enter`. Visible `/goal` command statements render `GoalCommandReceiptBar` alongside `/model`, `/effort`, `handoff`, `reborn`, and `stop`, and hovering any command block offers `Modify and re-run command` to open a pre-filled `after:<id>` draft without overwriting the historical receipt.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: mobile document-channel Run status bar, inline provenance, Write Here placement, and v2 breathing-room margins
+
+Brings the finalized mobile document-channel design (v2) to phone and narrow viewports without altering desktop document flow:
+
+- **Top Run status bar & full-screen Runs view (`MobileRunStatusBar`)**: collapses active and waiting runs on `< xl` viewports into a single compact sticky bar beneath the channel header showing the active count and highest-priority lead run (runs waiting specifically on the viewer take brass attention priority over active runs). Completely hidden (`0px`) when idle. Tapping opens the full-screen `Runs` sheet sharing `ChannelDetailsAgents` + `WorkingCursorRow` (`Locate / Handoff / Reborn / Stop / Trace`, model/effort chips), auto-dismissing when jumping to a block or opening Trace/Handoff.
+- **Mobile tap/long-press provenance & "Write here" (`underMessageId`)**: tapping any headerless document block on touch devices reveals a quiet paper provenance row (author `<Face>`, name, explicit UTC-offset timestamp, edit indicator) directly inside `MobileInlineActions` alongside a leading brass `Write here` action. Selecting `Write here` focuses the bottom liquid-glass composer, highlights the target block with a brass side rail, shows a compact `Writing under "…"` drop-anchor banner, submits `underMessageId` to the `#2404` block-positioning API, and automatically resets back to the tail draft after send.
+- **Generous mobile margins & working-cursor polish**: aligns mobile document blocks (`--mobile-content-inset`, ~30px), mobile Run status bar, composer (`22px`), and Pending approvals card for calm warm-paper readability; moves the active working-cursor side rail cleanly inset from the left screen edge (tinted brass when waiting on the viewer) and centers mobile off-viewport edge counters (`上面/下面 N 块在变`).
 
 Web only. Recovery is a CI-validated beta reverting this change.
 

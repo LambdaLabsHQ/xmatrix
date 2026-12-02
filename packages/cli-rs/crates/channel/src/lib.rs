@@ -13,8 +13,7 @@ pub use marked_reply::{MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
 #[cfg(test)]
-#[path = "../../core/tests/support/http_fixture.rs"]
-mod http_fixture;
+use xmatrix_test_support::http as http_fixture;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -786,10 +785,11 @@ async fn append_message(
     message: OutgoingMessage<'_>,
 ) -> std::result::Result<SendResponse, CliError> {
     let has_agent_sender_identity = sender.has_identity();
-    let (channel_id, client_message_id, launch) = (
+    let (channel_id, client_message_id, launch, has_placement) = (
         message.channel_id,
         message.client_message_id,
         message.launch,
+        message.after.is_some() || message.under.is_some(),
     );
     let payload = message_payload(sender, message);
 
@@ -809,16 +809,21 @@ async fn append_message(
     .await
     {
         Ok(response) => response,
-        // A daemon from before --launch refuses the field before anything is
-        // sent; dropping it would send the summons as mere mentions.
+        // A daemon from before --launch or after:/under: refuses the field before
+        // anything is sent; dropping it would misroute summons or block placement.
         Err(error)
-            if launch
+            if (launch || has_placement)
                 && error
                     .to_string()
                     .contains("Journaled send contains unsupported fields") =>
         {
+            let feature = if launch {
+                "--launch"
+            } else {
+                "after:/under: block placement"
+            };
             return Err(CliError::Launch(format!(
-                "{error}. This machine's xMatrix daemon is too old for --launch: run `xmatrix update`, then send again."
+                "{error}. This machine's xMatrix daemon is too old for {feature}: run `xmatrix update`, then send again."
             )));
         }
         Err(error) => return Err(error),

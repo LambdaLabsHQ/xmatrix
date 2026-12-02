@@ -67,6 +67,7 @@ import { issueReportUrl } from "@/lib/issue-report";
 import { channelSidebarError } from "@/components/dashboard/workspace-sidebar-error";
 import { ConnectorActionApproval, useConnectorActionApprovals } from "./connector-action-approval";
 import { ChannelApprovalsDock } from "./channel-approvals-dock";
+import { MobileRunStatusBar } from "./mobile-run-status-bar";
 import { humanProfileFromSpaceMember } from "@/components/dashboard/human-profile-summary";
 
 import {
@@ -163,6 +164,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [deletingChannel, setDeletingChannel] = useState<typeof model.selectedChannel>(null);
   const [desktopUpdateConfirmOpen, setDesktopUpdateConfirmOpen] = useState(false);
   const [pageConversationDocked, setPageConversationDocked] = useState(false);
+  const [mobileDetailsMode, setMobileDetailsMode] = useState<"details" | "runs">("details");
   const {
     children,
     user,
@@ -267,6 +269,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineRecall,
     handleTimelineUnsentAction,
     handleTimelineReply,
+    handleTimelineWriteHere,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
     handleTimelineDiscussPassage,
@@ -1228,10 +1231,31 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const canDeleteSelectedChannel = Boolean(selectedChannel && spaces.some(space => space.id === selectedChannel.spaceId &&
     ["owner", "admin"].includes(transferSpaceRole(space, user?.id ?? "") ?? "")));
+  const openMobileDetailsOverlay = useStableCallback(() => {
+    setMobileDetailsMode("details");
+    openMobileChannelDetails();
+  });
+  const openMobileRunsOverlay = useStableCallback(() => {
+    setMobileDetailsMode("runs");
+    openMobileChannelDetails();
+  });
   const toggleSelectedMembers = useStableCallback(() => {
     if (mobileChannelDetailsOpen) closeMobileChannelDetails();
-    else openMobileChannelDetails();
+    else openMobileDetailsOverlay();
   });
+  const selectedChannelDraftKey = selectedChannel ? channelKey(selectedChannel.id) : null;
+  const activeWriteTargetMessageId = useSyncExternalStore(
+    useCallback(
+      (notify: () => void) => composerDraftAtom.subscribeChannel(selectedChannelDraftKey, notify),
+      [composerDraftAtom, selectedChannelDraftKey],
+    ),
+    useCallback(() => {
+      if (!selectedChannelDraftKey) return null;
+      const draft = composerDraftAtom.read(selectedChannelDraftKey);
+      return draft.writeTargetMode === "under" ? (draft.replyTarget?.messageId ?? draft.replyTarget?.id ?? null) : null;
+    }, [composerDraftAtom, selectedChannelDraftKey]),
+    () => null,
+  );
   const sendSelectedChannelCommand = useStableCallback((body: string) => sendChannelMessage({ body }));
   const runSelectedChannelCommand = useStableCallback((body: string) => {
     void sendSelectedChannelCommand(body);
@@ -1542,9 +1566,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       {!companion && selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask && placement !== "page-margin" && (
         <MobileChannelSummaryPlaque
           summary={selectedChannel.summary}
-          onOpen={openMobileChannelDetails}
+          onOpen={openMobileDetailsOverlay}
           pages={mobileConversationPages}
           onOpenPage={openPage}
+        />
+      )}
+      {!companion && selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask && placement !== "page-margin" && (
+        <MobileRunStatusBar
+          channel={selectedChannel}
+          currentUserId={user.id}
+          onOpenRuns={openMobileRunsOverlay}
         />
       )}
       {(() => {
@@ -1626,6 +1657,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onRecall={handleTimelineRecall}
         onUnsentAction={handleTimelineUnsentAction}
         onReply={handleTimelineReply}
+        onWriteHere={canUseSelectedChannel ? handleTimelineWriteHere : undefined}
+        writeTargetMessageId={activeWriteTargetMessageId}
         onOpenThread={handleTimelineOpenThread}
         onDiscussPassage={handleTimelineDiscussPassage}
         onQuotePassage={handleTimelineQuotePassage}
@@ -1712,6 +1745,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onManageApps={manageSelectedApps}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       mobileOverlayOpen={mobileChannelDetailsOpen}
+      mobileOverlayMode={mobileDetailsMode}
       onCloseMobileOverlay={closeDetailsOverlay}
       webPages={ownWebPages}
     />}
@@ -2020,7 +2054,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   ? () => copyChannelLink(selectedChannel)
                   : undefined
               }
-              onOpenChannelDetails={openMobileChannelDetails}
+              onOpenChannelDetails={openMobileDetailsOverlay}
               onSelectSpace={selectSpace}
               searching={workspaceSearchOpen}
               companion={companionBar}

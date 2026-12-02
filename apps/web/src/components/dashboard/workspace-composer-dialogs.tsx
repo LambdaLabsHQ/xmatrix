@@ -115,6 +115,7 @@ import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
 import {
   ChevronLeft,
   Clock,
+  CornerDownRight,
   FileText,
   Globe,
   MessageSquarePlus,
@@ -413,6 +414,7 @@ const ComposerVisit = memo(function ComposerVisit({
     invocationDraft: activeInvocationDraft,
     workspaceTarget: selectedWorkspaceId,
     replyTarget,
+    writeTargetMode,
     discussionQuote: quote,
     attachments,
   } = activeDraft;
@@ -444,7 +446,7 @@ const ComposerVisit = memo(function ComposerVisit({
   );
 
   const handleCancelReply = useCallback(
-    () => updateActiveDraft((current) => patchDraft(current, { replyTarget: null })),
+    () => updateActiveDraft((current) => patchDraft(current, { replyTarget: null, writeTargetMode: null })),
     [updateActiveDraft],
   );
 
@@ -1743,6 +1745,30 @@ const ComposerVisit = memo(function ComposerVisit({
           <span>Join this channel before sending messages.</span>
         </div>
       )}
+      {replyTarget && writeTargetMode === "under" && (
+        <div
+          data-testid="composer-write-under-banner"
+          data-target-message-id={replyTarget.messageId ?? replyTarget.id}
+          className="mx-1 mb-2 flex items-center gap-1.5 rounded-[11px] border border-[oklch(0.42_0.11_66/0.18)] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_16%,var(--background))] px-3 py-1.5 text-[12px] text-foreground shadow-xs"
+        >
+          <CornerDownRight className="size-3.5 shrink-0 text-[oklch(0.42_0.11_66)]" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">
+            Writing under{" "}
+            <strong className="font-semibold text-[oklch(0.42_0.11_66)]">
+              “{foldedDiscussionBody(replyTarget.body) || replyTarget.author}”
+            </strong>
+          </span>
+          <button
+            type="button"
+            title="Return to end of document"
+            aria-label="Cancel write here"
+            onClick={handleCancelReply}
+            className="flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
       <input
         ref={fileInputRef}
         type="file"
@@ -1907,7 +1933,7 @@ const ComposerVisit = memo(function ComposerVisit({
                 onUpdateOverrides={launchPreview.updateOverrides}
                 onRestoreFocus={focusComposerTextarea}
               />
-              {replyTarget && (
+              {replyTarget && writeTargetMode !== "under" && (
                 /* The message replied to is quoted whole: the same slip as a quoted passage in the draft. */
                 <div className="px-3 pt-3">
                   <div className="message-citation-composer composer-quote-block" data-testid="composer-reply">
@@ -2057,6 +2083,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   onDeleteChannel,
   wideOnly = false,
   mobileOverlayOpen = false,
+  mobileOverlayMode = "details",
   onCloseMobileOverlay,
   webPages = [],
 }: ChannelDetailsAgentControlsProps & {
@@ -2083,8 +2110,9 @@ export const ChannelDetails = memo(function ChannelDetails({
   onManageApps: () => void;
   onDeleteChannel?: () => void;
   wideOnly?: boolean;
-  /** Mobile "More" entry: present this rail as a full-screen channel details sheet. */
+  /** Mobile "More" or Run Status Bar entry: present this rail as a full-screen sheet. */
   mobileOverlayOpen?: boolean;
+  mobileOverlayMode?: "details" | "runs";
   onCloseMobileOverlay?: () => void;
 }) {
   // The catalog's copy carries no Instances; the Agents list reads the live store.
@@ -2169,11 +2197,30 @@ export const ChannelDetails = memo(function ChannelDetails({
     ? channel.summary.trim().split(/\n{2,}/u)
     : [];
   const summaryBehind = summaryBehindCount(channel.summarySource, channel.historyHeadSequence);
+  const runsOnlyOverlay = Boolean(mobileOverlayOpen && mobileOverlayMode === "runs");
+  const handleJumpInDetails = mobileOverlayOpen && onCloseMobileOverlay && onJumpToMessage
+    ? (messageId: string) => {
+        onCloseMobileOverlay();
+        onJumpToMessage(messageId);
+      }
+    : onJumpToMessage;
+  const handleOpenTraceInDetails = mobileOverlayOpen && onCloseMobileOverlay
+    ? (target: AgentTraceTarget) => {
+        onCloseMobileOverlay();
+        onOpenAgentTrace(target);
+      }
+    : onOpenAgentTrace;
+  const handleHandoffInDetails = mobileOverlayOpen && onCloseMobileOverlay && onHandoffAgentInstance
+    ? (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => {
+        onCloseMobileOverlay();
+        onHandoffAgentInstance(agentId, instance, agentLabel);
+      }
+    : onHandoffAgentInstance;
 
   const detailsBody = (
       <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
-        <div className="app-material-scroll-content min-h-full space-y-4 p-4">
-          {(summaryParagraphs.length > 0 || aboutSummaryBusy || aboutSummaryError) && (
+        <div className={cn("app-material-scroll-content min-h-full space-y-4", mobileOverlayOpen ? "px-[var(--mobile-content-inset,1.75rem)] py-4 md:p-4" : "p-4")}>
+          {!runsOnlyOverlay && (summaryParagraphs.length > 0 || aboutSummaryBusy || aboutSummaryError) && (
           <DetailBlock
             title="Summary"
             icon={<FileText className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
@@ -2274,7 +2321,7 @@ export const ChannelDetails = memo(function ChannelDetails({
           </DetailBlock>
           )}
 
-          {webPages.length > 0 && (
+          {!runsOnlyOverlay && webPages.length > 0 && (
           <DetailBlock
             title={webPages.length > 1 ? "Web pages" : "Web page"}
             icon={<Globe className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
@@ -2312,35 +2359,24 @@ export const ChannelDetails = memo(function ChannelDetails({
             reborningAgentInstanceIds={reborningAgentInstanceIds}
             onStopAgentInstance={onStopAgentInstance}
             onRebornAgentInstance={onRebornAgentInstance}
-            onHandoffAgentInstance={onHandoffAgentInstance
-              ? (instanceId, instance, agentName) => {
-                if (mobileOverlayOpen) onCloseMobileOverlay?.();
-                onHandoffAgentInstance(instanceId, instance, agentName);
-              }
-              : undefined}
-            onOpenAgentTrace={(target) => {
-              if (mobileOverlayOpen) onCloseMobileOverlay?.();
-              onOpenAgentTrace(target);
-            }}
-            onJumpToMessage={onJumpToMessage
-              ? (messageId) => {
-                if (mobileOverlayOpen) onCloseMobileOverlay?.();
-                onJumpToMessage(messageId);
-              }
-              : undefined}
+            onHandoffAgentInstance={handleHandoffInDetails}
+            onOpenAgentTrace={handleOpenTraceInDetails}
+            onJumpToMessage={handleJumpInDetails}
             renderChips={renderAgentChips}
           />
 
-          <ChannelSubscriptionsBlock
-            connections={connectorConnections}
-            channelId={channelId}
-            connectorRevision={connectorRevision}
-            onRunConnectorCommand={onRunChannelCommand}
-            onManageApps={onManageApps}
-          />
+          {!runsOnlyOverlay && (
+            <ChannelSubscriptionsBlock
+              connections={connectorConnections}
+              channelId={channelId}
+              connectorRevision={connectorRevision}
+              onRunConnectorCommand={onRunChannelCommand}
+              onManageApps={onManageApps}
+            />
+          )}
 
           {/* The desktop title carries delete; the phone has no title icons. */}
-          {onDeleteChannel && mobileOverlayOpen && <button type="button" onClick={onDeleteChannel}
+          {!runsOnlyOverlay && onDeleteChannel && mobileOverlayOpen && <button type="button" onClick={onDeleteChannel}
             className="text-sm font-medium text-destructive hover:underline">Delete Channel…</button>}
         </div>
       </div>
@@ -2350,15 +2386,17 @@ export const ChannelDetails = memo(function ChannelDetails({
     // Precompute so the mobile sheet can show the channel name without the
     // desktop rail pattern that layout tests forbid (`#{channelTitle(...)}`).
     const mobileOverlayChannelLabel = `#${channelTitle(channel)}`;
+    const overlayHeading = runsOnlyOverlay ? "Runs" : "Channel details";
     return createPortal(
       <div
         className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex flex-col bg-background xl:hidden"
         role="dialog"
         aria-modal="true"
-        aria-label="Channel details"
+        aria-label={overlayHeading}
+        data-mobile-overlay-mode={mobileOverlayMode}
       >
         <div className="app-details app-mobile-channel-details-surface flex min-h-0 flex-1 flex-col">
-          <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 p-3">
+          <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 px-4 py-3">
             <button
               type="button"
               title="Back to channel"
@@ -2369,7 +2407,7 @@ export const ChannelDetails = memo(function ChannelDetails({
               <ChevronLeft className="size-5" />
             </button>
             <div className="min-w-0">
-              <h2 className="truncate text-base font-semibold">Channel details</h2>
+              <h2 className="truncate text-base font-semibold">{overlayHeading}</h2>
               <p className="truncate text-sm text-muted-foreground" title={mobileOverlayChannelLabel}>
                 {mobileOverlayChannelLabel}
               </p>

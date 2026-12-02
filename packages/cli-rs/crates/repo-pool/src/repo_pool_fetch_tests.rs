@@ -57,5 +57,4 @@ async fn lease_recovers_missing_delta_bases_without_resetting_existing_work() {
     assert_eq!(current_branch(&older.worktree_path), "keep-local-work");
     assert_eq!(std::fs::read_to_string(older.worktree_path.join("README.md")).unwrap(), "uncommitted work\n");
     run_git(&base, &["fsck", "--full"]);
-    cleanup_test_dirs(&[&base, &remote, &writer, &pools]);
 }

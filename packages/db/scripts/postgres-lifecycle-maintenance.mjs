@@ -58,6 +58,38 @@ const DELETE_STATEMENT_TIMEOUT = "5s";
  */
 const MACHINE_COMMAND_GRACE = "interval '7 days'";
 
+const LIFECYCLE_RELATIONS = [
+  { relation: "idempotency", key: "idempotency", table: "data.idempotency_keys",
+    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,space_id,idempotency_key",
+    snapshotCol: "idempotency_rows", snapshotField: "expiredIdempotencyRowsCapped" },
+  { relation: "sequence-reservation", key: "sequenceReservation", table: "data.message_sequence_reservations",
+    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,space_id,command_id",
+    snapshotCol: "sequence_reservation_rows", snapshotField: "expiredSequenceReservationRowsCapped" },
+  { relation: "message-execution", key: "messageExecution", table: "data.agent_message_executions",
+    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,binding_id",
+    snapshotCol: "message_execution_rows", snapshotField: "expiredMessageExecutionRowsCapped" },
+  { relation: "wecom-install-attempt", key: "wecomInstallAttempt", table: "data.app_wecom_install_attempts",
+    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,state_digest" },
+  { relation: "dingtalk-company-attempt", key: "dingtalkCompanyAttempt", table: "data.app_dingtalk_company_attempts",
+    where: "expires_at<=clock_timestamp()", orderBy: "expires_at,state_digest" },
+  { relation: "retained-outbox", key: "retainedOutbox", table: "data.outbox", cte: "retained",
+    where: "status='pending' AND attempts=0 AND lease_until IS NULL AND available_at<now()-interval '35 days' AND created_at<now()-interval '35 days' AND updated_at<now()-interval '35 days'",
+    orderBy: "available_at,outbox_id", snapshotCol: "retained_outbox_rows", snapshotField: "retainedOutboxRowsCapped" },
+  // An expired session is refused by every sign-in check; only its row remains.
+  { relation: "auth-session", key: "authSession", table: "control.auth_sessions",
+    where: "expires_at<=now()", orderBy: "expires_at,id",
+    snapshotCol: "auth_session_rows", snapshotField: "expiredAuthSessionRowsCapped" },
+  // Readers refuse an expired command, but some read recent commands by creation time, so a week's grace keeps them whole.
+  { relation: "machine-daemon-command", key: "machineDaemonCommand", table: "data.machine_daemon_commands",
+    where: `expires_at<=now()-${MACHINE_COMMAND_GRACE} AND created_at<=now()-${MACHINE_COMMAND_GRACE}`,
+    orderBy: "expires_at,command_id", snapshotCol: "machine_daemon_command_rows", snapshotField: "expiredMachineDaemonCommandRowsCapped" },
+  // now() is stable, so the expiry index bounds the scan; every reader already ignores expired replays.
+  { relation: "scoped-command-replay", key: "scopedCommandReplay", table: "control.scoped_control_command_replays",
+    where: "expires_at<=now()", orderBy: "expires_at,scope_kind,scope_id,command_id",
+    snapshotCol: "scoped_command_replay_rows", snapshotField: "expiredScopedCommandReplayRowsCapped" },
+];
+const LIFECYCLE_BY_RELATION = new Map(LIFECYCLE_RELATIONS.map((entry) => [entry.relation, entry]));
+
 async function snapshotQuery(client, label, text, values) {
   try {
     return await client.query(text, values);
@@ -110,117 +142,30 @@ async function readSnapshot(client) {
     message_execution_oldest_at: await oldest(client, "data.agent_message_executions", "created_at"),
     mutation_oldest_at: await oldest(client, "data.message_mutations", "occurred_at"),
   };
+  const snapshotRelations = LIFECYCLE_RELATIONS.filter((entry) => entry.snapshotCol);
   const expired = await snapshotQuery(client, "expired rows",
-    `SELECT
-        (SELECT COUNT(*)::integer FROM (
-          SELECT 1 FROM data.idempotency_keys WHERE expires_at<=clock_timestamp()
-          ORDER BY expires_at,space_id,idempotency_key LIMIT $1
-        ) bounded) AS idempotency_rows,
-        (SELECT COUNT(*)::integer FROM (
-          SELECT 1 FROM data.message_sequence_reservations WHERE expires_at<=clock_timestamp()
-          ORDER BY expires_at,space_id,command_id LIMIT $1
-        ) bounded) AS sequence_reservation_rows,
-        (SELECT COUNT(*)::integer FROM (
-          SELECT 1 FROM data.agent_message_executions WHERE expires_at<=clock_timestamp()
-          ORDER BY expires_at,binding_id LIMIT $1
-        ) bounded) AS message_execution_rows,
-        (SELECT COUNT(*)::integer FROM (
-          SELECT 1 FROM control.scoped_control_command_replays WHERE expires_at<=now()
-          ORDER BY expires_at,scope_kind,scope_id,command_id LIMIT $1
-        ) bounded) AS scoped_command_replay_rows,
-        (SELECT COUNT(*)::integer FROM (
-          SELECT 1 FROM control.auth_sessions WHERE expires_at<=now() ORDER BY expires_at,id LIMIT $1
-        ) bounded) AS auth_session_rows,
-        (SELECT COUNT(*)::integer FROM (
-          SELECT 1 FROM data.machine_daemon_commands
-          WHERE expires_at<=now()-${MACHINE_COMMAND_GRACE} AND created_at<=now()-${MACHINE_COMMAND_GRACE}
-          ORDER BY expires_at,command_id LIMIT $1
-        ) bounded) AS machine_daemon_command_rows,
-        (SELECT COUNT(*)::integer FROM (
-          SELECT 1 FROM data.outbox WHERE status='pending' AND attempts=0 AND lease_until IS NULL
-            AND available_at<now()-interval '35 days' AND created_at<now()-interval '35 days'
-            AND updated_at<now()-interval '35 days'
-          ORDER BY available_at,outbox_id LIMIT $1
-        ) bounded) AS retained_outbox_rows`, [EVIDENCE_ROWS + 1]);
+    `SELECT ${snapshotRelations.map((entry) => `(SELECT COUNT(*)::integer FROM (
+      SELECT 1 FROM ${entry.table} WHERE ${entry.where} ORDER BY ${entry.orderBy} LIMIT $1
+    ) bounded) AS ${entry.snapshotCol}`).join(",\n        ")}`, [EVIDENCE_ROWS + 1]);
   return {
     relations: relations.rows,
     oldest: ages,
     outboxByStatus: outbox.rows,
-    expiredIdempotencyRowsCapped: Number(expired.rows[0]?.idempotency_rows ?? 0),
-    expiredSequenceReservationRowsCapped: Number(
-      expired.rows[0]?.sequence_reservation_rows ?? 0,
-    ),
-    expiredMessageExecutionRowsCapped: Number(expired.rows[0]?.message_execution_rows ?? 0),
-    expiredScopedCommandReplayRowsCapped: Number(expired.rows[0]?.scoped_command_replay_rows ?? 0),
-    expiredAuthSessionRowsCapped: Number(expired.rows[0]?.auth_session_rows ?? 0),
-    expiredMachineDaemonCommandRowsCapped: Number(expired.rows[0]?.machine_daemon_command_rows ?? 0),
-    retainedOutboxRowsCapped: Number(expired.rows[0]?.retained_outbox_rows ?? 0),
+    ...Object.fromEntries(snapshotRelations.map((entry) => [
+      entry.snapshotField, Number(expired.rows[0]?.[entry.snapshotCol] ?? 0),
+    ])),
     expiredIdempotencyRowsCappedAt: EVIDENCE_ROWS + 1,
   };
 }
 
 async function deleteBatch(client, relation, limit) {
-  const statement = relation === "retained-outbox"
-    ? `WITH retained AS MATERIALIZED (
-        SELECT ctid FROM data.outbox WHERE status='pending' AND attempts=0 AND lease_until IS NULL
-          AND available_at<now()-interval '35 days' AND created_at<now()-interval '35 days'
-          AND updated_at<now()-interval '35 days'
-        ORDER BY available_at,outbox_id LIMIT $1 FOR UPDATE SKIP LOCKED
-      ) DELETE FROM data.outbox target USING retained WHERE target.ctid=retained.ctid RETURNING 1`
-    : relation === "idempotency"
-    ? `WITH expired AS MATERIALIZED (
-        SELECT ctid FROM data.idempotency_keys WHERE expires_at<=clock_timestamp()
-        ORDER BY expires_at,space_id,idempotency_key LIMIT $1 FOR UPDATE SKIP LOCKED
-      ) DELETE FROM data.idempotency_keys target USING expired
-        WHERE target.ctid=expired.ctid RETURNING 1`
-    : relation === "sequence-reservation"
-      ? `WITH expired AS MATERIALIZED (
-          SELECT ctid FROM data.message_sequence_reservations
-          WHERE expires_at<=clock_timestamp()
-          ORDER BY expires_at,space_id,command_id LIMIT $1 FOR UPDATE SKIP LOCKED
-        ) DELETE FROM data.message_sequence_reservations target USING expired
-          WHERE target.ctid=expired.ctid RETURNING 1`
-      : relation === "message-execution"
-        ? `WITH expired AS MATERIALIZED (
-            SELECT ctid FROM data.agent_message_executions WHERE expires_at<=clock_timestamp()
-            ORDER BY expires_at,binding_id LIMIT $1 FOR UPDATE SKIP LOCKED
-          ) DELETE FROM data.agent_message_executions target USING expired
-            WHERE target.ctid=expired.ctid RETURNING 1`
-        : relation === "wecom-install-attempt"
-          ? `WITH expired AS MATERIALIZED (
-              SELECT ctid FROM data.app_wecom_install_attempts WHERE expires_at<=clock_timestamp()
-              ORDER BY expires_at,state_digest LIMIT $1 FOR UPDATE SKIP LOCKED
-            ) DELETE FROM data.app_wecom_install_attempts target USING expired
-              WHERE target.ctid=expired.ctid RETURNING 1`
-          : relation === "dingtalk-company-attempt"
-            ? `WITH expired AS MATERIALIZED (
-                SELECT ctid FROM data.app_dingtalk_company_attempts WHERE expires_at<=clock_timestamp()
-                ORDER BY expires_at,state_digest LIMIT $1 FOR UPDATE SKIP LOCKED
-              ) DELETE FROM data.app_dingtalk_company_attempts target USING expired
-                WHERE target.ctid=expired.ctid RETURNING 1`
-            : relation === "auth-session"
-              ? `WITH expired AS MATERIALIZED (
-                  SELECT ctid FROM control.auth_sessions WHERE expires_at<=now()
-                  ORDER BY expires_at,id LIMIT $1 FOR UPDATE SKIP LOCKED
-                ) DELETE FROM control.auth_sessions target USING expired
-                  WHERE target.ctid=expired.ctid RETURNING 1`
-            : relation === "machine-daemon-command"
-              ? `WITH expired AS MATERIALIZED (
-                  SELECT ctid FROM data.machine_daemon_commands
-                  WHERE expires_at<=now()-${MACHINE_COMMAND_GRACE} AND created_at<=now()-${MACHINE_COMMAND_GRACE}
-                  ORDER BY expires_at,command_id LIMIT $1 FOR UPDATE SKIP LOCKED
-                ) DELETE FROM data.machine_daemon_commands target USING expired
-                  WHERE target.ctid=expired.ctid RETURNING 1`
-            : relation === "scoped-command-replay"
-              ? `WITH expired AS MATERIALIZED (
-                  -- now() is stable, so the expiry index bounds the scan instead of filtering
-                  -- every unexpired row of this large table.
-                  SELECT ctid FROM control.scoped_control_command_replays WHERE expires_at<=now()
-                  ORDER BY expires_at,scope_kind,scope_id,command_id LIMIT $1 FOR UPDATE SKIP LOCKED
-                ) DELETE FROM control.scoped_control_command_replays target USING expired
-                  WHERE target.ctid=expired.ctid RETURNING 1`
-              : null;
-  if (!statement) throw new Error("Unsupported lifecycle relation");
+  const entry = LIFECYCLE_BY_RELATION.get(relation);
+  if (!entry) throw new Error("Unsupported lifecycle relation");
+  const cte = entry.cte ?? "expired";
+  const statement = `WITH ${cte} AS MATERIALIZED (
+    SELECT ctid FROM ${entry.table} WHERE ${entry.where}
+    ORDER BY ${entry.orderBy} LIMIT $1 FOR UPDATE SKIP LOCKED
+  ) DELETE FROM ${entry.table} target USING ${cte} WHERE target.ctid=${cte}.ctid RETURNING 1`;
   // One statement is its own transaction. The runner is an ocean away from the
   // origin, so a BEGIN and COMMIT around it would triple each batch's round trips.
   const result = await client.query(statement, [limit]);
@@ -234,24 +179,10 @@ export async function runLifecycleMaintenance(client, options, dependencies = {}
   await client.query("SET lock_timeout = '2s'");
   const before = await snapshot(client);
   const startedAt = monotonicNow();
-  const deleted = { idempotency: 0, sequenceReservation: 0, messageExecution: 0, wecomInstallAttempt: 0, dingtalkCompanyAttempt: 0, retainedOutbox: 0, authSession: 0, machineDaemonCommand: 0, scopedCommandReplay: 0 };
-  const batches = { idempotency: 0, sequenceReservation: 0, messageExecution: 0, wecomInstallAttempt: 0, dingtalkCompanyAttempt: 0, retainedOutbox: 0, authSession: 0, machineDaemonCommand: 0, scopedCommandReplay: 0 };
+  const deleted = Object.fromEntries(LIFECYCLE_RELATIONS.map(({ key }) => [key, 0]));
+  const batches = Object.fromEntries(LIFECYCLE_RELATIONS.map(({ key }) => [key, 0]));
   if (!options.dryRun) {
-    let pending = [
-      { relation: "idempotency", key: "idempotency" },
-      { relation: "sequence-reservation", key: "sequenceReservation" },
-      { relation: "message-execution", key: "messageExecution" },
-      { relation: "wecom-install-attempt", key: "wecomInstallAttempt" },
-      { relation: "dingtalk-company-attempt", key: "dingtalkCompanyAttempt" },
-      { relation: "retained-outbox", key: "retainedOutbox" },
-      // An expired session is refused by every sign-in check; only its row remains.
-      { relation: "auth-session", key: "authSession" },
-      // Readers refuse an expired command, but some read recent commands by
-      // creation time (up to a day back), so a week's grace keeps them whole.
-      { relation: "machine-daemon-command", key: "machineDaemonCommand" },
-      // Every reader already ignores expired replays; this only frees their rows.
-      { relation: "scoped-command-replay", key: "scopedCommandReplay" },
-    ];
+    let pending = LIFECYCLE_RELATIONS.map(({ relation, key }) => ({ relation, key }));
     // Each round gives every relation with rows left one batch, so the shared
     // budget is split between them: a relation that came last in a run-each-
     // to-the-end order got no batch at all once the others filled the budget.

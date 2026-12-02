@@ -6092,7 +6092,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
     inset-inline: 0 !important;
     bottom: calc(0.875rem + env(safe-area-inset-bottom, 0px)) !important;
     z-index: 20 !important;
-    padding: 0 max(var(--mobile-horizontal-padding), env(safe-area-inset-left, 0px)) 0 max(var(--mobile-horizontal-padding), env(safe-area-inset-right, 0px)) !important;
+    padding: 0 max(1.375rem, env(safe-area-inset-right, 0px)) 0 max(1.375rem, env(safe-area-inset-left, 0px)) !important;
     background: transparent !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;

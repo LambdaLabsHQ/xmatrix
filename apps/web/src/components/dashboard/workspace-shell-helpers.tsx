@@ -154,6 +154,7 @@ export type OutgoingMessage = {
   /** Files sent still uploading; the message is appended once they land (sent-upload.ts). */
   uploads?: SentUpload[];
   replyToMessageId?: string;
+  underMessageId?: string;
   replyTo?: TimelineItem["replyTo"];
   afterMessageId?: string;
   underMessageId?: string;

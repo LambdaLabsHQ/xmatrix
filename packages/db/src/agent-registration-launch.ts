@@ -700,6 +700,14 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const refuse = async (code: string, query: () => Promise<readonly QueryResultRow[]>, key: Parameters<typeof registrationRouteRefusal>[2]) =>
         required.length && (await query()).length ? new RegistrationAccessError("registration_capability_unavailable", 409)
           : registrationRouteRefusal(tx, code, key);
+      const launchCapabilityPredicates = (alias: string) => `
+          AND ${alias}capabilities_json ? 'registration_launch_v3'
+          AND (NOT $4::boolean OR ${alias}capabilities_json ? 'registration_optional_model_v1')
+          AND (NOT $6::boolean OR ${alias}capabilities_json ? 'machine_routing_parameters_v1')
+          AND (NOT $7::boolean OR ${alias}capabilities_json ? 'registration_default_effort_v1')
+          AND (NOT $8::boolean OR ${alias}capabilities_json ? 'registration_native_model_v1')
+          AND (NOT $9::boolean OR ${alias}capabilities_json ? '${REGISTRATION_ACCESS_ASK_CAPABILITY}')
+          AND ${HOST_CAPABILITY_ROUTE_SQL("$5", alias)}`;
       if (reference === undefined || reference.startsWith("repo:")) {
         const repo = reference?.slice(5);
         if (repo !== undefined && (!repo || repoSummonReference(repo) !== repo)) {
@@ -711,14 +719,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until,
             capabilities_json ? 'managed_repo_launch_v1' AS managed_repo FROM data.machine_daemons daemon
           WHERE owner_user_id=$1 AND machine_id=$2 AND (status='online' OR ${RECONNECTING_DAEMON_SQL("daemon.")})
-            AND capabilities_json ? 'registration_launch_v3'
-            AND ($3::text IS NULL OR capabilities_json ? $3)
-            AND (NOT $4::boolean OR capabilities_json ? 'registration_optional_model_v1')
-            AND (NOT $6::boolean OR capabilities_json ? 'machine_routing_parameters_v1')
-            AND (NOT $7::boolean OR capabilities_json ? 'registration_default_effort_v1')
-            AND (NOT $8::boolean OR capabilities_json ? 'registration_native_model_v1')
-            AND (NOT $9::boolean OR capabilities_json ? '${REGISTRATION_ACCESS_ASK_CAPABILITY}')
-            AND ${HOST_CAPABILITY_ROUTE_SQL("$5")} LIMIT 2 FOR SHARE`,
+            AND ($3::text IS NULL OR capabilities_json ? $3)${launchCapabilityPredicates("")} LIMIT 2 FOR SHARE`,
           values: [input.key.ownerUserId,input.key.machineId,reference === undefined ? "registration_managed_v1" : null,
             input.useRuntimeDefaultModel === true, capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0,
             defaultModelEffort, input.preferredModel !== undefined, ask], maxRows: 2 });
@@ -740,14 +741,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v7",
         text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
         FROM data.workspaces w JOIN data.machine_daemons d ON d.owner_user_id=w.owner_user_id AND d.machine_id=w.machine_id
-        WHERE w.workspace_id=$1 AND w.owner_user_id=$2 AND w.machine_id=$3 AND (d.status='online' OR ${RECONNECTING_DAEMON_SQL("d.")})
-          AND d.capabilities_json ? 'registration_launch_v3'
-          AND (NOT $4::boolean OR d.capabilities_json ? 'registration_optional_model_v1')
-          AND (NOT $6::boolean OR d.capabilities_json ? 'machine_routing_parameters_v1')
-          AND (NOT $7::boolean OR d.capabilities_json ? 'registration_default_effort_v1')
-          AND (NOT $8::boolean OR d.capabilities_json ? 'registration_native_model_v1')
-          AND (NOT $9::boolean OR d.capabilities_json ? '${REGISTRATION_ACCESS_ASK_CAPABILITY}')
-          AND ${HOST_CAPABILITY_ROUTE_SQL("$5", "d.")} LIMIT 1 FOR SHARE OF w,d`,
+        WHERE w.workspace_id=$1 AND w.owner_user_id=$2 AND w.machine_id=$3 AND (d.status='online' OR ${RECONNECTING_DAEMON_SQL("d.")})${launchCapabilityPredicates("d.")} LIMIT 1 FOR SHARE OF w,d`,
         values: [input.workspaceReference,input.key.ownerUserId,input.key.machineId,input.useRuntimeDefaultModel === true,
           capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort,
           input.preferredModel !== undefined, ask], maxRows: 1 });

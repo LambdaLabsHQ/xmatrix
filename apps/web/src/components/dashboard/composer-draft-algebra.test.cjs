@@ -238,12 +238,18 @@ test("Law 6: reconcileRecalled clears replyTarget if and only if messageId match
   const dEmpty = emptyDraft();
   assert.equal(reconcileRecalled(dEmpty, "m-1"), dEmpty);
 
-  const dReply = patchDraft(editText(emptyDraft(), "draft"), { replyTarget: { messageId: "m-42" } });
+  const dReply = patchDraft(editText(emptyDraft(), "draft"), { replyTarget: { messageId: "m-42" }, writeTargetMode: "under" });
   assert.equal(reconcileRecalled(dReply, "m-other"), dReply);
 
   const afterRecall = reconcileRecalled(dReply, "m-42");
   assert.equal(afterRecall.replyTarget, null);
+  assert.equal(afterRecall.writeTargetMode, null);
   assert.equal(afterRecall.text, "draft");
+
+  // Sending a "write under" draft always resets both replyTarget and writeTargetMode back to tail draft.
+  const afterSend = commitSent(dReply, { text: "draft", attachmentIds: [] });
+  assert.equal(afterSend.replyTarget, null);
+  assert.equal(afterSend.writeTargetMode, null);
 });
 
 test("Law 8: createDraftBook constructs an account's DraftBook exclusively from its own storage key", () => {

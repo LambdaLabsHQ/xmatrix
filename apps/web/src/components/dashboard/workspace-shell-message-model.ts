@@ -52,7 +52,7 @@ export type ComposerSendSnapshot = {
   replyTarget?: TimelineItem | null;
   /** Insert directly after this block (`after:<messageId>`). */
   afterMessageId?: string;
-  /** Insert directly under this block (`under:<messageId>`). */
+  /** Structural parent block id when written under a specific block (`under:<messageId>`). */
   underMessageId?: string;
 };
 

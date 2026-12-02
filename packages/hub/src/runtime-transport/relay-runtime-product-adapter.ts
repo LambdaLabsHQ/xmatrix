@@ -140,7 +140,6 @@ export function createRelayRuntimeProductAdapter(
   context: RelayRuntimeProductDurableObjectContext,
   factory: RelayRuntimeProductPortFactory,
   options: {
-    allowLegacyProtocol?: boolean;
     /** Whether this cell may hold a socket of an owner (runtime-socket-admission.ts). */
     admit?: RuntimeSocketAdmit;
   } = {},
@@ -175,7 +174,6 @@ export function createRelayRuntimeProductAdapter(
     cells?.registerWatch(watch, instanceOwnerUserIds);
   };
   const human: HumanRuntimeTransport = new HumanRuntimeTransport(factory.human(), {
-    allowLegacyProtocol: options.allowLegacyProtocol === true,
     ...(options.admit ? { admit: options.admit } : {}),
     ...(factory.onChannelFocus ? { onChannelFocus: factory.onChannelFocus } : {}),
     ...(cells ? {
@@ -292,7 +290,6 @@ export function createRelayRuntimeProductAdapter(
         },
       });
     },
-    options.allowLegacyProtocol === true,
     options.admit,
     {
       frame: (session, message) => liveOutput.frame(
@@ -310,7 +307,6 @@ export function createRelayRuntimeProductAdapter(
       await factory.onRegistrationQuotaChange?.({ ownerUserId: route.ownerUserId,
         deliver: (userId, message) => human.deliverToUser(userId, message) });
     }),
-    options.allowLegacyProtocol === true,
     (instanceId) => {
       liveOutput.clearAgentByInstanceId(instanceId);
       agentInstance.terminateTraceSession(instanceId, "Stopped by Machine Daemon");
