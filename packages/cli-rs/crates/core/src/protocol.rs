@@ -1421,6 +1421,18 @@ pub struct LiveOutputFrame {
     pub reply_message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reply_to_message_id: Option<String>,
+    /// Explicit `after:<id>` placement for a streaming reply, matching commit.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reply_after_message_id: Option<String>,
+    /// Explicit `under:<id>` placement for a streaming reply, matching commit.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reply_under_message_id: Option<String>,
+    /// Existing block id being updated in place (`edit:<id>` or coalesced progress).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub edit_message_id: Option<String>,
+    /// With `edit_message_id`: `"replace"` or `"append"`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub edit_mode: Option<String>,
     /// The reply was given up and no message will come.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reply_abandoned: Option<bool>,
@@ -2758,6 +2770,10 @@ mod tests {
                 }),
                 reply_message_id: None,
                 reply_to_message_id: None,
+                reply_after_message_id: None,
+                reply_under_message_id: None,
+                edit_message_id: None,
+                edit_mode: None,
                 reply_abandoned: None,
             },
         };

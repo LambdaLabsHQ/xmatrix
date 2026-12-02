@@ -112,8 +112,7 @@ fn reply_eligible_for_progress_coalesce(reply: &ClosedReply, body: &str) -> bool
         && reply.channel.is_none()
         && !reply.launch
         && !reply.wait
-        && reply.after.is_none()
-        && reply.under.is_none()
+        && !reply.explicit_placement
         && reply.attachments.is_empty()
         && !contains_wake_mention(body)
 }

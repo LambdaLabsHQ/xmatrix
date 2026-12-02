@@ -1594,6 +1594,10 @@ fn live_frame(channel_id: &str) -> crate::protocol::LiveOutputFrame {
         working_presence: None,
         reply_message_id: None,
         reply_to_message_id: None,
+        reply_after_message_id: None,
+        reply_under_message_id: None,
+        edit_message_id: None,
+        edit_mode: None,
         reply_abandoned: None,
     }
 }

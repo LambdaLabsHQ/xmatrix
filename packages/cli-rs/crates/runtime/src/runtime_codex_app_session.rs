@@ -688,6 +688,12 @@ impl AgentRuntimeStateTracker {
                 inner.active_channel_id.as_deref(),
                 inner.active_message_id.as_deref(),
             );
+            if inner.active_message_id.is_none() {
+                crate::runtime_live_output::set_default_reply_under(
+                    inner.active_channel_id.as_deref(),
+                    None,
+                );
+            }
         }
         if let Some(path) = &self.marker_path {
             // Keep state ordering through the write: an older captured snapshot
