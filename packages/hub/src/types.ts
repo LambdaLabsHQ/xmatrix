@@ -219,5 +219,9 @@ export interface Env {
   GITHUB_APP_SLUG?: string;
   GITHUB_WEBHOOK_SECRET?: string;
   GITHUB_API_BASE_URL?: string;
+  /** Release channel stamped at Hub render time ("beta" for -beta.* tags, "stable" otherwise). */
+  XMATRIX_RELEASE_CHANNEL?: string;
+  /** Phase 2 block revision history toggle ("true"/"false"; unset defaults to ON on beta, OFF on stable). */
+  BLOCK_REVISIONS_ENABLED?: string;
   XMATRIX_SECRET_CATALOG_KEY?: string;
 }

@@ -23,6 +23,7 @@ import {
 import {
   dispatchProductAgentControlAfterAuthorityMessage,
 } from "./product-agent-model-effort-authority-adapter";
+import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
 import { connectorForCommand } from "./connectors/registry";
 import type { Env } from "./types";
 import { relayCrossChannelReply, type CrossChannelReplyOrigin } from "./product-cross-channel-reply";
@@ -42,7 +43,7 @@ import { attachConversationToPage } from "./product-page-attachment";
  * The upload itself runs independently in its durable executor. */
 export function productMessageControlFinishesBeforeResponse(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !!plan.stop || !!plan.interrupt || plan.controls.length > 0 || plan.launches.length > 0 ||
+  return !!plan.stop || !!plan.interrupt || !!plan.blockRevision || plan.controls.length > 0 || plan.launches.length > 0 ||
     plan.reborn.length > 0 || plan.handoff.length > 0 ||
     isXDurableAction("x", parseConnectorActionCommand("x", body)?.actionId ?? "");
 }
@@ -97,7 +98,7 @@ export function channelAboutDue(sequence: number | undefined): { unnamedOnly: bo
  */
 export function productMessageWakesRestingInstances(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !plan.refused && !plan.stop && !plan.interrupt && plan.controls.length === 0 && plan.launches.length === 0 &&
+  return !plan.refused && !plan.stop && !plan.interrupt && !plan.blockRevision && plan.controls.length === 0 && plan.launches.length === 0 &&
     plan.reborn.length === 0 && plan.handoff.length === 0;
 }
 
@@ -226,7 +227,7 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     { registration: dispatchRegistrationLaunchesAfterMessage },
   notice = dispatchProductAgentSystemNotice): Promise<boolean> {
   const interaction = parseMessageInteraction(input.body);
-  if (interaction.stop || interaction.interrupt || interaction.controls.length || interaction.refused === "message_too_long") return false;
+  if (interaction.stop || interaction.interrupt || interaction.blockRevision || interaction.controls.length || interaction.refused === "message_too_long") return false;
   const lifecycleRanges = [...interaction.reborn, ...interaction.handoff];
   const remainingInstanceMentions = filterOperationalMentions(input.body, createInstanceMentions(input.body))
     .filter(mention => !lifecycleRanges.some(range => mention.start >= range.start && mention.start < range.end));
@@ -465,12 +466,28 @@ export async function dispatchProductMessagePostCommit(
       logPostCommitFailure("post_commit.cross_channel_reply", input, error);
     }));
   }
-  const connector = input.senderKind === "system" ? undefined : connectorForCommand(input.body);
+  const connector = input.senderKind === "system" || interaction.blockRevision ? undefined : connectorForCommand(input.body);
   if (connector?.commands) {
     tasks.push(
       connector.commands.run({ ...input, senderKind: input.senderKind === "agent" ? "agent" : "user",
         senderId: input.senderKind === "agent" ? input.senderInstanceId : input.senderId }).catch((error) => {
         logPostCommitFailure(`post_commit.connector.${connector.id}`, input, error);
+      }),
+    );
+  }
+  if (interaction.blockRevision) {
+    tasks.push(
+      dispatchProductBlockRevisionCommand({
+        env: input.env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        actorUserId: input.actorUserId,
+        senderKind: input.senderKind,
+        senderId: input.senderId,
+        ...(input.senderInstanceId ? { senderInstanceId: input.senderInstanceId } : {}),
+        command: interaction.blockRevision,
+      }).catch((error) => {
+        logPostCommitFailure("post_commit.block_revision_command", input, error);
       }),
     );
   }

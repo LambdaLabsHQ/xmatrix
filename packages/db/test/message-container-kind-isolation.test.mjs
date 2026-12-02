@@ -76,8 +76,12 @@ const spaceLifecycleAuthorities = [
   "space-deletion.ts",
 ];
 
-const phase1DormantTables = [
-  "data.block_revisions",
+const phase2BlockRevisionAuthorities = new Set([
+  "block-revision-control.ts",
+  "message-control.ts",
+]);
+
+const phase3DormantTables = [
   "data.container_blocks",
   "data.container_revisions",
   "data.container_block_events",
@@ -123,17 +127,24 @@ test("every PostgreSQL data.messages reader is audited for container_kind isolat
   );
 });
 
-test("Phase 1 new unified block tables are neither read nor written by runtime DB code", () => {
+test("Phase 2 block_revisions isolation and Phase 3 dormant tables", () => {
   for (const file of sourceTsFiles()) {
     // Space purge classification registers every space_id-keyed table, and
     // block-store.ts holds only JSDoc/type boundary interfaces.
     if (file === "space-deletion.ts" || file === "block-store.ts") continue;
     const text = source(file);
-    for (const table of phase1DormantTables) {
+    if (!phase2BlockRevisionAuthorities.has(file)) {
+      assert.equal(
+        text.includes("data.block_revisions"),
+        false,
+        `Phase 2 table data.block_revisions must only be queried by audited block revision authorities, not ${file}`,
+      );
+    }
+    for (const table of phase3DormantTables) {
       assert.equal(
         text.includes(table),
         false,
-        `Phase 1 table ${table} must not be queried by ${file} before Phase 2/3`,
+        `Phase 3 table ${table} must not be queried by ${file} before Phase 3`,
       );
     }
   }

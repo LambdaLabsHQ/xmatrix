@@ -663,7 +663,10 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     const mutation = await messageMutationContext(c);
     if (mutation instanceof Response) return mutation;
     const { channelId, messageId, principal } = mutation;
-    const body = (await c.req.json().catch(() => ({}))) as { body?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      body?: string;
+      sourceExecutionId?: string;
+    };
     if (principal.kind === "agent" && containsRawSayMarker(body.body)) {
       return c.json(
         {
@@ -673,11 +676,15 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         400,
       );
     }
+    const sourceExecutionId = typeof body.sourceExecutionId === "string" && body.sourceExecutionId.trim()
+      ? body.sourceExecutionId.trim().slice(0, 300)
+      : undefined;
     const command = {
         commandId: productCommandId(c.req.raw, "edit-message"),
         messageId,
         channelId,
         body: body.body,
+        ...(sourceExecutionId ? { sourceExecutionId } : {}),
         principal,
       };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "edit-message", command));

@@ -26,6 +26,8 @@ import {
 import { sealMessageAttachments } from "./postgres-content-authority";
 import { messagePushNotifications, pageTitles, pushConfig, pushDevices, pushToPeople } from "./push/notify";
 import {
+  postgresBlockHistory,
+  postgresBlockUndo,
   postgresMessageAcknowledge,
   postgresMessageAnnotations,
   postgresMessageAppend,
@@ -182,6 +184,30 @@ export async function channelMessageMoves(
   input: Parameters<typeof postgresMessageMoves>[1],
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageMoves(env, input, scope));
+}
+
+export async function channelBlockHistory(
+  env: Env,
+  input: Parameters<typeof postgresBlockHistory>[1],
+): Promise<Awaited<ReturnType<typeof postgresBlockHistory>>> {
+  return withPostgresMessageRequestScope(env, (scope) => postgresBlockHistory(env, input, scope));
+}
+
+export async function channelBlockUndo(
+  env: Env,
+  channelId: string,
+  input: Parameters<typeof postgresBlockUndo>[1],
+): Promise<Record<string, unknown>> {
+  return withPostgresMessageRequestScope(env, async (scope) => {
+    const result = await postgresBlockUndo(env, input, scope);
+    const { restoredMessage, ...receipt } = result;
+    if (restoredMessage && typeof restoredMessage === "object" && !Array.isArray(restoredMessage)) {
+      await broadcastMessageUpdateFrames(
+        env, channelId, [restoredMessage as Record<string, unknown>], "Block undo", scope,
+      );
+    }
+    return receipt;
+  });
 }
 
 export async function updateChannelWorkActivity(
