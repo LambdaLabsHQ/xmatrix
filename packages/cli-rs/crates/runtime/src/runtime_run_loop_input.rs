@@ -934,6 +934,17 @@ pub(crate) trait ActiveTurnInterrupter {
         self.cancel_questions_with_reason(None).await;
     }
     async fn steer_active_turn_blocks(&self, blocks: Vec<serde_json::Value>) -> error::Result<bool>;
+    /// Steer an inbound event into the running turn, retaining enough context
+    /// for backends whose steer fails asynchronously (such as ACP) to re-queue
+    /// the original event on the next turn without losing it.
+    async fn steer_active_turn_event(
+        &self,
+        _event: &ConnectionEvent,
+        _source_message_id: Option<&str>,
+        blocks: Vec<serde_json::Value>,
+    ) -> error::Result<bool> {
+        self.steer_active_turn_blocks(blocks).await
+    }
     async fn interrupt_active_turn(&self) -> error::Result<()>;
 }
 
@@ -1021,7 +1032,10 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
         if let Some(files) = inbound_images.filter(|files| !files.paths().is_empty()) {
             materialized_inbound_images.push(files);
         }
-        match interrupter.steer_active_turn_blocks(steer_blocks).await {
+        match interrupter
+            .steer_active_turn_event(event, Some(message.message_id.as_str()), steer_blocks)
+            .await
+        {
             Ok(true) => {
                 if let Some(relay) = relay {
                     crate::ack_inbound_channel_messages(relay, std::slice::from_ref(&message));
