@@ -2475,7 +2475,7 @@ const MessageRow = memo(function MessageRow({
             </div>
           </form>
         ) : (
-          <div className={cn("relative", unsentStatus && "app-message-unsent-body")}>
+          <div className={cn("relative", unsentStatus && "app-message-unsent-body opacity-50")}>
             {message.documentProvenance && (
               <DocumentProvenanceBar provenance={message.documentProvenance} onJump={onJumpToMessage} />
             )}

@@ -332,7 +332,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     {portalEntries.map((entry) => createPortal(entry.face ? <MentionChipFace of={entry.face} />
       : props.renderPicture?.(entry.picture!) ?? null, entry.element, entry.key))}
     {showHint && (
-      <span ref={hintRef} className="app-composer-hint-overlay" aria-hidden="true">
+      <span ref={hintRef} className="app-composer-hint-overlay absolute pointer-events-none select-none whitespace-pre" aria-hidden="true">
         {props.hint
           ? <ComposerHint hint={props.hint} />
           : <RotatingComposerHint
@@ -590,17 +590,18 @@ function RotatingComposerHint({ active, commands, channels }: { active: boolean;
 /** Faint words after the trigger they teach; keyed by text so each change rises in. */
 function ComposerHint({ hint }: { hint: string }) {
   const parts = composerHintParts(hint);
-  if (!parts) return <span data-testid="composer-hint" className="app-composer-hint">{hint}</span>;
+  if (!parts) return <span data-testid="composer-hint" className="app-composer-hint ml-[0.18em] text-[color-mix(in_oklab,var(--muted-foreground)_55%,transparent)]">{hint}</span>;
+  const summon = parts.trigger === "@";
   const words = (glint: boolean) => <>
-    <span className="app-composer-hint-trigger">
-      {glint && parts.trigger === "@" && <span className="app-composer-hint-sweep" aria-hidden="true" />}
+    <span className={`app-composer-hint-trigger relative isolate mr-[0.1em] px-[0.28em] font-semibold text-[color-mix(in_oklab,var(--hint-ink)_75%,var(--muted-foreground))] before:content-[''] before:absolute before:-z-[1] before:inset-0 before:rounded-[0.3em] ${summon ? "[--hint-ink:oklch(0.62_0.16_285)] before:bg-[color-mix(in_oklab,var(--hint-ink)_11%,transparent)]" : "[--hint-ink:var(--primary)] before:bg-[color-mix(in_oklab,var(--hint-ink)_9%,transparent)]"}`}>
+      {glint && summon && <span className="app-composer-hint-sweep absolute -z-[1] inset-0 overflow-hidden rounded-[0.3em] motion-reduce:hidden before:content-[''] before:absolute before:inset-y-0 before:left-[-168%] before:w-[240%] before:[background:linear-gradient(100deg,transparent_20%,color-mix(in_oklab,var(--hint-ink)_26%,transparent)_50%,transparent_80%)] before:animate-[composer-hint-summon_2.4s_cubic-bezier(.45,0,.25,1)_300ms_1]" aria-hidden="true" />}
       {parts.trigger}
     </span>{parts.rest}
   </>;
-  return <span key={hint} className="app-composer-hint" data-rotating="true"
-    data-summon={parts.trigger === "@" ? "true" : undefined}>
-    <span data-testid="composer-hint" className="app-composer-hint-sharp">{words(true)}</span>
-    <span className="app-composer-hint-blur" aria-hidden="true">{words(false)}</span>
+  return <span key={hint} className="app-composer-hint ml-[0.18em] text-[color-mix(in_oklab,var(--muted-foreground)_55%,transparent)] relative inline-block animate-[composer-hint-in_420ms_cubic-bezier(.2,.7,.2,1)_both] motion-reduce:animate-none" data-rotating="true"
+    data-summon={summon ? "true" : undefined}>
+    <span data-testid="composer-hint" className="app-composer-hint-sharp inline-block animate-[composer-hint-sharpen_420ms_cubic-bezier(.2,.7,.2,1)_both] motion-reduce:animate-none">{words(true)}</span>
+    <span className="app-composer-hint-blur absolute inset-0 pointer-events-none opacity-0 blur-[3px] animate-[composer-hint-soften_420ms_cubic-bezier(.2,.7,.2,1)_both] motion-reduce:hidden" aria-hidden="true">{words(false)}</span>
   </span>;
 }
 
@@ -658,7 +659,7 @@ function softCaret(view: EditorView, host: HTMLElement): { place: () => void; sc
   if (!window.matchMedia("(pointer: fine)").matches) return { place: () => {}, schedule: () => {}, stop: () => {} };
   const input = view.dom;
   const caret = document.createElement("span");
-  caret.className = "app-composer-caret";
+  caret.className = "app-composer-caret absolute left-0 top-0 w-[2px] rounded-full bg-[color-mix(in_oklab,var(--primary)_78%,transparent)] animate-[composer-caret-blink_1.1s_ease-in-out_500ms_infinite] motion-reduce:animate-none [&[hidden]]:hidden";
   caret.hidden = true;
   caret.setAttribute("aria-hidden", "true");
   host.appendChild(caret);

@@ -179,10 +179,10 @@ function JevInput({ decision }: { decision: JevReading }) {
 
 /** The raw records behind the timeline, folded into the panel's Details. */
 export function JevDecisionFiles({ state }: { state: JevDecisionState }) {
-  if (state.error) return <p className="app-invocation-description">{state.error}</p>;
+  if (state.error) return <p className="app-invocation-description mt-1.5 mb-3 text-muted-foreground [overflow-wrap:anywhere]">{state.error}</p>;
   const refs = state.decisions.flatMap(decision => decision.refs);
   if (!refs.length && !state.cursor) return null;
-  return <p className="app-invocation-description">
+  return <p className="app-invocation-description mt-1.5 mb-3 text-muted-foreground [overflow-wrap:anywhere]">
     Routing records (kept 30 days):{" "}
     {refs.map((refId, index) => <span key={refId}>{index > 0 && " · "}
       <a className="underline" href={`${state.route}?refId=${encodeURIComponent(refId)}`} download="summon-decision.json">

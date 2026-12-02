@@ -188,7 +188,7 @@ export function GlassSelect({
              these surfaces already wears, so the open list is built from the
              page's own parts rather than from a panel of its own. */
           className={cn(
-            "app-dialog-inset app-glass-select-list mt-2 max-h-64 overflow-y-auto p-1",
+            "app-dialog-inset app-glass-select-list rounded-[12px] bg-popover shadow-[inset_0_0_0_1px_var(--border),0_10px_28px_-12px_oklch(0.2_0.04_55/0.35)] mt-2 max-h-64 overflow-y-auto p-1",
             listClassName
           )}
         >
@@ -206,7 +206,7 @@ export function GlassSelect({
                  element; without this the click steals focus first. */
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => commit(index)}
-              className="app-glass-select-option flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-sm"
+              className="app-glass-select-option flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-sm data-[active=true]:bg-muted aria-selected:font-extrabold data-[disabled=true]:cursor-default data-[disabled=true]:opacity-50"
             >
               <span className="min-w-0 flex-1 truncate font-semibold">{option.label}</span>
               {option.hint && (

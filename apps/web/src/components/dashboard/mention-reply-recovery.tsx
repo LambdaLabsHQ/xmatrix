@@ -41,17 +41,18 @@ function RecoveryState({ execution, userId, token }: { execution: SerializedAgen
     if (!pending.current || pending.current.messageId !== messageId) pending.current = { requestId: crypto.randomUUID(), messageId };
     recovery.mutate(pending.current);
   }
-  return <div className="app-invocation-reply-recovery" aria-busy={busy}>
-    <p className="app-invocation-description">Recover the saved reply for this input. This does not start another turn.</p>
+  const retryClass = "app-invocation-retry mt-0 w-full border-0 px-3 py-[9px] rounded-lg bg-primary text-primary-foreground font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait pointer-coarse:min-h-[44px]";
+  return <div className="app-invocation-reply-recovery mt-1 pt-2 grid gap-2" aria-busy={busy}>
+    <p className="app-invocation-description m-0 text-muted-foreground [overflow-wrap:anywhere]">Recover the saved reply for this input. This does not start another turn.</p>
     {result?.status === "selection_required" ? <>
-      <p className="app-invocation-description">Choose the saved reply to recover:</p>
-      {result.candidates.map(candidate => <button key={candidate.messageId} type="button" className="app-invocation-retry"
+      <p className="app-invocation-description m-0 text-muted-foreground [overflow-wrap:anywhere]">Choose the saved reply to recover:</p>
+      {result.candidates.map(candidate => <button key={candidate.messageId} type="button" className={retryClass}
         disabled={busy} onClick={() => recover(candidate.messageId)}>
         Reply from {formatZonedDateTime(new Date(candidate.createdAt * 1000).toISOString())}
       </button>)}
-    </> : <button type="button" className="app-invocation-retry" disabled={busy || result?.status === "committed"}
+    </> : <button type="button" className={retryClass} disabled={busy || result?.status === "committed"}
       onClick={() => recover()}>{busy ? "Checking saved reply…" : result?.status === "committed" ? "Reply receipt confirmed" : "Recover saved reply"}</button>}
-    {error && <p role="alert" className="app-invocation-action-error">{error}</p>}
-    {result?.status === "committed" && <p role="status" className="app-invocation-description">Publication confirmed. Updating this invocation’s status.</p>}
+    {error && <p role="alert" className="app-invocation-action-error text-destructive">{error}</p>}
+    {result?.status === "committed" && <p role="status" className="app-invocation-description m-0 text-muted-foreground [overflow-wrap:anywhere]">Publication confirmed. Updating this invocation’s status.</p>}
   </div>;
 }

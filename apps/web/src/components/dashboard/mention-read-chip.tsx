@@ -419,10 +419,10 @@ export function MentionReadChip({
         <span className="app-mention-chip-avatar-face" aria-hidden="true">
           <MentionChipFace of={target.face} />
         </span>
-        <span ref={receiptRef} className="app-mention-chip-receipt">
+        <span ref={receiptRef} className="app-mention-chip-receipt absolute -right-[0.18em] -top-[0.18em] z-[1] inline-flex">
           <button
             type="button"
-            className="app-mention-chip-receipt-button"
+            className="app-mention-chip-receipt-button inline-flex items-center justify-center size-[0.56em] border-[1.5px] border-[color-mix(in_oklab,var(--card)_92%,transparent)] rounded-full bg-[oklch(0.62_0.12_235)] text-[oklch(0.99_0.004_235)] shadow-[0_1px_2px_color-mix(in_oklab,oklch(0.62_0.12_235)_28%,transparent)] cursor-pointer data-[read-state=unread]:bg-[oklch(0.72_0.12_82)] data-[read-state=unread]:shadow-[0_1px_2px_color-mix(in_oklab,oklch(0.72_0.12_82)_28%,transparent)] data-[read-state=unknown]:bg-[color-mix(in_oklab,var(--muted-foreground)_48%,var(--card))] data-[read-state=unknown]:shadow-none data-[machine-offline=true]:bg-destructive data-[machine-offline=true]:shadow-[0_1px_2px_color-mix(in_oklab,var(--destructive)_28%,transparent)] focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
             data-read-state={resolution.state}
             {...(machineOffline ? { "data-machine-offline": "true" } : {})}
             aria-label={`${label}: ${stateCopy}`}
@@ -439,13 +439,13 @@ export function MentionReadChip({
               role="dialog"
               aria-label={`Read receipt for ${label}`}
               data-testid="mention-read-receipt"
-              className="app-mention-chip-receipt-popover"
+              className="app-mention-chip-receipt-popover absolute left-0 top-[calc(100%+0.45rem)] z-20 flex min-w-[9.5rem] items-center justify-between gap-3 px-[0.55rem] py-[0.45rem] border border-border rounded-[0.45rem] bg-popover text-popover-foreground shadow-[0_0.55rem_1.2rem_color-mix(in_oklab,var(--foreground)_16%,transparent)] text-[0.75rem] leading-[1.2] whitespace-nowrap"
             >
-              <span className="app-mention-chip-receipt-name">@{label}</span>
+              <span className="app-mention-chip-receipt-name max-w-[8rem] overflow-hidden font-bold text-ellipsis">@{label}</span>
               {wasInterrupted && (
                 <span className={statusInkClass("attention", "font-bold")}>Interrupted current turn</span>
               )}
-              <span className="app-mention-chip-receipt-state" data-read-state={resolution.state}>
+              <span className="app-mention-chip-receipt-state flex-none font-extrabold text-[oklch(0.54_0.12_235)] data-[read-state=unread]:text-[oklch(0.54_0.1_82)] data-[read-state=unknown]:text-muted-foreground" data-read-state={resolution.state}>
                 {stateCopy}
               </span>
             </span>
@@ -477,7 +477,7 @@ export function ConnectorCommandLabel({ invocation, text }: { invocation: Connec
     {text.slice(0, at(target?.start ?? invocation.commandEnd))}
     {target ? <span className="app-summon-condition">{text.slice(at(target.start), at(target.end))}</span> : null}
     {at(invocation.commandEnd) < text.length
-      ? <span className="app-connector-command-arguments">{text.slice(at(invocation.commandEnd))}</span> : null}
+      ? <span className="app-connector-command-arguments font-normal">{text.slice(at(invocation.commandEnd))}</span> : null}
   </>;
 }
 
