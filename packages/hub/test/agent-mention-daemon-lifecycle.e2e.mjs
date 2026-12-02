@@ -193,15 +193,19 @@ test("a complete daemon snapshot ends the absent Run and keeps its Instance reco
     ).catch(async (error) => {
       const diag = await inTestTransaction(async (tx) => ({
         instances: await tx.query({
-          text: "SELECT instance_id,run_id,status,rest_state,rest_reason,presentation_json FROM data.instances WHERE channel_id=$1",
+          text: "SELECT instance_id,run_id,channel_id,channel_instance_id,status,rest_state,rest_reason,presentation_json FROM data.instances WHERE channel_id=$1",
           values: [channelId],
         }),
         runs: await tx.query({
-          text: "SELECT run_id,status,metadata_json FROM data.runs WHERE channel_id=$1",
+          text: "SELECT run_id,channel_id,status,metadata_json FROM data.runs WHERE channel_id=$1",
+          values: [channelId],
+        }),
+        stops: await tx.query({
+          text: "SELECT run_id,state FROM data.registration_stop_intents WHERE channel_id=$1",
           values: [channelId],
         }),
         reborn: await tx.query({
-          text: "SELECT intent_id,source_instance_id,state,last_error_code FROM data.agent_reborn_intents WHERE channel_id=$1",
+          text: "SELECT intent_id,source_instance_id,state,error_code FROM data.agent_reborn_intents WHERE channel_id=$1",
           values: [channelId],
         }),
       })).catch((diagError) => ({ diagError: String(diagError) }));
