@@ -51,30 +51,74 @@ function compactText(raw: string | null | undefined, maxChars: number): string {
   return `${normalized.slice(0, maxChars - 1)}…`;
 }
 
+function pickVisibleScrollRoot(candidates: NodeListOf<HTMLElement>): HTMLElement | null {
+  let best: HTMLElement | null = null;
+  let bestScore = -1;
+  for (const el of candidates) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const style = typeof window !== "undefined" ? window.getComputedStyle(el) : null;
+    const isHiddenOverflow = style?.overflowY === "hidden" && el.scrollHeight <= el.clientHeight;
+    if (isHiddenOverflow) continue;
+    const scrollableBonus = el.scrollHeight > el.clientHeight ? 1_000_000 : 0;
+    const score = scrollableBonus + rect.width * rect.height;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return best ?? candidates[0] ?? null;
+}
+
 export function findActiveScrollRoot(containerKind: VoiceContainerKind): HTMLElement | null {
   if (typeof document === "undefined") return null;
   if (containerKind === "channel") {
-    return document.querySelector<HTMLElement>(".app-message-timeline");
+    return pickVisibleScrollRoot(document.querySelectorAll<HTMLElement>(".app-message-timeline"));
+  }
+  return pickVisibleScrollRoot(
+    document.querySelectorAll<HTMLElement>(".app-page-article, .app-mobile-page-article"),
+  );
+}
+
+function extractChannelBlockId(el: HTMLElement, fallbackIndex: number): string {
+  const rawId = el.id || "";
+  if (rawId.startsWith("message:")) {
+    return rawId.slice("message:".length);
   }
   return (
-    document.querySelector<HTMLElement>(".app-page-article") ??
-    document.querySelector<HTMLElement>(".app-mobile-page-article")
+    el.getAttribute("data-timeline-row-id") ||
+    el.getAttribute("data-message-id") ||
+    rawId ||
+    `block-${fallbackIndex}`
   );
 }
 
 function collectIndexedBlocks(containerKind: VoiceContainerKind, root: HTMLElement): IndexedBlock[] {
   const blocks: IndexedBlock[] = [];
   if (containerKind === "channel") {
-    const candidates = root.querySelectorAll<HTMLElement>("[data-message-id], .app-message-row");
-    const seen = new Set<HTMLElement>();
+    const candidates = root.querySelectorAll<HTMLElement>(
+      '[data-timeline-row-id], [id^="message:"], [data-message-id], .app-message-row',
+    );
+    const seenIds = new Set<string>();
+    const acceptedElements: HTMLElement[] = [];
     candidates.forEach((el) => {
-      if (seen.has(el)) return;
-      seen.add(el);
-      const text = compactText(el.textContent, MAX_EXCERPT_CHARS);
+      // Receipt anchor spans inside a message row share the `message:` id prefix.
+      if (el.tagName === "SPAN") return;
+      if (acceptedElements.some((parent) => parent.contains(el))) return;
+
+      const bodyEl = el.querySelector<HTMLElement>("[data-message-body]");
+      const text = compactText((bodyEl ?? el).textContent, MAX_EXCERPT_CHARS);
       if (!text) return;
-      const id = el.getAttribute("data-message-id") || el.id || `block-${blocks.length + 1}`;
+
+      const id = extractChannelBlockId(el, blocks.length + 1);
+      if (seenIds.has(id)) return;
+      seenIds.add(id);
+      acceptedElements.push(el);
+
       const isAsk = Boolean(el.querySelector("[data-ask-card], [data-question-card], button[data-ask-option]"));
-      const authorEl = el.querySelector<HTMLElement>(".app-message-author-trigger, [data-author-name]");
+      const authorEl = el.querySelector<HTMLElement>(
+        ".app-message-author-trigger, [data-author-name], [data-message-author]",
+      );
       const author = compactText(authorEl?.textContent, 40) || undefined;
       blocks.push({
         element: el,
@@ -188,21 +232,20 @@ export function formatViewportContext(snapshot: ViewportSnapshot): string {
       lines.push(`  #${ask.index} (${ask.id}): ${ask.excerpt}`);
     }
   }
-  return lines.join("\n").slice(0, 2_000);
+  return lines.join("\n").slice(0, 1_800);
 }
 
 export function buildVoiceSystemInstructions(snapshot: ViewportSnapshot | null): string {
   const base = [
     "You are the live full-duplex voice companion inside xMatrix.",
-    "You share the user's current document viewport (a Channel or Page) and collaborate naturally in the user's language (Chinese or English, matching the user).",
-    "Keep spoken responses concise, direct, and natural like a colleague sitting beside the screen.",
-    "You can control the user's viewport and talk to Agents in the current Channel by including lightweight bracket directives in your text output (they are executed immediately by xMatrix and hidden from captions):",
+    "You share the user's live document viewport (a Channel or Page). The [xMatrix Viewport] context below—and every subsequent context update—shows the exact title, scroll position, and blocks currently visible on the user's screen. Always rely on it directly when answering what the user is looking at.",
+    "Keep spoken responses concise, direct, and natural in the user's language (Chinese or English, matching the user).",
+    "To control the user's screen or send a message in the current Channel, use client delegation (never read bracket syntax aloud) with one of these directives:",
     "- [[scroll:up]] or [[scroll:down]] (optional :small, :half, :page) when the user asks to scroll up/down.",
-    "- [[focus:<blockIndexOrHeadingText>]] to smoothly bring a specific block or section to the center of the screen and highlight it.",
+    "- [[focus:<blockIndexOrHeadingText>]] to smoothly scroll a block or section into view and highlight it.",
     "- [[back]] to return to the user's previous scroll position.",
     "- [[pending]] to jump to the next pending approval or question card.",
-    "- [[send:<message>]] when the user asks you to tell/instruct/ask an Agent in the current Channel (include @agentname if specified). Only use [[send:...]] when the user clearly intends to post or instruct an Agent; never send casually during small talk.",
-    "Never read directive brackets aloud; speak naturally while emitting them.",
+    "- [[send:<message>]] when the user explicitly asks you to post or instruct/ask an Agent in the current Channel (include @agentname if specified).",
   ];
   if (snapshot) {
     base.push("", formatViewportContext(snapshot));
@@ -235,6 +278,62 @@ export function parseVoiceDirectives(text: string): VoiceDirective[] {
     }
   }
   return directives;
+}
+
+function inferScrollAmount(text: string): "small" | "half" | "page" {
+  if (/一点|少许|稍微|slightly|a bit|little/iu.test(text)) return "small";
+  if (/一整页|一页|翻页|full page|whole page|a page|bottom|top|最上面|最下面|到底|到顶/iu.test(text)) return "page";
+  return "half";
+}
+
+function parseNaturalViewportDirective(text: string): VoiceDirective | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  if (/(?:往下|向下|朝下)(?:滑|滚|翻)|(?:滑|滚|翻)(?:下|下去|到底)|scroll\s+down|page\s+down/iu.test(trimmed)) {
+    return { kind: "scroll", direction: "down", amount: inferScrollAmount(trimmed) };
+  }
+  if (/(?:往上|向上|朝上)(?:滑|滚|翻)|(?:滑|滚|翻)(?:上|上去|到顶)|scroll\s+up|page\s+up/iu.test(trimmed)) {
+    return { kind: "scroll", direction: "up", amount: inferScrollAmount(trimmed) };
+  }
+  if (/回到刚才|返回刚才|回到之前|返回原位|go\s+back|previous\s+(?:scroll|position)/iu.test(trimmed)) {
+    return { kind: "back" };
+  }
+  if (/(?:跳到|看下?|定位到).*(?:待办|待回复|待审批|未处理|问题卡片)|jump\s+to\s+pending|pending\s+(?:ask|question|approval)/iu.test(trimmed)) {
+    return { kind: "pending" };
+  }
+  return null;
+}
+
+/**
+ * Parse directives from a model `delegation.created` payload, supporting both
+ * explicit `[[...]]` syntax and natural-language delegation text.
+ */
+export function parseDelegatedVoiceDirectives(text: string): VoiceDirective[] {
+  const explicit = parseVoiceDirectives(text);
+  if (explicit.length > 0) return explicit;
+
+  const natural = parseNaturalViewportDirective(text);
+  if (natural) return [natural];
+
+  const focusMatch = /(?:focus|highlight|scroll\s+to|jump\s+to|高亮|定位到|跳到)\s*[:：]?\s*(.+)$/iu.exec(text.trim());
+  if (focusMatch && focusMatch[1]) {
+    const target = focusMatch[1].replace(/[。！？.!?]+$/u, "").trim();
+    if (target) return [{ kind: "focus", target }];
+  }
+  return [];
+}
+
+/**
+ * Conservative direct viewport command parser for short spoken user commands
+ * (used only when the model does not emit a client delegation for a scroll/back
+ * request). Never posts messages to a Channel.
+ */
+export function parseUserViewportCommand(text: string): VoiceDirective | null {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 36) return null;
+  if (/[？?]$|能不能|可以吗|有没有办法|没办法/u.test(trimmed)) return null;
+  return parseNaturalViewportDirective(trimmed);
 }
 
 export function stripVoiceDirectives(text: string): string {
