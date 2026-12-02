@@ -2087,16 +2087,18 @@ mod tests {
         }
         reporter.turn_ended();
         let capped = reporter.take_committed_work();
-        match &capped[0].activity {
-            ChannelActivity::Work { steps, .. } => {
-                let total: usize = steps
-                    .iter()
-                    .filter_map(|s| s.diff.as_ref())
-                    .map(|d| d.chars().count())
-                    .sum();
-                assert!(total <= WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS);
-                assert!(total > 0);
-            }
+        let total = committed_work_diff_chars(&capped[0]);
+        assert!(total <= WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS);
+        assert!(total > 0);
+    }
+
+    fn committed_work_diff_chars(committed: &CommittedWork) -> usize {
+        match &committed.activity {
+            ChannelActivity::Work { steps, .. } => steps
+                .iter()
+                .filter_map(|s| s.diff.as_ref())
+                .map(|d| d.chars().count())
+                .sum(),
             other => panic!("expected work activity, got {other:?}"),
         }
     }
@@ -2130,20 +2132,11 @@ mod tests {
 
         let committed = reporter.take_committed_work();
         assert_eq!(committed.len(), 1);
-        match &committed[0].activity {
-            ChannelActivity::Work { steps, .. } => {
-                let total: usize = steps
-                    .iter()
-                    .filter_map(|s| s.diff.as_ref())
-                    .map(|d| d.chars().count())
-                    .sum();
-                assert!(
-                    total <= WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS,
-                    "total diff chars {total} exceeded budget {WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS}"
-                );
-            }
-            other => panic!("expected work activity, got {other:?}"),
-        }
+        let total = committed_work_diff_chars(&committed[0]);
+        assert!(
+            total <= WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS,
+            "total diff chars {total} exceeded budget {WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS}"
+        );
     }
 
     #[test]
