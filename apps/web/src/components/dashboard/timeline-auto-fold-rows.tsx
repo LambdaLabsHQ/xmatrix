@@ -30,7 +30,7 @@ export const ChangesSinceBanner = memo(function ChangesSinceBanner({
   return (
     <div
       data-testid="changes-since-banner"
-      className="mx-auto w-full max-w-[760px] px-4 py-1.5 text-xs md:px-[var(--app-doc-inset,1.25rem)]"
+      className="w-full px-[var(--mobile-content-inset,1.75rem)] py-1.5 text-xs md:px-[var(--app-doc-inset,1.25rem)]"
     >
       <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-card/95 px-2.5 py-1.5">
         <button
@@ -135,9 +135,10 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
       data-testid="completed-task-fold"
       data-auto-fold-id={entry.id}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className="mx-auto w-full max-w-[760px] px-5 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
+      className="w-full py-1"
     >
-      <div className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
+      <div className="px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]">
+      <div className="-mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button
           type="button"
           data-testid="completed-task-fold-toggle"
@@ -192,11 +193,12 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
           </button>
         ) : null}
       </div>
+      </div>
 
       {!collapsed ? (
         <div
           data-testid="completed-task-fold-body"
-          className="mt-1 ml-2.5 border-l border-border/50 pl-2"
+          className="mt-1 ml-[var(--mobile-content-inset,1.75rem)] border-l border-border/50 md:ml-[var(--app-doc-inset,1.25rem)] [&_.app-message-row]:pl-3"
         >
           {entry.items.map((item) => (
             <div key={item.id}>{renderItem(item)}</div>
@@ -232,9 +234,9 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
       data-pr-review-state={reviewState}
       data-pr-unfinished={unfinished ? "true" : undefined}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className="mx-auto w-full max-w-[760px] px-5 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
+      className="w-full px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]"
     >
-      <div className="flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
+      <div className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button
           type="button"
           data-testid="pr-lifecycle-fold-toggle"
