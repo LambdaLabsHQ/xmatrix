@@ -3,20 +3,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChannelAttachment, LiveBlockDraftInput } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import { baseKeymap, chainCommands, exitCode, splitBlock } from "prosemirror-commands";
+import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import { keymap } from "prosemirror-keymap";
 import type { Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
-import { EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
-import { EditorView } from "prosemirror-view";
+import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { cn } from "@/lib/utils";
-import { markdownShortcuts, syntaxPlugin, typoraKeymap } from "../pages/page-editor-syntax";
+import { codeHighlight } from "../pages/page-code-highlight";
+import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
+import { tableCells } from "../pages/page-table-cells-plugin";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
+import { MENTION_CHIP_CLASS } from "./mention-chip-face";
 import {
   detectActiveMentionQuery,
   filterMentionCandidates,
@@ -166,6 +169,43 @@ function isAtVisualBoundary(view: EditorView, direction: "up" | "down"): boolean
       ? pos <= Selection.atStart(doc).from
       : pos >= Selection.atEnd(doc).to;
   }
+}
+
+const LIVE_MENTION_KEY = new PluginKey<DecorationSet>("live-block-mentions");
+const LIVE_MENTION_PATTERN = /(?:^|[\s([{"'“‘（【，。；：、！？])(@[A-Za-z0-9][A-Za-z0-9._:-]*)/gu;
+
+function buildLiveMentionDecorations(doc: DocNode): DecorationSet {
+  const codeMark = pageSchema.marks.code;
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.spec.code) return false;
+    if (!node.isText || !node.text || (codeMark && codeMark.isInSet(node.marks))) return true;
+    LIVE_MENTION_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = LIVE_MENTION_PATTERN.exec(node.text)) !== null) {
+      const token = match[1];
+      if (!token) continue;
+      const tokenOffset = match.index + match[0].length - token.length;
+      decorations.push(Decoration.inline(pos + tokenOffset, pos + tokenOffset + token.length, {
+        class: MENTION_CHIP_CLASS,
+      }));
+    }
+    return true;
+  });
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
+}
+
+function liveMentionDecorations(): Plugin {
+  return new Plugin<DecorationSet>({
+    key: LIVE_MENTION_KEY,
+    state: {
+      init: (_config, state) => buildLiveMentionDecorations(state.doc),
+      apply: (tr, set, _old, state) => (tr.docChanged ? buildLiveMentionDecorations(state.doc) : set),
+    },
+    props: {
+      decorations: (state) => LIVE_MENTION_KEY.getState(state),
+    },
+  });
 }
 
 /**
@@ -435,6 +475,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               from: view.state.selection.from,
               to: view.state.selection.to,
             })),
+            "Mod-b": toggleMark(pageSchema.marks.strong),
+            "Mod-i": toggleMark(pageSchema.marks.em),
+            "Mod-e": toggleMark(pageSchema.marks.code),
+            "Mod-Shift-s": toggleMark(pageSchema.marks.strike),
             "Mod-Enter": () => {
               commitIfDirty("shortcut", true);
               return true;
@@ -473,7 +517,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }),
           typoraKeymap(),
           markdownShortcuts(),
-          syntaxPlugin(),
+          codeHighlight(),
+          tableCells(),
+          liveMentionDecorations(),
           keymap(baseKeymap),
           dropCursor(),
           gapCursor(),
@@ -481,7 +527,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }),
       attributes: {
         class: cn(
-          "app-live-block-editor outline-none [&_p]:m-0 [&_p]:mt-4 [&_p:first-child]:mt-0 [&_p]:whitespace-pre-wrap [&_ul]:my-2 [&_ol]:my-2 [&_blockquote]:my-2",
+          "app-live-block-editor",
           RICH_MESSAGE_CLASS_NAME,
         ),
         spellcheck: "true",

@@ -6,9 +6,9 @@ import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
 
 export const MENTION_CHIP_CLASS =
-  "app-mention-chip group/mention inline py-0 px-[0.3em] rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal box-decoration-clone";
+  "app-mention-chip group/mention inline py-0 px-[0.26em] rounded-[4px] align-baseline bg-[color-mix(in_oklab,oklch(0.54_0.15_252)_9%,transparent)] text-[oklch(0.45_0.14_252)] dark:text-[oklch(0.77_0.11_252)] font-medium leading-[inherit] whitespace-normal box-decoration-clone";
 export const MENTION_CHIP_SELF_CLASS =
-  "app-mention-chip-self bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]";
+  "app-mention-chip-self bg-[color-mix(in_oklab,oklch(0.54_0.15_252)_18%,transparent)]";
 export const MENTION_CHIP_AVATAR_CLASS =
   "app-mention-chip-avatar relative inline-block size-[0.95em] mr-[0.2em] align-[-0.11em]";
 export const MENTION_CHIP_AVATAR_FACE_CLASS =
