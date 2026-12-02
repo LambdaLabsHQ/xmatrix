@@ -75,7 +75,7 @@ export function MessagePassageActions({ rootRef, onAction, quote, discuss }: {
       style={{ left: Math.max(8, Math.min(passage.rect.left, window.innerWidth - 300)), top: below ? passage.rect.bottom + 6 : passage.rect.top - 6 }}>
       <PaperPopover role="toolbar" aria-label="Selection" data-testid="message-selection-menu" className="flex items-center">
         {quote && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => act("quote")} className={cls}><Quote /> Quote</button>}
-        {quote && discuss && <span aria-hidden="true" className="app-paper-popover-divider" />}
+        {quote && discuss && <span aria-hidden="true" className="app-paper-popover-divider self-stretch w-px bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]" />}
         {discuss && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => act("discuss")} className={cls}><MessageSquare /> Discuss in new channel</button>}
       </PaperPopover>
     </div>,
@@ -169,7 +169,7 @@ export function NamedAgentIdentityLabels({ message, spaceId, token }: { message:
 function RetagPair({ from, to }: { from?: ReactNode; to?: ReactNode }) {
   return (
     <span className="app-message-retag inline-flex min-w-0 items-center gap-1">
-      {from ? <span className="app-message-retag-from inline-flex min-w-0">{from}</span> : null}
+      {from ? <span className="app-message-retag-from inline-flex min-w-0 [&>*]:text-[color-mix(in_oklch,var(--muted-foreground)_50%,transparent)]">{from}</span> : null}
       {from && to ? <ArrowRight aria-label="now" className="size-3 shrink-0 text-muted-foreground" /> : null}
       {to}
     </span>
@@ -215,7 +215,7 @@ export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token, a
 
 export function AttachmentMediaUnavailable({ className }: { className?: string } = {}) {
   return (
-    <span className={cn("app-attachment-placeholder flex h-full min-h-24 w-full flex-col items-center justify-center gap-1.5 text-xs text-muted-foreground", className)} data-state="failed" role="status">
+    <span className={cn("app-attachment-placeholder flex h-full min-h-24 w-full flex-col items-center justify-center gap-1.5 bg-[color-mix(in_srgb,var(--muted)_90%,var(--foreground)_10%)] text-xs text-muted-foreground data-[state=loading]:animate-[app-attachment-placeholder-pulse_1.4s_ease-in-out_infinite] motion-reduce:data-[state=loading]:animate-none motion-reduce:data-[state=loading]:opacity-60", className)} data-state="failed" role="status">
       <AlertTriangle className="size-4" aria-hidden="true" />
       Attachment unavailable
     </span>
@@ -267,14 +267,14 @@ export function MessageCopyButton({ copied, onCopy }: { copied: boolean; onCopy:
 
 export function ReplyPreview({ reply, onJump }: { reply: TimelineItem["replyTo"] & object; onJump: (messageId: string, sequence?: number) => void }) {
   return (
-    <a href={`#message:${encodeURIComponent(reply.messageId)}`} className="message-citation message-reply-citation"
+    <a href={`#message:${encodeURIComponent(reply.messageId)}`} className="message-citation message-reply-citation relative mt-0.5 mb-2.5 block w-fit max-w-[min(36rem,100%)] rounded-[10px] bg-[var(--app-quote-tint)] py-2.5 pr-3.5 pb-[9px] pl-[50px] text-[14px] leading-5 text-foreground no-underline transition-colors duration-120 ease-out hover:bg-[color-mix(in_oklch,var(--app-quote-wood)_50%,var(--app-panel-paper,oklch(0.976_0.005_85)))]"
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
         onJump(reply.messageId, reply.sequence);
       }}>
-      <span className="message-citation-text"><InlineRowPreview text={foldedDiscussionBody(reply.body) || "Attachment"} /></span>
-      <span className="message-citation-source">{reply.author}</span>
+      <span className="message-citation-text line-clamp-2 [overflow-wrap:anywhere]"><InlineRowPreview text={foldedDiscussionBody(reply.body) || "Attachment"} /></span>
+      <span className="message-citation-source mt-0.5 block truncate text-[12.5px] leading-[18px] text-muted-foreground">{reply.author}</span>
     </a>
   );
 }
@@ -304,7 +304,7 @@ function ReactionChip({ reaction, currentUserIdentityId, onReact }: {
   }, [touchCardOpen]);
 
   return (
-    <div className="app-reaction-shell relative" data-open={touchCardOpen || undefined}>
+    <div className="app-reaction-shell group/reaction relative" data-open={touchCardOpen || undefined}>
       <button type="button" aria-label={who ? `${who} reacted with ${reaction.emoji}` : `React with ${reaction.emoji}`}
         onPointerDown={(e) => {
           clearLongPress();
@@ -329,7 +329,7 @@ function ReactionChip({ reaction, currentUserIdentityId, onReact }: {
         <span>{reaction.emoji}</span>
         <span className="tabular-nums">{reaction.reactors.length}</span>
       </button>
-      {who && <span role="tooltip" className="app-reaction-tooltip app-hint-tooltip">{reaction.emoji} <strong>{who}</strong> reacted</span>}
+      {who && <span role="tooltip" className="app-reaction-tooltip app-hint-tooltip pointer-events-none absolute left-0 bottom-[calc(100%+0.375rem)] z-[var(--z-popover)] hidden w-max max-w-[min(18rem,calc(100vw-2rem))] rounded-lg px-2.5 py-2 text-left text-xs font-[650] leading-[1.45] whitespace-normal [overflow-wrap:anywhere] group-data-[open]/reaction:block group-has-[:focus-visible]/reaction:block [@media(hover:hover)]:group-hover/reaction:block">{reaction.emoji} <strong>{who}</strong> reacted</span>}
     </div>
   );
 }

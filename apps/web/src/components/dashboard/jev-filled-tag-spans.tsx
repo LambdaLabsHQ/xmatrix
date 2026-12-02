@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { consumeJevFillArrival, formatDecisionTag, jevFillShouldArrive, noteJevReading, type JevFilledTag } from "./jev-filled-tags";
+import { SUMMON_CONDITION_CLASS } from "./mention-chip-face";
 
 /** Time between two parameters entering the mention. */
 const JEV_FILL_BEAT_MS = 260;
@@ -52,7 +53,7 @@ export function JevFilledTagSpans({ tags, fillKey }: { tags: readonly JevFilledT
       announced = source;
     }
     parts.push(<Fragment key={`filled-gap-${tag.field}`}>{" "}</Fragment>);
-    parts.push(<span key={`filled-${tag.field}`} className="app-summon-condition"
+    parts.push(<span key={`filled-${tag.field}`} className={SUMMON_CONDITION_CLASS}
       data-jev={source === "jev" ? "true" : undefined}
       data-routing={source === "routing" ? "true" : undefined}
       data-jev-arriving={arriving ? "true" : undefined}>

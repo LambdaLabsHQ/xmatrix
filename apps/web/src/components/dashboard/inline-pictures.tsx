@@ -54,7 +54,7 @@ function pictureRow(node: Element | undefined): boolean {
 function MessagePicture({ place, alt }: { place: number; alt: string }) {
   const draw = useContext(MessagePicturesContext);
   const drawn = draw?.(place);
-  return drawn ? <span className="message-picture">{drawn}</span> : <span className="message-picture-missing">{alt}</span>;
+  return drawn ? <span className="message-picture block w-[min(12rem,100%)]">{drawn}</span> : <span className="message-picture-missing">{alt}</span>;
 }
 
 const picturing = new WeakMap<Components, Components>();
@@ -67,7 +67,7 @@ export function picturingComponents(components: Components): Components {
   const next: Components = {
     ...components,
     p: (props: React.JSX.IntrinsicElements["p"] & ExtraProps) => {
-      if (pictureRow(props.node)) return <div className="message-picture-row">{props.children}</div>;
+      if (pictureRow(props.node)) return <div className="message-picture-row flex flex-wrap gap-2 not-first:mt-2.5 [&+*]:mt-2.5">{props.children}</div>;
       if (typeof Paragraph === "function") return <Paragraph {...props} />;
       return <p>{props.children}</p>;
     },

@@ -90,9 +90,18 @@ export function MessageReferenceChip({ span }: { span: MessageReferenceSpan }) {
     : span.kind === "request" ? <RequestReferenceChip span={span} /> : <PageReferenceChip span={span} />;
 }
 
+export const PAGE_REFERENCE_CHIP_CLASS =
+  "app-page-reference-chip inline py-0 pr-[0.35em] pl-[0.15em] border-0 rounded-full align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary [font:inherit] font-semibold leading-[inherit] whitespace-normal cursor-pointer box-decoration-clone hover:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:outline-none";
+export const PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS =
+  `${PAGE_REFERENCE_CHIP_CLASS} app-page-reference-chip-unavailable bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)] text-muted-foreground cursor-default hover:bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)]`;
+export const PAGE_REFERENCE_CHIP_ICON_CLASS =
+  "app-page-reference-chip-icon inline-block size-[0.95em] mr-[0.2em] align-[-0.12em] [&_svg]:block [&_svg]:size-full";
+export const PAGE_REFERENCE_CHIP_LABEL_CLASS =
+  "app-page-reference-chip-label min-w-0 [overflow-wrap:anywhere]";
+
 /** The chip and its hover preview, shared by page and channel references. */
 export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, testId, data, onOpen, action = null,
-  className = "app-page-reference-chip", popupClassName = "", requestPreview = false }: {
+  className = PAGE_REFERENCE_CHIP_CLASS, popupClassName = "", requestPreview = false }: {
   icon: ReactNode;
   label: ReactNode;
   title: string;
@@ -129,8 +138,8 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
           onOpen();
         }}
       >
-        <span className="app-page-reference-chip-icon" aria-hidden="true">{icon}</span>
-        <span className="app-page-reference-chip-label">{label}</span>
+        <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true">{icon}</span>
+        <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>{label}</span>
       </Popover.Trigger>
       <Popover.Portal container={portal.container}>
         <Popover.Positioner
@@ -165,9 +174,9 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
 }
 
 function UnavailableReference({ kind }: { kind: "page" | "channel" }) {
-  return <span className="app-page-reference-chip app-page-reference-chip-unavailable">
-    <span className="app-page-reference-chip-icon" aria-hidden="true"><Lock /></span>
-    <span className="app-page-reference-chip-label">{kind === "page" ? "Page" : "Channel"}</span>
+  return <span className={PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS}>
+    <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true"><Lock /></span>
+    <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>{kind === "page" ? "Page" : "Channel"}</span>
   </span>;
 }
 
@@ -178,10 +187,10 @@ const ChannelReferenceChip = memo(function ChannelReferenceChip({ span }: { span
   // A channel this reader cannot see says so, and names nothing about it.
   if (!channel) {
     return (
-      <span className="app-page-reference-chip app-page-reference-chip-unavailable"
+      <span className={PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS}
         data-testid="channel-reference-chip" data-channel-id={span.channelId}>
-        <span className="app-page-reference-chip-icon" aria-hidden="true"><Lock /></span>
-        <span className="app-page-reference-chip-label">private channel</span>
+        <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true"><Lock /></span>
+        <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>private channel</span>
       </span>
     );
   }
@@ -233,9 +242,9 @@ export function useNornRequest(requestRef: string) {
 
 function UnavailableRequest() {
   return (
-    <span className="app-page-reference-chip app-page-reference-chip-unavailable" data-testid="request-reference-chip">
-      <span className="app-page-reference-chip-icon" aria-hidden="true"><Lock /></span>
-      <span className="app-page-reference-chip-label">a request</span>
+    <span className={PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS} data-testid="request-reference-chip">
+      <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true"><Lock /></span>
+      <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>a request</span>
     </span>
   );
 }

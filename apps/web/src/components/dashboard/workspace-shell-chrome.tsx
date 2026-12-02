@@ -21,6 +21,10 @@ import {
 
 import {
   COUNT_CHIP_MATERIAL_CLASS,
+  MOBILE_SPACE_OPTION_CLASS,
+  MOBILE_SPACE_SHEET_CLASS,
+  MOBILE_SPACE_SHEET_GRABBER_CLASS,
+  MOBILE_SPACE_SHEET_HEADER_CLASS,
 } from "./workspace-shell-constants";
 
 
@@ -957,15 +961,15 @@ function CompanionActions({ companion }: { companion: CompanionBar }) {
         <SquareArrowOutUpRight className="size-4" />
       </button>
       <Sheet open={recentOpen} onOpenChange={setRecentOpen}>
-        <SheetContent side="bottom" showCloseButton={false} className="xmatrix-app app-mobile-space-sheet">
-          <div className="app-mobile-space-sheet-grabber" aria-hidden="true" />
-          <header className="app-mobile-space-sheet-header">
+        <SheetContent side="bottom" showCloseButton={false} className={MOBILE_SPACE_SHEET_CLASS}>
+          <div className={MOBILE_SPACE_SHEET_GRABBER_CLASS} aria-hidden="true" />
+          <header className={MOBILE_SPACE_SHEET_HEADER_CLASS}>
             <h2>Recent</h2>
           </header>
           <div className="app-mobile-space-sheet-list" role="listbox" aria-label="Recent conversations">
             {companion.recent.map((item) => (
               <button key={item.path} type="button" role="option" aria-selected={false}
-                className="app-mobile-space-option"
+                className={MOBILE_SPACE_OPTION_CLASS}
                 onClick={() => {
                   setRecentOpen(false);
                   companion.onOpenRecent(item.path);
@@ -1009,7 +1013,7 @@ export function MobileSpaceSheet({
         type="button"
         role="option"
         aria-selected={selected}
-        className={cn("app-mobile-space-option", selected && "app-mobile-space-option-active")}
+        className={cn(MOBILE_SPACE_OPTION_CLASS, selected && "app-mobile-space-option-active max-md:bg-muted")}
         onClick={() => {
           onOpenChange(false);
           if (!selected) onSelectSpace(space.id);
@@ -1029,9 +1033,9 @@ export function MobileSpaceSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="bottom" showCloseButton={false} className="xmatrix-app app-mobile-space-sheet md:hidden">
-        <div className="app-mobile-space-sheet-grabber" aria-hidden="true" />
-        <header className="app-mobile-space-sheet-header">
+      <SheetContent side="bottom" showCloseButton={false} className={cn(MOBILE_SPACE_SHEET_CLASS, "md:hidden")}>
+        <div className={MOBILE_SPACE_SHEET_GRABBER_CLASS} aria-hidden="true" />
+        <header className={MOBILE_SPACE_SHEET_HEADER_CLASS}>
           <h2>Switch workspace</h2>
         </header>
         <div className="app-mobile-space-sheet-list" role="listbox" aria-label="Workspaces">
@@ -1094,7 +1098,7 @@ export function DesktopUpdateRailButton({
       disabled={state === "installing"}
       onClick={onInstall}
       material={UPDATE_GLASS}
-      className="app-rail-update"
+      className="app-rail-update relative! flex! size-9! flex-none! self-center! items-center! justify-center! rounded-full! cursor-pointer! transition-transform! duration-150! ease-in-out! animate-[app-rail-update-in_480ms_cubic-bezier(0.34,1.56,0.64,1)_both]! motion-reduce:animate-none! active:enabled:scale-[0.94]! disabled:cursor-default!"
     >
       {state === "installing"
         ? <SpinningLoader className="size-[18px]" />

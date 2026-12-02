@@ -5,7 +5,17 @@ import { Sparkles } from "lucide-react";
 import { parseHandoffInstanceMentions, parsePresentedRoutingDecision, type AutoLaunchCondition, type AutoLaunchTags, type FaceOf, type SerializedAgentLaunch } from "@xmatrix/protocol";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { jevFilledAnnouncement, jevFilledTagsForHandoff, launchMachineLabel, noteJevReading, type JevFilledTag } from "./jev-filled-tags";
-import { MentionChipFace } from "./mention-chip-face";
+import {
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
+  MENTION_CHIP_INITIAL_CLASS,
+  MENTION_CHIP_LABEL_CLASS,
+  MENTION_INVOCATION_CLASS,
+  MENTION_INVOCATION_STATUS_CLASS,
+  MENTION_INVOCATION_STEP_CLASS,
+  MentionChipFace,
+  SUMMON_CONDITION_CLASS,
+} from "./mention-chip-face";
 import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFace, summonView, type HandoffSide,
   type HandoffView } from "./mention-invocation-state";
 
@@ -15,17 +25,17 @@ function HandoffEnd({ name, ordinal, labelContent, face, auto, side, filled, fil
   name: string; ordinal?: number; labelContent?: ReactNode; face: FaceOf; auto?: boolean; side: HandoffSide;
   filled?: readonly JevFilledTag[]; fillKey?: string;
 }) {
-  return <span className="app-mention-chip app-mention-invocation" data-tone={side.tone}>
-    <span className="app-mention-chip-avatar" aria-hidden="true">
-      <span className="app-mention-chip-avatar-face">
-        {auto ? <Sparkles className="app-mention-chip-initial" /> : <MentionChipFace of={face} />}
+  return <span className={MENTION_INVOCATION_CLASS} data-tone={side.tone}>
+    <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true">
+      <span className={MENTION_CHIP_AVATAR_FACE_CLASS}>
+        {auto ? <Sparkles className={MENTION_CHIP_INITIAL_CLASS} /> : <MentionChipFace of={face} />}
       </span>
     </span>
-    <span className="app-mention-chip-label">{labelContent ?? <>@{auto ? "auto" : name}{ordinal !== undefined && <>:{ordinal}</>}</>}
+    <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{auto ? "auto" : name}{ordinal !== undefined && <>:{ordinal}</>}</>}
       {filled && <JevFilledTagSpans tags={filled} fillKey={fillKey} />}
     </span>
-    {side.label && <span className="app-mention-invocation-status">
-      <span aria-hidden="true">·</span><span className="app-mention-invocation-step"
+    {side.label && <span className={MENTION_INVOCATION_STATUS_CLASS}>
+      <span aria-hidden="true">·</span><span className={MENTION_INVOCATION_STEP_CLASS}
         data-state={side.tone === "active" ? "current" : side.tone === "error" ? "failed" : undefined}>{side.label}</span>
     </span>}
   </span>;
@@ -37,7 +47,7 @@ function WrittenSuccessorLabel({ text, conditions }: { text: string; conditions:
   let cursor = 0;
   for (const condition of conditions) {
     if (condition.start > cursor) parts.push(<Fragment key={`gap-${cursor}`}>{text.slice(cursor, condition.start)}</Fragment>);
-    parts.push(<span key={condition.start} className="app-summon-condition">
+    parts.push(<span key={condition.start} className={SUMMON_CONDITION_CLASS}>
       {text.slice(condition.start, condition.valueStart)}
       {text.slice(condition.valueStart, condition.end)}
     </span>);

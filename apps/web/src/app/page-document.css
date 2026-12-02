@@ -414,20 +414,6 @@ html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-mes
   padding: 0.5rem 0.75rem 0.25rem !important;
   background: transparent !important;
 }
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .message-author-avatar {
-  width: 1.5rem !important;
-  height: 1.5rem !important;
-  min-width: 1.5rem !important;
-  min-height: 1.5rem !important;
-  max-width: 1.5rem !important;
-  max-height: 1.5rem !important;
-}
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .message-author-avatar .identity-avatar-face {
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: 999px;
-  font-size: 0.625rem;
-}
 html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-meta {
   min-height: 1.5rem;
   flex-wrap: nowrap;
@@ -461,10 +447,6 @@ html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-mes
   /* What scrolls past the head or down to the Agents fades into the paper instead of being cut. */
   -webkit-mask-image: linear-gradient(to bottom, transparent, black 0.5rem, black calc(100% - 0.5rem), transparent);
   mask-image: linear-gradient(to bottom, transparent, black 0.5rem, black calc(100% - 0.5rem), transparent);
-}
-/* A comment's avatar says who wrote it; whether an Agent works now is said once, by its disc under the comments. */
-html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .message-author-avatar .identity-avatar-status {
-  display: none !important;
 }
 html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open :is(.app-message-timeline > div,
   .app-message-timeline-scroll-end, .app-message-timeline-scroll-end-work-dock) {

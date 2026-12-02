@@ -36,7 +36,7 @@ const BAR_CLASS =
 export function ShimmerText({ text, active, className }: { text: string; active: boolean; className?: string }) {
   if (!active) return <span className={className}>{text}</span>;
   return (
-    <span className={cn("app-agent-work-intent inline-flex min-w-0 max-w-full items-center", className)}>
+    <span className={cn("app-agent-work-intent inline-flex min-w-0 max-w-full items-center gap-2.5", className)}>
       <IntentInk text={text} animated />
     </span>
   );
