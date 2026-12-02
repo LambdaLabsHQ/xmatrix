@@ -4,14 +4,14 @@ import { memo, useMemo } from "react";
 import { ChevronRight } from "lucide-react";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
-import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { agentWaitingSubject, useNow } from "./agent-work-intent";
 import { Face } from "./face";
-import { summarizeMobileRuns, type MobileRunAgentMeta } from "./mobile-run-status";
+import { formatMobileRunAction, summarizeMobileRuns, type MobileRunAgentMeta } from "./mobile-run-status";
 import { useRealtimeChannel } from "./realtime-channels";
 import { useWorkingCursors } from "./use-working-cursor";
-import { formatWorkingCursorAction, formatWorkingCursorElapsed } from "./working-cursor-state";
+import { formatWorkingCursorElapsed } from "./working-cursor-state";
 import { channelOnlineAgentAvatarItems, formatMember, memberPresence } from "./workspace-shell-recovered";
 
 function parseTimestampMs(value: string | undefined): number | undefined {
@@ -75,7 +75,7 @@ export const MobileRunStatusBar = memo(function MobileRunStatusBar({
   const now = useNow(undefined, summary !== null);
   if (!summary) return null;
 
-  const actionText = formatWorkingCursorAction(summary.leadRecord, currentUserId);
+  const actionText = formatMobileRunAction(summary.leadRecord, currentUserId);
   const elapsedText = formatWorkingCursorElapsed(summary.leadRecord.since, now);
 
   return (
@@ -87,10 +87,10 @@ export const MobileRunStatusBar = memo(function MobileRunStatusBar({
       aria-label={`${summary.countPillText}, ${summary.leadName} ${actionText}. Open running agents`}
       onClick={onOpenRuns}
       className={cn(
-        "relative z-20 flex min-h-10 w-full shrink-0 items-center gap-2 rounded-none border-y border-foreground/[0.08] px-[var(--mobile-content-inset,1.75rem)] py-2 text-left shadow-none transition-colors active:opacity-80 md:px-5 xl:hidden",
+        "relative z-20 flex min-h-10 w-full shrink-0 items-center gap-2 rounded-none border-y px-[var(--mobile-content-inset,1.75rem)] py-2 text-left shadow-none transition-colors active:opacity-80 md:px-5 xl:hidden",
         summary.attention
-          ? noticeClass("attention")
-          : "bg-foreground/[0.035] hover:bg-foreground/[0.055]",
+          ? "border-[oklch(0.42_0.11_66/0.18)] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_16%,var(--background))]"
+          : "border-foreground/[0.08] bg-foreground/[0.035] hover:bg-foreground/[0.055]",
       )}
     >
       <span

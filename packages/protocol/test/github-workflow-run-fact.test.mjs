@@ -9,8 +9,11 @@ import {
   githubCommitRunBlockMessageId,
   githubPullRequestBlockMessageId,
   githubPullRequestFactOf,
+  githubPullRequestStatusLabel,
   githubStandaloneRunBlockMessageId,
+  githubWorkflowRunEntryStatusLabel,
   githubWorkflowRunFactOf,
+  githubWorkflowRunGroupStateLabel,
   parseLegacyGitHubWorkflowRunBody,
 } from "../dist/index.js";
 
@@ -108,8 +111,14 @@ test("in-place PR status and grouped workflow run facts round-trip and format de
   };
   assert.deepEqual(githubPullRequestFactOf({ [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: prFact }), prFact);
   const prBody = formatGitHubPullRequestStatusBody(prFact);
-  assert.match(prBody, /\[LambdaLabsHQ\/xmatrix#2447\]\(https:\/\/github\.com\/LambdaLabsHQ\/xmatrix\/pull\/2447\) Visible interrupt & model switch · CI 红/);
-  assert.match(prBody, /CI \(332e7e3\): 失败: \[hub \(5\/8\)\]\(https:\/\/github\.com\/LambdaLabsHQ\/xmatrix\/actions\/runs\/1\/job\/2\), and 1 more/);
+  assert.match(prBody, /\[LambdaLabsHQ\/xmatrix#2447\]\(https:\/\/github\.com\/LambdaLabsHQ\/xmatrix\/pull\/2447\) Visible interrupt & model switch · CI 失败/);
+  assert.match(prBody, /CI \(332e7e3\): 失败: \[hub \(5\/8\)\]\(https:\/\/github\.com\/LambdaLabsHQ\/xmatrix\/actions\/runs\/1\/job\/2\)，另有 1 项/);
+  assert.equal(githubPullRequestStatusLabel({ state: "open" }), "已开启");
+  assert.equal(githubPullRequestStatusLabel({ state: "ci_running" }), "CI 运行中");
+  assert.equal(githubPullRequestStatusLabel({ state: "ci_passed" }), "CI 通过 · 待评审");
+  assert.equal(githubPullRequestStatusLabel({ state: "ci_passed", reviewState: "approved" }), "CI 通过 · 已批准");
+  assert.equal(githubPullRequestStatusLabel({ state: "ci_passed", reviewState: "changes_requested" }), "CI 通过 · 待修改");
+  assert.equal(githubPullRequestStatusLabel({ state: "released", releaseLabel: "beta.93 (hub)" }), "已发布 beta.93 (hub)");
   assert.equal(
     githubPullRequestBlockMessageId("LambdaLabsHQ/xmatrix", 2447, "chan-1"),
     "app:github:pr:lambdalabshq/xmatrix#2447:chan-1",
@@ -150,8 +159,12 @@ test("in-place PR status and grouped workflow run facts round-trip and format de
   };
   assert.deepEqual(githubWorkflowRunFactOf({ [GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]: groupFact }), groupFact);
   const groupBody = formatGitHubWorkflowRunFact(groupFact);
-  assert.match(groupBody, /提交 `628cb53`（LambdaLabsHQ\/xmatrix）· 已通过/);
+  assert.match(groupBody, /Commit `628cb53`（LambdaLabsHQ\/xmatrix）· 已通过/);
   assert.match(groupBody, /已取消（由 #102 接替）/);
+  assert.equal(githubWorkflowRunGroupStateLabel("running"), "运行中");
+  assert.equal(githubWorkflowRunEntryStatusLabel({ status: "running" }), "运行中");
+  assert.equal(githubWorkflowRunEntryStatusLabel({ status: "failed", verdict: "timed_out" }), "失败（超时）");
+  assert.equal(githubWorkflowRunEntryStatusLabel({ status: "failed", verdict: "startup_failure" }), "启动失败");
   assert.equal(
     githubCommitRunBlockMessageId("LambdaLabsHQ/xmatrix", "628cb5335598", "chan-1"),
     "app:github:commit:lambdalabshq/xmatrix@628cb53:chan-1",

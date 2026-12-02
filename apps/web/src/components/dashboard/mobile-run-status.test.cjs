@@ -3,6 +3,7 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   formatMobileProvenanceTime,
+  formatMobileRunAction,
   summarizeMobileRuns,
 } = require("./mobile-run-status.ts");
 
@@ -113,4 +114,20 @@ test("formatMobileProvenanceTime formats ISO timestamp with explicit UTC offset"
   const out = formatMobileProvenanceTime("2026-12-01T23:18:00Z");
   assert.match(out, /UTC(?:[+-]\d+(?::\d{2})?)?$/);
   assert.match(out, /\d{2}:\d{2}/);
+});
+
+test("formatMobileRunAction formats concise English status phrases for all verbs", () => {
+  const base = { actor: { kind: "agent", id: "ch:1", name: "claude:7" }, since: 1000 };
+  assert.equal(formatMobileRunAction({ ...base, verb: "working" }), "Working");
+  assert.equal(formatMobileRunAction({ ...base, verb: "editing", object: "Section 3" }), "Editing · Section 3");
+  assert.equal(formatMobileRunAction({ ...base, verb: "thinking" }), "Thinking");
+  assert.equal(
+    formatMobileRunAction({ ...base, verb: "waiting", object: "Approve release", waitingOn: { kind: "user", id: "u1" } }, "u1"),
+    "Waiting on you · Approve release",
+  );
+  assert.equal(
+    formatMobileRunAction({ ...base, verb: "waiting", waitingOn: { kind: "ci" } }, "u1"),
+    "Waiting on CI",
+  );
+  assert.equal(formatMobileRunAction({ ...base, verb: "idle" }), "Idle");
 });

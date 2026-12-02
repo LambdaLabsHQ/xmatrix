@@ -30,7 +30,7 @@ import { readGitHubFile, type GitHubFileContent } from "./app-connectors";
 import { findAppConnection } from "./apps";
 import { briefingTimeZone, pageBriefing } from "./page-briefing";
 import type { Env } from "./types";
-import { platformAdminSpaceId } from "./admin-platform-access";
+import { pageRepositoryOptions } from "./page-blocks-flag";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { r2ObjectResponse, readR2Object } from "./r2-range-response";
 import { parsePageAssistantOutput, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-assistant-output";
@@ -60,7 +60,7 @@ function database(env: Env) {
 }
 
 function repository(env: Env): PostgresPageRepository {
-  return new PostgresPageRepository(database(env), { creditsWaivedSpaceId: platformAdminSpaceId(env) });
+  return new PostgresPageRepository(database(env), pageRepositoryOptions(env));
 }
 
 /** The pages a conversation is linked to, whole, as `reader` may open them. A new Run reads them at launch. */
@@ -737,6 +737,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         ticket, principal: sessionPrincipal(authUser), canEdit: page.canEdit, ...(coWriter ? { coWriter: true } : {}),
         ...(streams ? { streams: true } : {}),
         ...(coWriter && !streams && request.acknowledged === true ? { acknowledged: true } : {}),
+        ...(coWriter && !streams && request.reportsStart === true ? { reportsStart: true } : {}),
         ...(typeof request.initialInput === "string" ? { initialInput: request.initialInput } : {}),
       });
       if (!registered.ok) throw new ServiceUnavailable("page_session_unavailable", "Page session is unavailable");

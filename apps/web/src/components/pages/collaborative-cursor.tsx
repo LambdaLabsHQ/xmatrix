@@ -78,6 +78,7 @@ export function PageCollaborativeCursor({
       role={statusAriaLabel ? "status" : undefined}
       aria-label={statusAriaLabel}
       data-working-cursor-caret="true"
+      data-inline-caret-flag="true"
       data-working-cursor-actor-kind={actorKind}
       className={cn("group/caret relative mx-[1px] inline-block h-[1.1em] w-[2px] select-none align-text-bottom", className)}
     >
@@ -150,6 +151,7 @@ export function pageCollaborativeCursorHastNode({
     properties: {
       ...(statusAriaLabel ? { role: "status", "aria-label": statusAriaLabel } : {}),
       "data-working-cursor-caret": "true",
+      "data-inline-caret-flag": "true",
       "data-working-cursor-actor-kind": actorKind,
       className: ["group/caret", "relative", "mx-[1px]", "inline-block", "h-[1.1em]", "w-[2px]", "select-none", "align-text-bottom"],
     },

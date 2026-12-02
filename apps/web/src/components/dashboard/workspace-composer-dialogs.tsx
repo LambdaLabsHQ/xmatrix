@@ -1757,7 +1757,7 @@ const ComposerVisit = memo(function ComposerVisit({
         <div
           data-testid="composer-write-under-banner"
           data-target-message-id={replyTarget.messageId ?? replyTarget.id}
-          className="mx-1 mb-2 flex items-center gap-1.5 rounded-[11px] border border-[oklch(0.42_0.11_66/0.18)] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_16%,var(--background))] px-3 py-1.5 text-[12px] text-foreground shadow-xs"
+          className="mx-1 mb-2 flex items-center gap-1.5 rounded-[11px] border border-[oklch(0.42_0.11_66/0.18)] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_16%,var(--background))] px-3 py-1.5 text-[12px] text-foreground shadow-none"
         >
           <CornerDownRight className="size-3.5 shrink-0 text-[oklch(0.42_0.11_66)]" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">
@@ -1975,8 +1975,8 @@ const ComposerVisit = memo(function ComposerVisit({
                    drawn as the conversation's page bookmarks are (conversation-page-cards.tsx). */
                 <div className="px-2 pt-2">
                   <div className="conversation-page-bookmark composer-browser-page flex flex-1 items-start gap-1.5 min-w-[13rem] max-w-[22rem] px-2 py-1.5 border-0 rounded-lg bg-transparent text-foreground text-left cursor-default transition-colors duration-120 hover:bg-white [&_.app-page-reference-chip-icon]:flex-none [&_.app-page-reference-chip-icon]:size-[14px] [&_.app-page-reference-chip-icon]:mt-[3px] [&_.app-page-reference-chip-icon]:mr-0 [&_.app-page-reference-chip-icon]:text-muted-foreground [&_.app-page-reference-chip-label]:flex [&_.app-page-reference-chip-label]:flex-1 [&_.app-page-reference-chip-label]:flex-col [&_.app-page-reference-chip-label]:gap-[1px] [&_.app-page-reference-chip-label]:min-w-0 [&_.app-page-reference-chip-label]:[overflow-wrap:normal]" title={browserPage.href}>
-                    <span className="app-page-reference-chip-icon" aria-hidden="true"><Globe /></span>
-                    <span className="app-page-reference-chip-label">
+                    <span className="app-page-reference-chip-icon [&_svg]:block [&_svg]:size-full" aria-hidden="true"><Globe /></span>
+                    <span className="app-page-reference-chip-label min-w-0">
                       <span className="conversation-page-bookmark-head flex min-w-0 items-baseline gap-2">
                         <span className="conversation-page-bookmark-title flex-1 min-w-0 truncate text-[13px] font-medium leading-[20px]">
                           {browserPage.title || new URL(browserPage.href).host}

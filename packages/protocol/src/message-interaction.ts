@@ -10,6 +10,7 @@ import {
   type AgentInterruptCommand,
   type AgentStopCommand,
 } from "./agent-stop-command.js";
+import { parseBlockRevisionCommand, type BlockRevisionCommand } from "./block-revision-command.js";
 import { mentionAddressTokens, scanMentionAddresses } from "./mention-address.js";
 import { filterOperationalMentions } from "./operational-mention-context.js";
 import { MESSAGE_INTERACTION_LIMITS } from "./message-interaction-grammar.js";
@@ -102,6 +103,7 @@ export interface ParsedMessageInteraction {
   refused?: "message_too_long" | "retired_launch_syntax";
   stop?: AgentStopCommand;
   interrupt?: AgentInterruptCommand;
+  blockRevision?: BlockRevisionCommand;
   controls: AgentControlCommand[];
   reborn: RebornInstanceMention[];
   handoff: HandoffInstanceMention[];
@@ -120,6 +122,8 @@ export function parseMessageInteraction(body: string, aliases: readonly string[]
   if (stop) return { ...empty, stop };
   const interrupt = parseAgentInterruptCommand(body);
   if (interrupt) return { ...empty, interrupt };
+  const blockRevision = parseBlockRevisionCommand(body);
+  if (blockRevision) return { ...empty, blockRevision };
   const controls = parseAgentControlCommands(body);
   if (controls.length) return { ...empty, controls };
   const handoff = parseHandoffInstanceMentions(body);

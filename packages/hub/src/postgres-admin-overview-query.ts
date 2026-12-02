@@ -45,7 +45,7 @@ WITH space_totals AS (
             COUNT(*) FILTER (WHERE status IN ('starting', 'running')) AS active_runs FROM data.runs
         )
         SELECT space_totals.*, channel_totals.*, message_totals.*,
-          (SELECT COUNT(*) FROM data.messages WHERE deleted_at IS NULL AND sent_at >= $1) AS messages_last_24h,
+          (SELECT COUNT(*) FROM data.messages WHERE container_kind = 'channel' AND deleted_at IS NULL AND sent_at >= $1) AS messages_last_24h,
           (SELECT COUNT(*) FROM data.space_agent_registrations) AS agent_registrations,
           run_totals.*, (SELECT COUNT(*) FROM data.instances) AS agent_instances,
           (SELECT COALESCE(SUM(logical_bytes), 0) FROM data.space_storage_usage) AS storage_logical_bytes

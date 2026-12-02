@@ -1547,7 +1547,7 @@ function SignWithBack({ back, children }: { back: React.ReactNode; children: Rea
 export function SpaceAvatar({ space }: { space: SerializedSpace }) {
   return (
     <span
-      className="app-space-avatar flex size-7 shrink-0 items-center justify-center text-[11px] font-black"
+      className="app-space-avatar flex size-7 shrink-0 items-center justify-center rounded-[7px] text-[11px] font-black"
       style={spaceAvatarStyle(space)}
       aria-hidden="true"
     >

@@ -38,8 +38,8 @@ const WEB_KEYS = new Set([
 ]);
 // The Web that every beta deploys, beside the stable one at `web.origin`.
 const WEB_BETA_KEYS = new Set(["workerName", "origin", "siteOrigin", "workersDev", "previewUrls"]);
-// URL and identity vars derived from profile fields, never set as raw vars.
-const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "HUB_URL"]);
+// URL and identity vars derived from profile fields or build metadata, never set as raw vars.
+const DERIVED_HUB_VARS = new Set(["APP_URL", "APP_BETA_URL", "HUB_URL", "XMATRIX_RELEASE_CHANNEL"]);
 
 function fail(message) {
   throw new Error(`deploy profile: ${message}`);
@@ -238,8 +238,13 @@ function omitBindings(config, omit, where) {
   }
 }
 
+/** Release channel derived from a semver string ("beta" for -beta.*, "stable" otherwise). */
+export function releaseChannelForVersion(version) {
+  return typeof version === "string" && /-beta(?:\.|$)/u.test(version.trim()) ? "beta" : "stable";
+}
+
 /** Merges a resolved profile into the committed Hub config. */
-export function renderHubConfig(base, resolved) {
+export function renderHubConfig(base, resolved, options = {}) {
   const hub = resolved.hub;
   const config = structuredClone(base);
   assertNoDeploymentIdentity(config, hub.config);
@@ -277,6 +282,7 @@ export function renderHubConfig(base, resolved) {
     APP_URL: resolved.web.origin,
     ...(resolved.web.beta ? { APP_BETA_URL: resolved.web.beta.origin } : {}),
     HUB_URL: hub.origin,
+    ...(options.releaseChannel ? { XMATRIX_RELEASE_CHANNEL: options.releaseChannel } : {}),
   };
   return rendered;
 }
@@ -329,7 +335,9 @@ export async function renderComponent(component, resolved) {
   const source = await readFile(basePath, "utf8");
   if (component === "hub") {
     const { parse, stringify } = await import("smol-toml");
-    return `${stringify(renderHubConfig(parse(source), resolved))}\n`;
+    const versionJson = JSON.parse(await readFile(resolve(REPO_ROOT, "version.json"), "utf8"));
+    const releaseChannel = releaseChannelForVersion(versionJson?.version);
+    return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel }))}\n`;
   }
   return `${JSON.stringify(renderWebConfig(parseJsonc(source), resolved, component), null, 2)}\n`;
 }

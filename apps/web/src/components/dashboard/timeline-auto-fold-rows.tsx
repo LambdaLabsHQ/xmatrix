@@ -53,7 +53,7 @@ export const ChangesSinceBanner = memo(function ChangesSinceBanner({
             type="button"
             data-testid="changes-since-dismiss"
             onClick={onDismiss}
-            aria-label="收起离开后变化提示"
+            aria-label="Dismiss changes since last visit"
             className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <X className="size-3.5" aria-hidden />
@@ -80,7 +80,7 @@ export const ChangesSinceBanner = memo(function ChangesSinceBanner({
                 <span
                   className={statusChipClass(entry.kind === "edited" ? "attention" : "secondary", "shrink-0")}
                 >
-                  {entry.kind === "edited" ? "改动" : "新增"}
+                  {entry.kind === "edited" ? "Edited" : "New"}
                 </span>
                 <span className="shrink-0 font-medium text-foreground/85">{entry.author}</span>
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">{entry.lead}</span>
@@ -105,7 +105,7 @@ export const BlockChangeBadge = memo(function BlockChangeBadge({
       data-block-change-kind={kind}
       className={statusChipClass(kind === "edited" ? "attention" : "secondary", "shrink-0")}
     >
-      {kind === "edited" ? "已改" : "新增"}
+      {kind === "edited" ? "Edited" : "New"}
     </span>
   );
 });

@@ -508,6 +508,44 @@ test("a followed workflow run's verdict is an entry on GitHub's slip, not a line
   await expect(runs.nth(3).getByRole("link").nth(0)).toHaveAttribute("href", runUrl(46));
   await expect(runs.nth(3).getByRole("link").nth(1)).toHaveAttribute("href", runUrl(45));
   await expect(page.locator(".app-message-timeline").getByText(/^Workflow run /u)).toHaveCount(0);
+
+  // GitHub PR and workflow slips share the tinted connector receipt card layout:
+  // a padded slip container, a 15px icon inline beside the subject, and 22px-indented detail rows.
+  const slipLayout = await slips.first().evaluate((slip) => {
+    const style = getComputedStyle(slip);
+    const head = slip.querySelector<HTMLElement>(".app-connector-receipt-head");
+    const icon = head?.querySelector<SVGElement>("svg");
+    const subject = head?.querySelector<HTMLElement>(".app-connector-receipt-subject");
+    const detail = slip.querySelector<HTMLElement>(".app-connector-receipt-detail");
+    const iconRect = icon?.getBoundingClientRect();
+    const subjectRect = subject?.getBoundingClientRect();
+    return {
+      display: style.display,
+      flexDirection: style.flexDirection,
+      borderRadius: style.borderRadius,
+      paddingLeft: style.paddingLeft,
+      backgroundColor: style.backgroundColor,
+      headDisplay: head ? getComputedStyle(head).display : null,
+      iconWidth: iconRect?.width ?? 0,
+      iconHeight: iconRect?.height ?? 0,
+      iconRight: iconRect?.right ?? 0,
+      iconTop: iconRect?.top ?? 0,
+      subjectLeft: subjectRect?.left ?? 0,
+      subjectTop: subjectRect?.top ?? 0,
+      detailPaddingLeft: detail ? getComputedStyle(detail).paddingLeft : null,
+    };
+  });
+  expect(slipLayout.display).toBe("flex");
+  expect(slipLayout.flexDirection).toBe("column");
+  expect(slipLayout.borderRadius).toBe("10px");
+  expect(slipLayout.paddingLeft).toBe("14px");
+  expect(slipLayout.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(slipLayout.headDisplay).toBe("flex");
+  expect(slipLayout.iconWidth).toBe(15);
+  expect(slipLayout.iconHeight).toBe(15);
+  expect(slipLayout.subjectLeft).toBeGreaterThan(slipLayout.iconRight);
+  expect(Math.abs(slipLayout.iconTop - slipLayout.subjectTop)).toBeLessThan(8);
+  expect(slipLayout.detailPaddingLeft).toBe("22px");
 });
 
 test("an in-progress persisted work activity survives reload as a live pill with steps and file diffs", async ({ page }) => {

@@ -42,6 +42,12 @@ static STARTED_FOR_PROMPT: OnceLock<String> = OnceLock::new();
 // latest typed state for the runtime instead of leaving them only in prose.
 static CHANNEL_CO_WRITE: OnceLock<crate::protocol::ChannelPageCoWrite> = OnceLock::new();
 
+pub(crate) fn has_bootstrap_co_write() -> bool {
+    CHANNEL_CO_WRITE
+        .get()
+        .is_some_and(|instruction| instruction.active)
+}
+
 pub(crate) fn follow_bootstrap_co_write(
     relay: &xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient,
     channel_id: &str,
@@ -204,6 +210,47 @@ pub(crate) fn initial_message_turn(body: &str) -> String {
         STARTED_FOR.get(),
         STARTED_FOR_PROMPT.get().map(String::as_str),
         body,
+    )
+}
+
+/// Attachments on the message this run was started for, with owner coordinates
+/// backfilled from that message so the runtime can materialize them even when
+/// the spawn command itself omitted `attachments`.
+pub(crate) fn started_for_attachments() -> Option<Vec<crate::protocol::ChannelAttachment>> {
+    started_for_attachments_from(STARTED_FOR.get()?)
+}
+
+fn started_for_attachments_from(
+    message: &ChannelMessage,
+) -> Option<Vec<crate::protocol::ChannelAttachment>> {
+    let attachments = message
+        .attachments
+        .as_deref()
+        .filter(|items| !items.is_empty())?;
+    Some(
+        attachments
+            .iter()
+            .cloned()
+            .map(|mut attachment| {
+                if attachment
+                    .channel_id
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                    && !message.channel_id.trim().is_empty()
+                {
+                    attachment.channel_id = Some(message.channel_id.clone());
+                }
+                if attachment
+                    .message_id
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                    && !message.message_id.trim().is_empty()
+                {
+                    attachment.message_id = Some(message.message_id.clone());
+                }
+                attachment
+            })
+            .collect(),
     )
 }
 
@@ -757,5 +804,29 @@ mod tests {
             moved_render.contains("[messageId=m-moved] [after=m-2] [moved v4]:"),
             "{moved_render}"
         );
+    }
+
+    #[test]
+    fn started_for_attachments_backfills_owner_coordinates_from_launch_message() {
+        let bare = message("m-launch", 1, "Daniel", "check this");
+        assert!(started_for_attachments_from(&bare).is_none());
+
+        let mut with_image = bare;
+        with_image.attachments = Some(vec![crate::protocol::ChannelAttachment {
+            id: "att-shot".into(),
+            kind: "image".into(),
+            name: "shot.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            size: 219_233,
+            channel_id: None,
+            message_id: None,
+            data_url: String::new(),
+            url: None,
+        }]);
+        let resolved = started_for_attachments_from(&with_image).expect("launch attachments");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].id, "att-shot");
+        assert_eq!(resolved[0].channel_id.as_deref(), Some("channel-1"));
+        assert_eq!(resolved[0].message_id.as_deref(), Some("m-launch"));
     }
 }

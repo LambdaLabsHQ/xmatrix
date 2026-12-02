@@ -32,6 +32,7 @@ Set under `hub.vars` (or derived from the origins) in `deploy/profiles/<name>.js
 | `SUPPORT_SPACE_ID` | var | Space that receives support handoffs; defaults to PLATFORM_ADMIN_SPACE_ID. Unset with it: handing a conversation to support answers 503. |
 | `XMATRIX_EMAIL_FROM` | var | Sender address for sign-in mail; defaults to `noreply@` the Web origin's host. |
 | `XMATRIX_INVITE_EMAIL_FROM` | var | Sender address for invites; defaults to XMATRIX_EMAIL_FROM. |
+| `XMATRIX_RELEASE_CHANNEL` | var | Release channel derived from `version.json` at Hub render time (`beta` for `-beta.*` releases, `stable` otherwise). |
 | `XMATRIX_RUNTIME_LOCATION_HINT` | var | Durable Object location hint (e.g. `apac`) for Runtime cells, which must sit next to PostgreSQL. Unset: cells are created near their first caller. |
 
 ## Optional features
@@ -41,6 +42,8 @@ Leave unset to keep the feature off.
 | Name | Kind | What it does |
 | --- | --- | --- |
 | `APPLE_SUBSCRIPTIONS_CONFIG` | secret | Private App Store Server key, app identity, allowed products and sandbox Space allowlist. Unset disables Apple subscription purchases. |
+| `BLOCK_REVISIONS_ENABLED` | var | Global toggle for Phase 2 `data.block_revisions` writes and `@x:history`/`@x:undo` REPL commands (`"false"` forces off everywhere with highest priority; `"true"` enables every Space). Unset: off by default except for Spaces listed in `BLOCK_REVISIONS_SPACE_IDS`. |
+| `BLOCK_REVISIONS_SPACE_IDS` | secret | Comma-separated Space ids allowed to record and query Phase 2 `data.block_revisions` when `BLOCK_REVISIONS_ENABLED` is unset (delivered as an optional Worker secret from the `production` environment; absent keeps it off by default; overridden by `BLOCK_REVISIONS_ENABLED="false"`). |
 | `CONNECTOR_DINGTALK_COMPANY_CONFIG` | secret | Verified company-console JSON: suite-ticket protocol, sync-http delivery, numeric suiteId, developerCorpId, appId and approved templateId/templateField. Requires complete native suite keys; unset keeps company routes and actions unavailable. |
 | `CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE` | var | Set to `1` once Google OAuth verification approves `devstorage.read_only` for Google Play Console bulk reports (`store_reports`). Unset keeps Google Play OAuth on its two verified scopes. |
 | `DIAGNOSTICS_AE` | binding | Analytics Engine dataset for client diagnostics. Unset: diagnostics are dropped. |
@@ -61,6 +64,9 @@ Leave unset to keep the feature off.
 | `GOOGLE_CLIENT_SECRET` | secret | Google OAuth client secret. |
 | `GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG` | secret | Private Google Play service account key, subscription and base plan ids, Pub/Sub push identity and test-purchase Space allowlist. Unset disables Google Play subscription purchases. |
 | `JEV_AI_GATEWAY_API_KEY` | secret | Vercel AI Gateway key for Jev, the model that picks which Agent answers. Unset: message-triggered launches run without Jev's choice, while launches that need a choice (registration input dispatch) answer 503 `registration_selection_unconfigured`. |
+| `PAGE_BLOCKS_ENABLED` | var | Global toggle for Phase 3b Page unified block storage (`storage_mode = 'blocks'`; `"false"` forces off everywhere with highest priority; `"true"` enables every Space). Unset: off by default except for Spaces listed in `PAGE_BLOCKS_SPACE_IDS`. |
+| `PAGE_BLOCKS_MIRROR_REVISIONS` | var | Phase 3b rollback mirror switch (`"false"` stops mirroring full Markdown bodies into `data.page_revisions` for `storage_mode = 'blocks'` Pages; unset or `"true"` keeps mirroring enabled by default for instant rollback). |
+| `PAGE_BLOCKS_SPACE_IDS` | secret | Comma-separated Space ids allowed to create and upgrade Pages into `storage_mode = 'blocks'` when `PAGE_BLOCKS_ENABLED` is unset (delivered as an optional Worker secret from the `production` environment; absent keeps it off by default; overridden by `PAGE_BLOCKS_ENABLED="false"`). |
 | `PUSH_CONFIG` | secret | JSON with the Hub's push identities, each optional: `vapid` (publicKey, privateKey, subject) for browsers, `apns` (keyP8, keyId, teamId, topic, and macTopic for the Mac app) for Apple devices, `fcm` (the Firebase service account key) for Android. Unset: nothing is pushed and notifications appear only while a client is open. |
 | `RELAY_AUTHORITY_OBSERVABILITY_AE` | binding | Analytics Engine dataset for authority and PostgreSQL timing. Unset: observation is off. |
 | `RELAY_POSTGRES_SHARD_1` | binding | Hyperdrive binding to a second database shard. Unset: every Space is placed on the primary shard. |

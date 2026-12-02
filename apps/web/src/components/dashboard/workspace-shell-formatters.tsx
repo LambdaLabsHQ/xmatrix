@@ -101,12 +101,14 @@ export function createMessageMarkdownComponents(
     if (cached) return cached;
   }
   const components: Components = {
-  h1: ({ children, node }) => <h1 className="mt-5 text-lg font-black leading-7 first:mt-0">{renderMentionChildren(children, node)}</h1>,
-  h2: ({ children, node }) => <h2 className="mt-5 text-base font-black leading-7 first:mt-0">{renderMentionChildren(children, node)}</h2>,
-  h3: ({ children, node }) => <h3 className="mt-4 text-[15px] font-black leading-6 first:mt-0">{renderMentionChildren(children, node)}</h3>,
-  h4: ({ children, node }) => <h4 className="mt-4 text-[15px] font-black leading-6 first:mt-0">{renderMentionChildren(children, node)}</h4>,
-  h5: ({ children, node }) => <h5 className="mt-4 text-sm font-bold first:mt-0">{renderMentionChildren(children, node)}</h5>,
-  h6: ({ children, node }) => <h6 className="mt-4 text-sm font-bold first:mt-0">{renderMentionChildren(children, node)}</h6>,
+  // Typography matches `.page-document` (page-document.css) so Channels read like Pages.
+  h1: ({ children, node }) => <h1 className="mt-[1.2em] text-[1.75em] font-extrabold leading-[1.3] first:mt-0">{renderMentionChildren(children, node)}</h1>,
+  h2: ({ children, node }) => <h2 className="mt-[1.1em] text-[1.35em] font-[750] leading-[1.35] first:mt-0">{renderMentionChildren(children, node)}</h2>,
+  h3: ({ children, node }) => <h3 className="mt-[1em] text-[1.12em] font-bold leading-[1.4] first:mt-0">{renderMentionChildren(children, node)}</h3>,
+  h4: ({ children, node }) => <h4 className="mt-[0.9em] text-[1em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h4>,
+  h5: ({ children, node }) => <h5 className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h5>,
+  h6: ({ children, node }) => <h6 className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h6>,
+  hr: () => <hr className="my-[1.5em] border-0 border-t border-border" />,
   // Mentions carry read state, so body text runs pass through the mention
   // renderer. Code spans keep their children untouched.
   p: ({ children, node }) => {
@@ -117,15 +119,17 @@ export function createMessageMarkdownComponents(
     return <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>{renderMentionChildren(children, node)}</p>;
   },
   blockquote: ({ children }) => (
-    <blockquote className="message-quote mt-4 border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
+    <blockquote className="message-quote mt-3 border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
       <NonOperationalMentions>{children}</NonOperationalMentions>
     </blockquote>
   ),
-  ul: ({ children }) => <ul className="mt-4 list-disc space-y-1 pl-5 first:mt-0">{children}</ul>,
-  ol: ({ children, start }) => (
-    <ol start={start} className="mt-4 list-decimal space-y-1 pl-5 first:mt-0">{children}</ol>
+  ul: ({ children }) => <ul className="mt-2.5 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
+  ol: ({ children, start }) => <ol start={start} className="mt-2.5 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
+  li: ({ children, node, className }) => (
+    <li className={className?.includes("task-list-item") ? "list-none -ml-[1.5em] flex items-start gap-[0.5em]" : undefined}>
+      {renderMentionChildren(children, node)}
+    </li>
   ),
-  li: ({ children, node }) => <li>{renderMentionChildren(children, node)}</li>,
   a: ({ href, children }) => {
     const safeHref = typeof href === "string" && isSafeRichTextHref(href) ? href : undefined;
     if (!safeHref) return <>{children}</>;
@@ -161,27 +165,31 @@ export function createMessageMarkdownComponents(
     // Agents often wrap `page:<id>` or `channel:<id>` in backticks; promote a lone reference to the same live chip.
     const span = loneMessageReference(markdownTextContent(children));
     if (span) return <MessageReferenceChip span={span} />;
-    return <code className="rounded bg-muted px-1 py-0 font-mono text-[0.88em] [overflow-wrap:anywhere]">{children}</code>;
+    return <code className="rounded-[4px] border-0! bg-muted px-[0.3em] py-0 font-mono text-[0.9em] [overflow-wrap:anywhere]">{children}</code>;
   },
   pre: MarkdownPre,
   table: ({ children }) => (
-    <div className="message-table-scroll mt-4 max-w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0">
-      <table className="message-table w-full min-w-max border-collapse text-left text-sm [overflow-wrap:normal] break-normal [&_:is(th,td)]:max-w-[18rem] [&_:is(th,td)]:whitespace-pre-wrap">{children}</table>
+    <div className="message-table-scroll mt-3 max-w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0">
+      <table className="message-table w-full min-w-max border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0">{children}</table>
     </div>
   ),
-  th: ({ children, node }) => (
-    <th scope="col" className="border border-border bg-muted/70 px-2.5 py-2 font-bold text-foreground">
-      {renderMentionChildren(children, node)}
-    </th>
-  ),
-  td: ({ children, node }) => (
-    <td className="border border-border px-2.5 py-2 align-top">{renderMentionChildren(children, node)}</td>
-  ),
+  th: ({ children, node }) => <th scope="col" className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
+  td: ({ children, node }) => <td className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</td>,
   del: ({ children }) => <del className="text-muted-foreground"><NonOperationalMentions>{children}</NonOperationalMentions></del>,
   section: ({ children, node: _node, ...props }) => <section {...props}><NonOperationalMentions>{children}</NonOperationalMentions></section>,
   input: ({ checked, type }) =>
     type === "checkbox" ? (
-      <input type="checkbox" checked={Boolean(checked)} readOnly tabIndex={-1} className="mr-1.5 align-middle" />
+      <span
+        data-task-checkbox={checked ? "checked" : "unchecked"}
+        className={
+          checked
+            ? "mt-[0.32em] inline-flex size-[1.05em] shrink-0 items-center justify-center rounded-[0.3em]! border-[1.5px]! border-foreground! bg-foreground! text-background!"
+            : "mt-[0.32em] inline-flex size-[1.05em] shrink-0 items-center justify-center rounded-[0.3em]! border-[1.5px]! border-[color-mix(in_oklch,var(--foreground)_38%,transparent)]! bg-transparent!"
+        }
+      >
+        <input type="checkbox" checked={Boolean(checked)} readOnly tabIndex={-1} className="sr-only" />
+        {checked ? <Check className="size-[0.75em] stroke-[2.6]" aria-hidden="true" /> : null}
+      </span>
     ) : null,
   };
   if (onOpenInternalAppLink) markdownComponentsByHandler.set(onOpenInternalAppLink, components);

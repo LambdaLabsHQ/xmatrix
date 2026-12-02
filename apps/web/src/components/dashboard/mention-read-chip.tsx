@@ -26,7 +26,6 @@ import {
   MENTION_CHIP_CLASS,
   MENTION_CHIP_LABEL_CLASS,
   MENTION_CHIP_SELF_CLASS,
-  MENTION_INVOCATION_STATUS_CLASS,
   MentionChipFace,
   SUMMON_CONDITION_CLASS,
 } from "./mention-chip-face";
@@ -318,16 +317,14 @@ function InteractionSegmentView({ segment, scope, starting }: {
         .map((entry) => entry.channelInstanceId ? `@${entry.agentName}:${entry.channelInstanceId}` : `@${entry.agentName}`)
         .join(", ");
       return (
+        // A document reads the mention as text; the interrupt is provenance,
+        // shown on hover, not a status painted into the prose.
         <span
-          className={`${MENTION_CHIP_CLASS} bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]`}
+          className={MENTION_CHIP_CLASS}
           data-interrupted="true"
           title={`${segment.text} · Interrupted ${names}`}
         >
           <span className={MENTION_CHIP_LABEL_CLASS}>{segment.text}</span>
-          <span className={statusInkClass("attention", MENTION_INVOCATION_STATUS_CLASS)}>
-            <span aria-hidden="true">·</span>
-            <span>Interrupted</span>
-          </span>
         </span>
       );
     }
@@ -418,8 +415,7 @@ export function MentionReadChip({
       className={cn(
         MENTION_CHIP_CLASS,
         "relative",
-        mentionsViewer && MENTION_CHIP_SELF_CLASS,
-        wasInterrupted && "bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]"
+        mentionsViewer && MENTION_CHIP_SELF_CLASS
       )}
       data-read-state={resolution.state}
       {...(wasInterrupted ? { "data-interrupted": "true" } : {})}
@@ -455,12 +451,6 @@ export function MentionReadChip({
           <span className="app-mention-chip-receipt-state flex-none font-extrabold text-[oklch(0.54_0.12_235)] data-[read-state=unread]:text-[oklch(0.54_0.1_82)] data-[read-state=unknown]:text-muted-foreground" data-read-state={resolution.state}>
             {stateCopy}
           </span>
-        </span>
-      )}
-      {wasInterrupted && (
-        <span className={statusInkClass("attention", MENTION_INVOCATION_STATUS_CLASS)}>
-          <span aria-hidden="true">·</span>
-          <span>Interrupted</span>
         </span>
       )}
     </span>

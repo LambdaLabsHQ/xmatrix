@@ -871,10 +871,11 @@ export class PostgresContentRepository {
     const scope = await this.resolveScope(requestId, scopeId);
     return this.spaces.transaction(requestId, "content.connector-result.read", scope.spaceId, async tx => {
       await this.authorize(tx, scope, input.principal, "content_history_read");
-      const rows = await tx.query<QueryResultRow>({ name: "content_connector_result_ref_v1",
+      const rows = await tx.query<QueryResultRow>({ name: "content_connector_result_ref_v2",
         text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
           JOIN data.content_objects o ON o.space_id=r.space_id AND o.object_id=r.child_object_id
           JOIN data.messages m ON m.space_id=r.space_id AND m.channel_id=$2 AND m.message_id=r.owner_id
+            AND m.container_kind='channel'
           WHERE r.space_id=$1 AND r.root_set_id=$3 AND r.generation=0
             AND r.owner_kind='connector_result' AND r.owner_id=$4 AND r.ref_id='connector-result:'||$4
             AND m.author_kind='app' AND m.deleted_at IS NULL AND m.recalled_at IS NULL
@@ -905,7 +906,7 @@ export class PostgresContentRepository {
         await requireAgentChannelAccess(tx, { spaceId: scope.spaceId, channelId,
           agentId: input.principal.id, runProof: input.runProof!, capability: "content_history_read" });
         // Derive the restricted root from the persisted source, never request metadata.
-        const source = (await tx.query({ name: "content_decision_source_owner_v3", text: `SELECT
+        const source = (await tx.query({ name: "content_decision_source_owner_v4", text: `SELECT
             CASE WHEN m.author_kind='user' THEN m.author_id WHEN m.author_kind='system' THEN choice.author_user_id
               ELSE binding.owner_user_id END AS owner_user_id
           FROM data.messages m
@@ -915,6 +916,7 @@ export class PostgresContentRepository {
             AND choice.space_id=m.space_id AND choice.channel_id=m.channel_id
             AND m.message_id='xmatrix-summon:'||choice.message_id AND choice.choice='start'
           WHERE m.space_id=$1 AND m.channel_id=$2 AND m.message_id=$3
+            AND m.container_kind='channel'
             AND m.author_kind IN ('user','agent','system') LIMIT 1`,
           values: [scope.spaceId, channelId, sourceMessageId], maxRows: 1 }))[0];
         if (typeof source?.owner_user_id !== "string") throw new ContentControlError("not_found", 404, "Decision source is unavailable");
@@ -1292,7 +1294,7 @@ export class PostgresContentRepository {
     return this.spaces.transaction(requestId, "content.app-results.next", spaceId, async tx => {
       const now = new Date().toISOString();
       const retainedCutoff = retentionCutoffTimestamp(now, retentionDays);
-      const rows = await tx.query<QueryResultRow>({ name: "content_app_results_next_v3",
+      const rows = await tx.query<QueryResultRow>({ name: "content_app_results_next_v4",
         text: `WITH cutoff_row AS MATERIALIZED (
             SELECT CASE WHEN EXISTS (
               SELECT 1 FROM data.app_connector_connections
@@ -1301,7 +1303,7 @@ export class PostgresContentRepository {
           )
           SELECT (SELECT cutoff FROM cutoff_row) AS cutoff, MIN(created_at) AS oldest FROM (
             SELECT MIN(created_at) AS created_at FROM data.messages
-              WHERE space_id=$1 AND author_kind='app' AND author_id=$2 AND deleted_at IS NULL
+              WHERE space_id=$1 AND container_kind='channel' AND author_kind='app' AND author_id=$2 AND deleted_at IS NULL
             UNION ALL SELECT MIN(created_at) FROM data.app_connector_executions
               WHERE space_id=$1 AND provider_id=$2 AND status IN ('completed','failed','blocked')
                 AND (result_summary IS NOT NULL OR reason IS NOT NULL)

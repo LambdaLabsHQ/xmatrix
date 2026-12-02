@@ -1,6 +1,7 @@
 import { assert, spawnSync, mkdtempSync, rmSync, writeFileSync, tmpdir, path, test, fileURLToPath } from "./script-test-fixture.mjs";
 import {
   assertSecretPolicy,
+  SECRET_POLICIES,
   secretNamesFromWrangler,
 } from "./wrangler-secret-policy.mjs";
 
@@ -132,4 +133,26 @@ test("CLI applies production, Test, and Next auth policies to provider readback"
   );
   assert.notEqual(emailWithGoogle.status, 0);
   assert.match(emailWithGoogle.stderr, /forbidden Worker secrets/u);
+});
+
+test("production Hub policies allow optional block storage Space allowlist secrets without requiring them", () => {
+  for (const key of ["production-hub", "production-hub-billing"]) {
+    for (const secretName of ["BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS"]) {
+      assert.ok(
+        SECRET_POLICIES[key].optionalAllowed.includes(secretName),
+        `${key} must register ${secretName} in optionalAllowed`,
+      );
+    }
+  }
+  assert.deepEqual(
+    assertSecretPolicy(["XMATRIX_SECRET_CATALOG_KEY"], SECRET_POLICIES["production-hub"]),
+    ["XMATRIX_SECRET_CATALOG_KEY"],
+  );
+  assert.deepEqual(
+    assertSecretPolicy(
+      ["XMATRIX_SECRET_CATALOG_KEY", "BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS"],
+      SECRET_POLICIES["production-hub"],
+    ),
+    ["XMATRIX_SECRET_CATALOG_KEY", "BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS"],
+  );
 });

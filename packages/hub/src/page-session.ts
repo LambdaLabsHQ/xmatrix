@@ -183,6 +183,8 @@ export interface PageSessionConnection {
   streams?: boolean;
   /** Inputs stay on this socket; assistant output arrives through acknowledged HTTP. */
   acknowledged?: boolean;
+  /** The runtime sends `{ type: "started", turn }` when its harness begins executing a session-asked turn. */
+  reportsStart?: boolean;
   /** Ordinary launch input, composed with the first Page request by the Hub once. */
   initialInput?: string;
 }
@@ -597,7 +599,8 @@ export class PageSession {
     this.connections.set(connection.id, connection);
     if (connection.coWriter) {
       const writer = new PageCoWriter(this.coWriterHost(connection), { streams: connection.streams === true,
-        immediate: connection.acknowledged === true || this.outputConnections.has(connection.id) });
+        immediate: connection.acknowledged === true || this.outputConnections.has(connection.id),
+        reportsStart: connection.reportsStart === true });
       this.coWriters.set(connection.id, writer);
       const key = !connection.streams && !connection.initialInput ? coWriterRunKey(connection.principal) : null;
       const seen = key ? this.seenCoWriters.get(key) : undefined;
@@ -672,9 +675,13 @@ export class PageSession {
     const type = decoding.readVarUint(decoder);
     if (connection.coWriter) {
       // A co-writer only answers its turns; the document is written for it, under its caret.
-      if (type !== PAGE_MESSAGE_CO_WRITE || connection.acknowledged) return;
+      if (type !== PAGE_MESSAGE_CO_WRITE) return;
       const reply = parsePageCoWriteReply(JSON.parse(decoding.readVarString(decoder)) as unknown);
-      if (reply) this.coWriters.get(connectionId)?.receive(reply);
+      if (!reply) return;
+      // Acknowledged co-writers deliver assistant text over HTTP, never this socket;
+      // only turn-start liveness signals arrive here.
+      if (connection.acknowledged && reply.type !== "started") return;
+      this.coWriters.get(connectionId)?.receive(reply);
       return;
     }
     if (type === PAGE_MESSAGE_SYNC) {

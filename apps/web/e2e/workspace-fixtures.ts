@@ -514,7 +514,7 @@ export async function expectBorderlessPaperButton(button: Locator) {
 export async function openChannelDetails(page: Page): Promise<Locator> {
   const details = page.locator(".app-details");
   if ((await details.count()) === 0) {
-    const trigger = page.locator('button[aria-label="Channel details"], button.app-mobile-channel-more-button').first();
+    const trigger = page.locator('button[aria-label="Channel details"]:visible, button.app-mobile-channel-more-button:visible').first();
     await expect(trigger).toBeVisible();
     await trigger.click();
   }

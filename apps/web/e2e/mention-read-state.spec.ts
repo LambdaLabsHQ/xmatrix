@@ -75,6 +75,15 @@ async function openInstanceChannel(page: Page, instance: ReturnType<typeof codex
   return socket;
 }
 
+async function openMentionCompletion(page: Page, name: RegExp) {
+  const draft = page.locator(".composer-textarea").first();
+  await draft.click();
+  await draft.fill("@");
+  const option = page.getByRole("option", { name });
+  await expect(option).toBeVisible();
+  return { draft, option };
+}
+
 test.use({ viewport: { width: 1512, height: 945 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
 
 test.describe("mention read state", () => {
@@ -97,7 +106,7 @@ test.describe("mention read state", () => {
     await expect(receipt).not.toHaveAttribute("data-machine-offline");
   });
 
-  test("mentioning a busy Instance hints Interrupt in @ completion and draft, and shows Interrupted after send", async ({ page }) => {
+  test("mentioning a busy Instance hints Interrupt in @ completion and draft, and records Interrupted on hover after send", async ({ page }) => {
     const busy = { ...codexInstanceRecord(CHANNEL.id), status: "busy" as const };
     const socket = await openInstanceChannel(page, busy, {
       ...HISTORY[0],
@@ -105,9 +114,7 @@ test.describe("mention read state", () => {
       body: "@codex:1 switch direction",
     });
 
-    const draft = page.locator(".composer-textarea").first();
-    await draft.fill("@");
-    const option = page.getByRole("option", { name: /codex:1/u });
+    const { draft, option } = await openMentionCompletion(page, /codex:1/u);
     await expect(option).toContainText("Interrupts current turn");
     await expect(option).toContainText("interrupt");
     await option.click();
@@ -138,7 +145,9 @@ test.describe("mention read state", () => {
       },
     });
     await expect(sentChip).toHaveAttribute("data-interrupted", "true");
-    await expect(sentChip).toContainText("Interrupted");
+    // The interrupt is provenance on hover, not text painted into the prose.
+    await expect(sentChip).not.toContainText("Interrupted");
+    await expect(sentChip).toHaveAttribute("title", /Interrupted/);
     await sentChip.getByRole("button", { name: "codex:1: Unread", exact: true }).click();
     await expect(page.getByTestId("mention-read-receipt")).toContainText("Interrupted current turn");
   });
@@ -228,9 +237,8 @@ test.describe("mention read state", () => {
   test("a mentioned Agent finishing its turn leaves the draft's chip alone while an IME composes", async ({ page }) => {
     const busy = { ...codexInstanceRecord(CHANNEL.id), status: "busy" as const };
     const socket = await openInstanceChannel(page, busy, { ...HISTORY[0], body: "earlier" });
-    const draft = page.locator(".composer-textarea").first();
-    await draft.fill("@");
-    await page.getByRole("option", { name: /codex:1/u }).click();
+    const { draft, option } = await openMentionCompletion(page, /codex:1/u);
+    await option.click();
     const badge = draft.locator(".app-composer-chip-interrupt");
     await expect(badge).toHaveCount(1);
     await expect.poll(socket.connections).toBeGreaterThan(0);

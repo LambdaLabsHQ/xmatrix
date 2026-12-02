@@ -502,15 +502,15 @@ impl UnixRunHandoff {
             )
     }
 
-    fn stop_previous(&mut self) -> error::Result<()> {
+    fn stop_previous(&mut self, replacement_pid: u32) -> error::Result<()> {
         if let Some(tree) = self.previous_tree.as_mut() {
-            tree.terminate()?;
+            tree.terminate_excluding(replacement_pid)?;
         } else if unix_process_tree_can_be_swept(
             self.previous_pid,
             self.previous_start_time,
             self.started_millis,
         ) {
-            terminate_daemon_pid(self.previous_pid)?;
+            terminate_daemon_pid_excluding(self.previous_pid, replacement_pid)?;
         }
         Ok(())
     }
@@ -549,7 +549,7 @@ fn recover_unix_run_handoff(managed: &mut DaemonRunChild, receipt: PersistedUnix
         if receipt.previous_pid != managed.pid
             && matches!(unix_process_info(receipt.previous_pid), Some((_, false)) | None)
         {
-            let _ = terminate_daemon_pid(receipt.previous_pid);
+            let _ = terminate_daemon_pid_excluding(receipt.previous_pid, managed.pid);
         }
         return;
     }
@@ -645,7 +645,12 @@ fn reconcile_run_handoff(managed: &mut DaemonRunChild) -> error::Result<()> {
         return Ok(());
     };
     if handoff_candidate_is_ready(managed, started_millis) {
-        managed.handoff.as_mut().expect("handoff is still owned").stop_previous()?;
+        let replacement_pid = managed.pid;
+        managed
+            .handoff
+            .as_mut()
+            .expect("handoff is still owned")
+            .stop_previous(replacement_pid)?;
         let mut handoff = managed.handoff.take().expect("handoff is still owned");
         finish_handoff_commit(managed, handoff.previous_child.take());
     } else if !handoff_candidate_alive(managed)
@@ -723,7 +728,7 @@ impl WindowsRunHandoff {
                 == Some(self.previous_evidence.process_birth_id)
     }
 
-    fn stop_previous(&mut self) -> error::Result<()> {
+    fn stop_previous(&mut self, _replacement_pid: u32) -> error::Result<()> {
         if self.previous_tree.is_some() || self.previous_is_alive() {
             stop_handoff_process(self.previous_pid, &mut self.previous_tree)?;
         }
@@ -2406,8 +2411,9 @@ async fn stop_daemon_child(
         );
     }
     let persisted = persisted_daemon_run_from_child(managed);
+    let replacement_pid = managed.pid;
     if let Some(handoff) = managed.handoff.as_mut() {
-        handoff.stop_previous()?;
+        handoff.stop_previous(replacement_pid)?;
     }
     append_daemon_registry_audit(&format!(
         "stop_requested key={key} pid={} run={} reason={}",
@@ -2996,15 +3002,19 @@ fn read_initial_message_attachments_from_env()
         let text = std::fs::read_to_string(&path)?;
         let attachments = serde_json::from_str::<Vec<protocol::ChannelAttachment>>(&text)?;
         let _ = std::fs::remove_file(path);
-        return Ok(Some(attachments));
+        if !attachments.is_empty() {
+            return Ok(Some(attachments));
+        }
     }
 
     if let Ok(json) = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON") {
         let attachments = serde_json::from_str::<Vec<protocol::ChannelAttachment>>(&json)?;
-        return Ok(Some(attachments));
+        if !attachments.is_empty() {
+            return Ok(Some(attachments));
+        }
     }
 
-    Ok(None)
+    Ok(runtime_channel_history_bootstrap::started_for_attachments())
 }
 
 async fn cmd_migrate(

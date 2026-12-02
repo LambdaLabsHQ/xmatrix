@@ -23,8 +23,8 @@ function database(results, { settledThrough = SETTLED_THROUGH, seen = [] } = {})
   }];
   return adminQueryDatabase({
     postgres_admin_overview_state_v1: [{ settled_through: settledThrough }],
-    postgres_admin_overview_v2: overview,
-    postgres_admin_overview_unrolled_v1: overview,
+    postgres_admin_overview_v3: overview,
+    postgres_admin_overview_unrolled_v2: overview,
   }, (query) => seen.push(query));
 }
 
@@ -202,7 +202,7 @@ test("PostgreSQL admin complete inventories reserve one overflow sentinel row", 
     }) }],
   }, { now: "2026-08-31T03:00:00.000Z", spaceLimit: 20, userLimit: 20, activityDays: 14 });
 
-  const query = observed.get("postgres_admin_overview_v2");
+  const query = observed.get("postgres_admin_overview_v3");
   assert.equal(query.maxRows, 1);
   assert.match(query.text, /COUNT\(\*\) OVER \(\) AS total_count/u);
   assert.match(query.text, /LIMIT 10000/u);
@@ -257,11 +257,11 @@ test("a shard reads every message until its first roll-up", async () => {
       { settledThrough: null, seen }) }],
   }, { now: "2026-08-31T03:00:00.000Z", spaceLimit: 20, userLimit: 20, activityDays: 14 });
 
-  const query = seen.find((entry) => entry.name === "postgres_admin_overview_unrolled_v1");
+  const query = seen.find((entry) => entry.name === "postgres_admin_overview_unrolled_v2");
   assert.ok(query, "the unrolled aggregate is read");
   assert.equal(query.values.length, 6);
   assert.doesNotMatch(query.text, /admin_activity_days/u);
-  assert.equal(seen.some((entry) => entry.name === "postgres_admin_overview_v2"), false);
+  assert.equal(seen.some((entry) => entry.name === "postgres_admin_overview_v3"), false);
 });
 
 test("roll-up state missing from the aggregate's snapshot fails the read", async () => {

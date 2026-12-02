@@ -29,6 +29,15 @@ import { observeTimelineBoxes } from "./timeline-reading-anchor";
    mounts rows of its own during a rise, and a row left out of the offset was
    drawn over its neighbours (user 2026-10-13: "这个渲染怎么回事"). */
 
+/* Paused (user 2026-12-02: "频道编辑有一个动画……上升那个动画可能要暂时去掉，然后要
+   重新思考一下。因为我们频道和文档统一之后，他的整个更新方式要变了"). The rise
+   tells a story of a row leaving the composer at the bottom; with the channel
+   a document there is no composer to leave, blocks land anywhere (`after:`,
+   `under:`, moves) and are rewritten in place. Until the motion is designed
+   for that, every new row and every landing is drawn in its place at once.
+   The code stays so the redesign can reuse the spring. */
+const TIMELINE_RISE_ENABLED = false;
+
 const SEND_RISE_MS = 260;
 /* The spring's ω, per millisecond: a row's room travelled in about 0.3 s. */
 const SEND_RISE_RATE = 0.026;
@@ -129,6 +138,7 @@ function entranceKeyframes(duration: number): Keyframe[] {
  * lay the page out in the middle of putting the row in.
  */
 export function playSentRowEntrance(scrollRoot: HTMLElement | null, sentRow: HTMLElement) {
+  if (!TIMELINE_RISE_ENABLED) return;
   const entrance = typeof sentRow.animate === "function" && !motionReduced()
     ? sentRow.animate(entranceKeyframes(SEND_RISE_MS), { duration: SEND_RISE_MS, easing: "linear" })
     : null;
@@ -218,7 +228,7 @@ export function beginTimelineSendRise(scrollRoot: HTMLElement) {
  */
 export function glideTimelineLanding(scrollRoot: HTMLElement, land: () => void, drawnAt: number) {
   const clip = scrollRoot.querySelector<HTMLElement>(TIMELINE_CONTENT)?.parentElement;
-  if (risingTimelines.has(scrollRoot) || motionReduced() || !clip) {
+  if (!TIMELINE_RISE_ENABLED || risingTimelines.has(scrollRoot) || motionReduced() || !clip) {
     land();
     return;
   }
@@ -235,7 +245,7 @@ export function glideTimelineLanding(scrollRoot: HTMLElement, land: () => void, 
 
 /** A send's rise (`from` null: the new row is still to come), or a glide from `from` below. */
 function beginTimelineRise(scrollRoot: HTMLElement, from: number | null) {
-  if (motionReduced()) return;
+  if (!TIMELINE_RISE_ENABLED || motionReduced()) return;
   // A rise still under way hands over what is left of it: the list goes on
   // from where it is drawn, as fast as it was going.
   const carried = from === null ? { ...risingTimelines.get(scrollRoot)?.stop() ?? AT_REST } : { offset: from, velocity: 0 };

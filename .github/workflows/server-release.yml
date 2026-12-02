@@ -248,6 +248,8 @@ jobs:
           CONNECTOR_STRIPE_ACCEPTANCE_SPACE_ID: ${{ secrets.CONNECTOR_STRIPE_ACCEPTANCE_SPACE_ID }}
           CONNECTOR_STRIPE_PUBLISHER_ACCOUNT_ID: ${{ secrets.CONNECTOR_STRIPE_PUBLISHER_ACCOUNT_ID }}
           CONNECTOR_STRIPE_PUBLISHER_SIGNING_SECRET: ${{ secrets.CONNECTOR_STRIPE_PUBLISHER_SIGNING_SECRET }}
+          BLOCK_REVISIONS_SPACE_IDS: ${{ secrets.BLOCK_REVISIONS_SPACE_IDS }}
+          PAGE_BLOCKS_SPACE_IDS: ${{ secrets.PAGE_BLOCKS_SPACE_IDS }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
         run: |
           set -euo pipefail
@@ -502,6 +504,18 @@ jobs:
                 !/^[A-Za-z0-9_-]{20,200}$/.test(payload.CONNECTOR_GOOGLE_PICKER_API_KEY) ||
                 !/^\d{6,20}$/.test(payload.CONNECTOR_GOOGLE_PICKER_APP_ID)) {
               throw new Error("Invalid production Google Picker configuration");
+            }
+          }
+          for (const allowlistKey of ["BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS"]) {
+            if (process.env[allowlistKey]?.trim()) {
+              const spaceIds = process.env[allowlistKey]
+                .split(/[\s,]+/u)
+                .map((entry) => entry.trim())
+                .filter(Boolean);
+              if (spaceIds.length === 0 || spaceIds.some((id) => !/^[A-Za-z0-9_-]{1,180}$/u.test(id))) {
+                throw new Error(`Invalid ${allowlistKey} allowlist`);
+              }
+              payload[allowlistKey] = spaceIds.join(",");
             }
           }
           process.stdout.write(JSON.stringify(payload));

@@ -279,7 +279,7 @@ export {
 } from "./page-control.js";
 export type {
   PageActor, PageAuthor, PageBriefingChange, PageBriefingReader, PageBriefingSpan, PageBriefingStanding, PageCommit, PageDocument,
-  PageLink, PagePrincipal, PageRevision, PageSummary, PublicPage,
+  PageLink, PagePrincipal, PageRepositoryOptions, PageRevision, PageSummary, PublicPage,
 } from "./page-control.js";
 export {
   describePageConversations, MAX_PAGE_CONVERSATIONS,
@@ -395,3 +395,8 @@ export {
   type ContainerDocumentPort,
   type ContainerRevisionManifest,
 } from "./block-store.js";
+export {
+  shouldCoalesceBlockRevision,
+  type BlockRevisionCoalesceIncoming,
+  type BlockRevisionCoalesceLatest,
+} from "./block-revision-control.js";
