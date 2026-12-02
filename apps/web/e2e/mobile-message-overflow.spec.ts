@@ -41,19 +41,8 @@ test("mobile chat timeline stays fixed while wide content scrolls independently"
   const messageTimestamp = messageRow.locator(".app-message-timestamp");
   await expect(messageTimestamp).not.toContainText("2026");
   await expect(messageTimestamp).toHaveAttribute("title", /2026/);
-  await expect.poll(async () => {
-    const [root, face] = await Promise.all([
-      messageRow.locator(".identity-avatar").boundingBox(),
-      messageRow.locator(".identity-avatar-face").boundingBox(),
-    ]);
-    return {
-      root: root && [root.width, root.height],
-      face: face && [face.width, face.height],
-    };
-  }).toEqual({
-    root: [40, 40],
-    face: [40, 40],
-  });
+  // Document-style timeline stays avatar-free at rest; wide code/tables still stay inside the viewport.
+  await expect(messageRow.locator(".identity-avatar")).toHaveCount(0);
   // No day divider: the header timestamp carries the day.
   await expect(page.getByRole("separator", { name: /2026/ })).toHaveCount(0);
 

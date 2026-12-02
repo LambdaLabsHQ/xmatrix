@@ -62,6 +62,7 @@ import {
   Maximize2,
   MessageSquare,
   Paperclip,
+  PenLine,
   Pencil,
   RefreshCw,
   Reply,
@@ -144,6 +145,7 @@ import {
 import { normalizeMessageBodyForDisplay } from "./message-text";
 import { MessageUnsentNotice } from "./message-unsent-notice";
 import { MobileInlineActions } from "./mobile-inline-actions";
+import { formatMobileProvenanceTime } from "./mobile-run-status";
 import { NornRequestCard, nornRequestMetadata } from "./norn-request-card";
 import { OnboardingMessage } from "./onboarding-message";
 import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
@@ -159,7 +161,7 @@ import {
   useWorkingCursorViewportPartition,
 } from "./use-working-cursor";
 import { WorkingCursorEdgeCounter } from "./working-cursor-row";
-import { activeAgentCursorsByBlock } from "./working-cursor-state";
+import { activeAgentCursorsByBlock, isWorkingCursorWaitingOnViewer } from "./working-cursor-state";
 import { LiveWorkFold, LiveWorkMark } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -321,6 +323,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   onRecall,
   onUnsentAction,
   onReply,
+  onWriteHere,
+  writeTargetMessageId,
   onOpenThread,
   onDiscussPassage,
   onQuotePassage,
@@ -365,6 +369,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   currentUserIdentityId: string;
   onDiscussPassage?: (message: TimelineItem, quote: string) => void;
   onQuotePassage?: (message: TimelineItem, quote: string) => void;
+  onWriteHere?: (message: TimelineItem) => void;
+  writeTargetMessageId?: string | null;
   reborningSenderKeys: ReadonlySet<string>;
   onOpenPage: PageReferenceScope["onOpenPage"];
   onMessageExposed: (channelId: string, sequence: number) => void;
@@ -563,6 +569,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);
   const stableOnScrollGesture = useStableCallback(onScrollGesture);
   const stableOnNearTop = useStableCallback(onNearTop);
+  const stableOnWriteHere = useStableCallback((message: TimelineItem) => onWriteHere?.(message));
   const stableOnJumpCanLand = useStableCallback(() => onJumpCanLand?.());
 
   const citingConversation = useMemo(
@@ -846,30 +853,45 @@ export const MessageTimeline = memo(function MessageTimeline({
   const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
   const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
 
+  const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
   const renderTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
-    const hasWorkingCursor = activeCursorsByBlock.has(messageKey) || activeCursorsByBlock.has(message.id);
+    const activeBlockCursors = activeCursorsByBlock.get(messageKey) ?? activeCursorsByBlock.get(message.id);
+    const hasWorkingCursor = Boolean(activeBlockCursors?.length);
+    const workingCursorAttention = Boolean(
+      activeBlockCursors?.some((record) => isWorkingCursorWaitingOnViewer(record, viewerUserId)),
+    );
+    const isWriteTarget = Boolean(
+      writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
+    );
     return (
       <div
         key={message.id} id={messageAnchorId(message)} {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
         ref={handleTimelineRowMount}
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
+        data-mobile-write-target={isWriteTarget ? "true" : undefined}
         data-timeline-rise-row={Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS ? "sent" : ""}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
           highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
             && "scroll-mt-20 message-jump-highlight",
-          (Boolean(message.connectorResults?.length) || hasWorkingCursor) && "relative",
+          (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget) && "relative",
         )}
       >
-        {/* Active Agent working cursor: only a thin side accent line on the block (no avatar, no name). */}
-        {hasWorkingCursor && (
+        {/* Active Agent working cursor or Write-Here target: only a thin inset side accent line (no avatar, no name). */}
+        {(hasWorkingCursor || isWriteTarget) && (
           <span
             aria-hidden="true"
-            data-working-cursor-line
-            className="pointer-events-none absolute inset-y-1 left-0 z-10 w-[2px] rounded-full bg-primary/80"
+            data-working-cursor-line={hasWorkingCursor ? "" : undefined}
+            data-write-target-line={isWriteTarget ? "" : undefined}
+            className={cn(
+              "pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full md:left-1",
+              workingCursorAttention || isWriteTarget
+                ? "bg-[oklch(0.48_0.11_66)]"
+                : "bg-foreground/75",
+            )}
           />
         )}
         {/* A receipt drawn on its command is reached at the command's row. */}
@@ -898,6 +920,8 @@ export const MessageTimeline = memo(function MessageTimeline({
           inlineComposerOpen={unifiedDocumentFlow && Boolean(message.messageId) && inlineReplyMessageId === message.messageId}
           onCloseInlineComposer={closeInlineReply}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
+          onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
+          isWriteTarget={isWriteTarget}
           onHandleApprovalInSidePanel={onHandleApprovalInSidePanel} turnContinued={continuedTurnFailures.has(message.id)}
           currentUserIdentityId={currentUserIdentityId} channel={rowChannel} token={token} mediaStore={mediaStore}
           isJoined={isJoined} onReact={stableOnReact} onEdit={stableOnEdit} onRecall={stableOnRecall}
@@ -962,7 +986,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   token={token} hasOlderMessages={hasOlderMessages} hidden={!channel || opening || settling} onJump={stableOnJumpToMessage} />
               )}
               {!inPageMargin && cursorPartition.aboveBlockIds.length > 0 && (
-                <div className="pointer-events-none sticky top-2 z-20 flex justify-end px-4">
+                <div className="pointer-events-none sticky top-2 z-20 flex justify-center px-4 md:justify-end">
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
@@ -1017,7 +1041,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   }} />
               )}
               {!inPageMargin && cursorPartition.belowBlockIds.length > 0 && (
-                <div className="pointer-events-none sticky bottom-3 z-20 flex justify-end px-4">
+                <div className="pointer-events-none sticky bottom-3 z-20 flex justify-center px-4 md:justify-end">
                   <WorkingCursorEdgeCounter
                     direction="below"
                     blockIds={cursorPartition.belowBlockIds}
@@ -1065,6 +1089,8 @@ const MessageRow = memo(function MessageRow({
   inlineComposerOpen = false,
   onCloseInlineComposer,
   onWriteAtBlock,
+  onWriteHere,
+  isWriteTarget = false,
   onHandleApprovalInSidePanel,
   turnContinued = false,
   currentUserIdentityId,
@@ -1117,6 +1143,8 @@ const MessageRow = memo(function MessageRow({
   inlineComposerOpen?: boolean;
   onCloseInlineComposer?: () => void;
   onWriteAtBlock?: (message: TimelineItem) => void;
+  onWriteHere?: (message: TimelineItem) => void;
+  isWriteTarget?: boolean;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
   onOpenHumanProfile: (userId: string) => void;
@@ -1872,7 +1900,8 @@ const MessageRow = memo(function MessageRow({
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
         message.continuation ? "py-0.5" : MESSAGE_ROW_HEADED_CLASS_NAME,
         "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
-        actionsOpen && "bg-muted",
+        actionsOpen && "bg-foreground/[0.045]",
+        isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
       )}>
       {!recalled && !isOutboundPending && !editing && !liveWork && (
         <MessageHoverToolbar copied={copied} onCopy={() => void copyMessage()} onReply={() => onReply(message)}
@@ -1888,7 +1917,7 @@ const MessageRow = memo(function MessageRow({
         {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {!message.continuation && !workActivity && !liveWork && (
-          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4", actionsOpen && "pointer-events-auto opacity-100")}>
+          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4", actionsOpen && "[@media(hover:hover)]:pointer-events-auto [@media(hover:hover)]:opacity-100")}>
             <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
               {authorTriggerNode}
               {sourceApplication && (
@@ -2029,6 +2058,10 @@ const MessageRow = memo(function MessageRow({
         {!recalled && !isOutboundPending && actionsOpen && (
           <MobileInlineActions label="Message actions" className="[@media(hover:hover)]:hidden"
             actions={[
+              ...(onWriteHere && isJoined && message.messageId ? [{
+                key: "write-here", icon: PenLine, label: "Write here", primary: true,
+                onSelect: () => { setActionsOpen(false); onWriteHere(message); },
+              }] : []),
               { key: "reply", icon: Reply, label: "Reply", onSelect: requestReply },
               { key: "react", icon: SmilePlus, label: "React", pressed: inlineReactionsOpen, onSelect: () => setInlineReactionsOpen((o) => !o) },
               ...(message.threadChannelId ? [{ key: "thread", icon: MessageSquare, label: "Thread", onSelect: openThread }] : []),
@@ -2042,6 +2075,19 @@ const MessageRow = memo(function MessageRow({
                 { key: "recall", icon: Trash2, label: "Recall", destructive: true, confirm: true, onSelect: () => { setActionsOpen(false); onRecall(message); } },
               ] : []),
             ]}>
+            <div
+              data-testid="mobile-block-provenance"
+              className="flex items-center gap-1.5 border-b border-border/70 px-3 py-2 text-[12px] text-muted-foreground"
+            >
+              <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false}
+                className="shrink-0 rounded-full [&_.identity-avatar-face]:!size-[18px]" />
+              <span className="truncate font-semibold text-foreground">{message.author}</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0 tabular-nums">{formatMobileProvenanceTime(message.sentAt)}</span>
+              {message.editedAt && (
+                <span className="ml-auto shrink-0 text-[11px] text-muted-foreground/80">edited</span>
+              )}
+            </div>
             {inlineReactionsOpen && (
               <QuickReactionPicker className="app-mobile-inline-reactions" itemClassName="size-10 text-xl"
                 onReact={(emoji) => { setActionsOpen(false); onReact(message, emoji); }} />
