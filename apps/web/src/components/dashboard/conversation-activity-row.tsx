@@ -17,6 +17,8 @@ import { summarizeWorkSteps, WORK_FOLD_SUMMARY_CLASS } from "./work-activity-sum
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 import {
   channelActivityLine,
+  githubWorkflowRunEntryStatusLabel,
+  githubWorkflowRunGroupStateLabel,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
 } from "@xmatrix/protocol";
 
@@ -71,11 +73,13 @@ function FailedChecksSummary({
   checks,
   more,
   superseded,
+  zh,
 }: {
   label: string;
   checks: ReadonlyArray<{ name: string; url?: string }>;
   more: number;
   superseded?: boolean;
+  zh?: boolean;
 }) {
   return (
     <span
@@ -90,7 +94,7 @@ function FailedChecksSummary({
           {check.url ? <ExternalLink url={check.url}>{check.name}</ExternalLink> : check.name}
         </Fragment>
       ))}
-      {more > 0 && `, and ${more} more`}
+      {more > 0 && (zh ? `，另有 ${more} 项` : `, and ${more} more`)}
     </span>
   );
 }
@@ -118,7 +122,7 @@ function PullRequestStep({ item, superseded }: {
       if (ci) {
         const sha = ci.sha.slice(0, 7);
         if (ci.state === "running") {
-          parts.push(<span key="ci">CI ({sha}) 跑着</span>);
+          parts.push(<span key="ci">CI ({sha}) 运行中</span>);
         } else if (ci.state === "passed") {
           parts.push(<span key="ci">CI ({sha}) 通过</span>);
         } else {
@@ -129,6 +133,7 @@ function PullRequestStep({ item, superseded }: {
               checks={ci.failed ?? []}
               more={ci.more ?? 0}
               superseded={superseded}
+              zh
             />,
           );
         }
@@ -136,7 +141,7 @@ function PullRequestStep({ item, superseded }: {
       if (fact.state === "merged") parts.push(<span key="end">已合并{fact.actor ? ` (${fact.actor})` : ""}</span>);
       else if (fact.state === "closed") parts.push(<span key="end">已关闭{fact.actor ? ` (${fact.actor})` : ""}</span>);
       else if (fact.state === "released") {
-        parts.push(<span key="end">{fact.releaseLabel ? `已发布到 ${fact.releaseLabel}` : "已发布"}</span>);
+        parts.push(<span key="end">{fact.releaseLabel ? `已发布 ${fact.releaseLabel}` : "已发布"}</span>);
       }
       if (parts.length === 0) return null;
       return (
@@ -373,19 +378,19 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
     const running = fact.state === "running";
     const icon = passed ? CircleCheck : failed ? CircleX : CircleDot;
     const tone: StatusTone = failed ? "alert" : passed ? "settled" : running ? "attention" : "secondary";
-    const stateText = passed ? "已通过" : failed ? "失败" : running ? "跑着" : "已取消";
+    const stateText = githubWorkflowRunGroupStateLabel(fact.state);
     const primary = fact.runs[fact.runs.length - 1];
     return (
       <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={fact.state}>
         <SlipHead icon={icon} tone={tone} passed={passed} {...(timed ? { time: item.sentAt } : {})}>
           {fact.commitSha ? (
-            <>提交 <code className="font-mono text-[12px]">{fact.commitSha}</code></>
+            <>Commit <code className="font-mono text-[12px]">{fact.commitSha}</code></>
           ) : primary ? (
             <WorkflowRunLink repository={fact.repository} run={primary} />
           ) : (
-            <span>Workflow run</span>
+            <span>工作流</span>
           )}
-          {" "}
+          {" · "}
           <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>
             {stateText}
           </span>
@@ -397,15 +402,7 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
                 <WorkflowRunLink repository={fact.repository} run={entry} />
                 {" · "}
                 <span className={entry.status === "failed" ? statusInkClass("alert") : undefined}>
-                  {entry.status === "passed"
-                    ? "通过"
-                    : entry.status === "failed"
-                      ? (entry.verdict && entry.verdict !== "failed" ? `失败 (${entry.verdict})` : "失败")
-                      : entry.status === "running"
-                        ? "跑着"
-                        : entry.status === "handed_off"
-                          ? (entry.replacedByRunId ? `已取消（由 #${entry.replacedByRunId} 接替）` : "已取消（已接替）")
-                          : "已取消"}
+                  {githubWorkflowRunEntryStatusLabel(entry)}
                 </span>
               </p>
             ))}
