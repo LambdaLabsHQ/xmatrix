@@ -103,10 +103,10 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
 
   const layoutClass =
     layout === "inline"
-      ? "flex-row items-center justify-end gap-1.5"
+      ? "w-[100px] flex-row items-center justify-start gap-1.5"
       : layout === "stacked"
-        ? "flex-col-reverse items-end justify-start gap-0.5"
-        : "flex-col-reverse items-end justify-start gap-0.5 @[960px]/doc-surface:flex-row @[960px]/doc-surface:items-center @[960px]/doc-surface:justify-end @[960px]/doc-surface:gap-1.5";
+        ? "w-[34px] flex-col-reverse items-start justify-start gap-0.5"
+        : "w-[32px] flex-col-reverse items-start justify-start gap-0.5 @[850px]/doc-surface:w-[48px] @[1020px]/doc-surface:w-[100px] @[1020px]/doc-surface:flex-row @[1020px]/doc-surface:items-center @[1020px]/doc-surface:justify-start @[1020px]/doc-surface:gap-1.5";
 
   return (
     <div
@@ -126,8 +126,8 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
         "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
         layoutClass,
         visible
-          ? "opacity-75 group-hover/row:opacity-100 hover:opacity-100 focus-visible:opacity-100"
-          : "opacity-0 group-hover/row:opacity-65 hover:opacity-100 focus-visible:opacity-100",
+          ? "opacity-100"
+          : "opacity-0 group-hover/row:opacity-100 hover:opacity-100 focus-visible:opacity-100",
         className,
       )}
     >
@@ -139,16 +139,16 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
           className={cn(
             "app-block-author-time shrink-0 whitespace-nowrap leading-none tabular-nums text-muted-foreground/75",
             layout === "stacked"
-              ? "text-[9.5px]"
+              ? "text-[9px] text-left"
               : layout === "inline"
-                ? "text-[10.5px]"
-                : "text-[9.5px] @[960px]/doc-surface:text-[10.5px]",
+                ? "w-[46px] text-right text-[10.5px]"
+                : "text-[9px] text-left @[850px]/doc-surface:text-[9.5px] @[1020px]/doc-surface:w-[46px] @[1020px]/doc-surface:text-right @[1020px]/doc-surface:text-[10.5px]",
           )}
         >
           {timeText}
         </time>
       )}
-      <span className="inline-flex shrink-0 items-center -space-x-1.5">
+      <span className="inline-flex shrink-0 items-center justify-start -space-x-1.5">
         {shownAuthors.map((author) => (
           <Face
             key={author.key}

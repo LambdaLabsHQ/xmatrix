@@ -446,7 +446,7 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
   }, [blocks.length, frame, view]);
 
   if (blocks.length === 0 || layout.availableLeftPx < 36) return null;
-  const gutterLayout = layout.availableLeftPx >= 104 ? "inline" : "stacked";
+  const gutterLayout = layout.availableLeftPx >= 116 ? "inline" : "stacked";
   const allowTime = layout.availableLeftPx >= 44;
   const gapPx = gutterLayout === "inline" ? 14 : 10;
   const visibleTops = blocks
@@ -476,7 +476,7 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
             style={{ top, right: `calc(100% + ${gapPx}px)` }}
             className={cn(
               "pointer-events-auto inline-flex absolute",
-              revealedByHover && "opacity-75!",
+              revealedByHover && "opacity-100!",
             )}
           />
         );

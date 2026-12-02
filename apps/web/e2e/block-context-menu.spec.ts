@@ -194,19 +194,24 @@ test("desktop left-gutter author avatars and time show on speaker change, stay b
 
   await expect(firstGutter).toBeVisible();
   await expect(firstGutter).toHaveAttribute("data-gutter-visible", "true");
+  expect(Number.parseFloat(await firstGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
   await expect(firstGutter.getByTestId("block-author-time")).toBeVisible();
 
   // Same-author continuation is blank paper at rest (opacity 0, zero vertical rail).
   await expect(contGutter).toHaveAttribute("data-gutter-visible", "continuation");
   expect(Number.parseFloat(await contGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(0);
 
-  // Speaker change re-surfaces the gutter avatar and compact timestamp strictly left of prose.
+  // Speaker change re-surfaces the gutter avatar and compact timestamp strictly left of prose at full opacity.
   await expect(agentGutter).toBeVisible();
   await expect(agentGutter).toHaveAttribute("data-gutter-visible", "true");
-  const [gutterBox, proseBox] = await Promise.all([
+  expect(Number.parseFloat(await agentGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
+  const [firstAvatarBox, agentAvatarBox, gutterBox, proseBox] = await Promise.all([
+    firstGutter.locator(".identity-avatar").first().boundingBox(),
+    agentGutter.locator(".identity-avatar").first().boundingBox(),
     agentGutter.boundingBox(),
     agentRow.locator(".rich-message").boundingBox(),
   ]);
+  expect(Math.abs(firstAvatarBox!.x - agentAvatarBox!.x)).toBeLessThanOrEqual(1);
   expect(gutterBox!.x + gutterBox!.width).toBeLessThan(proseBox!.x);
 
   // Hovering the gutter opens the provenance popover strictly left of prose.
