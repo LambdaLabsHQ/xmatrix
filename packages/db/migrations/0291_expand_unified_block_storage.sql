@@ -2,9 +2,11 @@
 -- Zero table rewrites, zero backfill writes, and zero reads/writes from
 -- production paths in this phase.
 --
--- 1. Metadata-only nullable columns on data.messages and data.pages.
---    `NULL` on existing rows carries the exact default semantics ('channel' /
---    'legacy') without touching any existing row.
+-- 1. Metadata-only columns on data.messages and data.pages (zero table rewrite,
+--    zero backfill). PostgreSQL 11+ fast defaults make existing rows read
+--    container_kind = 'channel' and storage_mode = 'legacy' without rewriting
+--    existing pages; block_kind and home_container_id remain NULL on existing
+--    rows. NOT VALID checks retain `IS NULL OR ...` so explicit NULLs stay safe.
 ALTER TABLE data.messages
   ADD COLUMN container_kind TEXT DEFAULT 'channel',
   ADD COLUMN block_kind TEXT,
@@ -25,8 +27,12 @@ ALTER TABLE data.pages
   ADD CONSTRAINT pages_storage_mode_valid
     CHECK (storage_mode IS NULL OR storage_mode IN ('legacy', 'blocks')) NOT VALID;
 
--- 2. Per-block immutable content revisions (replaces digest-only message
---    mutations and whole-page revision duplication in Phase 2/3).
+-- 2. Per-block content revisions (replaces digest-only message mutations and
+--    whole-page revision duplication in Phase 2/3). Committed revisions are
+--    immutable except when same-author edits within the same
+--    source_execution_id (or 60s coalesce window, design §2.5) fold in place
+--    into that execution's active revision row, which is the only case that
+--    advances updated_at.
 CREATE TABLE data.block_revisions (
   space_id TEXT NOT NULL,
   block_id TEXT NOT NULL,

@@ -62,6 +62,7 @@ export interface BlockRevisionRecord {
   sourceContainerId?: string | null;
   sourceExecutionId?: string | null;
   createdAt: string;
+  /** Advances only when same-author edits within the same execution (or 60s window) fold in place into this active revision row. */
   updatedAt: string;
 }
 
