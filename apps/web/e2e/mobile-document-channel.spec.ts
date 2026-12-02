@@ -98,7 +98,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(runBar).toBeVisible();
   await expect(runBar).toHaveAttribute("data-attention", "true");
   await expect(runBar).toContainText("1 waiting · +1");
-  await expect(runBar).toContainText("在等你 · 批准发布");
+  await expect(runBar).toContainText("Waiting on you · 批准发布");
   // Pure flat warm-paper style: zero drop shadow and zero glass blur on the attention bar.
   const runBarStyle = await runBar.evaluate((el) => {
     const cs = getComputedStyle(el);
