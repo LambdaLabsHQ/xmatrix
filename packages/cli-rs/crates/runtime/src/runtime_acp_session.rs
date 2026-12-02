@@ -233,10 +233,7 @@ impl AcpSession {
         Ok(AcpInterrupter {
             write: self.write.clone(),
             questions: self.questions.clone(),
-            steered_prompts: self
-                .config
-                .steers_mid_turn
-                .then(|| self.steered_prompts.clone()),
+            steered_prompts: self.steered_prompts.clone(),
             shared_goal: self.shared_goal.clone(),
             goal_turn_input: self.config.goal_turn_input,
             session_id: self.session_id.clone().ok_or_else(|| {
@@ -921,7 +918,7 @@ impl AcpSession {
                 "prompt": acp_prompt_blocks(content_blocks, self.prompt_images),
             },
         });
-        self.steered_prompts.clear();
+        self.steered_prompts.clear_open();
         let shared_goal = self.shared_goal.clone();
         shared_goal.set_profile(self.goal_profile());
         shared_goal.set_current_goal(self.current_goal.clone());
@@ -1137,19 +1134,72 @@ impl AcpSession {
                 AcpTurnServerRequest::NotHandled => {}
             }
 
-            let answers_steer = self.steered_prompts.close(message.get("id"));
+            let closed_steer = self.steered_prompts.close(message.get("id"));
+            let answers_steer = closed_steer.is_some();
             let answers_prompt = acp_message_id_matches(message.get("id"), id);
             prompt_answered |= answers_prompt;
+            // If an ACP agent rejects a concurrent mid-turn `session/prompt`
+            // while the primary prompt is still running, treat mid-turn steer
+            // as unsupported for this session instead of failing the active
+            // turn: undo optimistic join/goal state and defer the original
+            // event so it runs as the next turn.
+            if let Some(steer_entry) = closed_steer
+                && !prompt_answered
+                && let Some(error) = message.get("error")
+            {
+                let detail = acp_error_message(error);
+                eprintln!(
+                    "{} {display_name} ACP rejected mid-turn prompt ({detail}); disabling mid-turn steer for this session and queuing for next turn",
+                    "⚠".yellow().bold()
+                );
+                if let Some(msg_id) = steer_entry.joined_source_message_id.as_deref()
+                    && let Some(runtime_state) = runtime_state
+                {
+                    runtime_state.unjoin_message_turn_source(msg_id);
+                }
+                if let Some(previous_goal) = steer_entry.rollback_goal.clone() {
+                    active_goal_command = goal_command.cloned();
+                    latest_goal = previous_goal.clone();
+                    published_goal = previous_goal.clone();
+                    shared_goal.clear_pending_steered();
+                    shared_goal.set_current_goal(previous_goal.clone());
+                    publish_bound_goal_state(previous_goal.as_ref());
+                    if let Some(relay) = trace_relay {
+                        send_presence(
+                            relay,
+                            None,
+                            PresencePatch::default().goal(previous_goal),
+                        );
+                    }
+                }
+                self.steered_prompts.reject_mid_turn(steer_entry);
+                continue;
+            }
             // The turn goes on under the prompts joined to it: it ends when
-            // its own prompt and every joined one have answered.
+            // its own prompt and every joined one have answered. If the primary
+            // prompt was cancelled while queued steers remain open, defer those
+            // steers back to the run loop instead of waiting forever.
             if (answers_prompt || answers_steer)
                 && message.get("error").is_none()
                 && (self.steered_prompts.any_open() || !prompt_answered)
             {
-                if let Some(result) = message.get("result") {
-                    latest_usage = merge_llm_usage(latest_usage, extract_llm_usage(result));
+                let cancelled = answers_prompt
+                    && message
+                        .get("result")
+                        .and_then(|result| acp_turn_cancellation_detail(&display_name, result))
+                        .is_some();
+                if cancelled {
+                    for msg_id in self.steered_prompts.defer_open_on_cancel() {
+                        if let Some(runtime_state) = runtime_state {
+                            runtime_state.unjoin_message_turn_source(&msg_id);
+                        }
+                    }
+                } else {
+                    if let Some(result) = message.get("result") {
+                        latest_usage = merge_llm_usage(latest_usage, extract_llm_usage(result));
+                    }
+                    continue;
                 }
-                continue;
             }
             if answers_prompt || answers_steer {
                 if let Some(error) = message.get("error") {
