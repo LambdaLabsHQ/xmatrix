@@ -9,18 +9,18 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type {
-  FaceOf,
-  LiveBlockDraftInput,
-  LiveBlockDraftRecord,
-  WorkingPresenceInput,
-  WorkingPresenceRecord,
+import {
+  workingPresenceActorKey,
+  type FaceOf,
+  type LiveBlockDraftInput,
+  type LiveBlockDraftRecord,
+  type WorkingPresenceInput,
+  type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
 import type { LiveBlockDraftStore } from "./live-block-draft-state";
 import {
   AUTO_FOLLOW_WORKING_CURSOR,
-  computeOffscreenRailPosition,
   isOffscreenNotablePresence,
   partitionWorkingCursorsByViewport,
   type BlockVerticalBounds,
@@ -126,6 +126,48 @@ export function useReportHumanWorkingCursor(): (input: WorkingPresenceInput) => 
 const NO_RECENT_OFFSCREEN_UPDATES: readonly RecentOffscreenUpdate[] = [];
 const RECENT_OFFSCREEN_UPDATE_TTL_MS = 12_000;
 
+function escapeCssAttr(value: string): string {
+  return typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(value)
+    : value.replaceAll('"', '\\"');
+}
+
+function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
+  const escaped = escapeCssAttr(blockId);
+  const el = document.getElementById(`message:${blockId}`)
+    ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`);
+  return el && scrollRoot.contains(el) ? el : null;
+}
+
+/**
+ * Measures the horizontal offset (px) of an actor's in-document cursor flag relative to the
+ * document column's content left edge so off-viewport edge pills align with the exact X
+ * position the cursor holds while on screen.
+ */
+function measureBlockCursorAnchorX(
+  scrollRoot: HTMLElement,
+  blockId: string,
+  actorKey: string,
+): number | undefined {
+  const escapedActor = escapeCssAttr(actorKey);
+  const blockEl = findBlockElement(scrollRoot, blockId);
+  const caretEl = blockEl
+    ? blockEl.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`)
+    : scrollRoot.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`);
+  if (!caretEl || !scrollRoot.contains(caretEl)) return undefined;
+  const hostRow = blockEl?.querySelector<HTMLElement>(":scope > .app-message-row")
+    ?? caretEl.closest<HTMLElement>(".app-message-row")
+    ?? blockEl;
+  if (!hostRow) return undefined;
+  const flagEl = caretEl.querySelector<HTMLElement>('[data-working-cursor-flag="true"]') ?? caretEl;
+  const flagRect = flagEl.getBoundingClientRect();
+  if (flagRect.width === 0 && flagRect.height === 0) return undefined;
+  const rowRect = hostRow.getBoundingClientRect();
+  const paddingLeft = Number.parseFloat(getComputedStyle(hostRow).paddingLeft || "0") || 0;
+  const contentLeft = rowRect.left + paddingLeft;
+  return Math.max(0, Math.round(flagRect.left - contentLeft));
+}
+
 function measureBlockSide(
   scrollRoot: HTMLElement,
   hostRect: DOMRect,
@@ -134,12 +176,8 @@ function measureBlockSide(
   minVisibleIdx: number,
   maxVisibleIdx: number,
 ): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
-  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(blockId)
-    : blockId.replaceAll('"', '\\"');
-  const el = document.getElementById(`message:${blockId}`)
-    ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`);
-  if (el && scrollRoot.contains(el)) {
+  const el = findBlockElement(scrollRoot, blockId);
+  if (el) {
     const rect = el.getBoundingClientRect();
     const bounds = { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
     if (bounds.bottom < 0) return { side: "above", bounds };
@@ -178,8 +216,9 @@ function visibleRowIndexRange(
 function partitionSignature(part: WorkingCursorViewportPartition): string {
   const encodeRecords = (list: readonly WorkingPresenceRecord[]) => list
     .map((rec) => {
-      const pos = rec.blockId ? Math.round((part.railPositions?.get(rec.blockId) ?? 0.5) * 50) : 25;
-      return `${rec.actor.kind}:${rec.actor.id}|${rec.actor.name ?? ""}|${rec.blockId ?? ""}|${rec.verb}|${rec.object ?? ""}|${rec.waitingOn?.kind ?? ""}:${rec.waitingOn?.id ?? ""}|${pos}`;
+      const actorKey = workingPresenceActorKey(rec.actor);
+      const x = Math.round(part.anchorXByActor?.get(actorKey) ?? 0);
+      return `${actorKey}|${rec.actor.name ?? ""}|${rec.blockId ?? ""}|${rec.verb}|${rec.object ?? ""}|${rec.waitingOn?.kind ?? ""}:${rec.waitingOn?.id ?? ""}|${x}`;
     })
     .join(";");
   return [
@@ -203,8 +242,14 @@ export function useWorkingCursorViewportPartition(
 ): WorkingCursorViewportPartition {
   const [partition, setPartition] = useState<WorkingCursorViewportPartition>(NO_PARTITION);
   const excludeUserId = options.excludeUserId;
+  const anchorCacheRef = useRef<Map<string, { blockId: string; x: number }>>(new Map());
+  const cachedScrollRootRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    if (cachedScrollRootRef.current !== scrollRoot) {
+      cachedScrollRootRef.current = scrollRoot;
+      anchorCacheRef.current.clear();
+    }
     const relevant = records.filter(
       (record) => isOffscreenNotablePresence(record)
         && !(record.actor.kind === "user" && excludeUserId && record.actor.id === excludeUserId),
@@ -225,34 +270,36 @@ export function useWorkingCursorViewportPartition(
     const measure = () => {
       rafId = null;
       const hostRect = scrollRoot.getBoundingClientRect();
-      const maxScroll = Math.max(1, scrollRoot.scrollHeight - scrollRoot.clientHeight);
-      const scrollRatio = scrollRoot.scrollTop / maxScroll;
       const bounds = new Map<string, BlockVerticalBounds>();
       const seen = new Set<string>();
       const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
+      const anchorXByActor = new Map<string, number>();
 
       for (const record of relevant) {
-        if (!record.blockId || seen.has(record.blockId)) continue;
-        seen.add(record.blockId);
-        const measured = measureBlockSide(scrollRoot, hostRect, record.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
-        if (measured.bounds) bounds.set(record.blockId, measured.bounds);
+        if (!record.blockId) continue;
+        if (!seen.has(record.blockId)) {
+          seen.add(record.blockId);
+          const measured = measureBlockSide(scrollRoot, hostRect, record.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
+          if (measured.bounds) bounds.set(record.blockId, measured.bounds);
+        }
+        const actorKey = workingPresenceActorKey(record.actor);
+        const measuredX = measureBlockCursorAnchorX(scrollRoot, record.blockId, actorKey);
+        if (measuredX !== undefined) {
+          anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
+          anchorXByActor.set(actorKey, measuredX);
+        } else {
+          const cached = anchorCacheRef.current.get(actorKey);
+          if (cached && cached.blockId === record.blockId) {
+            anchorXByActor.set(actorKey, cached.x);
+          } else {
+            if (cached) anchorCacheRef.current.delete(actorKey);
+            anchorXByActor.set(actorKey, 0);
+          }
+        }
       }
 
       const base = partitionWorkingCursorsByViewport(relevant, bounds, 0, hostRect.height);
-      const railPositions = new Map<string, number>();
-      for (const blockId of base.aboveBlockIds) {
-        const idx = indexByBlockId.get(blockId);
-        if (idx !== undefined) {
-          railPositions.set(blockId, computeOffscreenRailPosition(idx, rows.length, scrollRatio, "above"));
-        }
-      }
-      for (const blockId of base.belowBlockIds) {
-        const idx = indexByBlockId.get(blockId);
-        if (idx !== undefined) {
-          railPositions.set(blockId, computeOffscreenRailPosition(idx, rows.length, scrollRatio, "below"));
-        }
-      }
-      const next: WorkingCursorViewportPartition = { ...base, railPositions };
+      const next: WorkingCursorViewportPartition = { ...base, anchorXByActor };
       if (AUTO_FOLLOW_WORKING_CURSOR) {
         const firstOffscreen = next.aboveBlockIds[0] ?? next.belowBlockIds[0];
         if (firstOffscreen) {
@@ -349,8 +396,6 @@ export function useRecentOffscreenUpdates(params: {
       if (row.messageId) indexByBlockId.set(row.messageId, i);
     }
     const hostRect = root.getBoundingClientRect();
-    const maxScroll = Math.max(1, root.scrollHeight - root.clientHeight);
-    const scrollRatio = root.scrollTop / maxScroll;
     const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(root, hostRect, indexByBlockId);
     const next: RecentOffscreenUpdate[] = [];
     for (const [key, pulse] of pulsesRef.current) {
@@ -359,11 +404,8 @@ export function useRecentOffscreenUpdates(params: {
         pulsesRef.current.delete(key);
         continue;
       }
-      const idx = indexByBlockId.get(pulse.blockId);
-      const railPosition = idx !== undefined
-        ? computeOffscreenRailPosition(idx, currentRows.length, scrollRatio, measured.side)
-        : 0.5;
-      next.push({ ...pulse, direction: measured.side, railPosition });
+      const anchorX = measureBlockCursorAnchorX(root, pulse.blockId, pulse.actorKey) ?? 0;
+      next.push({ ...pulse, direction: measured.side, anchorX });
     }
     setUpdates((prev) => {
       if (prev.length === next.length && prev.every((item, i) => {
@@ -372,7 +414,7 @@ export function useRecentOffscreenUpdates(params: {
           && item.blockId === cand.blockId
           && item.direction === cand.direction
           && item.kind === cand.kind
-          && Math.round(item.railPosition * 50) === Math.round(cand.railPosition * 50);
+          && Math.round(item.anchorX) === Math.round(cand.anchorX);
       })) {
         return prev;
       }

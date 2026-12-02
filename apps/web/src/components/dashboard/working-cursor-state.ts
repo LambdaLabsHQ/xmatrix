@@ -553,8 +553,8 @@ export interface WorkingCursorViewportPartition {
   readonly belowBlockIds: readonly string[];
   /** Distinct active block IDs visible in viewport whose top edge scrolled above the scrollport top. */
   readonly topClippedBlockIds: readonly string[];
-  /** Normalized 0..1 horizontal rail position per off-viewport blockId for smooth edge sliding. */
-  readonly railPositions?: ReadonlyMap<string, number>;
+  /** Document-column-relative horizontal offset (px) per actorKey matching each cursor's in-view X. */
+  readonly anchorXByActor?: ReadonlyMap<string, number>;
 }
 
 export interface OffscreenActivityItem {
@@ -579,10 +579,10 @@ export interface OffscreenActivityItem {
   readonly ariaLabel?: string;
   readonly color: string;
   readonly waitingOnViewer: boolean;
-  /** True when the actor is actively mutating/working (drives subtle live edge glide). */
+  /** True when the actor is actively mutating/working. */
   readonly active: boolean;
-  /** Normalized 0..1 anchor along the top/bottom horizontal sliding rail. */
-  readonly railPosition: number;
+  /** Document-column-relative horizontal offset (px) matching the cursor's in-view X position. */
+  readonly anchorX: number;
   readonly since: number;
 }
 
@@ -704,7 +704,7 @@ export interface RecentOffscreenUpdate {
   readonly direction: "above" | "below";
   readonly kind: "sent" | "edited";
   readonly updatedAt: number;
-  readonly railPosition: number;
+  readonly anchorX: number;
 }
 
 /** True when a presence record represents an update/work worth surfacing at the viewport edge. */
@@ -715,25 +715,74 @@ export function isOffscreenNotablePresence(record: WorkingPresenceRecord): boole
   return true;
 }
 
+export interface OffscreenCursorLayoutItem {
+  readonly key: string;
+  readonly anchorX: number;
+  readonly width: number;
+}
+
+export interface OffscreenCursorLayoutResult {
+  /** True when every pill fits in `trackWidth` at absolute X coordinates; false falls back to flex packing. */
+  readonly positioned: boolean;
+  /** Pixel X offset from the track left edge for each pill key. */
+  readonly offsets: ReadonlyMap<string, number>;
+}
+
 /**
- * Computes a smooth 0..1 horizontal rail anchor for an off-viewport block based on its
- * relative document position and the scroll container's scroll ratio so scrolling glides
- * the avatar continuously along the top/bottom edge.
+ * Places off-viewport cursor pills at their exact in-document horizontal coordinates (`anchorX`),
+ * clamped inside `[0, trackWidth - width]`, resolving collisions with minimal shift while
+ * keeping each cursor aligned with where it sits on screen.
  */
-export function computeOffscreenRailPosition(
-  blockIndex: number,
-  totalRows: number,
-  scrollRatio: number,
-  direction: "above" | "below",
-): number {
-  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
-  const docFraction = totalRows > 1 ? clamp(blockIndex / (totalRows - 1), 0, 1) : 0.5;
-  const clampedScroll = clamp(scrollRatio, 0, 1);
-  const distance = direction === "above"
-    ? clamp(clampedScroll - docFraction, 0, 1)
-    : clamp(docFraction - clampedScroll, 0, 1);
-  // As the reader scrolls closer to the off-screen update, the avatar glides smoothly across the rail.
-  return clamp(0.12 + (1 - distance) * 0.76, 0.08, 0.92);
+export function layoutOffscreenCursorOffsets(
+  items: readonly OffscreenCursorLayoutItem[],
+  trackWidth: number,
+  options: { readonly gapPx?: number; readonly reserveRightPx?: number } = {},
+): OffscreenCursorLayoutResult {
+  const offsets = new Map<string, number>();
+  if (items.length === 0) return { positioned: true, offsets };
+  const gap = Math.max(0, options.gapPx ?? 6);
+  const reserveRight = Math.max(0, options.reserveRightPx ?? 0);
+  const availableWidth = Math.max(0, trackWidth - reserveRight);
+  const widths = items.map((item) => Math.max(0, item.width));
+  const totalNeeded = widths.reduce((sum, w) => sum + w, 0) + gap * Math.max(0, items.length - 1);
+
+  if (availableWidth <= 0 || totalNeeded > availableWidth) {
+    return { positioned: false, offsets };
+  }
+
+  const entries = items.map((item, priority) => {
+    const width = Math.max(0, item.width);
+    const maxX = Math.max(0, availableWidth - width);
+    const desiredX = Number.isFinite(item.anchorX) ? Math.max(0, Math.min(maxX, item.anchorX)) : 0;
+    return { key: item.key, width, desiredX, priority, x: desiredX };
+  });
+
+  entries.sort((a, b) => a.desiredX - b.desiredX || a.priority - b.priority);
+
+  // Pass 1: push right to eliminate overlaps.
+  for (let i = 1; i < entries.length; i += 1) {
+    const prev = entries[i - 1]!;
+    const cur = entries[i]!;
+    const minX = prev.x + prev.width + gap;
+    if (cur.x < minX) cur.x = minX;
+  }
+
+  // Pass 2: pull left if the right tail overflowed availableWidth.
+  const last = entries[entries.length - 1]!;
+  if (last.x + last.width > availableWidth) {
+    last.x = Math.max(0, availableWidth - last.width);
+    for (let i = entries.length - 2; i >= 0; i -= 1) {
+      const cur = entries[i]!;
+      const next = entries[i + 1]!;
+      const maxX = next.x - cur.width - gap;
+      if (cur.x > maxX) cur.x = Math.max(0, maxX);
+    }
+  }
+
+  for (const entry of entries) {
+    offsets.set(entry.key, Math.round(entry.x));
+  }
+  return { positioned: true, offsets };
 }
 
 function offscreenActorPriority(item: { waitingOnViewer: boolean; verb?: string; active: boolean }): number {
@@ -754,7 +803,7 @@ export function buildOffscreenActivityItems(params: {
   readonly direction: "above" | "below";
   readonly viewerUserId?: string | null;
   readonly actorColors?: ReadonlyMap<string, string>;
-  readonly railPositions?: ReadonlyMap<string, number>;
+  readonly anchorXByActor?: ReadonlyMap<string, number>;
   readonly persistedWorkStartedAtByInstance?: ReadonlyMap<string, string>;
   readonly noStaticActionAgentIds?: ReadonlySet<string>;
   readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
@@ -765,7 +814,7 @@ export function buildOffscreenActivityItems(params: {
     direction,
     viewerUserId,
     actorColors,
-    railPositions,
+    anchorXByActor,
     persistedWorkStartedAtByInstance,
     noStaticActionAgentIds,
     resolveActor,
@@ -790,7 +839,7 @@ export function buildOffscreenActivityItems(params: {
       { kind: record.actor.kind, id: record.actor.id, name: displayName },
       actorColors,
     );
-    const railPosition = railPositions?.get(record.blockId) ?? 0.5;
+    const anchorX = anchorXByActor?.get(actorKey) ?? 0;
     byActor.set(actorKey, {
       verb: record.verb,
       item: {
@@ -807,7 +856,7 @@ export function buildOffscreenActivityItems(params: {
         color,
         waitingOnViewer,
         active: record.verb !== "waiting" && record.verb !== "reading",
-        railPosition,
+        anchorX,
         since: record.since,
       },
     });
@@ -834,7 +883,7 @@ export function buildOffscreenActivityItems(params: {
           color,
           waitingOnViewer: false,
           active: true,
-          railPosition: railPositions?.get(update.blockId) ?? update.railPosition,
+          anchorX: anchorXByActor?.get(update.actorKey) ?? update.anchorX,
           since: update.updatedAt,
         },
       });

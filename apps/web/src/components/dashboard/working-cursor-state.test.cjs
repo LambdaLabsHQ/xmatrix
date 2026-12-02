@@ -8,7 +8,7 @@ const {
   assignWorkingCursorColors,
   buildOffscreenActivityItems,
   collaborativeInkRange,
-  computeOffscreenRailPosition,
+  layoutOffscreenCursorOffsets,
   mapRawRangeToRendered,
   createWorkingCursorStore,
   formatWorkingCursorAction,
@@ -308,16 +308,51 @@ test("isOffscreenNotablePresence ignores passive human reading and idle while ke
   assert.equal(isOffscreenNotablePresence({ actor: { kind: "agent", id: "a1" }, blockId: "b1", verb: "idle", since: 1 }), false);
 });
 
-test("computeOffscreenRailPosition glides smoothly along [0.08, 0.92] as scroll approaches off-viewport blocks", () => {
-  const farAbove = computeOffscreenRailPosition(0, 40, 1.0, "above");
-  const nearerAbove = computeOffscreenRailPosition(0, 40, 0.35, "above");
-  assert.ok(farAbove >= 0.08 && farAbove <= 0.92);
-  assert.ok(nearerAbove > farAbove, "scrolling up toward an above block glides its edge avatar forward");
+test("layoutOffscreenCursorOffsets keeps each cursor at its in-document anchorX, clamps bounds, and resolves overlaps cleanly", () => {
+  // Single cursor preserves exact anchorX inside track bounds and clamps near right edge.
+  const single = layoutOffscreenCursorOffsets([{ key: "agent:a1", anchorX: 245, width: 160 }], 768);
+  assert.equal(single.positioned, true);
+  assert.equal(single.offsets.get("agent:a1"), 245);
 
-  const farBelow = computeOffscreenRailPosition(39, 40, 0.0, "below");
-  const nearerBelow = computeOffscreenRailPosition(39, 40, 0.65, "below");
-  assert.ok(farBelow >= 0.08 && farBelow <= 0.92);
-  assert.ok(nearerBelow > farBelow, "scrolling down toward a below block glides its edge avatar forward");
+  const clamped = layoutOffscreenCursorOffsets([{ key: "agent:a1", anchorX: 700, width: 160 }], 768);
+  assert.equal(clamped.positioned, true);
+  assert.equal(clamped.offsets.get("agent:a1"), 608);
+
+  // Two non-overlapping cursors stay at their individual in-document horizontal positions.
+  const separate = layoutOffscreenCursorOffsets([
+    { key: "agent:a1", anchorX: 24, width: 150 },
+    { key: "agent:a2", anchorX: 410, width: 170 },
+  ], 768);
+  assert.equal(separate.positioned, true);
+  assert.equal(separate.offsets.get("agent:a1"), 24);
+  assert.equal(separate.offsets.get("agent:a2"), 410);
+
+  // Overlapping cursors near the right edge separate with minimal pull-left and zero overflow.
+  const crowded = layoutOffscreenCursorOffsets([
+    { key: "agent:a1", anchorX: 520, width: 160 },
+    { key: "agent:a2", anchorX: 560, width: 150 },
+  ], 700, { gapPx: 6 });
+  assert.equal(crowded.positioned, true);
+  const x1 = crowded.offsets.get("agent:a1");
+  const x2 = crowded.offsets.get("agent:a2");
+  assert.ok(x1 + 160 + 6 <= x2, "overlapping pills must not collide");
+  assert.ok(x2 + 150 <= 700, "rightmost pill must stay inside track width");
+
+  // Reserved right space (for +N overflow pill) keeps positioned pills clear of it.
+  const withOverflow = layoutOffscreenCursorOffsets(
+    [{ key: "agent:a1", anchorX: 600, width: 160 }],
+    700,
+    { gapPx: 6, reserveRightPx: 46 },
+  );
+  assert.equal(withOverflow.positioned, true);
+  assert.equal(withOverflow.offsets.get("agent:a1"), 494);
+
+  // Tight mobile width falls back to flex packing when combined pill widths exceed trackWidth.
+  const narrow = layoutOffscreenCursorOffsets([
+    { key: "agent:a1", anchorX: 10, width: 200 },
+    { key: "agent:a2", anchorX: 120, width: 200 },
+  ], 340, { gapPx: 6 });
+  assert.equal(narrow.positioned, false);
 });
 
 test("buildOffscreenActivityItems merges live presence and recent updates for AI and humans with viewer exclusion and priority", () => {
@@ -338,7 +373,7 @@ test("buildOffscreenActivityItems merges live presence and recent updates for AI
       direction: "above",
       kind: "edited",
       updatedAt: 5_000,
-      railPosition: 0.72,
+      anchorX: 188,
     },
     // Duplicate of a-edit: live working_presence must win over transient update.
     {
@@ -351,7 +386,7 @@ test("buildOffscreenActivityItems merges live presence and recent updates for AI
       direction: "above",
       kind: "edited",
       updatedAt: 6_000,
-      railPosition: 0.4,
+      anchorX: 40,
     },
   ];
   const items = buildOffscreenActivityItems({
@@ -359,7 +394,7 @@ test("buildOffscreenActivityItems merges live presence and recent updates for AI
     recentUpdates,
     direction: "above",
     viewerUserId: "u-me",
-    railPositions: new Map([["b-1", 0.3], ["b-2", 0.6]]),
+    anchorXByActor: new Map([["agent:a-edit", 214], ["agent:a-wait", 0]]),
     resolveActor: (actor) => ({
       name: actor.name || actor.id,
       face: actor.kind === "agent"
@@ -371,9 +406,11 @@ test("buildOffscreenActivityItems merges live presence and recent updates for AI
   assert.deepEqual(items.map((item) => item.actorKey), ["agent:a-wait", "agent:a-edit", "user:u-cara"]);
   assert.equal(items[0].waitingOnViewer, true);
   assert.equal(items[0].action, "在等你 · 批准发布");
+  assert.equal(items[0].anchorX, 0);
   assert.equal(items[1].action, "正在改 · Section 3");
-  assert.equal(items[1].railPosition, 0.3);
+  assert.equal(items[1].anchorX, 214);
   assert.equal(items[2].action, "刚改了内容");
+  assert.equal(items[2].anchorX, 188);
   assert.equal(items[2].face.kind, "user");
 });
 
