@@ -42,6 +42,12 @@ static STARTED_FOR_PROMPT: OnceLock<String> = OnceLock::new();
 // latest typed state for the runtime instead of leaving them only in prose.
 static CHANNEL_CO_WRITE: OnceLock<crate::protocol::ChannelPageCoWrite> = OnceLock::new();
 
+pub(crate) fn has_bootstrap_co_write() -> bool {
+    CHANNEL_CO_WRITE
+        .get()
+        .is_some_and(|instruction| instruction.active)
+}
+
 pub(crate) fn follow_bootstrap_co_write(
     relay: &xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient,
     channel_id: &str,

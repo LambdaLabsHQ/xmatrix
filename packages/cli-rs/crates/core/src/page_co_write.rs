@@ -181,6 +181,12 @@ pub fn write_frame(turn: u64, at_once: bool) -> Vec<u8> {
     }
 }
 
+/// Tells the session the harness has begun answering `turn` (it is no longer
+/// queued behind earlier work).
+pub fn started_frame(turn: u64) -> Vec<u8> {
+    frame(&serde_json::json!({ "type": "started", "turn": turn }))
+}
+
 /// Some of the harness's text for `turn`, as it came.
 pub fn delta_frame(turn: u64, text: &str) -> Vec<u8> {
     frame(&serde_json::json!({ "type": "delta", "turn": turn, "text": text }))
@@ -594,6 +600,8 @@ impl PageCoWriteConnector {
         let mut body = serde_json::json!({ "document": PAGE_DOCUMENT_FRAGMENT, "coWrite": true });
         if streams {
             body["stream"] = true.into();
+        } else {
+            body["reportsStart"] = true.into();
         }
         if acknowledged {
             body["acknowledged"] = true.into();
@@ -772,6 +780,9 @@ mod tests {
             body,
             serde_json::json!({ "type": "delta", "turn": 7, "text": "⟦after \"x\"⟧\nhi" })
         );
+        let started: serde_json::Value =
+            serde_json::from_slice(&started_frame(7)[2..]).unwrap();
+        assert_eq!(started, serde_json::json!({ "type": "started", "turn": 7 }));
         let done: serde_json::Value = serde_json::from_slice(&done_frame(7, true)[2..]).unwrap();
         assert_eq!(done, serde_json::json!({ "type": "failed", "turn": 7 }));
         let write: serde_json::Value = serde_json::from_slice(&write_frame(8, false)[2..]).unwrap();

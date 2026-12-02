@@ -25,7 +25,7 @@ use xmatrix_cli_core::agent_instance_connection::{
 use xmatrix_cli_core::page_assistant_output::{COWRITE_CAPABILITY, OutputTarget};
 use xmatrix_cli_core::page_co_write::{
     INITIAL_INPUT_CAPABILITY, PAGE_SESSION_HEARTBEAT_PING, PageCoWriteConnector, PageCoWriteEvent,
-    PageCoWriteRequest, PageWriteOutbox, decode_request, send_due,
+    PageCoWriteRequest, PageWriteOutbox, decode_request, send_due, started_frame,
 };
 use xmatrix_cli_core::page_media::{ToPage, refused_images_note};
 use xmatrix_cli_core::protocol::ChannelPageCoWrite;
@@ -45,11 +45,12 @@ const REJOIN_DELAYS: [Duration; 5] = [
     Duration::from_secs(30),
 ];
 
-/// What the bridge sends the session: the harness's words for a turn, and its
-/// end. They go at the rate the session takes an Agent's words
-/// (`PageWriteOutbox`).
+/// What the bridge sends the session: that the harness started a turn, its
+/// words for that turn, and its end. Words go at the rate the session takes an
+/// Agent's words (`PageWriteOutbox`); `Started` goes immediately.
 #[derive(Debug, PartialEq, Eq)]
 enum Out {
+    Started { turn: u64 },
     Text { turn: u64, text: String },
     Done { turn: u64, failed: bool },
 }
@@ -313,6 +314,9 @@ pub(crate) fn observe_trace(channel_id: &str, phase: &str, payload: &serde_json:
                 bridge.end(turn, false);
             }
             bridge.answering = bridge.queued.take();
+            if let Some(turn) = bridge.answering {
+                bridge.send(Out::Started { turn });
+            }
         }
         "assistant_delta" if !bridge.hub_output => {
             if let (Some(turn), Some(text)) = (
@@ -379,6 +383,11 @@ async fn run_bridge(
                         }
                         () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {}
                         Some(out) = frames.recv() => match out {
+                            Out::Started { turn } => {
+                                if sink.send(Message::Binary(started_frame(turn).into())).await.is_err() {
+                                    break;
+                                }
+                            }
                             Out::Text { turn, text } => outbox.text(turn, &text),
                             Out::Done { turn, failed } => outbox.done(turn, failed),
                         },
@@ -505,8 +514,15 @@ mod tests {
         frames
     }
 
+    fn drain_sent(frames: &mut mpsc::UnboundedReceiver<Out>) -> Vec<serde_json::Value> {
+        std::iter::from_fn(|| frames.try_recv().ok())
+            .map(body)
+            .collect()
+    }
+
     fn body(out: Out) -> serde_json::Value {
         match out {
+            Out::Started { turn } => serde_json::json!({ "type": "started", "turn": turn }),
             Out::Text { turn, text } => {
                 serde_json::json!({ "type": "delta", "turn": turn, "text": text })
             }
@@ -552,9 +568,14 @@ mod tests {
             &serde_json::json!({ "delta": "⟦pass⟧" }),
         );
         observe_trace(channel, "turn_completed", &serde_json::json!({}));
+        assert_eq!(
+            legacy.try_recv().ok().map(body),
+            Some(serde_json::json!({ "type": "started", "turn": 42 })),
+            "turn start liveness still travels on the control socket"
+        );
         assert!(
             legacy.try_recv().is_err(),
-            "only the acknowledged transport may deliver this answer"
+            "only the acknowledged transport may deliver assistant output"
         );
         assert!(output_target(channel).is_none());
         turn_queued(channel, 43);
@@ -630,6 +651,10 @@ mod tests {
             &serde_json::json!({ "delta": "⟦after \"Plan\"⟧Next." }),
         );
         observe_trace(channel, "turn_completed", &serde_json::json!({}));
+        assert_eq!(
+            frames.try_recv().ok().map(body),
+            Some(serde_json::json!({ "type": "started", "turn": 1 }))
+        );
         assert_eq!(
             frames.try_recv().ok().map(body),
             Some(serde_json::json!({
@@ -785,12 +810,11 @@ mod tests {
             "assistant_delta",
             &serde_json::json!({ "delta": "after the end" }),
         );
-        let sent: Vec<_> = std::iter::from_fn(|| frames.try_recv().ok())
-            .map(body)
-            .collect();
+        let sent = drain_sent(&mut frames);
         assert_eq!(
             sent,
             vec![
+                serde_json::json!({ "type": "started", "turn": 3 }),
                 serde_json::json!({ "type": "delta", "turn": 3, "text": "⟦after \"x\"⟧" }),
                 serde_json::json!({ "type": "delta", "turn": 3, "text": "more" }),
                 serde_json::json!({ "type": "done", "turn": 3 }),
@@ -813,10 +837,13 @@ mod tests {
             &serde_json::json!({ "delta": "a reply in chat" }),
         );
         observe_trace(channel, "turn_failed", &serde_json::json!({}));
-        let sent: Vec<_> = std::iter::from_fn(|| frames.try_recv().ok())
-            .map(body)
-            .collect();
-        assert_eq!(sent, vec![serde_json::json!({ "type": "done", "turn": 4 })]);
+        assert_eq!(
+            drain_sent(&mut frames),
+            vec![
+                serde_json::json!({ "type": "started", "turn": 4 }),
+                serde_json::json!({ "type": "done", "turn": 4 }),
+            ]
+        );
         bridges().remove(channel);
     }
 
@@ -830,6 +857,11 @@ mod tests {
             observe_trace(&channel, phase, &serde_json::json!({}));
             assert_eq!(
                 frames.try_recv().ok().map(body),
+                Some(serde_json::json!({ "type": "started", "turn": turn })),
+                "turn start precedes termination"
+            );
+            assert_eq!(
+                frames.try_recv().ok().map(body),
                 Some(serde_json::json!({ "type": "done", "turn": turn })),
                 "{phase} ends the page's turn"
             );
@@ -840,7 +872,7 @@ mod tests {
     #[test]
     fn the_page_stops_only_a_turn_answering_it() {
         let channel = "c-co-write-other-work";
-        let _frames = bridge_for_test(channel);
+        let mut frames = bridge_for_test(channel);
         let asks = AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Turn {
             channel_id: channel.to_string(),
             turn: 7,
@@ -859,10 +891,19 @@ mod tests {
                 None
             ));
         }
+        assert!(
+            frames.try_recv().is_err(),
+            "unrelated turns must not emit started for a waiting page turn"
+        );
         // A turn answering the page is stopped by its next ask, or an edit.
         observe_trace(channel, "turn_completed", &serde_json::json!({}));
         turn_queued(channel, 7);
         observe_trace(channel, "turn_started", &serde_json::json!({}));
+        assert_eq!(
+            frames.try_recv().ok().map(body),
+            Some(serde_json::json!({ "type": "started", "turn": 7 })),
+            "started fires only once the harness begins the queued page turn"
+        );
         for event in [&asks, &edited] {
             assert!(crate::event_requests_active_turn_interrupt(
                 event,

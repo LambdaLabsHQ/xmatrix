@@ -239,8 +239,12 @@ async fn cmd_external_inner(
     let event_rx = relay.event_rx.take().unwrap();
     let relay = Arc::new(relay);
     let parallel_launch = auto_join_channel_id.as_deref().and_then(|_| {
-        let provisional =
-            provisional_agent_for_parallel_launch(&agent_name, &agent_type, &metadata)?;
+        let provisional = provisional_agent_for_parallel_launch(
+            &agent_name,
+            &agent_type,
+            &metadata,
+            runtime_channel_history_bootstrap::has_bootstrap_co_write(),
+        )?;
         let backend = select_external_backend(&provisional, tool, cmd, cmd_args);
         (backend != ExternalBackend::Headless).then_some((provisional, backend))
     });
@@ -258,6 +262,7 @@ async fn cmd_external_inner(
             let (tx, rx) = tokio::sync::oneshot::channel();
             (Some(tx), Some(rx))
         };
+        let (co_write_ready_tx, co_write_ready_rx) = tokio::sync::oneshot::channel();
         let bg_relay = relay.clone();
         let bg_channel_id = auto_join_channel_id.clone();
         let bg_error = parallel_register_error.clone();
@@ -267,6 +272,7 @@ async fn cmd_external_inner(
                 bg_channel_id.as_deref(),
                 history_limit,
                 history_done_rx,
+                Some(co_write_ready_tx),
             )
             .await
             {
@@ -286,6 +292,18 @@ async fn cmd_external_inner(
         if let Some(tx) = history_done_tx {
             prime_history.await;
             let _ = tx.send(());
+            // A fresh co-writing launch must join the page before its first model
+            // turn so `initial_runtime_turn` receives the composed Page input
+            // instead of running an ordinary startup turn ahead of it.
+            if runtime_channel_history_bootstrap::has_bootstrap_co_write()
+                && co_write_ready_rx.await.is_err()
+                && let Some(err) = parallel_register_error
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+            {
+                return Err(err);
+            }
         }
         (provisional, backend)
     } else {
@@ -384,6 +402,7 @@ async fn complete_relay_registration_and_join(
     auto_join_channel_id: Option<&str>,
     history_limit: u32,
     wait_for_history: Option<tokio::sync::oneshot::Receiver<()>>,
+    co_write_ready: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> error::Result<()> {
     let (agent, _initial_agents) = register_long_lived_relay(relay, "agent", true).await?;
     record_relay_registered(relay, &agent);
@@ -393,6 +412,9 @@ async fn complete_relay_registration_and_join(
     if let Some(channel_id) = auto_join_channel_id {
         join_long_lived_initial_channel(relay, channel_id.to_string(), history_limit).await?;
         runtime_channel_history_bootstrap::follow_bootstrap_co_write(relay, channel_id);
+    }
+    if let Some(ready_tx) = co_write_ready {
+        let _ = ready_tx.send(());
     }
     mark_daemon_run_wrapper_ready();
     Ok(())
@@ -427,8 +449,12 @@ fn provisional_agent_for_parallel_launch(
     agent_name: &str,
     agent_type: &str,
     metadata: &serde_json::Value,
+    has_bootstrap_co_write: bool,
 ) -> Option<protocol::SerializedAgent> {
-    if env_flag("XMATRIX_RESUME_REQUESTED") || non_empty_env("XMATRIX_INITIAL_MESSAGE").is_none() {
+    if env_flag("XMATRIX_RESUME_REQUESTED")
+        || non_empty_env("XMATRIX_INITIAL_MESSAGE").is_none()
+        || has_bootstrap_co_write
+    {
         return None;
     }
     let id = non_empty_env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE")
@@ -3659,6 +3685,30 @@ mod daemon_auth_refresh_outcome_tests {
             outcomes.failed(&relay, &run_gone),
             None,
             "second consecutive Run not found shuts down the orphaned wrapper"
+        );
+    }
+
+    #[test]
+    fn bootstrap_co_write_disables_parallel_launch_before_page_join() {
+        let _env = xmatrix_test_support::EnvGuard::new()
+            .remove_many([
+                "XMATRIX_RESUME_REQUESTED",
+                "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+            ])
+            .set_many([
+                ("XMATRIX_INITIAL_MESSAGE", "@claude co-write"),
+                ("XMATRIX_AGENT_ID", "agent-1"),
+                ("XMATRIX_AGENT_INSTANCE_ID", "inst-1"),
+                ("XMATRIX_OWNER_USER_ID", "owner-1"),
+            ]);
+        let metadata = serde_json::json!({});
+        assert!(
+            provisional_agent_for_parallel_launch("claude", "claude", &metadata, false).is_some(),
+            "ordinary launches keep parallel registration"
+        );
+        assert!(
+            provisional_agent_for_parallel_launch("claude", "claude", &metadata, true).is_none(),
+            "co-writing launches must join the page before initial_runtime_turn"
         );
     }
 }

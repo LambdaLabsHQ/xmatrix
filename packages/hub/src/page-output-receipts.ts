@@ -6,7 +6,7 @@ export interface PageOutputWrite {
   expiresAt: number;
   seq: number;
   session?: string;
-  reply: PageCoWriteReply | { type: "answer"; turn: number } | { type: "cancel"; turn: number };
+  reply: Exclude<PageCoWriteReply, { type: "started" }> | { type: "answer"; turn: number } | { type: "cancel"; turn: number };
 }
 
 export type PageOutputReceipt =
@@ -44,8 +44,8 @@ export function parsePageOutputWrite(value: unknown): PageOutputWrite | null {
     return { ...base, reply: { type: raw.type, turn: raw.turn } };
   }
   const reply = parsePageCoWriteReply(raw);
-  if (!reply || reply.turn < 0 || (session && reply.type === "write") || (reply.type !== "write" && !reply.paced) ||
-      (reply.type === "write" && reply.atOnce) ||
+  if (!reply || reply.type === "started" || reply.turn < 0 || (session && reply.type === "write") ||
+      (reply.type !== "write" && !reply.paced) || (reply.type === "write" && reply.atOnce) ||
       (reply.type === "delta" && [...reply.text].length > PAGE_CO_WRITE_RATE.chunkChars)) return null;
   return { ...base, reply };
 }
