@@ -80,16 +80,15 @@ test("all three realtime domains reject old clients before Authority authenticat
   }
 });
 
-test("the protocol-generation cutover closes the bounded legacy lane", () => {
+test("the protocol-generation cutover rejects pre-boundary clients without a protocol version", () => {
   for (const compatibility of [
     machineModule.machineDaemonCompatibility,
     agentModule.agentInstanceCompatibility,
   ]) {
-    assert.equal(compatibility("0.15.63", undefined, false).compatible, false);
-    assert.equal(compatibility("0.15.63", undefined, true).compatible, false);
-    assert.equal(compatibility("0.15.52", undefined, true).compatible, false);
-    assert.equal(compatibility("0.15.64", undefined, true).compatible, false);
-    assert.equal(compatibility("0.15.63", 999, true).compatible, false);
+    assert.equal(compatibility("0.15.63", undefined).compatible, false);
+    assert.equal(compatibility("0.15.52", undefined).compatible, false);
+    assert.equal(compatibility("0.15.64", undefined).compatible, false);
+    assert.equal(compatibility("0.15.63", 999).compatible, false);
   }
 
   const legacyDesktop = {
@@ -98,30 +97,28 @@ test("the protocol-generation cutover closes the bounded legacy lane", () => {
     token: "token",
     device: { client: "desktop", version: "0.15.63" },
   };
-  assert.equal(humanModule.humanMessageCompatibility(legacyDesktop, false).compatible, false);
-  assert.equal(humanModule.humanMessageCompatibility(legacyDesktop, true).compatible, false);
+  assert.equal(humanModule.humanMessageCompatibility(legacyDesktop).compatible, false);
   assert.equal(humanModule.humanMessageCompatibility({
     ...legacyDesktop,
     device: { ...legacyDesktop.device, version: "0.15.51" },
-  }, true).compatible, false);
+  }).compatible, false);
   assert.equal(humanModule.humanMessageCompatibility({
     ...legacyDesktop,
     device: { ...legacyDesktop.device, version: "0.15.64" },
-  }, true).compatible, false);
+  }).compatible, false);
   assert.equal(humanModule.humanMessageCompatibility({
     ...legacyDesktop,
     device: { ...legacyDesktop.device, protocolVersion: 999 },
-  }, true).compatible, false);
+  }).compatible, false);
 });
 
-for (const { name, options, client } of [
+for (const { name, client } of [
   {
     name: "an old hibernated Human socket is closed instead of restored",
     client: { clientVersion: "0.15.51", clientProtocolVersion: 1 },
   },
   {
     name: "a published pre-boundary Human socket is closed after the protocol-generation cutover",
-    options: { allowLegacyProtocol: true },
     client: { clientVersion: "0.15.63" },
   },
 ]) {
@@ -129,7 +126,6 @@ for (const { name, options, client } of [
     const calls = [];
     const transport = new humanModule.HumanRuntimeTransport(
       forbiddenAuthority(humanModule.HUMAN_AUTHORITY_REQUIRED_CAPABILITIES, calls),
-      ...(options ? [options] : []),
     );
     const socket = new FakeSocket();
     const restored = transport.rehydrate(socket, {

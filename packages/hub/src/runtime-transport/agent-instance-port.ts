@@ -1,4 +1,3 @@
-import { daemonClientCompatibility as agentInstanceCompatibility } from "../legacy-client-compatibility";
 import { renderAgentTurnMessage } from "../agent-turn-message";
 import { SWITCH_CONTINUATION_FRAME_CAPABILITY } from "../product-agent-model-effort";
 import { plainDeliveryRecord } from "./delivery-record";
@@ -26,7 +25,14 @@ import {
   type AgentInstanceConnectionPort,
 } from "../connections/agent-instance/controller";
 import { RuntimeClientOperationError, type RuntimeFailureStage } from "./runtime-operation-failure";
-import { admissionGate, closedIfRefused, refuseConnect, RuntimeSocketRefused, type RuntimeSocketAdmit } from "./runtime-socket-admission";
+import {
+  admissionGate,
+  closedIfRefused,
+  daemonClientCompatibility as agentInstanceCompatibility,
+  refuseConnect,
+  RuntimeSocketRefused,
+  type RuntimeSocketAdmit,
+} from "./runtime-socket-admission";
 import { RuntimeSocketState } from "./ordered-socket-dispatch";
 import {
   parseAgentInstanceHibernationAttachment,
@@ -264,7 +270,6 @@ export class AgentInstanceRuntimeTransport {
     private readonly traceRequestTimeoutMs = AGENT_HOST_TRACE_REQUEST_TIMEOUT_MS,
     private readonly onPresenceChange?: AgentInstancePresenceChangeHandler,
     private readonly onClientNetworkSample?: AgentInstanceClientNetworkSampleHandler,
-    private readonly allowLegacyProtocol = false,
     /** Whether this cell may hold a socket of the owner an Instance authenticated under. */
     private readonly admit?: RuntimeSocketAdmit,
     private readonly liveOutput?: AgentInstanceLiveOutputHandler,
@@ -304,33 +309,16 @@ export class AgentInstanceRuntimeTransport {
 
     const port: AgentInstanceConnectionPort = {
       ...this.sockets.endpointPort(),
-      authorityMutation: (ws, message) => {
+      connect: (ws, message) => this.sockets.ordered.schedule(this.connect(ws, message)),
+      ping: (ws, requestId) => this.sockets.send(ws, { type: "pong", requestId, ts: new Date().toISOString() }),
+      refreshAuth: (ws, message) => this.sockets.ordered.schedule(this.refresh(ws, message)),
+      dispatch: (ws, message) => {
         // Trace history is retained by the exact Agent host and retrieved on
         // demand. Legacy clients may still publish it, but it must not enter
         // the authenticated authority queue or the Human realtime stream.
         if (message.type === "event_publish" && message.eventType === "llm_trace") return;
         this.sockets.ordered.schedule(this.dispatch(ws, message));
       },
-      connect: (ws, message) => this.sockets.ordered.schedule(this.connect(ws, message)),
-      ping: (ws, requestId) => this.sockets.send(ws, { type: "pong", requestId, ts: new Date().toISOString() }),
-      networkSample: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      refreshAuth: (ws, message) => this.sockets.ordered.schedule(this.refresh(ws, message)),
-      unregister: (ws, requestId) => this.sockets.ordered.schedule(this.dispatch(ws, { type: "unregister", requestId })),
-      joinChannel: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      replayChannelHistory: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      leaveChannel: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      channelMessage: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      channelActivity: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      acknowledgeChannelMessage: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      getChannelHistory: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      updatePresence: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportModelSwitch: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportEffortSwitch: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportTurnRetry: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportQuestionClosed: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportParameterControl: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportLifecycle: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      publishEvent: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
       // Not scheduled: it takes its turn among the socket's frames and holds none of them up.
       liveOutput: (ws, message) => {
         const session = this.sockets.get(ws);
@@ -355,7 +343,6 @@ export class AgentInstanceRuntimeTransport {
     if (!agentInstanceCompatibility(
       attachment.session.clientVersion,
       attachment.session.clientProtocolVersion,
-      this.allowLegacyProtocol,
     ).compatible) {
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return true;
@@ -803,7 +790,6 @@ export class AgentInstanceRuntimeTransport {
     const compatibility = agentInstanceCompatibility(
       message.runtime.clientVersion,
       message.runtime.protocolVersion,
-      this.allowLegacyProtocol,
     );
     if (!compatibility.compatible) {
       const rejectionMessage = compatibility.error || "Client upgrade required";

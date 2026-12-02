@@ -47,7 +47,6 @@ import {
   liveHumanSessionSnapshots,
   type LiveHumanSessionSnapshot,
 } from "./human-live-presence";
-import { admittedLegacyProtocolVersion } from "../legacy-client-compatibility";
 import { admissionGate, closedIfRefused, refuseConnect, RuntimeSocketRefused, type RuntimeSocketAdmit } from "./runtime-socket-admission";
 
 type Message<Type extends HumanClientMessage["type"]> = Extract<
@@ -164,7 +163,6 @@ export class HumanRuntimeTransport {
   private readonly backend: HumanSocketBackend;
   private readonly sockets: RuntimeSocketState<HumanRuntimeSession, HumanServerMessage>;
   private readonly refusedSignInCloseDelayMs: number;
-  private readonly allowLegacyProtocol: boolean;
   private readonly admit?: RuntimeSocketAdmit;
   private readonly onChannelFocus?: HumanChannelFocusHandler;
   private readonly onChannelLiveWatch?: HumanChannelLiveWatchHandler;
@@ -188,7 +186,6 @@ export class HumanRuntimeTransport {
   };
 
   constructor(backend: HumanSocketBackend, options?: {
-    allowLegacyProtocol?: boolean;
     refusedSignInCloseDelayMs?: number;
     /** Whether this cell may hold a socket of the account it authenticated as. */
     admit?: RuntimeSocketAdmit;
@@ -204,7 +201,6 @@ export class HumanRuntimeTransport {
   }) {
     this.backend = backend;
     this.refusedSignInCloseDelayMs = options?.refusedSignInCloseDelayMs ?? REFUSED_SIGN_IN_CLOSE_DELAY_MS;
-    this.allowLegacyProtocol = options?.allowLegacyProtocol === true;
     this.admit = options?.admit;
     this.onChannelFocus = options?.onChannelFocus;
     this.onChannelLiveWatch = options?.onChannelLiveWatch;
@@ -255,10 +251,7 @@ export class HumanRuntimeTransport {
   rehydrate(ws: WebSocket, value: unknown): boolean {
     const attachment = parseHumanHibernationAttachment(value);
     if (!attachment) return false;
-    const compatibility = humanSessionCompatibility(
-      attachment.session,
-      this.allowLegacyProtocol,
-    );
+    const compatibility = humanSessionCompatibility(attachment.session);
     if (!compatibility.compatible) {
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return true;
@@ -407,7 +400,7 @@ export class HumanRuntimeTransport {
   }
 
   private async connect(ws: WebSocket, message: HumanConnectMessage): Promise<void> {
-    const compatibility = humanMessageCompatibility(message, this.allowLegacyProtocol);
+    const compatibility = humanMessageCompatibility(message);
     if (!compatibility.compatible) {
       const upgradeMessage = compatibility.error || "Client upgrade required";
       this.sockets.send(ws, { type: "error", requestId: message.requestId, message: upgradeMessage });
@@ -636,27 +629,23 @@ export class HumanRuntimeTransport {
 
 export function humanMessageCompatibility(
   message: HumanConnectMessage,
-  allowLegacyProtocol = false,
 ): ClientCompatibilityDecision {
   return evaluateClientCompatibility(humanCompatibilityIdentity(
     message.device?.client,
     message.device?.version,
     message.device?.protocolVersion,
     message.device?.platform,
-    allowLegacyProtocol,
   ));
 }
 
 export function humanSessionCompatibility(
   session: Readonly<HumanRuntimeSession>,
-  allowLegacyProtocol = false,
 ): ClientCompatibilityDecision {
   return evaluateClientCompatibility(humanCompatibilityIdentity(
     session.deviceClient,
     session.clientVersion,
     session.clientProtocolVersion,
     session.platform,
-    allowLegacyProtocol,
   ));
 }
 
@@ -665,7 +654,6 @@ function humanCompatibilityIdentity(
   version: unknown,
   protocolVersion: unknown,
   platform: unknown,
-  allowLegacyProtocol: boolean,
 ): unknown {
   const normalized = typeof client === "string" ? client.trim().toLowerCase() : "";
   const component = normalized === "cli" || normalized.startsWith("xmatrix-cli")
@@ -673,17 +661,7 @@ function humanCompatibilityIdentity(
     : ["web", "desktop", "ios", "android"].includes(normalized)
       ? "app"
       : undefined;
-  return {
-    component,
-    version,
-    protocolVersion: admittedLegacyProtocolVersion(
-      component,
-      version,
-      protocolVersion,
-      allowLegacyProtocol,
-    ),
-    platform,
-  };
+  return { component, version, protocolVersion, platform };
 }
 
 function assertAuthentication(message: HumanConnectMessage, value: HumanAuthorityAuthentication): void {
