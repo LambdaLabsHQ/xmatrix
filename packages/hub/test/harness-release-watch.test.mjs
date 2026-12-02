@@ -54,6 +54,39 @@ test("a large registry document is read, but one past the bound is refused", asy
   assert.equal(await fetchLatestVersion(npm.management.latest, async () => { throw new Error("offline"); }), undefined);
 });
 
+test("an npm release with co-versioned optionalDependencies waits until all platform packages are published", async () => {
+  const codex = { kind: "npm", package: "@openai/codex" };
+  const manifest = JSON.stringify({
+    name: "@openai/codex",
+    version: "0.173.0",
+    optionalDependencies: {
+      "@openai/codex-linux-x64": "npm:@openai/codex@0.173.0-linux-x64",
+      "@openai/codex-darwin-arm64": "npm:@openai/codex@0.173.0-darwin-arm64",
+      // Non-co-versioned third-party dependency is not checked.
+      "@esbuild/linux-x64": "0.28.2",
+    },
+  });
+  const checked = [];
+  let linuxPublished = false;
+  const fetcher = async (url, init) => {
+    if (init?.method === "HEAD") {
+      checked.push(url);
+      if (url.endsWith("/0.173.0-linux-x64")) return new Response("", { status: linuxPublished ? 200 : 404 });
+      if (url.endsWith("/0.173.0-darwin-arm64")) return new Response("", { status: 200 });
+      return new Response("", { status: 404 });
+    }
+    return new Response(manifest, { status: 200 });
+  };
+  assert.equal(await fetchLatestVersion(codex, fetcher), undefined,
+    "wrapper published before its linux-x64 platform binary must not be reported ready");
+  assert.deepEqual(checked.sort(), [
+    "https://registry.npmjs.org/@openai%2fcodex/0.173.0-darwin-arm64",
+    "https://registry.npmjs.org/@openai%2fcodex/0.173.0-linux-x64",
+  ]);
+  linuxPublished = true;
+  assert.equal(await fetchLatestVersion(codex, fetcher), "0.173.0");
+});
+
 test("each daemon without the latest version installed is told the preset, never a version", async () => {
   const { result, asked, commands } = await watchAll(
     async (latest) => latest.kind === "npm" ? "2.1.289" : undefined, () => [target("claude")]);

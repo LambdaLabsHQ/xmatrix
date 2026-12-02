@@ -16,11 +16,16 @@ export const RELAY_RUNTIME_HARNESS_RELEASE_WATCH_PATH = "/internal/product-contr
 const FETCH_TIMEOUT_MS = 5_000;
 /** npm `latest` documents carry the readme and PyPI JSON lists every release. */
 const MAX_BODY_BYTES = 1024 * 1024;
+/** Co-versioned platform packages verified before a newly published npm release is pushed. */
+const MAX_OPTIONAL_DEP_CHECKS = 24;
 const VERSION = /^[A-Za-z0-9.+-]{1,128}$/u;
 /** An npm (optionally scoped) or PyPI name; never a path segment like `..`. */
 const PACKAGE = /^(?=.{1,214}$)(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u;
 
 type Latest = NonNullable<NonNullable<AgentPreset["management"]>["latest"]>;
+
+/** Latest npm version per package whose co-versioned optionalDependencies already answered 200. */
+const verifiedOptionalDepReleases = new Map<string, string>();
 
 export function latestVersionUrl(latest: Latest): string | undefined {
   if (!PACKAGE.test(latest.package)) return undefined;
@@ -36,7 +41,53 @@ export function latestVersionFromBody(kind: Latest["kind"], body: unknown): stri
   return typeof version === "string" && VERSION.test(version) ? version : undefined;
 }
 
-/** The registry's current latest version; any failure is `undefined`, never a guess. */
+function parseNpmOptionalDepSpec(name: string, spec: string): { pkg: string; version: string } | undefined {
+  if (spec.startsWith("npm:")) {
+    const rest = spec.slice(4);
+    const at = rest.lastIndexOf("@");
+    if (at <= 0) return undefined;
+    const pkg = rest.slice(0, at);
+    const version = rest.slice(at + 1);
+    return PACKAGE.test(pkg) && VERSION.test(version) ? { pkg, version } : undefined;
+  }
+  return PACKAGE.test(name) && VERSION.test(spec) ? { pkg: name, version: spec } : undefined;
+}
+
+function npmOptionalDependencyUrls(body: unknown, version: string): string[] {
+  const record = body && typeof body === "object" ? body as Record<string, unknown> : undefined;
+  const optional = record?.optionalDependencies && typeof record.optionalDependencies === "object"
+    ? record.optionalDependencies as Record<string, unknown> : undefined;
+  if (!optional) return [];
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const [name, spec] of Object.entries(optional)) {
+    if (typeof spec !== "string") continue;
+    const dep = parseNpmOptionalDepSpec(name, spec);
+    if (!dep || (dep.version !== version && !dep.version.startsWith(`${version}-`))) continue;
+    const url = `https://registry.npmjs.org/${dep.pkg.replaceAll("/", "%2f")}/${encodeURIComponent(dep.version)}`;
+    if (!seen.has(url)) {
+      seen.add(url);
+      urls.push(url);
+      if (urls.length >= MAX_OPTIONAL_DEP_CHECKS) break;
+    }
+  }
+  return urls;
+}
+
+async function npmOptionalDepsPublished(urls: readonly string[], fetcher: typeof fetch): Promise<boolean> {
+  if (urls.length === 0) return true;
+  const results = await Promise.all(urls.map(async (url) => {
+    try {
+      const response = await fetcher(url, { method: "HEAD", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }));
+  return results.every(Boolean);
+}
+
+/** The registry's current latest version once its co-versioned npm platform packages are published; any failure is `undefined`. */
 export async function fetchLatestVersion(latest: Latest, fetcher: typeof fetch = fetch): Promise<string | undefined> {
   const url = latestVersionUrl(latest);
   if (!url) return undefined;
@@ -46,7 +97,18 @@ export async function fetchLatestVersion(latest: Latest, fetcher: typeof fetch =
       signal });
     if (!response.ok || !response.body) return undefined;
     const bytes = await readBoundedStream(response.body, MAX_BODY_BYTES, () => new Error("Registry response is too large"), signal);
-    return latestVersionFromBody(latest.kind, JSON.parse(new TextDecoder().decode(bytes)));
+    const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const version = latestVersionFromBody(latest.kind, body);
+    if (!version) return undefined;
+    if (latest.kind === "npm") {
+      const useCache = fetcher === fetch;
+      if (!useCache || verifiedOptionalDepReleases.get(latest.package) !== version) {
+        const optionalUrls = npmOptionalDependencyUrls(body, version);
+        if (!(await npmOptionalDepsPublished(optionalUrls, fetcher))) return undefined;
+        if (useCache && optionalUrls.length > 0) verifiedOptionalDepReleases.set(latest.package, version);
+      }
+    }
+    return version;
   } catch {
     return undefined;
   }
