@@ -3695,31 +3695,37 @@ const MessageRow = memo(function MessageRow({
         {recalled ? (
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
-          <LiveBlockEditor
-            key={`${message.messageId}:${liveEditSeed}`}
-            draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
-            mode="edit"
-            blockId={message.messageId}
-            initialBody={liveEditInitialBody ?? message.body}
-            initialCaret={liveEditCaret}
-            mentionCandidates={composeContext?.mentionCandidates}
-            onUploadImage={composeContext?.uploadInlineImage}
-            onCommit={(body, meta) => {
-              const trimmed = body.trim();
-              if (trimmed && trimmed !== (liveEditInitialBody ?? message.body)) {
-                onEdit(message, trimmed, { notifyAgents: meta.notifyAgents });
-              }
-              if (meta.reason !== "pause" && meta.reason !== "navigate") {
-                onCancelLiveEdit?.(message.messageId);
-              }
-            }}
-            onCancel={cancelEdit}
-            onSplitAfter={onSplitAfterBlock}
-            onMergeWithPrevious={onMergeBlockWithPrevious}
-            onNavigateAdjacent={onNavigateAdjacentBlock
-              ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
-              : undefined}
-          />
+          <div className="relative">
+            {message.documentProvenance && (
+              <DocumentProvenanceBar provenance={message.documentProvenance} onJump={onJumpToMessage} />
+            )}
+            {message.replyTo && !message.omitReplyQuote && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
+            <LiveBlockEditor
+              key={`${message.messageId}:${liveEditSeed}`}
+              draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
+              mode="edit"
+              blockId={message.messageId}
+              initialBody={liveEditInitialBody ?? message.body}
+              initialCaret={liveEditCaret}
+              mentionCandidates={composeContext?.mentionCandidates}
+              onUploadImage={composeContext?.uploadInlineImage}
+              onCommit={(body, meta) => {
+                const trimmed = body.trim();
+                if (trimmed && trimmed !== (liveEditInitialBody ?? message.body)) {
+                  onEdit(message, trimmed, { notifyAgents: meta.notifyAgents });
+                }
+                if (meta.reason !== "pause" && meta.reason !== "navigate") {
+                  onCancelLiveEdit?.(message.messageId);
+                }
+              }}
+              onCancel={cancelEdit}
+              onSplitAfter={onSplitAfterBlock}
+              onMergeWithPrevious={onMergeBlockWithPrevious}
+              onNavigateAdjacent={onNavigateAdjacentBlock
+                ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
+                : undefined}
+            />
+          </div>
         ) : (
           <div
             onClick={handleProseClick}

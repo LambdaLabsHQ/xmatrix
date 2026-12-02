@@ -3,20 +3,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChannelAttachment, LiveBlockDraftInput } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import { baseKeymap, chainCommands, exitCode, splitBlock } from "prosemirror-commands";
+import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import { keymap } from "prosemirror-keymap";
 import type { Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
-import { EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
-import { EditorView } from "prosemirror-view";
+import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "prosemirror-state";
+import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { cn } from "@/lib/utils";
-import { markdownShortcuts, syntaxPlugin, typoraKeymap } from "../pages/page-editor-syntax";
+import { codeHighlight } from "../pages/page-code-highlight";
+import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
+import { tableCells } from "../pages/page-table-cells-plugin";
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
+import { MENTION_CHIP_CLASS } from "./mention-chip-face";
 import {
   detectActiveMentionQuery,
   filterMentionCandidates,
@@ -166,6 +169,81 @@ function isAtVisualBoundary(view: EditorView, direction: "up" | "down"): boolean
       ? pos <= Selection.atStart(doc).from
       : pos >= Selection.atEnd(doc).to;
   }
+}
+
+const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
+  "app-live-block-editor outline-none pb-0",
+  // Paragraphs (matches RICH_MESSAGE_PARAGRAPH_CLASS_NAME + tight list/quote/table inner reset)
+  "[&_p]:m-0 [&_p]:mt-4 [&_p]:whitespace-pre-wrap [&_li>p]:mt-0 [&_li>p+p]:mt-1 [&_blockquote>p:first-child]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
+  // Headings (matches createMessageMarkdownComponents h1-h6)
+  "[&_h1]:mt-[1.2em] [&_h1]:text-[1.75em] [&_h1]:font-extrabold [&_h1]:leading-[1.3]",
+  "[&_h2]:mt-[1.1em] [&_h2]:text-[1.35em] [&_h2]:font-[750] [&_h2]:leading-[1.35]",
+  "[&_h3]:mt-[1em] [&_h3]:text-[1.12em] [&_h3]:font-bold [&_h3]:leading-[1.4]",
+  "[&_h4]:mt-[0.9em] [&_h4]:text-[1em] [&_h4]:font-bold [&_h4]:leading-[1.5]",
+  "[&_h5]:mt-[0.9em] [&_h5]:text-[0.95em] [&_h5]:font-bold [&_h5]:leading-[1.5]",
+  "[&_h6]:mt-[0.9em] [&_h6]:text-[0.95em] [&_h6]:font-bold [&_h6]:leading-[1.5]",
+  // Lists & task items (matches createMessageMarkdownComponents ul/ol/li/input[checkbox])
+  "[&_ul]:mt-2.5 [&_ul]:list-disc [&_ul]:pl-[1.5em] [&_ol]:mt-2.5 [&_ol]:list-decimal [&_ol]:pl-[1.5em]",
+  "[&_li+li]:mt-1 [&_li>ul]:mt-1 [&_li>ol]:mt-1",
+  "[&_li[data-checked]]:list-none [&_li[data-checked]]:-ml-[1.5em] [&_li[data-checked]]:relative [&_li[data-checked]]:pl-[1.55em]",
+  "[&_li[data-checked]]:before:content-[''] [&_li[data-checked]]:before:absolute [&_li[data-checked]]:before:left-0 [&_li[data-checked]]:before:top-[0.32em] [&_li[data-checked]]:before:size-[1.05em] [&_li[data-checked]]:before:rounded-[0.3em] [&_li[data-checked]]:before:border-[1.5px] [&_li[data-checked]]:before:border-[color-mix(in_oklch,var(--foreground)_38%,transparent)]",
+  "[&_li[data-checked='true']]:before:border-foreground [&_li[data-checked='true']]:before:bg-foreground",
+  // Blockquotes, links, inline formatting, dividers, images
+  "[&_blockquote]:mt-3 [&_blockquote]:border-0! [&_blockquote]:rounded-[10px]! [&_blockquote]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_blockquote]:shadow-none! [&_blockquote]:px-[0.9em] [&_blockquote]:py-[0.6em]",
+  "[&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2",
+  "[&_strong]:font-bold [&_em]:italic [&_s]:text-muted-foreground [&_s]:line-through [&_del]:text-muted-foreground [&_del]:line-through",
+  "[&_hr]:my-[1.5em] [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border [&_img]:max-w-full [&_img]:rounded-[6px]",
+  // Inline code (matches createMessageMarkdownComponents.code)
+  "[&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:border-0! [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-0 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.9em] [&_:not(pre)>code]:[overflow-wrap:anywhere]",
+  // Fenced code blocks (matches MarkdownPre + MarkdownCodeLanguage height & radius)
+  "[&_pre]:mt-4 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
+  "[&_pre[data-language]]:before:content-[attr(data-language)] [&_pre[data-language]]:before:block [&_pre[data-language]]:before:mb-2 [&_pre[data-language]]:before:font-sans [&_pre[data-language]]:before:text-[12px] [&_pre[data-language]]:before:font-semibold [&_pre[data-language]]:before:leading-4 [&_pre[data-language]]:before:text-muted-foreground [&_pre[data-language]]:before:pointer-events-none [&_pre[data-language]]:before:select-none",
+  "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
+  // Tables (matches createMessageMarkdownComponents table/th/td)
+  "[&_table]:mt-3 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-left [&_table]:text-[0.95em] [&_table]:[overflow-wrap:normal] [&_table]:break-normal",
+  "[&_table>tbody]:table [&_table>tbody]:w-full [&_table>tbody]:min-w-max [&_table>tbody]:border-collapse",
+  "[&_th]:border-0 [&_th]:border-b [&_th]:border-border [&_th]:py-[7px] [&_th]:pr-[1.2em] [&_th]:pl-0 [&_th]:text-left [&_th]:text-[0.9em] [&_th]:font-semibold [&_th]:text-muted-foreground [&_th]:align-top [&_th]:max-w-[24rem] [&_th]:whitespace-pre-wrap",
+  "[&_td]:border-0 [&_td]:border-b [&_td]:border-border/70 [&_td]:py-[7px] [&_td]:pr-[1.2em] [&_td]:pl-0 [&_td]:align-top [&_td]:max-w-[24rem] [&_td]:whitespace-pre-wrap",
+  "[&_th:last-child]:pr-0 [&_td:last-child]:pr-0 [&_tr:last-child>td]:border-b-0",
+  // First top-level child always flush with row top
+  "[&>*:first-child]:mt-0",
+);
+
+const LIVE_MENTION_KEY = new PluginKey<DecorationSet>("live-block-mentions");
+const LIVE_MENTION_PATTERN = /(?:^|[\s([{"'“‘（【，。；：、！？])(@[A-Za-z0-9][A-Za-z0-9._:-]*)/gu;
+
+function buildLiveMentionDecorations(doc: DocNode): DecorationSet {
+  const codeMark = pageSchema.marks.code;
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.spec.code) return false;
+    if (!node.isText || !node.text || (codeMark && codeMark.isInSet(node.marks))) return true;
+    LIVE_MENTION_PATTERN.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = LIVE_MENTION_PATTERN.exec(node.text)) !== null) {
+      const token = match[1];
+      if (!token) continue;
+      const tokenOffset = match.index + match[0].length - token.length;
+      decorations.push(Decoration.inline(pos + tokenOffset, pos + tokenOffset + token.length, {
+        class: MENTION_CHIP_CLASS,
+      }));
+    }
+    return true;
+  });
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
+}
+
+function liveMentionDecorations(): Plugin {
+  return new Plugin<DecorationSet>({
+    key: LIVE_MENTION_KEY,
+    state: {
+      init: (_config, state) => buildLiveMentionDecorations(state.doc),
+      apply: (tr, set, _old, state) => (tr.docChanged ? buildLiveMentionDecorations(state.doc) : set),
+    },
+    props: {
+      decorations: (state) => LIVE_MENTION_KEY.getState(state),
+    },
+  });
 }
 
 /**
@@ -435,6 +513,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               from: view.state.selection.from,
               to: view.state.selection.to,
             })),
+            "Mod-b": toggleMark(pageSchema.marks.strong),
+            "Mod-i": toggleMark(pageSchema.marks.em),
+            "Mod-e": toggleMark(pageSchema.marks.code),
+            "Mod-Shift-s": toggleMark(pageSchema.marks.strike),
             "Mod-Enter": () => {
               commitIfDirty("shortcut", true);
               return true;
@@ -473,7 +555,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }),
           typoraKeymap(),
           markdownShortcuts(),
-          syntaxPlugin(),
+          codeHighlight(),
+          tableCells(),
+          liveMentionDecorations(),
           keymap(baseKeymap),
           dropCursor(),
           gapCursor(),
@@ -481,7 +565,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }),
       attributes: {
         class: cn(
-          "app-live-block-editor outline-none [&_p]:m-0 [&_p]:mt-4 [&_p:first-child]:mt-0 [&_p]:whitespace-pre-wrap [&_ul]:my-2 [&_ol]:my-2 [&_blockquote]:my-2",
+          LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS,
           RICH_MESSAGE_CLASS_NAME,
         ),
         spellcheck: "true",
