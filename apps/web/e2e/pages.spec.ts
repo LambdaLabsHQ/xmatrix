@@ -2033,6 +2033,15 @@ test("paragraph attribution stays in the margin and selecting text leaves only d
   expect(Math.abs(bylineBox.x - titleBox.x)).toBeLessThan(2);
   const firstLine = (await editor.locator("h1 + *").first().boundingBox())!;
   expect(firstLine.y).toBeGreaterThan(bylineBox.y + bylineBox.height);
+
+  // Desktop left-margin author gutter shows authors + compact time strictly left of prose on author shifts.
+  const pageGutter = browser.getByTestId("page-author-gutter-layer");
+  await expect(pageGutter).toBeVisible();
+  const visibleGutters = pageGutter.locator('[data-testid="block-author-gutter"][data-gutter-visible="true"]');
+  await expect(visibleGutters.first()).toBeVisible();
+  const firstGutterBox = (await visibleGutters.first().boundingBox())!;
+  expect(firstGutterBox.x + firstGutterBox.width).toBeLessThan(firstLine.x);
+
   await browser.screenshot({ path: test.info().outputPath("pages-byline.png") });
 
   // Resting on a paragraph names who wrote it, level with it in the margin.

@@ -156,3 +156,68 @@ test("blocks and the tail draft slot keep the desktop document reading margin", 
   expect(tailInset.pl).toBe(expected);
   expect(tailInset.pr).toBe(expected);
 });
+
+test("desktop left-gutter author avatars and time show on speaker change, stay blank on continuations, and never overlap prose", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 860 });
+  const sentAt = new Date(Date.parse(E2E_NOW) + 12 * 3_600_000).toISOString();
+  const agentFrom = {
+    kind: "agent" as const,
+    identityId: "agent:claude",
+    agentId: "agent:claude",
+    agentName: "claude",
+    label: "claude:7",
+    instanceId: "inst-claude-7",
+    channelInstanceId: "7",
+    instanceLabel: "claude:7",
+    userId: "e2e-user",
+    email: "",
+  };
+  const messages = [
+    { messageId: "g-1", channelId: E2E_CHANNEL.id, sequence: 1, body: "First paragraph from Daniel.", sentAt, from: OTHER },
+    { messageId: "g-2", channelId: E2E_CHANNEL.id, sequence: 2, body: "Continuation paragraph from Daniel stays quiet.", sentAt, from: OTHER },
+    { messageId: "g-3", channelId: E2E_CHANNEL.id, sequence: 3, body: "Response from claude surfaces a new avatar and time.", sentAt, from: agentFrom },
+  ];
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL,
+    messageCount: messages.length,
+    lastMessageSequence: messages.length,
+    updatedAt: sentAt,
+  }, messages);
+
+  const firstRow = page.locator(".app-message-timeline .app-message-row").filter({ hasText: "First paragraph from Daniel." });
+  const contRow = page.locator(".app-message-timeline .app-message-row").filter({ hasText: "Continuation paragraph from Daniel" });
+  const agentRow = page.locator(".app-message-timeline .app-message-row").filter({ hasText: "Response from claude" });
+
+  const firstGutter = firstRow.getByTestId("block-author-gutter");
+  const contGutter = contRow.getByTestId("block-author-gutter");
+  const agentGutter = agentRow.getByTestId("block-author-gutter");
+
+  await expect(firstGutter).toBeVisible();
+  await expect(firstGutter).toHaveAttribute("data-gutter-visible", "true");
+  await expect(firstGutter.getByTestId("block-author-time")).toBeVisible();
+
+  // Same-author continuation is blank paper at rest (opacity 0, zero vertical rail).
+  await expect(contGutter).toHaveAttribute("data-gutter-visible", "continuation");
+  expect(Number.parseFloat(await contGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(0);
+
+  // Speaker change re-surfaces the gutter avatar and compact timestamp strictly left of prose.
+  await expect(agentGutter).toBeVisible();
+  await expect(agentGutter).toHaveAttribute("data-gutter-visible", "true");
+  const [gutterBox, proseBox] = await Promise.all([
+    agentGutter.boundingBox(),
+    agentRow.locator(".rich-message").boundingBox(),
+  ]);
+  expect(gutterBox!.x + gutterBox!.width).toBeLessThan(proseBox!.x);
+
+  // Hovering the gutter opens the provenance popover strictly left of prose.
+  await agentGutter.hover();
+  const popover = page.getByTestId("block-author-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText("claude:7");
+  const popoverBox = await popover.boundingBox();
+  expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(proseBox!.x);
+
+  // Narrow mobile viewport hides the left gutter so prose keeps full width.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(firstGutter).not.toBeVisible();
+});
