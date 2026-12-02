@@ -323,6 +323,38 @@ async fn unix_handoff_unreaped_zombie_candidate_triggers_rollback() {
     .await;
 }
 
+fn spawn_detached_sleep(seconds: &str) -> std::process::Child {
+    let mut cmd = std::process::Command::new("sleep");
+    cmd.arg(seconds)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach_daemon_child_process(&mut cmd);
+    cmd.spawn().expect("spawn detached sleep")
+}
+
+fn single_run_handoff_registry(
+    run_id: &str,
+    execution_key: &str,
+    status_path: &std::path::Path,
+    old_proc: std::process::Child,
+) -> DaemonRunRegistry {
+    let mut managed = daemon_run_child_from_persisted(
+        PersistedDaemonRun {
+            pid: old_proc.id(),
+            run_id: Some(run_id.into()),
+            execution_key: Some(execution_key.into()),
+            status_file_path: Some(status_path.to_path_buf()),
+            ..crate::tests::test_empty_persisted_daemon_run()
+        },
+        None,
+        None,
+    );
+    managed.process_tree = Some(process_tree::track_detached_std_child(&old_proc));
+    managed.child = Some(old_proc);
+    Arc::new(AsyncMutex::new(HashMap::from([(run_id.into(), managed)])))
+}
+
 #[tokio::test]
 async fn unix_handoff_commit_leaves_session_isolated_replacement_alive() {
     let fixture = UnixHandoffFixture::new();
@@ -339,39 +371,20 @@ async fn unix_handoff_commit_leaves_session_isolated_replacement_alive() {
         .stderr(Stdio::null());
     detach_daemon_child_process(&mut old_shell);
     let old_proc = old_shell.spawn().unwrap();
-    let old_pid = old_proc.id();
     tree_cleanup.push(process_tree::track_detached_std_child(&old_proc));
 
-    let mut candidate_cmd = std::process::Command::new("sleep");
-    candidate_cmd
-        .arg("120")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    detach_daemon_child_process(&mut candidate_cmd);
-    let mut candidate_proc = candidate_cmd.spawn().unwrap();
+    let mut candidate_proc = spawn_detached_sleep("120");
     let candidate_pid = candidate_proc.id();
     tree_cleanup.push(process_tree::track_detached_std_child(&candidate_proc));
 
     config::scope_profile_context(fixture.profile.clone(), async {
         let status_path = fixture.root.join("session-isolation.status.json");
-        let mut managed = daemon_run_child_from_persisted(
-            PersistedDaemonRun {
-                pid: old_pid,
-                run_id: Some("run:session-isolation".into()),
-                execution_key: Some("exec:session-isolation".into()),
-                status_file_path: Some(status_path.clone()),
-                ..crate::tests::test_empty_persisted_daemon_run()
-            },
-            None,
-            None,
+        let registry = single_run_handoff_registry(
+            "run:session-isolation",
+            "exec:session-isolation",
+            &status_path,
+            old_proc,
         );
-        managed.process_tree = Some(process_tree::track_detached_std_child(&old_proc));
-        managed.child = Some(old_proc);
-        let registry: DaemonRunRegistry = Arc::new(AsyncMutex::new(HashMap::from([(
-            "run:session-isolation".into(),
-            managed,
-        )])));
         {
             let mut guard = registry.lock().await;
             rebind_managed_daemon_run_pid(
@@ -578,14 +591,7 @@ fn unix_handoff_nested_replacement_helper() {
     // 2. Spawn the replacement wrapper via setsid() while keeping this parent
     // alive, reproducing `old_wrapper -> update-self -> new_wrapper` during
     // the 0-250ms readiness polling race.
-    let mut candidate_cmd = std::process::Command::new("sleep");
-    candidate_cmd
-        .arg("120")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    detach_daemon_child_process(&mut candidate_cmd);
-    let mut candidate_child = candidate_cmd.spawn().expect("spawn detached candidate");
+    let mut candidate_child = spawn_detached_sleep("120");
     std::fs::write(&candidate_pid_file, candidate_child.id().to_string())
         .expect("write candidate pid");
 
@@ -642,23 +648,12 @@ async fn unix_handoff_commit_preserves_replacement_spawned_inside_old_wrapper_tr
 
     config::scope_profile_context(fixture.profile.clone(), async {
         let status_path = fixture.root.join("nested-handoff.status.json");
-        let mut managed = daemon_run_child_from_persisted(
-            PersistedDaemonRun {
-                pid: old_pid,
-                run_id: Some("run:nested-handoff".into()),
-                execution_key: Some("exec:nested-handoff".into()),
-                status_file_path: Some(status_path.clone()),
-                ..crate::tests::test_empty_persisted_daemon_run()
-            },
-            None,
-            None,
+        let registry = single_run_handoff_registry(
+            "run:nested-handoff",
+            "exec:nested-handoff",
+            &status_path,
+            old_proc,
         );
-        managed.process_tree = Some(process_tree::track_detached_std_child(&old_proc));
-        managed.child = Some(old_proc);
-        let registry: DaemonRunRegistry = Arc::new(AsyncMutex::new(HashMap::from([(
-            "run:nested-handoff".into(),
-            managed,
-        )])));
         {
             let mut guard = registry.lock().await;
             rebind_managed_daemon_run_pid(

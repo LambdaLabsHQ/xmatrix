@@ -925,13 +925,6 @@ mod platform {
         };
         let mut queue = VecDeque::from([excluded]);
         let mut excluded_pids = HashSet::from([excluded]);
-        while let Some(parent) = queue.pop_front() {
-            for &child in children.get(&parent).into_iter().flatten() {
-                if excluded_pids.insert(child) {
-                    queue.push_back(child);
-                }
-            }
-        }
         for record in records {
             if (record.session == excluded as libc::pid_t
                 || record.process_group == excluded as libc::pid_t)
