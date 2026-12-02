@@ -382,3 +382,16 @@ export { PostgresStripeAccountRepository, type StripeAccountGrant,
 export { PostgresAppleCommerceRepository, type AppleCommerceJob, type AppleCommerceState, type AppleCommerceChange } from "./apple-commerce-control.js";
 export { MAIL_SNAPSHOT_KEY_PATTERN, MAIL_SNAPSHOT_KEY_PREFIX, PostgresMailSnapshotLeaseRepository,
   type MailSnapshotLease, type MailSnapshotLeaseState } from "./connector-mail-snapshot-leases.js";
+export {
+  DEFAULT_BLOCK_REVISION_RETENTION_POLICY,
+  type BlockActorRef,
+  type BlockRecord,
+  type BlockRevisionRecord,
+  type BlockRevisionRetentionPolicy,
+  type BlockStore,
+  type ContainerBlockEventRecord,
+  type ContainerBlockMovedChild,
+  type ContainerBlockPlacement,
+  type ContainerDocumentPort,
+  type ContainerRevisionManifest,
+} from "./block-store.js";

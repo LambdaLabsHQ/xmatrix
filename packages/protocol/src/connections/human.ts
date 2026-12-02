@@ -328,6 +328,7 @@ export type HumanServerMessage =
       channelId: string;
       message: ChannelMessage;
     }
+  | import("../blocks.js").UnifiedBlockDiffFrame
   | {
       type: "channel_history";
       requestId?: string;
