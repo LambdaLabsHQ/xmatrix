@@ -6,6 +6,7 @@
 //! and answer, nothing else. It keeps nothing either: no saved session, and none
 //! of its user's memory, instructions, hooks or MCP servers reach it, so no task
 //! carries anything into another. The Hub decides what to do with the answer.
+use crate::MutexExt;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -123,9 +124,7 @@ static LISTED_FLAGS: LazyLock<Mutex<HashMap<PathBuf, Vec<&'static str>>>> =
     LazyLock::new(Default::default);
 
 async fn supported_stateless_flags(program: &Path, preset_id: &str) -> Vec<&'static str> {
-    if let Some(flags) = LISTED_FLAGS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    if let Some(flags) = LISTED_FLAGS.lock_unpoisoned()
         .get(program)
     {
         return flags.clone();
@@ -134,9 +133,7 @@ async fn supported_stateless_flags(program: &Path, preset_id: &str) -> Vec<&'sta
         return Vec::new();
     };
     let flags = listed_flags(stateless_flags(preset_id), &help);
-    LISTED_FLAGS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    LISTED_FLAGS.lock_unpoisoned()
         .insert(program.to_path_buf(), flags.clone());
     flags
 }

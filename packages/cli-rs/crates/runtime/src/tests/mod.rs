@@ -1,4 +1,5 @@
 // Domain-oriented include sections (same module scope via include!).
+use super::ActiveTurnInterrupter;
 use super::LocalImageFiles;
 use super::acp_session_load_params;
 use super::acp_trusted_rules_for;
