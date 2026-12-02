@@ -43,8 +43,10 @@ async function withPolicyWorker(body) {
   try { await body(worker); } finally { await worker.stop(); }
 }
 
-async function requestJson(worker, token, path, init = {}) {
-  return bearerJsonRequest(worker, token, path, init, { trimEmpty: true });
+const requestJson = (worker, token, path, init = {}) => bearerJsonRequest(worker, token, path, init, { trimEmpty: true });
+
+function addMember(worker, spaceId, token, role) {
+  return acceptSpaceMembership(worker, requestJson, OWNER_TOKEN, token, spaceId, role);
 }
 
 async function restrictMemberCreation(worker, token, spaceId) {
@@ -54,10 +56,6 @@ async function restrictMemberCreation(worker, token, spaceId) {
   });
   assert.equal(result.response.status, 200, JSON.stringify(result.payload));
   return result;
-}
-
-function addMember(worker, spaceId, token, role) {
-  return acceptSpaceMembership(worker, requestJson, OWNER_TOKEN, token, spaceId, role);
 }
 
 /** A machine its owner has enrolled, as the daemon's first connection records it. */

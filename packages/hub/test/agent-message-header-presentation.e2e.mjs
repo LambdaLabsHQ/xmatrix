@@ -34,7 +34,7 @@ const MOCK_TOKEN = "agent-message-header-presentation-token";
 
 test("an Agent message commits the presentation its runtime reported", async () => {
   const userId = `agent-header-presentation-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "agent-header-presentation@example.com", name: "Agent Header Presentation" });
+  const worker = await startMockUserHubWorker({ id: userId, email: "agent-header-presentation@example.com", name: "Agent Header Presentation", token: MOCK_TOKEN });
   let runtime;
   let human;
   try {
