@@ -14,7 +14,9 @@ import {
   AGENT_INSTRUCTION_MESSAGE_KINDS,
   NORN_ASK_MESSAGE_PREFIX,
   type ChannelCatalogPageFilter,
-  type ChannelCatalogPageView, utf8ByteLength } from "@xmatrix/protocol";
+  type ChannelCatalogPageView,
+} from "@xmatrix/protocol";
+import { commandFields } from "./command-fields.js";
 import { DatabaseContractError } from "./errors.js";
 import { ControlError } from "./control-error.js";
 import { messagePreviewColumnsSql, readMessagePreview, type MessagePreview } from "./message-preview.js";
@@ -169,13 +171,7 @@ interface CatalogResolveEnvelope extends QueryResultRow {
   resolved_rows: CatalogResolveRow[];
 }
 
-function bounded(value: unknown, field: string, maximum = 300): string {
-  const result = typeof value === "string" ? value.trim() : "";
-  if (!result || utf8ByteLength(result) > maximum) {
-    throw new DatabaseContractError(`${field} is invalid`);
-  }
-  return result;
-}
+const { text: bounded } = commandFields((field) => new DatabaseContractError(`${field} is invalid`));
 
 const UUID_MAX = (1n << 128n) - 1n;
 const BASE36_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz";
@@ -439,11 +435,12 @@ const HEAD_IS_PREVIEW_SQL = `(head.message_id IS NOT NULL AND head.message_kind 
   AND ${notNornAskSql("head")})`;
 const PREVIEW_FALLBACK_JOIN = `LEFT JOIN LATERAL (
   SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-  WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+  WHERE head.message_id IS NOT NULL AND NOT ${HEAD_IS_PREVIEW_SQL}
+    AND message.space_id=channel.space_id AND message.channel_id=channel.channel_id
     AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
     AND ${notNornAskSql("message")}
   ORDER BY message.timeline_sequence DESC LIMIT 1
-) preview_fallback ON head.message_id IS NOT NULL AND NOT ${HEAD_IS_PREVIEW_SQL}`;
+) preview_fallback ON TRUE`;
 const HEAD_MESSAGE_FIELDS = `
   COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
     WHERE counter.space_id=channel.space_id AND counter.channel_id=channel.channel_id),0)
@@ -671,7 +668,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v18`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v19`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -902,7 +899,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v18",
+        name: "channel_catalog_resolve_v19",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,

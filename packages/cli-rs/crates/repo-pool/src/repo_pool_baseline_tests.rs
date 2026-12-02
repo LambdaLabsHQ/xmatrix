@@ -48,7 +48,6 @@ async fn baseline_tracks_actual_fetch_tip_and_avoids_false_rewrite_notices() {
             .history_rewritten,
         None
     );
-    cleanup_test_dirs(&[&base, &remote, &path]);
 }
 
 #[tokio::test]
@@ -144,7 +143,6 @@ async fn retained_baseline_uses_recorded_base_preserves_work_and_warns_once() {
     assert_eq!(unknown.relationship, Some(BaseRelationship::Unknown));
     assert!(unknown.notice_key.is_none() && !unknown.warn_agent);
     assert_eq!(rev(&resumed.worktree_path, "HEAD"), head);
-    cleanup_test_dirs(&[&base, &remote, &pools]);
 }
 
 #[tokio::test]
@@ -169,5 +167,4 @@ async fn ancestry_missing_objects_and_shallow_history_are_unknown() {
         ],
     );
     assert_eq!(proven_ancestor(&shallow, &oid, &oid).await, None);
-    cleanup_test_dirs(&[&base, &remote, &shallow]);
 }

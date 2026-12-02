@@ -25,3 +25,4 @@ libc = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+xmatrix-test-support = { path = "../test-support" }

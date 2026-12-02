@@ -285,9 +285,7 @@ async fn reclaim(paths: &[String], live_cwds: &HashSet<PathBuf>) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
-    include!("../../core/tests/support/fs_cleanup.rs");
-
-    use crate::test_support::{git_available, run_git, seed_remote, unique_temp_dir};
+    use xmatrix_test_support::{TempDir, git};
 
     #[test]
     fn reported_git_failures_carry_no_credentials() {
@@ -304,32 +302,31 @@ mod tests {
 
     #[test]
     fn disk_usage_counts_nested_files() {
-        let dir = unique_temp_dir("disk-usage");
+        let dir = TempDir::new("disk-usage");
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::write(dir.join("a/b/file"), vec![1u8; 64 * 1024]).unwrap();
         let size = disk_usage(&dir, Instant::now() + Duration::from_secs(30)).unwrap();
         assert!(size >= 64 * 1024, "{size}");
-        cleanup_test_dirs(&[&dir]);
     }
 
     #[tokio::test]
     async fn reclaim_acts_only_on_listed_foreign_trees_it_was_asked_for() {
-        if !git_available() {
+        if !git::available() {
             return;
         }
-        let dir = unique_temp_dir("worktree-action-reclaim");
+        let dir = TempDir::new("worktree-action-reclaim");
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let remote = dir.join("remote.git");
         std::fs::create_dir_all(&remote).unwrap();
-        seed_remote(&remote, &repo);
+        git::seed_remote(&remote, &repo);
         let chosen = dir.join("chosen");
         let other = dir.join("other");
-        run_git(
+        git::run(
             &repo,
             &["worktree", "add", "--detach", chosen.to_str().unwrap()],
         );
-        run_git(
+        git::run(
             &repo,
             &["worktree", "add", "--detach", other.to_str().unwrap()],
         );
@@ -347,7 +344,6 @@ mod tests {
         assert!(other.exists(), "a tree nobody asked for stays");
         let kept = result["kept"].as_array().unwrap();
         assert!(kept.iter().any(|entry| entry["path"] == "/nowhere/at/all"));
-        cleanup_test_dirs(&[&dir]);
     }
 
     /// The path as `git worktree list` reports it, which is what a listing hands the owner.

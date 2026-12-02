@@ -154,6 +154,7 @@ export type OutgoingMessage = {
   /** Files sent still uploading; the message is appended once they land (sent-upload.ts). */
   uploads?: SentUpload[];
   replyToMessageId?: string;
+  underMessageId?: string;
   replyTo?: TimelineItem["replyTo"];
   appMentions: ReturnType<typeof parseAppMentions>;
   /** Caller metadata: the page beside the extension's side panel when it was written there (browser-page.ts). */

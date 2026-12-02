@@ -898,56 +898,6 @@ fn windows_daemon_launcher_matches(bytes: &[u8]) -> bool {
     })
 }
 
-pub fn windows_daemon_ping_path(install_path: &Path) -> PathBuf {
-    windows_daemon_root_dir(install_path)
-        .join("ping")
-        .join("xmatrix.exe")
-}
-
-pub fn windows_daemon_pong_path(install_path: &Path) -> PathBuf {
-    windows_daemon_root_dir(install_path)
-        .join("pong")
-        .join("xmatrix.exe")
-}
-
-pub fn windows_next_daemon_slot_path(install_path: &Path) -> PathBuf {
-    let ping = windows_daemon_ping_path(install_path);
-    let pong = windows_daemon_pong_path(install_path);
-
-    if paths_equal_relaxed(install_path, &ping) {
-        pong
-    } else {
-        ping
-    }
-}
-
-fn windows_cli_root_dir(install_path: &Path) -> PathBuf {
-    windows_slot_root_dir(install_path, "xmatrix-cli")
-}
-
-pub fn windows_cli_ping_path(install_path: &Path) -> PathBuf {
-    windows_cli_root_dir(install_path)
-        .join("ping")
-        .join("xmatrix.exe")
-}
-
-pub fn windows_cli_pong_path(install_path: &Path) -> PathBuf {
-    windows_cli_root_dir(install_path)
-        .join("pong")
-        .join("xmatrix.exe")
-}
-
-pub fn windows_next_cli_slot_path(install_path: &Path) -> PathBuf {
-    let ping = windows_cli_ping_path(install_path);
-    let pong = windows_cli_pong_path(install_path);
-
-    if paths_equal_relaxed(install_path, &ping) {
-        pong
-    } else {
-        ping
-    }
-}
-
 fn paths_equal_relaxed(left: &Path, right: &Path) -> bool {
     left.to_string_lossy()
         .replace('\\', "/")
@@ -1355,7 +1305,11 @@ pub fn maybe_run_update_handoff_from_env() -> Option<error::Result<()>> {
 
     #[cfg(not(windows))]
     {
-        if xmatrix_cli_core::run_env::var(UNIX_UPDATE_HANDOFF_ENV).ok().as_deref() != Some("1") {
+        if xmatrix_cli_core::run_env::var(UNIX_UPDATE_HANDOFF_ENV)
+            .ok()
+            .as_deref()
+            != Some("1")
+        {
             return None;
         }
         Some(run_unix_update_handoff())
@@ -1761,9 +1715,11 @@ fn restart_unix_daemon(
                 let uid = unsafe { libc::getuid() };
                 let domain = format!("gui/{uid}");
                 let service = format!("{domain}/sh.xmatrix.daemon");
-                let home = xmatrix_cli_core::run_env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-                    CliError::Launch("HOME is unavailable for launchd user service".into())
-                })?;
+                let home = xmatrix_cli_core::run_env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .ok_or_else(|| {
+                        CliError::Launch("HOME is unavailable for launchd user service".into())
+                    })?;
                 let plist_path = home.join("Library/LaunchAgents/sh.xmatrix.daemon.plist");
                 let _ = std::process::Command::new("launchctl")
                     .args(["bootout", &service])
@@ -2762,13 +2718,12 @@ mod tests {
         is_safe_windows_daemon_generation_name, latest_release_manifest_version,
         observe_update_handoff_child, reconcile_windows_daemon_generations,
         reconcile_windows_daemon_launcher_if_installed, release_version_cmp,
-        release_version_is_newer, update_hint_lines, update_installs, windows_cli_ping_path,
-        windows_cli_pong_path, windows_daemon_generation_path, windows_daemon_launcher_matches,
+        release_version_is_newer, update_hint_lines, update_installs,
+        windows_daemon_generation_path, windows_daemon_launcher_matches,
         windows_daemon_launcher_path, windows_daemon_launcher_reconciliation_ps,
-        windows_daemon_ping_path, windows_daemon_pong_path, windows_host_cli_path,
-        windows_host_cli_path_with_default, windows_next_cli_slot_path,
-        windows_next_daemon_slot_path, windows_update_handoff_creation_flags,
-        windows_update_handoff_schedule_ps, windows_update_handoff_script,
+        windows_host_cli_path, windows_host_cli_path_with_default,
+        windows_update_handoff_creation_flags, windows_update_handoff_schedule_ps,
+        windows_update_handoff_script,
     };
     use std::path::PathBuf;
 
@@ -3473,49 +3428,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_daemon_slots_live_under_shared_install_dir() {
-        let install_path = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
-
-        assert_eq!(
-            windows_daemon_ping_path(&install_path),
-            PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/ping/xmatrix.exe")
-        );
-        assert_eq!(
-            windows_daemon_pong_path(&install_path),
-            PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/pong/xmatrix.exe")
-        );
-    }
-
-    #[test]
-    fn windows_daemon_update_alternates_ping_pong_slots() {
-        let shared = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
-        let ping = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/ping/xmatrix.exe");
-        let pong = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/pong/xmatrix.exe");
-
-        assert_eq!(windows_next_daemon_slot_path(&shared), ping);
-        assert_eq!(windows_next_daemon_slot_path(&ping), pong);
-        assert_eq!(windows_next_daemon_slot_path(&pong), ping);
-    }
-
-    #[test]
-    fn windows_daemon_update_recovers_from_version_slot_paths() {
-        let versioned =
-            PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/versions/0.11.14/xmatrix.exe");
-        let nested = PathBuf::from(
-            "C:/Users/Daniel/.local/bin/xmatrix-daemon/ping/xmatrix-daemon/versions/0.11.5/xmatrix.exe",
-        );
-        let ping = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/ping/xmatrix.exe");
-        let pong = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/pong/xmatrix.exe");
-
-        assert_eq!(windows_daemon_ping_path(&versioned), ping);
-        assert_eq!(windows_daemon_pong_path(&versioned), pong);
-        assert_eq!(windows_next_daemon_slot_path(&versioned), ping);
-        assert_eq!(windows_daemon_ping_path(&nested), ping);
-        assert_eq!(windows_daemon_pong_path(&nested), pong);
-        assert_eq!(windows_next_daemon_slot_path(&nested), ping);
-    }
-
-    #[test]
     fn windows_daemon_task_path_resolution_supports_hidden_launcher() {
         assert!(WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS.contains("WorkingDirectory"));
         assert!(WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS.contains("wscript.exe"));
@@ -3685,37 +3597,6 @@ mod tests {
         assert!(script.contains("$receipt.watchdog = [bool]$script:daemonWatchdogActive"));
         assert!(script.contains(WATCHDOG_RESTART_ABSENT));
         assert!(script.contains("New-ScheduledTaskTrigger -AtLogOn -User $currentUser"));
-    }
-
-    #[test]
-    fn windows_live_cli_update_alternates_ping_pong_slots() {
-        let shared = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
-        let ping = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-cli/ping/xmatrix.exe");
-        let pong = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-cli/pong/xmatrix.exe");
-
-        assert_eq!(windows_cli_ping_path(&shared), ping);
-        assert_eq!(windows_cli_pong_path(&shared), pong);
-        assert_eq!(windows_next_cli_slot_path(&shared), ping);
-        assert_eq!(windows_next_cli_slot_path(&ping), pong);
-        assert_eq!(windows_next_cli_slot_path(&pong), ping);
-    }
-
-    #[test]
-    fn windows_live_cli_update_recovers_from_nested_slot_paths() {
-        let versioned =
-            PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-cli/versions/0.11.14/xmatrix.exe");
-        let nested = PathBuf::from(
-            "C:/Users/Daniel/.local/bin/xmatrix-cli/ping/xmatrix-cli/versions/0.11.5/xmatrix.exe",
-        );
-        let ping = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-cli/ping/xmatrix.exe");
-        let pong = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-cli/pong/xmatrix.exe");
-
-        assert_eq!(windows_cli_ping_path(&versioned), ping);
-        assert_eq!(windows_cli_pong_path(&versioned), pong);
-        assert_eq!(windows_next_cli_slot_path(&versioned), ping);
-        assert_eq!(windows_cli_ping_path(&nested), ping);
-        assert_eq!(windows_cli_pong_path(&nested), pong);
-        assert_eq!(windows_next_cli_slot_path(&nested), ping);
     }
 
     #[test]
