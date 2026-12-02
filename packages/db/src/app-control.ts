@@ -1045,13 +1045,21 @@ export class PostgresAppRepository {
     const relationId = existing[0] ? String(existing[0].relation_id)
       : `${connectionId}:${channelId}:${sourceKind}:${sourceRef}`;
     if (relationId.length > 300) throw new AppControlError("invalid_app_request", 400, "relation identity is too large");
+    const preservedSubscribers = (sourceKind === "issue" || sourceKind === "workflow_run") &&
+      Array.isArray(existing[0]?.features_json)
+      ? (existing[0]!.features_json as unknown[]).filter((item): item is string =>
+        typeof item === "string" && item.startsWith("subscriber:"))
+      : [];
+    const mergedFeatures = preservedSubscribers.length > 0
+      ? Array.from(new Set([...features, ...preservedSubscribers])).sort().slice(0, 200)
+      : features;
     const version = Number(existing[0]?.version ?? 0) + 1;
     await tx.query({ name: "app_relation_upsert_v1", text: `INSERT INTO data.app_source_relations
       (relation_id,connection_id,space_id,channel_id,source_kind,source_ref,features_json,version,
        created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11)
       ON CONFLICT (relation_id) DO UPDATE SET features_json=EXCLUDED.features_json,
         version=data.app_source_relations.version+1,updated_at=EXCLUDED.updated_at`, values: [relationId,
-      connectionId, current.space_id, channelId, sourceKind, sourceRef, JSON.stringify(features), version,
+      connectionId, current.space_id, channelId, sourceKind, sourceRef, JSON.stringify(mergedFeatures), version,
       existing[0]?.created_by ?? actor.id, existing[0]?.created_at ?? at, at], maxRows: 0 });
     const updated = await tx.query<QueryResultRow>({ name: "app_relation_updated_v1",
       text: "SELECT * FROM data.app_source_relations WHERE relation_id=$1 LIMIT 1",

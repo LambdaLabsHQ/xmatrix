@@ -2,8 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  formatGitHubPullRequestStatusBody,
   formatGitHubWorkflowRunFact,
+  GITHUB_PULL_REQUEST_FACT_METADATA_KEY,
   GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY,
+  githubCommitRunBlockMessageId,
+  githubPullRequestBlockMessageId,
+  githubPullRequestFactOf,
+  githubStandaloneRunBlockMessageId,
   githubWorkflowRunFactOf,
   parseLegacyGitHubWorkflowRunBody,
 } from "../dist/index.js";
@@ -80,4 +86,75 @@ test("malformed workflow run metadata and non-GitHub URLs are rejected", () => {
     }),
     undefined,
   );
+});
+
+test("in-place PR status and grouped workflow run facts round-trip and format deterministically", () => {
+  const prFact = {
+    repository: "LambdaLabsHQ/xmatrix",
+    number: 2447,
+    url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2447",
+    event: "status",
+    state: "ci_failed",
+    title: "Visible interrupt & model switch",
+    reviewState: "pending_review",
+    latestCi: {
+      sha: "332e7e3",
+      state: "failed",
+      failed: [{ name: "hub (5/8)", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/1/job/2" }],
+      more: 1,
+    },
+    lastAlertedCiSha: "332e7e3",
+    lastCiState: "failed",
+  };
+  assert.deepEqual(githubPullRequestFactOf({ [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: prFact }), prFact);
+  const prBody = formatGitHubPullRequestStatusBody(prFact);
+  assert.match(prBody, /\[LambdaLabsHQ\/xmatrix#2447\]\(https:\/\/github\.com\/LambdaLabsHQ\/xmatrix\/pull\/2447\) Visible interrupt & model switch · CI 红/);
+  assert.match(prBody, /CI \(332e7e3\): 失败: \[hub \(5\/8\)\]\(https:\/\/github\.com\/LambdaLabsHQ\/xmatrix\/actions\/runs\/1\/job\/2\), and 1 more/);
+  assert.equal(
+    githubPullRequestBlockMessageId("LambdaLabsHQ/xmatrix", 2447, "chan-1"),
+    "app:github:pr:lambdalabshq/xmatrix#2447:chan-1",
+  );
+
+  const groupFact = {
+    kind: "group",
+    repository: "LambdaLabsHQ/xmatrix",
+    commitSha: "628cb53",
+    state: "passed",
+    runs: [
+      {
+        runId: 100,
+        attempt: 1,
+        name: "Production Release Intent beta hub at 628cb53",
+        number: 2272,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/100",
+        status: "passed",
+        verdict: "passed",
+      },
+      {
+        runId: 101,
+        name: "Production Release train from 628cb53",
+        number: 4574,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/101",
+        status: "handed_off",
+        replacedByRunId: 102,
+      },
+      {
+        runId: 102,
+        name: "Production Release train from 628cb53",
+        number: 4575,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/102",
+        status: "passed",
+        verdict: "passed",
+      },
+    ],
+  };
+  assert.deepEqual(githubWorkflowRunFactOf({ [GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]: groupFact }), groupFact);
+  const groupBody = formatGitHubWorkflowRunFact(groupFact);
+  assert.match(groupBody, /提交 `628cb53`（LambdaLabsHQ\/xmatrix）· 已通过/);
+  assert.match(groupBody, /已取消（由 #102 接替）/);
+  assert.equal(
+    githubCommitRunBlockMessageId("LambdaLabsHQ/xmatrix", "628cb5335598", "chan-1"),
+    "app:github:commit:lambdalabshq/xmatrix@628cb53:chan-1",
+  );
+  assert.equal(githubStandaloneRunBlockMessageId(42, "chan-1"), "app:github:run:42:chan-1");
 });

@@ -52,6 +52,7 @@ export function timelineItemPullRequest(item: TimelineItem): PullRequestRef | un
   const fact = timelineItemGitHubFact(item);
   if (!fact) return undefined;
   switch (fact.event) {
+    case "status":
     case "subscribed":
     case "ci_passed":
     case "ci_failed":

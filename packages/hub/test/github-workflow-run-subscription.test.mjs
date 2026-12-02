@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 
 import {
   githubWorkflowRunSourceRef,
@@ -11,17 +12,19 @@ import {
 import { dispatchProductGitHubWebhook } from "../src/product-github-webhook-authority-adapter.ts";
 
 /**
- * A conversation follows one workflow run instead of an Agent polling GitHub:
- * the run's verdict arrives once, when it completes, and ends the relation.
+ * A conversation follows workflow runs in place: commit-bound runs share one
+ * block by commit SHA, standalone runs keep their own block, cancelled runs
+ * hand off inside the same block, and failures also post one alert reply.
  */
 
-const base = { installation: { id: 42 }, repository: { name: "app", owner: { login: "acme" }, private: true } };
+const base = { installation: { id: 42 }, repository: { name: "app", owner: { login: "acme" }, private: true, default_branch: "main" } };
 const runRoute = { relationId: "run-relation", installationId: "42", sourceRef: "github:run:acme/app#901",
   sourceKind: "workflow_run", createdAt: "2026-11-24T21:00:00.000Z", spaceId: "space-1", channelId: "channel-1",
   connectionId: "connection-1", authorityRootUserId: "user-1", features: ["status"] };
 
 function harness(routes) {
-  const h = { appended: [], woken: [], commands: [] };
+  const { blocks, upserted, upsertFact } = createInMemoryGitHubFactStore();
+  const h = { appended: [], upserted, blocks, woken: [], commands: [] };
   h.dependencies = {
     delegated: async () => true,
     exposure: { channel: async () => ({ id: "channel-1", spaceId: "space-1", mode: "closed" }),
@@ -29,6 +32,7 @@ function harness(routes) {
     resolveRoutes: async (_env, installationId, sourceRefs, feature) => routes.filter((route) =>
       installationId === "42" && sourceRefs.includes(route.sourceRef) && route.features.includes(feature)),
     append: async (_env, channelId, input) => (h.appended.push({ channelId, ...input }), { ok: true }),
+    upsertFact,
     checkVerdict: async () => assert.fail("a workflow run reads no check verdict"),
     wake: async (_env, input) => void h.woken.push(input),
     command: async (_env, kind, input) => void h.commands.push({ kind, input }),
@@ -56,38 +60,45 @@ test("a workflow run is named by its URL", () => {
   assert.equal(githubWorkflowRunSourceRef("Acme/App", 901), "github:run:acme/app#901");
 });
 
-test("a followed run says nothing until it completes, then its verdict once, and stops following", async () => {
+test("a followed run updates its single block in place, posts one alert reply on failure, and stops following on completion", async () => {
   const h = harness([runRoute]);
-  assert.equal((await dispatchProductGitHubWebhook(runEvent("in_progress"), h.dependencies)).delivered, 0);
+  assert.equal((await dispatchProductGitHubWebhook(runEvent("in_progress"), h.dependencies)).delivered, 1);
   assert.equal(h.commands.length, 0, "a run still going keeps its relation");
+  assert.equal(h.woken.length, 0, "non-terminal in_progress update wakes nobody");
+  assert.equal(h.upserted[0].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "running");
+
   assert.equal((await dispatchProductGitHubWebhook(runEvent("completed"), h.dependencies)).delivered, 1);
+  assert.equal(h.upserted[1].mode, "edited", "completion edits the same block in place");
+  assert.equal(h.upserted[1].messageId, "app:github:run:901:channel-1");
+  assert.equal(h.upserted[1].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "failed");
+  assert.equal(h.appended.length, 1, "failure appends one short alert reply under the run block");
+  assert.equal(h.appended[0].residual.replyToMessageId, "app:github:run:901:channel-1");
   assert.equal(h.appended[0].body,
     "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app failed.");
-  assert.deepEqual(h.appended[0].residual, { appMetadata: { xmatrixGitHubWorkflowRun: {
-    kind: "completed", repository: "acme/app",
-    run: { name: "Release cli", number: 88, url: "https://github.com/acme/app/actions/runs/901" },
-    verdict: "failed",
-  } } });
-  assert.equal(h.appended[0].appAuthorId, "github");
-  assert.equal(h.woken[0].sourceMessageId, h.appended[0].messageId, "the verdict wakes the waiting Agent");
+  assert.equal(h.woken[0].sourceMessageId, h.appended[0].messageId, "failure alert wakes the waiting Agent");
   assert.deepEqual(h.commands.map(({ kind, input }) => [kind, input.relationId, input.principal.id]),
     [["remove-relation", "run-relation", "user-1"]]);
+
   await dispatchProductGitHubWebhook({ ...runEvent("completed"), delivery: "d-again" }, h.dependencies);
-  assert.equal(h.appended[1].messageId, h.appended[0].messageId, "a redelivered verdict is the same message");
+  assert.equal(h.appended.length, 1, "redelivered failure for the same attempt does not append a duplicate alert");
 });
 
-test("each attempt of a re-run run says its own verdict", async () => {
+test("re-running a failed run updates the same block in place and clears failure when attempt 2 passes", async () => {
   const h = harness([runRoute]);
   await dispatchProductGitHubWebhook(runEvent("completed"), h.dependencies);
+  assert.equal(h.appended.length, 1);
   await dispatchProductGitHubWebhook({ ...runEvent("completed", { run_attempt: 2, conclusion: "success" }), delivery: "d-2" },
     h.dependencies);
-  assert.notEqual(h.appended[1].messageId, h.appended[0].messageId, "a re-run's verdict is not the first one again");
-  assert.equal(h.appended[1].messageId, "app:github:run:901:channel-1:a2");
-  assert.equal(h.woken[1].sourceMessageId, h.appended[1].messageId, "and it wakes whoever follows the run now");
+  assert.equal(h.upserted[1].messageId, "app:github:run:901:channel-1");
+  assert.equal(h.upserted[1].mode, "edited");
+  assert.equal(h.upserted[1].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "passed");
+  assert.equal(h.appended.length, 1, "passing attempt 2 edits in place without appending a new row");
+  assert.equal(h.woken[1].sourceMessageId, "app:github:run:901:channel-1");
 });
 
-test("a cancelled run that a later run replaced hands its followers to that run", async () => {
-  const h = harness([runRoute]);
+test("a cancelled run hands off to its replacement inside the same block and carries subscriber + block identity", async () => {
+  const subscribedRoute = { ...runRoute, features: ["status", "subscriber:inst-release-1"] };
+  const h = harness([subscribedRoute]);
   const asked = [];
   h.dependencies.successor = async (_env, input) => (asked.push(input), { id: 905, status: "queued", conclusion: "",
     name: "Production Release train from 6507b9f25e46e9571f9d6db6d7c395dc9852aa1c", runNumber: 90,
@@ -96,39 +107,35 @@ test("a cancelled run that a later run replaced hands its followers to that run"
     h.dependencies);
   assert.deepEqual(asked.map(({ spaceId, actorUserId, owner, repo }) => [spaceId, actorUserId, owner, repo]),
     [["space-1", "user-1", "acme", "app"]]);
-  assert.equal(h.appended[0].body, "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app " +
-    "was cancelled; [Production Release train from 6507b9f #90](https://github.com/acme/app/actions/runs/905) took its place, " +
-    "and this conversation follows it now.");
-  assert.deepEqual(h.appended[0].residual, { appMetadata: { xmatrixGitHubWorkflowRun: {
-    kind: "handed_off", repository: "acme/app",
-    run: { name: "Release cli", number: 88, url: "https://github.com/acme/app/actions/runs/901" },
-    replacedBy: { name: "Production Release train from 6507b9f", number: 90, url: "https://github.com/acme/app/actions/runs/905" },
-  } } });
+  const fact = h.upserted[0].outcome.appMetadata.xmatrixGitHubWorkflowRun;
+  assert.equal(fact.kind, "group");
+  assert.equal(fact.state, "running");
+  assert.equal(fact.runs[0].status, "handed_off");
+  assert.equal(fact.runs[0].replacedByRunId, 905);
+  assert.equal(fact.runs[1].runId, 905);
+  assert.equal(fact.runs[1].status, "running");
+  assert.equal(fact.runs[1].name, "Production Release train from 6507b9f");
   assert.deepEqual(h.commands.map(({ kind, input }) => [kind, input.sourceRef ?? input.relationId]),
-    [["put-relation", "github:run:acme/app#905"], ["remove-relation", "run-relation"]],
-    "the conversation follows the new run before it stops following the old one");
-  assert.equal(h.woken.length, 1, "the hand-over is said, and wakes whoever waited");
+    [["put-relation", "github:run:acme/app#905"], ["remove-relation", "run-relation"]]);
+  assert.ok(h.commands[0].input.features.includes("subscriber:inst-release-1"), "carries subscriber to successor");
+  assert.ok(h.commands[0].input.features.includes("block:app:github:run:901:channel-1"), "carries block id to successor");
+  assert.equal(h.woken.length, 0, "cancelled run with running successor is non-terminal and wakes nobody yet");
 
-  // A replacement that already finished is said with its verdict, and nothing more is followed.
-  const done = harness([runRoute]);
+  // A replacement that already finished settles the block immediately and wakes its subscriber.
+  const done = harness([subscribedRoute]);
   done.dependencies.successor = async () => ({ id: 905, status: "completed", conclusion: "success", name: "Release cli",
     runNumber: 90, url: "https://github.com/acme/app/actions/runs/905" });
   await dispatchProductGitHubWebhook(runEvent("completed", { conclusion: "cancelled" }), done.dependencies);
-  assert.match(done.appended[0].body, /took its place and passed\.$/u);
-  assert.deepEqual(done.appended[0].residual, { appMetadata: { xmatrixGitHubWorkflowRun: {
-    kind: "replaced_and_completed", repository: "acme/app",
-    run: { name: "Release cli", number: 88, url: "https://github.com/acme/app/actions/runs/901" },
-    replacedBy: { name: "Release cli", number: 90, url: "https://github.com/acme/app/actions/runs/905" },
-    verdict: "passed",
-  } } });
+  assert.equal(done.upserted[0].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "passed");
   assert.deepEqual(done.commands.map(({ kind }) => kind), ["remove-relation"]);
+  assert.equal(done.woken.length, 1);
+  assert.equal(done.woken[0].targetInstanceId, "inst-release-1");
 
-  // No replacement, or none readable: the run says it was cancelled, as before.
+  // No replacement, or none readable: block ends in cancelled state.
   const alone = harness([runRoute]);
   alone.dependencies.successor = async () => { throw new Error("github_api_403"); };
   await dispatchProductGitHubWebhook(runEvent("completed", { conclusion: "cancelled" }), alone.dependencies);
-  assert.equal(alone.appended[0].body,
-    "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app cancelled.");
+  assert.equal(alone.upserted[0].outcome.appMetadata.xmatrixGitHubWorkflowRun.state, "cancelled");
 });
 
 test("the run that replaced a cancelled one is the first later run of its workflow that went on", () => {
@@ -138,27 +145,49 @@ test("the run that replaced a cancelled one is the first later run of its workfl
   assert.equal(githubWorkflowRunSuccessor([run(900, "in_progress")], 901), undefined);
 });
 
-test("a run named by its commit names it by seven characters", async () => {
-  const h = harness([runRoute]);
-  await dispatchProductGitHubWebhook(runEvent("completed",
-    { display_title: "Production Release train from 5a840e2bf410162ca7f91cf8a833af805960effe", conclusion: "success" }),
-  h.dependencies);
-  assert.equal(h.appended[0].body,
-    "Workflow run [Production Release train from 5a840e2 #88](https://github.com/acme/app/actions/runs/901) in acme/app passed.");
+test("commit-bound runs share one block by 7-char commit SHA without workflow name allowlists", async () => {
+  const sha = "5a840e2bf410162ca7f91cf8a833af805960effe";
+  const r1 = { ...runRoute, relationId: "r1", sourceRef: "github:run:acme/app#901" };
+  const r2 = { ...runRoute, relationId: "r2", sourceRef: "github:run:acme/app#902" };
+  const h = harness([r1, r2]);
+  await dispatchProductGitHubWebhook(runEvent("completed", {
+    id: 901,
+    event: "workflow_dispatch",
+    head_branch: "main",
+    head_sha: sha,
+    display_title: `Production Release Intent beta hub at ${sha}`,
+    conclusion: "success",
+  }), h.dependencies);
+  await dispatchProductGitHubWebhook(runEvent("completed", {
+    id: 902,
+    event: "workflow_dispatch",
+    head_branch: "main",
+    head_sha: sha,
+    display_title: `Production Release train from ${sha}`,
+    conclusion: "success",
+  }), h.dependencies);
+  assert.equal(h.blocks.size, 1, "both commit-bound runs share one commit block");
+  assert.equal(h.upserted[0].messageId, "app:github:commit:acme/app@5a840e2:channel-1");
+  assert.equal(h.upserted[1].messageId, "app:github:commit:acme/app@5a840e2:channel-1");
+  assert.equal(h.upserted[1].mode, "edited");
+  const fact = h.upserted[1].outcome.appMetadata.xmatrixGitHubWorkflowRun;
+  assert.equal(fact.commitSha, "5a840e2");
+  assert.equal(fact.runs.length, 2);
+  assert.match(h.upserted[1].outcome.body, /提交 `5a840e2`/u);
 });
 
 test("another run of the repository reaches no run subscription", async () => {
   const h = harness([runRoute]);
   const other = runEvent("completed", { id: 902 });
   assert.equal((await dispatchProductGitHubWebhook(other, h.dependencies)).delivered, 0);
-  assert.equal(h.appended.length + h.commands.length, 0);
+  assert.equal(h.upserted.length + h.appended.length + h.commands.length, 0);
 });
 
-test("subscribing tells the Agent whether to wait", async () => {
+test("subscribing tells the Agent whether to wait and records subscriber instance id", async () => {
   const commands = [];
   const connection = { id: "connection-1", status: "configured" };
   const subscriber = { spaceId: "space-1", channelId: "channel-1", ownerUserId: "user-1", commandId: "c-1",
-    url: "https://github.com/acme/app/actions/runs/901" };
+    subscriberInstanceId: "channel-1:8", url: "https://github.com/acme/app/actions/runs/901" };
   const dependencies = (run, reach = true) => ({
     findConnection: async () => connection,
     installationFor: async () => { if (!reach) throw new Error("github_installation_missing"); },
@@ -171,12 +200,11 @@ test("subscribing tells the Agent whether to wait", async () => {
     repository: "acme/app", runId: 901, subscription: "subscribed", name: "Release cli",
     url: "https://github.com/acme/app/actions/runs/901" });
   assert.deepEqual(commands.map(({ kind, input }) => [kind, input.sourceKind, input.sourceRef, input.features]),
-    [["put-relation", "workflow_run", "github:run:acme/app#901", ["status"]]]);
+    [["put-relation", "workflow_run", "github:run:acme/app#901", ["status", "subscriber:channel-1:8"]]]);
   const done = await subscribeRunToWorkflowRun({}, subscriber,
     dependencies({ ...running, status: "completed", conclusion: "success" }));
   assert.equal(done.subscription, "completed");
   assert.equal(done.conclusion, "success");
   assert.equal((await subscribeRunToWorkflowRun({}, subscriber, dependencies(running, false))).subscription,
     "unreachable");
-  assert.equal(commands.length, 1, "a finished or unreachable run is not followed");
 });
