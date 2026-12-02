@@ -59,8 +59,9 @@ runs:
         pnpm_prefix="$RUNNER_TEMP/xmatrix-pnpm-11.3.0"
         log=$(mktemp)
         trap 'rm -f "$log"' EXIT
-        # npm can surface a tarball ECONNRESET without retrying it. Keep one
-        # retry budget around this pinned bootstrap, before PNPM is available.
+        # npm can surface a tarball ECONNRESET or an idle timeout without
+        # retrying it. Keep one retry budget around this pinned bootstrap,
+        # before PNPM is available.
         for attempt in 1 2 3; do
           if npm install --global --prefix "$pnpm_prefix" --no-audit --no-fund \
               --color=false --fetch-retries=0 --fetch-timeout=60000 pnpm@11.3.0 2>&1 | tee "$log"; then
@@ -69,7 +70,7 @@ runs:
             status=$?
           fi
           if [ "$attempt" -eq 3 ] || ! grep -Eq \
-              '^npm (error|ERR!) code (ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|E408|E429|E500|E502|E503|E504)[[:space:]]*$' "$log"; then
+              '^npm (error|ERR!) code (ECONNRESET|EIDLETIMEOUT|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|E408|E429|E500|E502|E503|E504)[[:space:]]*$' "$log"; then
             exit "$status"
           fi
           echo "Transient npm bootstrap failure; retry $attempt/2 in $((attempt * 2)) seconds." >&2
@@ -162,7 +163,7 @@ runs:
             status=$?
           fi
           if [ "$attempt" -eq 3 ] || ! grep -Eq \
-              'HTTPError: Response code (408|429|500|502|503|504)|ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH' "$log"; then
+              'HTTPError: Response code (408|429|500|502|503|504)|ECONNRESET|EIDLETIMEOUT|ETIMEDOUT|ESOCKETTIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH' "$log"; then
             exit "$status"
           fi
           echo "Transient dependency install failure; retry $attempt/2 in $((attempt * 5)) seconds." >&2
