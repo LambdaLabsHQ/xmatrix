@@ -50,6 +50,7 @@ async function selectFrom(text: Locator, start: string) {
 // text the conversation was entered with, hiding what was typed since; the next key then saved over it.
 test("a draft is still in its composer after New conversation is opened and left", async ({ page }) => {
   await openGeneral(page);
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await composerOf(page).click();
   await page.keyboard.type("unsent words");
   await expectDraft(composerOf(page), "unsent words");
@@ -72,6 +73,7 @@ test("a draft is still in its composer after New conversation is opened and left
 // A line the person wrote as a quotation is theirs: the passage quoted under it is a block of its own.
 test("a quoted passage does not take in a quoted line written above it", async ({ page }) => {
   await openGeneral(page);
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await composerOf(page).click();
   await page.keyboard.type("> my own note");
   await selectFrom(page.locator("[data-message-body='m-passage']"), "The relay");

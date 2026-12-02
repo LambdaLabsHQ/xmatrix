@@ -89,6 +89,7 @@ test("a quote's remove button follows edits before the quote", async ({ page }) 
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, [{ messageId: "quote-source", channelId: E2E_CHANNEL.id,
     sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body: "Quoted words." }]);
   const text = page.locator('[data-message-body="quote-source"]');
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const composer = page.locator(".composer-textarea").first();
   await composer.click();
   await page.keyboard.type("Intro");
@@ -242,6 +243,7 @@ test("a quote never replays across channels after composer remount or undo", asy
 
   const text = page.locator("[data-message-body='m-quote-leak']");
   await expect(text).toBeVisible();
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const composer = page.locator(".composer-textarea").first();
   // Focus the empty composer first so the empty-paste anchor (\u200B) is active before quoting.
   await composer.click();
@@ -277,6 +279,9 @@ test("a quote never replays across channels after composer remount or undo", asy
   await page.locator(`[data-channel-row-id="${E2E_CHANNEL.id}"]`).click();
   await expect(page).toHaveURL(new RegExp(`--${E2E_CHANNEL.id}$`, "u"));
   await expect(page.getByTestId("composer-quote")).toHaveCount(0);
+  const returnTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
+  await expect(returnTrigger).toBeVisible();
+  await returnTrigger.click();
   await expectDraft(page.locator(".composer-textarea").first(), /^\u200B?$/u);
 });
 

@@ -454,6 +454,8 @@ test.describe("mock-auth app fixture", () => {
       await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
 
       const tailComposerBox = page.locator(".app-message-timeline [data-testid='document-tail-slot'] .app-composer-box");
+      await expect(tailComposerBox).toHaveCount(0);
+      await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
       await expect(tailComposerBox).toBeVisible();
       const paperStyle = await tailComposerBox.evaluate((element) => {
         const style = getComputedStyle(element);

@@ -15,7 +15,8 @@ import type {
 import {
   useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties,
 } from "react";
-import { useStableCallback } from "./workspace-shell-helpers";
+import { flushSync } from "react-dom";
+import { scrollTimelineToBottom, useStableCallback } from "./workspace-shell-helpers";
 import { BrowserReadApprovalDialog } from "./browser-read-approval-dialog";
 import { CompanionHeader } from "./companion-header";
 import { useExtensionCompanion } from "./use-extension-companion";
@@ -59,7 +60,7 @@ import { markStartup, reportStartupTiming, STARTUP_REPORT_SETTLE_MS } from "@/li
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { Loader2, Maximize2, X } from "lucide-react";
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
-import { channelKey } from "@/components/dashboard/composer-draft-algebra";
+import { channelKey, editText } from "@/components/dashboard/composer-draft-algebra";
 import {
   decideSpaceJoinRequest,
   spaceJoinRequestsQueryOptions,
@@ -1127,6 +1128,144 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handoffAgentInstance(...args));
   const sendComposerMessage = useStableCallback((snapshot: Parameters<ComponentProps<typeof Composer>["onSend"]>[0]) =>
     void sendChannelMessage(undefined, snapshot));
+  const [openedDesktopTailChannelId, setOpenedDesktopTailChannelId] = useState<string | null>(null);
+  const [inlineDraftActive, setInlineDraftActive] = useState(false);
+  const desktopTailDraftKey = selectedChannel ? channelKey(selectedChannel.id) : null;
+  const selectedChannelHasDraftContent = useSyncExternalStore(
+    useCallback(
+      (listener) => (desktopTailDraftKey ? composerDraftAtom.subscribeChannel(desktopTailDraftKey, listener) : () => {}),
+      [composerDraftAtom, desktopTailDraftKey],
+    ),
+    () => {
+      if (!desktopTailDraftKey) return false;
+      const draft = composerDraftAtom.read(desktopTailDraftKey);
+      return (
+        draft.text.length > 0 ||
+        draft.attachments.length > 0 ||
+        draft.replyTarget !== null ||
+        draft.discussionQuote !== null
+      );
+    },
+    () => false,
+  );
+  const desktopTailHasHistory = renderableHistory.length > 0 || Boolean(selectedThreadRootContext?.message);
+  const mainDesktopDocumentTailEligible = Boolean(
+    !isMobileViewport &&
+    !companion &&
+    view === "messages" &&
+    selectedChannel &&
+    !showSpaceAgentSetup &&
+    !showSpaceFirstTask,
+  );
+  const mainDesktopTailDraftOpen = Boolean(
+    mainDesktopDocumentTailEligible &&
+    !inlineDraftActive &&
+    (
+      !desktopTailHasHistory ||
+      openedDesktopTailChannelId === selectedChannel?.id ||
+      selectedChannelHasDraftContent
+    ),
+  );
+  const openDesktopTailDraft = useStableCallback((channelId?: string) => {
+    const id = channelId ?? selectedChannel?.id;
+    if (!id) return;
+    flushSync(() => setOpenedDesktopTailChannelId(id));
+    composerDraftAtom.focusChannel(channelKey(id));
+    scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+  });
+  const dismissEmptyDesktopTailDraft = useStableCallback((channelId?: string) => {
+    const id = channelId ?? selectedChannel?.id;
+    if (!id) return;
+    const draft = composerDraftAtom.read(channelKey(id));
+    if (
+      draft.text.length > 0 ||
+      draft.attachments.length > 0 ||
+      draft.replyTarget !== null ||
+      draft.discussionQuote !== null
+    ) {
+      return;
+    }
+    setOpenedDesktopTailChannelId((current) => (current === id ? null : current));
+  });
+  const sendDesktopTailMessage = useStableCallback((snapshot: Parameters<ComponentProps<typeof Composer>["onSend"]>[0]) => {
+    setOpenedDesktopTailChannelId(null);
+    void sendChannelMessage(undefined, snapshot);
+  });
+
+  useEffect(() => {
+    if (
+      !mainDesktopDocumentTailEligible ||
+      !selectedChannel ||
+      !canUseSelectedChannel ||
+      mainDesktopTailDraftOpen ||
+      inlineDraftActive ||
+      workspaceSearchOpen ||
+      Boolean(deletingChannel) ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    const channelId = selectedChannel.id;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest(
+          "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='combobox']",
+        )
+      ) {
+        return;
+      }
+      if (document.querySelector("[role='dialog'], [role='alertdialog']")) return;
+      const isImeStart = event.isComposing || event.key === "Process";
+      const isPrintable = event.key.length === 1 && event.key !== " ";
+      if (!isImeStart && !isPrintable) return;
+      const key = channelKey(channelId);
+      let nextText: string | null = null;
+      if (isPrintable) {
+        event.preventDefault();
+        const updated = composerDraftAtom.updateChannel(
+          key,
+          (draft) => editText(draft, draft.text + event.key),
+          { persist: "debounced" },
+        );
+        nextText = updated.text;
+      }
+      flushSync(() => setOpenedDesktopTailChannelId(channelId));
+      if (nextText !== null) {
+        composerDraftAtom.syncSurfaceAfterInsert(key, {
+          cursor: nextText.length,
+          text: nextText,
+          completion: event.key === "@" || event.key === "/" || event.key === "#" ? "reopen" : "dismiss",
+          focus: true,
+        });
+      } else {
+        composerDraftAtom.focusChannel(key);
+      }
+      scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
+    };
+    const onDragEnter = (event: DragEvent) => {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      setOpenedDesktopTailChannelId(channelId);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("dragenter", onDragEnter);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("dragenter", onDragEnter);
+    };
+  }, [
+    canUseSelectedChannel,
+    composerDraftAtom,
+    deletingChannel,
+    inlineDraftActive,
+    mainDesktopDocumentTailEligible,
+    mainDesktopTailDraftOpen,
+    messagesEndRef,
+    selectedChannel,
+    timelineScrollRef,
+    workspaceSearchOpen,
+  ]);
   const openComposerApps = useStableCallback((spaceId: string) => openAppsForSpace(spaceId));
   const renderDocumentInlineComposer = useCallback(({
     draftIdentity,
@@ -1544,6 +1683,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       {(() => {
       const hasBottomDock = channelHasPendingApprovals || Boolean(spaceAllowance.notice);
       const desktopDocumentTail = !isMobileViewport && !companion && placement === "main" && !showSpaceAgentSetup && !showSpaceFirstTask;
+      const showDesktopTailSlot = Boolean(desktopDocumentTail && mainDesktopTailDraftOpen);
       const renderMainChannelComposer = (documentBlockMode: boolean) => selectedChannel ? (
         <Composer
           documentBlockMode={documentBlockMode}
@@ -1564,11 +1704,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           isJoined={canUseSelectedChannel}
           draftAtom={composerDraftAtom}
           error={historyError}
-          onSend={sendComposerMessage}
+          onSend={documentBlockMode ? sendDesktopTailMessage : sendComposerMessage}
           onEscape={inlinePopover ? () => {
             if (composerDraftAtom.read(channelKey(selectedChannel.id)).text.trim().length === 0) {
               announceEmbedMinimize();
             }
+          } : documentBlockMode && desktopTailHasHistory ? () => {
+            dismissEmptyDesktopTailDraft(selectedChannel.id);
+          } : undefined}
+          onBlurEmpty={documentBlockMode && desktopTailHasHistory ? () => {
+            dismissEmptyDesktopTailDraft(selectedChannel.id);
           } : undefined}
           onOpenAppsForSpace={openComposerApps}
           onEditHarnessProfile={openHarnessProfile}
@@ -1646,7 +1791,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             onOpenPage={openPage}
           />
         ) : undefined}
-        tailSlot={desktopDocumentTail && selectedChannel ? (
+        desktopDocumentFlow={desktopDocumentTail}
+        tailSlot={showDesktopTailSlot && selectedChannel ? (
           <div className="pt-2">
             <div
               data-testid="document-tail-slot"
@@ -1659,6 +1805,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             </div>
           </div>
         ) : undefined}
+        onOpenTailDraft={desktopDocumentTail && selectedChannel ? () => openDesktopTailDraft(selectedChannel.id) : undefined}
+        onInlineDraftOpenChange={desktopDocumentTail ? setInlineDraftActive : undefined}
         onFocusTailComposer={desktopDocumentTail && selectedChannel ? () => {
           composerDraftAtom.focusChannel(channelKey(selectedChannel.id));
         } : undefined}

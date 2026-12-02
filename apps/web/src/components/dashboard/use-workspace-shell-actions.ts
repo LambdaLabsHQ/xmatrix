@@ -1444,7 +1444,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.selectedChannelIdRef.current = channelId;
       setWorkspaceSearchOpen(false);
       if (!messageId && !s.isMobileViewportRef.current) {
-        composerDraftAtom.focusChannel(channelKey(channelId));
+        const existingDraft = composerDraftAtom.read(channelKey(channelId));
+        if (
+          existingDraft.text.length > 0 ||
+          existingDraft.attachments.length > 0 ||
+          existingDraft.replyTarget !== null ||
+          existingDraft.discussionQuote !== null
+        ) {
+          composerDraftAtom.focusChannel(channelKey(channelId));
+        }
       }
       // No eager mark-read here: the timeline reports rendered rows through
       // handleTimelineMessageExposed once the navigation lands, so the cursor

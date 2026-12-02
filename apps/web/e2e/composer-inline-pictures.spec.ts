@@ -16,6 +16,9 @@ async function openComposer(page: Page, history: Parameters<typeof openGeneralCh
   await fixtureJson(page, "picture-ref", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
   await fixtureJson(page, "picture-bytes", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
   await fixtureJson(page, "picture-send", `**/channels/${E2E_CHANNEL.id}/messages`, {}, { method: "POST" });
+  if (history.length > 0) {
+    await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
+  }
   return page.locator(".composer-textarea").first();
 }
 

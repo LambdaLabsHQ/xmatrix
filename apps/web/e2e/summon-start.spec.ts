@@ -80,6 +80,7 @@ test("the composer asks every send to start the Agents it summons", async ({ pag
   await install(page, "hello", {});
   await fixtureJson(page, "composer-send", "**/api/xmatrix/channels/channel-general/messages", {});
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const input = page.locator(".composer-textarea").first();
   const draft = "@claude repo:owner/xmatrix fix the flaky test";
   await input.fill(draft);

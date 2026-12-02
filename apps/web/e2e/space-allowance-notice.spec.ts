@@ -48,6 +48,7 @@ test("a used-up Free Space asks above the composer, clear of the conversation, a
   await expect(notice).toBeInViewport({ ratio: 1 });
   await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
   // Desktop keeps the in-flow tail draft above the docked notice, and pads the timeline clear of the card.
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect.poll(async () => {
     const [composerBox, noticeBox] = await Promise.all([
       page.locator(".app-message-timeline [data-testid='document-tail-slot'] .app-composer-box").first().boundingBox(),

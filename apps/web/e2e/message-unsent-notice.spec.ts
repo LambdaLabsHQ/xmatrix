@@ -32,6 +32,7 @@ async function sendRefused(page: Page, body: string) {
   );
   await fixtureJson(page, "send-refused", SEND_ROUTE, { error: "Channel is read-only" }, { method: "POST", status: 403 });
   await conversationOpened(page);
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const draft = page.locator(".composer-textarea").first();
   await draft.fill(body);
   await draft.press("Enter");

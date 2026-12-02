@@ -315,6 +315,8 @@ type ComposerProps = {
   onEditHarnessProfile?: (harness: string) => void;
   onSend: (snapshot: ComposerSendSnapshot) => void | Promise<void>;
   onEscape?: () => void;
+  /** Called when focus leaves the composer while the draft is completely empty (no text, attachments, or reply target). */
+  onBlurEmpty?: () => void;
   placeholder?: string;
   ariaLabel?: string;
   sendTitle?: string;
@@ -365,6 +367,7 @@ const ComposerVisit = memo(function ComposerVisit({
   onEditHarnessProfile,
   onSend,
   onEscape,
+  onBlurEmpty,
   placeholder,
   ariaLabel,
   sendTitle,
@@ -816,6 +819,10 @@ const ComposerVisit = memo(function ComposerVisit({
         syncCaret: (nextCursor, nextText) => {
           clearEmptyPasteAnchor();
           setCursor(nextCursor);
+          const field = fieldRef.current;
+          if (field && field.value === nextText) {
+            field.setSelectionRange(nextCursor, nextCursor);
+          }
           scheduleTextareaSelection(() => fieldRef.current, nextText, {
             start: nextCursor,
             end: nextCursor,
@@ -1747,6 +1754,25 @@ const ComposerVisit = memo(function ComposerVisit({
     <div
       ref={composerRef}
       data-document-composer={paperBlock ? (inlineBlockMode ? "inline" : "tail") : undefined}
+      onBlur={onBlurEmpty ? (event) => {
+        const nextTarget = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+        if (nextTarget && event.currentTarget.contains(nextTarget)) return;
+        if (nextTarget?.closest("[role='listbox'], [role='menu'], [role='dialog'], [role='alertdialog'], .app-mention-suggestions, [data-testid='composer-reference-suggestions']")) {
+          return;
+        }
+        if (attachmentMenuOpen || composingIme || pendingFileInputPickRef.current) return;
+        const liveDraft = activeChannelKeyRef.current ? activeAtom.read(activeChannelKeyRef.current) : activeDraft;
+        if (
+          liveDraft.text.length > 0 ||
+          liveDraft.attachments.length > 0 ||
+          pendingAttachments.length > 0 ||
+          liveDraft.replyTarget !== null ||
+          liveDraft.discussionQuote !== null
+        ) {
+          return;
+        }
+        onBlurEmpty();
+      } : undefined}
       className={cn(
         compact
           ? "app-thread-composer w-full shrink-0 bg-transparent px-0 pb-0 pt-0"

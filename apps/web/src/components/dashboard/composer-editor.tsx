@@ -645,7 +645,11 @@ function createComposerField(
     setSelectionRange(start: number, end: number) {
       const doc = view.state.doc;
       const selection = TextSelection.create(doc, composerPosOf(doc, start), composerPosOf(doc, end));
-      if (!selection.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(selection).setMeta(EXTERNAL, true));
+      if (!selection.eq(view.state.selection)) {
+        view.dispatch(view.state.tr.setSelection(selection).setMeta(EXTERNAL, true));
+      } else if (document.activeElement === view.dom) {
+        view.focus();
+      }
     },
     // The view's own focus also puts the browser's caret where the state has
     // it; a bare element focus left it where the browser last had it.
