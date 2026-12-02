@@ -1037,7 +1037,9 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     } catch (error) {
       if (error instanceof ChannelActivityInvalid) {
         throw new RuntimeClientOperationError(
-          error.reason === "plan_retired" ? "channel_activity_retired" : "invalid_channel_activity");
+          error.reason === "plan_retired" ? "channel_activity_retired" : "invalid_channel_activity",
+          { reason: error.reason },
+        );
       }
       throw error;
     }
@@ -1335,7 +1337,7 @@ const ACTIVITY_MESSAGE_ID = /^[A-Za-z0-9._-]{1,160}$/u;
 function validatedActivityMessageId(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !ACTIVITY_MESSAGE_ID.test(value)) {
-    throw new RuntimeClientOperationError("invalid_channel_activity");
+    throw new RuntimeClientOperationError("invalid_channel_activity", { reason: "activity_message_id" });
   }
   return value;
 }
