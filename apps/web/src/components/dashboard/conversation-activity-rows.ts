@@ -210,20 +210,61 @@ function connectorReceiptCommandId(item: TimelineItem): string | undefined {
  * whose command is not loaded, was edited or recalled, or that carries a fix for a person to make
  * keeps its row, where its settings card is.
  */
-export function connectorResultsByCommand(timeline: readonly TimelineItem[]): Map<string, TimelineItem[]> {
+function collectConnectorReceipts(timeline: readonly TimelineItem[]): {
+  results: Map<string, TimelineItem[]>;
+  commandsWithFix: Set<string>;
+} {
   const commands = new Set<string>();
   const results = new Map<string, TimelineItem[]>();
+  const commandsWithFix = new Set<string>();
   for (const item of timeline) {
     if (item.messageId && item.senderKind !== "app" && !item.editedAt && !item.recalledAt && parseConnectorInvocation(item.body)) {
       commands.add(item.messageId);
     }
     const commandId = connectorReceiptCommandId(item);
-    if (!commandId || !commands.has(commandId) || connectorReceiptFixesOf(item.metadata).length) continue;
+    if (!commandId || !commands.has(commandId)) continue;
+    if (connectorReceiptFixesOf(item.metadata).length) {
+      commandsWithFix.add(commandId);
+      continue;
+    }
     const list = results.get(commandId);
     if (list) list.push(item);
     else results.set(commandId, [item]);
   }
-  return results;
+  return { results, commandsWithFix };
+}
+
+/** Whether a message is a standalone connector call that can collapse into a consecutive call group. */
+function isFoldableConnectorCall(item: TimelineItem, commandsWithFix: ReadonlySet<string>): boolean {
+  if (item.senderKind === "app" || item.recalledAt || item.editedAt || item.isEvent || item.writing) return false;
+  if (item.sendStatus === "unconfirmed" || item.sendStatus === "failed") return false;
+  if (item.attachments?.length || (item.threadReplyCount && item.threadReplyCount > 0)) return false;
+  if (item.provenance || item.linkOrigin || item.reservedSystemAgent) return false;
+  if (item.messageId && commandsWithFix.has(item.messageId)) return false;
+  const invocation = parseConnectorInvocation(item.body);
+  if (!invocation) return false;
+  return item.body.slice(invocation.end).trim().length === 0
+    || item.metadata?.xmatrixConnectorResultVisibility !== undefined;
+}
+
+/**
+ * Two or more consecutive connector calls by the same sender in one turn,
+ * folded into one expandable row keyed by the first call so live appends keep
+ * row identity and open state.
+ */
+function connectorCallsStretch(items: TimelineItem[]): TimelineItem {
+  const first = items[0]!;
+  const sequences = items
+    .flatMap((item) => [item.sequence, ...(item.connectorResults ?? []).map((receipt) => receipt.sequence)])
+    .filter((seq): seq is number => typeof seq === "number" && Number.isFinite(seq));
+  return {
+    ...first,
+    id: `connector-calls:${first.id}`,
+    ...(sequences.length > 0 ? { sequence: Math.max(...sequences) } : {}),
+    folded: items,
+    connectorCalls: items,
+    connectorResults: undefined,
+  };
 }
 
 function isWorkBlock(item: TimelineItem): boolean {
@@ -257,9 +298,10 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   // (docs/design/conversation-activity.md §4.1).
   let slip = new Map<string, GitHubSlipEntry>();
   let stretchItems: TimelineItem[] = [];
+  let connectorStretch: TimelineItem[] = [];
   // A pull request is named by the latest title GitHub said, in any stretch so far.
   const titles = new Map<string, string>();
-  const flush = () => {
+  const flushSlip = () => {
     if (slip.size > 0) {
       const entries = [...slip.values()].map((entry) => {
         if (entry.kind !== "pull_request") return entry;
@@ -271,13 +313,31 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     slip = new Map();
     stretchItems = [];
   };
-  const connectorResults = connectorResultsByCommand(timeline);
+  const flushConnectorCalls = () => {
+    if (connectorStretch.length === 1) {
+      pushMessage(connectorStretch[0]!);
+    } else if (connectorStretch.length > 1) {
+      pushMessage(connectorCallsStretch(connectorStretch));
+    }
+    connectorStretch = [];
+  };
+  const { results: connectorResults, commandsWithFix } = collectConnectorReceipts(timeline);
   const drawnOnCommand = new Set([...connectorResults.values()].flat());
   for (const listed of timeline) {
     if (drawnOnCommand.has(listed)) continue;
     const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;
     const item = results ? { ...listed, connectorResults: results } : listed;
     if (retiredActivity(item)) continue;
+    if (isFoldableConnectorCall(item, commandsWithFix)) {
+      flushSlip();
+      const prevCall = connectorStretch[connectorStretch.length - 1];
+      if (prevCall && !continuesPrevious(prevCall, item)) {
+        flushConnectorCalls();
+      }
+      connectorStretch.push(item);
+      continue;
+    }
+    flushConnectorCalls();
     if (timelineItemWorkflowRun(item)) {
       slip.set(`run:${stretchItems.length}:${item.id}`, { kind: "workflow_run", item });
       stretchItems.push(item);
@@ -301,10 +361,11 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       stretchItems.push(item);
       continue;
     }
-    flush();
+    flushSlip();
     pushMessage(item);
   }
-  flush();
+  flushSlip();
+  flushConnectorCalls();
   return rows;
 }
 

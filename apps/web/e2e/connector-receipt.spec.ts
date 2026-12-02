@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, conversationOpened, fixtureJson, fixtureRequestBodies, fixtureRequests, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, conversationOpened, fixtureJson, fixtureRequestBodies, fixtureRequests, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
 
@@ -265,3 +265,99 @@ test("a channel with multiple Gmail notifications opens with email cards already
   await assertMailCardsLoaded();
   expect(await fixtureRequestBodies(page, "mail-batch")).toHaveLength(1);
 });
+
+// Two or more consecutive connector calls by the same sender collapse into one expandable row.
+for (const [device, viewport] of [["desktop", E2E_DESKTOP_CONTEXT.viewport], ["mobile", E2E_MOBILE_CONTEXT.viewport]] as const) {
+  test(`consecutive connector calls fold into one expandable row (${device})`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const playApp = { ...GSC, identityId: "app:googleplay", label: "Google Play Console", name: "Google Play Console", avatarUrl: "/app-connectors/googleplay.svg" };
+    const gmailApp = { ...GSC, identityId: "app:gmail", label: "Gmail", name: "Gmail", avatarUrl: "/app-connectors/gmail.svg" };
+    const agent = {
+      identityId: "agent:ag-1",
+      kind: "agent",
+      agentId: "ag-1",
+      userId: "e2e-user",
+      email: "",
+      label: "antigravity:1",
+      name: "antigravity:1",
+      instanceId: "inst-1",
+    };
+    const makeCall = (sequence: number, id: string, body: string, visibility: "public" | "private" = "public") => ({
+      messageId: id,
+      channelId: E2E_CHANNEL.id,
+      sequence,
+      sentAt: E2E_NOW,
+      from: agent,
+      body,
+      metadata: { xmatrixConnectorResultVisibility: visibility },
+    });
+    const makeReceipt = (sequence: number, app: typeof playApp, replyToMessageId: string, line: string) => ({
+      messageId: `rcpt-${sequence}`,
+      channelId: E2E_CHANNEL.id,
+      sequence,
+      sentAt: E2E_NOW,
+      from: app,
+      body: `App connector command status:\n- ${line}`,
+      replyToMessageId,
+      metadata: { xmatrixProvenance: "system_fact" },
+    });
+    const messages = [
+      { messageId: "intro", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: agent, body: "Checking Play Console and Gmail reports now." },
+      makeCall(2, "call-1", "@googleplay:list_apps:*"),
+      makeReceipt(3, playApp, "call-1", "List apps: completed; 3 apps this sign-in can see:\n[\n{"),
+      makeCall(4, "call-2", "@googleplay:store_reports:sh.xmatrix.app kind=list"),
+      makeReceipt(5, playApp, "call-2", "Store reports: failed; Set reportsBucket in Apps -> Google Play Console."),
+      makeCall(6, "call-3", "@gmail:search:* pubsite_prod"),
+      makeReceipt(7, gmailApp, "call-3", "Search mail: completed; Newest Gmail messages matching pubsite_prod"),
+      makeCall(8, "call-4", "@gmail:read:1a22e067b22ece5a", "private"),
+      makeReceipt(9, gmailApp, "call-4", "Read mail: completed; Result: [hidden — private call]."),
+      makeCall(10, "call-5", "@googleplay:store_reports:sh.xmatrix.app kind=list bucket=pubsite_prod_8836688307038071729"),
+      makeReceipt(11, playApp, "call-5", "Store reports: completed; Play Console export objects for sh.xmatrix.app"),
+      makeCall(12, "call-6", "@googleplay:store_reports:sh.xmatrix.app kind=installs month=202611"),
+      makeReceipt(13, playApp, "call-6", "Store reports: completed; Google Play installs report for sh.xmatrix.app"),
+      { messageId: "outro", channelId: E2E_CHANNEL.id, sequence: 14, sentAt: E2E_NOW, from: agent, body: "Pulled the November installs report from Play Console." },
+    ];
+    await openGeneralChannelWithHistory(page, {
+      ...E2E_CHANNEL,
+      messageCount: messages.length,
+      lastMessageSequence: 14,
+      historyHeadSequence: 14,
+      updatedAt: E2E_NOW,
+    }, messages);
+
+    const fold = page.getByTestId("connector-calls-fold");
+    await expect(fold).toHaveCount(1, { timeout: 20_000 });
+    await expect(fold).toHaveAttribute("data-connector-calls-count", "6");
+    await expect(fold).toHaveAttribute("data-connector-calls-expanded", "false");
+    const toggle = fold.getByTestId("connector-calls-fold-toggle");
+    await expect(toggle).toContainText("6 calls");
+    await expect(toggle).toContainText("Google Play Console, Gmail");
+    await expect(fold.getByTestId("connector-calls-fold-status")).toHaveText("1 failed");
+    await expect(page.getByTestId("connector-calls-fold-body")).toHaveCount(0);
+    await expect(page.locator(".app-mention-invocation")).toHaveCount(0);
+
+    // Provider icons stay compact (16px) and never inflate into message avatars on mobile.
+    const iconBox = await fold.getByTestId("connector-calls-fold-icons").boundingBox();
+    expect(iconBox).not.toBeNull();
+    expect(iconBox!.height).toBeLessThanOrEqual(20);
+    // No horizontal overflow on mobile or desktop.
+    const overflowCollapsed = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflowCollapsed).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: test.info().outputPath(`connector-calls-folded-${device}.png`) });
+
+    // Expanding reveals all 6 connector call chips with their previews and receipt popovers.
+    await toggle.click();
+    await expect(fold).toHaveAttribute("data-connector-calls-expanded", "true");
+    const body = fold.getByTestId("connector-calls-fold-body");
+    await expect(body).toBeVisible();
+    await expect(body.locator(".app-mention-invocation")).toHaveCount(6);
+    await expect(body).toContainText("Private result");
+    await expect(body).toContainText("Failed");
+    await page.screenshot({ path: test.info().outputPath(`connector-calls-expanded-${device}.png`) });
+
+    // Collapsing hides the 6 calls back into one line.
+    await toggle.click();
+    await expect(fold).toHaveAttribute("data-connector-calls-expanded", "false");
+    await expect(page.getByTestId("connector-calls-fold-body")).toHaveCount(0);
+  });
+}

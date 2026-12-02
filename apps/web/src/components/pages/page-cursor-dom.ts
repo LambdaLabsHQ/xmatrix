@@ -21,6 +21,10 @@ function createInitialsNode(name: string, color: string): HTMLSpanElement {
   initials.className = "ProseMirror-yjs-cursor-initials";
   initials.textContent = faceInitials(name);
   initials.style.color = color;
+  initials.style.fontSize = "10px";
+  initials.style.fontWeight = "700";
+  initials.style.lineHeight = "1";
+  initials.style.letterSpacing = "-0.02em";
   return initials;
 }
 
@@ -94,6 +98,9 @@ export function buildUnifiedPageCursorElement(
 
   const name = document.createElement("span");
   name.className = "ProseMirror-yjs-cursor-name";
+  name.style.maxWidth = "12rem";
+  name.style.overflow = "hidden";
+  name.style.textOverflow = "ellipsis";
   name.textContent = displayName;
 
   label.append(avatar, name);
