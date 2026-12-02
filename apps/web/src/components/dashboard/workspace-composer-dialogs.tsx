@@ -16,6 +16,7 @@ import {
   COMPOSER_QUOTE_TEXT_CLASS,
 } from "./composer-blocks";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
+import { DESKTOP_DETAILS_DRAWER_CLASS_NAME } from "./row-frames";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useReportHumanWorkingCursor } from "./use-working-cursor";
 import { useSystemBackHandler } from "./use-system-back";
@@ -2518,7 +2519,7 @@ export const ChannelDetails = memo(function ChannelDetails({
       aria-label="Channel details"
       data-details-drawer="docked"
       className={cn(
-        "app-details hidden w-[18.5rem] shrink-0 flex-col bg-muted/40 2xl:w-[21rem]",
+        DESKTOP_DETAILS_DRAWER_CLASS_NAME,
         wideOnly ? "2xl:flex" : "xl:flex"
       )}
     >

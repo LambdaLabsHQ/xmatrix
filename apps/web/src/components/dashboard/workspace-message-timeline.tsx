@@ -218,6 +218,7 @@ import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
+  DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_AUTHOR_NAME_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
@@ -227,6 +228,7 @@ import {
   MESSAGE_ROW_CLASS_NAME,
   MESSAGE_ROW_CONTINUATION_CLASS_NAME,
   MESSAGE_ROW_HEADED_CLASS_NAME,
+  TIMELINE_TOP_PADDING_CLASS_NAME,
 } from "./row-frames";
 import {
   SecretAccessRequestCardView,
@@ -1475,7 +1477,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
-      <div className={cn("pt-6", !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+      <div className={cn(TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
       {error && <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">{error}</div>}
       {hasOlderMessages && (
         <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"
@@ -2250,7 +2252,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
               stableOnOpenTailDraft();
             }}
-            className="min-h-24 w-full cursor-text"
+            className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text")}
           />
         )}
         <TimelineHeightProbe />
@@ -2334,7 +2336,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
                 )}
               >
-                {loading && !hasTimelineContent && <MessageTimelineSkeleton messageCount={channel?.messageCount} compactLayout={compactLayout} />}
+                {loading && !hasTimelineContent && (
+                  <MessageTimelineSkeleton
+                    messageCount={channel?.messageCount}
+                    compactLayout={compactLayout}
+                    reserveDesktopTail={showDesktopTailTrigger}
+                  />
+                )}
                 {!loading && !hasChannels && (
                   <EmptyConversation title="No conversations yet" body="Start one with New conversation, then mention an agent in it." />
                 )}
@@ -2358,7 +2366,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                       tailDraftHost || showDesktopTailTrigger ? (
                         <>
                           {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
-                          {showDesktopTailTrigger ? <div aria-hidden="true" className="min-h-24 w-full" /> : null}
+                          {showDesktopTailTrigger ? <div aria-hidden="true" className={DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME} /> : null}
                         </>
                       ) : undefined
                     }

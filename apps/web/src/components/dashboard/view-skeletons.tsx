@@ -1,12 +1,17 @@
 "use client";
 
 import { createContext, Fragment, useContext, type ReactNode } from "react";
-import { Files } from "lucide-react";
+import { Files, Hash } from "lucide-react";
 
 import { PageTreeRow } from "@/components/pages/page-tree-row";
 import { cn } from "@/lib/utils";
 
 import { ListSkeleton, SkeletonBar, SkeletonCircle } from "./content-skeleton";
+import {
+  CHANNEL_HEADER_BAR_CLASS_NAME,
+  DESKTOP_DETAILS_DRAWER_CLASS_NAME,
+  LIST_SKELETON_ICON_MARK_CLASS_NAME,
+} from "./row-frames";
 import {
   FLEET_HERO_CLASS,
   FLEET_HERO_SUMMARY_CLASS,
@@ -133,7 +138,7 @@ export function FleetMatrixSkeleton({
                   <th scope="row" className={FLEET_MATRIX_ROW_TH_CLASS}>
                     {known ? known.heading : (
                       <span className={FLEET_MATRIX_MACHINE_HEADING_CLASS}>
-                        <span className="app-list-skeleton-mark shrink-0" />
+                        <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
                         <span className="min-w-0 flex-1">
                           <span className={FLEET_MATRIX_MACHINE_NAME_CLASS}><SkeletonBar width={template.name} /></span>
                           <span className={FLEET_MATRIX_MACHINE_FACTS_CLASS}><SkeletonBar width={template.facts} /></span>
@@ -359,7 +364,7 @@ export function PageListSkeleton({
           <li>
             <div className="app-page-overview-row app-list-row flex min-w-0 flex-col justify-center">
               <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
-                <span className="app-list-skeleton-mark shrink-0" />
+                <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
                 <span className="app-list-row-title min-w-0 flex-1 truncate"><SkeletonBar width="6.5rem" /></span>
               </span>
               <span className="app-list-row-meta truncate"><SkeletonBar width="7rem" /></span>
@@ -375,7 +380,7 @@ export function PageListSkeleton({
               <PageTreeRow depth={0} selected={false} open={false} onToggle={NOOP} expandHidden>
                 <span className="flex min-w-0 flex-1 flex-col text-left">
                   <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
-                    <span className="app-list-skeleton-mark shrink-0" />
+                    <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
                     <span className="app-page-row-title app-list-row-title min-w-0 truncate">
                       <SkeletonBar width={title} />
                     </span>
@@ -457,4 +462,69 @@ export function ActiveToolSurfaceLoading() {
     return <ToolPaperSkeleton title="Workspace" label="Loading" />;
   }
   return <ToolSurfaceSkeleton view={view} />;
+}
+
+/** Placeholder desktop Channel header inside ChannelHeader's own bar frame. */
+export function ChannelHeaderSkeleton() {
+  return (
+    <div
+      className={cn(CHANNEL_HEADER_BAR_CLASS_NAME, "app-skeleton-inert")}
+      style={{ alignItems: "flex-start", height: "auto", minHeight: 0 }}
+      aria-hidden="true"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex max-w-full items-center gap-1 text-[18px] font-black leading-none">
+          <Hash className="size-5 shrink-0 text-muted-foreground/50" />
+          <SkeletonBar width="8.5rem" />
+        </div>
+      </div>
+      <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
+        <span className="flex h-8 items-center gap-1 px-2">
+          <SkeletonBar width="2.25rem" />
+        </span>
+        <span className="hidden size-8 items-center justify-center md:flex">
+          <SkeletonBar width="1rem" />
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** Placeholder docked right Channel details drawer inside ChannelDetails's own frame. */
+export function ChannelDetailsSkeleton() {
+  return (
+    <aside
+      data-details-drawer="docked"
+      className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "app-skeleton-inert xl:flex")}
+      aria-hidden="true"
+    >
+      <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-hidden">
+        <div className="app-material-scroll-content min-h-full space-y-4 p-4">
+          <section className="app-detail-sheet app-paper-tile px-4 py-3.5">
+            <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.07em]">
+              <SkeletonBar width="4.5rem" />
+            </div>
+            <div className="space-y-2 text-[13.5px] leading-[1.7]">
+              <SkeletonBar width="96%" />
+              <SkeletonBar width="84%" />
+              <SkeletonBar width="62%" />
+            </div>
+          </section>
+          <section className="app-detail-sheet app-paper-tile px-4 py-3.5">
+            <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.07em]">
+              <SkeletonBar width="3.5rem" />
+            </div>
+            <div className="space-y-2.5">
+              {["6.5rem", "5.25rem"].map((width, index) => (
+                <div key={index} className="flex items-center gap-2.5 py-0.5 text-sm">
+                  <SkeletonCircle className="size-6 shrink-0" />
+                  <SkeletonBar width={width} />
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    </aside>
+  );
 }
