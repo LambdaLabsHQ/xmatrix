@@ -925,23 +925,32 @@ pub(crate) const PAGE_TEXT_ROUTES: TextRoutes<'static> = TextRoutes {
     file_flag: Some("-f"),
 };
 
-fn read_body(body: Option<String>, file: Option<PathBuf>, stdin: bool) -> error::Result<String> {
+pub(crate) fn read_body_for(
+    label: &str,
+    body: Option<String>,
+    file: Option<PathBuf>,
+    stdin: bool,
+) -> error::Result<String> {
     let given = [body.is_some(), file.is_some(), stdin]
         .iter()
         .filter(|x| **x)
         .count();
     if given != 1 {
-        return Err(CliError::Launch(
-            "give the new markdown with exactly one of -m, -f or --stdin".into(),
-        ));
+        return Err(CliError::Launch(format!(
+            "give the {label} with exactly one of -m, -f or --stdin"
+        )));
     }
     let (text, source) = match (body, file) {
         (Some(body), _) => (body, TextSource::Argument),
         (None, Some(file)) => (text_input::read_text_file(&file)?, TextSource::File),
         (None, None) => (text_input::read_stdin_text()?, TextSource::Stdin),
     };
-    text_input::ensure_text_intact("page markdown", &text, source, PAGE_TEXT_ROUTES)?;
+    text_input::ensure_text_intact(label, &text, source, PAGE_TEXT_ROUTES)?;
     Ok(text)
+}
+
+fn read_body(body: Option<String>, file: Option<PathBuf>, stdin: bool) -> error::Result<String> {
+    read_body_for("page markdown", body, file, stdin)
 }
 
 pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error::Result<()> {

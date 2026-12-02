@@ -72,7 +72,7 @@ use machine_daemon_connection::{
 #[cfg(windows)]
 use machine_daemon_connection::{MachineDaemonActivationReceipt, MachineDaemonAdoptedRunEvidence};
 use protocol::{DEFAULT_HUB_URL, HubRoutes, normalize_hub_url, with_route};
-use xmatrix_cli_memory::{cmd_annotation, cmd_page};
+use xmatrix_cli_memory::{cmd_annotation, cmd_block, cmd_page};
 #[cfg(windows)]
 use xmatrix_cli_update::WindowsStagedDaemonCandidate;
 pub use xmatrix_cli_update::maybe_run_update_handoff_from_env;
@@ -1050,6 +1050,10 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
         Some(Commands::Page { command }) => {
             let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
             cmd_page(&hub_url, &token, command).await
+        }
+        Some(Commands::Block { command }) => {
+            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
+            cmd_block(&hub_url, &token, command).await
         }
         Some(Commands::External(args))
             if crate::runtime_hub_command::hub_command_candidate(&args) =>
