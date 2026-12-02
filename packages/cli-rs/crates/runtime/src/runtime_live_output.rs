@@ -102,7 +102,6 @@ struct WorkSpan {
     message_id: String,
     started_at: String,
     steps: Vec<WorkActivityStep>,
-    total_diff_chars: usize,
     dirty: bool,
     dirty_since: Option<std::time::Instant>,
     last_checkpoint: Option<std::time::Instant>,
@@ -114,30 +113,41 @@ impl WorkSpan {
         self.dirty_since.get_or_insert(now);
     }
 
-    fn fit_diff(&mut self, previous_len: usize, candidate: Option<String>) -> Option<String> {
+    fn total_diff_chars(&self) -> usize {
+        self.steps
+            .iter()
+            .filter_map(|step| step.diff.as_ref())
+            .map(|diff| diff.chars().count())
+            .sum()
+    }
+
+    fn diff_chars_excluding_last(&self) -> usize {
+        self.steps
+            .iter()
+            .take(self.steps.len().saturating_sub(1))
+            .filter_map(|step| step.diff.as_ref())
+            .map(|diff| diff.chars().count())
+            .sum()
+    }
+
+    fn fit_diff_within(&self, used_chars: usize, candidate: Option<String>) -> Option<String> {
         let diff = candidate?;
-        self.total_diff_chars = self.total_diff_chars.saturating_sub(previous_len);
-        let remaining = WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS.saturating_sub(self.total_diff_chars);
-        let fitted = if diff.chars().count() <= remaining {
+        let remaining = WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS.saturating_sub(used_chars);
+        if diff.chars().count() <= remaining {
             Some(diff)
         } else if remaining >= 200 {
             truncate_diff(&diff, remaining)
         } else {
             None
-        };
-        if let Some(ref kept) = fitted {
-            self.total_diff_chars += kept.chars().count();
         }
-        fitted
     }
 
-    fn fit_last_diff(&mut self, diff: Option<String>) -> Option<String> {
-        let prev_len = self
-            .steps
-            .last()
-            .and_then(|last| last.diff.as_ref())
-            .map_or(0, |d| d.chars().count());
-        self.fit_diff(prev_len, diff)
+    fn fit_new_diff(&self, candidate: Option<String>) -> Option<String> {
+        self.fit_diff_within(self.total_diff_chars(), candidate)
+    }
+
+    fn fit_last_diff(&self, diff: Option<String>) -> Option<String> {
+        self.fit_diff_within(self.diff_chars_excluding_last(), diff)
     }
 }
 
@@ -229,7 +239,7 @@ impl Reporter {
         let name = name
             .map(|name| {
                 name.chars()
-                    .filter(|c| !c.is_control())
+                    .filter(|c| !c.is_control() && *c != '\u{FEFF}')
                     .take(TOOL_NAME_MAX_CHARS)
                     .collect::<String>()
             })
@@ -267,7 +277,7 @@ impl Reporter {
                     work.mark_dirty(std::time::Instant::now());
                 }
             } else if work.steps.len() < WORK_ACTIVITY_MAX_STEPS {
-                let fitted_diff = work.fit_diff(0, diff);
+                let fitted_diff = work.fit_new_diff(diff);
                 live_diff = fitted_diff.clone();
                 work.steps.push(WorkActivityStep {
                     tool: step_tool,
@@ -369,7 +379,6 @@ impl Reporter {
                 message_id: new_id(),
                 started_at: now_rfc3339(),
                 steps: Vec::new(),
-                total_diff_chars: 0,
                 dirty: false,
                 dirty_since: None,
                 last_checkpoint: None,
@@ -397,11 +406,15 @@ impl Reporter {
         work.dirty = false;
         work.dirty_since = None;
         work.last_checkpoint = Some(now);
+        let ended_at = xmatrix_cli_core::instant::clamp_utc_rfc3339_not_before(
+            &work.started_at,
+            now_rfc3339(),
+        );
         Some(CommittedWork {
             message_id: work.message_id.clone(),
             activity: ChannelActivity::Work {
                 started_at: work.started_at.clone(),
-                ended_at: now_rfc3339(),
+                ended_at,
                 steps: work.steps.clone(),
                 in_progress: Some(true),
             },
@@ -418,7 +431,10 @@ impl Reporter {
         if work.steps.is_empty() {
             return;
         }
-        let ended_at = now_rfc3339();
+        let ended_at = xmatrix_cli_core::instant::clamp_utc_rfc3339_not_before(
+            &work.started_at,
+            now_rfc3339(),
+        );
         self.committed_work.push(CommittedWork {
             message_id: work.message_id,
             activity: ChannelActivity::Work {
@@ -810,7 +826,7 @@ pub(crate) fn sanitize_tool_detail(raw: &str) -> Option<String> {
     let collapsed: String = first_line
         .chars()
         .map(|c| {
-            if c.is_control() || c.is_whitespace() {
+            if c.is_control() || c.is_whitespace() || c == '\u{FEFF}' {
                 ' '
             } else {
                 c
@@ -2080,6 +2096,67 @@ mod tests {
                     .sum();
                 assert!(total <= WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS);
                 assert!(total > 0);
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn repeated_unfitted_enrich_tool_diffs_never_drift_past_span_diff_budget() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        // Fill 23,850 chars across 6 steps, then add a 50-char diff step (total 23,900).
+        let full = "+".repeat(LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS);
+        for idx in 0..5 {
+            reporter.tool(Some("Edit"), Some(&format!("a{idx}.rs")), Some(&full));
+            reporter.thinking();
+        }
+        let near = "+".repeat(3_850);
+        reporter.tool(Some("Edit"), Some("near.rs"), Some(&near));
+        reporter.thinking();
+        let tiny = "+".repeat(50);
+        reporter.tool(Some("Edit"), Some("tiny.rs"), Some(&tiny));
+
+        // Repeated streaming enrich_tool calls with a 500-char diff cannot fit into the
+        // remaining 150-char budget (< 200 truncation floor), so the 50-char diff stays on
+        // the step and must NOT subtract 50 from the budget on each rejected attempt.
+        let bigger = "+".repeat(500);
+        for _ in 0..8 {
+            reporter.enrich_tool(Some("Edit"), Some("tiny.rs"), Some(&bigger), false);
+        }
+        reporter.thinking();
+        reporter.tool(Some("Edit"), Some("overflow.rs"), Some(&bigger));
+        reporter.turn_ended();
+
+        let committed = reporter.take_committed_work();
+        assert_eq!(committed.len(), 1);
+        match &committed[0].activity {
+            ChannelActivity::Work { steps, .. } => {
+                let total: usize = steps
+                    .iter()
+                    .filter_map(|s| s.diff.as_ref())
+                    .map(|d| d.chars().count())
+                    .sum();
+                assert!(
+                    total <= WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS,
+                    "total diff chars {total} exceeded budget {WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS}"
+                );
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bom_is_stripped_from_tool_name_and_detail_to_match_hub_trim() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        reporter.tool(Some("\u{FEFF}Edit\u{FEFF}"), Some("\u{FEFF}src/lib.rs\u{FEFF}"), None);
+        reporter.turn_ended();
+        let committed = reporter.take_committed_work();
+        match &committed[0].activity {
+            ChannelActivity::Work { steps, .. } => {
+                assert_eq!(steps[0].tool, "Edit");
+                assert_eq!(steps[0].detail.as_deref(), Some("src/lib.rs"));
             }
             other => panic!("expected work activity, got {other:?}"),
         }
