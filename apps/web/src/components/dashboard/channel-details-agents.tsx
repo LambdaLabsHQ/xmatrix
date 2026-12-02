@@ -1,24 +1,26 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, RefreshCw, Square } from "lucide-react";
-import type {
-  AgentRuntimeIssue,
-  AgentRuntimeNotice as RuntimeNotice,
-  AgentRuntimeWaiting,
-  FaceOf,
-  LiveChannel,
-  ObservabilityEvent,
-  SerializedAgentInstance,
-  SerializedAgentLaunch,
-  SerializedSpace,
-  SerializedWorkspace,
+import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square } from "lucide-react";
+import {
+  AGENT_RUNTIME_TURN_INTERRUPT,
+  type AgentRuntimeIssue,
+  type AgentRuntimeNotice as RuntimeNotice,
+  type AgentRuntimeWaiting,
+  type FaceOf,
+  type LiveChannel,
+  type ObservabilityEvent,
+  type SerializedAgentInstance,
+  type SerializedAgentLaunch,
+  type SerializedSpace,
+  type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { AgentIdentityLabels } from "./agent-identity-labels";
+import { agentInstancePendingModelSummary } from "./agent-instance-tag-edits";
 import { agentWorkAnchorMessageId } from "./agent-rail-helpers";
 import { AgentRuntimeNotice } from "./agent-runtime-notice";
 import {
@@ -73,6 +75,8 @@ export type ChannelDetailsAgentControlsProps = {
   onStopAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
   onRebornAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
   onHandoffAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
+  onRunChannelCommand?: (body: string) => void;
+  onPrefillCommand?: (commandPrefix: string) => void;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
   onJumpToMessage?: (messageId: string) => void;
 };
@@ -91,6 +95,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   onStopAgentInstance,
   onRebornAgentInstance,
   onHandoffAgentInstance,
+  onRunChannelCommand,
+  onPrefillCommand,
   onOpenAgentTrace,
   onJumpToMessage,
   renderChips,
@@ -104,6 +110,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     instance: SerializedAgentInstance;
     usageLimit?: UsageLimitSummary;
     mention?: string;
+    onAfterPrefill?: () => void;
   }) => ReactNode;
 }) {
   const launches = useChannelAgentLaunches(channel, token ?? null, timeline).data?.launches ?? NO_LAUNCHES;
@@ -214,7 +221,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               machineBusy={machineBusy}
               machineTarget={machineTarget}
               workspaceTag={workspaceTag}
-              chips={renderChips({ instance, usageLimit, mention })}
+              mention={mention}
+              renderChips={(onAfterPrefill) => renderChips({ instance, usageLimit, mention, onAfterPrefill })}
               anchorMessageId={anchorMessageId}
               currentUserId={currentUserId}
               canStop={workItem ? workItem.canStop !== false : true}
@@ -223,6 +231,8 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               reborning={reborning}
               onOpenTrace={() => onOpenAgentTrace(traceTarget)}
               onJumpToMessage={onJumpToMessage}
+              onRunCommand={onRunChannelCommand}
+              onPrefillCommand={onPrefillCommand}
               onStop={onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined}
               onReborn={onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined}
               onHandoff={onHandoffAgentInstance ? () => onHandoffAgentInstance(item.member, instance, label) : undefined}
@@ -292,7 +302,8 @@ const RailAgentRow = memo(function RailAgentRow({
   machineBusy,
   machineTarget,
   workspaceTag,
-  chips,
+  mention,
+  renderChips,
   anchorMessageId,
   currentUserId,
   canStop,
@@ -301,6 +312,8 @@ const RailAgentRow = memo(function RailAgentRow({
   reborning,
   onOpenTrace,
   onJumpToMessage,
+  onRunCommand,
+  onPrefillCommand,
   onStop,
   onReborn,
   onHandoff,
@@ -325,7 +338,8 @@ const RailAgentRow = memo(function RailAgentRow({
   machineBusy?: ReturnType<typeof registrationMachineBusy>;
   machineTarget?: { machineId: string; ownerUserId?: string };
   workspaceTag?: ReturnType<typeof channelAgentInstanceWorkspaceTag>;
-  chips: ReactNode;
+  mention?: string;
+  renderChips: (onAfterPrefill: () => void) => ReactNode;
   anchorMessageId?: string;
   currentUserId?: string;
   canStop: boolean;
@@ -334,6 +348,8 @@ const RailAgentRow = memo(function RailAgentRow({
   reborning: boolean;
   onOpenTrace: () => void;
   onJumpToMessage?: (messageId: string) => void;
+  onRunCommand?: (body: string) => void;
+  onPrefillCommand?: (commandPrefix: string) => void;
   onStop?: () => void;
   onReborn?: () => void;
   onHandoff?: () => void;
@@ -414,7 +430,74 @@ const RailAgentRow = memo(function RailAgentRow({
     ? elapsedLabel(waitingElapsed)
     : liveElapsed || "";
 
-  const showControls = canStop && Boolean(onStop || (canReborn && (onReborn || onHandoff)));
+  const isBusy = displayStatus === "busy" || displayStatus === "waiting" || Boolean(workingCursor);
+  const capabilitiesReported = Array.isArray(instance.capabilities);
+  const supportsInterrupt = !capabilitiesReported || instance.capabilities!.includes(AGENT_RUNTIME_TURN_INTERRUPT);
+  const interruptCommand = mention ? `${mention}:interrupt` : undefined;
+  const showInterrupt = isBusy && canStop && Boolean(interruptCommand && onRunCommand);
+  const interruptUnsupportedHint = "需要升级 CLI，或使用 /stop";
+  const pendingModelSummary = agentInstancePendingModelSummary(instance);
+  const showControls = canStop && Boolean(showInterrupt || onStop || (canReborn && (onReborn || onHandoff)));
+  const triggerInterrupt = () => {
+    if (!supportsInterrupt || !interruptCommand || !onRunCommand) return;
+    setArmedAction(null);
+    setDetailsOpen(false);
+    onRunCommand(interruptCommand);
+  };
+  const pendingModelBadge = pendingModelSummary ? (
+    mention && onPrefillCommand ? (
+      <button
+        type="button"
+        data-testid="rail-agent-pending-model"
+        data-pending-model={instance.pendingModel}
+        title={`下一轮起用 ${pendingModelSummary.pending}（点击改模型）`}
+        onClick={(event) => {
+          event.stopPropagation();
+          setDetailsOpen(false);
+          onPrefillCommand(`${mention} /model `);
+        }}
+        className={cn(
+          "max-w-[9rem] shrink-0 truncate rounded px-1 py-0.5 text-[10.5px] font-medium hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-primary",
+          statusInkClass("attention"),
+        )}
+      >
+        {pendingModelSummary.label}
+      </button>
+    ) : (
+      <span
+        data-testid="rail-agent-pending-model"
+        data-pending-model={instance.pendingModel}
+        title={`下一轮起用 ${pendingModelSummary.pending}`}
+        className={cn("max-w-[9rem] shrink-0 truncate text-[10.5px] font-medium", statusInkClass("attention"))}
+      >
+        {pendingModelSummary.label}
+      </span>
+    )
+  ) : null;
+  const inlineInterruptButton = showInterrupt ? (
+    <button
+      type="button"
+      disabled={!supportsInterrupt || controlsBusy}
+      title={supportsInterrupt ? `中断 ${controlLabel} 当前轮（发 ${interruptCommand}）` : interruptUnsupportedHint}
+      aria-label={supportsInterrupt
+        ? `Interrupt ${controlLabel}`
+        : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`}
+      data-testid="rail-agent-interrupt-button"
+      data-rail-agent-interrupt={instance.id}
+      data-interrupt-unsupported={!supportsInterrupt ? "true" : undefined}
+      onClick={(event) => {
+        event.stopPropagation();
+        triggerInterrupt();
+      }}
+      className={cn(
+        "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/85 transition-opacity hover:bg-foreground/[0.08] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40",
+        "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100",
+        !supportsInterrupt && "[@media(hover:hover)]:group-hover:opacity-45",
+      )}
+    >
+      <Pause className="size-3" aria-hidden="true" />
+    </button>
+  ) : null;
   const avatarButton = (
     <button
       type="button"
@@ -446,6 +529,13 @@ const RailAgentRow = memo(function RailAgentRow({
       <MoreHorizontal className="size-3.5" aria-hidden="true" />
     </button>
   );
+  const rowTrailing = (
+    <span className="inline-flex shrink-0 items-center gap-0.5">
+      {pendingModelBadge}
+      {inlineInterruptButton}
+      {detailsButton}
+    </span>
+  );
 
   return (
     <div
@@ -466,7 +556,7 @@ const RailAgentRow = memo(function RailAgentRow({
           currentUserId={currentUserId}
           onJump={onJumpToMessage}
           onFallbackClick={toggleDetails}
-          trailing={detailsButton}
+          trailing={rowTrailing}
         />
       ) : (
         <div
@@ -504,7 +594,7 @@ const RailAgentRow = memo(function RailAgentRow({
               </span>
             )}
           </button>
-          {detailsButton}
+          {rowTrailing}
         </div>
       )}
 
@@ -601,7 +691,7 @@ const RailAgentRow = memo(function RailAgentRow({
             wrap
           />
 
-          <div className="flex min-w-0 overflow-hidden">{chips}</div>
+          <div className="flex min-w-0 overflow-hidden">{renderChips(() => setDetailsOpen(false))}</div>
 
           {(showControls || canLocate) && (
             <div
@@ -664,6 +754,23 @@ const RailAgentRow = memo(function RailAgentRow({
                     ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
                     : <RefreshCw className="size-3" aria-hidden="true" />}
                   <span>{armedAction === "reborn" ? "Confirm" : "Reborn"}</span>
+                </button>
+              )}
+              {showInterrupt && (
+                <button
+                  type="button"
+                  aria-label={supportsInterrupt
+                    ? `Interrupt ${controlLabel}`
+                    : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`}
+                  title={supportsInterrupt ? `中断 ${controlLabel} 当前轮（发 ${interruptCommand}）` : interruptUnsupportedHint}
+                  disabled={!supportsInterrupt || controlsBusy}
+                  data-action="interrupt"
+                  data-interrupt-unsupported={!supportsInterrupt ? "true" : undefined}
+                  className={RAIL_CONTROL_BUTTON_CLASS}
+                  onClick={triggerInterrupt}
+                >
+                  <Pause className="size-3" aria-hidden="true" />
+                  <span>Interrupt</span>
                 </button>
               )}
               {canStop && onStop && (

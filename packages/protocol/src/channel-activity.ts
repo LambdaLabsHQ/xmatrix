@@ -328,6 +328,38 @@ function hubJudgments(annotations: unknown, namespace: string): Record<string, u
   });
 }
 
+export type TurnInterruptReceiptStatus = "interrupted" | "idle" | "unsupported" | "error" | "no_instance";
+
+export interface CommandResultTurnInterruptOutcome {
+  status: TurnInterruptReceiptStatus;
+  instanceId?: string;
+  mentionTarget?: string;
+}
+
+const VALID_TURN_INTERRUPT_STATUSES = new Set<TurnInterruptReceiptStatus>([
+  "interrupted", "idle", "unsupported", "error", "no_instance",
+]);
+
+function parseCommandResultTurnInterruptOutcomes(raw: unknown): CommandResultTurnInterruptOutcome[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const parsed: CommandResultTurnInterruptOutcome[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.status !== "string" || !VALID_TURN_INTERRUPT_STATUSES.has(entry.status as TurnInterruptReceiptStatus)) {
+      continue;
+    }
+    const instanceId = typeof entry.instanceId === "string" ? entry.instanceId.trim() : "";
+    const mentionTarget = typeof entry.mentionTarget === "string" ? entry.mentionTarget.trim() : "";
+    parsed.push({
+      status: entry.status as TurnInterruptReceiptStatus,
+      ...(instanceId && instanceId.length <= 200 ? { instanceId } : {}),
+      ...(mentionTarget && mentionTarget.length <= 200 ? { mentionTarget } : {}),
+    });
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}
+
 /** One thing the Hub said about a command, in its own words. */
 export interface CommandResultNote {
   /** The annotation that holds it: one note per fact, written once. */
@@ -336,6 +368,8 @@ export interface CommandResultNote {
   at: string;
   /** A stop that fenced no Run: this note is its whole answer. */
   stopOutcome?: "stopped" | "not_stopped";
+  /** Structured per-instance outcomes for a `:interrupt` / `/interrupt` command receipt. */
+  outcomes?: CommandResultTurnInterruptOutcome[];
   /** The Run the note is about, so the chip of the summon that started it shows it. */
   runId?: string;
   /** The stable reason code of a refusal, so a client words it in the reader's language
@@ -419,7 +453,9 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
   if (annotationId && typeof note?.text === "string" && note.text && typeof note.at === "string") {
     const stopOutcome: CommandResultNote["stopOutcome"] =
       note.stopOutcome === "stopped" || note.stopOutcome === "not_stopped" ? note.stopOutcome : undefined;
+    const outcomes = parseCommandResultTurnInterruptOutcomes(note.outcomes);
     next.notes = [{ id: annotationId, text: note.text, at: note.at, ...(stopOutcome ? { stopOutcome } : {}),
+      ...(outcomes ? { outcomes } : {}),
       ...(typeof note.runId === "string" && note.runId && note.runId.length <= 200 ? { runId: note.runId } : {}),
       ...(typeof note.code === "string" && /^[a-z][a-z0-9_]{0,79}$/u.test(note.code) ? { code: note.code } : {}) }];
   }

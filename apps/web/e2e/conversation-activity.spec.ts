@@ -201,7 +201,7 @@ test("a finished stretch of work shows file modification diffs and stats", async
     expect(surface.borderTopWidth).toBe("0px");
     expect(surface.beforeContent).toBe("none");
   }
-  expect(await fold.locator(".identity-avatar-face").evaluate((node) => getComputedStyle(node).boxShadow)).toBe("none");
+  await expect(fold.locator(".identity-avatar, .identity-avatar-face")).toHaveCount(0);
 
   await page.mouse.move(0, 0);
   await page.screenshot({ path: test.info().outputPath("work-fold-diff-desktop.png"), fullPage: false });

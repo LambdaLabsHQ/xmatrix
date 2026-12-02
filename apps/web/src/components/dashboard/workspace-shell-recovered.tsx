@@ -27,7 +27,7 @@ import {
   presenceStatusLabel,
 } from "./workspace-shell-presence";
 
-import { statusChipClass } from "@/components/ui/status-tone";
+import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { TAG_SHAPE_CLASS, Tag, UsageMeterFill } from "./status-tag";
 
 export {
@@ -2058,16 +2058,16 @@ const STATUS_TAG_ICON_COMPONENTS: Record<StatusTagIcon, ComponentProps<typeof Ta
 
 export const StatusChipBadge = memo(function StatusChipBadge({
   chip,
-  staged,
+  pending,
   expanded,
   onToggleEditor,
   untruncated,
 }: {
   chip: StatusChip;
-  /** Value chosen in the tag but not yet sent; shown in place of the live one. */
-  staged?: string;
+  /** Next-turn value queued on the live instance (`pendingModel` / `pendingEffort`). */
+  pending?: string;
   expanded?: boolean;
-  /** Present when this tag can be changed from here, absent when it only reports. */
+  /** Present when clicking this tag prefills its switch command into the composer. */
   onToggleEditor?: () => void;
   /** Set where the tag must stay whole; a tag that only adds detail truncates. */
   untruncated?: boolean;
@@ -2086,7 +2086,7 @@ export const StatusChipBadge = memo(function StatusChipBadge({
   const exactPercent = chip.percent === undefined ? undefined : Math.max(0, Math.min(100, chip.percent));
   const percent = exactPercent === undefined ? undefined : Math.round(exactPercent);
   const fillPercent = percent ?? (chip.busy ? Math.round(Math.max(0, Math.min(100, chip.busy.percent))) : undefined);
-  const rawValue = (staged || chip.value)?.trim();
+  const rawValue = chip.value?.trim();
   const displayValue =
     rawValue && isMode && /^[a-z]+(?:[_-][a-z]+)*$/.test(rawValue)
       ? rawValue
@@ -2094,12 +2094,13 @@ export const StatusChipBadge = memo(function StatusChipBadge({
           .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
           .join(" ")
       : rawValue;
-  const value = displayValue;
+  const value = pending
+    ? (displayValue ? `${displayValue} → ${pending}` : `→ ${pending}`)
+    : displayValue;
   const text = exactPercent === undefined ? value : `${chip.label} ${formatPercent(exactPercent)}${chip.note ? ` · ${chip.note}` : ""}`;
   const title = [
     `${chip.label}${value ? `: ${value}` : ""}`,
-    // Staged, not live: the instance has not confirmed this selection yet.
-    staged ? `Pending: ${staged}${chip.value ? ` (now ${chip.value})` : ""}` : undefined,
+    pending ? `Queued for next turn: ${pending}${displayValue ? ` (current ${displayValue})` : ""}` : undefined,
     exactPercent === undefined ? undefined : `${formatPercent(exactPercent)} used`,
     chip.busy ? `Load: ${chip.busy.glance.map((reading) => `${reading.label} ${reading.percent}%`).join(" · ")}` : undefined,
     chip.resetAt ? `Resets ${formatQuotaResetAt(chip.resetAt, "long") || chip.resetAt}` : undefined,
@@ -2113,7 +2114,7 @@ export const StatusChipBadge = memo(function StatusChipBadge({
       title={chip.busy ? undefined : title}
       chipId={chip.id}
       nowrap={untruncated}
-      className={cn("app-status-chip-badge", staged && "text-foreground")}
+      className={cn("app-status-chip-badge", pending && statusInkClass("attention"))}
       fill={fillPercent === undefined ? null : (
         <UsageMeterFill percent={fillPercent} tone={chip.noteTone ?? meterTone(fillPercent)} />
       )}
