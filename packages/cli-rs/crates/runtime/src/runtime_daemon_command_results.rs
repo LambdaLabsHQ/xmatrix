@@ -138,6 +138,7 @@ fn redelivery_window(result: &Value) -> Duration {
             "machine_harness_action_result"
             | "machine_text_task_result"
             | "machine_log_excerpt_result"
+            | "machine_codex_voice_result"
             | "machine_worktree_action_result",
         ) => DAY,
         _ => 31 * DAY,

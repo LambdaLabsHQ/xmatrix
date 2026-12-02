@@ -2219,6 +2219,7 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
         | "machine_text_task"
         | "machine_sleep_agent"
         | "machine_log_excerpt"
+        | "machine_codex_voice"
         | "machine_worktree_action"
         | "machine_recover_reply"
         | "machine_worktree_cleanup" => Some(

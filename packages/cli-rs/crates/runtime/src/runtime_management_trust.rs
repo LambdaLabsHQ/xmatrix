@@ -2890,6 +2890,7 @@ fn polled_daemon_command_control_id(command: &MachineDaemonCommand) -> Option<&s
         | MachineDaemonCommand::MachineTextTask { request_id, .. }
         | MachineDaemonCommand::MachineSleepAgent { request_id, .. }
         | MachineDaemonCommand::MachineLogExcerpt { request_id, .. }
+        | MachineDaemonCommand::MachineCodexVoice { request_id, .. }
         | MachineDaemonCommand::MachineWorktreeAction { request_id, .. } => Some(request_id),
         MachineDaemonCommand::MachineRequestResolve { request_id, .. } => request_id.as_deref(),
     }
