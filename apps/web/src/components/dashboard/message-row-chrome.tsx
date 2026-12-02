@@ -66,8 +66,8 @@ export function MessagePassageActions({ rootRef, onAction, quote, discuss }: {
   if (!passage || typeof document === "undefined") return null;
   const below = passage.rect.top < 56 || window.matchMedia("(pointer: coarse)").matches;
   const act = (action: "quote" | "discuss") => {
-    onAction(action, passage.messageId, passage.quote);
     clearSelectionWithin(rootRef.current);
+    onAction(action, passage.messageId, passage.quote);
   };
   const cls = "flex items-center gap-1.5 whitespace-nowrap px-3 text-sm [&_svg]:size-4";
   return createPortal(

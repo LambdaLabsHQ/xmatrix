@@ -24,6 +24,7 @@ import {
   channelReferenceCandidates, pageReferenceCandidates, sectionReferenceCandidates, type ReferenceCandidate,
 } from "@/components/dashboard/reference-complete";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-client";
 import { programsKey } from "./page-program-chips";
@@ -629,7 +630,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         measure();
       },
       handleDOMEvents: {
-        focus: (focused) => { showToolbar(readToolbar(focused)); return false; },
+        focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused)); return false; },
         blur: (blurred, event) => {
           // Leaving for the page's own menus keeps them open.
           if (frame.current?.contains(event.relatedTarget as Node | null)) return false;

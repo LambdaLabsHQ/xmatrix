@@ -279,3 +279,63 @@ test("a quote never replays across channels after composer remount or undo", asy
   await expect(page.getByTestId("composer-quote")).toHaveCount(0);
   await expectDraft(page.locator(".composer-textarea").first(), /^\u200B?$/u);
 });
+
+// Focusing a composer that opens with a contenteditable=false quote slip (Discuss in new channel,
+// or Quote from an unfocused composer) must leave Blink with a clean DOM selection so multi-step
+// CJK IME composition commits cleanly instead of mapping outside the editor on the second update.
+test("Chinese IME composition commits cleanly right after Discuss in new channel and Quote", async ({ page }) => {
+  const message = {
+    messageId: "m-ime",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: "The relay stalls when the queue fills. Retries back off too slowly.",
+  };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
+  await fixtureChannelCreate(page, "conversation-create", { ...E2E_CHANNEL, name: "“Retries back off too slowly.”" });
+  await fixtureJson(page, "source-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=channel-general$/u, { links: [] });
+  await fixtureJson(page, "link-create", /\/api\/xmatrix\/spaces\/[^/]+\/page-links$/u, { link: {} }, { method: "POST" });
+
+  const text = page.locator("[data-message-body='m-ime']");
+  await expect(text).toBeVisible();
+  const cdp = await page.context().newCDPSession(page);
+  const pickPassageAction = async (label: "Quote" | "Discuss in new channel") => {
+    await expect(async () => {
+      await selectOnce(text, "Retries");
+      await page.getByTestId("message-selection-menu").getByRole("button", { name: label, exact: true }).click({ timeout: 1000 });
+    }).toPass();
+  };
+
+  // 1. Quote into an unfocused composer, then compose Chinese immediately.
+  await pickPassageAction("Quote");
+  const existingComposer = page.locator(".composer-textarea").first();
+  await expect(page.getByTestId("composer-quote")).toHaveCount(1);
+  await expect(existingComposer).toBeFocused();
+  await cdp.send("Input.imeSetComposition", { text: "ce", selectionStart: 2, selectionEnd: 2 });
+  await cdp.send("Input.imeSetComposition", { text: "ceshi", selectionStart: 5, selectionEnd: 5 });
+  await cdp.send("Input.insertText", { text: "测试" });
+  await expect.poll(() => draftValue(existingComposer)).toMatch(/\n\n测试$/u);
+
+  // 2. Discuss in new channel opens a fresh channel whose composer starts with a quote slip.
+  await pickPassageAction("Discuss in new channel");
+  await expect(page).toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
+  const discussComposer = page.locator(".composer-textarea").first();
+  await expect(page.getByTestId("composer-quote")).toHaveCount(1);
+  await expect(discussComposer).toBeFocused();
+
+  await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+  // An IME-owned Backspace keydown during composition must not delete the quote block above.
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "Backspace",
+    code: "Backspace",
+    windowsVirtualKeyCode: 229,
+    nativeVirtualKeyCode: 229,
+  });
+  await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+  await cdp.send("Input.insertText", { text: "你好" });
+
+  await expect(page.getByTestId("composer-quote")).toHaveCount(1);
+  await expect.poll(() => draftValue(discussComposer)).toMatch(/\n\n你好$/u);
+});
