@@ -134,7 +134,9 @@ export function watchPostgresLockWait(queryName: string, backendPid: number | un
     // HUB-BJ: every daemon command first waits on its Machine's advisory scope.
     "machine_control_scope_lock_v2",
     // HUB-BH: runtime commits also contend on the shared Space control head.
-    "runtime_control_head_advance_v1", "machine_lifecycle_head_advance_v1"].includes(queryName) ||
+    // HUB-FD: instance presentation updates contend on the Instance row.
+    "runtime_control_head_advance_v1", "machine_lifecycle_head_advance_v1",
+    "runtime_instance_presentation_v6"].includes(queryName) ||
       // Every Channel capability check and lifecycle lock waits on the same Channel row (HUB-AZ, HUB-BA).
       /^channel_(capability|lifecycle_lock)_[a-z_]+_v[0-9]+$/u.test(queryName)) || !backendPid) return;
   return watch(backendPid, Math.min(500, Math.max(1, Math.floor(options.lockTimeoutMs / 2))), options);
