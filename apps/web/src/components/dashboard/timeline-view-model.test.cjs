@@ -8,6 +8,7 @@ const {
   EMPTY_RETAINED_EXECUTIONS,
   groupBySourceMessageId,
   heldScope,
+  MAX_VISIBLE_INVOCATION_SCOPE_IDS,
   mergeRetainedExecutions,
   reactionReactorsSummary,
   resolveNextFirstItemIndex,
@@ -172,7 +173,76 @@ test("Law 9: collectVisibleRowScopes expands autoFold items, documentProvenance,
     timelineById,
   );
   assert.deepEqual(scopes.invocationIds, ["t1-src", "t2-dual", "t2-req", "t3-src"]);
-  assert.deepEqual(scopes.agentIds, ["t1-src", "t1-fin", "t2-dual", "t3-fin"]);
+  assert.deepEqual(scopes.agentIds, ["t1-src", "t2-dual", "t3-fin", "t1-fin"]);
+});
+
+test("Law 9b: collectVisibleRowScopes caps invocationIds at maxInvocationIds prioritizing unfolded rows and fold roots over secondary children", () => {
+  assert.equal(MAX_VISIBLE_INVOCATION_SCOPE_IDS, 1_000);
+  const items = [];
+  const rows = [];
+  // Build 30 folded tasks each containing 40 human invocation sources (1,200 total > 1,000 cap) + 1 unfolded live row.
+  for (let task = 0; task < 30; task += 1) {
+    const foldChildren = [];
+    for (let child = 0; child < 40; child += 1) {
+      const msg = {
+        id: `message:f${task}-c${child}`,
+        messageId: `f${task}-c${child}`,
+        senderKind: "user",
+        body: `task ${task} msg ${child}`,
+        sentAt: "2026-12-02T01:00:00.000Z",
+      };
+      items.push(msg);
+      foldChildren.push(msg);
+    }
+    rows.push({
+      data: {
+        id: `fold-task:f${task}-c0`,
+        messageId: `fold-task:f${task}-c0`,
+        senderKind: "agent",
+        body: "summary",
+        sentAt: "2026-12-02T01:00:00.000Z",
+        autoFold: { kind: "completed_task", items: foldChildren },
+      },
+    });
+  }
+  const liveUnfolded = {
+    id: "message:live-tail",
+    messageId: "live-tail",
+    senderKind: "user",
+    body: "active tail request",
+    sentAt: "2026-12-02T02:00:00.000Z",
+  };
+  items.push(liveUnfolded);
+  rows.push({ data: liveUnfolded });
+
+  const timelineById = new Map(items.map((m) => [m.messageId, m]));
+  const scopes = collectVisibleRowScopes(rows, timelineById);
+  assert.equal(scopes.invocationIds.length, MAX_VISIBLE_INVOCATION_SCOPE_IDS);
+  // Every folded task root AND the unfolded live tail row must be included ahead of secondary children.
+  for (let task = 0; task < 30; task += 1) {
+    assert.ok(scopes.invocationIds.includes(`f${task}-c0`), `missing root f${task}-c0`);
+  }
+  assert.ok(scopes.invocationIds.includes("live-tail"));
+
+  // Truncated secondary IDs that were previously fetched stay retained by mergeRetainedExecutions.
+  const droppedId = "f29-c39";
+  assert.equal(scopes.invocationIds.includes(droppedId), false);
+  const droppedExec = { id: "e-dropped", sourceMessageId: droppedId, state: "completed" };
+  const retained = mergeRetainedExecutions(
+    mergeRetainedExecutions(EMPTY_RETAINED_EXECUTIONS, {
+      channelId: "ch-1",
+      timelineIdSet: timelineById,
+      freshExecutions: [droppedExec],
+      settledSourceIds: [droppedId],
+    }),
+    {
+      channelId: "ch-1",
+      timelineIdSet: timelineById,
+      freshExecutions: [],
+      settledSourceIds: scopes.invocationIds,
+    },
+  );
+  assert.deepEqual(retained.executions, [droppedExec]);
 });
 
 test("Law 10: mergeRetainedExecutions preserves off-screen executions across transient scopes, refreshes settled sources, and resets on channel switch or error", () => {

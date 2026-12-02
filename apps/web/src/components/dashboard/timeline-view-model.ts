@@ -97,6 +97,9 @@ export function heldScope(
   return { channelId, ids };
 }
 
+/** Matches `loadInvocationPages`'s hard cap (chunked by 100 to obey Hub's <=100 per-request limit). */
+export const MAX_VISIBLE_INVOCATION_SCOPE_IDS = 1_000;
+
 /**
  * Expands rendered Virtuoso rows into the real timeline message IDs that need
  * invocation/execution queries (`invocationIds`) and page-edit lookups (`agentIds`).
@@ -107,10 +110,15 @@ export function heldScope(
  * edits inside the active query scope instead of dropping them on re-render or scroll.
  * Visible replies also include their in-timeline parent invocation source so a task
  * root just above the viewport still loads its execution state.
+ *
+ * `invocationIds` is bounded by `maxInvocationIds` (default 1,000, matching
+ * `loadInvocationPages`), prioritizing unfolded rows and each folded task's root
+ * ahead of secondary folded children so dense screens never trip the client limit.
  */
 export function collectVisibleRowScopes(
   renderedItems: ReadonlyArray<{ data?: TimelineItem }>,
   timelineById: ReadonlyMap<string, TimelineItem>,
+  maxInvocationIds = MAX_VISIBLE_INVOCATION_SCOPE_IDS,
 ): { invocationIds: string[]; agentIds: string[] } {
   const invocationIds: string[] = [];
   const seenInvocation = new Set<string>();
@@ -118,7 +126,7 @@ export function collectVisibleRowScopes(
   const seenAgent = new Set<string>();
 
   const addInvocation = (item: TimelineItem | undefined) => {
-    if (!item) return;
+    if (!item || invocationIds.length >= maxInvocationIds) return;
     const id = item.messageId || item.id;
     if (!id || seenInvocation.has(id) || !timelineById.has(id)) return;
     if (!isInvocationSource(item)) return;
@@ -146,13 +154,23 @@ export function collectVisibleRowScopes(
     }
   };
 
+  const secondaryFoldChildren: TimelineItem[] = [];
   for (const { data } of renderedItems) {
     if (!data) continue;
-    if (data.autoFold?.items && data.autoFold.items.length > 0) {
-      for (const child of data.autoFold.items) visitItem(child);
+    const foldItems = data.autoFold?.items;
+    if (foldItems && foldItems.length > 0) {
+      // Priority 1: keep every folded group's root inside the invocation cap.
+      visitItem(foldItems[0]!);
+      for (let i = 1; i < foldItems.length; i += 1) {
+        secondaryFoldChildren.push(foldItems[i]!);
+      }
     } else {
       visitItem(data);
     }
+  }
+  // Priority 2: expand secondary folded children (e.g. dual-role/agent items) while capacity remains.
+  for (const child of secondaryFoldChildren) {
+    visitItem(child);
   }
 
   return { invocationIds, agentIds };

@@ -7,6 +7,7 @@ import {
   fixtureJson,
   installWorkspaceStubs,
   openGeneralChannelWithHistory,
+  routeHumanSocket,
 } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -421,6 +422,7 @@ test("execution-backed Agent->Agent folds and dual-role messages stay stable und
     messages,
     hasMore: false,
   });
+  const humanSocket = await routeHumanSocket(page, () => {});
 
   // Hub-faithful filtering on POST /agent-launches/query: only answer executions whose sourceMessageId was requested.
   await page.addInitScript((allExecs) => {
@@ -469,4 +471,36 @@ test("execution-backed Agent->Agent folds and dual-role messages stay stable und
   if (process.env.AUTO_FOLD_AUDIT_SCREENSHOT) {
     await page.screenshot({ path: process.env.AUTO_FOLD_AUDIT_SCREENSHOT });
   }
+
+  // Re-waking an already-folded task via live working_presence must immediately unfold it,
+  // and returning to idle must cleanly re-fold it without losing retained executions.
+  await expect.poll(() => humanSocket.connections()).toBeGreaterThan(0);
+  humanSocket.send({
+    type: "working_presence",
+    channelId: "channel-general",
+    record: {
+      actor: { kind: "agent", id: ag1.instanceId, name: ag1.label },
+      blockId: "t1-fin",
+      verb: "editing",
+      object: "PR #2402",
+      since: Date.now() - 5_000,
+    },
+  });
+  await expect(page.locator('[data-auto-fold-id="fold-task:t1-src"]')).toHaveCount(0);
+  await expect(page.getByTestId("completed-task-fold")).toHaveCount(5);
+  await expect(page.getByText("PR #2402 已合并并上线 beta.58。")).toBeVisible();
+
+  humanSocket.send({
+    type: "working_presence",
+    channelId: "channel-general",
+    record: {
+      actor: { kind: "agent", id: ag1.instanceId, name: ag1.label },
+      blockId: "t1-fin",
+      verb: "idle",
+      since: Date.now(),
+    },
+  });
+  await expect(page.locator('[data-auto-fold-id="fold-task:t1-src"]')).toHaveCount(1);
+  await expect(page.getByTestId("completed-task-fold")).toHaveCount(6);
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(12);
 });
