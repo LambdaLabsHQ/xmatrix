@@ -23,7 +23,7 @@ export function ComposerInputHistoryPanel({ entries, active, onPick }: {
       role="listbox"
       aria-label="Sent before"
       data-testid="composer-input-history"
-      className="app-mention-suggestions w-full overflow-y-auto border-b border-border/60"
+      className="app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1 border-b border-border/60"
       onTouchStart={stopTouchPropagation}
       onTouchMove={stopTouchPropagation}
     >

@@ -130,7 +130,7 @@ export const IdentityAvatar = memo(function IdentityAvatar({
         )}
       >
         {pending ? (
-          <MediaSkeleton announce={false} className="app-media-skeleton-image size-full" />
+          <MediaSkeleton announce={false} className="app-media-skeleton-image aspect-square min-h-0 size-full" />
         ) : imageSrc ? (
           <LoadingImage
             src={imageSrc}

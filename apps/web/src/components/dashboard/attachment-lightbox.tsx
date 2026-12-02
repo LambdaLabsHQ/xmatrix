@@ -11,7 +11,7 @@ import { SLIDE_GAP, ZOOM_STEP, createImageViewer, type GalleryImage, type ImageV
 export type { GalleryImage } from "./image-viewer-controller";
 
 export const LIGHTBOX_BUTTON_CLASS =
-  "flex items-center justify-center rounded-full bg-black/55 text-white shadow-lg transition hover:bg-black/75";
+  "flex items-center justify-center rounded-full! bg-black/55 text-white shadow-none backdrop-blur-none [mask-image:none]! [clip-path:none]! transition hover:bg-black/75";
 
 export function AttachmentLightbox({
   label, onRequestClose, actions, fullBleed = false, rootRef, backdropRef, chromeRef, children,
@@ -32,16 +32,16 @@ export function AttachmentLightbox({
     if (!fullBleed && event.target === event.currentTarget) onRequestClose();
   };
   return createPortal(
-    <div ref={rootRef} className="app-attachment-lightbox fixed inset-0 z-50 flex items-center justify-center p-3 text-white sm:p-5"
+    <div ref={rootRef} className="app-attachment-lightbox fixed inset-0 z-50 flex items-center justify-center p-3 text-white shadow-none [mask-image:none]! [clip-path:none]! sm:p-5"
       role="presentation" onMouseDown={closeOnSurround} onClick={contain} onPointerDown={contain} onPointerUp={contain}
       onTouchStart={contain} onTouchMove={contain} onTouchEnd={contain} onWheel={contain} onContextMenu={contain}
       onKeyDown={(event) => {
         contain(event);
         if (!fullBleed && event.key === "Escape") { event.preventDefault(); onRequestClose(); }
       }}>
-      <div ref={backdropRef} aria-hidden="true" className="app-attachment-lightbox-backdrop pointer-events-none absolute inset-0 bg-black/40" />
+      <div ref={backdropRef} aria-hidden="true" className="app-attachment-lightbox-backdrop pointer-events-none absolute inset-0 bg-black/40 backdrop-blur-[18px]" />
       <div role="dialog" aria-modal="true" aria-label={label} onMouseDown={closeOnSurround}
-        className={cn("app-attachment-lightbox-dialog flex items-center justify-center",
+        className={cn("app-attachment-lightbox-dialog flex items-center justify-center overflow-visible! rounded-none! shadow-none backdrop-blur-none [mask-image:none]! [clip-path:none]!",
           fullBleed ? "absolute inset-0" : "relative h-full max-h-[94dvh] w-full max-w-[96vw] flex-col")}>
         {children}
         <div ref={chromeRef} className={cn("app-attachment-lightbox-chrome pointer-events-none absolute z-20 *:pointer-events-auto",
@@ -101,16 +101,16 @@ function GallerySlide({ slide, current, zoomed, register, onReady }: {
     <div className={cn("app-image-viewer-slide absolute inset-0 flex items-center justify-center overflow-hidden p-3 sm:p-5", current && "z-[1]")}
       style={offset === 0 ? undefined : { transform: `translate3d(calc(${offset} * (100% + ${SLIDE_GAP}px)), 0, 0)` }}
       aria-hidden={current ? undefined : true}>
-      {phase === "loading" && <MediaSkeleton label="Loading image" announce={current} className="app-media-skeleton-stage" />}
+      {phase === "loading" && <MediaSkeleton label="Loading image" announce={current} className="app-media-skeleton-stage h-[min(64vh,28rem)] min-h-0 w-[min(72vw,40rem)]" />}
       {phase === "failed" ? (
-        <span className="app-media-unavailable text-white" role="status">Attachment unavailable</span>
+        <span className="app-media-unavailable flex min-h-24 w-full items-center justify-center p-3 text-center text-sm text-white" role="status">Attachment unavailable</span>
       ) : image.src ? (
         // eslint-disable-next-line @next/next/no-img-element -- Attachments are user-provided object and data URLs.
         <img ref={setImage} src={image.src} alt={phase === "ready" ? image.name : ""} draggable={false}
           onLoad={() => setLoadState({ src: image.src, phase: "ready" })}
           onError={() => setLoadState({ src: image.src, phase: "failed" })}
-          className={cn("app-attachment-lightbox-image max-h-full max-w-full select-none object-contain",
-            current && !zoomed && "cursor-zoom-in", phase !== "ready" && "app-loading-image-pending")} />
+          className={cn("app-attachment-lightbox-image block max-h-full max-w-full select-none overflow-visible! rounded-none! bg-transparent object-contain shadow-none! backdrop-blur-none [mask-image:none]!",
+            current && !zoomed && "cursor-zoom-in", phase !== "ready" && "app-loading-image-pending pointer-events-none! absolute! inset-0! m-0! size-full! max-h-none! text-transparent! opacity-0!")} />
       ) : null}
     </div>
   );
@@ -214,7 +214,7 @@ export function ImageGalleryLightbox({
           </div>
         </>
       }>
-      <div ref={viewportRef} className={cn("app-attachment-lightbox-zoom fixed inset-0 overflow-hidden", zoom.zoomed && "cursor-grab active:cursor-grabbing")}>
+      <div ref={viewportRef} className={cn("app-attachment-lightbox-zoom fixed inset-0 overflow-hidden touch-none select-none shadow-none backdrop-blur-none [mask-image:none]! [clip-path:none]!", zoom.zoomed && "cursor-grab active:cursor-grabbing")}>
         <div ref={trackRef} className="app-image-viewer-track absolute inset-0">
           {slides.map((slide) => (
             <GallerySlide key={slide.key} slide={slide} current={slide.offset === 0} zoomed={zoom.zoomed} register={register} onReady={viewer.imageReady} />

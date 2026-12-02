@@ -48,7 +48,7 @@ export function CompletionOptionButton({
         onSelect();
       }}
       className={cn(
-        "app-completion-option flex w-full items-center gap-2 px-2 py-1 text-left text-sm",
+        "app-completion-option flex w-full! m-0! items-center gap-2 rounded-[var(--app-composer-option-r,0)]! border-transparent! px-2 py-1 text-left text-sm shadow-none! backdrop-blur-none! hover:rounded-none! hover:border-transparent! hover:bg-muted! hover:shadow-none! hover:backdrop-blur-none! aria-selected:rounded-none! aria-selected:border-transparent! aria-selected:bg-muted! aria-selected:shadow-none! aria-selected:backdrop-blur-none! disabled:bg-transparent! disabled:text-muted-foreground disabled:hover:bg-transparent!",
         disabled && "cursor-default opacity-45",
         className
       )}

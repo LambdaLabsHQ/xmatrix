@@ -932,8 +932,8 @@ export function AgentInstanceWindowShell({
       open
       busy={busy}
       labelledBy={labelledBy}
-      overlayClassName="app-agent-instance-overlay"
-      panelClassName="app-agent-instance-window flex max-h-[86vh] max-w-3xl flex-col overflow-hidden p-0"
+      overlayClassName="app-agent-instance-overlay items-center! py-4!"
+      panelClassName="app-agent-instance-window [--app-agent-instance-window-radius:1.5rem] rounded-t-[var(--app-agent-instance-window-radius)] rounded-b-none sm:rounded-[var(--app-agent-instance-window-radius)] [-webkit-app-region:no-drag] [&_*]:[-webkit-app-region:no-drag] [&_.app-agent-instance-content]:rounded-[calc(var(--app-agent-instance-window-radius)-1rem)] [&_.app-agent-instance-content]:select-text [&_.app-agent-instance-content]:[-webkit-touch-callout:default] [&_.app-agent-instance-content_:is(.rich-message,.rich-message_*,pre,code)]:select-text [&_.app-agent-instance-content_:is(.rich-message,.rich-message_*,pre,code)]:[-webkit-touch-callout:default] [&_.app-agent-trace-content_.rich-message_:is(pre,pre_code)]:max-w-full [&_.app-agent-trace-content_.rich-message_:is(pre,pre_code)]:whitespace-pre-wrap [&_.app-agent-trace-content_.rich-message_:is(pre,pre_code)]:[overflow-wrap:anywhere] [&_.app-agent-trace-content_.rich-message_:is(pre,pre_code)]:break-words flex max-h-[86vh] max-w-3xl flex-col overflow-hidden p-0"
       onCancel={onClose}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">

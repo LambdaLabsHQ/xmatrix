@@ -408,7 +408,7 @@ export function SettingsView({
 
           {secretEditor && (
             <form onSubmit={submitSecretCatalog} className="mb-10">
-              <h3 className="app-tool-detail-section-title mb-4 pb-2 text-[15px] font-bold">{secretEditor.mode === "create" ? "New secret" : `Edit ${secretEditor.draft.secretRef}`}</h3>
+              <h3 className="app-tool-detail-section-title border-b border-[color-mix(in_oklab,var(--foreground)_10%,transparent)] mb-4 pb-2 text-[15px] font-bold">{secretEditor.mode === "create" ? "New secret" : `Edit ${secretEditor.draft.secretRef}`}</h3>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="grid gap-1.5 text-[13px] font-semibold">
                   <span>Alias</span>
