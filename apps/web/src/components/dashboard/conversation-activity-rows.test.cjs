@@ -3,6 +3,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const { buildConversationRows, foldSummary, timelineItemWorkflowRun } = require("./conversation-activity-rows.ts");
+const { summarizeConnectorCalls } = require("./connector-calls-fold.ts");
 
 /**
  * A conversation keeps talk whole and reads a stretch of pull request facts
@@ -342,4 +343,94 @@ test("an in-progress stretch of work is a headerless block like a finished one; 
   assert.equal(rows[1].continuation, true, "a reply being written continues its sender's message");
   assert.equal(rows[2].continuation, true, "the live work block names its Agent itself and stands under no header");
   assert.equal(rows[3].continuation, undefined, "what follows a live work block carries its header: the line had none to continue");
+});
+
+test("consecutive connector calls by the same sender fold into one expandable row, while single calls, fixes, and prose stay separate", () => {
+  sequence = 0;
+  const play = { author: "Google Play Console", kind: "app", id: "app:googleplay" };
+  const gmail = { author: "Gmail", kind: "app", id: "app:gmail" };
+  const receipt = (app, commandId, minute, line, extra = {}) => said(app, `App connector command status:\n- ${line}`, minute, {
+    provenance: "system_fact",
+    replyToMessageId: commandId,
+    ...extra,
+  });
+
+  const intro = said(claude1, "Checking Play Console and Gmail now.", 0);
+  const c1 = said(claude1, "@googleplay:list_apps:*", 1, { metadata: { xmatrixConnectorResultVisibility: "public" } });
+  const r1 = receipt(play, c1.messageId, 1, "List apps: completed; 3 apps");
+  const c2 = said(claude1, "@googleplay:store_reports:sh.xmatrix.app kind=list", 1, { metadata: { xmatrixConnectorResultVisibility: "public" } });
+  const r2 = receipt(play, c2.messageId, 1, "Store reports: failed; Set reportsBucket");
+  const c3 = said(claude1, "@gmail:search:* pubsite_prod", 2, { metadata: { xmatrixConnectorResultVisibility: "public" } });
+  const r3 = receipt(gmail, c3.messageId, 2, "Search mail: completed; 1 message");
+  const c4 = said(claude1, "@gmail:read:1a22e067b22ece5a", 2, { metadata: { xmatrixConnectorResultVisibility: "private" } });
+  const r4 = receipt(gmail, c4.messageId, 2, "Read mail: completed; Result: [hidden — private call].");
+  const outro = said(claude1, "Found the bucket and installs report.", 3);
+
+  const rows = buildConversationRows([intro, c1, r1, c2, r2, c3, r3, c4, r4, outro]);
+  assert.equal(rows.length, 3);
+  const [, group, tail] = rows;
+  assert.equal(group.id, `connector-calls:${c1.id}`);
+  assert.equal(group.continuation, true);
+  assert.equal(group.sequence, r4.sequence, "group sequence covers the latest folded command/receipt");
+  assert.equal(group.connectorCalls.length, 4);
+  assert.equal(group.folded.length, 4);
+  assert.deepEqual(group.connectorCalls.map((item) => item.messageId), [c1.messageId, c2.messageId, c3.messageId, c4.messageId]);
+  assert.deepEqual(group.connectorCalls[0].connectorResults, [r1]);
+  assert.equal(tail.continuation, true, "same-sender prose after the folded calls still continues the turn");
+
+  const multiSummary = summarizeConnectorCalls(group.connectorCalls);
+  assert.equal(multiSummary.total, 4);
+  assert.equal(multiSummary.completed, 3);
+  assert.equal(multiSummary.failed, 1);
+  assert.equal(multiSummary.privateCount, 1);
+  assert.equal(multiSummary.statusKind, "alert");
+  assert.equal(multiSummary.statusLabel, "1 failed");
+  assert.equal(multiSummary.detailLabel, "Google Play Console, Gmail");
+
+  // Single-provider completed summary lists provider + unique actions.
+  const singleProvider = buildConversationRows([c1, r1, { ...c2, messageId: "m-ok-2", id: "message:m-ok-2" }, receipt(play, "m-ok-2", 1, "Store reports: completed; ok")]);
+  assert.equal(singleProvider.length, 1);
+  const singleSummary = summarizeConnectorCalls(singleProvider[0].connectorCalls);
+  assert.equal(singleSummary.statusKind, "settled");
+  assert.equal(singleSummary.statusLabel, "Done");
+  assert.equal(singleSummary.detailLabel, "Google Play Console · list_apps, store_reports");
+
+  // Pending call keeps attention status.
+  const pendingSummary = summarizeConnectorCalls([
+    { ...c1, connectorResults: [r1] },
+    { ...c3, connectorResults: undefined },
+  ]);
+  assert.equal(pendingSummary.statusKind, "attention");
+  assert.equal(pendingSummary.statusLabel, "1 running");
+
+  // A lone connector call stays unmerged.
+  const lone = buildConversationRows([c1, r1]);
+  assert.equal(lone.length, 1);
+  assert.equal(lone[0].connectorCalls, undefined);
+
+  // Different senders do not merge into one group.
+  const otherSender = buildConversationRows([c1, r1, said(claude2, "@gmail:search:* foo", 1)]);
+  assert.equal(otherSender.length, 2);
+  assert.equal(otherSender[0].connectorCalls, undefined);
+  assert.equal(otherSender[1].connectorCalls, undefined);
+
+  // A command with a standalone fix receipt stays unmerged next to its SettingsCard.
+  const cFix = said(claude1, "@googleplay:store_reports:sh.xmatrix.app kind=list", 2);
+  const rFix = receipt(play, cFix.messageId, 2, "Store reports: failed; Reconnect", {
+    metadata: { xmatrixProvenance: "system_fact", xmatrixConnectorFixes: [{ providerId: "googleplay", actionId: "store_reports", remedy: { kind: "reconnect" } }] },
+  });
+  const withFix = buildConversationRows([c1, r1, cFix, rFix]);
+  assert.equal(withFix.length, 3);
+  assert.equal(withFix[0].connectorCalls, undefined);
+  assert.equal(withFix[1].messageId, cFix.messageId);
+  assert.equal(withFix[2].messageId, rFix.messageId);
+
+  // A multi-line connector command with prose stays whole and is not folded.
+  const withProse = buildConversationRows([
+    said(yiming, "@github:comment:a/b#1\nLooks good to me, merging soon.", 1),
+    said(yiming, "@github:comment:a/b#2\nSecond comment with details.", 2),
+  ]);
+  assert.equal(withProse.length, 2);
+  assert.equal(withProse[0].connectorCalls, undefined);
+  assert.equal(withProse[1].connectorCalls, undefined);
 });
