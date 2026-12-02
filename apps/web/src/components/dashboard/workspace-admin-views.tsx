@@ -526,6 +526,13 @@ export async function fetchChannelHistory(
   if (options.afterSequence !== undefined) {
     params.set("afterSequence", String(options.afterSequence));
   }
+  if (
+    options.beforeSequence === undefined &&
+    options.afterSequence === undefined &&
+    !options.before
+  ) {
+    params.set("order", "position");
+  }
   // From the Hub straight when it answers this page (lib/query/hub-read.ts), else through the Web.
   const res = await hubReadResponse({
     hubPath: `${HUB_ROUTES.channel_history(channelId)}?${params.toString()}`,

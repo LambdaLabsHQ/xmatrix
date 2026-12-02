@@ -445,8 +445,31 @@ test.describe("mock-auth app fixture", () => {
       hasTouch: false,
     });
 
-    test("keeps desktop composer glass legible", async ({ page }, testInfo) => {
-      await expectLegibleComposer(page, testInfo, "desktop-composer-glass");
+    test("replaces the bottom glass capsule on desktop with a flat-paper tail draft block inside the document", async ({ page }, testInfo) => {
+      await installMockAppFixtures(page);
+      await page.goto("/app/fixture-space/channels/launch");
+
+      await expect(page).not.toHaveURL(/\/login/);
+      await expect(page.locator(".app-message-timeline").getByText("Mobile list pass is ready for screenshot review.")).toBeVisible();
+      await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+
+      const tailComposerBox = page.locator(".app-message-timeline [data-testid='document-tail-slot'] .app-composer-box");
+      await expect(tailComposerBox).toBeVisible();
+      const paperStyle = await tailComposerBox.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const noShadow =
+          style.boxShadow === "none" ||
+          style.boxShadow.split(/,(?![^(]*\))/u).every((part) => /0px 0px 0px 0px/u.test(part));
+        return {
+          noShadow,
+          backdropFilter: style.backdropFilter || style.webkitBackdropFilter,
+        };
+      });
+      expect(paperStyle).toEqual({ noShadow: true, backdropFilter: "none" });
+
+      const screenshotPath = testInfo.outputPath("desktop-paper-tail-draft.png");
+      await page.screenshot({ path: screenshotPath, fullPage: false });
+      testInfo.attachments.push({ name: "desktop-paper-tail-draft", path: screenshotPath, contentType: "image/png" });
     });
   });
 });
