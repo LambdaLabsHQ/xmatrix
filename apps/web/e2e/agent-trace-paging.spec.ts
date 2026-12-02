@@ -66,7 +66,7 @@ function page_(steps: number[], nextCursor: string | null) {
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 async function openTrace(page: Page) {
-  const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
+  const avatar = page.locator(".app-details").getByRole("button", { name: "Open @Codex:1 instance details" });
   await expect(avatar).toBeVisible();
   await avatar.click();
 }

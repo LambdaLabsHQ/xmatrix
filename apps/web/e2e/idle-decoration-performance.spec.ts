@@ -5,7 +5,7 @@ import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./wo
 import { rendererBudget } from "./renderer-budget";
 import { routeNativeHumanSocket } from "./native-human-socket-fixture";
 
-test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { height: 900, width: 1024 }, trace: "off", humanSocketWorker: true });
+test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { height: 900, width: 1440 }, trace: "off", humanSocketWorker: true });
 
 /** The loaded-work budget cannot detect clocks waking an otherwise idle
  * renderer: their iterations can coincide with work already in progress.
@@ -17,7 +17,7 @@ test("working decorations keep an idle renderer below ten percent without repeat
   await openWorkingAgentsSpace(page, space, channelHistory(40, "k-message", row => `Row ${row}: **status**`), "Row 40:",
     { routeSocket: routeNativeHumanSocket });
   await conversationOpened(page);
-  await expect(page.locator(".app-agent-work-intent:not(.app-agent-work-intent-stale)")).toHaveCount(10);
+  await expect(page.locator(".app-details [data-rail-agent]")).toHaveCount(10);
   await page.waitForLoadState("networkidle");
   await delay(2000);
   const budget = await rendererBudget(page);

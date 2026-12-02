@@ -178,10 +178,6 @@ export function agentInstanceDisplayName(instance: SerializedAgentInstance): str
   return instance.label || shortId(instance.id);
 }
 
-export function agentInstanceBranchLabel(instance: SerializedAgentInstance): string {
-  return instance.gitBranch ? `branch ${instance.gitBranch}` : "branch not reported";
-}
-
 export function messageAttachmentBindings(
   attachments: readonly ChannelAttachment[],
 ): MessageAttachmentBinding[] {

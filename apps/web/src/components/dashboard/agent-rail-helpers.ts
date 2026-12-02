@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from "react";
 import { liveWorkOf } from "./live-reply-rows";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -20,29 +19,4 @@ export function agentWorkAnchorMessageId(
     if (item.senderInstanceId === instanceId && item.messageId) return item.messageId;
   }
   return undefined;
-}
-
-/**
- * Whether the desktop right-side details rail is shown at the current viewport
- * width (`xl` = 1280px, or `2xl` = 1536px when `wideOnly`).
- */
-export function useDesktopDetailsRailVisible(enabled: boolean, wideOnly = false): boolean {
-  const query = wideOnly ? "(min-width: 1536px)" : "(min-width: 1280px)";
-  return useSyncExternalStore(
-    (onStoreChange) => {
-      if (!enabled || typeof window === "undefined" || typeof window.matchMedia !== "function") {
-        return () => {};
-      }
-      const media = window.matchMedia(query);
-      media.addEventListener("change", onStoreChange);
-      return () => media.removeEventListener("change", onStoreChange);
-    },
-    () => {
-      if (!enabled || typeof window === "undefined" || typeof window.matchMedia !== "function") {
-        return false;
-      }
-      return window.matchMedia(query).matches;
-    },
-    () => false,
-  );
 }

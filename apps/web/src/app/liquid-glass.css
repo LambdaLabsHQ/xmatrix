@@ -71,7 +71,7 @@
    grown sideways, so it casts the disc's shadow; the full one read as a grey
    ring around it. A context or a surface tunes both shadows through
    liquidGlassMaterialStyle. */
-:is(.xmatrix-app, .site-canvas) :is(.app-shared-chip, .identity-avatar-face, .identity-avatar-badge, .app-agent-work-island) {
+:is(.xmatrix-app, .site-canvas) :is(.app-shared-chip, .identity-avatar-face, .identity-avatar-badge) {
   --app-glass-edge: var(--app-liquid-rim-layers), var(--app-liquid-shadow-small);
 }
 

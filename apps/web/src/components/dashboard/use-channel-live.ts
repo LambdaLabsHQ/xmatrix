@@ -54,29 +54,11 @@ export function useInstanceLiveProgress(instanceId: string | undefined): Instanc
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/**
- * The Instances whose work the timeline draws now, one id per line: those at
- * work and those writing a reply. The dock leaves these to the timeline.
- */
-export function useTimelineLiveInstanceIds(): string {
-  const store = useContext(InstanceLiveContext);
-  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
-  const snapshot = useCallback(() => (store
-    ? [...new Set([...store.work().map((entry) => entry.instanceId), ...store.replies().map((reply) => reply.instanceId)])].sort().join("\n")
-    : ""), [store]);
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
 function useInstanceLiveValue(read: (store: InstanceLiveStore) => string | undefined): string | undefined {
   const store = useContext(InstanceLiveContext);
   const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
   const snapshot = useCallback(() => (store ? read(store) : undefined), [store, read]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
-/** "Thinking", "Writing" or a tool's name while the Instance reports it; a string, so only a change redraws. */
-export function useInstanceLiveLabel(instanceId: string): string | undefined {
-  return useInstanceLiveValue(useCallback((store: InstanceLiveStore) => store.label(instanceId), [instanceId]));
 }
 
 /** The words so far of a reply being written, for the one row that draws them. */

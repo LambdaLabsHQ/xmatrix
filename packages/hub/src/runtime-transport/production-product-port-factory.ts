@@ -48,7 +48,10 @@ import {
 } from "./human-live-presence";
 import { postgresMessageLiveRecipientUserIds, withPostgresMessageRequestScope } from "../postgres-message-authority";
 import { PostgresMachineDaemonPort } from "./postgres-machine-daemon-port";
-import type { RelayRuntimeProductPortFactory } from "./relay-runtime-product-adapter";
+import type {
+  RelayRuntimeLiveOutputPort,
+  RelayRuntimeProductPortFactory,
+} from "./relay-runtime-product-adapter";
 import { channelHistoryAs } from "./runtime-messages";
 import {
   channelAgentPresenceDeliveryBody,
@@ -76,6 +79,7 @@ import { relayRuntimeCellNamed } from "../relay-authority-locator";
 import {
   PRESENCE_AUDIENCE_TTL_MS, PresenceAudiences, type PresenceAudience, type PresenceStorage,
 } from "./presence-audiences";
+import { readAgentWaitingResolution } from "./working-presence-waiting";
 
 const RUNTIME_SIGNAL_TYPES = new Set<string>([
   "client_network_sample",
@@ -123,6 +127,8 @@ export function createProductionRelayRuntimeProductPortFactory(
      * reading covers, as `actorUserId`; at most once a minute per daemon.
      */
     refreshChannelQuota?: (input: { channelId: string; actorUserId: string }) => Promise<unknown>;
+    /** Resolves structured `waitingOn` for a waiting Agent Run; PostgreSQL by default. */
+    resolveAgentWaiting?: RelayRuntimeLiveOutputPort["resolveAgentWaiting"];
   } = {},
 ): RelayRuntimeProductPortFactory {
   const analytics = options.analytics ?? analyticsSinkFromEnv(env);
@@ -340,6 +346,7 @@ export function createProductionRelayRuntimeProductPortFactory(
       inAnotherCell: (userId) => Boolean(env.RELAY_RUNTIME) && runtimeSelf !== undefined &&
         runtimeSelf.cellName() !== relayRuntimeOwnerCellName(userId),
       deliverFrame: (userId, encodedFrame) => { liveOutbox.add(userId, encodedFrame); },
+      resolveAgentWaiting: options.resolveAgentWaiting ?? ((input) => readAgentWaitingResolution(env, input)),
     },
     onChannelCatalogChanged: (spaceId) => {
       // Who may see a Channel of this Space may have changed: read it again.

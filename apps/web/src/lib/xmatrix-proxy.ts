@@ -125,8 +125,6 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
 export const {
   forwardXMatrixRequest,
   hubRouteHandler,
-  hubRouteHandlerFrom,
-  spaceSubpathHandlers,
 } = createHubRouteHandlers(proxyXMatrixRequest);
 
 async function getProxyClientCompatibility() {

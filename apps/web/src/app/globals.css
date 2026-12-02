@@ -1478,22 +1478,6 @@
       line-height: 1.75;
     }
 
-    .xmatrix-app .app-agent-work-dock {
-      margin-bottom: 0;
-    }
-
-    .xmatrix-app .app-agent-work-dock > div {
-      grid-auto-columns: minmax(14.75rem, min(82vw, 21rem));
-      gap: 0.5rem;
-      min-height: 3.25rem;
-      padding-bottom: 0.25rem;
-      scrollbar-width: none;
-    }
-
-    .xmatrix-app .app-agent-work-dock > div::-webkit-scrollbar {
-      display: none;
-    }
-
     .xmatrix-app .app-composer {
       background: transparent;
       padding: 0 var(--mobile-horizontal-padding) calc(0.375rem + var(--app-safe-area-bottom));
@@ -1681,7 +1665,7 @@
     box-shadow: inset 1px 0 0 var(--app-light-border);
   }
 
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock,
+  :root:not(.dark) .xmatrix-app .app-channel-bottom-dock,
   :root:not(.dark) .xmatrix-app .app-composer {
     border-top: 0;
   }
@@ -1702,26 +1686,7 @@
     text-shadow: none;
   }
 
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock > div::-webkit-scrollbar {
-    display: none;
-  }
-
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock,
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock > div {
-    filter: none;
-  }
-
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock,
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock *:not(.app-agent-work-card-shadow):not(.app-agent-work-card):not(.app-agent-work-island):not(.app-agent-work-morph):not(.app-agent-work-action-menu):not(.app-agent-work-action-menu *):not(.app-channel-approvals):not(.app-channel-approvals *):not(.identity-avatar-status):not(.app-presence-status-dot),
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock *:not(.app-agent-work-card-shadow):not(.app-agent-work-card):not(.app-agent-work-island):not(.app-agent-work-morph):not(.app-agent-work-action-menu):not(.app-agent-work-action-menu *):not(.app-channel-approvals):not(.app-channel-approvals *):not(.identity-avatar-status):not(.app-presence-status-dot)::before,
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock *:not(.app-agent-work-card-shadow):not(.app-agent-work-card):not(.app-agent-work-island):not(.app-agent-work-morph):not(.app-agent-work-action-menu):not(.app-agent-work-action-menu *):not(.app-channel-approvals):not(.app-channel-approvals *):not(.identity-avatar-status):not(.app-presence-status-dot)::after {
-    filter: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    box-shadow: none !important;
-  }
-
-  :root:not(.dark) .xmatrix-app .app-agent-work-action-menu:not(.app-agent-work-morph *) {
+  :root:not(.dark) .xmatrix-app .app-agent-work-action-menu {
     box-shadow: 0 8px 22px oklch(0 0 0 / 0.16) !important;
   }
 
@@ -2092,7 +2057,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 
 @media (max-width: 767px) {
 
-  .xmatrix-app .app-agent-work-dock,
   .xmatrix-app .app-composer {
     position: relative;
     z-index: 12;
@@ -2101,7 +2065,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
     backdrop-filter: var(--app-glass-filter-soft) !important;
   }
 
-  .xmatrix-app .app-agent-work-dock > div,
   .xmatrix-app .app-composer > *:not(.hidden):not([hidden]) {
     -webkit-backdrop-filter: var(--app-glass-filter-soft) !important;
     backdrop-filter: var(--app-glass-filter-soft) !important;
@@ -2112,7 +2075,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
     backdrop-filter: var(--app-glass-filter) !important;
   }
 
-  :root:not(.dark) .xmatrix-app .app-agent-work-dock,
   :root:not(.dark) .xmatrix-app .app-composer {
     border-top-color: transparent !important;
     background-color: oklch(1 0 0 / 0.3) !important;
@@ -2182,27 +2144,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 :root:not(.dark) .xmatrix-app :is(.app-topbar:not(.app-mobile-channel-detail-bar), .app-panel-header) {
   background-color: transparent !important;
   box-shadow: none !important;
-}
-
-.xmatrix-app .app-agent-work-dock {
-  flex-shrink: 1;
-}
-
-.xmatrix-app .app-agent-work-dock > div {
-  padding-block: 0.25rem;
-  overflow: visible !important;
-}
-
-@media (max-width: 767px) {
-  .xmatrix-app .app-agent-work-dock {
-    padding: 0 max(0.75rem, var(--mobile-horizontal-padding)) !important;
-  }
-}
-
-@media (min-width: 768px) {
-  .xmatrix-app .app-agent-work-dock {
-    padding-inline: 1.25rem !important;
-  }
 }
 
 .xmatrix-app :is(
@@ -2307,32 +2248,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   display: none !important;
 }
 
-:root:not(.dark) .xmatrix-app .app-agent-work-dock {
-  position: absolute !important;
-  inset-inline: 0 !important;
-  z-index: 18 !important;
-  pointer-events: none !important;
-  border: 0 !important;
-  background: transparent !important;
-  background-color: transparent !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none !important;
-  z-index: 14 !important;
-}
-
-:root:not(.dark) .xmatrix-app .app-agent-work-dock > div {
-  pointer-events: none !important;
-  background: transparent !important;
-  background-color: transparent !important;
-  border: 0 !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  box-shadow: none !important;
-  margin: -1.25rem !important;
-  padding: 1.25rem !important;
-}
-
 .xmatrix-app .app-message-timeline {
   background: transparent !important;
   background-color: transparent !important;
@@ -2399,38 +2314,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 /* light: plain paper root — aluminum and glass are the elements */
 :root:not(.dark) .xmatrix-app.xmatrix-app-shell {
   background: oklch(0.96 0 0) !important;
-}
-
-.xmatrix-app .app-agent-work-scroller {
-  scroll-padding-inline: 0.75rem;
-}
-
-/* Off-strip islands have no composited paint layer. Their CSS timelines
-   must rest too, rather than waking the main thread for invisible work.
-   Transitions and overflowing hover controls keep their existing geometry. */
-.xmatrix-app .app-agent-work-item[data-work-visible="false"] *,
-.xmatrix-app .app-agent-work-item[data-work-visible="false"] *::before,
-.xmatrix-app .app-agent-work-item[data-work-visible="false"] *::after {
-  animation-play-state: paused !important;
-}
-
-@media (max-width: 767px) {
-  .xmatrix-app .app-agent-work-dock {
-    padding-top: 0.5rem !important;
-    padding-bottom: 0.5rem !important;
-  }
-
-  .xmatrix-app .app-agent-work-scroller {
-    align-items: end;
-    margin: -0.875rem -0.75rem !important;
-    padding: 0.875rem 0.75rem !important;
-    scroll-padding-inline: 0.75rem;
-    scroll-snap-type: x proximity;
-  }
-
-  .xmatrix-app .app-agent-work-scroller > * {
-    scroll-snap-align: start;
-  }
 }
 
 /* The action vocabulary, stated once.
@@ -3127,29 +3010,27 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
 
 }
 
-/* Measured dock clearance, constant only as the pre-measurement fallback. See
-   the .app-message-timeline-work-dock-offset rule above. */
+/* Measured bottom-dock clearance (Pending approvals & Space allowance notices),
+   constant only as the pre-measurement fallback. */
 .xmatrix-app .app-message-timeline-work-dock-offset {
   scroll-padding-bottom: calc(
-    var(--app-agent-work-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
+    var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
   ) !important;
 }
 
 .xmatrix-app .app-message-timeline-work-dock-offset > div {
   padding-bottom: calc(
-    var(--app-agent-work-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
+    var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
   ) !important;
 }
 
 .xmatrix-app .app-message-timeline-scroll-end-work-dock {
   padding-bottom: calc(
-    var(--app-agent-work-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
+    var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
   ) !important;
 }
 
-/* The dock's leading disc starts on the column the message avatars and the
-   composer box start on, so the three left edges read as one line. */
-html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock {
+.xmatrix-app .app-channel-bottom-dock {
   position: absolute !important;
   inset-inline: 0 !important;
   bottom: calc(var(--app-composer-height, 8rem) + var(--app-safe-area-bottom) + 0.125rem) !important;
@@ -3157,105 +3038,20 @@ html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock {
   padding: 0.125rem 1.25rem !important;
   pointer-events: none !important;
   background: transparent !important;
+  background-color: transparent !important;
   border: 0 !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
   box-shadow: none !important;
 }
 
-.xmatrix-app .app-agent-work-scroller,
-html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock > div {
-  display: flex !important;
-  grid-auto-columns: unset !important;
-  grid-template-columns: none !important;
-  grid-auto-flow: unset !important;
-  width: max-content !important;
-  max-width: 100% !important;
-  min-height: 8.75rem !important;
-  align-items: end !important;
-  gap: 0.5rem !important;
-  margin: 0 !important;
-  padding: 5.125rem 0.5rem 0.25rem 0 !important;
-  overflow-x: auto !important;
-  overflow-y: visible !important;
-  pointer-events: none !important;
-  scrollbar-width: none !important;
-}
-
-.xmatrix-app .app-agent-work-scroller::-webkit-scrollbar {
-  display: none;
-}
-
-.xmatrix-app .app-agent-work-item {
-  /* The disc is the avatar. The island grows from it at this size, with no
-     larger ring around the face (docs/design/agent-status.md §2). */
-  --app-agent-work-disc: 2.875rem;
-  overflow: visible;
-  pointer-events: auto !important;
-  touch-action: none;
-  -webkit-touch-callout: none;
-}
-
-/* The agent discs above the composer. They used to be opaque white with
-   `backdrop-filter: none` and their own two-layer drop shadow — a third
-   material sitting next to chips that are glass. Now on the shared recipe,
-   and the button is the same size as the face. */
-.xmatrix-app .app-agent-work-avatar {
-  width: var(--app-agent-work-disc) !important;
-  height: var(--app-agent-work-disc) !important;
-  border-width: 0 !important;
-  border-color: transparent !important;
-  background: var(--app-liquid-surface-bg) !important;
-  color: oklch(0.18 0.01 248) !important;
-  transition:
-    transform 160ms ease,
-    border-color 160ms ease,
-    box-shadow 160ms ease !important;
-  @apply app-liquid-material-recipe;
-}
-
-.xmatrix-app .app-agent-work-avatar::before {
-  content: none !important;
-}
-
-.xmatrix-app .app-agent-work-avatar:hover,
-.xmatrix-app .app-agent-work-avatar:focus-visible {
-  transform: translateY(-0.125rem);
-  border-color: color-mix(in oklch, var(--ring) 48%, white) !important;
-  box-shadow:
-    0 10px 24px 3px rgb(31 41 55 / 0.18),
-    0 2px 6px rgb(31 41 55 / 0.12),
-    0 0 0 3px color-mix(in oklch, var(--ring) 18%, transparent) !important;
-}
-
-.xmatrix-app .app-agent-work-avatar .identity-avatar,
-.xmatrix-app .app-agent-work-avatar .identity-avatar-face {
-  width: var(--app-agent-work-disc) !important;
-  height: var(--app-agent-work-disc) !important;
-  border-radius: 9999px !important;
-}
-
-.xmatrix-app .app-agent-work-avatar .identity-avatar-face {
-  background: oklch(1 0 0) !important;
-  color: oklch(0.18 0.01 248) !important;
-  font-size: 1.125rem !important;
-  border: 0 !important;
-  box-shadow: none !important;
-}
-
-/* A disc wears one presence mark, beside messages and above the composer
-   alike, for a person or an Agent: a plain dot on the disc's corner, sized in
-   proportion to its disc, with no cutout or glow. A page-coloured cutout bit
-   into a photo but vanished into an Agent's white face, so the same mark read
-   differently. The limit word is on the bottom rim, so the two marks no longer
-   cover each other. */
+/* A message author's disc wears one presence mark: a plain dot on the disc's
+   corner, sized in proportion to its disc, with no cutout or glow. */
 .xmatrix-app .message-author-avatar {
   --app-presence-disc: var(--app-message-avatar-size);
 }
 
-.xmatrix-app .app-agent-work-avatar {
-  --app-presence-disc: var(--app-agent-work-disc);
-}
-
-.xmatrix-app :is(.message-author-avatar, .app-agent-work-avatar) .identity-avatar-status {
+.xmatrix-app .message-author-avatar .identity-avatar-status {
   top: 0 !important;
   right: 0 !important;
   z-index: 3 !important;
@@ -3265,73 +3061,6 @@ html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock > div {
   box-shadow: none !important;
 }
 
-/* The limit word used to share the status mark's corner, so the dot covered
-   the end of "limit" and, on an island, both sat on the plank. It now sits
-   on the bottom rim of the face, under the logo and clear of the plank. */
-.xmatrix-app .app-agent-work-limit {
-  position: absolute;
-  top: auto;
-  right: auto;
-  bottom: 0.15rem;
-  left: 50%;
-  z-index: 2;
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-
-/* The island (docs/design/agent-status.md §2): while an Instance has an
-   intent or a wait, the capsule grows straight out of the circular avatar
-   at the avatar's own size. The presence mark stays on the disc (a solid
-   dot while working, a hollow ring while waiting). A timer ring at the
-   trailing end keeps turning; its arc grows toward the attention threshold
-   (agent-work-intent.tsx).
-   The capsule is the one glass (the shared pill); the disc on it has none. */
-.xmatrix-app .app-agent-work-island {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  height: var(--app-agent-work-disc);
-  max-width: 17rem;
-  padding-right: 0.875rem;
-  border-radius: 9999px;
-}
-
-/* The disc inside the capsule is only the avatar, so it does not draw a
-   second ring around the face. */
-.xmatrix-app .app-agent-work-island .app-agent-work-avatar {
-  background: transparent !important;
-  background-color: transparent !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-.xmatrix-app .app-agent-work-island .app-agent-work-avatar:is(:hover, :focus-visible) {
-  transform: none;
-  border-color: transparent !important;
-  box-shadow: none !important;
-}
-
-/* The face is opaque and sits on the capsule's glass: it must not bend the
-   glass again (the inherited lens would draw a grey ring at its rim). */
-.xmatrix-app .app-agent-work-island .app-agent-work-avatar .identity-avatar-face {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-/* Working or waiting, the island's words and timer already say so; a dot or
-   hollow ring on the face would say it twice. Other states keep their dot. */
-.xmatrix-app .app-agent-work-island:is([data-status="busy"], [data-status="waiting"]) .identity-avatar-status {
-  display: none !important;
-}
-
-/* The box corner of the disc is off the circle. On an island that corner is
-   the capsule, so the mark moves onto the face and off the words. */
-.xmatrix-app .app-agent-work-island .app-agent-work-avatar .identity-avatar-status {
-  top: 0.3rem !important;
-  right: 0.5rem !important;
-}
-
 .xmatrix-app .app-agent-work-intent {
   display: flex;
   min-width: 0;
@@ -3339,36 +3068,9 @@ html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock > div {
   gap: 0.625rem;
 }
 
-.xmatrix-app .app-agent-work-intent-text {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.125rem;
-}
-
-.xmatrix-app .app-agent-work-intent-caption {
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  line-height: 0.875rem;
-}
-
-.xmatrix-app .app-agent-work-intent-main {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.25rem;
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  line-height: 1rem;
-  white-space: nowrap;
-}
-
-/* The same thinking-line sweep, with static glyph textures. The feathered
-   window moves across the dim base; its full-width ink moves oppositely, so
-   the words stay put. Animating a text-clipped background repainted the
-   glass behind every live island on every frame. */
+/* The thinking-line sweep, with static glyph textures. The feathered window
+   moves across the dim base; its full-width ink moves oppositely, so the words
+   stay put. */
 .xmatrix-app .app-agent-work-intent-ink { position: relative; }
 
 .xmatrix-app .app-agent-work-intent-ink-base,
@@ -3403,48 +3105,6 @@ html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock > div {
   transform: translateX(80%);
 }
 
-.xmatrix-app .app-agent-work-intent-timer {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 0.25rem;
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 500;
-}
-
-.xmatrix-app .app-agent-work-intent-ring {
-  display: block;
-  width: 1.125rem;
-  height: 1.125rem;
-  transform-origin: center;
-}
-
-.xmatrix-app .app-agent-work-intent-ring-face {
-  display: block;
-  width: 100%;
-  height: 100%;
-  fill: none;
-  stroke-width: 2.5;
-}
-
-.xmatrix-app .app-agent-work-intent-ring-face > circle:first-child {
-  stroke: color-mix(in oklch, var(--foreground) 10%, transparent);
-}
-
-.xmatrix-app .app-agent-work-intent-ring-face > circle:last-child {
-  stroke: oklch(0.769 0.188 70.08);
-  stroke-linecap: round;
-}
-
-.xmatrix-app .app-agent-work-intent-stale :is(.app-agent-work-intent-main, .app-agent-work-intent-timer) {
-  color: var(--m-ink-attention, var(--accent));
-}
-
-.xmatrix-app .app-agent-work-intent-stale .app-agent-work-intent-ring-face > circle:last-child {
-  stroke: currentColor;
-}
-
 .xmatrix-app .app-agent-work-actions {
   position: fixed !important;
   z-index: 20;
@@ -3473,341 +3133,7 @@ html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock > div {
   backdrop-filter: none !important;
 }
 
-/* Every card an item shows (its usage limit, its controls, what it waits
-   on) stacks above it in one column, each in the controls' chrome. */
-.xmatrix-app .app-agent-work-hover-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.xmatrix-app .app-agent-work-action-menu[data-mode="card"] {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.25rem;
-  max-width: min(22rem, calc(100vw - 1.5rem));
-  padding: 0.5rem 0.75rem;
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
-.xmatrix-app .app-agent-work-hover-title {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-weight: 750;
-}
-
-.xmatrix-app .app-agent-work-hover-meta {
-  color: var(--muted-foreground);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.xmatrix-app .app-agent-work-hover-title > .app-agent-work-hover-meta {
-  margin-left: 0.25rem;
-}
-
-.xmatrix-app .app-agent-work-hover-line {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.xmatrix-app .app-agent-work-hover-quiet {
-  color: var(--muted-foreground);
-}
-
-.xmatrix-app .app-agent-work-instance-name {
-  max-width: 12rem;
-  overflow: hidden;
-  /* The glass is the panel's one edge: space and weight, not rules,
-     set the name, the note and the controls apart. */
-  padding-inline: 0.5rem 0.75rem;
-  color: var(--foreground);
-  font-size: 0.6875rem;
-  font-weight: 750;
-  line-height: 2rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.xmatrix-app .app-agent-work-action-row {
-  display: flex;
-  align-items: center;
-  gap: 0.125rem;
-}
-
-/* A usage limit heads the controls in their one panel. */
-.xmatrix-app .app-agent-work-action-menu[data-usage] {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.xmatrix-app .app-agent-work-usage-line {
-  /* Wrap to the controls' width rather than stretch the panel past them. */
-  width: 0;
-  min-width: max(100%, 15rem);
-  margin: 0;
-  padding: 0.375rem 0.5rem 0.125rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.xmatrix-app .app-agent-work-usage-line:not(.text-destructive) {
-  color: var(--muted-foreground);
-}
-
-.xmatrix-app .app-agent-work-item:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-actions {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(-100%);
-}
-
-/* In the dock the capsule itself grows up into the panel, as the composer
-   grows into its completions: the layer's bottom edge is the capsule's, and
-   the one glass starts at the capsule's own box (the vars come from
-   morphPanelPosition) and grows to the panel's on the space switcher's curve.
-   The box itself grows, not a clip over it, so the rim and shadow follow its
-   edge every frame. The content keeps its final layout, pinned to the bottom
-   left, and is revealed as the glass grows. Its bottom row is a seat the
-   island shows through: while the panel is out the island drops its own
-   glass and rides above it, so there is one surface. */
-.xmatrix-app .app-agent-work-item > .app-agent-work-actions {
-  padding-bottom: 0;
-  transform: translateY(-100%);
-  /* Shown and hidden by visibility, never opacity: an element whose opacity
-     is below 1, or is transitioning at all (even a delayed jump), becomes the
-     glass's backdrop root, and the glass greys out over an empty backdrop. It
-     shows at once and hides once it has folded back. */
-  opacity: 1;
-  visibility: hidden;
-  transition: visibility 0s linear 240ms;
-}
-
-.xmatrix-app .app-agent-work-item:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-actions {
-  transform: translateY(-100%);
-  visibility: visible;
-  transition: none;
-  /* Only the cards take the pointer. The glass around them, and the seat
-     row beside the island, lie over the neighbouring items, which have to
-     stay tappable while this panel is out. */
-  pointer-events: none;
-}
-
-.xmatrix-app .app-agent-work-item:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-actions .app-agent-work-hover-stack {
-  pointer-events: auto;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-morph.app-agent-work-morph.app-liquid-glass-surface.app-material-liquid-pill {
-  /* The content sits on the bottom edge, so a glass smaller than it cuts
-     off the top and the right, never the island's row. At rest (hidden behind
-     the island) drop backdrop-filter after the 240ms fold-back so closed
-     popups do not keep offscreen GPU backdrop layers allocated. */
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  align-items: flex-start;
-  width: var(--app-agent-work-capsule-w, 0px);
-  height: var(--app-agent-work-capsule-h, 0px);
-  margin-left: var(--app-agent-work-capsule-x, 0px);
-  border-radius: calc(var(--app-agent-work-capsule-h, 2.75rem) / 2) !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  transition:
-    width 240ms cubic-bezier(0.4, 0, 0.2, 1),
-    height 240ms cubic-bezier(0.4, 0, 0.2, 1),
-    margin-left 240ms cubic-bezier(0.4, 0, 0.2, 1),
-    backdrop-filter 0s linear 240ms,
-    -webkit-backdrop-filter 0s linear 240ms !important;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-actions > .app-agent-work-morph.app-agent-work-morph.app-liquid-glass-surface.app-material-liquid-pill {
-  width: var(--app-agent-work-panel-w, max-content);
-  height: var(--app-agent-work-panel-h, auto);
-  margin-left: 0;
-  -webkit-backdrop-filter: var(--app-liquid-backdrop-filter) !important;
-  backdrop-filter: var(--app-liquid-backdrop-filter) !important;
-  transition:
-    width 360ms cubic-bezier(0.16, 1, 0.3, 1),
-    height 360ms cubic-bezier(0.16, 1, 0.3, 1),
-    margin-left 360ms cubic-bezier(0.16, 1, 0.3, 1) !important;
-}
-
-.xmatrix-app .app-agent-work-morph > .app-agent-work-morph-content {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  width: max-content;
-  min-width: var(--app-agent-work-capsule-w, 0px);
-}
-
-.xmatrix-app .app-agent-work-morph-content > .app-agent-work-hover-stack {
-  align-items: stretch;
-  padding: 0.375rem 0.375rem 0;
-}
-
-.xmatrix-app .app-agent-work-morph-content > .app-agent-work-morph-seat {
-  display: block;
-  flex: none;
-  height: var(--app-agent-work-capsule-h, 2.75rem);
-}
-
-/* A stretching disc pushes the items after it aside by the width it grows,
-   on the panel's own curves. Padding, not margin, so the pushed space is
-   still the item's and keeps it hovered. */
-.xmatrix-app .app-agent-work-item[data-morph="row"] {
-  transition: padding-right 240ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.xmatrix-app .app-agent-work-item[data-morph="row"]:is(:hover, :focus-within, [data-controls-open]) {
-  padding-right: max(0px, calc(var(--app-agent-work-panel-w, 0px) - var(--app-agent-work-capsule-w, 0px)));
-  transition: padding-right 360ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-/* A bare disc stretches right: the face is the leading seat and its controls
-   sit beside it, centred on the same line. */
-.xmatrix-app .app-agent-work-morph[data-shape="row"] > .app-agent-work-morph-content {
-  flex-direction: row-reverse;
-  justify-content: flex-end;
-  align-items: center;
-}
-
-.xmatrix-app .app-agent-work-morph[data-shape="row"] .app-agent-work-hover-stack {
-  padding: 0 0.375rem 0 0;
-}
-
-.xmatrix-app .app-agent-work-morph[data-shape="row"] .app-agent-work-morph-seat {
-  align-self: flex-end;
-  width: var(--app-agent-work-capsule-w, 2.75rem);
-}
-
-/* Pressed, the item's capsule morphs into its Trace: the same one glass grows
-   up and right into a panel whose bottom row is the capsule with its controls
-   beside it, and the Trace above. It stays out while the trace is open, not
-   only while hovered, and pushes no neighbours aside (they lie under it). */
-.xmatrix-app .app-agent-work-morph[data-shape^="trace"] > .app-agent-work-morph-content {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-areas: "trace trace" "seat stack";
-  align-items: center;
-}
-
-.xmatrix-app .app-agent-work-morph[data-shape="trace-panel"] > .app-agent-work-morph-content {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "trace" "stack" "seat";
-}
-
-.xmatrix-app .app-agent-work-morph[data-shape^="trace"] .app-agent-work-trace-slot {
-  grid-area: trace;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  max-height: min(60dvh, 34rem);
-  overflow: hidden;
-  pointer-events: auto;
-}
-
-.xmatrix-app .app-agent-work-morph[data-shape^="trace"] .app-agent-work-hover-stack {
-  grid-area: stack;
-  padding: 0 0.375rem 0 0;
-}
-
-.xmatrix-app .app-agent-work-morph[data-shape="trace-panel"] .app-agent-work-hover-stack {
-  padding: 0 0.375rem;
-}
-
-.xmatrix-app .app-agent-work-morph[data-shape^="trace"] .app-agent-work-morph-seat {
-  grid-area: seat;
-  width: var(--app-agent-work-capsule-w, 2.75rem);
-}
-
-/* Inside the panel a card is a section of the one glass, not a glass of its own. */
-.xmatrix-app .app-agent-work-morph .app-agent-work-action-menu.app-agent-work-action-menu.app-agent-work-action-menu {
-  width: auto;
-  border: 0 !important;
-  border-radius: 0 !important;
-  background: transparent !important;
-  background-color: transparent !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-.xmatrix-app .app-agent-work-morph .app-agent-work-action-menu.app-agent-work-action-menu.app-agent-work-action-menu::before {
-  content: none !important;
-}
-
-/* While the panel folds back the capsule stays above it with its glass
-   handed over, and takes it back only once the panel is gone; otherwise the
-   folding glass covers the face and two glasses overlap. Opening is instant. */
-.xmatrix-app .app-agent-work-item[data-morph] > .app-agent-work-island {
-  position: relative;
-  z-index: 0;
-  transition:
-    z-index 0s linear 240ms,
-    background-color 0s linear 240ms,
-    box-shadow 0s linear 240ms,
-    backdrop-filter 0s linear 240ms,
-    -webkit-backdrop-filter 0s linear 240ms !important;
-}
-
-.xmatrix-app .app-agent-work-item[data-morph] > .app-agent-work-island::before,
-.xmatrix-app .app-agent-work-item[data-morph] > .app-agent-work-island::after {
-  transition: opacity 0s linear 240ms !important;
-}
-
-.xmatrix-app .app-agent-work-item[data-morph] > .app-agent-work-avatar.app-agent-work-avatar {
-  position: relative;
-  z-index: 0;
-  transition:
-    z-index 0s linear 240ms,
-    background-color 0s linear 240ms,
-    box-shadow 0s linear 240ms,
-    backdrop-filter 0s linear 240ms,
-    -webkit-backdrop-filter 0s linear 240ms,
-    transform 160ms ease !important;
-}
-
-.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > :is(.app-agent-work-island, .app-agent-work-avatar),
-.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-island::before,
-.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-island::after {
-  transition: none !important;
-}
-
-.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > :is(.app-agent-work-island, .app-agent-work-avatar) {
-  position: relative;
-  z-index: 21;
-}
-
-/* A bare disc is its own capsule: it stays put and lends its glass to the panel too. */
-.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-avatar {
-  transform: none;
-  background: transparent !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-/* Repeated classes outrank the shared glass fill rule (html[data-app-theme] … :is(.app-liquid-glass-fill, …)). */
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-liquid-glass-surface.app-liquid-glass-fill {
-  background: transparent !important;
-  background-color: transparent !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-liquid-glass-surface.app-liquid-glass-fill::before,
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item[data-morph]:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-agent-work-island.app-liquid-glass-surface.app-liquid-glass-fill::after {
-  opacity: 0 !important;
-}
-
-/* Message-history offline Reborn uses the same popup chrome as agent work cards,
-   but opens only after the 300ms hover delay (class toggled in React). */
+/* Message-history offline Reborn opens after the 300ms hover delay (class toggled in React). */
 .xmatrix-app .app-message-author-trigger.app-message-author-reborn-open > .app-message-author-reborn-actions {
   opacity: 1;
   pointer-events: auto;
@@ -3852,7 +3178,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item[d
   color: oklch(0.58 0.15 245);
 }
 
-.xmatrix-app .app-agent-work-action:is([data-action="handoff"], [data-action="handoff-successor"], [data-action="back"]):is(:hover, :focus-visible) {
+.xmatrix-app .app-agent-work-action:is([data-action="handoff"], [data-action="handoff-successor"], [data-action="back"], [data-action="trace"]):is(:hover, :focus-visible) {
   background: color-mix(in oklch, var(--foreground) 8%, transparent) !important;
   color: var(--foreground);
 }
@@ -3874,9 +3200,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item[d
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .app-agent-work-avatar,
   .xmatrix-app .app-agent-work-actions,
-  .xmatrix-app .app-agent-work-morph,
   .xmatrix-app .app-agent-work-action {
     transition: none !important;
   }
@@ -3888,23 +3212,23 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item[d
 @media (max-width: 767px) {
   .xmatrix-app .app-message-timeline-work-dock-offset {
     scroll-padding-bottom: calc(
-      var(--app-agent-work-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
+      var(--app-channel-bottom-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
     ) !important;
   }
 
   .xmatrix-app .app-message-timeline-work-dock-offset > div {
     padding-bottom: calc(
-      var(--app-agent-work-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
+      var(--app-channel-bottom-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
     ) !important;
   }
 
   .xmatrix-app .app-message-timeline-scroll-end-work-dock {
     padding-bottom: calc(
-      var(--app-agent-work-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
+      var(--app-channel-bottom-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
     ) !important;
   }
 
-  html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock {
+  .xmatrix-app .app-channel-bottom-dock {
     bottom: calc(var(--app-composer-height, 8rem) + var(--app-safe-area-bottom) + 0.0625rem) !important;
     padding-left: var(--mobile-horizontal-padding) !important;
     padding-right: var(--mobile-horizontal-padding) !important;
@@ -4574,7 +3898,7 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
     .app-message-timeline,
     .app-composer,
     .app-details,
-    .app-agent-work-dock
+    .app-channel-bottom-dock
   ),
   .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) .app-sidebar > :not(.app-sidebar-space-header),
   .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-topbar, .app-panel-header) > * {
@@ -6135,12 +5459,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding-top: 0.5rem !important;
   }
 
-  /* Topbar, composer, and dock are true overlays; content must continue behind
-     them. Keep only transparent scroll-end clearance so the last message settles
-     above the floating composer instead of underneath it. */
+  /* Topbar, composer, and bottom dock are true overlays; content must continue
+     behind them. Keep only transparent scroll-end clearance so the last message
+     settles above the floating composer instead of underneath it. */
   .xmatrix-app.xmatrix-app-shell .app-message-timeline-work-dock-offset > div {
     padding-bottom: calc(
-      var(--app-agent-work-dock-clearance, calc(
+      var(--app-channel-bottom-dock-clearance, calc(
         var(--app-composer-height, 5rem) +
         var(--mobile-bottom-safe) +
         var(--app-mobile-work-dock-scroll-clearance, 5.625rem)
@@ -6150,7 +5474,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
 
   .xmatrix-app.xmatrix-app-shell .app-message-timeline-scroll-end-work-dock {
     padding-bottom: calc(
-      var(--app-agent-work-dock-clearance, calc(
+      var(--app-channel-bottom-dock-clearance, calc(
         var(--app-composer-height, 5rem) +
         var(--mobile-bottom-safe) +
         var(--app-mobile-work-dock-scroll-clearance, 5.625rem)
@@ -6160,7 +5484,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
 
   .xmatrix-app.xmatrix-app-shell .app-message-timeline-work-dock-offset {
     scroll-padding-bottom: calc(
-      var(--app-agent-work-dock-clearance, calc(
+      var(--app-channel-bottom-dock-clearance, calc(
         var(--app-composer-height, 5rem) +
         var(--mobile-bottom-safe) +
         var(--app-mobile-work-dock-scroll-clearance, 5.625rem)
@@ -6178,12 +5502,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     line-height: 1.75;
   }
 
-  .xmatrix-app.xmatrix-app-shell .app-agent-work-dock {
+  .xmatrix-app.xmatrix-app-shell .app-channel-bottom-dock {
     position: absolute !important;
     inset-inline: 0 !important;
     top: auto !important;
     /* The composer itself floats 0.875rem above the safe area. Include that
-       offset plus a visible gutter so Instance controls never sit on the pill. */
+       offset plus a visible gutter so approvals never sit on the pill. */
     bottom: calc(var(--app-composer-height, 8rem) + var(--mobile-bottom-safe) + 1.625rem) !important;
     z-index: 19 !important;
     display: block !important;
@@ -6195,37 +5519,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
     box-shadow: none !important;
-  }
-
-  .xmatrix-app.xmatrix-app-shell .app-agent-work-scroller,
-  .xmatrix-app.xmatrix-app-shell .app-agent-work-dock > div {
-    width: max-content !important;
-    max-width: 100% !important;
-    min-height: 0 !important;
-    align-items: center !important;
-    gap: 0.375rem !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    border: 0 !important;
-    border-radius: 999px !important;
-    background: transparent !important;
-    background-color: transparent !important;
-    background-image: none !important;
-    filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-    box-shadow: none !important;
-    pointer-events: auto !important;
-  }
-
-  /* 3rem is the 48px touch target the phone dock already used. The face
-     fills it, so the capsule stays that size with no ring outside the avatar. */
-  .xmatrix-app.xmatrix-app-shell .app-agent-work-item {
-    --app-agent-work-disc: 3rem;
-  }
-
-  .xmatrix-app.xmatrix-app-shell .app-agent-work-avatar .identity-avatar-face {
-    font-size: 0.875rem !important;
   }
 
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar::before,
@@ -6652,9 +5945,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     to { opacity: 1; transform: translate3d(0, 0, 0); }
   }
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-dock,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-scroller,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-dock > div {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-channel-bottom-dock {
+    bottom: calc(var(--app-composer-height, 8rem) + var(--mobile-bottom-safe) + 1.625rem) !important;
     border: 0 !important;
     background: transparent !important;
     background-color: transparent !important;
@@ -6665,23 +5957,13 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     box-shadow: none !important;
   }
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-dock::before,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-dock::after,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-scroller::before,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-scroller::after,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-dock > div::before,
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-dock > div::after {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-channel-bottom-dock::before,
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-channel-bottom-dock::after {
     content: none !important;
     display: none !important;
     border: 0 !important;
     background: none !important;
     box-shadow: none !important;
-  }
-
-  /* Theme-specific dock rules above have higher specificity than the mobile
-     geometry reset. Reassert the viewport-safe Instance position last. */
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-agent-work-dock {
-    bottom: calc(var(--app-composer-height, 8rem) + var(--mobile-bottom-safe) + 1.625rem) !important;
   }
 }
 
@@ -8895,7 +8177,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-ask-answer.app-ask-answer tex
 
 /* The Pending approvals dock is one such block, and the asks inside it are
    its lines, not blocks of their own. */
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-agent-work-dock .app-channel-approvals {
+html[data-app-theme] .xmatrix-app.xmatrix-app .app-channel-bottom-dock .app-channel-approvals {
   background: var(--app-ask-tint) !important;
   border-radius: 10px !important;
   box-shadow: none !important;
