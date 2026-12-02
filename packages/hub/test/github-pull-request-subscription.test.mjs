@@ -6,6 +6,7 @@ import {
   githubIssueSourceRef,
   githubPullRequestEventMessage,
   githubWebhookIssueNumbers,
+  pullRequestSubscriptionFailure,
   subscribeConversationToPullRequest,
   subscribeRunToPullRequest,
 } from "../src/github-pull-request-subscription.ts";
@@ -32,6 +33,22 @@ function said(event, payload, verdict) {
 function message(event, payload, verdict) {
   return said(event, payload, verdict)?.body;
 }
+
+test("a subscription failure report keeps the class and code, not the prose", () => {
+  const failure = Object.assign(new Error("Channel not found for the owner"), {
+    name: "AppControlError", code: "channel_not_found", status: 404,
+  });
+  const reported = pullRequestSubscriptionFailure(failure, "pull_end");
+  assert.equal(reported.name, "PullRequestSubscriptionFailure");
+  assert.equal(reported.cause, failure);
+  assert.equal(reported.message,
+    "Pull request subscription failed event=pull_end errorClass=AppControlError code=channel_not_found status=404");
+  const prose = Object.assign(new Error("the owner wrote this"), { code: "not a code", status: 12.5 });
+  assert.equal(pullRequestSubscriptionFailure(prose, "workflow_end").message,
+    "Pull request subscription failed event=workflow_end errorClass=Error");
+  const slots = Object.assign(new Error("remaining connection slots"), { code: "53300" });
+  assert.match(pullRequestSubscriptionFailure(slots, "subscribe").message, /code=53300/u);
+});
 
 test("an event names the pull requests it is about", () => {
   assert.deepEqual(githubWebhookIssueNumbers("pull_request", { pull_request: pull }), [7]);

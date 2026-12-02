@@ -24,6 +24,7 @@ import {
   githubPullRequestRunningCiSha,
   githubSettledCheckSuiteSha,
   githubWebhookIssueNumbers,
+  reportPullRequestSubscriptionFailure,
 } from "./github-pull-request-subscription";
 import {
   githubWebhookWorkflowRunContext,
@@ -442,8 +443,7 @@ export async function dispatchProductGitHubWebhook(input: {
               commandId: `product:github-workflow-run:${input.delivery}:${route.channelId}:remove`.slice(0, 200),
               relationId: route.relationId, principal,
             }).catch((error: unknown) => {
-              console.error("Workflow run subscription end failed", { channelId: route.channelId,
-                error: error instanceof Error ? error.message : String(error) });
+              reportPullRequestSubscriptionFailure("workflow_end", error);
             });
           }
         }
@@ -510,8 +510,7 @@ export async function dispatchProductGitHubWebhook(input: {
           commandId: `product:github-pull-request:${input.delivery}:${route.channelId}:remove`.slice(0, 200),
           relationId: route.relationId, principal,
         }).catch((error: unknown) => {
-          console.error("Pull request subscription end failed", { channelId: route.channelId,
-            error: error instanceof Error ? error.message : String(error) });
+          reportPullRequestSubscriptionFailure("pull_end", error);
         })
         : undefined;
 

@@ -1757,7 +1757,7 @@ const ComposerVisit = memo(function ComposerVisit({
         <div
           data-testid="composer-write-under-banner"
           data-target-message-id={replyTarget.messageId ?? replyTarget.id}
-          className="mx-1 mb-2 flex items-center gap-1.5 rounded-[11px] border border-[oklch(0.42_0.11_66/0.18)] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_16%,var(--background))] px-3 py-1.5 text-[12px] text-foreground shadow-xs"
+          className="mx-1 mb-2 flex items-center gap-1.5 rounded-[11px] border border-[oklch(0.42_0.11_66/0.18)] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_16%,var(--background))] px-3 py-1.5 text-[12px] text-foreground shadow-none"
         >
           <CornerDownRight className="size-3.5 shrink-0 text-[oklch(0.42_0.11_66)]" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">

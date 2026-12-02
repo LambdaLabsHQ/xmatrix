@@ -4397,9 +4397,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   border-radius: 10px !important;
-  box-shadow:
-    inset var(--m-notice-rail, 3px) 0 0 var(--app-notice-ink, transparent),
-    0 1px 2px oklch(0.35 0.07 60 / 0.1) !important;
+  box-shadow: inset var(--m-notice-rail, 3px) 0 0 var(--app-notice-ink, transparent) !important;
 }
 
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice::before,
