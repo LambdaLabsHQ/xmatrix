@@ -627,9 +627,12 @@ async function effectiveAppendPrincipal(
 /**
  * `author` changes what a message says or carries, so only its author (or a
  * Space owner/admin) may; `participant` adds a participant's own response, such
- * as a reaction, which anyone who may act in the Channel may do.
+ * as a reaction, which anyone who may act in the Channel may do, or a
+ * collaborative prose edit (`"coedit"`), which lets any Human with Channel
+ * write access edit Human- or Agent-authored prose blocks while keeping
+ * system/app/non-prose blocks non-editable and Agents strictly author-only.
  */
-export type MessageMutationAccess = "author" | "participant";
+export type MessageMutationAccess = "author" | "participant" | "coedit";
 
 function preparedDigests(prepared: PreparedPostgresMessageRecord) {
   return {
@@ -723,6 +726,18 @@ async function mutableMessage(
   if (access === "participant") return message;
   if (message.author_kind === input.principal.kind && message.author_id === input.principal.id) {
     return message;
+  }
+  if (access === "coedit") {
+    if (input.principal.kind === "user") {
+      if ((message.author_kind === "user" || message.author_kind === "agent") &&
+          message.message_kind === "xmatrix.message.text") {
+        return message;
+      }
+      throw new MessageAuthorityError(
+        "message_not_editable", 409, "System and app blocks cannot be edited collaboratively",
+      );
+    }
+    throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
   }
   if (input.principal.kind === "user") {
     const admins = await transaction.query({

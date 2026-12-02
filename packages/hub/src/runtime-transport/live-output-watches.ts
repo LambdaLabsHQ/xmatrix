@@ -3,11 +3,15 @@ import {
   isActiveWorkingPresenceVerb,
   isBoundedMultiLineDiff,
   isPlainRecord,
+  LIVE_BLOCK_DRAFT_TTL_MS,
+  liveBlockDraftKey,
   parseWorkingPresenceInput,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
   workingPresenceFromRuntimeWaiting,
   type AgentRuntimeWaiting,
+  type LiveBlockDraftInput,
+  type LiveBlockDraftRecord,
   type WorkingPresenceInput,
   type WorkingPresenceRecord,
   type WorkingPresenceWaitingOn,
@@ -22,6 +26,7 @@ import {
 import {
   CHANNEL_LIVE_WATCH_MS,
   type HumanInstanceLiveMessage,
+  type HumanLiveBlockDraftMessage,
   type HumanWorkingPresenceMessage,
 } from "@xmatrix/protocol/connections/human";
 
@@ -42,7 +47,10 @@ export interface ChannelLiveWatch {
 }
 
 /** Transient frames carried over the watched-Channel live delivery path. */
-export type ChannelLiveOutputFrame = HumanInstanceLiveMessage | HumanWorkingPresenceMessage;
+export type ChannelLiveOutputFrame =
+  | HumanInstanceLiveMessage
+  | HumanWorkingPresenceMessage
+  | HumanLiveBlockDraftMessage;
 
 /** The slice of Durable Object storage watches use to survive hibernation. */
 export type LiveWatchStorage = Pick<DurableObjectStorage, "get" | "put" | "delete">;
@@ -53,6 +61,8 @@ export const LIVE_WATCHERS_PER_CHANNEL = 64;
 const LIVE_WATCHED_CHANNELS = 256;
 /** Maximum active working-presence entries retained per Channel in memory. */
 const WORKING_PRESENCE_PER_CHANNEL = 128;
+/** Maximum concurrent transient live block drafts retained per Channel in memory. */
+const LIVE_BLOCK_DRAFTS_PER_CHANNEL = 64;
 /** How long a same-cell watch may renew without re-reading PostgreSQL (a Space catalog change still ends it at once). */
 export const SAME_CELL_WATCH_AUTH_MS = 5 * 60_000;
 const LIVE_WATCHES_STORAGE_KEY = "live-output-watches";
@@ -65,6 +75,11 @@ interface HeldWorkingPresence {
   record: WorkingPresenceRecord;
   /** Only set for Human (`actor.kind === "user"`) records; Agent records live until idle/stop/disconnect. */
   expiresAt?: number;
+}
+
+interface HeldLiveBlockDraft {
+  record: LiveBlockDraftRecord;
+  expiresAt: number;
 }
 
 interface HeldWatcher {
@@ -281,6 +296,7 @@ function resolveWorkingSince(
 export class ChannelLiveOutput {
   private readonly watches: ChannelLiveWatches;
   private readonly workingPresence = new Map<string, Map<string, HeldWorkingPresence>>();
+  private readonly liveBlockDrafts = new Map<string, Map<string, HeldLiveBlockDraft>>();
   private dropped = { wrongChannel: 0, invalid: 0 };
   private dropsReportedAt = 0;
 
@@ -302,12 +318,20 @@ export class ChannelLiveOutput {
     if (!this.watches.grant(watch, now, options)) return false;
     this.ports.want(watch.channelId, CHANNEL_LIVE_WATCH_MS);
     const snapshot = this.activeWorkingPresence(watch.channelId, now);
-    if (snapshot.length > 0) {
-      const frames: HumanWorkingPresenceMessage[] = snapshot.map((record) => ({
-        type: "working_presence",
-        channelId: watch.channelId,
-        record,
-      }));
+    const activeDrafts = this.activeLiveBlockDrafts(watch.channelId, now);
+    if (snapshot.length > 0 || activeDrafts.length > 0) {
+      const frames: ChannelLiveOutputFrame[] = [
+        ...snapshot.map((record): HumanWorkingPresenceMessage => ({
+          type: "working_presence",
+          channelId: watch.channelId,
+          record,
+        })),
+        ...activeDrafts.map((draft): HumanLiveBlockDraftMessage => ({
+          type: "channel_live_block_draft",
+          channelId: watch.channelId,
+          draft,
+        })),
+      ];
       this.deliverToUser(watch.userId, frames);
     }
     return true;
@@ -348,6 +372,37 @@ export class ChannelLiveOutput {
     }
     if (channelRecords.size === 0) this.workingPresence.delete(channelId);
     return active;
+  }
+
+  /**
+   * Current active transient live block drafts held in this cell for `channelId`.
+   * Prunes drafts past `LIVE_BLOCK_DRAFT_TTL_MS`.
+   */
+  activeLiveBlockDrafts(channelId: string, now = Date.now()): LiveBlockDraftRecord[] {
+    const channelDrafts = this.liveBlockDrafts.get(channelId);
+    if (!channelDrafts) return [];
+    const active: LiveBlockDraftRecord[] = [];
+    for (const [key, held] of channelDrafts) {
+      if (held.expiresAt <= now) {
+        channelDrafts.delete(key);
+        continue;
+      }
+      active.push(held.record);
+    }
+    if (channelDrafts.size === 0) this.liveBlockDrafts.delete(channelId);
+    return active;
+  }
+
+  /** Committed block ids currently being actively edited by any Human in `channelId` (for Agent avoidance). */
+  activeHumanEditingBlockIds(channelId: string, now = Date.now()): string[] {
+    const ids = new Set<string>();
+    for (const draft of this.activeLiveBlockDrafts(channelId, now)) {
+      if (draft.active && draft.mode === "edit" && draft.blockId) ids.add(draft.blockId);
+    }
+    for (const record of this.activeWorkingPresence(channelId, now)) {
+      if (record.actor.kind === "user" && record.verb === "editing" && record.blockId) ids.add(record.blockId);
+    }
+    return [...ids];
   }
 
   /**
@@ -434,6 +489,7 @@ export class ChannelLiveOutput {
     source: { userId: string; userName?: string; channelId: string },
     input: WorkingPresenceInput,
     now = Date.now(),
+    extraRecipients?: readonly string[],
   ): WorkingPresenceRecord {
     const actor = {
       kind: "user" as const,
@@ -451,7 +507,187 @@ export class ChannelLiveOutput {
       ...(active && input.object ? { object: input.object } : {}),
       ...(active && input.verb === "waiting" && input.waitingOn ? { waitingOn: input.waitingOn } : {}),
     };
-    return this.publishRecord(source.channelId, record, active ? now + HUMAN_WORKING_PRESENCE_TTL_MS : undefined, now);
+    return this.publishRecord(
+      source.channelId,
+      record,
+      active ? now + HUMAN_WORKING_PRESENCE_TTL_MS : undefined,
+      now,
+      extraRecipients,
+    );
+  }
+
+  /**
+   * Records and fans out a Human's transient real-time block draft (`edit` or `insert`).
+   * Hub stamps `actor` from the authenticated session, enforces soft TTL expiry,
+   * syncs `working_presence` (`verb: "editing", blockId`) for Agent avoidance,
+   * writes nothing to PostgreSQL, and never wakes Agents.
+   */
+  updateHumanLiveBlockDraft(
+    source: { userId: string; userName?: string; channelId: string },
+    input: LiveBlockDraftInput,
+    now = Date.now(),
+    extraRecipients?: readonly string[],
+  ): LiveBlockDraftRecord {
+    const actor = {
+      kind: "user" as const,
+      id: source.userId,
+      ...(source.userName ? { name: source.userName } : {}),
+    };
+    const expiresAt = input.active ? now + LIVE_BLOCK_DRAFT_TTL_MS : undefined;
+    const record: LiveBlockDraftRecord = {
+      ...input,
+      actor,
+      updatedAt: now,
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
+    const key = liveBlockDraftKey(source.userId, input.draftId);
+    const existingChannelDrafts = this.liveBlockDrafts.get(source.channelId);
+    const previous = existingChannelDrafts?.get(key)?.record;
+    if (!input.active) {
+      existingChannelDrafts?.delete(key);
+      if (existingChannelDrafts && existingChannelDrafts.size === 0) {
+        this.liveBlockDrafts.delete(source.channelId);
+      }
+    } else {
+      let channelDrafts = existingChannelDrafts;
+      if (!channelDrafts) {
+        if (this.liveBlockDrafts.size < LIVE_WATCHED_CHANNELS) {
+          this.liveBlockDrafts.set(source.channelId, channelDrafts = new Map());
+        }
+      }
+      if (channelDrafts) {
+        if (!channelDrafts.has(key) && channelDrafts.size >= LIVE_BLOCK_DRAFTS_PER_CHANNEL) {
+          this.activeLiveBlockDrafts(source.channelId, now);
+          channelDrafts = this.liveBlockDrafts.get(source.channelId);
+          if (!channelDrafts) this.liveBlockDrafts.set(source.channelId, channelDrafts = new Map());
+        }
+        if (channelDrafts.has(key) || channelDrafts.size < LIVE_BLOCK_DRAFTS_PER_CHANNEL) {
+          channelDrafts.set(key, { record, expiresAt: expiresAt! });
+        }
+      }
+    }
+    const recipients = this.mergeRecipients(this.watches.watchers(source.channelId, now), extraRecipients);
+    if (recipients.length > 0) {
+      this.broadcastToWatchers(recipients, {
+        type: "channel_live_block_draft",
+        channelId: source.channelId,
+        draft: record,
+      });
+    }
+    // Mirror active editing block into working_presence so both viewers and Agents know
+    // which block a Human is actively typing in; clear back to idle when their edit ends.
+    if (input.active && input.mode === "edit" && input.blockId) {
+      this.updateHumanPresence(source, { verb: "editing", blockId: input.blockId }, now, extraRecipients);
+    } else if (!input.active) {
+      const releasedBlockId = input.blockId ?? previous?.blockId;
+      this.maybeReleaseEditingPresence(source, releasedBlockId, now, extraRecipients);
+    }
+    return record;
+  }
+
+  /** Clears every active draft held by `userId` (e.g. on socket disconnect) and notifies watchers. */
+  clearHumanLiveBlockDrafts(
+    userId: string,
+    now = Date.now(),
+    extraRecipientsForChannel?: (channelId: string) => readonly string[] | undefined,
+  ): void {
+    const prefix = `user:${userId}:`;
+    for (const [channelId, channelDrafts] of [...this.liveBlockDrafts.entries()]) {
+      const cleared: LiveBlockDraftRecord[] = [];
+      for (const [key, held] of [...channelDrafts.entries()]) {
+        if (!key.startsWith(prefix)) continue;
+        channelDrafts.delete(key);
+        cleared.push(held.record);
+      }
+      if (channelDrafts.size === 0) this.liveBlockDrafts.delete(channelId);
+      if (cleared.length === 0) continue;
+      const extra = extraRecipientsForChannel?.(channelId);
+      const recipients = this.mergeRecipients(this.watches.watchers(channelId, now), extra);
+      for (const prior of cleared) {
+        if (recipients.length > 0) {
+          const { expiresAt: _expired, ...rest } = prior;
+          this.broadcastToWatchers(recipients, {
+            type: "channel_live_block_draft",
+            channelId,
+            draft: { ...rest, active: false, updatedAt: now },
+          });
+        }
+        this.maybeReleaseEditingPresence(
+          { userId, ...(prior.actor.name ? { userName: prior.actor.name } : {}), channelId },
+          prior.blockId,
+          now,
+          extra,
+        );
+      }
+    }
+  }
+
+  /** Clears a Human's matching held draft once its canonical HTTP commit (`POST`/`PATCH`) lands. */
+  clearHumanLiveBlockDraftForCommit(
+    channelId: string,
+    userId: string,
+    target: { mode: "edit"; blockId: string } | { mode: "insert"; afterBlockId?: string; underBlockId?: string },
+    now = Date.now(),
+    extraRecipients?: readonly string[],
+  ): void {
+    const channelDrafts = this.liveBlockDrafts.get(channelId);
+    if (!channelDrafts) return;
+    const prefix = `user:${userId}:`;
+    const matched: LiveBlockDraftRecord[] = [];
+    for (const [key, held] of [...channelDrafts.entries()]) {
+      if (!key.startsWith(prefix)) continue;
+      const draft = held.record;
+      const matches = target.mode === "edit"
+        ? draft.mode === "edit" && draft.blockId === target.blockId
+        : draft.mode === "insert" &&
+          (draft.afterBlockId ?? undefined) === (target.afterBlockId ?? undefined) &&
+          (draft.underBlockId ?? undefined) === (target.underBlockId ?? undefined);
+      if (!matches) continue;
+      channelDrafts.delete(key);
+      matched.push(draft);
+    }
+    if (channelDrafts.size === 0) this.liveBlockDrafts.delete(channelId);
+    if (matched.length === 0) return;
+    const recipients = this.mergeRecipients(this.watches.watchers(channelId, now), extraRecipients);
+    for (const prior of matched) {
+      if (recipients.length > 0) {
+        const { expiresAt: _expired, ...rest } = prior;
+        this.broadcastToWatchers(recipients, {
+          type: "channel_live_block_draft",
+          channelId,
+          draft: { ...rest, active: false, updatedAt: now },
+        });
+      }
+      this.maybeReleaseEditingPresence(
+        { userId, ...(prior.actor.name ? { userName: prior.actor.name } : {}), channelId },
+        prior.blockId,
+        now,
+        extraRecipients,
+      );
+    }
+  }
+
+  private maybeReleaseEditingPresence(
+    source: { userId: string; userName?: string; channelId: string },
+    blockId: string | undefined,
+    now: number,
+    extraRecipients?: readonly string[],
+  ): void {
+    if (!blockId) return;
+    const key = workingPresenceActorKey({ kind: "user", id: source.userId });
+    const current = this.workingPresence.get(source.channelId)?.get(key)?.record;
+    if (!current || current.verb !== "editing" || current.blockId !== blockId) return;
+    const stillEditingSameBlock = this.activeLiveBlockDrafts(source.channelId, now).some(
+      (draft) => draft.actor.id === source.userId && draft.mode === "edit" && draft.blockId === blockId,
+    );
+    if (!stillEditingSameBlock) {
+      this.updateHumanPresence(source, { verb: "idle" }, now, extraRecipients);
+    }
+  }
+
+  private mergeRecipients(watchers: readonly string[], extra?: readonly string[]): string[] {
+    if (!extra || extra.length === 0) return [...watchers];
+    return [...new Set([...watchers, ...extra])];
   }
 
   private publishRecord(
@@ -459,11 +695,12 @@ export class ChannelLiveOutput {
     record: WorkingPresenceRecord,
     expiresAt: number | undefined,
     now: number,
+    extraRecipients?: readonly string[],
   ): WorkingPresenceRecord {
     this.storeRecord(channelId, record, expiresAt);
-    const watchers = this.watches.watchers(channelId, now);
-    if (watchers.length > 0) {
-      this.broadcastToWatchers(watchers, { type: "working_presence", channelId, record });
+    const recipients = this.mergeRecipients(this.watches.watchers(channelId, now), extraRecipients);
+    if (recipients.length > 0) {
+      this.broadcastToWatchers(recipients, { type: "working_presence", channelId, record });
     }
     return record;
   }

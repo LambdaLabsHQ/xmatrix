@@ -233,6 +233,20 @@ export function createProductionRelayRuntimeProductPortFactory(
   });
   const liveOutbox = new InstanceLiveOutbox(
     (userId, body) => toOtherCells("Live output", { humans: [userId] }, RUNTIME_INSTANCE_LIVE_URL, body), background);
+  /** Short-lived in-cell cache of Channel Human viewers so real-time drafts never query PG per keystroke. */
+  const channelViewersCache = new Map<string, { viewers: readonly string[]; readAt: number }>();
+  const CHANNEL_VIEWERS_CACHE_TTL_MS = 30_000;
+  const resolveChannelViewers = async (channelId: string): Promise<readonly string[]> => {
+    const now = Date.now();
+    const cached = channelViewersCache.get(channelId);
+    if (cached && now - cached.readAt < CHANNEL_VIEWERS_CACHE_TTL_MS) return cached.viewers;
+    const viewers = await readViewers(channelId).catch(() => cached?.viewers ?? []);
+    if (channelViewersCache.size >= 256 && !channelViewersCache.has(channelId)) {
+      channelViewersCache.delete(channelViewersCache.keys().next().value!);
+    }
+    channelViewersCache.set(channelId, { viewers, readAt: now });
+    return viewers;
+  };
   const inCell = <Port extends object>(port: Port): Port => runtimeSelf ? new Proxy(port, {
     get(target, property, receiver) {
       const value: unknown = Reflect.get(target, property, receiver);
@@ -347,9 +361,11 @@ export function createProductionRelayRuntimeProductPortFactory(
       inAnotherCell: (userId) => Boolean(env.RELAY_RUNTIME) && runtimeSelf !== undefined &&
         runtimeSelf.cellName() !== relayRuntimeOwnerCellName(userId),
       deliverFrame: (userId, encodedFrame) => { liveOutbox.add(userId, encodedFrame); },
+      resolveChannelViewers,
       resolveAgentWaiting: options.resolveAgentWaiting ?? ((input) => readAgentWaitingResolution(env, input)),
     },
     onChannelCatalogChanged: (spaceId) => {
+      channelViewersCache.clear();
       // Who may see a Channel of this Space may have changed: read it again.
       const forgotten = audiences.forgetSpace(spaceId).catch((error: unknown) => {
         console.warn("Presence audiences of a changed Space could not be forgotten", {

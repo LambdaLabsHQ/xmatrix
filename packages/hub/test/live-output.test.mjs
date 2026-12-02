@@ -24,6 +24,7 @@ import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
 const LIVE = "live_output_v1";
 const SHOWS_LIVE = "instance_live_v1";
 const SHOWS_WORKING_PRESENCE = "working_presence_v1";
+const SHOWS_LIVE_BLOCK_DRAFT = "live_block_draft_v1";
 const WATCH_MS = 60_000;
 
 const authority = () => ({
@@ -32,13 +33,17 @@ const authority = () => ({
   async disconnected() {} });
 
 /** A person's socket back from hibernation, showing `focusedChannelId`. */
-function personSocket(userId, { focusedChannelId = "channel-1", capable = true, workingPresence = false } = {}) {
+function personSocket(
+  userId,
+  { focusedChannelId = "channel-1", capable = true, workingPresence = false, liveBlockDraft = false } = {},
+) {
   const at = new Date().toISOString();
   return new AttachedSocket({ version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(),
     session: { user: { id: userId, email: `${userId}@example.test` }, connectedAt: at, lastSeenAt: at, focusedChannelId,
       deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2,
       ...(capable ? { instanceLive: true } : {}),
-      ...(workingPresence ? { workingPresence: true } : {}) } });
+      ...(workingPresence ? { workingPresence: true } : {}),
+      ...(liveBlockDraft ? { liveBlockDraft: true } : {}) } });
 }
 
 /** An Instance socket of `ownerUserId` running in channel-1, back from hibernation. */
@@ -74,6 +79,7 @@ function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"], reso
               instances: [{ id: `instance-of-${owner}`, channelId, status: "idle" }] }])) } };
         },
         readHistory: async () => { throw new Error("unexpected history"); },
+        readViewers: async (channelId) => (channelId === "channel-1" ? readers : []),
         analytics: { writeDataPoint() {} },
         scheduleBackground: (task) => background.push(task),
         runtimeSelf: { cellName: () => `user-${ownerUserId}`, fetch: () => { throw new Error("unexpected self request"); } },
@@ -678,4 +684,138 @@ test("relayed instance_live frames carry Hub-stamped actorName and inferred anch
   assert.equal(delivered.length, 1);
   assert.equal(delivered[0][1][0].actorName, "antigravity:8");
   assert.equal(delivered[0][1][0].anchorMessageId, "block-42");
+});
+
+test("real-time user_live_block_draft fans out across cells with selection ranges, stamps actor, syncs working_presence, and never wakes Agents", async () => {
+  const hub = runtime({ owners: ["owner-1"], readers: ["owner-1", "viewer-1"] });
+  const agentSock = instanceSocket("owner-1", "instance-1");
+  const ownerScreen = personSocket("owner-1", { workingPresence: true, liveBlockDraft: true });
+  const owner = hub.cell("owner-1", [agentSock, ownerScreen]);
+
+  const viewerScreen = personSocket("viewer-1", { workingPresence: true, liveBlockDraft: true });
+  const viewerLegacy = personSocket("viewer-1", { workingPresence: false, liveBlockDraft: false });
+  const viewer = hub.cell("viewer-1", [viewerScreen, viewerLegacy]);
+  await viewer.watch(viewerScreen);
+  await hub.settled();
+
+  const readsBeforeTyping = hub.reads.length;
+  // Owner types into an existing block with selectionStart/selectionEnd and a spoofed actor.
+  await owner.send(ownerScreen, "user_live_block_draft", {
+    channelId: "channel-1",
+    draft: {
+      draftId: "draft-edit-1",
+      mode: "edit",
+      blockId: "msg-99",
+      body: "Live collaborative prose",
+      caretOffset: 4,
+      selectionStart: 5,
+      selectionEnd: 18,
+      active: true,
+      actor: { kind: "user", id: "spoofed-actor" },
+    },
+  });
+  // Second keystroke within cache TTL must trigger zero additional PostgreSQL channel reads.
+  await owner.send(ownerScreen, "user_live_block_draft", {
+    channelId: "channel-1",
+    draft: {
+      draftId: "draft-edit-1",
+      mode: "edit",
+      blockId: "msg-99",
+      body: "Live collaborative prose!",
+      caretOffset: 25,
+      active: true,
+    },
+  });
+  await hub.settled();
+
+  // Only the first uncached watch check should have read channel authorization; second keystroke used cached watch.
+  assert.equal(hub.reads.length, readsBeforeTyping + 1);
+
+  const viewerDrafts = of(viewerScreen, "channel_live_block_draft");
+  assert.equal(viewerDrafts.length, 2, "remote viewer in another cell receives both real-time draft frames");
+  assert.equal(viewerDrafts[0].draft.actor.id, "owner-1", "Hub stamps authenticated actor, ignoring spoofed actor");
+  assert.equal(viewerDrafts[0].draft.blockId, "msg-99");
+  assert.equal(viewerDrafts[0].draft.caretOffset, 4);
+  assert.equal(viewerDrafts[0].draft.selectionStart, 5);
+  assert.equal(viewerDrafts[0].draft.selectionEnd, 18);
+  assert.equal(viewerDrafts[1].draft.body, "Live collaborative prose!");
+  assert.equal(viewerDrafts[1].draft.selectionStart, undefined);
+
+  // Legacy client without live_block_draft_v1 receives zero draft frames.
+  assert.deepEqual(of(viewerLegacy, "channel_live_block_draft"), []);
+
+  // Agent receives ZERO channel_message_received / channel_message_updated wakes while human is typing.
+  assert.deepEqual(of(agentSock, "channel_message_received"), []);
+  assert.deepEqual(of(agentSock, "channel_message_updated"), []);
+
+  // Active edit draft mirrors working_presence (verb: "editing", blockId: "msg-99") to remote viewers.
+  const viewerEditingPresence = of(viewerScreen, "working_presence").filter(
+    (frame) => frame.record.actor.kind === "user" && frame.record.actor.id === "owner-1",
+  );
+  assert.ok(
+    viewerEditingPresence.some((frame) => frame.record.verb === "editing" && frame.record.blockId === "msg-99"),
+    "active edit draft updates Human working_presence to editing blockId",
+  );
+
+  // Disconnecting owner's socket automatically clears held live drafts and broadcasts active: false + idle presence.
+  await owner.cell.productAdapter.webSocketClose(ownerScreen, 1000, "tab closed", true);
+  await hub.settled();
+
+  const clearedDrafts = of(viewerScreen, "channel_live_block_draft").filter((frame) => frame.draft.active === false);
+  assert.equal(clearedDrafts.length, 1);
+  assert.equal(clearedDrafts[0].draft.draftId, "draft-edit-1");
+  const idlePresence = of(viewerScreen, "working_presence").filter(
+    (frame) => frame.record.actor.kind === "user" && frame.record.actor.id === "owner-1" && frame.record.verb === "idle",
+  );
+  assert.equal(idlePresence.length, 1, "disconnect releases Human editing working_presence back to idle");
+});
+
+test("ChannelLiveOutput enforces live draft TTL, tracks activeHumanEditingBlockIds, and auto-clears on canonical commit", () => {
+  const { delivered, live } = createLocalLiveOutput();
+  live.grant({ channelId: "channel-1", spaceId: "space-1", userId: "viewer-1" }, 1_000);
+  live.updateHumanLiveBlockDraft(
+    { userId: "editor-1", userName: "Daniel", channelId: "channel-1" },
+    { draftId: "d-1", mode: "edit", blockId: "msg-5", body: "drafting", caretOffset: 8, active: true },
+    2_000,
+  );
+  assert.deepEqual(live.activeHumanEditingBlockIds("channel-1", 2_500), ["msg-5"]);
+
+  // Auto-clear on canonical commit releases both the live draft and editing working_presence.
+  live.clearHumanLiveBlockDraftForCommit("channel-1", "editor-1", { mode: "edit", blockId: "msg-5" }, 3_000);
+  assert.deepEqual(live.activeLiveBlockDrafts("channel-1", 3_000), []);
+  assert.deepEqual(live.activeHumanEditingBlockIds("channel-1", 3_000), []);
+  const clearFrame = delivered.flatMap(([, frames]) => frames).find(
+    (f) => f.type === "channel_live_block_draft" && f.draft.active === false,
+  );
+  assert.ok(clearFrame, "canonical commit broadcasts active: false clear frame");
+
+  // Soft TTL expiry prunes abandoned drafts after 15_000 ms without explicit clear.
+  live.updateHumanLiveBlockDraft(
+    { userId: "editor-1", channelId: "channel-1" },
+    { draftId: "d-ttl", mode: "insert", afterBlockId: "msg-5", body: "new block", caretOffset: 9, active: true },
+    10_000,
+  );
+  assert.equal(live.activeLiveBlockDrafts("channel-1", 24_999).length, 1);
+  assert.equal(live.activeLiveBlockDrafts("channel-1", 25_000).length, 0);
+});
+
+test("live_block_draft_v1 capability survives human socket hibernation", async () => {
+  const { socket, woken } = await connectAndRehydrateHuman([SHOWS_LIVE, SHOWS_LIVE_BLOCK_DRAFT]);
+  const frame = {
+    type: "channel_live_block_draft",
+    channelId: "channel-1",
+    draft: {
+      draftId: "d-hib",
+      mode: "insert",
+      afterBlockId: "msg-1",
+      body: "hi",
+      caretOffset: 2,
+      active: true,
+      actor: { kind: "user", id: "user-2", name: "Alex" },
+      updatedAt: 1_000,
+      expiresAt: 16_000,
+    },
+  };
+  assert.equal(woken.deliverInstanceLive("viewer-1", [frame]), 1);
+  assert.deepEqual(of(socket, "channel_live_block_draft"), [frame]);
 });

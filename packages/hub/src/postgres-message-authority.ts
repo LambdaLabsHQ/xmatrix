@@ -22,7 +22,7 @@ import {
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, isNornAskProgramMessage, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, sha256Hex, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -76,6 +76,57 @@ export interface PostgresRequestScope {
   close(): Promise<void>;
 }
 type PostgresMessageQueryInput = { channelId: string; principal: AuthorityPrincipal };
+
+/** Hub-stamped metadata key naming the non-author principal who last edited a block collaboratively. */
+const LAST_EDITED_BY_METADATA_KEY = "xmatrixLastEditedBy";
+
+/** Reserved `xmatrix*` metadata keys permitted on collaboratively-editable prose blocks. */
+const COEDIT_ALLOWED_XMATRIX_METADATA_KEYS = new Set<string>([
+  WORK_TARGET_INSTANCE_KEY,
+  BROWSER_PAGE_METADATA_KEY,
+  LAST_EDITED_BY_METADATA_KEY,
+]);
+
+/** Non-`xmatrix*` metadata keys that mark structured non-prose cards/relays. */
+const COEDIT_FORBIDDEN_METADATA_KEYS = new Set<string>([
+  "crossChannelReply",
+  "questionnaire",
+  "humanActionCard",
+  "nornRequest",
+  "workActivity",
+]);
+
+function isCollaborativelyEditableBlock(input: {
+  messageId: string;
+  senderKind: string;
+  messageKind: string;
+  appMetadata: unknown;
+}): boolean {
+  if ((input.senderKind !== "user" && input.senderKind !== "agent") ||
+      input.messageKind !== "xmatrix.message.text") {
+    return false;
+  }
+  if (input.messageId.startsWith("thread-root:") ||
+      input.messageId.startsWith("app:") ||
+      isNornAskProgramMessage(input.messageId)) {
+    return false;
+  }
+  if (input.appMetadata && typeof input.appMetadata === "object" && !Array.isArray(input.appMetadata)) {
+    for (const key of Object.keys(input.appMetadata as Record<string, unknown>)) {
+      if (COEDIT_FORBIDDEN_METADATA_KEYS.has(key)) return false;
+      if (/^xmatrix/iu.test(key) && !COEDIT_ALLOWED_XMATRIX_METADATA_KEYS.has(key)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function editedByFromMetadata(appMetadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  const raw = appMetadata?.[LAST_EDITED_BY_METADATA_KEY];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  return raw as Record<string, unknown>;
+}
 
 export function postgresMessageBoundedText(
   value: unknown,
@@ -858,6 +909,8 @@ export function postgresProductMessage(message: Record<string, unknown>): Record
       body: message.recalledAt ? "" : payload?.body ?? "",
       sentAt: message.sentAt,
       ...(message.editedAt && !message.recalledAt ? { editedAt: message.editedAt } : {}),
+      ...(message.editedAt && !message.recalledAt && editedByFromMetadata(rich.appMetadata)
+        ? { editedBy: editedByFromMetadata(rich.appMetadata) } : {}),
       ...(message.movedAt && !message.recalledAt ? { movedAt: message.movedAt } : {}),
       ...(message.recalledAt ? { recalledAt: message.recalledAt } : {}),
       ...(payload ? {
@@ -936,10 +989,16 @@ export async function postgresMessageMutation(
     });
   }
   messageId = bounded(messageId, "messageId");
+  const mutationAccess = family === "message-reaction"
+    ? "participant"
+    : family === "edit-message" && actor.kind === "user"
+      ? "coedit"
+      : "author";
   const candidate = await messages.mutationCandidate({
     requestId, spaceId, channelId, messageId, principal: actor,
-    // A reaction is the reactor's own response, not a change to the message.
-    access: family === "message-reaction" ? "participant" : "author",
+    // A reaction is the reactor's own response; collaborative editing lets a
+    // Human with Channel write access edit Human/Agent prose blocks in place.
+    access: mutationAccess,
     includeDeleted: family === "delete-message",
   });
   const expectedEntityVersion = input.expectedEntityVersion === undefined
@@ -1000,10 +1059,26 @@ export async function postgresMessageMutation(
     if (typeof body !== "string" || utf8ByteLength(body) > 64 * 1024) {
       throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
     }
-    const existingWorkTarget = bundle.residual?.appMetadata &&
-      typeof bundle.residual.appMetadata === "object" && !Array.isArray(bundle.residual.appMetadata)
-      ? (bundle.residual.appMetadata as Record<string, unknown>)[WORK_TARGET_INSTANCE_KEY]
+    const isOriginalAuthor = candidate.senderKind === actor.kind && candidate.senderId === actor.id;
+    if (family === "edit-message" && !isOriginalAuthor && !isCollaborativelyEditableBlock({
+      messageId,
+      senderKind: String(candidate.senderKind),
+      messageKind: String(candidate.messageKind),
+      appMetadata: bundle.residual?.appMetadata,
+    })) {
+      throw new MessageAuthorityError(
+        "message_not_editable", 409, "System, app, and card blocks cannot be edited collaboratively",
+      );
+    }
+    const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" &&
+        !Array.isArray(input.actorSnapshot)
+      ? input.actorSnapshot as Record<string, unknown>
       : undefined;
+    const existingAppMetadata = bundle.residual?.appMetadata &&
+      typeof bundle.residual.appMetadata === "object" && !Array.isArray(bundle.residual.appMetadata)
+      ? bundle.residual.appMetadata as Record<string, unknown>
+      : undefined;
+    const existingWorkTarget = existingAppMetadata?.[WORK_TARGET_INSTANCE_KEY];
     const nextAppMetadata = input.appMetadata !== undefined &&
       input.appMetadata && typeof input.appMetadata === "object" && !Array.isArray(input.appMetadata)
       ? {
@@ -1011,13 +1086,33 @@ export async function postgresMessageMutation(
           ...(typeof existingWorkTarget === "string" ? { [WORK_TARGET_INSTANCE_KEY]: existingWorkTarget } : {}),
         }
       : input.appMetadata;
+    const editAppMetadata = (() => {
+      if (family !== "edit-message") return undefined;
+      if (!isOriginalAuthor && actorSnapshot) {
+        return { ...(existingAppMetadata ?? {}), [LAST_EDITED_BY_METADATA_KEY]: actorSnapshot };
+      }
+      if (isOriginalAuthor && existingAppMetadata &&
+          Object.prototype.hasOwnProperty.call(existingAppMetadata, LAST_EDITED_BY_METADATA_KEY)) {
+        const { [LAST_EDITED_BY_METADATA_KEY]: _cleared, ...rest } = existingAppMetadata;
+        return Object.keys(rest).length > 0 ? rest : undefined;
+      }
+      return existingAppMetadata;
+    })();
     const residual = family === "message-rich-reply-app-metadata"
       ? {
           ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
           ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId }),
           ...(nextAppMetadata === undefined ? {} : { appMetadata: nextAppMetadata }),
         }
-      : bundle.residual;
+      : (() => {
+          if (editAppMetadata === existingAppMetadata) return bundle.residual;
+          const nextResidual: Record<string, unknown> = {
+            ...(bundle.residual ?? {}),
+          };
+          if (editAppMetadata) nextResidual.appMetadata = editAppMetadata;
+          else delete nextResidual.appMetadata;
+          return Object.keys(nextResidual).length > 0 ? nextResidual : undefined;
+        })();
     const editedAt = new Date().toISOString();
     const prepared = await prepareRelayV2MessageRecord({
       messageId, channelId,
@@ -1034,12 +1129,16 @@ export async function postgresMessageMutation(
       ...(residual === undefined ? {} : { residual }),
     });
     const stored = postgresPreparedMessage(prepared);
-    const recordBlockRevision = family === "edit-message" && isBlockRevisionsEnabled(env, spaceId);
+    // Always persist block_revisions on collaborative edits so original author
+    // content and editor attribution are never lost even before global rollout.
+    const recordBlockRevision = family === "edit-message" &&
+      (isBlockRevisionsEnabled(env, spaceId) || !isOriginalAuthor);
     const sourceExecutionId = typeof input.sourceExecutionId === "string" && input.sourceExecutionId.trim()
       ? input.sourceExecutionId.trim().slice(0, 300)
       : undefined;
     const result = await messages.updatePrepared({
       ...base,
+      access: mutationAccess,
       editedAt,
       prepared: stored,
       recordBlockRevision,
@@ -1052,17 +1151,20 @@ export async function postgresMessageMutation(
     if (family !== "edit-message") return result;
     // The edited message as every reader of the Channel now sees it, for the
     // live update the commit path delivers (channel-messages.ts).
+    const editedMessage: Record<string, unknown> = {
+      ...postgresProductMessage({
+        ...candidate, payloadBundleBase64: stored.payloadBundleBase64, bodyHash: stored.bodyHash,
+        senderSnapshotDigest: stored.senderSnapshotDigest, recordDigest: stored.recordDigest,
+        editedAt: result.editedAt,
+      }),
+      entityVersion: result.entityVersion,
+    };
     return {
       ...result,
+      from: editedMessage.from,
+      ...(editedMessage.editedBy ? { editedBy: editedMessage.editedBy } : {}),
       fanoutSpaceId: spaceId,
-      editedMessage: {
-        ...postgresProductMessage({
-          ...candidate, payloadBundleBase64: stored.payloadBundleBase64, bodyHash: stored.bodyHash,
-          senderSnapshotDigest: stored.senderSnapshotDigest, recordDigest: stored.recordDigest,
-          editedAt: result.editedAt,
-        }),
-        entityVersion: result.entityVersion,
-      },
+      editedMessage,
     };
   }
   if (family === "message-reaction") {

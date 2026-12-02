@@ -3,6 +3,7 @@ import { utf8ByteLength } from "../hex.js";
 import { BROWSER_PAGE_METADATA_KEY, browserPageOf, type BrowserPage } from "../browser-page.js";
 import type { AgentRegistrationKey } from "../agent-registration.js";
 import type { WorkingPresenceInput, WorkingPresenceRecord } from "../working-presence.js";
+import type { LiveBlockDraftInput, LiveBlockDraftRecord } from "../live-block-draft.js";
 import type {
   AgentLifecycleLayer,
   AgentLifecycleReason,
@@ -114,6 +115,12 @@ export const HUMAN_CLIENT_INSTANCE_LIVE = "instance_live_v1";
  */
 export const HUMAN_CLIENT_WORKING_PRESENCE = "working_presence_v1";
 
+/**
+ * The client consumes real-time transient `channel_live_block_draft` frames
+ * for collaborative in-place Channel block editing.
+ */
+export const HUMAN_CLIENT_LIVE_BLOCK_DRAFT = "live_block_draft_v1";
+
 /** A watch lasts this long; a client still showing the Channel asks again before it ends. */
 export const CHANNEL_LIVE_WATCH_MS = 60_000;
 
@@ -148,6 +155,25 @@ export interface HumanWorkingPresenceMessage {
   record: WorkingPresenceRecord;
 }
 
+/**
+ * A Human's real-time transient block edit/insert draft in a Channel (`live_block_draft_v1`).
+ * Hub stamps `actor` from the authenticated session, relays to watching Human clients with
+ * `HUMAN_CLIENT_LIVE_BLOCK_DRAFT`, writes nothing to PostgreSQL, and wakes zero Agents.
+ */
+export interface HumanUpdateLiveBlockDraftMessage {
+  type: "user_live_block_draft";
+  requestId?: string;
+  channelId: string;
+  draft: LiveBlockDraftInput;
+}
+
+/** Transient live block draft broadcast to Human watchers in a Channel. */
+export interface HumanLiveBlockDraftMessage {
+  type: "channel_live_block_draft";
+  channelId: string;
+  draft: LiveBlockDraftRecord;
+}
+
 /** One Instance's live output, for a person holding a current watch of its Channel. */
 export type HumanInstanceLiveMessage =
   { type: "instance_live"; instanceId: string; actorName?: string } & import("./agent-instance.js").LiveOutputFrame;
@@ -157,6 +183,7 @@ export type HumanClientMessage =
   | HumanFocusChannelMessage
   | HumanWatchChannelLiveMessage
   | HumanUpdateWorkingPresenceMessage
+  | HumanUpdateLiveBlockDraftMessage
   | { type: "ping"; requestId?: string };
 
 /**
@@ -271,6 +298,7 @@ export type HumanServerMessage =
   | { type: "instance_activity"; activities: import("../instance-record.js").InstanceActivity[] }
   | HumanInstanceLiveMessage
   | HumanWorkingPresenceMessage
+  | HumanLiveBlockDraftMessage
   | { type: "instance_records"; records: import("../instance-record.js").InstanceRecord[] }
   | HumanRegistrationQuotaMessage
   | {

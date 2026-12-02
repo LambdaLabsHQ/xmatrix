@@ -10,11 +10,17 @@ import {
   HUMAN_CLIENT_BROWSER_READ,
   HUMAN_CLIENT_INSTANCE_LIVE,
   HUMAN_CLIENT_INSTANCE_RECORDS,
+  HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
   HUMAN_CLIENT_PRESENCE_COVERAGE,
   HUMAN_CLIENT_PRESENCE_DIGEST,
   HUMAN_CLIENT_WORKING_PRESENCE,
 } from "@xmatrix/protocol/connections/human";
-import { parseWorkingPresenceInput, type WorkingPresenceInput } from "@xmatrix/protocol";
+import {
+  parseLiveBlockDraftInput,
+  parseWorkingPresenceInput,
+  type LiveBlockDraftInput,
+  type WorkingPresenceInput,
+} from "@xmatrix/protocol";
 import type { ChannelLiveOutputFrame } from "./live-output-watches";
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
@@ -87,6 +93,8 @@ export interface HumanRuntimeSession {
   instanceLive?: true;
   /** The client consumes unified `working_presence` frames (Agents and Humans). */
   workingPresence?: true;
+  /** The client consumes real-time transient `channel_live_block_draft` frames. */
+  liveBlockDraft?: true;
 }
 
 /**
@@ -138,6 +146,14 @@ export type HumanWorkingPresenceHandler = (input: {
   presence: WorkingPresenceInput;
 }) => Promise<boolean>;
 
+/** A person streams a real-time transient block draft; Hub binds `actor` from the authenticated user. */
+export type HumanLiveBlockDraftHandler = (input: {
+  userId: string;
+  userName?: string;
+  channelId: string;
+  draft: LiveBlockDraftInput;
+}) => Promise<boolean>;
+
 /** Pure-Authority transport adapter for `/ws/humans`. */
 export class HumanRuntimeTransport {
   readonly controller: HumanConnectionController;
@@ -148,6 +164,8 @@ export class HumanRuntimeTransport {
   private readonly onChannelFocus?: HumanChannelFocusHandler;
   private readonly onChannelLiveWatch?: HumanChannelLiveWatchHandler;
   private readonly onHumanWorkingPresence?: HumanWorkingPresenceHandler;
+  private readonly onHumanLiveBlockDraft?: HumanLiveBlockDraftHandler;
+  private readonly onHumanDisconnected?: (userId: string) => void;
   private readonly onFocusLiveWatch?: (input: {
     userId: string;
     channelId: string;
@@ -173,6 +191,8 @@ export class HumanRuntimeTransport {
     onChannelFocus?: HumanChannelFocusHandler;
     onChannelLiveWatch?: HumanChannelLiveWatchHandler;
     onHumanWorkingPresence?: HumanWorkingPresenceHandler;
+    onHumanLiveBlockDraft?: HumanLiveBlockDraftHandler;
+    onHumanDisconnected?: (userId: string) => void;
     onFocusLiveWatch?: (input: {
       userId: string;
       channelId: string;
@@ -186,6 +206,8 @@ export class HumanRuntimeTransport {
     this.onChannelFocus = options?.onChannelFocus;
     this.onChannelLiveWatch = options?.onChannelLiveWatch;
     this.onHumanWorkingPresence = options?.onHumanWorkingPresence;
+    this.onHumanLiveBlockDraft = options?.onHumanLiveBlockDraft;
+    this.onHumanDisconnected = options?.onHumanDisconnected;
     this.onFocusLiveWatch = options?.onFocusLiveWatch;
 
     this.sockets = new RuntimeSocketState(
@@ -200,6 +222,7 @@ export class HumanRuntimeTransport {
       focusChannel: (ws, message) => this.sockets.ordered.schedule(this.focusChannel(ws, message)),
       watchChannelLive: (ws, message) => this.sockets.ordered.schedule(this.watchChannelLive(ws, message)),
       workingPresence: (ws, message) => this.sockets.ordered.schedule(this.workingPresence(ws, message)),
+      liveBlockDraft: (ws, message) => this.sockets.ordered.schedule(this.liveBlockDraft(ws, message)),
       ping: (ws, requestId) => this.sockets.send(ws, {
         type: "pong",
         requestId,
@@ -338,6 +361,7 @@ export class HumanRuntimeTransport {
         if (frame.channelId !== session.focusedChannelId) continue;
         if (frame.type === "instance_live" && !session.instanceLive) continue;
         if (frame.type === "working_presence" && !session.workingPresence) continue;
+        if (frame.type === "channel_live_block_draft" && !session.liveBlockDraft) continue;
         try {
           this.sockets.send(socket, frame);
           delivered += 1;
@@ -407,6 +431,7 @@ export class HumanRuntimeTransport {
       const browserRead = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_BROWSER_READ);
       const instanceLive = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_INSTANCE_LIVE);
       const workingPresence = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_WORKING_PRESENCE);
+      const liveBlockDraft = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_LIVE_BLOCK_DRAFT);
       const session: HumanRuntimeSession = {
         user: authentication.user,
         connectedAt: now,
@@ -423,6 +448,7 @@ export class HumanRuntimeTransport {
         ...(browserRead ? { browserRead: true as const } : {}),
         ...(instanceLive ? { instanceLive: true as const } : {}),
         ...(workingPresence ? { workingPresence: true as const } : {}),
+        ...(liveBlockDraft ? { liveBlockDraft: true as const } : {}),
       };
       this.sockets.establish(ws, session, authentication.connected);
       this.dirtyAttachments.add(ws);
@@ -499,7 +525,15 @@ export class HumanRuntimeTransport {
       this.sockets.sendOutput(ws, output);
       const focus = {};
       this.focuses.set(ws, focus);
-      if (nextFocusedChannelId !== null) this.showChannelAgents(ws, focus, session.user.id, nextFocusedChannelId, Boolean(session.instanceLive));
+      if (nextFocusedChannelId !== null) {
+        this.showChannelAgents(
+          ws,
+          focus,
+          session.user.id,
+          nextFocusedChannelId,
+          Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft),
+        );
+      }
     } catch (error) {
       this.sockets.sendFailure(ws, message.requestId, error, "Could not open this Channel");
     }
@@ -535,7 +569,7 @@ export class HumanRuntimeTransport {
     if (!ctx) return;
     // A watch costs a read and a request to each cell holding the Channel's
     // Agents; a socket that could not show the frames is not granted one.
-    if ((!ctx.session.instanceLive && !ctx.session.workingPresence) || !this.onChannelLiveWatch) {
+    if ((!ctx.session.instanceLive && !ctx.session.workingPresence && !ctx.session.liveBlockDraft) || !this.onChannelLiveWatch) {
       return ctx.refuse("Live output is not available on this connection");
     }
     try {
@@ -565,6 +599,27 @@ export class HumanRuntimeTransport {
       }
     } catch (error) {
       this.sockets.sendFailure(ws, message.requestId, error, "Could not update working presence");
+    }
+  }
+
+  /** Accepts a Human's transient live block draft; Hub stamps actor from the authenticated session. */
+  private async liveBlockDraft(ws: WebSocket, message: Message<"user_live_block_draft">): Promise<void> {
+    const ctx = this.channelRequestContext(ws, message);
+    if (!ctx) return;
+    const draft = parseLiveBlockDraftInput(message.draft);
+    if (!draft) return ctx.refuse("Invalid live block draft payload");
+    if (!this.onHumanLiveBlockDraft) return ctx.refuse("Live block drafts are not available on this connection");
+    try {
+      if (!(await this.onHumanLiveBlockDraft({
+        userId: ctx.session.user.id,
+        ...(ctx.session.user.name ? { userName: ctx.session.user.name } : {}),
+        channelId: ctx.channelId,
+        draft,
+      }))) {
+        ctx.refuse("Channel not found");
+      }
+    } catch (error) {
+      this.sockets.sendFailure(ws, message.requestId, error, "Could not update live block draft");
     }
   }
 
@@ -599,6 +654,16 @@ export class HumanRuntimeTransport {
     session: Readonly<HumanRuntimeSession>,
     details: { code?: number; reason?: string; wasClean?: boolean },
   ): Promise<void> {
+    if (this.onHumanDisconnected) {
+      let hasAnotherSocket = false;
+      for (const [, active] of this.sockets.entries()) {
+        if (active.user.id === session.user.id) {
+          hasAnotherSocket = true;
+          break;
+        }
+      }
+      if (!hasAnotherSocket) this.onHumanDisconnected(session.user.id);
+    }
     await this.backend.disconnected(session, details);
   }
 
@@ -720,5 +785,6 @@ function humanSessionAcceptsFrame(session: HumanRuntimeSession, message: HumanSe
   // A page read goes only to a client that reads pages: the desktop app or a Web tab would leave the Agent waiting.
   if (message.type === "browser_read_requested") return session.browserRead === true;
   if (message.type === "working_presence") return session.workingPresence === true;
+  if (message.type === "channel_live_block_draft") return session.liveBlockDraft === true;
   return message.type !== "instance_records" && message.type !== "instance_activity" || session.instanceRecords === true;
 }
