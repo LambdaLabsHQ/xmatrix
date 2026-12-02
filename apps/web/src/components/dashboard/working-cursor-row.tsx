@@ -196,8 +196,10 @@ function OffscreenEdgeActorPill({
       <span
         style={{ "--offscreen-color": item.color } as CSSProperties}
         className={cn(
-          "app-offscreen-edge-pill relative inline-flex h-7 max-w-full items-center gap-1.5 overflow-hidden rounded-full border bg-card/95 pl-1 pr-2.5 text-[12px] leading-none transition-colors",
-          direction === "above" ? "app-offscreen-pill-enter-above" : "app-offscreen-pill-enter-below",
+          "app-offscreen-edge-pill relative inline-flex h-7 max-w-full items-center gap-1.5 overflow-hidden rounded-full border bg-card/95 pl-1 pr-2.5 text-[12px] leading-none transition-colors motion-reduce:animate-none",
+          direction === "above"
+            ? "animate-[app-offscreen-pill-enter-above_360ms_cubic-bezier(0.22,1,0.36,1)_both]"
+            : "animate-[app-offscreen-pill-enter-below_360ms_cubic-bezier(0.22,1,0.36,1)_both]",
           item.waitingOnViewer
             ? "border-[color-mix(in_oklch,oklch(0.76_0.095_75)_52%,var(--border))] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_12%,var(--card))]"
             : "border-[color-mix(in_oklch,var(--offscreen-color)_34%,var(--border))] hover:border-[color-mix(in_oklch,var(--offscreen-color)_60%,var(--border))]",
@@ -208,7 +210,7 @@ function OffscreenEdgeActorPill({
           <span
             aria-hidden="true"
             className={cn(
-              "app-offscreen-pill-sheen pointer-events-none absolute inset-x-2.5 h-[2px] rounded-full opacity-80",
+              "pointer-events-none absolute inset-x-2.5 h-[2px] rounded-full bg-[linear-gradient(90deg,transparent_0%,var(--offscreen-color)_50%,transparent_100%)] bg-[length:48%_100%] bg-no-repeat opacity-80 animate-[app-offscreen-sheen-glide_2.6s_ease-in-out_infinite] motion-reduce:animate-none group-hover/edge-track:[animation-play-state:paused] group-focus-within/edge-track:[animation-play-state:paused]",
               direction === "above" ? "top-0" : "bottom-0",
             )}
             style={{ animationDelay: `${(index % 3) * -0.8}s` }}
@@ -223,7 +225,7 @@ function OffscreenEdgeActorPill({
           <span
             className={cn(
               "app-offscreen-avatar-runner relative inline-flex items-center justify-center rounded-full ring-[1.5px] ring-[var(--offscreen-color)]",
-              item.active && "is-gliding",
+              item.active && "is-gliding will-change-transform animate-[app-offscreen-avatar-glide_2.6s_ease-in-out_infinite] motion-reduce:animate-none group-hover/edge-track:[animation-play-state:paused] group-focus-within/edge-track:[animation-play-state:paused]",
             )}
             style={{ animationDelay: `${(index % 3) * -0.8}s` }}
           >
@@ -405,7 +407,7 @@ export function WorkingCursorEdgeCounter({
 
   if (compact) {
     return (
-      <div className={cn("app-offscreen-edge-track max-w-full", className)} data-offscreen-edge-track={direction}>
+      <div className={cn("group/edge-track app-offscreen-edge-track max-w-full", className)} data-offscreen-edge-track={direction}>
         {carriage}
       </div>
     );
@@ -415,7 +417,7 @@ export function WorkingCursorEdgeCounter({
     <div
       ref={trackRef}
       data-offscreen-edge-track={direction}
-      className={cn("app-offscreen-edge-track relative flex h-8 min-w-0 flex-1 items-center overflow-hidden", className)}
+      className={cn("group/edge-track app-offscreen-edge-track relative flex h-8 min-w-0 flex-1 items-center overflow-hidden", className)}
     >
       <span
         aria-hidden="true"

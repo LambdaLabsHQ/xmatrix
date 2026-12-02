@@ -374,13 +374,15 @@ export function PageOffscreenCard({ side, entries, onJump }: {
   return (
     <button type="button" onClick={() => onJump(nearest.top)} data-testid={`page-offscreen-${side}`}
       aria-label={`${label}${conversations.length === 0 ? ` ${side}` : ""}`} title={label}
-      className="page-margin-edge app-offscreen-edge-track pointer-events-auto flex h-8 w-full items-center gap-1.5 bg-transparent text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+      className="group/edge-track page-margin-edge app-offscreen-edge-track pointer-events-auto flex h-8 w-full items-center gap-1.5 bg-transparent text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
       <Arrow className="size-3 shrink-0" aria-hidden="true" />
       {offscreenPeople.length > 0 && (
         <span
           className={cn(
-            "inline-flex shrink-0 items-center -space-x-1 pr-0.5",
-            side === "above" ? "app-offscreen-pill-enter-above" : "app-offscreen-pill-enter-below",
+            "inline-flex shrink-0 items-center -space-x-1 pr-0.5 motion-reduce:animate-none",
+            side === "above"
+              ? "animate-[app-offscreen-pill-enter-above_360ms_cubic-bezier(0.22,1,0.36,1)_both]"
+              : "animate-[app-offscreen-pill-enter-below_360ms_cubic-bezier(0.22,1,0.36,1)_both]",
           )}
           aria-hidden="true"
         >
@@ -390,7 +392,7 @@ export function PageOffscreenCard({ side, entries, onJump }: {
               className="app-offscreen-avatar-slot inline-flex h-5 w-6 items-center justify-center"
             >
               <span
-                className="app-offscreen-avatar-runner is-gliding inline-flex items-center justify-center rounded-full ring-[1.5px]"
+                className="app-offscreen-avatar-runner is-gliding will-change-transform inline-flex items-center justify-center rounded-full ring-[1.5px] animate-[app-offscreen-avatar-glide_2.6s_ease-in-out_infinite] motion-reduce:animate-none group-hover/edge-track:[animation-play-state:paused] group-focus-within/edge-track:[animation-play-state:paused]"
                 style={{ ["--tw-ring-color" as string]: person.color, animationDelay: `${(idx % 3) * -0.8}s` }}
               >
                 <Face
