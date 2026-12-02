@@ -63,11 +63,11 @@ jobs:
 
       - name: Build fixture web bundle
         env:
-          XMATRIX_NEXT_CACHE_DIR: ${{ runner.temp }}/next-cache-unused
           XMATRIX_NEXT_BUILD_SKIP_CHECKS: "1"
         run: |
           set -euo pipefail
           export XMATRIX_NEXT_CACHE_DIR="$HOME/.cache/xmatrix/next-cache/hosted"
+          pnpm --filter @xmatrix/protocol build
           pnpm --filter @xmatrix/web run e2e:build
 
       - name: Run dual-width visual review suite (1280 & 390)
