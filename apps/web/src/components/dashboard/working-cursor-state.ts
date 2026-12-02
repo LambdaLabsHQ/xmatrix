@@ -510,6 +510,12 @@ export interface OffscreenActivityItem {
   readonly face: FaceOf;
   readonly action: string;
   readonly blockId: string;
+  /** Optional message sequence for jump targets outside the loaded history window. */
+  readonly sequence?: number;
+  /** Optional test id when the pill represents a merged navigation jump (e.g. `timeline-human-above`). */
+  readonly testId?: string;
+  /** Optional explicit accessible label override. */
+  readonly ariaLabel?: string;
   readonly color: string;
   readonly waitingOnViewer: boolean;
   /** True when the actor is actively mutating/working (drives subtle live edge glide). */

@@ -3,18 +3,25 @@
 import { memo, useContext, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Activity, ArrowRightLeft, AtSign, PauseCircle, Square } from "lucide-react";
-import type { FaceOf } from "@xmatrix/protocol";
+import type { ChannelActivity, FaceOf } from "@xmatrix/protocol";
 import { channelPresenceInstances } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { useNow } from "./agent-work-intent";
+import { WorkFoldSteps } from "./conversation-activity-row";
 import { Face } from "./face";
-import { LiveWorkControlsContext } from "./live-work-mark";
+import { LIVE_DOING, LiveWorkControlsContext, workElapsed } from "./live-work-mark";
 import { useRealtimeChannel } from "./realtime-channels";
+import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
+import { useInstanceLiveProgress } from "./use-channel-live";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
+import { mergePersistedAndLiveSteps, workTallyLine } from "./work-activity-summary";
+import { resolveWorkingCursorColor } from "./working-cursor-state";
 
 export interface CursorInstanceDetails {
   readonly instanceId: string;
   readonly name: string;
   readonly face: FaceOf;
+  readonly color?: string;
   readonly status?: string;
   readonly statusText?: string;
   readonly machine?: string;
@@ -22,16 +29,19 @@ export interface CursorInstanceDetails {
   readonly effort?: string;
   readonly gitBranch?: string;
   readonly goal?: string;
+  readonly persistedWork?: Extract<ChannelActivity, { kind: "work" }>;
+  readonly workMessageId?: string;
 }
 
-const POPOVER_WIDTH = 272;
+const POPOVER_WIDTH = 304;
 const EDGE = 8;
 const ACTION_BUTTON_CLASS =
   "inline-flex h-7 items-center gap-1 rounded-[7px] bg-foreground/[0.05] px-2 text-[11.5px] font-medium text-foreground hover:bg-foreground/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
- * Compact instance-details popover opened when clicking an Agent's inline
- * collaborative cursor flag/avatar (active or parked/idle).
+ * Compact instance-details popover opened when clicking an Agent's solid-color
+ * collaborative cursor flag (active or parked/idle). Holds live work steps,
+ * diff stats, metadata, and Trace / Mention / Interrupt / Handoff / Stop controls.
  */
 export const CursorInstancePopover = memo(function CursorInstancePopover({
   channelId,
@@ -58,15 +68,44 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   const liveInstance = channelPresenceInstances(liveChannel?.presence).find(
     (inst) => inst.id === details.instanceId,
   );
+  const rawProgress = useInstanceLiveProgress(details.instanceId);
+  const movedOn = Boolean(
+    details.persistedWork &&
+    details.workMessageId &&
+    rawProgress?.workMessageId &&
+    rawProgress.workMessageId !== details.workMessageId,
+  );
+  const progress = movedOn ? undefined : rawProgress;
+  const persistedSince = details.persistedWork ? Date.parse(details.persistedWork.startedAt) : Number.NaN;
+  const since = Number.isFinite(persistedSince) ? persistedSince : progress?.since;
+  const now = useNow(1000, since !== undefined && !movedOn);
+
+  const liveSteps = (progress?.steps ?? []).map((entry) => ({
+    tool: entry.tool,
+    ...(entry.detail ? { detail: entry.detail } : {}),
+    ...(entry.diff ? { diff: entry.diff } : {}),
+    at: new Date(entry.at).toISOString(),
+  }));
+  const persistedSteps = details.persistedWork?.steps ?? [];
+  const steps = details.persistedWork
+    ? mergePersistedAndLiveSteps(persistedSteps, liveSteps)
+    : liveSteps;
+  const actions = Math.max(steps.length, progress?.actions ?? 0);
+  const elapsed = since !== undefined && !movedOn ? workElapsed(now - since) : "";
+  const runningTally = elapsed ? workTallyLine(elapsed, actions) : "";
+  const isPhase = progress ? (progress.label === "Thinking" || progress.label === "Writing") : false;
+  const diffSummary = sumStepDiffStats(steps);
+
   const [stopArmed, setStopArmed] = useState(false);
-  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
+  const [position, setPosition] = useState<{ left: number; top: number; width: number } | null>(null);
 
   useLayoutEffect(() => {
-    const height = ref.current?.offsetHeight ?? 140;
-    const left = Math.max(EDGE, Math.min(point.x, window.innerWidth - POPOVER_WIDTH - EDGE));
+    const width = Math.min(POPOVER_WIDTH, Math.max(220, window.innerWidth - EDGE * 2));
+    const height = ref.current?.offsetHeight ?? 160;
+    const left = Math.max(EDGE, Math.min(point.x, window.innerWidth - width - EDGE));
     const below = point.y + 8 + height + EDGE <= window.innerHeight;
-    setPosition({ left, top: below ? point.y + 8 : Math.max(EDGE, point.y - height - 8) });
-  }, [point.x, point.y]);
+    setPosition({ left, top: below ? point.y + 8 : Math.max(EDGE, point.y - height - 8), width });
+  }, [point.x, point.y, steps.length]);
 
   useLayoutEffect(() => {
     const stopDismiss = listenForOverlayDismissal((event) => {
@@ -89,8 +128,14 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   if (typeof document === "undefined") return null;
 
   const status = liveInstance?.status ?? details.status;
-  const isBusy = status === "busy" || status === "waiting";
-  const statusLine = details.statusText || (status === "busy" ? "Working" : status === "waiting" ? "Waiting" : "Idle");
+  const isBusy = status === "busy" || status === "waiting" || Boolean(progress) || Boolean(details.persistedWork?.inProgress && !movedOn);
+  const currentStep = progress
+    ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label)
+    : undefined;
+  const fallbackStatusLine = details.statusText || (status === "busy" ? "Working" : status === "waiting" ? "Waiting" : "Idle");
+  const statusLine = currentStep && runningTally
+    ? `${currentStep} · ${runningTally}`
+    : currentStep || (runningTally ? `${fallbackStatusLine} · ${runningTally}` : fallbackStatusLine);
   const machine = liveInstance?.hostname || liveInstance?.hostName || liveInstance?.machineId || details.machine;
   const model = liveInstance?.model || details.model;
   const effort = liveInstance?.effort || details.effort;
@@ -100,6 +145,8 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
     (entry): entry is string => Boolean(entry && entry.trim()),
   );
   const canStop = Boolean(controls && details.instanceId);
+  const caretColor = details.color ?? resolveWorkingCursorColor({ kind: "agent", id: details.instanceId, name: details.name });
+  const showSteps = steps.length > 0 || (isBusy && isPhase && Boolean(progress));
 
   return createPortal(
     <div
@@ -110,7 +157,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
       style={{
         left: position?.left ?? point.x,
         top: position?.top ?? point.y,
-        width: POPOVER_WIDTH,
+        width: position?.width ?? POPOVER_WIDTH,
         visibility: position ? "visible" : "hidden",
       }}
     >
@@ -118,10 +165,30 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
         <div className="flex items-center gap-2">
           <Face of={details.face} size="sm" shape="circle" showKindBadge={false} className="shrink-0" />
           <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-semibold text-foreground">{details.name}</p>
-            <p className="truncate text-[11px] text-muted-foreground">{statusLine}</p>
+            <div className="flex items-center gap-1.5">
+              <p className="truncate text-[13px] font-semibold text-foreground">{details.name}</p>
+              <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
+            </div>
+            <p className="truncate text-[11px] tabular-nums text-muted-foreground" title={statusLine}>
+              {statusLine}
+            </p>
           </div>
         </div>
+
+        {showSteps && (
+          <div
+            data-testid="cursor-popover-work-steps"
+            className="max-h-48 overflow-y-auto rounded-[8px] bg-foreground/[0.03] px-2 py-1.5"
+          >
+            <WorkFoldSteps
+              steps={steps}
+              activeStepIndex={isPhase ? -1 : steps.length - 1}
+              {...(isPhase && progress ? { liveTail: progress.label } : {})}
+              liveClassName={LIVE_DOING}
+              liveCaretColor={caretColor}
+            />
+          </div>
+        )}
 
         {goal && (
           <p className="line-clamp-2 rounded-[7px] bg-foreground/[0.04] px-2 py-1 text-[11px] leading-4 text-foreground/85">

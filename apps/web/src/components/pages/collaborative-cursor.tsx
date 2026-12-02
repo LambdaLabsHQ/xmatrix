@@ -1,19 +1,22 @@
 "use client";
 
-import type { MouseEvent as ReactMouseEvent } from "react";
-import type { FaceOf } from "@xmatrix/protocol";
+import { memo, type MouseEvent as ReactMouseEvent } from "react";
 import { cn } from "@/lib/utils";
-import { Face } from "../dashboard/face";
+import { useNow } from "../dashboard/agent-work-intent";
+import { workElapsed } from "../dashboard/live-work-mark";
+import { useInstanceLiveProgress } from "../dashboard/use-channel-live";
 
 export interface CollaborativeCursorNodeOptions {
   readonly color: string;
   readonly actorKind: "agent" | "user";
   readonly label?: string;
-  /** Concise live activity status (e.g. "正在写", "正在改", "思考中"); omitted when parked/idle. */
+  /** Concise live activity status (e.g. "正在写", "正在改", "Thinking"); omitted when parked/idle. */
   readonly statusText?: string;
-  /** Collaborator avatar rendered inside the inline flag pill. */
-  readonly face?: FaceOf;
-  /** True while actively working/writing/editing (caret breathes + vivid solid pill); false when parked/idle. */
+  /** Active Agent instance id so the solid cursor flag can display live stage/tool + elapsed time directly. */
+  readonly liveInstanceId?: string;
+  /** Optional persisted work start ISO timestamp when live progress has not emitted yet. */
+  readonly persistedWorkStartedAt?: string;
+  /** True while actively working/writing/editing (caret breathes + status shown); false when parked/idle. */
   readonly live?: boolean;
   /** True when the cursor represents a resting/parked collaborator at their last block. */
   readonly parked?: boolean;
@@ -35,22 +38,59 @@ function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
 const CURSOR_FLAG_BASE_CLASS = [
   "ProseMirror-yjs-cursor-label",
   "inline-flex",
+  "h-[23px]",
   "items-center",
-  "gap-1.5",
-  "align-middle",
+  "gap-1",
   "ml-1",
-  "max-w-[16rem]",
+  "max-w-[19rem]",
   "whitespace-nowrap",
   "select-none",
   "rounded-full",
-  "py-[1.5px]",
-  "text-[11px]",
+  "px-2.5",
+  "text-[12px]",
   "font-semibold",
-  "leading-[15px]",
+  "leading-none",
   "not-italic",
   "transition-opacity",
   "duration-200",
 ] as const;
+
+const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
+  instanceId,
+  fallback,
+  persistedStartedAt,
+}: {
+  instanceId: string;
+  fallback?: string;
+  persistedStartedAt?: string;
+}) {
+  const progress = useInstanceLiveProgress(instanceId);
+  const persistedMs = persistedStartedAt ? Date.parse(persistedStartedAt) : Number.NaN;
+  const since = Number.isFinite(persistedMs) ? persistedMs : progress?.since;
+  const now = useNow(1000, since !== undefined);
+  const elapsed = since !== undefined ? workElapsed(now - since) : "";
+
+  const progressText = progress
+    ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label)
+    : undefined;
+  const isProseFallback = fallback === "正在写" || fallback === "正在改";
+  const stage = progressText && !(progress?.label === "Writing" && isProseFallback)
+    ? progressText
+    : fallback;
+  const ariaStatusLabel = progress?.label === "Writing" && isProseFallback ? "Writing" : stage;
+  const combined = stage && elapsed ? `${stage} ${elapsed}` : (stage || elapsed);
+  if (!combined) return null;
+  return (
+    <span
+      role={ariaStatusLabel ? "status" : undefined}
+      aria-label={ariaStatusLabel || undefined}
+      data-work-elapsed={elapsed ? "true" : undefined}
+      className="truncate font-medium tabular-nums text-white/95"
+    >
+      · {combined}
+    </span>
+  );
+});
 
 /**
  * Builds the DOM caret used by Pages' `yCursorPlugin` (`page-editor-setup.ts`).
@@ -76,20 +116,20 @@ export function buildPageCursorElement(
 }
 
 /**
- * Inline collaborative caret + persistent collaborator flag matching `attention-en.mp4`
- * and Google Docs:
- * - Active (`live=true`): vivid 2px breathing vertical bar (`1 -> 0.35`, never invisible)
- *   plus always-visible colored pill carrying `<Face>` avatar + resolved name + live action.
- * - Parked (`parked=true`, `live=false`): calm static bar plus clickable `<Face>` + name
- *   badge resting at the end of the Agent's latest block until it moves to another block.
- * - Clicking the flag opens the instance details popover (model, machine, effort, Trace/Stop/Handoff).
+ * Unified pure solid-color inline collaborative cursor matching `attention-en.mp4`:
+ * - Active (`live=true`): crisp 2.5px breathing vertical bar (`1 -> 0.35`, rock-solid while typing)
+ *   + solid-color pill with crisp white text (`name · live stage/tool elapsed`).
+ * - Parked (`parked=true`, `live=false`): calm static 2.5px vertical bar + exact same solid-color
+ *   pill with white text showing only `name` (zero pale outline pills, zero inline avatars).
+ * - Clicking any cursor flag opens `CursorInstancePopover` (avatar, live steps, model/machine, Trace/Stop).
  */
 export function PageCollaborativeCursor({
   color,
   actorKind = "agent",
   label,
   statusText,
-  face,
+  liveInstanceId,
+  persistedWorkStartedAt,
   live = true,
   parked = false,
   typing = false,
@@ -98,62 +138,49 @@ export function PageCollaborativeCursor({
   className,
 }: CollaborativeCursorNodeOptions & { className?: string }) {
   const showFlag = Boolean(label) && (live || parked);
-  const flagPaddingClass = face ? "pl-[3px] pr-2" : "px-2";
   const flagContent = (
     <>
-      {face && (
-        <Face
-          of={face}
-          size="xs"
-          shape="circle"
-          glass={false}
-          showKindBadge={false}
-          className={cn(
-            "size-[15px]! shrink-0 rounded-full [&_.identity-avatar-face]:size-[15px]! [&_.identity-avatar-face]:text-[8px]!",
-            live
-              ? "[&_.identity-avatar-face]:bg-white/95! ring-1 ring-white/55"
-              : "ring-1 ring-current/25",
-          )}
-        />
-      )}
       <span className="truncate">{label}</span>
-      {live && statusText && (
-        <span className="truncate opacity-90">
+      {live && liveInstanceId ? (
+        <LiveAgentCursorStatus
+          instanceId={liveInstanceId}
+          fallback={statusText}
+          persistedStartedAt={persistedWorkStartedAt}
+        />
+      ) : live && statusText ? (
+        <span className="truncate font-medium text-white/95">
           · {statusText}
         </span>
-      )}
+      ) : null}
     </>
   );
-  const flagStyle = live
-    ? { backgroundColor: color, color: "#ffffff" }
-    : {
-        backgroundColor: `color-mix(in oklab, ${color} 12%, var(--background, #ffffff))`,
-        color,
-        boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${color} 32%, transparent)`,
-      };
+  const flagStyle = { backgroundColor: color, color: "#ffffff" };
   return (
     <span
-      role={statusAriaLabel ? "status" : undefined}
-      aria-label={statusAriaLabel}
+      role={statusAriaLabel && !liveInstanceId ? "status" : undefined}
+      aria-label={statusAriaLabel && !liveInstanceId ? statusAriaLabel : undefined}
       data-working-cursor-caret="true"
       data-inline-caret-flag="true"
       data-cursor-state={live ? "active" : parked ? "idle" : "settling"}
       data-working-cursor-actor-kind={actorKind}
       data-working-cursor-typing={typing ? "true" : undefined}
-      className={cn("group/caret relative ml-[2px] inline-flex min-w-[2px] items-center align-baseline select-none", className)}
+      className={cn(
+        "group/caret relative ml-[3px] inline-flex min-w-[2.5px] items-center align-middle -translate-y-[0.06em] select-none",
+        className,
+      )}
     >
       <span
         aria-hidden="true"
         className={cn(
-          "ProseMirror-yjs-cursor inline-block h-[1.15em] w-[2px] shrink-0 align-text-bottom",
+          "ProseMirror-yjs-cursor mx-0! inline-block h-[1.25em] w-[2.5px] shrink-0 rounded-full",
           showFlag && "before:hidden",
-          !live && "opacity-75",
+          !live && "opacity-85",
           ...caretMotionClasses(live, typing),
         )}
         data-agent={actorKind === "agent" ? "" : undefined}
         data-live={live ? "" : undefined}
         data-typing={typing ? "" : undefined}
-        style={{ borderColor: color, color }}
+        style={{ borderColor: color, borderLeftWidth: "2.5px", color }}
       >
         {"\u2060"}
       </span>
@@ -171,7 +198,6 @@ export function PageCollaborativeCursor({
             }}
             className={cn(
               CURSOR_FLAG_BASE_CLASS,
-              flagPaddingClass,
               "cursor-pointer hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
             style={flagStyle}
@@ -182,7 +208,7 @@ export function PageCollaborativeCursor({
           <span
             data-working-cursor-flag="true"
             data-working-cursor-actor-kind={actorKind}
-            className={cn(CURSOR_FLAG_BASE_CLASS, flagPaddingClass)}
+            className={cn(CURSOR_FLAG_BASE_CLASS)}
             style={flagStyle}
           >
             {flagContent}

@@ -61,17 +61,6 @@ export function useRealtimeChannelValue<T extends string | number | boolean | nu
   return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
 }
 
-/** Who an Instance is and where it runs, without what it is doing now. Only
- * leaving or going offline changes its status here; busy and idle read as
- * online. Rest and offlineReason stay, so residency reads as before. */
-function instanceIdentity(instance: AgentInstancePresence): AgentInstancePresence {
-  const { id, channelId, channelInstanceId, label, agentName, registration, email, connectedAt, rest,
-    offlineReason, hostName, hostId, hostname, machineId, cwd, workspaceName, repository } = instance;
-  return { id, channelId, channelInstanceId, label, agentName, registration, email, connectedAt, rest, offlineReason,
-    hostName, hostId, hostname, machineId, cwd, workspaceName, repository,
-    lastSeenAt: connectedAt, status: instance.status === "offline" ? "offline" : "online" };
-}
-
 /** Who wrote a message: name, registration and machine only. Nothing here
  * moves with a rest, an absence or a reconnect; the first sighting's time
  * stands in for the required timestamps. */
@@ -97,26 +86,6 @@ function identityView(channel: ChannelSnapshot, live: LiveChannel | null, held: 
   return { channel, instances, view: { ...channel, presence: { channelId: channel.id,
     humans: channel.presence?.humans ?? new Map(), instances,
     ...(channel.presence?.humansCovered === false ? { humansCovered: false as const } : {}) } } };
-}
-
-const currentIdentities: Identities = (live) => new Map([...live?.presence?.instances ?? []]
-  .map(([id, instance]) => [id, instanceIdentity(instance)]));
-
-/**
- * A list copy with its Instances' identities: who they are, where they run,
- * whether they are offline. It changes when one of those does, never on what
- * an Instance is doing. Live work (activity, busy, usage) subscribes where it
- * is drawn.
- */
-export function useChannelWithInstanceIdentities(channel: ChannelSnapshot | null,
-  source?: LiveChannelSource): LiveChannel | null {
-  const held = useRef<IdentityView | null>(null);
-  const select = useCallback((live: LiveChannel | null): LiveChannel | null => {
-    if (!channel) return null;
-    held.current = identityView(channel, live, held.current, currentIdentities);
-    return held.current.view;
-  }, [channel]);
-  return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
 }
 
 /** An Instance as the composer reads it: everything it advertises (commands,
