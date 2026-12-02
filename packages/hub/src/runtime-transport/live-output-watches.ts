@@ -356,11 +356,15 @@ export class ChannelLiveOutput {
    * another Channel than its Run's is dropped. Updates this cell's active
    * working-presence state for late-joiner snapshots even before forwarding.
    */
-  frame(source: { instanceId: string; channelId: string; actorName?: string }, value: unknown, now = Date.now()): void {
+  frame(source: { instanceId: string; channelId: string; actorName?: string; activeMessageId?: string }, value: unknown, now = Date.now()): void {
     const frame = parseLiveOutputFrame(value);
     if (!frame) return this.drop("invalid", now);
     if (frame.channelId !== source.channelId) return this.drop("wrongChannel", now);
-    const derived = workingPresenceFromLiveFrame({ ...frame, instanceId: source.instanceId }, now, source.actorName);
+    const inferredAnchor = !frame.anchorMessageId && !frame.replyToMessageId && source.activeMessageId
+      ? source.activeMessageId
+      : undefined;
+    const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
+    const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
     const key = workingPresenceActorKey(derived.actor);
     const previous = this.workingPresence.get(source.channelId)?.get(key)?.record;
     const record: WorkingPresenceRecord = {
@@ -371,7 +375,12 @@ export class ChannelLiveOutput {
 
     const watchers = this.watches.watchers(source.channelId, now);
     if (watchers.length === 0) return;
-    const message: HumanInstanceLiveMessage = { type: "instance_live", ...frame, instanceId: source.instanceId };
+    const message: HumanInstanceLiveMessage = {
+      type: "instance_live",
+      ...effectiveFrame,
+      instanceId: source.instanceId,
+      ...(source.actorName ? { actorName: source.actorName } : {}),
+    };
     this.broadcastToWatchers(watchers, message);
   }
 

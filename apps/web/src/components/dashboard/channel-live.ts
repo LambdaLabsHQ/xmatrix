@@ -40,9 +40,9 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
     },
     visible: watch.visible,
     rewatch: watch.rewatch,
-    instances(channelId: string | null, ids: ReadonlySet<string>): void {
+    instances(channelId: string | null, ids: ReadonlySet<string>, names?: ReadonlyMap<string, string>): void {
       store.instances(channelId, ids);
-      presence.instances(channelId, ids);
+      presence.instances(channelId, ids, names);
       watch.instances(channelId, ids);
     },
     /** Reports this person's working cursor on the focused Channel (Hub stamps `actor`). */

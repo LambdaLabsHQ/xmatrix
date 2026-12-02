@@ -100,3 +100,32 @@ test("beyond the rows shown, the others at work are named on the first", () => {
   assert.deepEqual(rows.map((row) => liveWorkOf(row.metadata).instanceId), ["instance-3", "instance-4", "instance-5"]);
   assert.deepEqual(liveWorkOf(rows[0].metadata).others, ["agent1:agent1:1", "agent2:agent2:1"]);
 });
+
+test("anchored live work rows and streaming replies sit in place under their anchor block instead of piling at the tail", () => {
+  const many = new Map([1, 2, 3, 4].map(instanceNamed));
+  const channel = { id: "channel-1", spaceId: "space-1", name: "doc", presence: { channelId: "channel-1", humans: new Map(), instances: many } };
+  const history = [
+    { ...said("m-1", "2026-12-01T10:01:00.000Z", human), sequence: 1 },
+    { ...said("m-2", "2026-12-01T10:02:00.000Z", human), sequence: 2 },
+    { ...said("m-3", "2026-12-01T10:03:00.000Z", human), sequence: 3 },
+  ];
+  const liveReplies = [
+    { replyMessageId: "reply-on-1", instanceId: "instance-1", channelId: "channel-1", since: Date.parse("2026-12-01T10:05:00.000Z"), replyToMessageId: "m-1" },
+  ];
+  const liveWork = [
+    { instanceId: "instance-2", channelId: "channel-1", since: Date.parse("2026-12-01T10:05:01.000Z"), anchorMessageId: "m-1" },
+    { instanceId: "instance-3", channelId: "channel-1", since: Date.parse("2026-12-01T10:05:02.000Z"), anchorMessageId: "m-2" },
+    { instanceId: "instance-4", channelId: "channel-1", since: Date.parse("2026-12-01T10:05:03.000Z") },
+  ];
+  const synthesized = liveReplyMessages(liveReplies, "channel-1", history, many, liveWork);
+  const timeline = buildTimeline([...history, ...synthesized], channel, [channel]);
+  assert.deepEqual(
+    timeline.map((item) => item.messageId),
+    ["m-1", "reply-on-1", "live-work:instance-2", "m-2", "live-work:instance-3", "m-3", "live-work:instance-4"],
+  );
+  // Anchored rows carry fractional positions and afterMessageId; unanchored tail row stays at the end.
+  assert.equal(synthesized.find((m) => m.messageId === "reply-on-1").afterMessageId, "m-1");
+  assert.equal(synthesized.find((m) => m.messageId === "live-work:instance-2").afterMessageId, "m-1");
+  assert.equal(synthesized.find((m) => m.messageId === "live-work:instance-3").afterMessageId, "m-2");
+  assert.equal(synthesized.find((m) => m.messageId === "live-work:instance-4").position, undefined);
+});

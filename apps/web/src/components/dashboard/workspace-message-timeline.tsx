@@ -33,6 +33,7 @@ import {
   parseConnectorInvocation,
   parseConnectorReceipt,
   playableMediaKind,
+  presenceInstanceId,
   quotaRetryOfferId,
   settingsCardOf,
   stripeEventWords,
@@ -1141,7 +1142,20 @@ export const MessageTimeline = memo(function MessageTimeline({
     const cursorPresentation = activeBlockCursors
       ? workingCursorBlockPresentation(activeBlockCursors, viewerUserId, {
           actorColors: workingCursorColors,
-          resolveActorName: (record) => (record.actor.kind === "agent" && message.senderInstanceId === record.actor.id ? message.author : undefined),
+          resolveActorName: (record) => {
+            if (record.actor.kind === "agent") {
+              const liveInstance = channel?.presence?.instances?.get(presenceInstanceId(record.actor.id));
+              if (liveInstance) {
+                return liveInstance.channelInstanceId
+                  ? `${liveInstance.agentName}:${liveInstance.channelInstanceId}`
+                  : (liveInstance.label || liveInstance.agentName);
+              }
+              if (message.senderInstanceId === record.actor.id) return message.author;
+              return undefined;
+            }
+            const human = space?.members?.find((member) => member.userId === record.actor.id);
+            return human?.name || human?.email || undefined;
+          },
         })
       : null;
     const isWriteTarget = Boolean(
