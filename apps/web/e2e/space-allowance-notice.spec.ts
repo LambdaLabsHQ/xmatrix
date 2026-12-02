@@ -44,12 +44,17 @@ test("a used-up Free Space asks above the composer, clear of the conversation, a
   const notice = page.getByTestId("space-allowance-notice");
   await expect(notice).toHaveAttribute("data-allowance", "free-used");
   await expect(notice).toContainText("New messages and Agent replies can't be saved");
-  // Docked where approvals are: in full view, not under the composer.
+  // Docked at the bottom of the surface outside the scrollport, never covered by a floating composer.
   await expect(notice).toBeInViewport({ ratio: 1 });
-  // It sits above the composer, never under it.
-  const [noticeBox, composerBox] = await Promise.all([notice.boundingBox(), page.locator(".app-composer-box").first().boundingBox()]);
-  expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(composerBox!.y + 1);
-  // The conversation pads its tail for the dock, so the newest message stays readable above the card.
+  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  // Desktop keeps the in-flow tail draft above the docked notice, and pads the timeline clear of the card.
+  await expect.poll(async () => {
+    const [composerBox, noticeBox] = await Promise.all([
+      page.locator(".app-message-timeline [data-testid='document-tail-slot'] .app-composer-box").first().boundingBox(),
+      notice.boundingBox(),
+    ]);
+    return composerBox && noticeBox ? composerBox.y + composerBox.height - noticeBox.y : Number.POSITIVE_INFINITY;
+  }).toBeLessThanOrEqual(1);
   await expect.poll(async () => {
     const [row, card] = await Promise.all([page.locator(".app-message-row").last().boundingBox(), notice.boundingBox()]);
     return row!.y + row!.height - card!.y;
