@@ -99,7 +99,7 @@ export function MessageVideoAttachment({
 
   return (
     <div
-      className="message-video-attachment relative overflow-hidden border border-border bg-black"
+      className="message-video-attachment relative overflow-hidden border border-border [--message-video-aspect:1.777778] [--message-video-max-height:28rem] [aspect-ratio:var(--message-video-aspect)] w-[min(100%,calc(var(--message-video-max-height)*var(--message-video-aspect)))] max-w-full max-h-[var(--message-video-max-height)] min-w-[min(100%,10rem)] min-h-24 rounded-[0.75rem]! bg-black! shadow-none backdrop-filter-none! before:content-none after:content-none [&_video]:block [&_video]:opacity-100 [&_video]:filter-none [&_.app-attachment-placeholder]:bg-white/[0.08] [&_.app-attachment-placeholder]:text-white/70 [&>.app-media-skeleton]:absolute! [&>.app-media-skeleton]:inset-0! [&>.app-media-skeleton]:size-full! [&>.app-media-skeleton]:min-h-0!"
       style={style}
     >
       {source ? (

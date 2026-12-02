@@ -29,6 +29,9 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
 
+const MOBILE_DOCK_PAGE_CLASS =
+  "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]_*]:[animation-play-state:paused]! [&[inert]_*::before]:[animation-play-state:paused]! [&[inert]_*::after]:[animation-play-state:paused]!";
+
 import { AttachmentDropZoneProvider } from "./composer-attachment-drop-zone";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
@@ -2053,7 +2056,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 <div
                   style={searchSurfaceActive ? ({ "--mobile-topbar-space": "0px" } as CSSProperties) : undefined}
                   className={cn(
-                    "app-mobile-dock-pager relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+                    "app-mobile-dock-pager relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip [&[inert]_*]:[animation-play-state:paused]! [&[inert]_*::before]:[animation-play-state:paused]! [&[inert]_*::after]:[animation-play-state:paused]!",
                     mobileDockCovered && "invisible absolute inset-0 [content-visibility:hidden]"
                   )}
                   inert={mobileDockCovered}
@@ -2061,22 +2064,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   <AnimationActivityScope active={!mobileDockCovered}>
                   <div
                     ref={dockTabSlide.trackRef}
-                    className="app-mobile-dock-track"
+                    className="app-mobile-dock-track flex min-h-0 flex-1 w-[400%] [transform:translateX(calc(var(--app-mobile-dock-slot,0)*-25%))]"
                     style={{ "--app-mobile-dock-slot": mobileDockSlot } as CSSProperties}
                   >
                     {/* One pane per dock tab, in DOCK_TAB_VIEWS order: Pages,
                         Channels, Status, More. Each is independent; nothing is
                         swapped in place, so a tab's screen never rebuilds. */}
-                    <div className="app-mobile-dock-page" inert={mobileDockSlot !== 0}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 0}>
                       <AnimationActivityScope active={mobileDockSlot === 0}>{pagesDockPane}</AnimationActivityScope>
                     </div>
-                    <div className="app-mobile-dock-page" inert={mobileDockSlot !== 1}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 1}>
                       <AnimationActivityScope active={mobileDockSlot === 1}>{mobileChannelListPane}</AnimationActivityScope>
                     </div>
-                    <div className="app-mobile-dock-page" inert={mobileDockSlot !== 2}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 2}>
                       <AnimationActivityScope active={mobileDockSlot === 2}>{statusSurface}</AnimationActivityScope>
                     </div>
-                    <div className="app-mobile-dock-page" inert={mobileDockSlot !== 3}>
+                    <div className={MOBILE_DOCK_PAGE_CLASS} inert={mobileDockSlot !== 3}>
                       <AnimationActivityScope active={mobileDockSlot === 3}>{moreSurface}</AnimationActivityScope>
                     </div>
                   </div>

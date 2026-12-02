@@ -4,6 +4,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
+import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 
 export type AgentInstanceControlsProps = Readonly<{
@@ -61,7 +62,7 @@ export const AgentInstanceActionButtons = memo(function AgentInstanceActionButto
     send();
   };
 
-  const buttonClass = cn("app-agent-work-action", compact && "!h-6 !px-2");
+  const buttonClass = cn(AGENT_WORK_ACTION_CLASS, compact && "h-6! px-2!");
 
   return (
     <div

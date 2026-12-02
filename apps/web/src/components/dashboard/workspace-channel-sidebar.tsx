@@ -1595,7 +1595,7 @@ export function MobileChannelChatList({
               <ChannelListSkeleton />
             )}
             {page.error && (
-              <div className="app-mobile-list-empty px-3 py-6 text-center text-[13px]">
+              <div className="app-mobile-list-empty px-3 py-6 text-center text-[13px] max-md:text-muted-foreground max-md:text-[0.6875rem]! max-md:leading-[1.2]!">
                 <p>{page.error}</p>
                 <button type="button" onClick={() => void catalogPaging.load(CONVERSATION_QUERY, { force: true })}>
                   Retry
@@ -1603,7 +1603,7 @@ export function MobileChannelChatList({
               </div>
             )}
             {paintedConversations.confirmed && !page.error && conversations.length === 0 && (
-              <div className="app-mobile-list-empty app-mobile-channel-empty px-3 py-6 text-center text-[13px]">
+              <div className="app-mobile-list-empty app-mobile-channel-empty px-3 py-6 text-center text-[13px] max-md:text-muted-foreground max-md:text-[0.6875rem]! max-md:leading-[1.2]! max-md:py-10! max-md:[&_p]:m-0 max-md:[&_p]:text-foreground max-md:[&_p]:text-[0.9375rem] max-md:[&_p]:font-[850] max-md:[&_p]:leading-[1.25] max-md:[&_span]:mt-0.5 max-md:[&_span]:block max-md:[&_span]:text-[0.8125rem] max-md:[&_span]:leading-[1.35]">
                 {/* The + beside the dock starts one; the empty list only says so. */}
                 <p>No conversations yet</p>
                 {canCreateChannel && <span>Tap + to start one.</span>}
