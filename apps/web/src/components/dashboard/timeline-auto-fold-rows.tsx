@@ -30,7 +30,7 @@ export const ChangesSinceBanner = memo(function ChangesSinceBanner({
   return (
     <div
       data-testid="changes-since-banner"
-      className="mx-auto w-full max-w-[760px] px-4 py-1.5 text-xs"
+      className="mx-auto w-full max-w-[760px] px-4 py-1.5 text-xs md:px-[var(--app-doc-inset,1.25rem)]"
     >
       <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-card/95 px-2.5 py-1.5">
         <button
@@ -135,7 +135,7 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
       data-testid="completed-task-fold"
       data-auto-fold-id={entry.id}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className="mx-auto w-full max-w-[760px] px-5 py-1"
+      className="mx-auto w-full max-w-[760px] px-5 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
     >
       <div className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button
@@ -232,7 +232,7 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
       data-pr-review-state={reviewState}
       data-pr-unfinished={unfinished ? "true" : undefined}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className="mx-auto w-full max-w-[760px] px-5 py-1"
+      className="mx-auto w-full max-w-[760px] px-5 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
     >
       <div className="flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button

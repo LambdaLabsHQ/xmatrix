@@ -131,3 +131,25 @@ test.describe("wide touch tablet", () => {
     await expect(row.locator("textarea")).toBeVisible();
   });
 });
+
+/* The channel is a document: its blocks and tail draft slot keep a reading
+   margin from the column's edges (user 2026-12-02: "左右的 padding 有点太小了"). */
+test("blocks and the tail draft slot keep the desktop document reading margin", async ({ page }) => {
+  const { continuation: row } = await open(page, OTHER);
+  const inset = await row.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight), vw: window.innerWidth };
+  });
+  const expected = Math.round(Math.min(40, Math.max(32, 32 + (inset.vw - 768) / 32)));
+  expect(inset.pl).toBe(expected);
+  expect(inset.pr).toBe(expected);
+
+  const tailSlot = page.getByTestId("document-tail-slot");
+  await expect(tailSlot).toBeVisible();
+  const tailInset = await tailSlot.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight) };
+  });
+  expect(tailInset.pl).toBe(expected);
+  expect(tailInset.pr).toBe(expected);
+});
