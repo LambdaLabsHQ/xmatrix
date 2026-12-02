@@ -54,16 +54,11 @@ const channelScopedMessageAuthorities = [
 ];
 
 /**
- * Cross-channel or lifecycle queries on `data.messages` that do not filter via
- * `data.channels` on every query path and therefore MUST add explicit
- * `container_kind` filtering/branching before Phase 3 writes page blocks:
- *   - account-message-profile-erasure.ts (erasure scan + channel_content_counters)
- *   - content-control.ts (connector retention oldest app-message watermark)
- *   - message-agent-targets.ts (cross-channel invocation target recovery)
- *   - channel-deletion.ts (channel purge must not delete cross-container shared blocks)
- *   - space-control.ts (channel move across Spaces must scope to channel home blocks)
+ * Cross-channel or lifecycle authorities on `data.messages` that explicitly
+ * filter or branch on `container_kind` (and `home_container_id` on Channel
+ * delete/move so shared or page blocks are never purged or transferred).
  */
-const crossChannelPendingPhase3Authorities = [
+const containerKindFilteredAuthorities = [
   "account-message-profile-erasure.ts",
   "channel-deletion.ts",
   "content-control.ts",
@@ -97,13 +92,13 @@ test("every PostgreSQL data.messages reader is audited for container_kind isolat
 
   const classified = new Set([
     ...channelScopedMessageAuthorities,
-    ...crossChannelPendingPhase3Authorities,
+    ...containerKindFilteredAuthorities,
     ...spaceLifecycleAuthorities,
   ]);
   assert.equal(
     classified.size,
     channelScopedMessageAuthorities.length +
-      crossChannelPendingPhase3Authorities.length +
+      containerKindFilteredAuthorities.length +
       spaceLifecycleAuthorities.length,
     "a file must not appear in multiple container_kind isolation lists",
   );
@@ -112,6 +107,14 @@ test("every PostgreSQL data.messages reader is audited for container_kind isolat
     assert.ok(
       readers.includes(file),
       `${file} is listed in container_kind isolation audit but does not reference data.messages`,
+    );
+  }
+
+  for (const file of containerKindFilteredAuthorities) {
+    assert.match(
+      stripComments(source(file)),
+      /\bcontainer_kind\b/u,
+      `${file} must explicitly filter or branch on container_kind`,
     );
   }
 
