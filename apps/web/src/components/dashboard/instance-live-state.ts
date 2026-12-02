@@ -54,6 +54,14 @@ export type InstanceLive = Readonly<{
   /** The segment is a reply that becomes the Channel message with this id. */
   replyMessageId?: string;
   replyToMessageId?: string;
+  /** Explicit document placement (`after:<id>`), matching committed `POST /messages`. */
+  replyAfterMessageId?: string;
+  /** Explicit document placement (`under:<id>`), matching committed `POST /messages`. */
+  replyUnderMessageId?: string;
+  /** Target committed block id when streaming an in-place edit (`edit:<id>` or progress coalesce). */
+  editMessageId?: string;
+  /** With `editMessageId`: `"replace"` or `"append"`. */
+  editMode?: "replace" | "append";
   /** When this reader first saw the reply, in ms: the time its row is drawn with. */
   replySince?: number;
 }>;
@@ -70,6 +78,8 @@ export type SettlingReply = Readonly<{
   text: string;
   clipped?: true;
   replyToMessageId?: string;
+  replyAfterMessageId?: string;
+  replyUnderMessageId?: string;
   anchorMessageId?: string;
   since: number;
   until: number;
@@ -102,8 +112,18 @@ export type LiveReplyRef = Readonly<{
   instanceId: string;
   channelId: string;
   replyToMessageId?: string;
+  replyAfterMessageId?: string;
+  replyUnderMessageId?: string;
   anchorMessageId?: string;
   since: number;
+}>;
+
+/** An Agent's live in-place edit stream (`edit:<id>` or coalesced progress append) onto an existing committed block. */
+export type LiveBlockEditView = Readonly<{
+  blockId: string;
+  instanceId: string;
+  mode: "replace" | "append";
+  text: string;
 }>;
 
 function optionalString(value: unknown): value is string | undefined {
@@ -126,6 +146,12 @@ export function isInstanceLiveFrame(value: unknown): value is HumanInstanceLiveM
     optionalString((frame as { workMessageId?: unknown }).workMessageId) &&
     optionalString((frame as { anchorMessageId?: unknown }).anchorMessageId) &&
     optionalString(frame.replyMessageId) && optionalString(frame.replyToMessageId) &&
+    optionalString((frame as { replyAfterMessageId?: unknown }).replyAfterMessageId) &&
+    optionalString((frame as { replyUnderMessageId?: unknown }).replyUnderMessageId) &&
+    optionalString((frame as { editMessageId?: unknown }).editMessageId) &&
+    ((frame as { editMode?: unknown }).editMode === undefined ||
+      (frame as { editMode?: unknown }).editMode === "replace" ||
+      (frame as { editMode?: unknown }).editMode === "append") &&
     (frame.replyAbandoned === undefined || typeof frame.replyAbandoned === "boolean");
 }
 
@@ -140,11 +166,16 @@ function withInstance(state: InstanceLiveState, instanceId: string, entry: Insta
 /** `held`'s reply, if it is writing one, waits for its message from now on. */
 function settled(settling: readonly SettlingReply[], held: InstanceLive | undefined, now: number): readonly SettlingReply[] {
   if (!held?.replyMessageId) return settling;
-  const { replyMessageId, instanceId, channelId, text, clipped, replyToMessageId, anchorMessageId } = held;
+  const {
+    replyMessageId, instanceId, channelId, text, clipped,
+    replyToMessageId, replyAfterMessageId, replyUnderMessageId, anchorMessageId,
+  } = held;
   return [...settling.filter((reply) => reply.replyMessageId !== replyMessageId), {
     replyMessageId, instanceId, channelId, text, since: held.replySince ?? now, until: now + LIVE_REPLY_SETTLE_MS,
     ...(clipped ? { clipped } : {}),
     ...(replyToMessageId ? { replyToMessageId } : {}),
+    ...(replyAfterMessageId ? { replyAfterMessageId } : {}),
+    ...(replyUnderMessageId ? { replyUnderMessageId } : {}),
     ...(anchorMessageId ? { anchorMessageId } : {}),
   }];
 }
@@ -220,6 +251,10 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
     : enrichedLast
       ? [...before.slice(0, -1), enrichedLast]
       : before;
+  const replyAfterMessageId = (frame as { replyAfterMessageId?: string }).replyAfterMessageId || undefined;
+  const replyUnderMessageId = (frame as { replyUnderMessageId?: string }).replyUnderMessageId || undefined;
+  const editMessageId = (frame as { editMessageId?: string }).editMessageId || undefined;
+  const editMode = (frame as { editMode?: "replace" | "append" }).editMode;
   return withInstance(state, frame.instanceId, {
     instanceId: frame.instanceId, channelId: frame.channelId, seq: frame.seq, segmentId: frame.segmentId,
     state: frame.state, text, workSince, actions, steps, ...(workMessageId ? { workMessageId } : {}),
@@ -233,6 +268,12 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
       replyMessageId: frame.replyMessageId,
       replySince: sameReply ? held.replySince ?? now : now,
       ...(frame.replyToMessageId ? { replyToMessageId: frame.replyToMessageId } : {}),
+      ...(replyAfterMessageId ? { replyAfterMessageId } : {}),
+      ...(replyUnderMessageId ? { replyUnderMessageId } : {}),
+    } : {}),
+    ...(!frame.replyMessageId && editMessageId ? {
+      editMessageId,
+      editMode: editMode ?? "replace",
     } : {}),
   }, settling);
 }
@@ -261,6 +302,17 @@ export function commitLiveReply(state: InstanceLiveState, messageId: string): In
     delete next.toolDiff;
     return withInstance(state, worker.instanceId, next, settling);
   }
+  const editor = [...state.instances.values()].find((entry) => entry.editMessageId === messageId);
+  if (editor) {
+    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
+      ...editor,
+      text: "",
+    };
+    delete next.clipped;
+    delete next.editMessageId;
+    delete next.editMode;
+    return withInstance(state, editor.instanceId, next, settling);
+  }
   const writer = [...state.instances.values()].find((entry) => entry.replyMessageId === messageId);
   if (!writer) return settling === state.settling ? state : { instances: state.instances, settling };
   if (writer.state === "idle") {
@@ -281,6 +333,8 @@ export function commitLiveReply(state: InstanceLiveState, messageId: string): In
   delete next.clipped;
   delete next.replyMessageId;
   delete next.replyToMessageId;
+  delete next.replyAfterMessageId;
+  delete next.replyUnderMessageId;
   delete next.replySince;
   delete next.workMessageId;
   delete next.toolName;
@@ -311,6 +365,8 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
       replyMessageId: entry.replyMessageId, instanceId: entry.instanceId, channelId: entry.channelId,
       since: entry.replySince ?? 0,
       ...(entry.replyToMessageId ? { replyToMessageId: entry.replyToMessageId } : {}),
+      ...(entry.replyAfterMessageId ? { replyAfterMessageId: entry.replyAfterMessageId } : {}),
+      ...(entry.replyUnderMessageId ? { replyUnderMessageId: entry.replyUnderMessageId } : {}),
       ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}),
     });
   }
@@ -320,6 +376,8 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
       replyMessageId: reply.replyMessageId, instanceId: reply.instanceId, channelId: reply.channelId,
       since: reply.since,
       ...(reply.replyToMessageId ? { replyToMessageId: reply.replyToMessageId } : {}),
+      ...(reply.replyAfterMessageId ? { replyAfterMessageId: reply.replyAfterMessageId } : {}),
+      ...(reply.replyUnderMessageId ? { replyUnderMessageId: reply.replyUnderMessageId } : {}),
       ...(reply.anchorMessageId ? { anchorMessageId: reply.anchorMessageId } : {}),
     });
   }
@@ -369,6 +427,21 @@ export function liveReplyText(state: InstanceLiveState, replyMessageId: string):
     ?? state.settling.find((reply) => reply.replyMessageId === replyMessageId);
   if (!held) return undefined;
   return held.clipped ? `…${held.text}` : held.text;
+}
+
+/** Active in-place live edit stream targeting `blockId`, if any Agent is streaming directly into it. */
+export function liveBlockEditForMessage(state: InstanceLiveState, blockId: string): LiveBlockEditView | undefined {
+  for (const entry of state.instances.values()) {
+    if (entry.editMessageId !== blockId || entry.state === "idle") continue;
+    if (!entry.text) continue;
+    return {
+      blockId,
+      instanceId: entry.instanceId,
+      mode: entry.editMode ?? "replace",
+      text: entry.clipped ? `…${entry.text}` : entry.text,
+    };
+  }
+  return undefined;
 }
 
 /** What the work row says an Instance is doing: thinking, writing, or the tool it runs. */

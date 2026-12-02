@@ -91,6 +91,15 @@ struct InboundChannelMessage {
 }
 
 impl InboundChannelMessage {
+    /// Whether this inbound message represents an in-place mid-channel action
+    /// (inline edit of an existing block, or an anchored mid-channel insert)
+    /// whose plain Agent replies should grow in place (`under:<id>`).
+    fn is_in_place_mid_channel_trigger(&self) -> bool {
+        self.after_message_id.is_some()
+            || self.parent_message_id.is_some()
+            || self.entity_version.is_some_and(|version| version > 1)
+    }
+
     /// This message as `agent` reads it in a turn prompt. The first message
     /// of a turn also carries what its channel saw as context since the last
     /// one, which is taken here so the run reads it once, and the run has
@@ -100,6 +109,13 @@ impl InboundChannelMessage {
         agent: &protocol::SerializedAgent,
         local_files: Option<&LocalImageFiles>,
     ) -> String {
+        let default_under = self
+            .is_in_place_mid_channel_trigger()
+            .then_some(self.message_id.as_str());
+        crate::runtime_live_output::set_default_reply_under(
+            Some(&self.channel_id),
+            default_under,
+        );
         let text = match &self.hub_prompt {
             // The Hub wrote the message; this machine adds only where it put its files.
             Some(prompt) => format!(

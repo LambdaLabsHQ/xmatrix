@@ -567,13 +567,14 @@ export function foldCompletedTimeline(
     }
   }
 
-  // Anchor each PR lifecycle group at its latest event index (so current status stays visible in flow).
+  // Anchor each PR lifecycle group in place at its first-seen index (document model:
+  // updates refresh a fact block in place rather than dragging it to the document tail).
   const prAnchorsAtIndex = new Map<number, PrAccumulator[]>();
   for (const acc of prByKey.values()) {
-    const latestIndex = acc.indices[acc.indices.length - 1]!;
-    const list = prAnchorsAtIndex.get(latestIndex);
+    const firstIndex = acc.indices[0]!;
+    const list = prAnchorsAtIndex.get(firstIndex);
     if (list) list.push(acc);
-    else prAnchorsAtIndex.set(latestIndex, [acc]);
+    else prAnchorsAtIndex.set(firstIndex, [acc]);
   }
 
   // --- Pass 2: Emit final entries preserving anchor positions ---

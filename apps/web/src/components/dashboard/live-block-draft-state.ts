@@ -2,6 +2,8 @@ import {
   LIVE_BLOCK_DRAFT_TTL_MS,
   liveBlockDraftKey,
   parseLiveBlockDraftRecord,
+  resolveVisualInsertAnchorId,
+  type BlockOrderNode,
   type LiveBlockDraftRecord,
 } from "@xmatrix/protocol";
 import type { HumanLiveBlockDraftMessage } from "@xmatrix/protocol/connections/human";
@@ -79,25 +81,33 @@ export function remoteEditDraftForBlock(
 }
 
 /**
- * Groups active remote `"insert"` drafts by anchor (`afterBlockId` / `underBlockId` /
- * `TAIL_INSERT_ANCHOR_KEY`) so the timeline renders live newly-inserted remote blocks
- * directly in-place on the paper surface.
+ * Groups active remote `"insert"` drafts by their canonical visual anchor row
+ * (`resolveVisualInsertAnchorId` when `orderedBlocks` is supplied, matching
+ * PostgreSQL `resolveBlockPlacement` so drafts never jump across subtrees on commit).
+ * Concurrent drafts at the same anchor sort stably by `(createdAt ?? updatedAt, draftId)`
+ * so keystrokes never swap their relative order.
  */
 export function remoteInsertDraftsByAnchor(
   records: readonly LiveBlockDraftRecord[],
   excludeUserId?: string | null,
+  orderedBlocks?: readonly BlockOrderNode[],
 ): ReadonlyMap<string, readonly LiveBlockDraftRecord[]> {
   const grouped = new Map<string, LiveBlockDraftRecord[]>();
   for (const draft of records) {
     if (!draft.active || draft.mode !== "insert") continue;
     if (excludeUserId && draft.actor.id === excludeUserId) continue;
-    const anchor = draft.afterBlockId ?? draft.underBlockId ?? TAIL_INSERT_ANCHOR_KEY;
+    const anchor = orderedBlocks
+      ? (resolveVisualInsertAnchorId(orderedBlocks, {
+          ...(draft.afterBlockId ? { afterBlockId: draft.afterBlockId } : {}),
+          ...(draft.underBlockId ? { underBlockId: draft.underBlockId } : {}),
+        }) ?? TAIL_INSERT_ANCHOR_KEY)
+      : (draft.afterBlockId ?? draft.underBlockId ?? TAIL_INSERT_ANCHOR_KEY);
     const list = grouped.get(anchor);
     if (list) list.push(draft);
     else grouped.set(anchor, [draft]);
   }
   for (const list of grouped.values()) {
-    list.sort((a, b) => a.updatedAt - b.updatedAt || a.draftId.localeCompare(b.draftId));
+    list.sort((a, b) => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt) || a.draftId.localeCompare(b.draftId));
   }
   return grouped;
 }

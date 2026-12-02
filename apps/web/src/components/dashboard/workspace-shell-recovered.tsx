@@ -5,7 +5,7 @@ import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
-import { attachmentKind, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, statusTagIcon, type AgentInvocationSelections, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
+import { attachmentKind, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, type AgentInvocationSelections, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
 import { matchClaimableOutgoing } from "./outgoing-message-claim";
@@ -739,21 +739,23 @@ export function appendOutgoingTimelineItems(
   const next = [...timeline];
   const tailPending: TimelineItem[] = [];
   for (const item of pendingItems) {
-    const anchorId = item.parentMessageId ?? item.afterMessageId;
-    if (!anchorId) {
+    const mode = item.parentMessageId ? "under" : item.afterMessageId ? "after" : undefined;
+    const targetId = item.parentMessageId ?? item.afterMessageId;
+    if (!mode || !targetId) {
       tailPending.push(item);
       continue;
     }
-    const anchorIndex = next.findIndex((candidate) => candidate.messageId === anchorId);
-    if (anchorIndex < 0) {
+    const resolved = resolveBlockPlacementInMemory(next, { kind: "insert", mode, targetId });
+    if (!resolved) {
       tailPending.push(item);
       continue;
     }
-    let insertAt = anchorIndex + 1;
-    while (insertAt < next.length && next[insertAt]?.parentMessageId === anchorId) {
-      insertAt += 1;
-    }
-    next.splice(insertAt, 0, item);
+    const placedItem: TimelineItem = {
+      ...item,
+      ...(resolved.resolvedParentId ? { parentMessageId: resolved.resolvedParentId } : {}),
+      ...(resolved.syntheticPosition ? { position: resolved.syntheticPosition } : {}),
+    };
+    next.splice(resolved.insertIndex, 0, placedItem);
   }
   if (tailPending.length > 0) {
     tailPending.sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime());
