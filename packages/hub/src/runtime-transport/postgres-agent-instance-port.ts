@@ -1038,12 +1038,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       if (error instanceof ChannelActivityInvalid) {
         throw new RuntimeClientOperationError(
           error.reason === "plan_retired" ? "channel_activity_retired" : "invalid_channel_activity",
-          { reason: error.reason },
+          { reason: error.reason, clientVersion: session.clientVersion },
         );
       }
       throw error;
     }
-    const clientMessageId = validatedActivityMessageId(message.messageId);
+    const clientMessageId = validatedActivityMessageId(message.messageId, session.clientVersion);
     const messageId = clientMessageId ?? runtimeCommandId("activity", message.requestId);
     if (activity.kind === "work" && clientMessageId && this.dependencies.messages.updateWorkActivity) {
       const updated = await this.dependencies.messages.updateWorkActivity({
@@ -1334,10 +1334,12 @@ function assertBoundChannel(session: Readonly<AgentInstanceRuntimeSession>, mess
 const ACTIVITY_MESSAGE_ID = /^[A-Za-z0-9._-]{1,160}$/u;
 
 /** Validates an optional caller-chosen activity message id (no colons, so reserved system prefixes cannot be forged). */
-function validatedActivityMessageId(value: unknown): string | undefined {
+function validatedActivityMessageId(value: unknown, clientVersion?: string): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !ACTIVITY_MESSAGE_ID.test(value)) {
-    throw new RuntimeClientOperationError("invalid_channel_activity", { reason: "activity_message_id" });
+    throw new RuntimeClientOperationError("invalid_channel_activity", {
+      reason: "activity_message_id", clientVersion,
+    });
   }
   return value;
 }
