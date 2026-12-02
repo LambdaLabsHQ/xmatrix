@@ -25,6 +25,7 @@ export { replyPreviewSequence } from "./workspace-shell-message-model";
 
 import {
   AGENT_BUSY_TRACE_STALE_MS,
+  DESKTOP_CHANNEL_DETAILS_OPEN_STORAGE_KEY,
   DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX,
   DESKTOP_SIDEBAR_MAX_WIDTH_PX,
   DESKTOP_SIDEBAR_MIN_WIDTH_PX,
@@ -133,6 +134,15 @@ export function readStoredDesktopSidebarWidth(): number {
   if (stored === null || stored.trim() === "") return DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX;
   const parsed = Number(stored);
   return Number.isFinite(parsed) ? clampDesktopSidebarWidth(parsed) : DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX;
+}
+
+export function readStoredDesktopChannelDetailsOpen(): boolean {
+  const stored = readScopedStorage(DESKTOP_CHANNEL_DETAILS_OPEN_STORAGE_KEY);
+  return stored !== "0" && stored !== "false";
+}
+
+export function writeStoredDesktopChannelDetailsOpen(open: boolean): void {
+  writeScopedStorage(DESKTOP_CHANNEL_DETAILS_OPEN_STORAGE_KEY, open ? "1" : "0");
 }
 
 export type OutgoingMessage = {

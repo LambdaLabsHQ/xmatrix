@@ -786,6 +786,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // Renew rather than count frames: the open intent should outlive a slow
         // history stage, and expire once the channel stops changing.
         s.timelineBottomStickUntilRef.current = Date.now() + TIMELINE_BOTTOM_STICK_MS;
+      } else if (tailChanged) {
+        // Give newly appended live blocks a brief settle window so wrapped heights
+        // and the in-flow tail draft stay anchored at the bottom after Virtuoso measures them.
+        s.timelineBottomStickUntilRef.current = Math.max(s.timelineBottomStickUntilRef.current, Date.now() + 250);
       }
       settleTimelineBottom(s.selectedChannelId, liveHash);
     } else if (timelineRehydrated) {
