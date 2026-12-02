@@ -26,7 +26,11 @@ import {
   channelActivityLine,
   githubWorkflowRunEntryStatusLabel,
   githubWorkflowRunGroupStateLabel,
-  type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
+  type ChannelActivity,
+  type GitHubPullRequestFact,
+  type GitHubPullRequestPendingReview,
+  type GitHubWorkflowRunFact,
+  type GitHubWorkflowRunRef,
 } from "@xmatrix/protocol";
 
 function exhaustive(value: never): never {
@@ -177,6 +181,8 @@ type PullRequestState = {
   title?: string;
   ended?: boolean;
   reviewState?: PrReviewState;
+  pendingReviews?: readonly GitHubPullRequestPendingReview[];
+  resolvedReviewCount?: number;
 };
 
 /**
@@ -191,22 +197,31 @@ function pullRequestState(items: readonly TimelineItem[]): PullRequestState {
     switch (fact.event) {
       case "status": {
         const title = fact.title ?? state.title;
-        const reviewState: PrReviewState | undefined =
-          fact.state === "merged" || fact.state === "closed" || fact.state === "released"
-            ? "settled"
+        const ended = fact.state === "merged" || fact.state === "closed" || fact.state === "released";
+        const pendingReviews = ended ? undefined : fact.pendingReviews;
+        const resolvedReviewCount = fact.resolvedReviewCount ?? state.resolvedReviewCount;
+        const reviewState: PrReviewState | undefined = ended
+          ? "settled"
+          : pendingReviews && pendingReviews.length > 0
+            ? "changes_requested"
             : fact.reviewState;
+        const extra = {
+          ...(reviewState ? { reviewState } : {}),
+          ...(pendingReviews && pendingReviews.length > 0 ? { pendingReviews } : {}),
+          ...(resolvedReviewCount ? { resolvedReviewCount } : {}),
+        };
         if (fact.state === "merged" || fact.state === "released") {
-          state = { icon: GitMerge, tone: "settled", title, ended: true, reviewState: "settled" };
+          state = { icon: GitMerge, tone: "settled", title, ended: true, ...extra, reviewState: "settled" };
         } else if (fact.state === "closed") {
-          state = { icon: GitPullRequestClosed, tone: "secondary", title, ended: true, reviewState: "settled" };
+          state = { icon: GitPullRequestClosed, tone: "secondary", title, ended: true, ...extra, reviewState: "settled" };
         } else if (fact.state === "ci_failed") {
-          state = { icon: CircleX, tone: "alert", title, ...(reviewState ? { reviewState } : {}) };
+          state = { icon: CircleX, tone: "alert", title, ...extra };
         } else if (fact.state === "ci_passed") {
-          state = { icon: CircleCheck, tone: "settled", title, ...(reviewState ? { reviewState } : {}) };
+          state = { icon: CircleCheck, tone: "settled", title, ...extra };
         } else if (fact.state === "ci_running") {
-          state = { icon: CircleDot, tone: "attention", title, ...(reviewState ? { reviewState } : {}) };
+          state = { icon: CircleDot, tone: "attention", title, ...extra };
         } else {
-          state = { icon: GitPullRequest, tone: "settled", title, ...(reviewState ? { reviewState } : {}) };
+          state = { icon: GitPullRequest, tone: "settled", title, ...extra };
         }
         break;
       }
@@ -255,6 +270,74 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
   );
 }
 
+function shortPendingLocation(path: string, line?: number): string {
+  const leaf = path.split("/").filter(Boolean).pop() ?? path;
+  return line ? `${leaf}:${line}` : leaf;
+}
+
+/**
+ * Quiet paper-like pending review list attached beneath a PR fact block
+ * ("Reviews are pending items"). Wraps cleanly on 390px without nested boxes.
+ */
+export function PendingReviewsList({
+  items,
+  className,
+}: {
+  items: readonly GitHubPullRequestPendingReview[];
+  className?: string;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <ul
+      data-testid="pr-pending-reviews"
+      className={cn(
+        "mt-1.5 space-y-1 border-l-2 border-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_45%,transparent)] pl-2.5 text-[12.5px] leading-[1.45]",
+        className,
+      )}
+    >
+      {items.map((item) => {
+        const fullLocation = item.path ? `${item.path}${item.line ? `:${item.line}` : ""}` : undefined;
+        const shortLocation = item.path ? shortPendingLocation(item.path, item.line) : undefined;
+        const kindLabel = item.kind === "changes_requested" ? "请求修改" : "审查意见";
+        return (
+          <li
+            key={item.id}
+            data-testid="pr-pending-review-item"
+            data-pending-kind={item.kind}
+            className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-foreground/90"
+          >
+            <span
+              aria-hidden="true"
+              className="mt-[6px] size-1.5 shrink-0 self-start rounded-full bg-[var(--m-ink-attention,var(--accent))]"
+            />
+            <span className={statusInkClass("attention", "shrink-0 text-[11.5px] font-medium")}>
+              {kindLabel}
+            </span>
+            <span className="shrink-0 font-medium text-foreground">{item.actor}</span>
+            {shortLocation ? (
+              <code
+                title={fullLocation}
+                className="max-w-full shrink-0 break-all font-mono text-[11.5px] text-muted-foreground"
+              >
+                {shortLocation}
+              </code>
+            ) : null}
+            <span className="min-w-[10rem] max-w-full flex-1 truncate text-muted-foreground">
+              {item.url ? (
+                <ExternalLink url={item.url} label={`${item.actor}: ${item.summary}`}>
+                  {item.summary}
+                </ExternalLink>
+              ) : (
+                item.summary
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /**
  * The body of GitHub's message for a stretch of pull request facts, on the
  * tinted slip every App's receipt is drawn on (connector-receipt-card.tsx):
@@ -281,19 +364,24 @@ export function PullRequestSlip({
         }
         const { ref, items, title } = entry;
         const state = pullRequestState(items);
+        const pendingReviews = state.ended ? [] : (state.pendingReviews ?? []);
+        const hasPendingReviews = pendingReviews.length > 0;
         const reviewState: PrReviewState = state.ended
           ? "settled"
-          : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
-        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested";
+          : hasPendingReviews
+            ? "changes_requested"
+            : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
+        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPendingReviews;
         const unfinished = !state.ended && (pendingReview || state.tone === "alert");
-        const reviewBadge = prReviewBadgeCopy(reviewState);
+        const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews.length);
         const headTone: StatusTone =
           state.tone === "alert"
             ? "alert"
-            : !state.ended && pendingReview && state.icon === GitPullRequest
+            : !state.ended && (hasPendingReviews || (pendingReview && state.icon === GitPullRequest))
               ? "attention"
               : state.tone;
         const steps = items.filter(isPullRequestStep);
+        const resolvedCount = !hasPendingReviews ? (state.resolvedReviewCount ?? 0) : 0;
         const lastVerdict = steps.reduce((found, item, index) => {
           const event = timelineItemGitHubFact(item)?.event;
           return event === "ci_passed" || event === "ci_failed" ? index : found;
@@ -309,6 +397,7 @@ export function PullRequestSlip({
             className="app-connector-receipt-entry"
             data-pull-request={`#${ref.number}`}
             data-pr-review-state={reviewState}
+            data-pr-pending-count={pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
             data-pr-unfinished={unfinished ? "true" : undefined}
           >
             <SlipHead icon={state.icon} tone={headTone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
@@ -326,15 +415,21 @@ export function PullRequestSlip({
             {items.filter((item) => !isPullRequestStep(item)).map((item) => (
               <span key={item.id} id={entryAnchorId(item)} aria-hidden="true" />
             ))}
-            {steps.length > 0 && (
+            {(steps.length > 0 || resolvedCount > 0) && (
               <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
                 {steps.map((item, index) => (
                   <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
                     {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
                   </span>
                 ))}
+                {resolvedCount > 0 && (
+                  <span data-testid="pr-resolved-reviews-note">
+                    {steps.length > 0 && " · "}已解决 {resolvedCount} 条审查
+                  </span>
+                )}
               </p>
             )}
+            <PendingReviewsList items={pendingReviews} className={CONNECTOR_RECEIPT_DETAIL_CLASS} />
           </div>
         );
       })}

@@ -171,3 +171,50 @@ test("in-place PR status and grouped workflow run facts round-trip and format de
   );
   assert.equal(githubStandaloneRunBlockMessageId(42, "chan-1"), "app:github:run:42:chan-1");
 });
+
+test("GitHubPullRequestStatusFact round-trips pendingReviews and formats blocking pending items cleanly", () => {
+  const fact = {
+    repository: "LambdaLabsHQ/xmatrix",
+    number: 2500,
+    url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500",
+    event: "status",
+    state: "ci_passed",
+    title: "feat(github): reviews as pending items",
+    reviewState: "changes_requested",
+    latestCi: { sha: "abc1234", state: "passed" },
+    pendingReviews: [
+      {
+        id: "review:alice",
+        kind: "changes_requested",
+        actor: "alice",
+        summary: "请补全 dismissed 收口逻辑",
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500#pullrequestreview-101",
+        reviewId: 101,
+      },
+      {
+        id: "thread:PRRT_1",
+        kind: "review_comment",
+        actor: "bob",
+        summary: "处理空数组边界",
+        path: "packages/hub/src/github-fact-block-state.ts",
+        line: 142,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500#discussion_r202",
+        reviewId: 102,
+        commentId: 202,
+        threadId: "PRRT_1",
+      },
+    ],
+    resolvedReviewCount: 1,
+  };
+
+  assert.deepEqual(githubPullRequestFactOf({ [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: fact }), fact);
+  assert.equal(githubPullRequestStatusLabel(fact), "CI 通过 · 待修改 (2 项待定)");
+  const body = formatGitHubPullRequestStatusBody(fact);
+  assert.match(body, /CI 通过 · 待修改 \(2 项待定\)/u);
+  assert.match(body, /- \[待定\] alice: 请补全 dismissed 收口逻辑/u);
+  assert.match(body, /- \[待定\] bob \(packages\/hub\/src\/github-fact-block-state\.ts:142\): 处理空数组边界/u);
+
+  const settled = { ...fact, state: "merged", pendingReviews: undefined, resolvedReviewCount: 3 };
+  assert.equal(githubPullRequestStatusLabel(settled), "已合并");
+  assert.doesNotMatch(formatGitHubPullRequestStatusBody(settled), /\[待定\]/u);
+});

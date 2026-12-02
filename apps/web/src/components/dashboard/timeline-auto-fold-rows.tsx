@@ -4,6 +4,7 @@ import { memo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, FileText, GitPullRequest, History, X } from "lucide-react";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
+import { PendingReviewsList } from "./conversation-activity-row";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
 import { prReviewBadgeCopy, type AutoFoldEntry, type ChangesSinceSummary } from "./timeline-auto-fold";
@@ -221,8 +222,8 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
   entry: PrLifecycleEntry;
   onToggle: (groupId: string) => void;
 }) {
-  const { ref, status, statusLabel, collapsed, items, needsAttention, reviewState, pendingReview } = entry;
-  const reviewBadge = prReviewBadgeCopy(reviewState);
+  const { ref, status, statusLabel, collapsed, items, needsAttention, reviewState, pendingReview, pendingReviews } = entry;
+  const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews?.length ?? 0);
   const unfinished = pendingReview || status === "ci_failed";
   const iconTone = status === "ci_failed" ? "alert" : (needsAttention || pendingReview) ? "attention" : "settled";
   const statusTone = status === "ci_failed" ? "alert" : needsAttention ? "attention" : "settled";
@@ -233,6 +234,7 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
       data-auto-fold-id={entry.id}
       data-pr-status={status}
       data-pr-review-state={reviewState}
+      data-pr-pending-count={pendingReviews && pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
       data-pr-unfinished={unfinished ? "true" : undefined}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
       className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]")}
@@ -284,6 +286,10 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
           GitHub
         </a>
       </div>
+
+      {pendingReviews && pendingReviews.length > 0 ? (
+        <PendingReviewsList items={pendingReviews} className="ml-6" />
+      ) : null}
 
       {!collapsed ? (
         <ul

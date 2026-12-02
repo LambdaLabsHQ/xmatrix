@@ -346,9 +346,81 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     const inlineToolbar = oldRow.getByRole("toolbar", { name: "Message actions" });
     await expect(inlineToolbar).toBeVisible();
     await inlineToolbar.getByRole("button", { name: "Write here" }).tap();
-    await expect(page.getByTestId("composer-write-under-banner")).toBeVisible();
+    const writeUnderBanner = page.getByTestId("composer-write-under-banner");
+    await expect(writeUnderBanner).toBeVisible();
     await capture("plus-menu", "+ 菜单");
+    await writeUnderBanner.locator("button").last().tap().catch(() => {});
   }
+
+  // 7. PR fact block with structured pending reviews (`pr-pending-reviews`)
+  const prBlockId = `app:github:pr:lambdalabshq/xmatrix#2500:${E2E_CHANNEL.id}`;
+  send({
+    type: "channel_message_received",
+    channelId: E2E_CHANNEL.id,
+    message: {
+      messageId: prBlockId,
+      channelId: E2E_CHANNEL.id,
+      sequence: 24,
+      position: defaultMessagePosition(24),
+      body: "[LambdaLabsHQ/xmatrix#2500](https://github.com/LambdaLabsHQ/xmatrix/pull/2500) feat(github): reviews as pending items · CI 通过 · 待修改 (2 项待定)\nCI (abc1234): 通过",
+      sentAt: new Date(Date.parse(E2E_NOW) + 30_000).toISOString(),
+      from: { kind: "app", identityId: "app:github", label: "GitHub", userId: "app:github", email: "" },
+      metadata: {
+        xmatrixGitHubPullRequest: {
+          repository: "LambdaLabsHQ/xmatrix",
+          number: 2500,
+          url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500",
+          event: "status",
+          state: "ci_passed",
+          title: "feat(github): reviews as pending items",
+          reviewState: "changes_requested",
+          latestCi: { sha: "abc1234", state: "passed" },
+          pendingReviews: [
+            {
+              id: "review:alice",
+              kind: "changes_requested",
+              actor: "alice",
+              summary: "批准时一并收口同作者行内审查意见，避免未勾 thread 事件卡死",
+              url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500#pullrequestreview-101",
+              reviewId: 101,
+            },
+            {
+              id: "thread:PRRT_1",
+              kind: "review_comment",
+              actor: "bob",
+              summary: "390px 窄屏折行零溢出，保持纸面紧凑行无厚重边框",
+              path: "apps/web/src/components/dashboard/conversation-activity-row.tsx",
+              line: 274,
+              url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500#discussion_r202",
+              reviewId: 102,
+              commentId: 202,
+              threadId: "PRRT_1",
+            },
+          ],
+        },
+      },
+      reactions: [],
+      annotations: [],
+      attachments: [],
+    },
+  });
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".app-message-timeline");
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  });
+  const prRow = page.locator('[data-pull-request="#2500"]');
+  await expect(prRow.getByTestId("pr-pending-reviews")).toBeVisible();
+  await expect(prRow.getByTestId("pr-pending-review-item")).toHaveCount(2);
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".app-message-timeline");
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  });
+  await page.waitForTimeout(120);
+  if (viewport.isMobile) {
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
+  await capture("pr-pending-reviews", "PR 审查待定");
 
   return records;
 }

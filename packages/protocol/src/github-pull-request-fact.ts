@@ -27,6 +27,25 @@ export type GitHubPullRequestBlockState =
 
 export type GitHubPullRequestReviewState = "pending_review" | "approved" | "changes_requested";
 
+export type GitHubPullRequestPendingReviewKind = "changes_requested" | "review_comment";
+
+export interface GitHubPullRequestPendingReview {
+  /** Stable key for deduplication & settlement (`review:<actor>`, `thread:<id>`, or `comment:<id>`). */
+  id: string;
+  kind: GitHubPullRequestPendingReviewKind;
+  /** GitHub login of the reviewer who opened this pending item. */
+  actor: string;
+  /** Concise single-line summary (falls back cleanly when a review has no body). */
+  summary: string;
+  path?: string;
+  line?: number;
+  url?: string;
+  reviewId?: number;
+  commentId?: number;
+  threadId?: string;
+  createdAt?: string;
+}
+
 export interface GitHubPullRequestLatestCi {
   sha: string;
   state: "running" | "passed" | "failed";
@@ -55,6 +74,10 @@ export type GitHubPullRequestStatusFact = {
   lastCiState?: "passed" | "failed";
   /** Human who merged or closed the PR (bot logins omitted). */
   actor?: string;
+  /** Open blocking review items (`CHANGES_REQUESTED` or unresolved inline review threads) attached to this PR. */
+  pendingReviews?: GitHubPullRequestPendingReview[];
+  /** Number of review items already resolved/settled on this PR fact block. */
+  resolvedReviewCount?: number;
 };
 
 export type GitHubPullRequestFact =
@@ -89,9 +112,50 @@ const VALID_BLOCK_STATES = new Set<GitHubPullRequestBlockState>([
 const VALID_REVIEW_STATES = new Set<GitHubPullRequestReviewState>([
   "pending_review", "approved", "changes_requested",
 ]);
+const MAX_PENDING_REVIEWS = 20;
 
 function string(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function parsePendingReviews(raw: unknown): GitHubPullRequestPendingReview[] {
+  if (!Array.isArray(raw)) return [];
+  const items: GitHubPullRequestPendingReview[] = [];
+  for (const entry of raw) {
+    if (items.length >= MAX_PENDING_REVIEWS) break;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const item = entry as Record<string, unknown>;
+    const id = nonEmptyFactString(item.id);
+    const kind = item.kind === "changes_requested" || item.kind === "review_comment" ? item.kind : undefined;
+    const actor = nonEmptyFactString(item.actor);
+    const summary = nonEmptyFactString(item.summary);
+    if (!id || !kind || !actor || !summary) continue;
+    const path = nonEmptyFactString(item.path);
+    const line = positiveInt(item.line);
+    const url = nonEmptyFactString(item.url);
+    const reviewId = positiveInt(item.reviewId);
+    const commentId = positiveInt(item.commentId);
+    const threadId = nonEmptyFactString(item.threadId);
+    const createdAt = nonEmptyFactString(item.createdAt);
+    items.push({
+      id,
+      kind,
+      actor,
+      summary,
+      ...(path ? { path } : {}),
+      ...(line !== undefined ? { line } : {}),
+      ...(url && GITHUB_URL.test(url) ? { url } : {}),
+      ...(reviewId !== undefined ? { reviewId } : {}),
+      ...(commentId !== undefined ? { commentId } : {}),
+      ...(threadId ? { threadId } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    });
+  }
+  return items;
 }
 
 function parseChecks(raw: unknown): GitHubPullRequestFactCheck[] {
@@ -129,15 +193,20 @@ export function githubPullRequestBlockMessageId(repository: string, number: numb
 }
 
 /** Human-readable status label for an in-place PR block. */
-export function githubPullRequestStatusLabel(fact: Pick<GitHubPullRequestStatusFact, "state" | "reviewState" | "releaseLabel">): string {
+export function githubPullRequestStatusLabel(
+  fact: Pick<GitHubPullRequestStatusFact, "state" | "reviewState" | "releaseLabel" | "pendingReviews">,
+): string {
+  const pendingCount = fact.pendingReviews?.length ?? 0;
+  const pendingSuffix = pendingCount > 0 ? ` · ${pendingCount} 项待定` : "";
   switch (fact.state) {
     case "open":
-      return "已开启";
+      return `已开启${pendingSuffix}`;
     case "ci_running":
-      return "CI 运行中";
+      return `CI 运行中${pendingSuffix}`;
     case "ci_failed":
-      return "CI 失败";
+      return `CI 失败${pendingSuffix}`;
     case "ci_passed":
+      if (pendingCount > 0) return `CI 通过 · 待修改 (${pendingCount} 项待定)`;
       if (fact.reviewState === "approved") return "CI 通过 · 已批准";
       if (fact.reviewState === "changes_requested") return "CI 通过 · 待修改";
       return "CI 通过 · 待评审";
@@ -150,10 +219,17 @@ export function githubPullRequestStatusLabel(fact: Pick<GitHubPullRequestStatusF
   }
 }
 
+function formatPendingReviewBullet(item: GitHubPullRequestPendingReview): string {
+  const location = item.path ? ` (${item.path}${item.line ? `:${item.line}` : ""})` : "";
+  const link = item.url ? ` ([查看](${item.url}))` : "";
+  return `- [待定] ${item.actor}${location}: ${item.summary}${link}`;
+}
+
 /**
- * Two-line plain/markdown body for an in-place PR status block:
+ * Plain/markdown body for an in-place PR status block:
  * - Line 1: PR ref, title, and current state
  * - Line 2: latest CI result and failing job links (when CI has reported)
+ * - Lines 3+: open pending review items (when unresolved and PR is still open)
  */
 export function formatGitHubPullRequestStatusBody(fact: GitHubPullRequestStatusFact): string {
   const ref = `${fact.repository}#${fact.number}`;
@@ -162,17 +238,29 @@ export function formatGitHubPullRequestStatusBody(fact: GitHubPullRequestStatusF
   const stateLabel = githubPullRequestStatusLabel(fact);
   const actorNote = (fact.state === "merged" || fact.state === "closed") && fact.actor
     ? ` (${fact.actor})` : "";
-  const line1 = `${link}${titlePart} · ${stateLabel}${actorNote}`;
+  const lines = [`${link}${titlePart} · ${stateLabel}${actorNote}`];
   const ci = fact.latestCi;
-  if (!ci) return line1;
-  const sha = ci.sha.slice(0, 7);
-  if (ci.state === "running") return `${line1}\nCI (${sha}): 运行中`;
-  if (ci.state === "passed") return `${line1}\nCI (${sha}): 通过`;
-  const shown = (ci.failed ?? []).slice(0, 10);
-  const failedText = shown.map((check) => check.url ? `[${check.name}](${check.url})` : check.name).join(", ");
-  const more = ci.more && ci.more > 0 ? `，另有 ${ci.more} 项` : "";
-  const detail = failedText ? `: ${failedText}${more}` : "";
-  return `${line1}\nCI (${sha}): 失败${detail}`;
+  if (ci) {
+    const sha = ci.sha.slice(0, 7);
+    if (ci.state === "running") {
+      lines.push(`CI (${sha}): 运行中`);
+    } else if (ci.state === "passed") {
+      lines.push(`CI (${sha}): 通过`);
+    } else {
+      const shown = (ci.failed ?? []).slice(0, 10);
+      const failedText = shown.map((check) => check.url ? `[${check.name}](${check.url})` : check.name).join(", ");
+      const more = ci.more && ci.more > 0 ? `，另有 ${ci.more} 项` : "";
+      const detail = failedText ? `: ${failedText}${more}` : "";
+      lines.push(`CI (${sha}): 失败${detail}`);
+    }
+  }
+  const settled = fact.state === "merged" || fact.state === "closed" || fact.state === "released";
+  if (!settled && fact.pendingReviews && fact.pendingReviews.length > 0) {
+    for (const item of fact.pendingReviews) {
+      lines.push(formatPendingReviewBullet(item));
+    }
+  }
+  return lines.join("\n");
 }
 
 /** The fact a message's metadata carries, or undefined when it carries none or a malformed one. */
@@ -204,6 +292,8 @@ export function githubPullRequestFactOf(metadata: unknown): GitHubPullRequestFac
     const lastCiState = fact.lastCiState === "passed" || fact.lastCiState === "failed"
       ? fact.lastCiState : undefined;
     const actor = nonEmptyFactString(fact.actor);
+    const pendingReviews = parsePendingReviews(fact.pendingReviews);
+    const resolvedReviewCount = positiveInt(fact.resolvedReviewCount);
     return {
       ...ref,
       event: "status",
@@ -216,6 +306,8 @@ export function githubPullRequestFactOf(metadata: unknown): GitHubPullRequestFac
       ...(lastAlertedCiSha && HEX_SHA.test(lastAlertedCiSha) ? { lastAlertedCiSha } : {}),
       ...(lastCiState ? { lastCiState } : {}),
       ...(actor ? { actor } : {}),
+      ...(pendingReviews.length > 0 ? { pendingReviews } : {}),
+      ...(resolvedReviewCount !== undefined ? { resolvedReviewCount } : {}),
     };
   }
   const sha = string(fact.sha) ?? "";

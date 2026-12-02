@@ -20,7 +20,7 @@ import {
   githubPullRequestClosed,
   githubPullRequestEventByAuthor,
   githubPullRequestEventMessage,
-  githubPullRequestReviewStateUpdate,
+  githubPullRequestPendingReviewUpdate,
   githubPullRequestRunningCiSha,
   githubSettledCheckSuiteSha,
   githubWebhookIssueNumbers,
@@ -331,7 +331,7 @@ export async function dispatchProductGitHubWebhook(input: {
   /* Each pull request must still have this head; share reads across its routes. */
   const settledSha = githubSettledCheckSuiteSha(input.event, input.payload);
   const runningCiSha = githubPullRequestRunningCiSha(input.event, input.payload);
-  const reviewStateUpdate = githubPullRequestReviewStateUpdate(input.event, input.payload);
+  const pendingReviewUpdate = githubPullRequestPendingReviewUpdate(input.event, input.payload);
   const verdicts = new Map<number, Promise<GitHubCommitCheckVerdict | undefined>>();
   const closed = githubPullRequestClosed(input.event, input.payload);
   let delivered = 0;
@@ -504,6 +504,18 @@ export async function dispatchProductGitHubWebhook(input: {
         update,
         ...options,
       });
+      const wakePrBlockSubscribers = (upsertResult: Awaited<ReturnType<typeof upsertPr>>) =>
+        wakeRestingSubscribers({
+          env: input.env,
+          wake,
+          channelId: route.channelId,
+          sourceMessageId: blockMessageId,
+          prompt: upsertResult.outcome.body,
+          subscriberInstanceIds: subscribers,
+          wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
+          terminal: true,
+          alertedFailure: false,
+        });
       /* A closed pull request ends its subscription, said or not. */
       const end = closed
         ? () => command(input.env, "remove-relation", {
@@ -579,34 +591,31 @@ export async function dispatchProductGitHubWebhook(input: {
             { subscriberInstanceIds: own ? [] : subscribers, allowTerminal: !own },
           );
           if (!own) {
-            await wakeRestingSubscribers({
-              env: input.env,
-              wake,
-              channelId: route.channelId,
-              sourceMessageId: blockMessageId,
-              prompt: upsertResult.outcome.body,
-              subscriberInstanceIds: subscribers,
-              wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
-              terminal: true,
-              alertedFailure: false,
-            });
+            await wakePrBlockSubscribers(upsertResult);
           }
           return 1;
         }
 
-        // 4. Reviews & comments: sync reviewState on PR block silently, and append human words as reply under PR block.
-        if (reviewStateUpdate) {
-          await upsertPr(
+        // 4. Reviews, inline comments & thread resolution: maintain structured pending reviews
+        // directly on the PR fact block in place, waking only explicit subscribers on blocking/approval transitions.
+        if (pendingReviewUpdate) {
+          const upsertResult = await upsertPr(
             `product:github-pr:review:${number!}:${input.delivery}:${route.channelId}`,
-            { ...prBase, kind: "review", reviewState: reviewStateUpdate },
-            { allowTerminal: false },
+            { ...prBase, ...pendingReviewUpdate },
+            { subscriberInstanceIds: subscribers },
           );
+          if (upsertResult.outcome.terminal) {
+            await wakePrBlockSubscribers(upsertResult);
+          }
         }
         const said = githubPullRequestEventMessage({
           event: input.event, payload: input.payload, repository, number: number!,
           ...(verdict ? { verdict } : {}),
         });
-        if (!said?.body) return reviewStateUpdate ? 1 : 0;
+        // Skip empty-body standalone review messages when the PR fact block already recorded the transition.
+        if (!said?.body || (pendingReviewUpdate && said.fact?.event === "reviewed" && !said.fact.words.trim())) {
+          return pendingReviewUpdate ? 1 : 0;
+        }
         return appendDelivery(said.body, {
           replyToMessageId: blockMessageId,
           ...(said.fact ? { appMetadata: { [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: said.fact } } : {}),
