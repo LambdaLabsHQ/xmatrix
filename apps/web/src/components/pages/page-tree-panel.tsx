@@ -173,7 +173,7 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
       </PageTreeRow>
       {actionsOpen && onCreateChild && (
         <div ref={actions}>
-          <MobileInlineActions label={`Page actions for ${page.title}`} className="app-mobile-channel-inline-actions"
+          <MobileInlineActions label={`Page actions for ${page.title}`} className="app-mobile-channel-inline-actions max-md:mx-[var(--mobile-horizontal-padding,0.75rem)] max-md:mt-1 max-md:mb-2"
             actions={[{ key: "new-sub-page", icon: Plus, label: "New sub-page",
               onSelect: () => { setActionsOpen(false); onCreateChild(page.pageId); } }]} />
         </div>

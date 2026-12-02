@@ -230,7 +230,7 @@ export function SearchPanel({
         role="dialog"
         aria-label={title}
         data-workspace-search-drawer=""
-        className="app-search-panel bg-transparent pt-[var(--mobile-topbar-safe-top,0px)] text-foreground md:pt-0"
+        className="app-search-panel [-webkit-app-region:no-drag] bg-transparent pt-[var(--mobile-topbar-safe-top,0px)] text-foreground md:pt-0"
       >
         <div
           className={cn(
@@ -269,14 +269,14 @@ export function SearchPanel({
             data-workspace-search-input=""
             placeholder={placeholder}
             aria-label={title}
-            className="app-search-panel-input min-w-0 flex-1"
+            className="app-search-panel-input placeholder:text-muted-foreground min-w-0 flex-1"
           />
           <button
             type="button"
             aria-label="Close search"
             title="Close (Esc)"
             onClick={onCancel}
-            className="app-search-panel-close flex size-8 shrink-0 items-center justify-center text-muted-foreground"
+            className="app-search-panel-close rounded-full [@media(hover:hover)]:hover:bg-[oklch(0.42_0.012_238/0.07)] [@media(hover:hover)]:hover:text-foreground flex size-8 shrink-0 items-center justify-center text-muted-foreground"
           >
             <X className="size-4" />
           </button>
@@ -306,7 +306,7 @@ export function SearchPanel({
               style={{ maxHeight: resultsMaxHeight } as CSSProperties}
             >
               {resultCount === 0 ? (
-                <div className="app-search-panel-empty px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-[13px] leading-5 text-muted-foreground md:px-2.5">
+                <div className="app-search-panel-empty max-md:text-[0.875rem] px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-[13px] leading-5 text-muted-foreground md:px-2.5">
                   {emptyLabel}
                 </div>
               ) : children}
@@ -359,13 +359,13 @@ export function SearchResultRow({
       onClick={onSelect}
       className={cn(
         "app-search-panel-row flex min-h-12 w-full items-center gap-3 rounded-lg py-1.5 pl-[calc(var(--mobile-content-inset,20px)-0.5rem)] pr-[calc(var(--mobile-content-inset,20px)-0.5rem)] text-left md:min-h-11 md:pl-2.5 md:pr-[calc(var(--app-global-search-inset,1rem)-0.375rem)]",
-        active && "app-search-panel-row-active",
+        active && "app-search-panel-row-active bg-[oklch(0.42_0.012_238/0.07)]",
       )}
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className="w-0 min-w-0 flex-1">
-        <span className="block truncate text-[13px] font-semibold leading-5">{title}</span>
-        <span className="block truncate text-[11px] leading-4 text-muted-foreground">{subtitle}</span>
+        <span className="block truncate text-[13px] max-md:text-[0.9375rem] font-semibold leading-5">{title}</span>
+        <span className="block truncate text-[11px] max-md:text-[0.75rem] leading-4 text-muted-foreground">{subtitle}</span>
       </span>
       {hint && <kbd className="w-4 shrink-0 text-center font-[inherit] text-xs text-muted-foreground">{hint}</kbd>}
     </button>

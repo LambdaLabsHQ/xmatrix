@@ -1975,14 +1975,14 @@ const MessageRow = memo(function MessageRow({
     return (
       <AttachmentLightbox label={open.name} onRequestClose={() => setOpenAttachment(null)} actions={actions}>
         {open.kind === "video" && !attachmentSource(open) ? (
-          <MediaDownloadProgress label="Downloading video" progress={openProgress} className="app-media-skeleton-stage bg-black text-white/90" />
+          <MediaDownloadProgress label="Downloading video" progress={openProgress} className="app-media-skeleton-stage h-[min(64vh,28rem)] min-h-0 w-[min(72vw,40rem)] bg-black text-white/90" />
         ) : open.kind === "video" ? (
           <MediaPlayer kind="video" name={open.name} src={attachmentSource(open)} poster={open.thumbnailUrl}
             className="max-h-[94dvh] max-w-[96vw] bg-black object-contain" autoPlay />
         ) : open.kind === "markdown" && attachmentSource(open) ? (
           <MarkdownAttachmentViewer attachment={open} />
         ) : (
-          <MediaSkeleton label="Loading attachment" className="app-media-skeleton-stage" />
+          <MediaSkeleton label="Loading attachment" className="app-media-skeleton-stage h-[min(64vh,28rem)] min-h-0 w-[min(72vw,40rem)]" />
         )}
       </AttachmentLightbox>
     );
@@ -2145,7 +2145,7 @@ const MessageRow = memo(function MessageRow({
             {upload && <SentUploadProgress upload={upload} media />}
             {source ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
-              : <MediaSkeleton label="Loading image" className="app-media-skeleton-image" />}
+              : <MediaSkeleton label="Loading image" className="app-media-skeleton-image aspect-square min-h-0" />}
           </button>
         )}
         {source && !upload && display.kind === "image" && (
@@ -2597,7 +2597,7 @@ const MessageRow = memo(function MessageRow({
               )}
             </div>
             {inlineReactionsOpen && (
-              <QuickReactionPicker className="app-mobile-inline-reactions" itemClassName="size-10 text-xl"
+              <QuickReactionPicker className="app-mobile-inline-reactions max-md:justify-around max-md:border-b max-md:border-border max-md:px-2 max-md:py-1" itemClassName="size-10 text-xl"
                 onReact={(emoji) => { setActionsOpen(false); onReact(message, emoji); }} />
             )}
           </MobileInlineActions>

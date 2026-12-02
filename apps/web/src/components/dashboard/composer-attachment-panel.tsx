@@ -59,7 +59,7 @@ export function ComposerAttachmentPanel({
               onSelect(choice.source);
             }}
             className={cn(
-              "app-composer-attach-option [--app-composer-option-r:var(--app-composer-row-r,0.875rem)] flex min-h-[var(--app-composer-row-h,2.75rem)] w-full items-center gap-1.5 !bg-transparent pr-3 pl-0 text-left text-[length:var(--app-composer-row-fs,0.9375rem)] font-medium text-foreground transition-colors hover:!bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)] active:!bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)] data-[active=true]:!bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)]",
+              "app-composer-attach-option [--app-composer-option-r:var(--app-composer-row-r,0.875rem)] flex min-h-[var(--app-composer-row-h,2.75rem)] w-full! m-0! rounded-[var(--app-composer-option-r,0)]! border-transparent! shadow-none! backdrop-blur-none! items-center gap-1.5 !bg-transparent pr-3 pl-0 text-left text-[length:var(--app-composer-row-fs,0.9375rem)] font-medium text-foreground transition-colors hover:!bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)] active:!bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)] data-[active=true]:!bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)]",
               disabled && "pointer-events-none opacity-45"
             )}
           >

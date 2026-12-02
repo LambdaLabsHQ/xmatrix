@@ -914,7 +914,7 @@ export function useComposerCompletion({
               role="listbox"
               aria-label={activeReference.kind === "channel" ? "Channels" : "Pages"}
               data-testid="composer-reference-suggestions"
-              className={`app-mention-suggestions w-full overflow-y-auto ${panelBorderClass}`}
+              className={`app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1 ${panelBorderClass}`}
               onTouchStart={stopTouchPropagation}
               onTouchMove={stopTouchPropagation}
             >
@@ -952,7 +952,7 @@ export function useComposerCompletion({
             <div
               ref={mentionListRef}
               role="listbox"
-              className={`app-mention-suggestions w-full overflow-y-auto ${panelBorderClass}`}
+              className={`app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1 ${panelBorderClass}`}
               onTouchStart={stopTouchPropagation}
               onTouchMove={stopTouchPropagation}
             >
@@ -1034,12 +1034,12 @@ export function useComposerCompletion({
                 )
               ) : null}
               {mentionSuggestionSections.map((section) => (
-                <div key={section.kind} className="app-mention-category" role="group" aria-label={section.label}>
+                <div key={section.kind} className="app-mention-category [&_.app-completion-option]:w-[calc(100%-16px)]! [&_.app-completion-option]:min-h-[32px] pointer-coarse:[&_.app-completion-option]:min-h-[38px] [&_.app-completion-option]:mx-2! [&_.app-completion-option]:px-[10px] [&_.app-completion-option]:py-0 [&_.app-completion-option]:rounded-[10px]! [&_.app-completion-option:is(:hover,[aria-selected=true])]:bg-[color-mix(in_oklch,var(--foreground)_5%,transparent)]! [&_.app-completion-option:is(:hover,[aria-selected=true])]:rounded-[10px]!" role="group" aria-label={section.label}>
                   {/* A folded section carries its label on the fold row itself,
                       so it costs one line rather than a header plus a row. */}
                   {(mentionCompletion.stage === "target" || mentionCompletion.stage === "handoff-successor") &&
                     section.candidates.length > 0 ? (
-                    <div className="app-mention-category-heading">
+                    <div className="app-mention-category-heading flex px-[18px] pt-[6px] pb-[3px]">
                       <MentionCategoryLabel section={section} />
                     </div>
                   ) : null}
@@ -1177,17 +1177,17 @@ export function useComposerCompletion({
                        the row still summons, and this control opens the editor
                        without nesting one button in another. */
                     return (
-                      <div key={candidate.id} className="app-mention-capability">
+                      <div key={candidate.id} className="app-mention-capability grid w-[calc(100%-16px)] mx-2 [&>*]:[grid-area:1/1] [&_.app-completion-option]:w-full! [&_.app-completion-option]:min-w-0 [&_.app-completion-option]:m-0! [&:has(.app-mention-profile-edit:hover)_.app-completion-option]:bg-[color-mix(in_oklch,var(--foreground)_5%,transparent)]! [&:has(.app-mention-profile-edit:hover)_.app-completion-option]:rounded-[10px]!">
                         {option}
-                        <span className="app-mention-profile-layer text-sm">
-                          <span className="app-mention-profile-face" aria-hidden="true" />
+                        <span className="app-mention-profile-layer relative z-[1] flex min-w-0 items-center gap-2 px-[10px] pointer-events-none text-sm">
+                          <span className="app-mention-profile-face flex-none w-[20px]" aria-hidden="true" />
                           <span className="flex min-w-0 flex-1 items-baseline gap-2">
                             <span className="invisible min-w-0 shrink-0 truncate font-semibold" aria-hidden="true">
                               {candidate.name}
                             </span>
                             <button
                               type="button"
-                              className="app-mention-profile-edit min-w-0 truncate text-xs"
+                              className="app-mention-profile-edit min-w-0 min-h-0 -m-[6px] p-[6px] pointer-coarse:-my-[10px] pointer-coarse:-mx-[6px] pointer-coarse:py-[10px] pointer-coarse:px-[6px] border-0! bg-transparent! shadow-none! backdrop-blur-none! text-[color-mix(in_oklch,var(--foreground)_50%,transparent)] hover:text-foreground text-left cursor-pointer pointer-events-auto truncate text-xs"
                               aria-label={profileCopy.editNamed(candidate.name)}
                               onPointerDown={(event) => {
                                 if (event.pointerType === "mouse") event.preventDefault();
@@ -1216,7 +1216,7 @@ export function useComposerCompletion({
                           }}
                           selected={index === activeIndex}
                           onSelect={() => expandMentionKind(section.kind)}
-                          className="app-mention-category-more"
+                          className="app-mention-category-more min-h-[26px]! pointer-coarse:min-h-[32px]! text-muted-foreground text-[11px]"
                         >
                           {section.candidates.length === 0 ? <MentionCategoryLabel section={section} /> :
                             <span className="min-w-0 flex-1 truncate pl-7">Show {section.hiddenCount} more</span>}

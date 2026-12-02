@@ -128,7 +128,7 @@ export function MessageTimelineSkeleton({ messageCount, compactLayout = false }:
   const short = known !== undefined && known <= SHORT_HISTORY_MESSAGE_COUNT;
   const rows = short ? MESSAGE_SKELETON_ROWS.slice(-(known ?? 0)) : MESSAGE_SKELETON_ROWS;
   return (
-    <div className={cn("app-message-timeline-skeleton", short && "app-message-timeline-skeleton-short")} role="status"
+    <div className={cn("app-message-timeline-skeleton pointer-events-none flex h-full flex-col justify-end overflow-hidden pt-0! [&>.app-message-skeleton-row]:flex-none", short && "app-message-timeline-skeleton-short justify-start pt-4!")} role="status"
       aria-label={known ? `Loading history for ${known.toLocaleString()} messages` : "Loading messages"}>
       {rows.map((lines, index) => (
         <div key={index} className={cn(compactLayout ? "app-message-row group relative block px-4" : MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">

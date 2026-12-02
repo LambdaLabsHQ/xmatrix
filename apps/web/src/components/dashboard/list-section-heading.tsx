@@ -25,7 +25,7 @@ export function ListSectionHeading({ label, count, action, mark }: {
   mark?: ListSectionMark;
 }) {
   return (
-    <div className="app-list-section-heading flex min-w-0 items-end gap-1.5 pl-[var(--app-list-row-start)] pr-[var(--app-list-row-end)] text-xs font-bold text-[var(--app-panel-ink-muted,var(--muted-foreground))]">
+    <div className="app-list-section-heading min-h-[36px] pb-[7px] [&_h2]:m-0 [&_h2]:[font:inherit] flex min-w-0 items-end gap-1.5 pl-[var(--app-list-row-start)] pr-[var(--app-list-row-end)] text-xs font-bold text-[var(--app-panel-ink-muted,var(--muted-foreground))]">
       <ListSectionLabel as="h2" label={label} count={count} mark={mark} />
       {action && (
         <button type="button" className="app-list-section-action ml-auto pl-2 font-medium hover:text-foreground"
@@ -46,7 +46,7 @@ export function ListSectionLabel({ as: Element = "span", label, count, mark }: {
 }) {
   const Icon = mark?.icon;
   return (
-    <Element className={tagClass("app-list-section-label min-w-0")} data-tone={mark?.tone ?? "plain"}>
+    <Element className={tagClass("app-list-section-label [--app-list-section-ink:var(--m-ink-settled,var(--muted-foreground))] data-[tone=attention]:[--app-list-section-ink:var(--m-ink-attention,var(--accent))] data-[tone=primary]:[--app-list-section-ink:oklch(45%_0.11_255)] data-[tone=agent]:[--app-list-section-ink:oklch(45%_0.11_305)] data-[tone=human]:[--app-list-section-ink:oklch(45%_0.11_155)] data-[tone=app]:[--app-list-section-ink:oklch(45%_0.11_205)] min-w-0")} data-tone={mark?.tone ?? "plain"}>
       {Icon && <Icon className="size-3 shrink-0" />}
       <span className="min-w-0 truncate">{label}</span>
       {count !== undefined && <span className="tabular-nums">{count}</span>}

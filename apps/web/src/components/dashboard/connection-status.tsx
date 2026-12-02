@@ -71,8 +71,8 @@ export function ConnectionStatus() {
       : null;
   if (!message) return null;
   return (
-    <div className="app-connection-status" role="status">
-      <span className="app-paper-tile">{message}</span>
+    <div className="app-connection-status pointer-events-none absolute top-[calc(52px+env(safe-area-inset-top,0px)+8px)] left-1/2 z-[60] -translate-x-1/2" role="status">
+      <span className="app-paper-tile inline-flex h-8 items-center px-[0.9rem] text-[0.8125rem] leading-none font-semibold whitespace-nowrap text-[color-mix(in_oklch,var(--foreground)_72%,transparent)] animate-[app-startup-status-in_200ms_ease-out_both]">{message}</span>
     </div>
   );
 }

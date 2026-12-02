@@ -130,7 +130,7 @@ export function MessageVideoAttachment({
       ) : mediaLoadFailed ? (
         unavailable
       ) : (
-        <MediaDownloadProgress label="Downloading video" progress={mediaProgress} />
+        <MediaDownloadProgress label="Downloading video" progress={mediaProgress} className="absolute inset-0 text-white/90" />
       )}
       {uploadOverlay}
       <button
@@ -197,12 +197,12 @@ export function MediaDownloadProgress({ label, progress, className }: {
     aria-valuemax={100}
     aria-valuenow={percent ?? undefined}
     aria-valuetext={detail}
-    className={cn("media-download-progress", className)}
+    className={cn("media-download-progress flex min-h-24 w-full flex-col items-center justify-center gap-2 p-4", className)}
   >
     <span className="text-sm font-medium tabular-nums">{percent === null ? label : `${label} ${percent}%`}</span>
-    <span className="media-download-progress-track">
+    <span className="media-download-progress-track relative block h-1 w-[min(100%,16rem)] overflow-hidden rounded-full bg-[color-mix(in_oklch,currentColor_22%,transparent)]">
       <span
-        className="media-download-progress-bar"
+        className="media-download-progress-bar block h-full rounded-[inherit] bg-current transition-[width] duration-200 ease-linear motion-reduce:transition-none data-[indeterminate]:w-[30%] data-[indeterminate]:animate-[media-download-indeterminate_1.2s_ease-in-out_infinite] motion-reduce:data-[indeterminate]:w-full motion-reduce:data-[indeterminate]:animate-none motion-reduce:data-[indeterminate]:opacity-40"
         data-indeterminate={percent === null || undefined}
         style={percent === null ? undefined : { width: `${percent}%` }}
       />

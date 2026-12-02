@@ -1445,7 +1445,7 @@ export function AppsView({
   ) : null;
 
   return (
-    <div className="app-connectors-view flex min-h-0 min-w-0 flex-1">
+    <div className="app-connectors-view flex min-h-0 min-w-0 flex-1 [&_:is(h1,h2,h3,h4,p,span,button,code)]:tracking-normal! [&_:is(h1,h2,h3,h4,p,span,button,code)]:[text-rendering:geometricPrecision] [&_:is(h1,h2,h3,h4,p,span,button,code)]:[text-shadow:none]! [&_svg]:filter-none!">
       <ToolSplit label="Apps" open={Boolean(connectorId)} list={list} detail={detail} />
     </div>
   );

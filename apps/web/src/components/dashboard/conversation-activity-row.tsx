@@ -147,7 +147,7 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
 }) {
   return (
     <p className="app-connector-receipt-head">
-      <Icon aria-hidden="true" className={statusInkClass(tone)} {...(passed ? { "data-ci": "passed" } : {})} />
+      <Icon aria-hidden="true" className={passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone)} {...(passed ? { "data-ci": "passed" } : {})} />
       <span className="app-connector-receipt-subject">{children}</span>
       {time && <Time value={time} className="ml-auto pl-3 text-xs text-muted-foreground" />}
     </p>
