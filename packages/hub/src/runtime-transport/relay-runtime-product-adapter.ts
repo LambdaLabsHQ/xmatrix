@@ -335,17 +335,32 @@ export function createRelayRuntimeProductAdapter(
   return adapter;
 }
 
+type ProductSocketKind = "human" | "agent" | "daemon";
+
+interface ProductSocketDomain {
+  readonly kind: ProductSocketKind;
+  readonly path: string;
+  readonly transport: {
+    rehydrate(socket: WebSocket, attachment: unknown): boolean;
+    session(socket: WebSocket): unknown;
+    accept(socket: WebSocket): void;
+    handleFrame(socket: WebSocket, message: string | ArrayBuffer): Promise<void>;
+    handleClose(socket: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void>;
+    hibernationAttachment(socket: WebSocket): unknown;
+    consumeAttachmentDirty?: (socket: WebSocket) => boolean;
+  };
+}
+
 /**
  * Durable Object callback adapter for the three independent product socket
- * domains. Each domain keeps its own ownership set and transport; this class
- * only routes RelayRuntime's internal paths and WebSocket callbacks to the
- * transport that owns the socket. It defines no shared principal, session,
- * attachment, protocol or lifecycle model.
+ * domains. Each domain keeps its own transport; this class only routes
+ * RelayRuntime's internal paths and WebSocket callbacks to the transport that
+ * owns the socket. It defines no shared principal, session, attachment,
+ * protocol or lifecycle model.
  */
 export class RelayRuntimeProductCallbackAdapter {
-  private readonly humanSockets = new WeakSet<WebSocket>();
-  private readonly agentInstanceSockets = new WeakSet<WebSocket>();
-  private readonly machineDaemonSockets = new WeakSet<WebSocket>();
+  private readonly socketDomains = new WeakMap<WebSocket, ProductSocketDomain>();
+  private readonly domains: readonly ProductSocketDomain[];
 
   constructor(
     private readonly context: RelayRuntimeProductDurableObjectContext,
@@ -355,6 +370,11 @@ export class RelayRuntimeProductCallbackAdapter {
     private readonly onChannelCatalogChanged?: (spaceId: string) => void,
     private readonly liveOutput?: ChannelLiveOutput,
   ) {
+    this.domains = [
+      { kind: "human", path: RELAY_RUNTIME_HUMAN_CONNECT_PATH, transport: human },
+      { kind: "agent", path: RELAY_RUNTIME_AGENT_INSTANCE_CONNECT_PATH, transport: agentInstance },
+      { kind: "daemon", path: RELAY_RUNTIME_MACHINE_DAEMON_CONNECT_PATH, transport: machineDaemon },
+    ];
     for (const socket of context.getWebSockets()) {
       const attachment = socket.deserializeAttachment();
       // Only a product-domain attachment belongs to this adapter; other Runtime
@@ -367,27 +387,18 @@ export class RelayRuntimeProductCallbackAdapter {
   }
 
   private rehydrate(socket: WebSocket, attachment: unknown): boolean {
-    if (this.human.rehydrate(socket, attachment)) {
-      if (this.human.session(socket)) this.humanSockets.add(socket);
-      return true;
-    }
-    if (this.agentInstance.rehydrate(socket, attachment)) {
-      if (this.agentInstance.session(socket)) this.agentInstanceSockets.add(socket);
-      return true;
-    }
-    if (this.machineDaemon.rehydrate(socket, attachment)) {
+    for (const domain of this.domains) {
+      if (!domain.transport.rehydrate(socket, attachment)) continue;
       // Stale same-route hibernation may be accepted and closed without a
-      // session; only live owners enter the ownership set.
-      if (this.machineDaemon.session(socket)) this.machineDaemonSockets.add(socket);
+      // session; only live owners enter the ownership map.
+      if (domain.transport.session(socket)) this.socketDomains.set(socket, domain);
       return true;
     }
     return false;
   }
 
   owns(socket: WebSocket): boolean {
-    return this.humanSockets.has(socket) ||
-      this.agentInstanceSockets.has(socket) ||
-      this.machineDaemonSockets.has(socket);
+    return this.socketDomains.has(socket);
   }
 
   liveHumanSessions() {
@@ -400,11 +411,8 @@ export class RelayRuntimeProductCallbackAdapter {
   }
 
   /** Which product socket family `socket` belongs to, for observation only. */
-  socketKind(socket: WebSocket): "human" | "agent" | "daemon" | "other" {
-    if (this.humanSockets.has(socket)) return "human";
-    if (this.agentInstanceSockets.has(socket)) return "agent";
-    if (this.machineDaemonSockets.has(socket)) return "daemon";
-    return "other";
+  socketKind(socket: WebSocket): ProductSocketKind | "other" {
+    return this.socketDomains.get(socket)?.kind ?? "other";
   }
 
   /** The live daemon socket's CLI version on a route; null when none is open here. Observation only. */
@@ -594,7 +602,8 @@ export class RelayRuntimeProductCallbackAdapter {
 
   fetch(request: Request): Response {
     const path = new URL(request.url).pathname;
-    if (request.method !== "GET" || !isRelayRuntimeProductConnectPath(path)) {
+    const domain = request.method === "GET" ? this.domains.find(entry => entry.path === path) : undefined;
+    if (!domain) {
       return Response.json({ error: "Not found" }, { status: 404 });
     }
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
@@ -604,37 +613,21 @@ export class RelayRuntimeProductCallbackAdapter {
     const client = pair[0];
     const server = pair[1];
     this.context.acceptWebSocket(server);
-    if (path === RELAY_RUNTIME_HUMAN_CONNECT_PATH) {
-      this.humanSockets.add(server);
-      this.human.accept(server);
-    } else if (path === RELAY_RUNTIME_AGENT_INSTANCE_CONNECT_PATH) {
-      this.agentInstanceSockets.add(server);
-      this.agentInstance.accept(server);
-    } else {
-      this.machineDaemonSockets.add(server);
-      this.machineDaemon.accept(server);
-    }
+    this.socketDomains.set(server, domain);
+    domain.transport.accept(server);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<boolean> {
-    let persist = false;
-    if (this.humanSockets.has(socket)) {
-      await this.human.handleFrame(socket, message);
-      persist = this.human.consumeAttachmentDirty(socket);
-    } else if (this.agentInstanceSockets.has(socket)) {
-      await this.agentInstance.handleFrame(socket, message);
-      persist = this.agentInstance.consumeAttachmentDirty(socket);
-    } else if (this.machineDaemonSockets.has(socket)) {
-      await this.machineDaemon.handleFrame(socket, message);
-      persist = true;
-    } else return false;
-    if (!persist) return true;
+    const domain = this.socketDomains.get(socket);
+    if (!domain) return false;
+    await domain.transport.handleFrame(socket, message);
+    const persist = domain.transport.consumeAttachmentDirty
+      ? domain.transport.consumeAttachmentDirty(socket)
+      : true;
+    if (!persist || !this.socketDomains.has(socket)) return true;
     // The frame may have closed the socket; only a still-owned one persists state.
-    const attachment = this.humanSockets.has(socket) ? this.human.hibernationAttachment(socket)
-      : this.agentInstanceSockets.has(socket) ? this.agentInstance.hibernationAttachment(socket)
-      : this.machineDaemonSockets.has(socket) ? this.machineDaemon.hibernationAttachment(socket)
-      : undefined;
+    const attachment = domain.transport.hibernationAttachment(socket);
     if (attachment !== undefined) socket.serializeAttachment(attachment);
     return true;
   }
@@ -645,19 +638,11 @@ export class RelayRuntimeProductCallbackAdapter {
     reason?: string,
     wasClean?: boolean,
   ): Promise<boolean> {
-    if (this.humanSockets.delete(socket)) {
-      await this.human.handleClose(socket, code, reason, wasClean);
-      return true;
-    }
-    if (this.agentInstanceSockets.delete(socket)) {
-      await this.agentInstance.handleClose(socket, code, reason, wasClean);
-      return true;
-    }
-    if (this.machineDaemonSockets.delete(socket)) {
-      await this.machineDaemon.handleClose(socket, code, reason, wasClean);
-      return true;
-    }
-    return false;
+    const domain = this.socketDomains.get(socket);
+    if (!domain) return false;
+    this.socketDomains.delete(socket);
+    await domain.transport.handleClose(socket, code, reason, wasClean);
+    return true;
   }
 
   async webSocketError(socket: WebSocket): Promise<boolean> {

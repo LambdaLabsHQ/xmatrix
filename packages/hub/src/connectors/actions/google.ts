@@ -150,30 +150,26 @@ export const GOOGLE_ACTIONS: Record<string, ConnectorAction> = {
     async execute({ credentials }) {
       // drive.file: Drive's MCP lists only files created by or opened with xMatrix, like REST did.
       const recent = await workspaceMcpOrRest("drive", credentials, PRODUCT, "list_recent_files", { pageSize: 20, excludeContentSnippets: true });
+      const titleField = recent ? "title" : "name";
+      let result: Record<string, unknown>;
       if (recent) {
         if (recent.files !== undefined && !Array.isArray(recent.files)) throw new ProviderRequestError(502, "Google did not return an authorized file list");
-        const lines = (recent.files as unknown[] | undefined ?? []).slice(0, 20).map(value => {
-          const file = record(value);
-          if (typeof file.id !== "string" || !FILE_ID.test(file.id) || typeof file.title !== "string") {
-            throw new ProviderRequestError(502, "Google returned an invalid file identity");
-          }
-          return `${file.id}\t${file.title.slice(0, 250).replace(/[\r\n\t]/gu, " ")}\t${String(file.mimeType ?? "").slice(0, 120)}`;
-        });
-        return { summary: `App-authorized Drive files (up to 20; ${recent.nextPageToken ? "more available" : "end of list"}):\n` +
-          quoteRetrievedText(lines.join("\n") || "(no files authorized to xMatrix)") };
+        result = recent;
+      } else {
+        const url = new URL("https://www.googleapis.com/drive/v3/files");
+        url.searchParams.set("q", "trashed = false");
+        url.searchParams.set("pageSize", "20");
+        url.searchParams.set("fields", "files(id,name,mimeType),nextPageToken");
+        result = await providerJson(url, { headers: googleHeaders(credentials) });
+        if (!Array.isArray(result.files)) throw new ProviderRequestError(502, "Google did not return an authorized file list");
       }
-      const url = new URL("https://www.googleapis.com/drive/v3/files");
-      url.searchParams.set("q", "trashed = false");
-      url.searchParams.set("pageSize", "20");
-      url.searchParams.set("fields", "files(id,name,mimeType),nextPageToken");
-      const result = await providerJson(url, { headers: googleHeaders(credentials) });
-      if (!Array.isArray(result.files)) throw new ProviderRequestError(502, "Google did not return an authorized file list");
-      const lines = result.files.slice(0, 20).map(value => {
+      const lines = ((result.files as unknown[] | undefined) ?? []).slice(0, 20).map(value => {
         const file = record(value);
-        if (typeof file.id !== "string" || !FILE_ID.test(file.id) || typeof file.name !== "string") {
+        const title = file[titleField];
+        if (typeof file.id !== "string" || !FILE_ID.test(file.id) || typeof title !== "string") {
           throw new ProviderRequestError(502, "Google returned an invalid file identity");
         }
-        return `${file.id}\t${file.name.slice(0, 250).replace(/[\r\n\t]/gu, " ")}\t${String(file.mimeType ?? "").slice(0, 120)}`;
+        return `${file.id}\t${title.slice(0, 250).replace(/[\r\n\t]/gu, " ")}\t${String(file.mimeType ?? "").slice(0, 120)}`;
       });
       return { summary: `App-authorized Drive files (up to 20; ${result.nextPageToken ? "more available" : "end of list"}):\n` +
         quoteRetrievedText(lines.join("\n") || "(no files authorized to xMatrix)") };
@@ -208,21 +204,17 @@ export const GOOGLE_ACTIONS: Record<string, ConnectorAction> = {
     async execute({ credentials }, input) {
       const requests = [{ insertText: { endOfSegmentLocation: input.tab ? { tabId: input.tab } : {}, text: input.text } }];
       const edited = await workspaceMcpOrRest("docs", credentials, PRODUCT, "update_doc", { documentId: input.document, requests });
+      let confirmed: boolean;
       if (edited) {
         const replies = Array.isArray(edited.replies) ? edited.replies.map(record) : [];
         const applied = replies.flatMap(reply => Array.isArray(reply.api_replies) ? reply.api_replies : []);
-        if (applied.length !== 1 || replies.some(reply => Array.isArray(reply.errors) && reply.errors.length)) {
-          throw new ProviderRequestError(502, "Google did not confirm the append; check the document before retrying");
-        }
-        return { summary: `Appended to Google Doc (${input.tab ? `tab ${input.tab}` : "first tab"})`, url: docUrl(input.document!) };
+        confirmed = applied.length === 1 && !replies.some(reply => Array.isArray(reply.errors) && reply.errors.length);
+      } else {
+        const result = await providerJson(`https://docs.googleapis.com/v1/documents/${input.document}:batchUpdate`, {
+          method: "POST", headers: googleHeaders(credentials), json: { requests } });
+        confirmed = result.documentId === input.document && Array.isArray(result.replies) && result.replies.length === 1;
       }
-      const result = await providerJson(`https://docs.googleapis.com/v1/documents/${input.document}:batchUpdate`, {
-        method: "POST", headers: googleHeaders(credentials), json: { requests: [{ insertText: {
-          endOfSegmentLocation: input.tab ? { tabId: input.tab } : {}, text: input.text,
-        } }] } });
-      if (result.documentId !== input.document || !Array.isArray(result.replies) || result.replies.length !== 1) {
-        throw new ProviderRequestError(502, "Google did not confirm the append; check the document before retrying");
-      }
+      if (!confirmed) throw new ProviderRequestError(502, "Google did not confirm the append; check the document before retrying");
       return { summary: `Appended to Google Doc (${input.tab ? `tab ${input.tab}` : "first tab"})`, url: docUrl(input.document!) };
     },
   },

@@ -10,9 +10,16 @@ const checkout = process.argv[2];
 if (!checkout) throw new Error("Usage: node scripts/vendor-norn-core.mjs <norn-checkout>");
 const root = fileURLToPath(new URL("../packages/hub/src/vendor/norn/", import.meta.url));
 const git = (...args) => execFileSync("git", ["-C", resolve(checkout), ...args], { encoding: "utf8" });
-// The whole frontend except the reader of files, which needs Node.
+// The whole frontend except the Node file reader and CLI-only formatting/printing tools.
+const excludedFrontend = new Set([
+  "frontend/check/node.ts",
+  "frontend/fix.ts",
+  "frontend/format.ts",
+  "frontend/pretty.ts",
+  "frontend/index.ts",
+]);
 const frontend = git("ls-tree", "-r", "--name-only", revision, "src/frontend").trim().split("\n")
-  .map(path => path.slice("src/".length)).filter(file => file !== "frontend/check/node.ts");
+  .map(path => path.slice("src/".length)).filter(file => !excludedFrontend.has(file));
 // The evaluator and the ledger; not the simulated team or the browser entry.
 const runtime = ["code", "machine", "pattern", "value", "std", "sha256", "form", "ledger", "facts"].map(name => `runtime/${name}.ts`);
 const files = [...frontend, ...runtime].sort();
