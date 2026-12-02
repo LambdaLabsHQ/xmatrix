@@ -1303,10 +1303,11 @@ test("adjacent Channel cursors stay in order as the leading cursor's status upda
   const history = [buildAgentSocketMessage(author, reader, {
     messageId: blockId,
     sequence: 1,
-    body: "Adjacent cursors share this **document line**.",
+    body: "Shared **cursor anchor**.",
     sentAt: new Date().toISOString(),
   })];
-  const send = await openWorkingAgentsSpace(page, space, history, "Adjacent cursors share this");
+  const send = await openWorkingAgentsSpace(page, space, history, "Shared cursor anchor.");
+  await closeChannelDetails(page);
   const row = page.locator(`[id="message:${blockId}"]`);
   const caret = (actorId: string) => row.locator(`[data-cursor-actor-key="agent:${actorId}"]`);
   const sendPresence = (verb: string, object?: string) => send({
