@@ -8,8 +8,6 @@ export type Size = { width: number; height: number };
 export type ViewTransform = { scale: number; x: number; y: number };
 /** A rectangle by its centre, measured from the viewport's centre. */
 export type CenteredRect = Point & Size;
-/** Insets that crop the image to a thumbnail, in the image's own pixels. */
-export type Crop = { x: number; y: number; radius: number };
 
 export const FIT_VIEW: ViewTransform = { scale: 1, x: 0, y: 0 };
 /** Below this the image counts as fitted: drags page and dismiss instead of panning. */
@@ -93,17 +91,11 @@ export function doubleTapView(view: ViewTransform, anchor: Point, image: Size, v
   return settleView(zoomAt(view, scale, anchor), image, viewport, maxScale);
 }
 
-/** The view that lays the image over its thumbnail, and the crop that matches the thumbnail's object-fit: cover. */
-export function thumbnailView(thumbnail: CenteredRect, image: Size, radius: number): { view: ViewTransform; crop: Crop } {
-  const scale = Math.max(thumbnail.width / image.width, thumbnail.height / image.height);
-  return {
-    view: { scale, x: thumbnail.x, y: thumbnail.y },
-    crop: {
-      x: Math.max(0, (image.width - thumbnail.width / scale) / 2),
-      y: Math.max(0, (image.height - thumbnail.height / scale) / 2),
-      radius: radius / scale,
-    },
-  };
+/** The view that fits the image inside its thumbnail, so open and close run on transform and opacity alone. */
+export function thumbnailView(thumbnail: CenteredRect, image: Size): ViewTransform {
+  if (image.width <= 0 || image.height <= 0) return FIT_VIEW;
+  const scale = Math.min(thumbnail.width / image.width, thumbnail.height / image.height);
+  return { scale, x: thumbnail.x, y: thumbnail.y };
 }
 
 export type MotionSample = Point & { time: number };
@@ -270,4 +262,58 @@ export function advanceChannel(channel: Channel, dt: number): boolean {
   channel.value = next.value;
   channel.velocity = next.velocity;
   return true;
+}
+
+export type SpringTrack = { from: Motion; target: number; spring: Spring; epsilon: number };
+
+/** Points sampled from a spring for Web Animations compositor keyframes. */
+export const SPRING_KEYFRAMES = 48;
+
+/** Analytical state of a damped spring `elapsed` ms after leaving `from` toward `target`. */
+export function evaluateSpring(from: Motion, target: number, elapsed: number, spring: Spring): Motion {
+  return elapsed <= 0 ? { ...from } : stepSpring(from, target, elapsed, spring);
+}
+
+/** Time in ms until every track in the set comes within its settling threshold. */
+export function springDurationMs(tracks: readonly SpringTrack[], maxMs = 800): number {
+  let duration = 0;
+  for (const track of tracks) {
+    const channel: Channel = { ...createChannel(track.from.value, track.epsilon), velocity: track.from.velocity };
+    springChannel(channel, track.target, track.spring, track.from.velocity);
+    let elapsed = 0;
+    while (advanceChannel(channel, 8) && elapsed < maxMs) elapsed += 8;
+    if (elapsed > duration) duration = elapsed;
+  }
+  return Math.max(duration, 120);
+}
+
+/** Compositor-only transform + opacity keyframes sampled from exact springs. */
+export function sampleImageKeyframes(
+  tracks: { x: SpringTrack; y: SpringTrack; scale: SpringTrack; opacity?: SpringTrack },
+  duration: number,
+  samples = SPRING_KEYFRAMES,
+): Keyframe[] {
+  return Array.from({ length: samples + 1 }, (_, i) => {
+    const last = i === samples;
+    const t = (duration * i) / samples;
+    const x = last ? tracks.x.target : evaluateSpring(tracks.x.from, tracks.x.target, t, tracks.x.spring).value;
+    const y = last ? tracks.y.target : evaluateSpring(tracks.y.from, tracks.y.target, t, tracks.y.spring).value;
+    const scale = last ? tracks.scale.target : evaluateSpring(tracks.scale.from, tracks.scale.target, t, tracks.scale.spring).value;
+    const frame: Keyframe = { transform: `translate3d(${x}px, ${y}px, 0) scale(${scale})` };
+    if (tracks.opacity) {
+      frame.opacity = last
+        ? clamp(tracks.opacity.target, 0, 1)
+        : clamp(evaluateSpring(tracks.opacity.from, tracks.opacity.target, t, tracks.opacity.spring).value, 0, 1);
+    }
+    return frame;
+  });
+}
+
+/** Compositor-only opacity keyframes sampled from an exact spring. */
+export function sampleOpacityKeyframes(track: SpringTrack, duration: number, samples = SPRING_KEYFRAMES): Keyframe[] {
+  return Array.from({ length: samples + 1 }, (_, i) => ({
+    opacity: i === samples
+      ? clamp(track.target, 0, 1)
+      : clamp(evaluateSpring(track.from, track.target, (duration * i) / samples, track.spring).value, 0, 1),
+  }));
 }

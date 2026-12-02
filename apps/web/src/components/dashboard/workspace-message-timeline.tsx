@@ -2139,7 +2139,11 @@ const MessageRow = memo(function MessageRow({
   }
 
   async function openMessageAttachment(attachment: ChannelAttachment) {
-    setOpenAttachment({ ...attachment, kind: presentationAttachmentKind(attachment) });
+    const mediaId = relayV2AttachmentMediaIdentity(attachment);
+    const cached = mediaId ? mediaStore.resolved.get(mediaId) : undefined;
+    const initial = cached ?? attachment;
+    setOpenAttachment({ ...initial, kind: presentationAttachmentKind(initial) });
+    if (cached || (!mediaId && attachmentSource(initial))) return;
     try {
       const ready = await resolveAttachmentMedia(attachment);
       setOpenAttachment((cur) => (cur?.id === attachment.id && mediaStore.active && !mediaStore.released
