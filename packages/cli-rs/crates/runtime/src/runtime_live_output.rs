@@ -2565,4 +2565,30 @@ mod tests {
             other => panic!("expected work activity, got {other:?}"),
         }
     }
+
+    #[test]
+    fn interrupted_turn_keeps_closed_say_discards_unclosed_and_retracts_preview() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let closed_ends = reporter.text("⟦say⟧done block⟦/say⟧⟦say⟧partial streaming");
+        let closed_reply = closed(closed_ends);
+        assert_eq!(closed_reply.body, "done block");
+        let _streaming_frames = frames(&mut reporter);
+
+        // Interrupt ends the turn: unclosed block is dropped (ReplyEnd::Unclosed),
+        // its streaming preview is abandoned (`reply_abandoned: Some(true)`), and
+        // the live state transitions to Idle.
+        let ended = reporter.turn_ended();
+        assert_eq!(ended, [ReplyEnd::Unclosed]);
+        let end_frames = frames(&mut reporter);
+        assert!(
+            end_frames.iter().any(|frame| frame.reply_abandoned == Some(true)),
+            "interrupted turn must retract the unclosed streaming preview"
+        );
+        assert_eq!(
+            end_frames.last().map(|frame| frame.state),
+            Some(LiveOutputState::Idle),
+            "interrupted turn must emit Idle frame"
+        );
+    }
 }

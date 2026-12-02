@@ -299,6 +299,123 @@
       ]
     },
     {
+      "id": "lifecycle.interrupt.v1",
+      "operation": "interrupt",
+      "mode": "message",
+      "terms": [
+        {
+          "type": "literal",
+          "values": [
+            "@",
+            "\uff20"
+          ]
+        },
+        {
+          "type": "argument",
+          "name": "target",
+          "format": "address"
+        },
+        {
+          "type": "literal",
+          "values": [
+            ":interrupt"
+          ]
+        },
+        {
+          "type": "optional",
+          "terms": [
+            {
+              "type": "space"
+            },
+            {
+              "type": "argument",
+              "name": "reason",
+              "format": "remainder"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "channel.interrupt.v1",
+      "operation": "interrupt",
+      "mode": "message",
+      "terms": [
+        {
+          "type": "literal",
+          "values": [
+            "/interrupt"
+          ]
+        },
+        {
+          "type": "space"
+        },
+        {
+          "type": "argument",
+          "name": "target",
+          "format": "token"
+        },
+        {
+          "type": "optional",
+          "terms": [
+            {
+              "type": "space"
+            },
+            {
+              "type": "argument",
+              "name": "reason",
+              "format": "remainder"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "channel.named-interrupt.v1",
+      "operation": "interrupt",
+      "mode": "message",
+      "terms": [
+        {
+          "type": "literal",
+          "values": [
+            "xmatrix",
+            "@xmatrix",
+            "\uff20xmatrix"
+          ]
+        },
+        {
+          "type": "space"
+        },
+        {
+          "type": "literal",
+          "values": [
+            "interrupt"
+          ]
+        },
+        {
+          "type": "space"
+        },
+        {
+          "type": "argument",
+          "name": "target",
+          "format": "token"
+        },
+        {
+          "type": "optional",
+          "terms": [
+            {
+              "type": "space"
+            },
+            {
+              "type": "argument",
+              "name": "reason",
+              "format": "remainder"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "connector.action.v1",
       "operation": "connector",
       "mode": "message",

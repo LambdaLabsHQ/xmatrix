@@ -1330,6 +1330,10 @@ pub(crate) struct AgentInstanceConnectMessage {
 /// writes; only then does the Hub send `live_output_wanted`
 /// (`AGENT_RUNTIME_LIVE_OUTPUT` in protocol/connections/agent-instance.ts).
 pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
+/// (`AGENT_RUNTIME_TURN_INTERRUPT` in protocol/connections/agent-instance.ts).
+pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
+/// (`AGENT_RUNTIME_QUEUED_CONTROL_SWITCH` in protocol/connections/agent-instance.ts).
+pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
 /// A frame appends at most this many characters; longer text is split.
 pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
 /// A tool detail carries at most this many sanitized single-line characters.
@@ -1528,6 +1532,10 @@ pub enum AgentInstanceClientMessage {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         effort: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
+        pending_model: Option<Option<String>>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        pending_effort: Option<Option<String>>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
         commands: Option<Vec<AgentInstanceCommand>>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         parameters: Option<Vec<HarnessParameter>>,
@@ -1545,6 +1553,9 @@ pub enum AgentInstanceClientMessage {
         /// The switch cancelled a turn that was running; Hub decides its continuation.
         #[serde(skip_serializing_if = "Option::is_none", default)]
         interrupted_turn: Option<bool>,
+        /// The Instance was busy: selection was queued for the next turn boundary.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        queued: Option<bool>,
     },
     AgentEffortSwitchResult {
         request_id: String,
@@ -1555,6 +1566,28 @@ pub enum AgentInstanceClientMessage {
         /// The switch cancelled a turn that was running; Hub decides its continuation.
         #[serde(skip_serializing_if = "Option::is_none", default)]
         interrupted_turn: Option<bool>,
+        /// The Instance was busy: selection was queued for the next turn boundary.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        queued: Option<bool>,
+    },
+    AgentTurnInterruptResult {
+        request_id: String,
+        outcome: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        execution_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        error: Option<String>,
+    },
+    AgentControlSwitchApplied {
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        request_id: Option<String>,
+        switch_request_id: String,
+        kind: String,
+        selected: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        current: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        error: Option<String>,
     },
     AgentTurnRetry {
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -1605,6 +1638,8 @@ pub enum AgentInstanceClientMessage {
         channel_id: String,
         /// The request id the card was posted with, which names its message.
         card_request_id: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        reason: Option<String>,
     },
     AgentLifecycle {
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -1865,6 +1900,12 @@ pub enum AgentInstanceServerMessage {
     AgentEffortSwitchRequested {
         request_id: String,
         effort: String,
+    },
+    AgentTurnInterruptRequested {
+        request_id: String,
+        channel_id: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        reason: Option<String>,
     },
     ChannelJoined {
         #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -2308,6 +2349,7 @@ mod tests {
                     model: Some("gpt-5.5".into()),
                     error: None,
                     interrupted_turn: None,
+                    queued: None,
                 },
                 serde_json::json!({ "type": "agent_model_switch_result", "requestId": "req-1", "model": "gpt-5.5" }),
             ),
@@ -2317,8 +2359,29 @@ mod tests {
                     effort: Some("high".into()),
                     error: None,
                     interrupted_turn: None,
+                    queued: None,
                 },
                 serde_json::json!({ "type": "agent_effort_switch_result", "requestId": "req-2", "effort": "high" }),
+            ),
+            (
+                AgentInstanceClientMessage::AgentTurnInterruptResult {
+                    request_id: "int-1".into(),
+                    outcome: "interrupted".into(),
+                    execution_id: Some("exec-1".into()),
+                    error: None,
+                },
+                serde_json::json!({ "type": "agent_turn_interrupt_result", "requestId": "int-1", "outcome": "interrupted", "executionId": "exec-1" }),
+            ),
+            (
+                AgentInstanceClientMessage::AgentControlSwitchApplied {
+                    request_id: Some("rep-1".into()),
+                    switch_request_id: "sw-1".into(),
+                    kind: "model".into(),
+                    selected: "claude-opus-4-6".into(),
+                    current: Some("claude-opus-4-6".into()),
+                    error: None,
+                },
+                serde_json::json!({ "type": "agent_control_switch_applied", "requestId": "rep-1", "switchRequestId": "sw-1", "kind": "model", "selected": "claude-opus-4-6", "current": "claude-opus-4-6" }),
             ),
             (
                 AgentInstanceClientMessage::AgentLifecycle {
@@ -2648,6 +2711,8 @@ mod tests {
             model: None,
             models: None,
             effort: None,
+            pending_model: None,
+            pending_effort: None,
             commands: None,
             parameters: None,
             status_chips: None,

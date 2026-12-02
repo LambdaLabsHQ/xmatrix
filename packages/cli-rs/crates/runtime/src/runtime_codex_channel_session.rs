@@ -749,6 +749,7 @@ impl CodexRun<'_> {
             InterruptibleCodexTurn::Interrupted => {
                 write_current_run_status("turn_interrupted", false, message_id);
                 finish_as("interrupted");
+                self.publish_idle();
             }
             InterruptibleCodexTurn::Shutdown(reason) => {
                 eprintln!("{} Shutdown requested: {reason}", "○".cyan().bold());
@@ -805,6 +806,14 @@ impl ChannelControlledRuntime for CodexRun<'_> {
 
     fn switch_presence(&self) -> PresencePatch {
         self.catalog_presence()
+    }
+
+    fn current_model(&self) -> Option<String> {
+        self.latest_model.clone().or_else(|| self.app.current_model.clone())
+    }
+
+    fn current_effort(&self) -> Option<String> {
+        self.latest_effort.clone().or_else(|| self.app.current_effort.clone())
     }
 
     async fn parameter_control(

@@ -71,6 +71,10 @@ pub(crate) struct PresencePatch {
     /// `None` leaves the reported goal untouched; `Some(None)` clears it.
     goal: Option<Option<protocol::AgentGoalStatus>>,
     runtime_state: Option<protocol::AgentRuntimeState>,
+    /// `None` leaves pending model untouched; `Some(None)` clears it.
+    pending_model: Option<Option<String>>,
+    /// `None` leaves pending effort untouched; `Some(None)` clears it.
+    pending_effort: Option<Option<String>>,
 }
 
 impl PresencePatch {
@@ -112,6 +116,16 @@ impl PresencePatch {
 
     pub(crate) fn runtime_state(mut self, state: Option<protocol::AgentRuntimeState>) -> Self {
         self.runtime_state = state;
+        self
+    }
+
+    pub(crate) fn pending_model_patch(mut self, pending_model: Option<Option<String>>) -> Self {
+        self.pending_model = pending_model;
+        self
+    }
+
+    pub(crate) fn pending_effort_patch(mut self, pending_effort: Option<Option<String>>) -> Self {
+        self.pending_effort = pending_effort;
         self
     }
 }
@@ -237,6 +251,8 @@ fn presence_message(
         presentation,
         goal,
         runtime_state,
+        pending_model,
+        pending_effort,
     } = patch;
     let capabilities = relay.runtime_capabilities();
     protocol::AgentInstanceClientMessage::PresenceUpdate {
@@ -256,6 +272,8 @@ fn presence_message(
         model: presentation.model,
         models: presentation.models,
         effort: presentation.effort,
+        pending_model,
+        pending_effort,
         commands: presentation.commands,
         parameters: presentation.parameters,
         status_chips: presentation.status_chips,
