@@ -413,7 +413,7 @@ fn active_turn_steer_message(
 /// What the harness reads for a message joined to its running turn.
 fn steered_turn_input(message_text: &str, final_reply_instruction: Option<&str>) -> String {
     let mut input = format!(
-        "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. When a person wrote it, answer them in the Channel now, before your next step, even in one sentence: they are waiting and see nothing until you do. Then finish or adjust the work in progress as it asks.\n\n{message_text}"
+        "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person wrote it and it asks you something, answer in the Channel now. Do not acknowledge or restate it: your live work row already shows you are on it. Then finish or adjust the work in progress as it asks.\n\n{message_text}"
     );
     if let Some(instruction) = final_reply_instruction {
         input.push_str("\n\n");
