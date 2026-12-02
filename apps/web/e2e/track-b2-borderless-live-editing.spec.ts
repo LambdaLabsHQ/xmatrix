@@ -27,7 +27,7 @@ type TrackB2Frame = HumanSocketFrame & {
 test.describe("Track B2 desktop borderless live editing", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1280 } });
 
-  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after 1.5s pause with notifyAgents, inserts via gap, and renders remote live drafts", async ({ page }) => {
+  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after 1.5s pause with notifyAgents, splits into insert block via double-Enter with zero gap dividers, and renders remote live drafts", async ({ page }) => {
     const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
     const agent = space.agents[0]!.instances[0]!;
     const sent: TrackB2Frame[] = [];
@@ -190,8 +190,13 @@ test.describe("Track B2 desktop borderless live editing", () => {
       await page.screenshot({ path: `${process.env.TRACK_B2_SCREENSHOT_DIR}/track-b2-desktop-1280.png` });
     }
 
-    // 5. Click gap after Agent block -> opens borderless insert editor, supports `@` mention menu, commits via `⌘/Ctrl+Enter` with `afterMessageId`.
-    await page.locator('[data-block-gap-after="b2-agent-block"]').click();
+    // 5. Zero Notion-style `+ ────` gap divider triggers between blocks; double-Enter at the end of the Agent block
+    //    splits into a borderless insert editor, supports `@` mention menu, and commits via `⌘/Ctrl+Enter` with `afterMessageId`.
+    await expect(page.locator("[data-block-gap-after]")).toHaveCount(0);
+    await expect(liveEditor).toBeVisible();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
     const insertEditor = page.locator('[data-live-block-editor="insert"]');
     await expect(insertEditor).toBeVisible();
     await page.keyboard.type("在块间隙直插新段 @");
