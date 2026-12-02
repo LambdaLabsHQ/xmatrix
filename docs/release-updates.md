@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: pure flat paper for waiting-on-you presence & single-rail jumped document blocks
+
+Polishes paper-surface fidelity across Channel mobile and desktop document views:
+
+- **Zero drop shadow or glass on "在等你" (waiting on viewer) surfaces**: removes `border border-transparent` from `noticeClass(...)` (and the residual `0 1px 2px` shadow on `.app-tool-detail .app-notice`) so block notices never inherit legacy `.rounded-md.border` liquid-glass shadows; renders `MobileRunStatusBar`, `WorkingCursorRow`, and the mobile `Writing under "…"` anchor banner as flat warm-brass paper surfaces with zero `box-shadow` and zero `backdrop-filter`.
+- **No stacked vertical bars ("nested quote") on jumped active blocks**: when jumping to a block that already carries an inset working-cursor or `Write here` side line (`data-working-cursor-line` / `data-write-target-line`), `message-jump-highlight` omits its duplicate outer `inset 3px 0 0` bar and `MessageRow` suppresses redundant nested tint layers so every highlighted block renders at most one clean vertical bar and one uniform wash.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Agents prefer editing Channel blocks over appending
 
 The marker-native Channel contract (`channel-contract-marked.md`) now treats a Channel as a document, not a log: before writing, an Agent checks whether a block already covers the same thing; it rewrites its own block with `⟦say edit:<messageId>⟧` instead of posting a correction or summary below it, writes `under:`/`after:` someone else's block (Agents can edit only their own), moves stray blocks with `⟦move⟧`, and appends at the end only what is new. Findings and decisions are placed next to what they concern. The per-turn reminder (`channel-turn-marked.md`) carries the same preference in one sentence and stays under its 400-byte limit.
