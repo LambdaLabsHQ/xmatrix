@@ -249,10 +249,12 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   await workFoldHead.click();
   emitLive({ segmentId: "vr-work", state: "idle" });
 
-  // 3. Draft / headless REPL (`draft-repl`) — capture tail draft + provenance + /goal receipt while at bottom.
+  // 3. Draft / headless REPL (`draft-repl`) — verify resting desktop hides tail draft, then open on demand.
   await expect(page.locator('[id="message:vr-goal-21"]').getByTestId("goal-command-receipt")).toBeVisible();
   if (!viewport.isMobile) {
     const tailSlot = timeline.locator("[data-testid='document-tail-slot']");
+    await expect(tailSlot).toHaveCount(0);
+    await timeline.locator("[data-testid='document-tail-trigger']").click();
     await expect(tailSlot).toBeVisible();
     const tailEditor = tailSlot.locator(".composer-textarea").first();
     await tailEditor.focus();
@@ -264,11 +266,15 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   }
   await capture("draft-repl", "草稿");
 
-  // Clear draft before jumping up to older blocks.
+  // Clear draft (and dismiss on desktop via Escape) before jumping up to older blocks.
   const clearTarget = viewport.isMobile
     ? page.getByRole("textbox", { name: "Message composer" })
     : timeline.locator("[data-testid='document-tail-slot'] .composer-textarea").first();
   await clearTarget.fill("");
+  if (!viewport.isMobile) {
+    await page.keyboard.press("Escape");
+    await expect(timeline.locator("[data-testid='document-tail-slot']")).toHaveCount(0);
+  }
 
   // 4. Agent editing old block (`agent-editing-old-block`)
   const oldBlockId = "vr-3";
@@ -331,6 +337,7 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     await contextMenu.locator('[data-action="write-at-block"]').click();
     const inlineSlot = oldRow.locator(`[data-document-inline-composer="${oldBlockId}"]`);
     await expect(inlineSlot).toBeVisible();
+    await expect(timeline.locator("[data-testid='document-tail-slot']")).toHaveCount(0);
     await inlineSlot.locator(".composer-textarea").first().fill("在 Section 3 下原地补充审查意见");
     await capture("plus-menu", "+ 菜单");
     await page.keyboard.press("Escape");

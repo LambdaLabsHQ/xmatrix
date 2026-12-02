@@ -33,6 +33,10 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
   let book: DraftBook = hydratedAccount !== null ? createDraftBook(hydratedAccount, storage) : emptyDraftBook(null);
   let cancelPersist: Disposer = NOOP;
   let pendingFocus: { readonly channel: ChannelKey; readonly cancel: Disposer } | null = null;
+  let pendingSurfaceSync: {
+    readonly channel: ChannelKey;
+    readonly opts: { readonly cursor: number; readonly text: string; readonly completion: "reopen" | "dismiss"; readonly focus?: boolean };
+  } | null = null;
 
   const globalListeners = new Set<() => void>();
   const channelListeners = new Map<ChannelKey, Set<() => void>>();
@@ -40,6 +44,7 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
 
   const stopPersist = () => { cancelPersist(); cancelPersist = NOOP; };
   const clearPendingFocus = () => { if (pendingFocus) { const c = pendingFocus; pendingFocus = null; c.cancel(); } };
+  const clearPendingSurfaceSync = () => { pendingSurfaceSync = null; };
   const notifyGlobal = () => { for (const fn of Array.from(globalListeners)) fn(); };
   const notifyChannel = (ch: ChannelKey) => {
     const list = channelListeners.get(ch);
@@ -112,6 +117,7 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
       }
       stopPersist();
       clearPendingFocus();
+      clearPendingSurfaceSync();
       accountScope.dispose();
       accountScope = appScope.child("account", `composer-account:${nextAccount ?? "signed-out"}`);
       hydratedAccount = nextAccount;
@@ -140,6 +146,14 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
       if (!scope.alive) return;
       surfaces.set(channel, handlers);
       scope.defer(() => { if (surfaces.get(channel) === handlers) surfaces.delete(channel); });
+      if (pendingSurfaceSync?.channel === channel) {
+        const { opts } = pendingSurfaceSync;
+        pendingSurfaceSync = null;
+        if (opts.focus) { clearPendingFocus(); handlers.focus(); }
+        handlers.syncCaret(opts.cursor, opts.text);
+        if (opts.completion === "reopen") handlers.reopenCompletion(); else handlers.dismissCompletion();
+        return;
+      }
       if (pendingFocus?.channel === channel) { clearPendingFocus(); handlers.focus(); }
     },
     focusChannel,
@@ -147,14 +161,19 @@ export function createComposerDraftAtom(options: ComposerDraftAtomOptions = {}) 
     syncSurfaceAfterInsert(channel: ChannelKey, opts: { readonly cursor: number; readonly text: string; readonly completion: "reopen" | "dismiss"; readonly focus?: boolean }): void {
       const surface = surfaces.get(channel);
       if (surface) {
+        pendingSurfaceSync = null;
+        if (opts.focus) focusChannel(channel);
         surface.syncCaret(opts.cursor, opts.text);
         if (opts.completion === "reopen") surface.reopenCompletion(); else surface.dismissCompletion();
+        return;
       }
+      pendingSurfaceSync = { channel, opts };
       if (opts.focus) focusChannel(channel);
     },
     dispose(): void {
       stopPersist();
       clearPendingFocus();
+      clearPendingSurfaceSync();
       surfaces.clear();
       channelListeners.clear();
       globalListeners.clear();

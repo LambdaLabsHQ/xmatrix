@@ -162,10 +162,16 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
   await conversationOpened(page);
 
-  // 1. Desktop removes bottom floating input capsule: the composer lives inside `.app-message-timeline` as a flat-paper block.
+  // 1. Desktop removes bottom floating input capsule AND hides the tail draft at rest until the person types or clicks.
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
-  await expect(tailSlot).toBeVisible();
+  const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
   await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  await expect(tailSlot).toHaveCount(0);
+  await expect(tailTrigger).toBeVisible();
+
+  // Direct typing while document-focused opens the pure-paper tail draft and keeps the first keystroke.
+  await page.keyboard.type("draft on demand");
+  await expect(tailSlot).toBeVisible();
   const tailPaperStyle = await tailSlot.locator(".app-composer-box").evaluate((el) => {
     const s = getComputedStyle(el);
     const noShadow = s.boxShadow === "none" || s.boxShadow.split(/,(?![^(]*\))/u).every((part) => /0px 0px 0px 0px/u.test(part));
@@ -173,6 +179,18 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   });
   expect(tailPaperStyle).toEqual({ noShadow: true, backdropFilter: "none" });
   await expect(tailSlot.locator(".composer-textarea")).toBeFocused();
+  await expectDraft(tailSlot.locator(".composer-textarea").first(), "draft on demand");
+
+  // Clearing and pressing Escape immediately dismisses the empty tail draft; clicking the quiet tail trigger reopens it,
+  // and blurring while empty dismisses it again.
+  await tailSlot.locator(".composer-textarea").first().fill("");
+  await page.keyboard.press("Escape");
+  await expect(tailSlot).toHaveCount(0);
+  await tailTrigger.click();
+  await expect(tailSlot).toBeVisible();
+  await expect(tailSlot.locator(".composer-textarea")).toBeFocused();
+  await page.locator('[id="message:m-goal-5"]').click();
+  await expect(tailSlot).toHaveCount(0);
 
   // 2. Positioned `under:` result (`m-result-4`, seq 4) stands ABOVE `m-norn-2` (seq 2) and folds `m-prompt-1` into `↳` provenance.
   const resultRow = page.locator('[id="message:m-result-4"]');
@@ -213,7 +231,9 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("@antigravity:6");
 
-  // Short document: tail draft sits directly under the last block (< 40px gap) with blank paper below.
+  // Short document: when opened on demand, tail draft sits directly under the last block (< 40px gap) with blank paper below.
+  await tailTrigger.click();
+  await expect(tailSlot).toBeVisible();
   const [goalBox, tailBox, timelineBox] = await Promise.all([
     goalRow.boundingBox(),
     tailSlot.boundingBox(),
@@ -227,11 +247,13 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await page.screenshot({ path: "/tmp/shot-repl-provenance-and-goal.png" });
   await page.screenshot({ path: testInfo.outputPath("repl-provenance-and-goal.png") });
 
-  // 4. `+ Write at block` opens pure-paper inline draft (`Edit != Eval` on multi-line, `underMessageId` payload).
+  // 4. `+ Write at block` opens pure-paper inline draft (`Edit != Eval` on multi-line, `underMessageId` payload)
+  //    and suppresses any bottom tail composer so two composers never coexist on screen.
   await resultRow.hover();
   await resultRow.getByRole("button", { name: "Write at block" }).click();
   const inlineSlot = resultRow.locator('[data-document-inline-composer="m-result-4"]');
   await expect(inlineSlot).toBeVisible();
+  await expect(tailSlot).toHaveCount(0);
   const inlineNoShadow = await inlineSlot.locator(".app-composer-box").evaluate((el) => {
     const shadow = getComputedStyle(el).boxShadow;
     return shadow === "none" || shadow.split(/,(?![^(]*\))/u).every((part) => /0px 0px 0px 0px/u.test(part));
@@ -396,10 +418,12 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   expect(boxInserted!.y).toBeGreaterThan(box40!.y);
   expect(boxInserted!.y).toBeLessThan(box41!.y);
 
-  // Scrolling up to block #20 scrolls the tail draft out of the viewport; Jump to end and End return and focus it.
+  // Scrolling up to block #20 surfaces Jump to end; Jump to end and End return to the tail without forcing an empty draft open,
+  // and when an unsent tail draft IS open they return to and focus it.
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
   const tailEditor = tailSlot.locator(".composer-textarea").first();
   const row20 = page.locator('[id="message:m-20"]');
+  const row60 = page.locator('[id="message:m-60"]');
   const scrollToRow20 = async () => {
     await page.locator(".app-message-timeline").hover();
     for (let step = 0; step < 30; step += 1) {
@@ -414,11 +438,27 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
     await expect(row20).toBeInViewport();
   };
 
+  await expect(tailSlot).toHaveCount(0);
   await scrollToRow20();
-  await expect(tailSlot).not.toBeInViewport();
   const jumpToTail = page.getByTestId("timeline-jump-to-tail");
   await expect(jumpToTail).toBeVisible();
 
+  await jumpToTail.click();
+  await expect(row60).toBeInViewport();
+  await expect(tailSlot).toHaveCount(0);
+
+  await scrollToRow20();
+  await row20.click();
+  await page.keyboard.press("End");
+  await expect(row60).toBeInViewport();
+  await expect(tailSlot).toHaveCount(0);
+
+  // When a tail draft is actively open with unsent text, Jump to end and End scroll back and focus it.
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
+  await expect(tailSlot).toBeVisible();
+  await tailEditor.fill("keep tail draft");
+  await scrollToRow20();
+  await expect(tailSlot).not.toBeInViewport();
   await jumpToTail.click();
   await expect(tailSlot).toBeInViewport();
   await expect(tailEditor).toBeFocused();
@@ -431,7 +471,7 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   await expect(tailEditor).toBeFocused();
 });
 
-test("3-block short document hugs the last block (< 40px), and live arrivals at the tail keep the draft visible and focused", async ({ page }) => {
+test("3-block short document stays clean at rest, opens on demand hugging the last block (< 40px), and live arrivals keep it focused", async ({ page }) => {
   const space = workingAgentsSpace(1, "tail-flow");
   const send = await openWorkingAgentsSpace(
     page,
@@ -444,7 +484,11 @@ test("3-block short document hugs the last block (< 40px), and live arrivals at 
   const tailEditor = tailSlot.locator(".composer-textarea").first();
   const row3 = page.locator('[id="message:short-doc-3"]');
   await expect(row3).toBeVisible();
+  await expect(tailSlot).toHaveCount(0);
+
+  await page.keyboard.type("tail draft stays focused");
   await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
 
   const [row3Box, tailBox, timelineBox] = await Promise.all([
     row3.boundingBox(),
@@ -456,10 +500,6 @@ test("3-block short document hugs the last block (< 40px), and live arrivals at 
   expect(distanceFromLastBlock).toBeLessThan(40);
   expect(timelineBox!.y + timelineBox!.height - (tailBox!.y + tailBox!.height)).toBeGreaterThan(200);
   await expect(page.getByTestId("timeline-jump-to-tail")).toHaveCount(0);
-
-  await tailEditor.focus();
-  await page.keyboard.type("tail draft stays focused");
-  await expect(tailEditor).toBeFocused();
 
   const agent = space.agents[0]!;
   for (let seq = 4; seq <= 18; seq += 1) {
@@ -537,6 +577,8 @@ test("desktop keeps the in-flow tail draft and Jump to end when a pending approv
   await expect(page.getByRole("region", { name: "Pending approvals" })).toBeVisible();
   // Desktop never falls back to a floating `.app-composer` outside `.app-message-timeline`.
   await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  await expect(tailSlot).toHaveCount(0);
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect(tailSlot).toBeVisible();
   await expect(tailSlot).toBeInViewport();
 

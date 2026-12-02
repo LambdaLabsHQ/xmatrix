@@ -39,9 +39,23 @@ function refreshMediaControlsAfterMove(host: ParentNode): void {
   }
 }
 
+type ComposerFieldHostElement = HTMLElement & {
+  composerField?: {
+    readonly selectionStart: number;
+    readonly selectionEnd: number;
+    focus(options?: FocusOptions): void;
+    setSelectionRange(start: number, end: number): void;
+  };
+};
+
 /** @testonly */
 export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void {
   if (host.parentElement === slot) return;
+  const active = host.ownerDocument?.activeElement as ComposerFieldHostElement | null | undefined;
+  const activeComposer = active && typeof host.contains === "function" && host.contains(active) ? active.composerField : undefined;
+  const savedSelection = activeComposer
+    ? { start: activeComposer.selectionStart, end: activeComposer.selectionEnd }
+    : null;
   // A move keeps the row's focus, selection, hover and running animations;
   // where the browser has none, or the host is not in the page yet, it is
   // appended.
@@ -57,6 +71,10 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
     refreshMediaControlsAfterMove(host);
   } else {
     slot.appendChild(host);
+  }
+  if (activeComposer && savedSelection) {
+    activeComposer.focus({ preventScroll: true });
+    activeComposer.setSelectionRange(savedSelection.start, savedSelection.end);
   }
 }
 

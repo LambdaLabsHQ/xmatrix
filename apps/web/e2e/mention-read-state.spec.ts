@@ -76,7 +76,10 @@ async function openInstanceChannel(page: Page, instance: ReturnType<typeof codex
 }
 
 async function openMentionCompletion(page: Page, name: RegExp) {
+  const trigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
   const draft = page.locator(".composer-textarea").first();
+  await expect(trigger.or(draft)).toBeVisible();
+  if (await trigger.isVisible()) await trigger.click();
   await draft.click();
   await draft.fill("@");
   const option = page.getByRole("option", { name });

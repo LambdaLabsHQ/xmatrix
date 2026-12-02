@@ -109,6 +109,8 @@ async function openChannelRecordingRises(page: Page) {
 }
 
 async function sendAndReadRises(page: Page): Promise<Rise[]> {
+  const trigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
+  if (await trigger.isVisible()) await trigger.click();
   const draft = page.locator(".composer-textarea").first();
   await draft.fill(SENT_BODY);
   await draft.press("Enter");
@@ -245,6 +247,8 @@ test("messages sent one after another lift the rows without a bounce", async ({ 
   const draft = page.locator(".composer-textarea").first();
   for (const [index, body] of ["One", "Two", "Three"].entries()) {
     await answerNextSend(page, HISTORY_LENGTH + 1 + index, body, 150);
+    const trigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
+    if (await trigger.isVisible()) await trigger.click();
     const moves = movesOfRowAbove(await framesOfSend(page, async () => {
       await draft.fill(body);
       await draft.press("Enter");
