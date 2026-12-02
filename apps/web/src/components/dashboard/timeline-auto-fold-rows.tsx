@@ -65,7 +65,6 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
       {!compactLayout && foldAuthors.length > 0 && (
         <BlockAuthorGutter
           authors={foldAuthors}
-          visible
           timestamp={entry.conclusion.sentAt}
           meta={summary.durationLabel ? `${entry.items.length} blocks · ${summary.durationLabel}` : `${entry.items.length} blocks`}
           className="hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.375rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[1020px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)] top-[9px]"
@@ -185,7 +184,6 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
       {!compactLayout && prAuthors.length > 0 && (
         <BlockAuthorGutter
           authors={prAuthors}
-          visible
           timestamp={latestTimestamp}
           meta={items.length > 1 ? `PR #${ref.number} · ${items.length} events` : `PR #${ref.number}`}
           className="hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.375rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[1020px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)] top-[9px]"

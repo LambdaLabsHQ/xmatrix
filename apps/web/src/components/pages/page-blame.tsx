@@ -5,14 +5,10 @@ import type { EditorView } from "prosemirror-view";
 import { carryPageDocKnown } from "@xmatrix/protocol/page-document";
 import { faceOfPageAuthor, pageAuthorLabel, type PageAuthor, type PageBlame } from "@xmatrix/protocol";
 import { BlockAuthorGutter } from "@/components/dashboard/block-author-gutter";
-import {
-  shouldShowBlockGutter,
-  type BlockAuthorEntry,
-} from "@/components/dashboard/block-author-gutter-model";
+import type { BlockAuthorEntry } from "@/components/dashboard/block-author-gutter-model";
 import { Face } from "@/components/dashboard/face";
 import type { Node as DocNode } from "prosemirror-model";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
-import { cn } from "@/lib/utils";
 import { MARGIN_ITEM } from "./page-margin";
 import { blameDoc, blameOf, pageAuthorKey, pageWriters, type BlameDoc, type BlameSummary, type BlameWriter } from "./page-blame-model";
 
@@ -320,7 +316,6 @@ export function PageByline({ view, doc, frame, source, writing }: {
 interface PageGutterBlock {
   readonly pos: number;
   readonly authors: readonly BlockAuthorEntry[];
-  readonly visible: boolean;
   readonly timestamp: string | null;
   readonly compactTimeLabel: string | null;
   readonly meta: string | null;
@@ -328,9 +323,9 @@ interface PageGutterBlock {
 }
 
 /**
- * Unified left-margin author & time gutter for Pages (matching Channels' Option B no-rail layout):
- * renders quiet overlapping 20px author avatars + compact time whenever a top-level block's author
- * set changes, leaving consecutive same-author paragraphs pure blank paper until hovered.
+ * Unified hover-revealed left-margin author & time gutter for Pages (matching Channels):
+ * stays pure blank paper at rest and reveals crisp full-color left-aligned author avatar(s)
+ * and compact relative time in the left margin when hovering a top-level block.
  */
 export function PageAuthorGutterLayer({ view, doc, frame, source }: {
   view: EditorView;
@@ -350,7 +345,6 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
     const { base, carried } = carriedBlame(blame, doc);
     const entries: PageGutterBlock[] = [];
     let skippedTitle = false;
-    let previousAuthors: readonly BlockAuthorEntry[] | null = null;
     doc.forEach((node, offset) => {
       const isLeadingTitle = !skippedTitle && node.type.name === "heading" && node.attrs.level === 1;
       if (isLeadingTitle) {
@@ -366,13 +360,10 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
         face: faceOfPageAuthor(writer.author),
         timestamp: writer.at,
       }));
-      const visible = shouldShowBlockGutter(authors, previousAuthors);
-      previousAuthors = authors;
       const newest = summary.writers[0]!;
       entries.push({
         pos: offset,
         authors,
-        visible,
         timestamp: newest.at,
         compactTimeLabel: formatRelativeAge(newest.at),
         meta: summary.writing ? "being written" : null,
@@ -426,8 +417,11 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
     const box = frame.current;
     if (!box || blocks.length === 0) return;
     const onMove = (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest('[data-testid="block-author-gutter"]')) {
+        return;
+      }
       if (!(event.target instanceof Node) || !view.dom.contains(event.target)) {
-        setHoveredPos((prev) => (prev === null ? null : null));
+        setHoveredPos(null);
         return;
       }
       const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
@@ -447,37 +441,27 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
 
   if (blocks.length === 0 || layout.availableLeftPx < 36) return null;
   const gutterLayout = layout.availableLeftPx >= 116 ? "inline" : "stacked";
-  const allowTime = layout.availableLeftPx >= 44;
+  const showTime = layout.availableLeftPx >= 44;
   const gapPx = gutterLayout === "inline" ? 14 : 10;
-  const visibleTops = blocks
-    .filter((item) => item.visible)
-    .map((item) => layout.tops.get(item.pos))
-    .filter((top): top is number => top !== undefined);
 
   return (
     <div data-testid="page-author-gutter-layer" className="pointer-events-none absolute inset-0 z-10">
       {blocks.map((item) => {
         const top = layout.tops.get(item.pos);
         if (top === undefined) return null;
-        const revealedByHover = !item.visible && hoveredPos === item.pos;
-        const nextVisibleTop = visibleTops.find((candidate) => candidate > top);
-        const stackedHasRoom = nextVisibleTop === undefined || nextVisibleTop - top >= 38;
-        const showTime = allowTime && (gutterLayout === "inline" || stackedHasRoom);
+        const revealed = hoveredPos === item.pos;
         return (
           <BlockAuthorGutter
             key={item.pos}
             authors={item.authors}
-            visible={item.visible}
+            revealed={revealed}
             timestamp={item.timestamp}
             compactTimeLabel={item.compactTimeLabel}
             meta={item.meta}
             showTime={showTime}
             layout={gutterLayout}
-            style={{ top, right: `calc(100% + ${gapPx}px)` }}
-            className={cn(
-              "pointer-events-auto inline-flex absolute",
-              revealedByHover && "opacity-100!",
-            )}
+            style={{ top, right: "100%", paddingRight: gapPx }}
+            className="inline-flex absolute box-content"
           />
         );
       })}

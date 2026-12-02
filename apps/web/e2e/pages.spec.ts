@@ -2034,18 +2034,22 @@ test("paragraph attribution stays in the margin and selecting text leaves only d
   const firstLine = (await editor.locator("h1 + *").first().boundingBox())!;
   expect(firstLine.y).toBeGreaterThan(bylineBox.y + bylineBox.height);
 
-  // Desktop left-margin author gutter shows authors + compact time strictly left of prose on author shifts.
+  // Desktop left-margin author gutter stays pure paper at rest (opacity 0) and reveals on block hover.
   const pageGutter = browser.getByTestId("page-author-gutter-layer");
-  await expect(pageGutter).toBeVisible();
-  const visibleGutters = pageGutter.locator('[data-testid="block-author-gutter"][data-gutter-visible="true"]');
-  await expect(visibleGutters.first()).toBeVisible();
-  const firstGutterBox = (await visibleGutters.first().boundingBox())!;
-  expect(firstGutterBox.x + firstGutterBox.width).toBeLessThan(firstLine.x);
+  await expect(pageGutter).toBeAttached();
+  const pageGutterItems = pageGutter.getByTestId("block-author-gutter");
+  await expect(pageGutterItems.first()).toBeAttached();
+  expect(Number.parseFloat(await pageGutterItems.first().evaluate((el) => getComputedStyle(el).opacity))).toBe(0);
 
   await browser.screenshot({ path: test.info().outputPath("pages-byline.png") });
 
-  // Resting on a paragraph names who wrote it, level with it in the margin.
+  // Resting on a paragraph names who wrote it, level with it in the margin, and reveals its left-gutter avatar.
   await editor.getByText("none", { exact: true }).hover();
+  const revealedPageGutter = pageGutter.locator('[data-testid="block-author-gutter"][data-gutter-revealed="true"]');
+  await expect(revealedPageGutter).toHaveCount(1);
+  await expect.poll(async () => Number.parseFloat(await revealedPageGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
+  const revealedGutterBox = (await revealedPageGutter.boundingBox())!;
+  expect(revealedGutterBox.x + revealedGutterBox.width).toBeLessThanOrEqual(firstLine.x);
   const line = browser.getByTestId("page-blame-line");
   await expect(line).toContainText("Daniel");
   await expect(line).toContainText("3d ago");
