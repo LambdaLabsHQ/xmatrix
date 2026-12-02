@@ -439,11 +439,12 @@ const HEAD_IS_PREVIEW_SQL = `(head.message_id IS NOT NULL AND head.message_kind 
   AND ${notNornAskSql("head")})`;
 const PREVIEW_FALLBACK_JOIN = `LEFT JOIN LATERAL (
   SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-  WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+  WHERE head.message_id IS NOT NULL AND NOT ${HEAD_IS_PREVIEW_SQL}
+    AND message.space_id=channel.space_id AND message.channel_id=channel.channel_id
     AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
     AND ${notNornAskSql("message")}
   ORDER BY message.timeline_sequence DESC LIMIT 1
-) preview_fallback ON head.message_id IS NOT NULL AND NOT ${HEAD_IS_PREVIEW_SQL}`;
+) preview_fallback ON TRUE`;
 const HEAD_MESSAGE_FIELDS = `
   COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
     WHERE counter.space_id=channel.space_id AND counter.channel_id=channel.channel_id),0)
@@ -671,7 +672,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v18`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v19`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -902,7 +903,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v18",
+        name: "channel_catalog_resolve_v19",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
