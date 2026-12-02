@@ -335,8 +335,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     void toggleMessageReaction(message, emoji);
   });
 
-  const handleTimelineEdit = useStableCallback((message: TimelineItem, body: string) => {
-    void editMessage(message, body);
+  const handleTimelineEdit = useStableCallback((
+    message: TimelineItem,
+    body: string,
+    options?: { notifyAgents?: boolean },
+  ) => {
+    void editMessage(message, body, options);
   });
 
   const handleTimelineRecall = useStableCallback((message: TimelineItem) => {
@@ -3266,10 +3270,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     );
   }
 
-  async function editMessage(message: TimelineItem, body: string) {
+  async function editMessage(
+    message: TimelineItem,
+    body: string,
+    options?: { notifyAgents?: boolean },
+  ) {
     await changeMessageInSelectedChannel(
       message,
-      (accessToken, channelId, messageId) => updateChannelMessage(accessToken, channelId, messageId, body),
+      (accessToken, channelId, messageId) => updateChannelMessage(accessToken, channelId, messageId, body, options),
     );
   }
 

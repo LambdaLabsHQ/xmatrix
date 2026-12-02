@@ -9,8 +9,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { FaceOf, WorkingPresenceInput, WorkingPresenceRecord } from "@xmatrix/protocol";
+import type {
+  FaceOf,
+  LiveBlockDraftInput,
+  LiveBlockDraftRecord,
+  WorkingPresenceInput,
+  WorkingPresenceRecord,
+} from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
+import type { LiveBlockDraftStore } from "./live-block-draft-state";
 import {
   AUTO_FOLLOW_WORKING_CURSOR,
   computeOffscreenRailPosition,
@@ -24,12 +31,15 @@ import {
 
 interface WorkingCursorContextValue {
   readonly store: WorkingCursorStore;
+  readonly drafts?: LiveBlockDraftStore;
   readonly reportHumanPresence: ChannelLive["reportHumanPresence"];
+  readonly sendLiveBlockDraft?: ChannelLive["sendLiveBlockDraft"];
 }
 
 export const WorkingCursorContext = createContext<WorkingCursorContextValue | null>(null);
 
 const NO_CURSORS: readonly WorkingPresenceRecord[] = [];
+const NO_LIVE_DRAFTS: readonly LiveBlockDraftRecord[] = [];
 const NO_PARTITION: WorkingCursorViewportPartition = {
   above: [],
   inView: [],
@@ -66,6 +76,26 @@ export function useWorkingCursorForAgent(instanceId: string | undefined): Workin
       [instanceId],
     ),
     undefined,
+  );
+}
+
+/** All active transient `channel_live_block_draft` records for the focused Channel. */
+export function useLiveBlockDrafts(): readonly LiveBlockDraftRecord[] {
+  const ctx = useContext(WorkingCursorContext);
+  const subscribe = useCallback(
+    (notify: () => void) => (ctx?.drafts ? ctx.drafts.subscribe(notify) : noopUnsubscribe),
+    [ctx],
+  );
+  const snapshot = useCallback(() => (ctx?.drafts ? ctx.drafts.records() : NO_LIVE_DRAFTS), [ctx]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** Sends a transient `user_live_block_draft` frame over the focused Channel socket. */
+export function useSendLiveBlockDraft(): (draft: LiveBlockDraftInput) => boolean {
+  const ctx = useContext(WorkingCursorContext);
+  return useCallback(
+    (draft: LiveBlockDraftInput) => (ctx?.sendLiveBlockDraft ? ctx.sendLiveBlockDraft(draft) : false),
+    [ctx],
   );
 }
 

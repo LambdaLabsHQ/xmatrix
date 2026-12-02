@@ -3,6 +3,7 @@
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -44,6 +45,7 @@ import {
   type ChannelSnapshot,
   type ConnectorInvocation,
   type FaceOf,
+  type LiveBlockDraftRecord,
   type InteractionDecisionWindow,
   type InteractionLaunchOption,
   type PageMessageEdit,
@@ -71,10 +73,8 @@ import {
   Reply,
   SmilePlus,
   Trash2,
-  X,
 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { Textarea } from "@/components/ui/textarea";
 import { openWebPageLink } from "@/lib/extension-embed";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
@@ -90,7 +90,6 @@ import { blockAuthorsOfItems, shouldShowBlockGutter } from "./block-author-gutte
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
 import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passageRange, takeOpenedPassage } from "./cited-passage";
-import { scheduleTextareaSelection } from "./composer-caret";
 import { PendingLaunchDecisionLine } from "./composer-launch-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
@@ -99,12 +98,25 @@ import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
 import { buildConversationRows, CONTINUATION_WINDOW_MS, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
+  DocumentComposeContext,
   DocumentInlineComposerSlot,
   DocumentJumpToTail,
   DocumentProvenanceBar,
   GoalCommandReceiptBar,
   type DocumentInlinePlacement,
 } from "./document-block-controls";
+import {
+  hasNonEmptyDocumentSelection,
+  isCoarsePointerDevice,
+  isInlineEditBypassTarget,
+} from "./live-block-editor-helpers";
+import { LiveBlockEditor, type LiveBlockCaretTarget } from "./live-block-editor";
+import {
+  remoteEditDraftForBlock,
+  remoteInsertDraftsByAnchor,
+  TAIL_INSERT_ANCHOR_KEY,
+} from "./live-block-draft-state";
+import { BlockGapInsertTrigger, RemoteLiveInsertBlock } from "./live-block-slots";
 import {
   buildCommandRerunDraft,
   isReplCommandBlock,
@@ -178,6 +190,7 @@ import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
+  useLiveBlockDrafts,
   useRecentOffscreenUpdates,
   useReportHumanWorkingCursor,
   useWorkingCursors,
@@ -701,6 +714,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (row && row.dataset.timelineRiseRow === "sent") playSentRowEntrance(timelineScrollRef.current, row);
   }, [timelineScrollRef]);
 
+  const composeContext = useContext(DocumentComposeContext);
+  const liveBlockDrafts = useLiveBlockDrafts();
   const unifiedDocumentFlow = !inPageMargin && !compactLayout;
   const [inlineDraft, setInlineDraft] = useState<{
     messageId: string;
@@ -708,18 +723,61 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialText?: string;
     seed: number;
   } | null>(null);
+  const [activeLiveEdit, setActiveLiveEdit] = useState<{
+    blockId: string;
+    caret?: LiveBlockCaretTarget;
+    initialBodyOverride?: string;
+    seed: number;
+  } | null>(null);
+  const [activeLiveInsert, setActiveLiveInsert] = useState<{
+    afterBlockId?: string;
+    underBlockId?: string;
+    draftId: string;
+    seed: number;
+  } | null>(null);
   const inlineSeedRef = useRef(0);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
   useEffect(() => {
     setInlineDraft(null);
+    setActiveLiveEdit(null);
+    setActiveLiveInsert(null);
   }, [channel?.id, unifiedDocumentFlow]);
   useEffect(() => {
-    stableOnInlineDraftOpenChange(Boolean(inlineDraft));
-  }, [inlineDraft, stableOnInlineDraftOpenChange]);
+    stableOnInlineDraftOpenChange(Boolean(inlineDraft || activeLiveEdit || activeLiveInsert));
+  }, [inlineDraft, activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange]);
   useEffect(() => () => {
     stableOnInlineDraftOpenChange(false);
   }, [stableOnInlineDraftOpenChange]);
   const closeInlineReply = useStableCallback(() => setInlineDraft(null));
+  const openLiveEditBlock = useStableCallback((
+    blockId: string,
+    caret?: LiveBlockCaretTarget,
+    initialBodyOverride?: string,
+  ) => {
+    setInlineDraft(null);
+    setActiveLiveInsert(null);
+    setActiveLiveEdit({
+      blockId,
+      caret,
+      ...(initialBodyOverride !== undefined ? { initialBodyOverride } : {}),
+      seed: (inlineSeedRef.current += 1),
+    });
+  });
+  const closeLiveEditBlock = useStableCallback((blockId?: string) => {
+    setActiveLiveEdit((current) => (!blockId || current?.blockId === blockId ? null : current));
+  });
+  const openLiveInsertAfter = useStableCallback((afterBlockId: string) => {
+    if (!channel?.id) return;
+    setInlineDraft(null);
+    setActiveLiveEdit(null);
+    const seed = (inlineSeedRef.current += 1);
+    setActiveLiveInsert({
+      afterBlockId,
+      draftId: `insert:${channel.id}:${afterBlockId}:${seed}`,
+      seed,
+    });
+  });
+  const closeLiveInsert = useStableCallback(() => setActiveLiveInsert(null));
   const stableOnWriteAtBlock = useStableCallback((message: TimelineItem) => {
     if (!unifiedDocumentFlow || !message.messageId) return;
     setInlineDraft((current) =>
@@ -934,6 +992,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => activeWorkingCursorsByBlock(workingCursors, { excludeUserId: viewerUserId }),
     [workingCursors, viewerUserId],
   );
+  const remoteInsertDraftsMap = useMemo(
+    () => remoteInsertDraftsByAnchor(liveBlockDrafts, viewerUserId),
+    [liveBlockDrafts, viewerUserId],
+  );
+  const resolveRemoteDraftPresentation = useCallback((draft: LiveBlockDraftRecord) => {
+    const key = `user:${draft.actor.id}`;
+    const label = draft.actor.name?.trim() || cursorDirectory.names.get(key) || "Collaborator";
+    const face: FaceOf = cursorDirectory.faces.get(key) ?? { kind: "user", id: draft.actor.id, name: label };
+    const color = resolveWorkingCursorColor({ kind: "user", id: draft.actor.id, name: label }, workingCursorColors);
+    return { label, face, color };
+  }, [cursorDirectory, workingCursorColors]);
 
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
@@ -1778,6 +1847,55 @@ export const MessageTimeline = memo(function MessageTimeline({
         </div>
       );
     }
+    const isCoEditableRow = Boolean(
+      isJoined
+      && !inPageMargin
+      && !options?.insideFold
+      && !message.autoFold
+      && !message.recalledAt
+      && !message.isEvent
+      && !message.githubSlip
+      && !message.writing
+      && !isWorkRow
+      && message.senderKind !== "system"
+      && message.senderKind !== "app"
+      && message.sendStatus !== "pending"
+      && message.sendStatus !== "unconfirmed"
+      && message.sendStatus !== "failed"
+      && message.messageId
+      && !parseGoalCommandStatement(message.body),
+    );
+    const remoteEditDraft = message.messageId
+      ? remoteEditDraftForBlock(liveBlockDrafts, message.messageId, viewerUserId)
+      : undefined;
+    const remoteEditPresentation = remoteEditDraft ? resolveRemoteDraftPresentation(remoteEditDraft) : undefined;
+    const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
+    const isInsertingAfter = Boolean(message.messageId && activeLiveInsert?.afterBlockId === message.messageId);
+    const findAdjacentCoEditable = (fromId: string, direction: "up" | "down"): TimelineItem | undefined => {
+      const idx = rows.findIndex((item) => item.messageId === fromId);
+      if (idx < 0) return undefined;
+      const step = direction === "up" ? -1 : 1;
+      for (let i = idx + step; i >= 0 && i < rows.length; i += step) {
+        const candidate = rows[i]!;
+        if (
+          !candidate.autoFold
+          && !candidate.connectorCalls?.length
+          && !candidate.recalledAt
+          && !candidate.isEvent
+          && !candidate.githubSlip
+          && !candidate.writing
+          && !liveWorkOf(candidate.metadata)
+          && timelineItemActivity(candidate)?.kind !== "work"
+          && candidate.senderKind !== "system"
+          && candidate.senderKind !== "app"
+          && candidate.messageId
+          && !parseGoalCommandStatement(candidate.body)
+        ) {
+          return candidate;
+        }
+      }
+      return undefined;
+    };
     return (
       <div key={message.id} className="flow-root">
       <div
@@ -1836,6 +1954,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           followed={Boolean(launchWindow) && rows[rows.length - 1]?.id !== message.id}
           onComposeMention={onComposeMention} initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
           foldsDiscussionHead={inPageMargin}
+          inPageMargin={inPageMargin}
           inlineComposerConfig={unifiedDocumentFlow && message.messageId && inlineDraft?.messageId === message.messageId ? inlineDraft : undefined}
           onCloseInlineComposer={closeInlineReply}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
@@ -1853,9 +1972,116 @@ export const MessageTimeline = memo(function MessageTimeline({
           onCursorFlagClick={handleCursorFlagClick}
           turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
+          liveEditActive={Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId)}
+          liveEditCaret={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.caret : undefined}
+          liveEditInitialBody={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.initialBodyOverride : undefined}
+          liveEditSeed={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.seed : 0}
+          remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
+          onRequestLiveEdit={openLiveEditBlock}
+          onCancelLiveEdit={closeLiveEditBlock}
+          onSplitAfterBlock={message.messageId && !inPageMargin ? (body: string) => {
+            if (body.trim() && body !== message.body) stableOnEdit(message, body, { notifyAgents: true });
+            closeLiveEditBlock(message.messageId);
+            openLiveInsertAfter(message.messageId!);
+          } : undefined}
+          onMergeBlockWithPrevious={message.messageId && !inPageMargin ? (currentBody: string): boolean => {
+            if (!message.own || message.recalledAt) return false;
+            const prev = findAdjacentCoEditable(message.messageId!, "up");
+            if (!prev?.messageId) return false;
+            const trimmedCurrent = currentBody.trim();
+            const merged = trimmedCurrent ? `${prev.body.trimEnd()}\n${currentBody}` : prev.body;
+            if (trimmedCurrent) {
+              stableOnEdit(prev, merged, { notifyAgents: true });
+            }
+            stableOnRecall(message);
+            openLiveEditBlock(prev.messageId, { kind: "end" }, merged);
+            return true;
+          } : undefined}
+          onNavigateAdjacentBlock={message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
+            const target = findAdjacentCoEditable(message.messageId!, direction);
+            if (!target?.messageId) return false;
+            openLiveEditBlock(target.messageId, {
+              kind: "edge",
+              edge: direction === "up" ? "bottom" : "top",
+              goalX,
+            });
+            return true;
+          } : undefined}
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
         />
+        {isInsertingAfter && activeLiveInsert && message.messageId && (
+          <div
+            data-live-insert-slot={message.messageId}
+            className={cn(
+              compactLayout ? "px-4 py-1.5" : cn(MESSAGE_ROW_CLASS_NAME, "py-1.5"),
+            )}
+          >
+            <div className={MESSAGE_COLUMN_CLASS_NAME}>
+              <LiveBlockEditor
+                key={activeLiveInsert.draftId}
+                draftId={activeLiveInsert.draftId}
+                mode="insert"
+                afterBlockId={message.messageId}
+                initialBody=""
+                initialCaret={{ kind: "start" }}
+                placeholder="Write a paragraph, or @agent…"
+                mentionCandidates={composeContext?.mentionCandidates}
+                onUploadImage={composeContext?.uploadInlineImage}
+                onCommit={async (body, meta) => {
+                  await composeContext?.commitInlineBlock?.({
+                    body,
+                    afterMessageId: message.messageId,
+                    attachments: meta.attachments,
+                  });
+                  closeLiveInsert();
+                }}
+                onCancel={closeLiveInsert}
+                onMergeWithPrevious={(currentBody): boolean => {
+                  if (currentBody.trim().length > 0) return false;
+                  closeLiveInsert();
+                  if (isCoEditableRow && message.messageId) {
+                    openLiveEditBlock(message.messageId, { kind: "end" });
+                  }
+                  return true;
+                }}
+                onNavigateAdjacent={(direction, goalX): boolean => {
+                  const target = direction === "up"
+                    ? (isCoEditableRow ? message : findAdjacentCoEditable(message.messageId!, "up"))
+                    : findAdjacentCoEditable(message.messageId!, "down");
+                  if (!target?.messageId) return false;
+                  closeLiveInsert();
+                  openLiveEditBlock(target.messageId, {
+                    kind: "edge",
+                    edge: direction === "up" ? "bottom" : "top",
+                    goalX,
+                  });
+                  return true;
+                }}
+              />
+            </div>
+          </div>
+        )}
+        {!isInsertingAfter && isCoEditableRow && message.messageId && (
+          <BlockGapInsertTrigger
+            afterBlockId={message.messageId}
+            compactLayout={compactLayout}
+            onInsert={openLiveInsertAfter}
+          />
+        )}
+        {remoteInsertsAfter?.map((draft) => {
+          const presented = resolveRemoteDraftPresentation(draft);
+          return (
+            <RemoteLiveInsertBlock
+              key={`${draft.actor.id}:${draft.draftId}`}
+              draft={draft}
+              color={presented.color}
+              label={presented.label}
+              face={presented.face}
+              compactLayout={compactLayout}
+            />
+          );
+        })}
       </div>
       </div>
     );
@@ -2031,6 +2257,20 @@ export const MessageTimeline = memo(function MessageTimeline({
         style={openingFooterMinHeight !== undefined ? { minHeight: openingFooterMinHeight } : undefined}
       >
         <div ref={attachVirtuosoTailSlot} />
+        {remoteInsertDraftsMap.get(TAIL_INSERT_ANCHOR_KEY)?.map((draft) => {
+          const presented = resolveRemoteDraftPresentation(draft);
+          return (
+            <div key={`${draft.actor.id}:${draft.draftId}`} className={cn(!compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+              <RemoteLiveInsertBlock
+                draft={draft}
+                color={presented.color}
+                label={presented.label}
+                face={presented.face}
+                compactLayout={compactLayout}
+              />
+            </div>
+          );
+        })}
         {showDesktopTailTrigger && (
           <div
             data-testid="document-tail-trigger"
@@ -2047,7 +2287,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   }), [
     opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
     timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
-    showDesktopTailTrigger, stableOnOpenTailDraft,
+    showDesktopTailTrigger, stableOnOpenTailDraft, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
@@ -2265,6 +2505,7 @@ const MessageRow = memo(function MessageRow({
   contextOnly = false,
   initiallyExpanded = false,
   foldsDiscussionHead = false,
+  inPageMargin = false,
   compactLayout = false,
   inlineComposerConfig,
   onCloseInlineComposer,
@@ -2284,6 +2525,16 @@ const MessageRow = memo(function MessageRow({
   onHandleApprovalInSidePanel,
   turnContinued = false,
   prReviewStates,
+  liveEditActive = false,
+  liveEditCaret,
+  liveEditInitialBody,
+  liveEditSeed = 0,
+  remoteEditDraft,
+  onRequestLiveEdit,
+  onCancelLiveEdit,
+  onSplitAfterBlock,
+  onMergeBlockWithPrevious,
+  onNavigateAdjacentBlock,
   currentUserIdentityId,
   channel,
   token,
@@ -2331,6 +2582,7 @@ const MessageRow = memo(function MessageRow({
   contextOnly?: boolean;
   initiallyExpanded?: boolean;
   foldsDiscussionHead?: boolean;
+  inPageMargin?: boolean;
   compactLayout?: boolean;
   inlineComposerConfig?: {
     messageId: string;
@@ -2358,9 +2610,25 @@ const MessageRow = memo(function MessageRow({
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
+  liveEditActive?: boolean;
+  liveEditCaret?: LiveBlockCaretTarget;
+  liveEditInitialBody?: string;
+  liveEditSeed?: number;
+  remoteEditDraft?: {
+    readonly draft: LiveBlockDraftRecord;
+    readonly color: string;
+    readonly label: string;
+    readonly face: FaceOf;
+  };
+  onRequestLiveEdit?: (blockId: string, caret?: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+  onCancelLiveEdit?: (blockId?: string) => void;
+  onSplitAfterBlock?: (body: string) => void;
+  onMergeBlockWithPrevious?: (currentBody: string) => boolean;
+  onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
   const rowScopeRef = useMountScope("visit", "message-row");
+  const composeContext = useContext(DocumentComposeContext);
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
 
   // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
@@ -2372,8 +2640,6 @@ const MessageRow = memo(function MessageRow({
   const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(null);
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
   const [inlineReactionsOpen, setInlineReactionsOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [editingBody, setEditingBody] = useState(message.body);
   const [openAttachment, setOpenAttachment] = useState<ChannelAttachment | null>(null);
   const [, setAttachmentMediaRevision] = useState(0);
   const [rebornControlVisible, setRebornControlVisible] = useState(false);
@@ -2393,7 +2659,6 @@ const MessageRow = memo(function MessageRow({
   const attachmentMediaMountedRef = useRef(true);
   const actionsRef = useRef<HTMLDivElement | null>(null);
   const attachmentGridRef = useRef<HTMLDivElement | null>(null);
-  const editingTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageAvatarRef = useRef<HTMLDivElement | null>(null);
   const rebornToolbarRef = useRef<HTMLDivElement | null>(null);
   const cancelAvatarLongPressRef = useRef<(() => void) | null>(null);
@@ -2425,7 +2690,9 @@ const MessageRow = memo(function MessageRow({
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
   const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
   const writingBody = liveStream.text;
-  const messageBody = writing ? writingBody ?? "" : message.body;
+  const messageBody = writing
+    ? writingBody ?? ""
+    : (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : message.body);
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -2502,9 +2769,8 @@ const MessageRow = memo(function MessageRow({
   const recalled = Boolean(message.recalledAt);
   const isOutboundPending = contextOnly || writing || message.sendStatus === "pending" || message.sendStatus === "unconfirmed" || message.sendStatus === "failed";
   const unsentStatus = message.sendStatus === "unconfirmed" || message.sendStatus === "failed" ? message.sendStatus : undefined;
-  const canEditMessage = message.own && !recalled && !isOutboundPending && Boolean(message.messageId);
+  const canRecallMessage = Boolean(message.own && !recalled && !isOutboundPending && message.messageId);
   const sourceApplication = messageExternalAppSource(message.metadata);
-  const canSaveEdit = Boolean(editingBody.trim()) && editingBody.trim() !== message.body;
 
   const refreshAttachmentMedia = useCallback(() => {
     if (attachmentMediaMountedRef.current && mediaStore.active && !mediaStore.released) {
@@ -2603,12 +2869,6 @@ const MessageRow = memo(function MessageRow({
       }
     });
   }, [openAttachment, stableCopyAttachment]);
-
-  useEffect(() => {
-    if (!editing) return;
-    setEditingBody(message.body);
-    scheduleTextareaSelection(() => editingTextareaRef.current, message.body, { start: message.body.length, end: message.body.length });
-  }, [editing, message.body]);
 
   async function copyMessage() {
     await copyTextToClipboard(messageCopyText(message));
@@ -2710,13 +2970,12 @@ const MessageRow = memo(function MessageRow({
     } catch { /* row-level unavailable state remains visible */ }
   }
 
-  const requestEdit = () => { setActionsOpen(false); setEditingBody(message.body); setEditing(true); };
-  const cancelEdit = () => { setEditing(false); setEditingBody(message.body); };
-  const saveEdit = () => {
-    const trimmed = editingBody.trim();
-    if (!trimmed || trimmed === message.body) return;
-    onEdit(message, trimmed);
-    setEditing(false);
+  const requestEdit = () => {
+    setActionsOpen(false);
+    if (message.messageId) onRequestLiveEdit?.(message.messageId, { kind: "end" });
+  };
+  const cancelEdit = () => {
+    onCancelLiveEdit?.(message.messageId);
   };
   const requestReply = () => { setActionsOpen(false); onReply(message); };
   const openThread = () => { setActionsOpen(false); onOpenThread(message); };
@@ -2725,16 +2984,16 @@ const MessageRow = memo(function MessageRow({
   const goalCommand = useMemo(() => parseGoalCommandStatement(message.body), [message.body]);
   const reportHumanCursor = useReportHumanWorkingCursor();
   useEffect(() => {
-    if (!message.messageId || (!editing && !inlineComposerOpen)) return;
+    if (!message.messageId || (!liveEditActive && !inlineComposerOpen)) return;
     reportHumanCursor({ blockId: message.messageId, verb: "editing" });
-  }, [editing, inlineComposerOpen, message.messageId, reportHumanCursor]);
+  }, [liveEditActive, inlineComposerOpen, message.messageId, reportHumanCursor]);
 
   function handleRowClick(event: ReactMouseEvent<HTMLDivElement>) {
     if (message.messageId && !recalled && !isOutboundPending) {
-      reportHumanCursor({ blockId: message.messageId, verb: editing || inlineComposerOpen ? "editing" : "reading" });
+      reportHumanCursor({ blockId: message.messageId, verb: liveEditActive || inlineComposerOpen ? "editing" : "reading" });
     }
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (compactLayout || recalled || isOutboundPending || editing || hasHover || isMessageActionBypassTarget(event.target)) return;
+    if (compactLayout || recalled || isOutboundPending || liveEditActive || hasHover || isMessageActionBypassTarget(event.target)) return;
     if (event.target instanceof Element && event.target.closest("[data-mobile-inline-actions='true'], summary, label, img, video")) return;
     if (window.getSelection()?.isCollapsed === false) return;
     setActionsOpen((o) => !o);
@@ -2744,7 +3003,7 @@ const MessageRow = memo(function MessageRow({
      link, media or a field keeps the browser's own menu, and so does a second right-click on an open menu. */
   function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (!hasHover || recalled || isOutboundPending || editing || liveWork || contextMenu) return;
+    if (!hasHover || recalled || isOutboundPending || liveEditActive || liveWork || contextMenu) return;
     if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [contenteditable='true']")) return;
     if (window.getSelection()?.isCollapsed === false) return;
     event.preventDefault();
@@ -3030,6 +3289,39 @@ const MessageRow = memo(function MessageRow({
     </div>
   ) : baseCardBody;
   const hasCardBody = cardBody !== null || Boolean(message.isEvent);
+  const canCoEditBlock = Boolean(
+    isJoined
+    && !inPageMargin
+    && !recalled
+    && !isOutboundPending
+    && !hasCardBody
+    && !liveWork
+    && !workActivity
+    && !message.isEvent
+    && !message.githubSlip
+    && !goalCommand
+    && message.senderKind !== "system"
+    && message.senderKind !== "app"
+    && message.messageId,
+  );
+  const editing = Boolean(liveEditActive && canCoEditBlock);
+  const canEditMessage = canCoEditBlock;
+
+  const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
+    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
+    if (compactLayout || !hasHover || isCoarsePointerDevice()) return;
+    if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) return;
+    onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
+  };
+  const handleProseDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!canCoEditBlock || editing || !message.messageId) return;
+    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
+    if (!compactLayout && hasHover && !isCoarsePointerDevice()) return;
+    if (isInlineEditBypassTarget(event.target)) return;
+    setActionsOpen(false);
+    onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
+  };
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
   const renderProgramText = useCallback(
@@ -3050,10 +3342,25 @@ const MessageRow = memo(function MessageRow({
     readonly liveInstanceId?: string;
     readonly persistedWorkStartedAt?: string;
     readonly face?: FaceOf;
+    readonly caretOffset?: number;
     readonly selectionStart?: number;
     readonly selectionEnd?: number;
   } | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
+    if (remoteEditDraft) {
+      const d = remoteEditDraft.draft;
+      const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
+      return {
+        actorId: d.actor.id,
+        color: remoteEditDraft.color,
+        actorKind: "user",
+        label: remoteEditDraft.label,
+        statusText: "正在改",
+        face: remoteEditDraft.face,
+        caretOffset: d.caretOffset,
+        ...(hasSel ? { selectionStart: d.selectionStart, selectionEnd: d.selectionEnd } : {}),
+      };
+    }
     if (workingCursor?.showCaret) {
       return {
         actorId: workingCursor.actorId,
@@ -3087,7 +3394,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [recalled, editing, hasCardBody, workingCursor, writing, liveWork, message.senderKind, message.senderInstanceId, message.senderId, message.author, message.face]);
+  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, writing, liveWork, message.senderKind, message.senderInstanceId, message.senderId, message.author, message.face]);
 
   const baselineBodyRef = useRef<string | undefined>(undefined);
   const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
@@ -3170,9 +3477,11 @@ const MessageRow = memo(function MessageRow({
         persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
         typing: writing && liveStream.advancing,
-        ...(activeEditRange && activeEditRange.end < displayBody.length
-          ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
-          : {}),
+        ...(typeof activeInlineCursor.caretOffset === "number"
+          ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
+          : activeEditRange && activeEditRange.end < displayBody.length
+            ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
+            : {}),
         ...(typeof activeInlineCursor.selectionStart === "number" && typeof activeInlineCursor.selectionEnd === "number"
           ? { selectionStart: activeInlineCursor.selectionStart, selectionEnd: activeInlineCursor.selectionEnd }
           : {}),
@@ -3384,7 +3693,7 @@ const MessageRow = memo(function MessageRow({
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
-          onRecall={canEditMessage ? () => onRecall(message) : undefined} />
+          onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
       )}
       {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
         <BlockAuthorGutter
@@ -3408,27 +3717,43 @@ const MessageRow = memo(function MessageRow({
         )}
         {recalled ? (
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
-        ) : editing ? (
-          <form className="mt-1 max-w-3xl" onSubmit={(e) => { e.preventDefault(); saveEdit(); }}>
-            <Textarea ref={editingTextareaRef} value={editingBody} onChange={(e) => setEditingBody(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") { e.preventDefault(); cancelEdit(); }
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); saveEdit(); }
-              }}
-              className="min-h-24 resize-y text-sm" aria-label="Edit message body" />
-            <div className="mt-2 flex items-center gap-2">
-              <button type="submit" disabled={!canSaveEdit}
-                className="inline-flex h-8 items-center gap-1.5 rounded bg-primary px-2.5 text-xs font-bold text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60">
-                <Check className="size-3.5" /> Save
-              </button>
-              <button type="button" onClick={cancelEdit}
-                className="inline-flex h-8 items-center gap-1.5 rounded px-2.5 text-xs font-bold text-muted-foreground transition hover:bg-muted hover:text-foreground">
-                <X className="size-3.5" /> Cancel
-              </button>
-            </div>
-          </form>
+        ) : editing && message.messageId ? (
+          <LiveBlockEditor
+            key={`${message.messageId}:${liveEditSeed}`}
+            draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
+            mode="edit"
+            blockId={message.messageId}
+            initialBody={liveEditInitialBody ?? message.body}
+            initialCaret={liveEditCaret}
+            mentionCandidates={composeContext?.mentionCandidates}
+            onUploadImage={composeContext?.uploadInlineImage}
+            onCommit={(body, meta) => {
+              const trimmed = body.trim();
+              if (trimmed && trimmed !== (liveEditInitialBody ?? message.body)) {
+                onEdit(message, trimmed, { notifyAgents: meta.notifyAgents });
+              }
+              if (meta.reason !== "pause" && meta.reason !== "navigate") {
+                onCancelLiveEdit?.(message.messageId);
+              }
+            }}
+            onCancel={cancelEdit}
+            onSplitAfter={onSplitAfterBlock}
+            onMergeWithPrevious={onMergeBlockWithPrevious}
+            onNavigateAdjacent={onNavigateAdjacentBlock
+              ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
+              : undefined}
+          />
         ) : (
-          <div className={cn("relative", unsentStatus && "app-message-unsent-body opacity-50")}>
+          <div
+            onClick={handleProseClick}
+            onDoubleClick={handleProseDoubleClick}
+            data-coeditable-block={canCoEditBlock ? "true" : undefined}
+            className={cn(
+              "relative",
+              canCoEditBlock && !compactLayout && "[@media(hover:hover)]:cursor-text",
+              unsentStatus && "app-message-unsent-body opacity-50",
+            )}
+          >
             {message.documentProvenance && (
               <DocumentProvenanceBar provenance={message.documentProvenance} onJump={onJumpToMessage} />
             )}
@@ -3545,6 +3870,8 @@ const MessageRow = memo(function MessageRow({
               }] : []),
               ...(canEditMessage && !editing ? [
                 { key: "edit", icon: Pencil, label: "Edit", onSelect: requestEdit },
+              ] : []),
+              ...(canRecallMessage && !editing ? [
                 { key: "recall", icon: Trash2, label: "Recall", destructive: true, confirm: true, onSelect: () => { setActionsOpen(false); onRecall(message); } },
               ] : []),
             ]}>
