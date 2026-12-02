@@ -665,6 +665,10 @@ export type MessageRowProps = {
   onReact: (message: TimelineItem, emoji: string) => void;
   onEdit: (message: TimelineItem, body: string) => void;
   onRecall: (message: TimelineItem) => void;
+  onUndoBlock?: (
+    message: TimelineItem,
+    options?: { targetRevision?: number; expectedEntityVersion?: number },
+  ) => Promise<void>;
   onUnsentAction: (message: TimelineItem, action: UnsentMessageAction) => void;
   onReply: (message: TimelineItem) => void;
   onOpenThread: (message: TimelineItem) => void;

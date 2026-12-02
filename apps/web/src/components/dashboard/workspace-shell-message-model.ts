@@ -18,6 +18,7 @@ import type {
   ChannelAttachment,
   ChannelMessage,
   ChannelReaction,
+  MessageSender,
   ObservabilityEvent,
   QuestionnaireState,
   SerializedAgentInstance,
@@ -251,6 +252,7 @@ export type TimelineItem = {
   threadReplyParticipants?: ThreadReplyParticipant[];
   threadReplies?: ThreadReplyPreview[];
   editedAt?: string;
+  editedBy?: MessageSender;
   recalledAt?: string;
   sentAt: string;
   /** Whose face the row is drawn with: its sender's, built once from the message (protocol faces.ts). */

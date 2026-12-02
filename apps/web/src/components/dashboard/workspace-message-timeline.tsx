@@ -24,6 +24,7 @@ import {
   firstMessageDecisionWindow,
   harnessLaunchOption,
   harnessSignedOutNoticeOf,
+  isActiveWorkingPresenceVerb,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
   messageExternalAppSource,
@@ -184,8 +185,12 @@ import {
   assignWorkingCursorColors,
   buildOffscreenActivityItems,
   collaborativeInkRange,
+  formatWorkingCursorAction,
   isCursorOnOwnWorkRow,
   isOpaqueWorkingActorId,
+  latestPersistedWorkStepLabel,
+  mergeFoldedWorkingCursors,
+  resolveFoldedLiveWorkPresence,
   resolveWorkingCursorColor,
   workingCursorBlockPresentation,
   type OffscreenActivityItem,
@@ -238,6 +243,7 @@ import {
   type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
+import { AgentBlockEditDiff } from "./agent-block-edit-diff";
 import { beginTimelineSendRise, isJustSentRow, playSentRowEntrance } from "./timeline-send-rise";
 import {
   attachmentCopyLabel,
@@ -413,6 +419,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onReact,
   onEdit,
   onRecall,
+  onUndoBlock,
   onUnsentAction,
   onReply,
   onWriteHere,
@@ -485,7 +492,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onFocusTailComposer?: () => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
-  "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
+  "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink" | "onJumpToMessage"
 >) {
   const channel = useChannelForComposer(catalogChannel);
@@ -729,6 +736,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnReact = useStableCallback(onReact);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
+  const stableOnUndoBlock = useStableCallback(async (
+    message: TimelineItem,
+    options?: { targetRevision?: number; expectedEntityVersion?: number },
+  ) => {
+    if (onUndoBlock) await onUndoBlock(message, options);
+  });
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
   const stableOnReply = useStableCallback(onReply);
   const stableOnOpenThread = useStableCallback(onOpenThread);
@@ -921,8 +934,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   const {
     rows,
     liveWorkByInstanceId,
+    persistedWorkStartedAtByInstance,
     attachedLiveCursorsByBlock,
-    attachedLivePresenceRecords,
+    foldedPresenceByAgent,
+    noStaticActionAgentIds,
   } = useMemo(() => {
     const baseRows = buildConversationRows(
       timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
@@ -956,10 +971,18 @@ export const MessageTimeline = memo(function MessageTimeline({
         if (record.actor.kind === "agent") activeProseBlockByAgent.set(record.actor.id, blockId);
       }
     }
+    const activeCursorByAgent = new Map<string, (typeof workingCursors)[number]>();
+    for (const record of workingCursors) {
+      if (record.actor.kind === "agent" && isActiveWorkingPresenceVerb(record.verb)) {
+        activeCursorByAgent.set(record.actor.id, record);
+      }
+    }
 
     const liveWorkMap = new Map<string, FoldedLiveWorkEntry>();
+    const persistedStartedAtMap = new Map<string, string>();
     const attachedByBlock = new Map<string, InlineRowCursorDescriptor[]>();
-    const syntheticPresence: (typeof workingCursors)[number][] = [];
+    const foldedPresenceMap = new Map<string, (typeof workingCursors)[number]>();
+    const noStaticActionAgents = new Set<string>();
     const visibleRows: TimelineItem[] = [];
 
     for (const row of foldedRows) {
@@ -990,6 +1013,9 @@ export const MessageTimeline = memo(function MessageTimeline({
         ...(persistedWork ? { persistedWork } : {}),
         ...(row.messageId ? { workMessageId: row.messageId } : {}),
       });
+      if (persistedWork?.startedAt) {
+        persistedStartedAtMap.set(instId, persistedWork.startedAt);
+      }
 
       // If working_presence already places this Agent's active cursor on a prose block,
       // live progress feeds directly into that solid-color cursor — omit the standalone work row.
@@ -1001,7 +1027,24 @@ export const MessageTimeline = memo(function MessageTimeline({
         ? candidateAnchorId
         : undefined;
       const targetBlockId = replyAnchor ?? latestProseByAgent.get(instId);
+      const parsedSince = persistedWork ? Date.parse(persistedWork.startedAt) : Date.parse(row.sentAt);
+      const safeSince = Number.isFinite(parsedSince) ? parsedSince : Date.now();
+      const latestStep = persistedWork?.steps?.[persistedWork.steps.length - 1];
       if (targetBlockId) {
+        const resolved = resolveFoldedLiveWorkPresence({
+          instanceId: instId,
+          label,
+          targetBlockId,
+          since: safeSince,
+          existing: activeCursorByAgent.get(instId),
+          waiting: inst?.runtimeState?.waiting,
+          latestStep,
+        });
+        foldedPresenceMap.set(instId, resolved.record);
+        if (!resolved.hasConcreteAction) noStaticActionAgents.add(instId);
+        const fallbackVerbText = resolved.hasConcreteAction
+          ? formatWorkingCursorAction(resolved.record, viewerUserId)
+          : undefined;
         const list = attachedByBlock.get(targetBlockId) ?? [];
         if (!list.some((item) => item.actorId === instId)) {
           list.push({
@@ -1009,7 +1052,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             color,
             actorKind: "agent",
             label,
-            verbText: "Working",
+            ...(fallbackVerbText ? { verbText: fallbackVerbText } : {}),
             liveInstanceId: instId,
             ...(persistedWork?.startedAt ? { persistedWorkStartedAt: persistedWork.startedAt } : {}),
             face,
@@ -1017,17 +1060,22 @@ export const MessageTimeline = memo(function MessageTimeline({
           });
           attachedByBlock.set(targetBlockId, list);
         }
-        const parsedSince = persistedWork ? Date.parse(persistedWork.startedAt) : Date.parse(row.sentAt);
-        syntheticPresence.push({
-          actor: { kind: "agent", id: instId, name: label },
-          verb: "working",
-          blockId: targetBlockId,
-          since: Number.isFinite(parsedSince) ? parsedSince : Date.now(),
-        });
         continue;
       }
       // Fallback when the Agent has no prose block in this channel yet: keep the row
       // so MessageRow renders a single clean solid-color cursor (zero LiveWorkFold).
+      if (!activeCursorByAgent.has(instId)) {
+        const resolved = resolveFoldedLiveWorkPresence({
+          instanceId: instId,
+          label,
+          targetBlockId: row.messageId || row.id,
+          since: safeSince,
+          waiting: inst?.runtimeState?.waiting,
+          latestStep,
+        });
+        foldedPresenceMap.set(instId, resolved.record);
+        if (!resolved.hasConcreteAction) noStaticActionAgents.add(instId);
+      }
       visibleRows.push(row);
     }
 
@@ -1039,8 +1087,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     return {
       rows: sharedRows,
       liveWorkByInstanceId: liveWorkMap,
+      persistedWorkStartedAtByInstance: persistedStartedAtMap,
       attachedLiveCursorsByBlock: attachedByBlock,
-      attachedLivePresenceRecords: syntheticPresence,
+      foldedPresenceByAgent: foldedPresenceMap,
+      noStaticActionAgentIds: noStaticActionAgents,
     };
   }, [
     timeline,
@@ -1055,6 +1105,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     activeCursorsByBlock,
     cursorDirectory,
     workingCursorColors,
+    viewerUserId,
   ]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
@@ -1171,8 +1222,13 @@ export const MessageTimeline = memo(function MessageTimeline({
     jumpStartRef.current = null;
     arrivalsRef.current = { at: new Map() };
     clearOpenedPassage();
+    readingAnchor.setReadingMode(false);
     readingAnchor.release();
   }, [channel?.id, readingAnchor]);
+
+  useLayoutEffect(() => {
+    readingAnchor.setReadingMode(!opening && !settling && !wasNearBottomRef.current);
+  }, [opening, readingAnchor, settling]);
 
   // When the bottom dock appears or changes height (e.g. a Pending approval bar
   // opens or closes), the scrollport clientHeight shrinks/grows. If the reader was
@@ -1270,6 +1326,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   useLayoutEffect(() => {
     previousTimelineRef.current = { channelId: channel?.id, itemIds: rows.map((m) => m.id) };
     readingAnchor.apply(rows);
+    readingAnchor.reconcile();
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
   }, [channel?.id, nextTimelineFirstItemIndex, readingAnchor, rows, timelineFirstItemIndex]);
 
@@ -1326,6 +1383,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
     currentUserIdentityId, token, mediaStore, isJoined,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
+    onUndoBlock: onUndoBlock ? stableOnUndoBlock : undefined,
     onUnsentAction: stableOnUnsentAction, onReply: stableOnReply, onOpenThread: stableOnOpenThread,
     onMentionSender: stableOnMentionSender, onRebornSender: stableOnRebornSender,
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
@@ -1333,7 +1391,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onJumpToMessage: stableOnJumpToMessage,
   }), [
     retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
-    stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnReply, stableOnOpenThread,
+    stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnReply, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
   ]);
@@ -1446,8 +1504,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     },
   );
   const effectiveWorkingCursors = useMemo(
-    () => (attachedLivePresenceRecords.length > 0 ? [...workingCursors, ...attachedLivePresenceRecords] : workingCursors),
-    [workingCursors, attachedLivePresenceRecords],
+    () => mergeFoldedWorkingCursors(workingCursors, foldedPresenceByAgent),
+    [workingCursors, foldedPresenceByAgent],
   );
   const cursorPartition = useWorkingCursorViewportPartition(
     timelineScrollRoot,
@@ -1494,6 +1552,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       viewerUserId,
       actorColors: workingCursorColors,
       railPositions: cursorPartition.railPositions,
+      persistedWorkStartedAtByInstance,
+      noStaticActionAgentIds,
       resolveActor: resolveOffscreenActor,
     });
     if (!humanAboveTarget) return items;
@@ -1530,6 +1590,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     cursorPartition.above,
     cursorPartition.railPositions,
     humanAboveTarget,
+    noStaticActionAgentIds,
+    persistedWorkStartedAtByInstance,
     recentOffscreenUpdates,
     viewerUserId,
     workingCursorColors,
@@ -1543,9 +1605,20 @@ export const MessageTimeline = memo(function MessageTimeline({
       viewerUserId,
       actorColors: workingCursorColors,
       railPositions: cursorPartition.railPositions,
+      persistedWorkStartedAtByInstance,
+      noStaticActionAgentIds,
       resolveActor: resolveOffscreenActor,
     }),
-    [cursorPartition.below, cursorPartition.railPositions, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor],
+    [
+      cursorPartition.below,
+      cursorPartition.railPositions,
+      noStaticActionAgentIds,
+      persistedWorkStartedAtByInstance,
+      recentOffscreenUpdates,
+      viewerUserId,
+      workingCursorColors,
+      resolveOffscreenActor,
+    ],
   );
   const visibleCursorsForRow = useCallback((row: TimelineItem) => {
     const key = row.messageId || row.id;
@@ -1955,15 +2028,17 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onTouchMove={handleTimelineScrollStart}
                 onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
                 onScroll={(event) => {
+                  readingAnchor.reconcile();
                   const scrollTop = event.currentTarget.scrollTop;
                   const nearBottom = isTimelineNearBottom(event.currentTarget);
                   wasNearBottomRef.current = nearBottom;
+                  readingAnchor.setReadingMode(!opening && !settling && !nearBottom);
                   stableOnScrollPositionChange(nearBottom, scrollTop);
                   if (scrollTop <= 240) requestOlderHistoryIfEligible();
                 }}
                 style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
                 className={cn(
-                  "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card",
+                  "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card [overflow-anchor:none]",
                   hasWorkDock && "app-message-timeline-work-dock-offset",
                   compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
@@ -1989,7 +2064,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <TimelineOpeningTail
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
                     header={timelineHeader}
-                    footer={tailDraftHost ? <div ref={attachOpeningTailSlot} /> : undefined}
+                    footer={
+                      tailDraftHost || showDesktopTailTrigger ? (
+                        <>
+                          {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
+                          {showDesktopTailTrigger ? <div aria-hidden="true" className="min-h-24 w-full" /> : null}
+                        </>
+                      ) : undefined
+                    }
                     footerClassName={timelineFooterClassName}
                     onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
                   >
@@ -2129,6 +2211,7 @@ const MessageRow = memo(function MessageRow({
   onReact,
   onEdit,
   onRecall,
+  onUndoBlock,
   onUnsentAction,
   onReply,
   onOpenThread,
@@ -2806,6 +2889,7 @@ const MessageRow = memo(function MessageRow({
       id: liveWorkInstanceId,
       name: message.author,
     });
+    const liveWorkStepStatus = latestPersistedWorkStepLabel(workActivity?.steps);
     baseCardBody = workActivity && !persistedLive ? (
       <WorkActivityFold activity={workActivity} who={who} />
     ) : (
@@ -2814,7 +2898,7 @@ const MessageRow = memo(function MessageRow({
           color={liveWorkColor}
           actorKind="agent"
           label={message.author}
-          statusText="Working"
+          statusText={liveWorkStepStatus}
           liveInstanceId={liveWorkInstanceId}
           persistedWorkStartedAt={workActivity?.startedAt}
           live
@@ -2825,7 +2909,7 @@ const MessageRow = memo(function MessageRow({
                     actorKind: "agent",
                     actorId: liveWorkInstanceId,
                     label: message.author,
-                    statusText: "Working",
+                    ...(liveWorkStepStatus ? { statusText: liveWorkStepStatus } : {}),
                     face: message.face,
                     color: liveWorkColor,
                     ...(workActivity ? { persistedWork: workActivity } : {}),
@@ -3252,6 +3336,17 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
+        {!recalled && !editing && !writing && !isOutboundPending && message.senderKind === "user" && message.editedAt && message.editedBy?.kind === "agent" && message.messageId && channel && (
+          <AgentBlockEditDiff
+            channelId={channel.id}
+            messageId={message.messageId}
+            currentBody={message.body}
+            editedBy={message.editedBy}
+            token={token}
+            canUndo={Boolean(isJoined)}
+            onUndo={onUndoBlock ? (options) => onUndoBlock(message, options) : undefined}
+          />
+        )}
         {!recalled && collapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">

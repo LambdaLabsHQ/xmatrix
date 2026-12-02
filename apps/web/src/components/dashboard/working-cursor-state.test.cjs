@@ -17,9 +17,12 @@ const {
   isOffscreenNotablePresence,
   isOpaqueWorkingActorId,
   isWorkingCursorWaitingOnViewer,
+  latestPersistedWorkStepLabel,
+  mergeFoldedWorkingCursors,
   NO_WORKING_CURSORS,
   partitionWorkingCursorsByViewport,
   pruneExpiredHumanWorkingPresence,
+  resolveFoldedLiveWorkPresence,
   resolveWorkingActorDisplayName,
   workingCursorBlockPresentation,
 } = require("./working-cursor-state.ts");
@@ -447,4 +450,77 @@ test("cursor presentation resolves agentName:instance, includes verbText, uses v
   const unresolved = workingCursorBlockPresentation([poisonedNameRecord], "user-me");
   assert.equal(unresolved?.actorName, "Agent");
   assert.ok(!unresolved?.text.includes("d2efd7ec"));
+});
+
+test("resolveFoldedLiveWorkPresence preserves live tool/waiting/step detail and never fabricates generic '在干活'", () => {
+  // 1. Existing live working_presence on folded work row is remapped to the host prose block intact.
+  const existingTool = {
+    actor: { kind: "agent", id: "inst-1", name: "antigravity:1" },
+    blockId: "work-row-1",
+    verb: "tool",
+    object: "Bash · pnpm test",
+    since: 10_000,
+  };
+  const remapped = resolveFoldedLiveWorkPresence({
+    instanceId: "inst-1",
+    label: "antigravity:1",
+    targetBlockId: "prose-1",
+    since: 12_000,
+    existing: existingTool,
+  });
+  assert.equal(remapped.hasConcreteAction, true);
+  assert.equal(remapped.record.blockId, "prose-1");
+  assert.equal(remapped.record.verb, "tool");
+  assert.equal(remapped.record.object, "Bash · pnpm test");
+  assert.equal(formatWorkingCursorAction(remapped.record), "Bash · pnpm test");
+
+  // 2. Replacing dangling folded-work records avoids duplicate presence entries for the same actor.
+  const otherAgent = {
+    actor: { kind: "agent", id: "inst-2", name: "claude:2" },
+    blockId: "prose-2",
+    verb: "editing",
+    since: 11_000,
+  };
+  const merged = mergeFoldedWorkingCursors([existingTool, otherAgent], new Map([["inst-1", remapped.record]]));
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].blockId, "prose-1");
+  assert.equal(merged[1].blockId, "prose-2");
+
+  // 3. Without live presence yet, persisted work steps populate a concrete tool action instead of "在干活".
+  const fromPersistedStep = resolveFoldedLiveWorkPresence({
+    instanceId: "inst-3",
+    label: "antigravity:1",
+    targetBlockId: "prose-3",
+    since: 20_000,
+    latestStep: { tool: "Edit", detail: "apps/web/src/components/dashboard/working-cursor-row.tsx" },
+  });
+  assert.equal(fromPersistedStep.hasConcreteAction, true);
+  assert.equal(formatWorkingCursorAction(fromPersistedStep.record), "Edit · apps/web/src/components/dashboard/working-cursor-row.tsx");
+  assert.equal(latestPersistedWorkStepLabel([{ tool: "Read" }, { tool: "Bash", detail: "git diff" }]), "Bash · git diff");
+
+  // 4. Empty persisted work with no live frame suppresses static fallback action so LiveAgentCursorStatus owns display.
+  const emptyWork = resolveFoldedLiveWorkPresence({
+    instanceId: "inst-4",
+    label: "antigravity:1",
+    targetBlockId: "prose-4",
+    since: 30_000,
+  });
+  assert.equal(emptyWork.hasConcreteAction, false);
+  const items = buildOffscreenActivityItems({
+    records: [remapped.record, emptyWork.record],
+    direction: "above",
+    persistedWorkStartedAtByInstance: new Map([["inst-4", "2026-12-02T17:50:00Z"]]),
+    noStaticActionAgentIds: new Set(["inst-4"]),
+    resolveActor: (actor) => ({
+      name: actor.name || actor.id,
+      face: { kind: "agent", id: actor.id, name: actor.name || actor.id },
+    }),
+  });
+  const byId = new Map(items.map((item) => [item.actorId, item]));
+  assert.equal(byId.get("inst-1")?.liveInstanceId, "inst-1");
+  assert.equal(byId.get("inst-1")?.action, "Bash · pnpm test");
+  assert.equal(byId.get("inst-4")?.liveInstanceId, "inst-4");
+  assert.equal(byId.get("inst-4")?.action, "");
+  assert.equal(byId.get("inst-4")?.persistedWorkStartedAt, "2026-12-02T17:50:00Z");
+  assert.ok(!items.some((item) => item.action.includes("在干活")));
 });

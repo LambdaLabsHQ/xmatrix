@@ -309,3 +309,54 @@ test("a finger on the timeline holds the page until it lifts and the scroll stop
   view.clock.advance(2_250);
   assert.equal(await settled(view.rest), true);
 });
+
+test("continuous reading mode compensates repeated multi-block growth above the viewport to 0px drift", () => {
+  const view = timeline();
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Three separate blocks above grow across streaming / in-place edit frames.
+  view.growAbove(64);
+  view.resize();
+  assert.equal(view.textTop(), 100);
+
+  view.growAbove(128);
+  view.anchor.reconcile();
+  assert.equal(view.textTop(), 100);
+
+  view.growAbove(45.5);
+  view.resize();
+  assert.equal(view.textTop(), 100);
+
+  view.anchor.setReadingMode(false);
+  assert.equal(view.active(), false);
+});
+
+test("continuous reading mode follows intentional user scrolling without fighting back", () => {
+  const view = timeline();
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Reader scrolls down 40px: anchor moves to top=60 and holds there for subsequent growth above.
+  view.scrollBy(40, { input: true });
+  assert.equal(view.textTop(), 60);
+
+  view.growAbove(110);
+  view.resize();
+  assert.equal(view.textTop(), 60);
+});
+
+test("continuous reading mode never writes scrollTop during active iPhone touch scroll", () => {
+  const view = timeline({ userAgent: IPHONE });
+  view.anchor.setReadingMode(true);
+  view.scrollBy(20, { input: true });
+  view.growAbove(80);
+  view.resize();
+  // Still inside active touch input window: no mid-flick write on iPhone WebKit.
+  assert.equal(view.textTop(), 160);
+  // Once touch window settles, subsequent growth compensates normally.
+  view.advance(250);
+  view.growAbove(50);
+  view.resize();
+  assert.equal(view.textTop(), 80);
+});

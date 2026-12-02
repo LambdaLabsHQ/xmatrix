@@ -323,14 +323,20 @@ export async function channelBlockUndo(
   return withPostgresMessageRequestScope(env, async (scope) => {
     const result = await postgresBlockUndo(env, input, scope);
     const { restoredMessage, fanoutSpaceId, ...receipt } = result;
-    if (restoredMessage && typeof restoredMessage === "object" && !Array.isArray(restoredMessage)) {
-      const restored = restoredMessage as Record<string, unknown>;
+    const restored =
+      restoredMessage && typeof restoredMessage === "object" && !Array.isArray(restoredMessage)
+        ? (restoredMessage as Record<string, unknown>)
+        : undefined;
+    if (restored) {
       await broadcastMessageUpdateFrames(
         env, channelId, [restored], "Block undo", scope,
       );
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored);
     }
-    return receipt;
+    return {
+      ...receipt,
+      ...(restored ? { message: restored } : {}),
+    };
   });
 }
 
