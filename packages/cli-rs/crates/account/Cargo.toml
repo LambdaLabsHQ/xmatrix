@@ -17,3 +17,4 @@ xmatrix-cli-update = { path = "../update" }
 
 [dev-dependencies]
 rustls = { workspace = true, features = ["ring", "std"] }
+xmatrix-test-support = { path = "../test-support" }

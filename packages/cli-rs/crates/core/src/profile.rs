@@ -1056,18 +1056,18 @@ fn unix_now_string() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xmatrix_test_support::TempDir;
 
-    fn store(name: &str) -> (PathBuf, ProfileStore) {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-profile-{name}-{}", uuid::Uuid::new_v4()));
-        let store = ProfileStore::new(InstallationRoot::new(root.clone()));
+    fn store(name: &str) -> (TempDir, ProfileStore) {
+        let root = TempDir::new(&format!("profile-{name}"));
+        let store = ProfileStore::new(InstallationRoot::new(root.to_path_buf()));
         (root, store)
     }
 
     fn disabled_profile_fixture(
         name: &str,
         profile_name: &str,
-    ) -> (PathBuf, ProfileStore, ProfileRegistry, ProfileContext) {
+    ) -> (TempDir, ProfileStore, ProfileRegistry, ProfileContext) {
         let (root, store) = store(name);
         let initial = store.load_or_bootstrap().unwrap();
         let created = store
@@ -1097,10 +1097,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn assert_empty_outside_and_cleanup(root: &Path, outside: &Path) {
+    fn assert_empty_outside(outside: &Path) {
         assert!(std::fs::read_dir(outside).unwrap().next().is_none());
-        let _ = std::fs::remove_dir_all(root);
-        let _ = std::fs::remove_dir_all(outside);
     }
 
     #[test]
@@ -1116,13 +1114,12 @@ mod tests {
         assert_eq!(context.name, "production");
         assert_eq!(context.hub_origin, DEFAULT_HUB_URL);
         assert_eq!(context.state_kind, ProfileStateKind::LegacyRoot);
-        assert_eq!(context.state_root.as_path(), root);
-        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(context.state_root.as_path(), root.path());
     }
 
     #[test]
     fn mutations_use_revision_cas_and_rename_keeps_the_id() {
-        let (root, store) = store("cas");
+        let (_root, store) = store("cas");
         let initial = store.load_or_bootstrap().unwrap();
         let created = store
             .create(initial.revision, "isolated", "https://example.com/", true)
@@ -1149,12 +1146,11 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("changed concurrently"), "{error}");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn default_and_enabled_invariants_fail_closed() {
-        let (root, store) = store("default-guards");
+        let (_root, store) = store("default-guards");
         let registry = store.load_or_bootstrap().unwrap();
         assert!(
             store
@@ -1163,7 +1159,6 @@ mod tests {
                 .to_string()
                 .contains("default profile")
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1193,7 +1188,6 @@ mod tests {
             std::fs::read_to_string(root.join("profiles.json")).unwrap(),
             "not json"
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1209,7 +1203,6 @@ mod tests {
             std::fs::read_to_string(root.join("config.json")).unwrap(),
             "not json"
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1231,12 +1224,11 @@ mod tests {
                 ))
                 .is_file()
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn remove_refuses_nonempty_run_recovery_evidence() {
-        let (root, store, created, context) = disabled_profile_fixture("remove-live", "busy");
+        let (_root, store, created, context) = disabled_profile_fixture("remove-live", "busy");
         std::fs::create_dir_all(context.state_root.as_path()).unwrap();
         std::fs::write(
             context.state_root.join("daemon-run-registry.json"),
@@ -1246,12 +1238,11 @@ mod tests {
 
         let error = store.remove(created.revision, "busy").unwrap_err();
         assert!(error.to_string().contains("recovery evidence"));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn remove_refuses_run_recovery_sidecars() {
-        let (root, store, created, context) = disabled_profile_fixture("remove-sidecar", "busy");
+        let (_root, store, created, context) = disabled_profile_fixture("remove-sidecar", "busy");
         std::fs::create_dir_all(context.state_root.join("runs")).unwrap();
         std::fs::write(
             context.state_root.join("runs/run-1.registry.json"),
@@ -1261,7 +1252,6 @@ mod tests {
 
         let error = store.remove(created.revision, "busy").unwrap_err();
         assert!(error.to_string().contains("recovery sidecar"));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1276,7 +1266,6 @@ mod tests {
         let error = store.remove(created.revision, "busy").unwrap_err();
         assert!(error.to_string().contains("Stop the local daemon"));
         FileExt::unlock(&daemon_lock).unwrap();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1285,7 +1274,7 @@ mod tests {
             disabled_profile_fixture("remove-disabled-live-host", "retired");
         let daemon_lock = lock_test_daemon(&root);
         let generation = "00000000-0000-0000-0000-000000000099".to_string();
-        let installation = InstallationRoot::new(root.clone());
+        let installation = InstallationRoot::new(root.to_path_buf());
         crate::daemon_host::persist_control_state(
             &installation,
             &crate::daemon_host::DaemonHostControlState {
@@ -1320,7 +1309,6 @@ mod tests {
             .unwrap();
         assert_eq!(removed.revision, created.revision + 1);
         FileExt::unlock(&daemon_lock).unwrap();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1335,7 +1323,6 @@ mod tests {
         symlink(&target, root.join("profiles.json")).unwrap();
         let error = store.load_or_bootstrap().unwrap_err().to_string();
         assert!(error.contains("symlinked profile registry"), "{error}");
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1351,13 +1338,12 @@ mod tests {
         let context = store
             .context_for_selector(&created, "isolated", false)
             .unwrap();
-        let outside = root.with_extension("outside");
-        std::fs::create_dir_all(&outside).unwrap();
+        let outside = TempDir::new("profile-state-parent-outside");
         symlink(&outside, root.join("profiles")).unwrap();
 
         let error = store.prepare_context_state_root(&context).unwrap_err();
         assert!(error.to_string().contains("symlinked profiles state root"));
-        assert_empty_outside_and_cleanup(&root, &outside);
+        assert_empty_outside(&outside);
     }
 
     #[cfg(unix)]
@@ -1367,14 +1353,10 @@ mod tests {
 
         let (root, store, created, context) =
             disabled_profile_fixture("purge-daemon-host-symlink", "throwaway");
-        let outside = std::env::temp_dir().join(format!(
-            "xmatrix-profile-purge-outside-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let outside = TempDir::new("profile-purge-outside");
 
         prepare_profile_marker(&context);
         let removed = store.remove(created.revision, "throwaway").unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
         symlink(&outside, root.join("daemon-host")).unwrap();
 
         let error = store
@@ -1383,6 +1365,6 @@ mod tests {
             .to_string();
         assert!(error.contains("symlinked daemon host root"), "{error}");
         assert!(context.state_root.join("marker").is_file());
-        assert_empty_outside_and_cleanup(&root, &outside);
+        assert_empty_outside(&outside);
     }
 }

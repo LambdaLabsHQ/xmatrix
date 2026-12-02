@@ -12,7 +12,7 @@ use std::sync::{
 };
 
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     sync::{Notify, mpsc},
 };
 
@@ -60,30 +60,7 @@ fn client_network_sample_failure_logs_are_rate_limited() {
     ));
 }
 
-async fn read_test_http_request(stream: &mut tokio::net::TcpStream) -> String {
-    let mut request = Vec::new();
-    let mut buffer = [0_u8; 1_024];
-    loop {
-        let read = stream.read(&mut buffer).await.unwrap();
-        assert!(read > 0, "HTTP request closed before its body");
-        request.extend_from_slice(&buffer[..read]);
-        let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
-            continue;
-        };
-        let headers = String::from_utf8_lossy(&request[..header_end + 4]);
-        let content_length = headers
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().unwrap())
-            })
-            .unwrap_or(0);
-        if request.len() >= header_end + 4 + content_length {
-            return String::from_utf8(request).unwrap();
-        }
-    }
-}
+use xmatrix_test_support::http::read_async_request as read_test_http_request;
 
 #[test]
 fn agent_connection_url_discards_machine_paths() {

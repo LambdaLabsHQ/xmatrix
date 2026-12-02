@@ -119,6 +119,23 @@ impl EnvGuard {
         self
     }
 
+    pub fn set_many<K: AsRef<OsStr>, V: AsRef<OsStr>>(
+        mut self,
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        for (k, v) in pairs {
+            self.set_var(k, v);
+        }
+        self
+    }
+
+    pub fn remove_many<K: AsRef<OsStr>>(mut self, keys: impl IntoIterator<Item = K>) -> Self {
+        for k in keys {
+            self.remove_var(k);
+        }
+        self
+    }
+
     pub fn set_var(&mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
         let key = key.as_ref();
         self.record(key);
@@ -182,6 +199,17 @@ pub mod git {
         assert!(status.success(), "git {args:?} failed in {}", cwd.display());
     }
 
+    pub fn output(cwd: &Path, args: &[&str]) -> String {
+        let out = command().arg("-C").arg(cwd).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed in {}: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
     pub fn run_no_cwd(args: &[&str]) {
         let status = command().args(args).status().unwrap();
         assert!(status.success(), "git {args:?} failed");
@@ -197,6 +225,8 @@ pub mod git {
     }
 
     pub fn seed_remote(remote: &Path, seed: &Path) -> String {
+        std::fs::create_dir_all(remote).unwrap();
+        std::fs::create_dir_all(seed).unwrap();
         run(
             remote,
             &["init", "--bare", "--quiet", "--initial-branch=main"],
@@ -285,5 +315,68 @@ pub mod http {
             }
         });
         (base_url, handle)
+    }
+
+    pub fn accept_before(listener: &TcpListener, timeout: Duration, failure: &str) -> TcpStream {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("{failure}: {error}"),
+            }
+        }
+    }
+
+    pub async fn accept_single_request(
+        listener: &tokio::net::TcpListener,
+    ) -> (tokio::net::TcpStream, String) {
+        use tokio::io::AsyncReadExt;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![0_u8; 4096];
+        let read = stream.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..read]).to_string();
+        (stream, request)
+    }
+
+    pub async fn spawn_single_request_server<F>(
+        handler: impl FnOnce(tokio::net::TcpStream, String) -> F + Send + 'static,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<F::Output>)
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, request) = accept_single_request(&listener).await;
+            handler(stream, request).await
+        });
+        (address, server)
+    }
+
+    pub async fn read_async_request(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1_024];
+        loop {
+            let read = stream.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "HTTP request closed before its body");
+            request.extend_from_slice(&buffer[..read]);
+            let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n")
+            else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..header_end + 4]);
+            let len = content_length(&headers).unwrap_or(0);
+            if request.len() >= header_end + 4 + len {
+                return String::from_utf8(request).unwrap();
+            }
+        }
     }
 }
