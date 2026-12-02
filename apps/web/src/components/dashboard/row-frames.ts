@@ -9,6 +9,19 @@
     `--mobile-content-inset` on phones. */
 export const DOCUMENT_COLUMN_CLASS_NAME =
   "mx-auto w-full max-w-[calc(48rem+2*var(--app-doc-inset,1.25rem))]";
+/** Top breathing room above the first block of a Channel timeline (shared by header and short skeleton). */
+export const TIMELINE_TOP_PADDING_CLASS_NAME = "pt-6!";
+/** Quiet click-to-write tail clearance below the last desktop Channel block (shared by timeline, opening tail, and skeleton). */
+export const DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME = "min-h-24 w-full";
+/** Top header bar shared by ChannelHeader and the desktop cold-start Channel skeleton. */
+export const CHANNEL_HEADER_BAR_CLASS_NAME =
+  "app-panel-header flex shrink-0 justify-between gap-3 bg-card px-4 py-2";
+/** Docked right Channel details drawer frame shared by ChannelDetails and StartupShell. */
+export const DESKTOP_DETAILS_DRAWER_CLASS_NAME =
+  "app-details hidden w-[18.5rem] shrink-0 flex-col bg-muted/40 2xl:w-[21rem]";
+/** Leading 16px icon mark placeholder shared by list, page-tree, and fleet-matrix skeletons. */
+export const LIST_SKELETON_ICON_MARK_CLASS_NAME =
+  "app-list-skeleton-mark size-4 shrink-0 rounded-[4px]!";
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
 /** One reading rhythm for every pointer, as on a page: every block ends with 4px, a new speaker

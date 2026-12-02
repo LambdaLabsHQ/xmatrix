@@ -20,6 +20,7 @@ import {
   LIST_ROW_META_CLASS_NAME,
   LIST_ROW_TITLE_CLASS_NAME,
   LIST_ROW_TITLE_LINE_CLASS_NAME,
+  LIST_SKELETON_ICON_MARK_CLASS_NAME,
 } from "./row-frames";
 
 const LINE_WIDTHS = ["long", "medium"] as const;
@@ -102,7 +103,7 @@ export function ListSkeleton({
           <div key={index} className={LIST_ROW_CLASS_NAME} aria-hidden="true">
             {mark && (
               <span className={cn(LIST_ROW_LEADING_CLASS_NAME, LIST_ROW_LEADING_TWO_LINE_CLASS_NAME)}>
-                <span className="app-list-skeleton-mark size-4 rounded-[4px]!" />
+                <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
               </span>
             )}
             <span className={LIST_ROW_COPY_CLASS_NAME}>
