@@ -1166,24 +1166,37 @@ export async function postgresMessageMoves(
  * does not exist yet so the caller appends it instead; returns `{ unchanged: true }`
  * when the stored entry is already finalized or ahead of a replayed checkpoint.
  */
-export async function postgresMessageUpdateWorkActivity(
+async function updateEditableRelayMessage<TPlan extends {
+  unchanged?: boolean;
+  body?: string;
+  residual?: Record<string, unknown>;
+  digestPayload?: Record<string, unknown>;
+}>(
   env: Env,
   input: {
     commandId?: string;
     channelId: string;
     messageId: string;
     principal: AuthorityPrincipal;
-    activity: Extract<ChannelActivity, { kind: "work" }>;
+    family: string;
+    access: "author" | "participant";
+    validateCandidate: (candidate: Record<string, unknown>) => void;
+    plan: (bundle: ReturnType<typeof decodeRelayV2MessagePayloadBundle>) => TPlan;
   },
-  dependencies: PostgresMessageDependencies = {},
-): Promise<Record<string, unknown> | null> {
+  dependencies: PostgresMessageDependencies,
+): Promise<{
+  plan: TPlan;
+  unchanged: boolean;
+  receipt: Record<string, unknown>;
+  editedMessage?: Record<string, unknown>;
+} | null> {
   const { commandId, actor, requestId, channelId, spaceId, messages } =
-    await postgresMessageCommandContextFromInput(env, input, "work-activity-update", dependencies);
+    await postgresMessageCommandContextFromInput(env, input, input.family, dependencies);
   const messageId = bounded(input.messageId, "messageId");
   let candidate: Record<string, unknown>;
   try {
     candidate = await messages.mutationCandidate({
-      requestId, spaceId, channelId, messageId, principal: actor, access: "author",
+      requestId, spaceId, channelId, messageId, principal: actor, access: input.access,
     });
   } catch (error) {
     if (error instanceof MessageAuthorityError && error.code === "message_not_found") {
@@ -1191,9 +1204,7 @@ export async function postgresMessageUpdateWorkActivity(
     }
     throw error;
   }
-  if (candidate.messageKind !== CHANNEL_ACTIVITY_MESSAGE_KIND || candidate.recalledAt) {
-    throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable work activity");
-  }
+  input.validateCandidate(candidate);
   if (typeof candidate.payloadBundleBase64 !== "string") {
     throw new MessageAuthorityError(
       "message_payload_not_local", 409, "Archived message payload must be restored before mutation",
@@ -1202,23 +1213,16 @@ export async function postgresMessageUpdateWorkActivity(
   const bundle = decodeRelayV2MessagePayloadBundle(
     base64UrlDecodeBytes(candidate.payloadBundleBase64),
   );
-  const existing = channelActivityOf(bundle.residual?.appMetadata);
-  if (existing?.kind !== "work") {
-    throw new MessageAuthorityError("message_not_editable", 409, "Message is not a work activity");
-  }
   const sequence = Number(candidate.sequence);
   const expectedEntityVersion = Number(candidate.entityVersion);
-  const nextActivity = input.activity;
-  if (!existing.inProgress ||
-      (nextActivity.inProgress && nextActivity.steps.length < existing.steps.length) ||
-      canonicalJson(existing) === canonicalJson(nextActivity)) {
-    return { messageId, channelId, sequence, entityVersion: expectedEntityVersion, unchanged: true };
+  const plan = input.plan(bundle);
+  if (plan.unchanged) {
+    return {
+      plan,
+      unchanged: true,
+      receipt: { messageId, channelId, sequence, entityVersion: expectedEntityVersion, unchanged: true },
+    };
   }
-  const body = channelActivityLine(nextActivity);
-  const residual = {
-    ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
-    appMetadata: { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, xmatrixActivity: nextActivity },
-  };
   const editedAt = new Date().toISOString();
   const prepared = await prepareRelayV2MessageRecord({
     messageId, channelId,
@@ -1230,28 +1234,145 @@ export async function postgresMessageUpdateWorkActivity(
     entityVersion: expectedEntityVersion + 1,
     sentAt: String(candidate.sentAt),
     editedAt,
-    body,
+    body: plan.body ?? "",
     senderSnapshot: bundle.senderSnapshot,
-    residual,
+    residual: plan.residual,
   });
   const stored = postgresPreparedMessage(prepared);
   const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
-    family: "work-activity-update", messageId, activity: nextActivity,
+    family: input.family, messageId, ...plan.digestPayload,
   }))));
-  const result = await messages.updatePrepared({
+  const receipt = await messages.updatePrepared({
     requestId, commandId, requestDigest, spaceId, channelId, messageId,
-    expectedEntityVersion, principal: actor, editedAt, prepared: stored,
+    expectedEntityVersion, principal: actor, editedAt, prepared: stored, access: input.access,
   });
   return {
-    ...result,
+    plan,
+    unchanged: false,
+    receipt,
     editedMessage: {
       ...postgresProductMessage({
         ...candidate, payloadBundleBase64: stored.payloadBundleBase64, bodyHash: stored.bodyHash,
         senderSnapshotDigest: stored.senderSnapshotDigest, recordDigest: stored.recordDigest,
-        editedAt: result.editedAt,
+        editedAt: receipt.editedAt,
       }),
-      entityVersion: result.entityVersion,
+      entityVersion: receipt.entityVersion,
     },
+  };
+}
+
+export async function postgresMessageUpdateWorkActivity(
+  env: Env,
+  input: {
+    commandId?: string;
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    activity: Extract<ChannelActivity, { kind: "work" }>;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<Record<string, unknown> | null> {
+  const updated = await updateEditableRelayMessage(env, {
+    ...input,
+    family: "work-activity-update",
+    access: "author",
+    validateCandidate(candidate) {
+      if (candidate.messageKind !== CHANNEL_ACTIVITY_MESSAGE_KIND || candidate.recalledAt) {
+        throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable work activity");
+      }
+    },
+    plan(bundle) {
+      const existing = channelActivityOf(bundle.residual?.appMetadata);
+      if (existing?.kind !== "work") {
+        throw new MessageAuthorityError("message_not_editable", 409, "Message is not a work activity");
+      }
+      const nextActivity = input.activity;
+      if (!existing.inProgress ||
+          (nextActivity.inProgress && nextActivity.steps.length < existing.steps.length) ||
+          canonicalJson(existing) === canonicalJson(nextActivity)) {
+        return { unchanged: true };
+      }
+      return {
+        unchanged: false,
+        body: channelActivityLine(nextActivity),
+        residual: {
+          ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
+          appMetadata: { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, xmatrixActivity: nextActivity },
+        },
+        digestPayload: { activity: nextActivity },
+      };
+    },
+  }, dependencies);
+  if (!updated) return null;
+  if (updated.unchanged) return updated.receipt;
+  return { ...updated.receipt, editedMessage: updated.editedMessage };
+}
+
+/**
+ * Update an existing GitHub fact block (`author_kind = 'app'`, `author_id = 'github'`)
+ * in place: reads its stored metadata, invokes `merge`, and writes the updated body and
+ * `appMetadata` under optimistic version concurrency. Returns `null` when the block does
+ * not exist yet so the caller appends it instead.
+ */
+export async function postgresMessageUpdateGitHubFact<TMerge extends {
+  body: string;
+  appMetadata: Record<string, unknown>;
+  unchanged?: boolean;
+}>(
+  env: Env,
+  input: {
+    commandId: string;
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<{
+  outcome: TMerge;
+  unchanged: boolean;
+  editedMessage?: Record<string, unknown>;
+  receipt: Record<string, unknown>;
+} | null> {
+  const updated = await updateEditableRelayMessage(env, {
+    ...input,
+    family: "github-fact-update",
+    access: "participant",
+    validateCandidate(candidate) {
+      if (candidate.senderKind !== "app" || candidate.senderId !== "github" || candidate.recalledAt) {
+        throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable GitHub fact block");
+      }
+    },
+    plan(bundle) {
+      const existingMetadata = bundle.residual?.appMetadata && typeof bundle.residual.appMetadata === "object" &&
+        !Array.isArray(bundle.residual.appMetadata)
+        ? bundle.residual.appMetadata as Record<string, unknown>
+        : undefined;
+      const outcome = input.merge(existingMetadata);
+      if (outcome.unchanged) {
+        return { unchanged: true, outcome };
+      }
+      return {
+        unchanged: false,
+        outcome,
+        body: outcome.body,
+        residual: {
+          ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
+          appMetadata: {
+            ...existingMetadata,
+            ...outcome.appMetadata,
+          },
+        },
+        digestPayload: { body: outcome.body, appMetadata: outcome.appMetadata },
+      };
+    },
+  }, dependencies);
+  if (!updated) return null;
+  return {
+    outcome: updated.plan.outcome,
+    unchanged: updated.unchanged,
+    receipt: updated.receipt,
+    ...(updated.editedMessage ? { editedMessage: updated.editedMessage } : {}),
   };
 }
 

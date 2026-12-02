@@ -312,6 +312,15 @@ export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyM
   const visit = (item: TimelineItem) => {
     if (item.recalledAt || item.sendStatus || item.isEvent) return;
     const fact = timelineItemGitHubFact(item);
+    if (fact?.event === "status") {
+      const key = prFactKey(fact);
+      if (fact.state === "merged" || fact.state === "closed" || fact.state === "released") {
+        states.set(key, "settled");
+      } else if (fact.reviewState) {
+        states.set(key, fact.reviewState);
+      }
+      return;
+    }
     if (fact?.event === "reviewed") {
       const key = prFactKey(fact);
       const verdict = fact.verdict.trim().toLowerCase().replace(/[\s-]+/gu, "_");
@@ -395,6 +404,26 @@ function prLifecycleEventOf(
         ? fact.title.trim()
         : undefined;
       switch (fact.event) {
+        case "status": {
+          const mapped: PrLifecycleStatus =
+            fact.state === "ci_passed"
+              ? "ci_passed"
+              : fact.state === "ci_failed"
+                ? "ci_failed"
+                : fact.state === "merged"
+                  ? "merged"
+                  : fact.state === "closed"
+                    ? "closed"
+                    : fact.state === "released"
+                      ? "released"
+                      : "opened";
+          return {
+            ref: directRef,
+            status: mapped,
+            ...(fact.title ? { title: fact.title } : {}),
+            ...(fact.releaseLabel ? { releaseLabel: fact.releaseLabel } : {}),
+          };
+        }
         case "subscribed":
           return { ref: directRef, status: "opened", ...(title ? { title } : {}) };
         case "ci_passed":
@@ -429,10 +458,13 @@ function prLifecycleEventOf(
   // Bare workflow runs naming a PR number OR a PR's merge commit SHA (e.g. `Production Release train from a708f34`).
   const run = timelineItemWorkflowRun(item);
   if (run) {
-    const searchable = `${run.run.name} ${item.body}`;
+    const runNames = run.kind === "group" ? run.runs.map((entry) => entry.name).join(" ") : run.run.name;
+    const searchable = `${runNames} ${item.body}`;
     const fullMatch = PR_REF_IN_TEXT.exec(searchable) ?? PR_URL_IN_TEXT.exec(searchable);
     const shortPrMatch = !fullMatch ? /#([1-9]\d{0,7})\b/u.exec(searchable) : null;
-    const commitSha = extractCommitSha(item) ?? COMMIT_SHA_IN_RELEASE.exec(run.run.name)?.[1]?.toLowerCase().slice(0, 7);
+    const commitSha = (run.kind === "group" ? run.commitSha : undefined)
+      ?? extractCommitSha(item)
+      ?? COMMIT_SHA_IN_RELEASE.exec(runNames)?.[1]?.toLowerCase().slice(0, 7);
     const ref: PrRef | undefined = fullMatch
       ? {
           repository: fullMatch[1]!,
@@ -447,9 +479,13 @@ function prLifecycleEventOf(
     if (ref) {
       const isRelease = /release/iu.test(searchable);
       const tagMatch = isRelease ? RELEASE_TAG_IN_TEXT.exec(searchable) : null;
-      const verdict = run.kind === "handed_off" ? undefined : run.verdict;
+      const verdict = run.kind === "group"
+        ? (run.state === "running" ? undefined : run.state)
+        : run.kind === "handed_off"
+          ? undefined
+          : run.verdict;
       const failed = verdict !== undefined && /fail|error|timeout|timed_out|cancel/iu.test(verdict);
-      const status: PrLifecycleStatus = run.kind === "handed_off"
+      const status: PrLifecycleStatus = (run.kind === "group" ? run.state === "running" : run.kind === "handed_off")
         ? "opened"
         : failed
           ? "ci_failed"

@@ -1,5 +1,6 @@
 import { MessageAuthorityError, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
-import type { CommandResultInterrupt } from "@xmatrix/protocol";
+import { CHANNEL_ACTIVITY_PROVENANCE, messagePublicationEvidence, type CommandResultInterrupt } from "@xmatrix/protocol";
+import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   stripCallerWorkTargetMetadata,
   WORK_TARGET_INSTANCE_KEY,
@@ -39,6 +40,7 @@ import {
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
   postgresMessageRoute,
+  postgresMessageUpdateGitHubFact,
   postgresMessageUpdateWorkActivity,
   postgresQuestionnaireState,
   postgresSettleQuestionnaire,
@@ -216,6 +218,155 @@ export async function updateChannelWorkActivity(
   });
 }
 
+export interface GitHubFactUpsertOutcome {
+  body: string;
+  appMetadata: Record<string, unknown>;
+  unchanged?: boolean;
+  terminal?: boolean;
+  shouldAlertFailure?: boolean;
+  failureAlertBody?: string;
+}
+
+/**
+ * Upsert a Channel's single in-place GitHub fact block (`app:github:pr:...`,
+ * `app:github:commit:...`, or `app:github:run:...`). Appends on first sight,
+ * edits in place on subsequent events, and on terminal transitions wakes ONLY
+ * the explicitly subscribing live Instances (never waking peers in the Channel).
+ */
+export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOutcome>(
+  env: Env,
+  input: {
+    commandId: string;
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    subscriberInstanceIds?: readonly string[];
+    merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
+  },
+): Promise<{
+  ok: true;
+  mode: "appended" | "edited" | "unchanged";
+  messageId: string;
+  outcome: TMerge;
+  wokenLiveInstanceIds: string[];
+}> {
+  const { channelId, messageId, principal } = input;
+  const subscribers = input.subscriberInstanceIds?.filter((id) => id.trim().length > 0) ?? [];
+  return withPostgresMessageRequestScope(env, async (scope) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let updated: Awaited<ReturnType<typeof postgresMessageUpdateGitHubFact<TMerge>>> = null;
+      try {
+        updated = await postgresMessageUpdateGitHubFact(env, {
+          commandId: attempt === 0 ? input.commandId : `${input.commandId}:r${attempt}`.slice(0, 200),
+          channelId, messageId, principal, merge: input.merge,
+        }, scope);
+      } catch (error) {
+        if (error instanceof MessageAuthorityError && error.code === "version_conflict" && attempt === 0) {
+          continue;
+        }
+        throw error;
+      }
+      if (updated) {
+        if (updated.unchanged) {
+          return { ok: true, mode: "unchanged", messageId, outcome: updated.outcome, wokenLiveInstanceIds: [] };
+        }
+        // On a failure alert, the short alert reply block immediately following this
+        // edit wakes the subscribers once; avoid double-waking from the block edit too.
+        const shouldWakeHere = Boolean(updated.outcome.terminal) && !updated.outcome.shouldAlertFailure;
+        const wakeSubscribers = shouldWakeHere ? subscribers : [];
+        const wakeAllLiveAgents = shouldWakeHere && subscribers.length === 0;
+        let wokenLiveInstanceIds: string[] = [];
+        if (updated.editedMessage && typeof updated.editedMessage === "object" && !Array.isArray(updated.editedMessage)) {
+          try {
+            const audience = await postgresMessageLiveAudience(env, channelId, scope);
+            const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
+              ...message } = updated.editedMessage;
+            const delivery = await deliverChannelMessage(env, {
+              ...message,
+              deliveryKind: "update",
+              ...(wakeSubscribers.length > 0 ? { wakeSubscriberInstanceIds: wakeSubscribers } : {}),
+              ...(wakeAllLiveAgents ? { wakeAllLiveAgents: true } : {}),
+            }, {
+              recipientUserIds: audience.recipientUserIds,
+              recipientNotifications: [],
+              instanceOwnerUserIds: audience.instanceOwnerUserIds,
+            });
+            wokenLiveInstanceIds = delivery.wokenInstanceIds;
+          } catch (error) {
+            console.warn("GitHub fact block live update failed", {
+              channelId, messageId, error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        return { ok: true, mode: "edited", messageId, outcome: updated.outcome, wokenLiveInstanceIds };
+      }
+
+      const outcome = input.merge(undefined);
+      const appMetadata = { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata };
+      let committed: Record<string, unknown>;
+      try {
+        committed = await appendChannelMessage(env, channelId, {
+          commandId: input.commandId,
+          messageId,
+          channelId,
+          body: outcome.body,
+          principal,
+          appAuthorId: "github",
+          residual: { appMetadata },
+        });
+      } catch (error) {
+        if (error instanceof MessageAuthorityError &&
+            (error.code === "idempotency_conflict" || error.code === "message_already_exists") && attempt === 0) {
+          continue;
+        }
+        throw error;
+      }
+      const shouldWakeInitial = Boolean(outcome.terminal) && !outcome.shouldAlertFailure;
+      // Legacy pre-rollout relations (no recorded subscribers) keep legacy wake-all
+      // behavior on terminal delivery; non-terminal blocks stay context-only (`[]`).
+      const wakeTargetFields = !shouldWakeInitial
+        ? { wakeSubscriberInstanceIds: [] as string[] }
+        : subscribers.length > 0
+          ? { wakeSubscriberInstanceIds: subscribers }
+          : {};
+      let wokenLiveInstanceIds: string[] = [];
+      const snapshot = committed.senderSnapshot && typeof committed.senderSnapshot === "object" &&
+        !Array.isArray(committed.senderSnapshot)
+        ? committed.senderSnapshot as Record<string, unknown>
+        : undefined;
+      const sequence = Number(committed.sequence);
+      if (snapshot && Number.isSafeInteger(sequence) && sequence >= 1) {
+        try {
+          const audience = await postgresMessageLiveAudience(env, channelId, scope);
+          const delivery = await deliverChannelMessage(env, {
+            channelId,
+            messageId,
+            sequence,
+            ...messagePublicationEvidence(committed),
+            body: outcome.body,
+            from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? "github")),
+            sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
+            clientMessageId: messageId,
+            metadata: appMetadata,
+            ...wakeTargetFields,
+          }, {
+            recipientUserIds: audience.recipientUserIds,
+            recipientNotifications: [],
+            instanceOwnerUserIds: audience.instanceOwnerUserIds,
+          });
+          wokenLiveInstanceIds = delivery.wokenInstanceIds;
+        } catch (error) {
+          console.warn("GitHub fact block initial live delivery failed", {
+            channelId, messageId, error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds };
+    }
+    throw new MessageAuthorityError("version_conflict", 409, "GitHub fact block changed concurrently");
+  });
+}
+
 export async function channelMessageAnnotations(
   env: Env,
   input: {
@@ -326,7 +477,7 @@ async function deliverChannelMessage(
   payload: Omit<Record<string, unknown>, "recipientUserIds">,
   routing: LiveRouting,
   self?: RuntimeLiveDeliverySelf,
-): Promise<Omit<CommandResultInterrupt, "at">[]> {
+): Promise<{ interruptedInstances: Omit<CommandResultInterrupt, "at">[]; wokenInstanceIds: string[] }> {
   const notifications = new Map(routing.recipientNotifications.flatMap((entry) =>
     typeof entry.userId === "string" ? [[entry.userId, entry] as const] : []));
   const audience: RuntimeAudience = {
@@ -351,6 +502,8 @@ async function deliverChannelMessage(
     return next;
   })();
   const interrupted = new Map<string, Omit<CommandResultInterrupt, "at">>();
+  const woken = new Set<string>();
+  const collectWoken = Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0;
   await deliverToAudience({
     env, audience, label: "Channel", ...(self ? { self } : {}),
     request: (share) => {
@@ -363,10 +516,16 @@ async function deliverChannelMessage(
         instances: share.instances,
       });
     },
-    onResponse: payload.deliveryKind === "update" ? undefined : async (share, response) => {
+    onResponse: payload.deliveryKind === "update" && !collectWoken ? undefined : async (share, response) => {
       if (!share.instances) return;
-      const body = await response.json<{ agent?: { interruptedInstances?: unknown } }>().catch(() => null);
-      if (!Array.isArray(body?.agent?.interruptedInstances)) return;
+      const body = await response.json<{ agent?: { interruptedInstances?: unknown; wokenInstanceIds?: unknown } }>()
+        .catch(() => null);
+      if (collectWoken && Array.isArray(body?.agent?.wokenInstanceIds)) {
+        for (const id of body.agent.wokenInstanceIds) {
+          if (typeof id === "string" && id.trim()) woken.add(id.trim());
+        }
+      }
+      if (payload.deliveryKind === "update" || !Array.isArray(body?.agent?.interruptedInstances)) return;
       for (const item of body.agent.interruptedInstances) {
         if (!item || typeof item !== "object") continue;
         const record = item as Record<string, unknown>;
@@ -382,7 +541,7 @@ async function deliverChannelMessage(
       }
     },
   });
-  return [...interrupted.values()];
+  return { interruptedInstances: [...interrupted.values()], wokenInstanceIds: [...woken] };
 }
 
 /** The live routing the append of `committed` read, when this request made it; a replay has none. */
@@ -488,7 +647,7 @@ export async function publishChannelLiveDelivery(
     // query data. Keep the batch diagnostic independent of foreign error text.
     console.error("Push delivery failed");
   }));
-  const interruptedInstances = await delivered;
+  const { interruptedInstances } = await delivered;
   const messageId = typeof payload.messageId === "string" ? payload.messageId.trim() : "";
   if (interruptedInstances.length > 0 && messageId && payload.deliveryKind !== "update") {
     try {

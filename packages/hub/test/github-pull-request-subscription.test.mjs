@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 
 import {
   githubIssueSourceRef,
@@ -111,12 +112,13 @@ function harness({ routes, verdict = { state: "passed", failed: [], settledAt: "
   features = ["pulls", "comments", "reviews", "checks"], repositoryFeatures = ["commits"],
   delegatedSpaces = ["space-1"] } = {}) {
   const appended = [];
+  const { blocks, upserted, upsertFact } = createInMemoryGitHubFactStore();
   const woken = [];
   const commands = [];
   const verdicts = [];
   const delegations = [];
   return {
-    appended, woken, commands, verdicts, delegations,
+    appended, upserted, blocks, woken, commands, verdicts, delegations,
     dependencies: {
       /* Whether the Space's linking administrator administers the repository now. */
       delegated: async (_env, input) => { delegations.push(input); return delegatedSpaces.includes(input.spaceId); },
@@ -130,6 +132,7 @@ function harness({ routes, verdict = { state: "passed", failed: [], settledAt: "
         appended.push({ channelId, ...input });
         return { ok: true };
       },
+      upsertFact,
       checkVerdict: async (...args) => {
         verdicts.push(args.slice(1));
         return verdict;
@@ -188,7 +191,7 @@ test("a delivery reaches only the Spaces whose linking administrator administers
     { spaceId: "space-2", actorUserId: "user-2", installationId: "42", owner: "acme", repo: "app" });
 });
 
-test("a settled verdict reaches the pull request's conversation once and wakes it", async () => {
+test("a settled verdict updates the single PR block in place and wakes subscribers", async () => {
   const h = harness({ routes: [issueRoute] });
   const payload = { ...base, action: "completed",
     check_suite: { head_sha: "abcdef1234567", pull_requests: [{ number: 7 }] } };
@@ -197,14 +200,21 @@ test("a settled verdict reaches the pull request's conversation once and wakes i
   await dispatchProductGitHubWebhook({ env: {}, event: "check_suite", delivery: "d-2", payload }, h.dependencies);
   assert.equal(first.delivered, 1);
   assert.deepEqual(h.verdicts[0], ["42", "acme", "app", "abcdef1234567", 7]);
-  assert.equal(h.appended[0].body, "CI passed on [acme/app#7](https://github.com/acme/app/pull/7) at abcdef1.");
-  assert.equal(h.appended[0].appAuthorId, "github");
-  assert.deepEqual(h.appended[0].residual, { appMetadata: { xmatrixGitHubPullRequest: { repository: "acme/app",
-    number: 7, url: "https://github.com/acme/app/pull/7", event: "ci_passed", sha: "abcdef1" } } });
-  assert.equal(h.appended[0].messageId, h.appended[1].messageId,
-    "two suites' deliveries of one settling are one message");
+  assert.equal(h.appended.length, 0, "CI pass edits the single PR block in place without appending a new row");
+  assert.equal(h.upserted[0].messageId, "app:github:pr:acme/app#7:channel-1");
+  assert.equal(h.upserted[0].mode, "appended");
+  assert.equal(h.upserted[1].mode, "unchanged", "two suites' deliveries of one settling are idempotent");
+  assert.deepEqual(h.upserted[0].outcome.appMetadata.xmatrixGitHubPullRequest, {
+    repository: "acme/app",
+    number: 7,
+    url: "https://github.com/acme/app/pull/7",
+    event: "status",
+    state: "ci_passed",
+    latestCi: { sha: "abcdef1", state: "passed", settledAt: "2026-10-08T22:00:00Z" },
+    lastCiState: "passed",
+  });
   assert.equal(h.woken[0].channelId, "channel-1");
-  assert.equal(h.woken[0].sourceMessageId, h.appended[0].messageId);
+  assert.equal(h.woken[0].sourceMessageId, h.upserted[0].messageId);
   assert.equal(h.commands.length, 0);
 });
 
@@ -221,12 +231,14 @@ test("a pending verdict and an unsubscribed pull request say nothing", async () 
   assert.equal(other.appended.length + pending.appended.length + pending.woken.length, 0);
 });
 
-test("closing the pull request is said and ends its subscription, even its author's own merge", async () => {
-  for (const [sender, said] of [["yiming", 1], ["opener", 0]]) {
+test("closing the pull request updates its block in place and ends its subscription, waking only when another actor closed it", async () => {
+  for (const [sender, wakeCount] of [["yiming", 1], ["opener", 0]]) {
     const h = harness({ routes: [issueRoute] });
     await dispatchProductGitHubWebhook({ env: {}, event: "pull_request", delivery: "d-9", payload: { ...base,
       action: "closed", pull_request: { ...pull, merged: true }, sender: { login: sender } } }, h.dependencies);
-    assert.equal(h.appended.length, said, sender);
+    assert.equal(h.upserted.length, 1, sender);
+    assert.equal(h.upserted[0].outcome.appMetadata.xmatrixGitHubPullRequest.state, "merged", sender);
+    assert.equal(h.woken.length, wakeCount, sender);
     assert.deepEqual(h.commands.map(({ kind, input }) => [kind, input.relationId, input.principal.id]),
       [["remove-relation", "imported-pull-request-relation", "user-1"]], sender);
   }
@@ -265,9 +277,9 @@ test("a pull request is subscribed only through the Space's connection that reac
   // GitHub says it follows the pull request here, as context: nobody is woken or left unread by it.
   assert.equal(announced.length, 1);
   assert.equal(announced[0].appAuthorId, "github");
-  assert.equal(announced[0].messageId, "app:github:follow:activity:r-1:channel-1");
+  assert.equal(announced[0].messageId, "app:github:pr:acme/app#7:channel-1");
   assert.deepEqual(announced[0].residual, { appMetadata: { xmatrixProvenance: "activity", xmatrixGitHubPullRequest: {
-    repository: "Acme/App", number: 7, url: "https://github.com/Acme/App/pull/7", event: "subscribed",
+    repository: "Acme/App", number: 7, url: "https://github.com/Acme/App/pull/7", event: "status", state: "open",
     title: "Reload on reconnect" } } });
   assert.deepEqual(commands[0], { kind: "put-relation", value: {
     commandId: "product:github-pull-request:activity:r-1", connectionId: "space-1:github",
@@ -282,7 +294,7 @@ test("a pull request is subscribed only through the Space's connection that reac
   assert.equal(await subscribeConversationToPullRequest({}, input, deps({
     pullRequestTitle: async () => { throw new Error("github_not_found"); } })), true);
   assert.deepEqual(announced[1].residual.appMetadata.xmatrixGitHubPullRequest, {
-    repository: "Acme/App", number: 7, url: "https://github.com/Acme/App/pull/7", event: "subscribed" });
+    repository: "Acme/App", number: 7, url: "https://github.com/Acme/App/pull/7", event: "status", state: "open" });
 });
 
 test("a subscription made before its issue existed named an earlier issue and hears nothing", async () => {
@@ -317,7 +329,7 @@ test("a GitHub outage while reading a settled verdict is replayed once, then the
       recovered.dependencies);
     assert.equal(result.delivered, 2);
     assert.equal(reads, 2, "the shared read is replayed once, not once per Channel");
-    assert.equal(recovered.appended[0].body, "CI passed on [acme/app#7](https://github.com/acme/app/pull/7) at abcdef1.");
+    assert.match(recovered.upserted[0].outcome.body, /CI \(abcdef1\): 通过/u);
     assert.equal(logged.length, 0);
 
     const refused = harness({ routes: [issueRoute] });
@@ -390,7 +402,7 @@ test("two pull requests sharing a commit retain separate head checks and share e
     ...base, action: "completed", check_suite: { head_sha: "abcdef1234567", pull_requests: [{number:7},{number:8}] },
   } }, h.dependencies);
   assert.deepEqual(h.verdicts.map(args=>args.at(-1)).sort(), [7, 8]);
-  assert.deepEqual(h.appended.map(entry=>entry.channelId).sort(), ["channel-1", "channel-2", "channel-3"]);
+  assert.deepEqual(h.upserted.map(entry=>entry.channelId).sort(), ["channel-1", "channel-2", "channel-3"]);
 });
 
 test("an Agent asking for a pull request's subscription is told whether it is subscribed now", async () => {

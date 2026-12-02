@@ -2514,10 +2514,11 @@ export class PostgresMessageRepository {
   async updatePrepared(input: PostgresMessageMutationBase & {
     prepared: PreparedPostgresMessageRecord;
     editedAt: string;
+    access?: MessageMutationAccess;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
-    return this.mutateMessage(mutation, "message.edit", "message-edit", "author", async (transaction, candidate) => {
+    return this.mutateMessage(mutation, "message.edit", "message-edit", input.access ?? "author", async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
         throw new MessageAuthorityError("message_not_editable", 409, "Message cannot be edited");
       }
