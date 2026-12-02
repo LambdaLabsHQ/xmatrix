@@ -16,7 +16,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 async function selectRepository(page: import("@playwright/test").Page) {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   await input.fill("@auto repo:xmat");
   await expect(page.locator(".app-mention-suggestions")).toContainText("owner/xmatrix");
   await input.press("Tab");
@@ -24,7 +24,7 @@ async function selectRepository(page: import("@playwright/test").Page) {
 }
 
 test("the Space preloads repositories before typing and a GitHub change refreshes its shared answer", async ({ page }) => {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   await expectDraft(input, "");
   await expect.poll(async () => (await fixtureRequests(page, "launch-targets")).length).toBe(1);
   for (let pick = 0; pick < 3; pick++) {
@@ -45,7 +45,7 @@ test("the Space preloads repositories before typing and a GitHub change refreshe
 });
 
 test("a bare @ offers runtimes only, a typed one also the conditions that may open a summon", async ({ page }) => {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   const overlay = page.locator(".app-mention-suggestions");
   await input.fill("@");
   await expect(overlay.getByRole("option").filter({ hasText: "codex" }).first()).toBeVisible();
@@ -73,7 +73,7 @@ test("a set condition leaves no options of its field in the completion", async (
     repos: [{ value: "owner/one" }, { value: "owner/two" }], workspaces: [],
   });
   await page.reload();
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   const overlay = page.locator(".app-mention-suggestions");
   await input.fill("@auto repo:own");
   await overlay.getByRole("option").filter({ hasText: "repo:owner/one" }).click();
@@ -100,7 +100,7 @@ test("completion stays in the message and highlights without a condition header"
 test("a summon in the draft is drawn as its chip and wraps with the text, which stays as written", async ({ page }, testInfo) => {
   // A narrower window keeps the first summon wider than the composer, so it wraps.
   await page.setViewportSize({ width: 860, height: 900 });
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   const body = "@auto repo:owner/xmatrix model:test-model effort:high\n@codex repo:owner/xmatrix";
   await input.fill(body);
   await input.press("Escape");
@@ -117,7 +117,7 @@ test("a summon in the draft is drawn as its chip and wraps with the text, which 
 });
 
 test("harness-first completion uses new syntax and preserves words before and after it", async ({ page }) => {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   await input.fill("Before @codex after");
   await setDraftSelection(input, 13);
   await input.press("ArrowLeft");
@@ -127,7 +127,7 @@ test("harness-first completion uses new syntax and preserves words before and af
 });
 
 test("completing a later summon preserves the first summon, spacing, quotes and suffix", async ({ page }) => {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   const prefix = '  @auto effort:high repo:"owner/xmatrix" first\nthen @auto  ';
   await input.fill(prefix + "repo:own-old after  ");
   await setDraftSelection(input, "-old");
@@ -139,7 +139,7 @@ test("completing a later summon preserves the first summon, spacing, quotes and 
 });
 
 test("selecting Auto beside a summon adds another summon", async ({ page }) => {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   await input.fill("@auto @auto");
   await input.press("Tab");
   await expectDraft(input, "@auto @auto ");
@@ -155,17 +155,17 @@ for (const [name, body] of [
   test(`sending ${name} preserves the original message`, async ({ page }) => {
     await fixtureJson(page, "source", "**/api/xmatrix/channels/channel-general/messages",
       { message: { id: "source-id" } }, { method: "POST" });
-    const input = page.locator(".composer-textarea").first();
+    const input = page.locator('[data-live-block-editor="insert"]').first();
     await input.fill(body);
     await input.press("Escape");
-    await input.press("Enter");
+    await input.press("ControlOrMeta+Enter");
     await expect.poll(async () => (await fixtureRequestBodies(page, "source")).length).toBe(1);
     expect((await fixtureRequestBodies(page, "source"))[0].body).toBe(body);
   });
 }
 
 test("retired launch input has no workspace picker", async ({ page }) => {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   for (const body of ["@codex:new:", "@codex:once:", "@auto mode:once"]) {
     await input.fill(body);
     await expect(page.locator(".app-mention-suggestions")).not.toBeVisible();
@@ -176,7 +176,8 @@ test("retired launch input has no workspace picker", async ({ page }) => {
 test.describe("mobile launch syntax", () => {
   test.use({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true });
   test("touch completion remains editable inline", async ({ page }) => {
-    const input = page.locator(".composer-textarea").first();
+    await page.getByTestId("document-tail-trigger").tap();
+    const input = page.locator('[data-live-block-editor="insert"]').first();
     await input.fill("@codex");
     await page.getByRole("option").filter({ hasText: /^codex$/u }).tap();
     await expectDraft(input, "@codex ");
@@ -205,7 +206,7 @@ test("new syntax completes from registrations without legacy Profiles or live in
     registrations: [registration], capabilities: [{ harness: "codex", models: registration.models, locations: [registration] }],
   });
   await page.reload();
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   // Start directly at a field; no preceding @ completion should be needed to load the catalogs.
   for (const [fragment, suggestion, result] of [
     ["repo:registered", "repo:owner/registered-repo", "repo:owner/registered-repo"],
@@ -238,7 +239,7 @@ test("with no declared models, model: completes from the runtime's own catalog w
     registrations: [registration], capabilities: [{ harness: "claude", models: [], locations: [registration] }],
   });
   await page.reload();
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   await input.fill("@claude model:claude-son");
   await page.getByRole("option").filter({ hasText: "model:claude-sonnet-5-5" }).click();
   await expectDraft(input, "@claude model:claude-sonnet-5-5 ");
@@ -248,20 +249,20 @@ test("with no declared models, model: completes from the runtime's own catalog w
   await expect(page.getByRole("option").filter({ hasText: "effort:max" })).toHaveCount(0);
 });
 
-test("typing a summon and a space opens tag choices without changing Enter submission", async ({ page }) => {
+test("typing a summon and a space opens tag choices without changing shortcut submission", async ({ page }) => {
   await fixtureJson(page, "source", "**/api/xmatrix/channels/channel-general/messages",
     { message: { id: "source-id" } }, { method: "POST" });
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   await input.fill("@auto ");
   await expect(page.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
-  await input.press("Enter");
+  await input.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "source")).length).toBe(1);
-  expect((await fixtureRequestBodies(page, "source"))[0].body).toBe("@auto ");
+  expect((await fixtureRequestBodies(page, "source"))[0].body.trim()).toBe("@auto");
 });
 
 
 test("machine values stay visible while typing the colon and value", async ({ page }) => {
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   const machine = page.getByRole("option").filter({ hasText: "machine:My Mac" });
   await input.fill("@codex machine");
   await expect(machine).toBeVisible();

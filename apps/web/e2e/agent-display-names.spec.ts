@@ -15,7 +15,7 @@ async function draftCodexMention(page: Page) {
     }],
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  const draft = page.locator(".composer-textarea").first();
+  const draft = page.locator('[data-live-block-editor="insert"]').first();
   await draft.fill("@codex");
   return draft;
 }
@@ -28,7 +28,7 @@ test("same-name Agents collapse to one shout without offering retired launch suf
     })),
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  const draft = page.locator(".composer-textarea").first();
+  const draft = page.locator('[data-live-block-editor="insert"]').first();
   await draft.fill("@codex");
   const choices = page.locator(".app-mention-suggestions").getByRole("option");
   await expect(choices.filter({ hasText: "codex" })).toHaveCount(1);
@@ -72,7 +72,8 @@ test("selected category option is inset and rounded inside a single glass surfac
   expect(geometry).not.toBeNull();
   expect(geometry!.radius).toBe("10px");
   expect(geometry!.backdrop).toBe("none");
-  expect(geometry!.shadow).toBe("none");
+  const shadowLayers = geometry!.shadow === "none" ? [] : geometry!.shadow.split(/,(?![^(]*\))/u).map((l) => l.trim());
+  expect(shadowLayers.every((layer) => /^rgba\(0,\s*0,\s*0,\s*0\)\s+0px\s+0px\s+0px\s+0px$/u.test(layer))).toBe(true);
   expect(geometry!.background).not.toBe("rgba(0, 0, 0, 0)");
   expect(geometry!.optionLeft - geometry!.panelLeft).toBeCloseTo(8, 0);
   expect(geometry!.panelRight - geometry!.optionRight).toBeCloseTo(8, 0);

@@ -1,4 +1,5 @@
 import type { Node as DocNode } from "prosemirror-model";
+import { Selection, TextSelection } from "prosemirror-state";
 import { pageDocToMarkdown } from "@xmatrix/protocol/page-document";
 import type { InlineMentionCandidate } from "./document-block-controls";
 
@@ -22,6 +23,37 @@ export interface ActiveMentionQuery {
   readonly query: string;
 }
 
+function walkMarkdownPlainAlignment(
+  markdown: string,
+  plainText: string,
+  target: number,
+  mode: "plainToMarkdown" | "markdownToPlain",
+): number {
+  const sourceLen = mode === "plainToMarkdown" ? plainText.length : markdown.length;
+  const destLen = mode === "plainToMarkdown" ? markdown.length : plainText.length;
+  const clamped = Math.max(0, Math.min(target, sourceLen));
+  if (clamped === 0) return 0;
+  if (clamped >= sourceLen) return destLen;
+
+  let r = 0;
+  let v = 0;
+  while ((mode === "plainToMarkdown" ? v : r) < clamped && r < markdown.length && v < plainText.length) {
+    const mc = markdown.charCodeAt(r);
+    const rawPc = plainText.charCodeAt(v);
+    const pc = rawPc === 160 ? 32 : rawPc;
+    if (mc === pc) {
+      r += 1;
+      v += 1;
+    } else if ((pc === 10 || pc === 32 || pc === 9) && mc !== pc) {
+      v += 1;
+    } else {
+      r += 1;
+    }
+  }
+  const result = mode === "plainToMarkdown" ? r : v;
+  return Math.max(0, Math.min(result, destLen));
+}
+
 /**
  * Maps a character offset in `plainText` (extracted from ProseMirror) onto the
  * corresponding UTF-16 offset in `markdown` by aligning matching characters forward
@@ -32,23 +64,98 @@ export function mapPlainOffsetToMarkdown(
   plainText: string,
   plainOffset: number,
 ): number {
-  const target = Math.max(0, Math.min(plainOffset, plainText.length));
-  if (target === 0) return 0;
-  if (target >= plainText.length) return markdown.length;
+  return walkMarkdownPlainAlignment(markdown, plainText, plainOffset, "plainToMarkdown");
+}
 
-  let r = 0;
-  let v = 0;
-  while (v < target && r < markdown.length) {
-    if (markdown.charCodeAt(r) === plainText.charCodeAt(v)) {
-      r += 1;
-      v += 1;
-    } else if (plainText.charCodeAt(v) === 10 && markdown.charCodeAt(r) !== 10) {
-      v += 1;
-    } else {
-      r += 1;
-    }
+/**
+ * Dual of `mapPlainOffsetToMarkdown`: maps a UTF-16 offset in canonical
+ * `markdown` onto the corresponding offset in `plainText`.
+ */
+export function mapMarkdownOffsetToPlain(
+  markdown: string,
+  plainText: string,
+  mdOffset: number,
+): number {
+  return walkMarkdownPlainAlignment(markdown, plainText, mdOffset, "markdownToPlain");
+}
+
+/**
+ * Maps a UTF-16 offset in canonical Markdown back to the nearest valid
+ * ProseMirror text cursor position inside `doc`.
+ */
+export function proseMirrorPosOfMarkdownOffset(
+  doc: DocNode,
+  mdOffset: number,
+  markdownOverride?: string,
+): number {
+  const markdown = markdownOverride ?? editableMarkdownOf(doc);
+  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
+  const plainTarget = mapMarkdownOffsetToPlain(markdown, fullPlain, mdOffset);
+  if (plainTarget <= 0) return Selection.atStart(doc).from;
+  if (plainTarget >= fullPlain.length) return Selection.atEnd(doc).to;
+
+  let lo = 0;
+  let hi = doc.content.size;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const len = doc.textBetween(0, mid, "\n\n", "\n").length;
+    if (len < plainTarget) lo = mid + 1;
+    else hi = mid;
   }
-  return Math.max(0, Math.min(r, markdown.length));
+  return TextSelection.near(doc.resolve(Math.min(lo, doc.content.size))).from;
+}
+
+/**
+ * Extracts canonical Markdown from a ProseMirror `pageSchema` document while
+ * preserving trailing horizontal spaces on the last textblock so completion
+ * triggers (e.g. `@codex ` -> launch conditions) and live caret offsets never
+ * lose a just-typed trailing space to CommonMark paragraph trimming.
+ */
+function normalizeEditableMarkdown(markdown: string): string {
+  return markdown
+    .replace(/\u00A0/gu, " ")
+    .replace(/\\\[\\\[/gu, "[[")
+    .replace(/!\\\[([^\\\]]+)\\\]\((attachment:[^)]+)\)/gu, "![$1]($2)");
+}
+
+export function editableMarkdownOf(doc: DocNode): string {
+  const canonical = normalizeEditableMarkdown(pageDocToMarkdown(doc).replace(/\n+$/u, ""));
+  if (
+    canonical.length > 0 &&
+    doc.childCount > 1 &&
+    doc.lastChild?.type.name === "paragraph" &&
+    doc.lastChild.content.size === 0
+  ) {
+    return `${canonical}\n\n`;
+  }
+  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
+  const trailingSpaces = /[ \t]+$/u.exec(fullPlain)?.[0] ?? "";
+  if (!trailingSpaces) return canonical;
+  const existingTrailing = /[ \t]+$/u.exec(canonical)?.[0] ?? "";
+  if (existingTrailing.length >= trailingSpaces.length) return canonical;
+  return canonical + trailingSpaces.slice(existingTrailing.length);
+}
+
+/**
+ * Computes the minimal `(start, oldEnd, insert)` UTF-16 slice needed to turn
+ * `previous` into `next`.
+ */
+export function minimalTextPatch(
+  previous: string,
+  next: string,
+): { readonly start: number; readonly oldEnd: number; readonly insert: string } {
+  let start = 0;
+  const maxPrefix = Math.min(previous.length, next.length);
+  while (start < maxPrefix && previous.charCodeAt(start) === next.charCodeAt(start)) {
+    start += 1;
+  }
+  let oldEnd = previous.length;
+  let newEnd = next.length;
+  while (oldEnd > start && newEnd > start && previous.charCodeAt(oldEnd - 1) === next.charCodeAt(newEnd - 1)) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  return { start, oldEnd, insert: next.slice(start, newEnd) };
 }
 
 /**
@@ -63,7 +170,7 @@ export function markdownCursorOffsetsOf(
   to: number,
   head: number,
 ): MarkdownCursorOffsets {
-  const markdown = pageDocToMarkdown(doc).replace(/\n+$/u, "");
+  const markdown = editableMarkdownOf(doc);
   const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
   const safeFrom = Math.max(0, Math.min(from, doc.content.size));
   const safeTo = Math.max(safeFrom, Math.min(to, doc.content.size));

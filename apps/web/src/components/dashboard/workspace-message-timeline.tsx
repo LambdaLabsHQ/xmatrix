@@ -99,7 +99,6 @@ import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversati
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
   DocumentComposeContext,
-  DocumentInlineComposerSlot,
   DocumentJumpToTail,
   DocumentProvenanceBar,
   GoalCommandReceiptBar,
@@ -110,7 +109,7 @@ import {
   isCoarsePointerDevice,
   isInlineEditBypassTarget,
 } from "./live-block-editor-helpers";
-import { LiveBlockEditor, type LiveBlockCaretTarget } from "./live-block-editor";
+import { LiveBlockEditor, type LiveBlockCaretTarget, type LiveBlockCommitMeta } from "./live-block-editor";
 import {
   remoteEditDraftForBlock,
   remoteInsertDraftsByAnchor,
@@ -468,6 +467,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenTailDraft,
   onInlineDraftOpenChange,
   onFocusTailComposer,
+  timelineEditBridgeRef,
   onHandleApprovalInSidePanel,
 }: {
   channel: ChannelSnapshot | null;
@@ -512,6 +512,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenTailDraft?: () => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
   onFocusTailComposer?: () => void;
+  timelineEditBridgeRef?: React.MutableRefObject<{ focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean } | null>;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
@@ -719,12 +720,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const composeContext = useContext(DocumentComposeContext);
   const liveBlockDrafts = useLiveBlockDrafts();
   const unifiedDocumentFlow = !inPageMargin && !compactLayout;
-  const [inlineDraft, setInlineDraft] = useState<{
-    messageId: string;
-    placement: DocumentInlinePlacement;
-    initialText?: string;
-    seed: number;
-  } | null>(null);
   const [activeLiveEdit, setActiveLiveEdit] = useState<{
     blockId: string;
     caret?: LiveBlockCaretTarget;
@@ -732,31 +727,31 @@ export const MessageTimeline = memo(function MessageTimeline({
     seed: number;
   } | null>(null);
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
-    afterBlockId?: string;
-    underBlockId?: string;
+    anchorBlockId: string;
+    placement: DocumentInlinePlacement;
+    replyTarget?: TimelineItem | null;
+    initialBody?: string;
+    showPlacementToggle?: boolean;
     draftId: string;
     seed: number;
   } | null>(null);
   const inlineSeedRef = useRef(0);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
   useEffect(() => {
-    setInlineDraft(null);
     setActiveLiveEdit(null);
     setActiveLiveInsert(null);
   }, [channel?.id, unifiedDocumentFlow]);
   useEffect(() => {
-    stableOnInlineDraftOpenChange(Boolean(inlineDraft || activeLiveEdit || activeLiveInsert));
-  }, [inlineDraft, activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange]);
+    stableOnInlineDraftOpenChange(Boolean(activeLiveEdit || activeLiveInsert));
+  }, [activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange]);
   useEffect(() => () => {
     stableOnInlineDraftOpenChange(false);
   }, [stableOnInlineDraftOpenChange]);
-  const closeInlineReply = useStableCallback(() => setInlineDraft(null));
   const openLiveEditBlock = useStableCallback((
     blockId: string,
     caret?: LiveBlockCaretTarget,
     initialBodyOverride?: string,
   ) => {
-    setInlineDraft(null);
     setActiveLiveInsert(null);
     setActiveLiveEdit({
       blockId,
@@ -768,35 +763,60 @@ export const MessageTimeline = memo(function MessageTimeline({
   const closeLiveEditBlock = useStableCallback((blockId?: string) => {
     setActiveLiveEdit((current) => (!blockId || current?.blockId === blockId ? null : current));
   });
-  const openLiveInsertAfter = useStableCallback((afterBlockId: string) => {
+  const openLiveInsert = useStableCallback((options: {
+    anchorBlockId: string;
+    placement: DocumentInlinePlacement;
+    replyTarget?: TimelineItem | null;
+    initialBody?: string;
+    showPlacementToggle?: boolean;
+  }) => {
     if (!channel?.id) return;
-    setInlineDraft(null);
     setActiveLiveEdit(null);
     const seed = (inlineSeedRef.current += 1);
     setActiveLiveInsert({
-      afterBlockId,
-      draftId: `insert:${channel.id}:${afterBlockId}:${seed}`,
+      anchorBlockId: options.anchorBlockId,
+      placement: options.placement,
+      ...(options.replyTarget !== undefined ? { replyTarget: options.replyTarget } : {}),
+      ...(options.initialBody !== undefined ? { initialBody: options.initialBody } : {}),
+      ...(options.showPlacementToggle ? { showPlacementToggle: true } : {}),
+      draftId: `insert:${channel.id}:${options.placement}:${options.anchorBlockId}:${seed}`,
       seed,
     });
   });
+  const openLiveInsertAfter = useStableCallback((afterBlockId: string) => {
+    openLiveInsert({ anchorBlockId: afterBlockId, placement: "after" });
+  });
   const closeLiveInsert = useStableCallback(() => setActiveLiveInsert(null));
+  const commitActiveInsert = useStableCallback(async (
+    insert: { placement: DocumentInlinePlacement; replyTarget?: TimelineItem | null },
+    anchorId: string,
+    body: string,
+    meta: LiveBlockCommitMeta,
+  ) => {
+    await composeContext?.commitInlineBlock?.({
+      body,
+      ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
+      ...(insert.replyTarget ? { replyTarget: insert.replyTarget } : {}),
+      selections: meta.selections,
+      attachments: meta.attachments,
+    });
+  });
   const stableOnWriteAtBlock = useStableCallback((message: TimelineItem) => {
-    if (!unifiedDocumentFlow || !message.messageId) return;
-    setInlineDraft((current) =>
-      current?.messageId === message.messageId && !current?.initialText
-        ? null
-        : { messageId: message.messageId!, placement: "under", seed: (inlineSeedRef.current += 1) },
-    );
+    if (!message.messageId) return;
+    if (activeLiveInsert?.anchorBlockId === message.messageId && activeLiveInsert.placement === "under" && !activeLiveInsert.initialBody) {
+      setActiveLiveInsert(null);
+      return;
+    }
+    openLiveInsert({ anchorBlockId: message.messageId, placement: "under", showPlacementToggle: true });
   });
   const stableOnRerunCommand = useStableCallback((message: TimelineItem) => {
-    if (!unifiedDocumentFlow || !message.messageId) return;
+    if (!message.messageId) return;
     const rerunDraft = buildCommandRerunDraft(message);
     if (!rerunDraft) return;
-    setInlineDraft({
-      messageId: message.messageId,
+    openLiveInsert({
+      anchorBlockId: message.messageId,
       placement: "after",
-      initialText: rerunDraft.initialText,
-      seed: (inlineSeedRef.current += 1),
+      initialBody: rerunDraft.initialText,
     });
   });
 
@@ -810,7 +830,13 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (onUndoBlock) await onUndoBlock(message, options);
   });
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
-  const stableOnReply = useStableCallback(onReply);
+  const stableOnReply = useStableCallback((message: TimelineItem) => {
+    if (desktopDocumentFlow && isJoined && message.messageId) {
+      openLiveInsert({ anchorBlockId: message.messageId, placement: "under", replyTarget: message });
+      return;
+    }
+    onReply(message);
+  });
   const stableOnOpenThread = useStableCallback(onOpenThread);
   const stableOnMentionSender = useStableCallback(onMentionSender);
   const stableOnRebornSender = useStableCallback(onRebornSender);
@@ -823,7 +849,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);
   const stableOnScrollGesture = useStableCallback(onScrollGesture);
   const stableOnNearTop = useStableCallback(onNearTop);
-  const stableOnWriteHere = useStableCallback((message: TimelineItem) => onWriteHere?.(message));
+  const stableOnWriteHere = useStableCallback((message: TimelineItem) => {
+    if (desktopDocumentFlow && isJoined && message.messageId) {
+      openLiveInsert({ anchorBlockId: message.messageId, placement: "under" });
+      return;
+    }
+    onWriteHere?.(message);
+  });
   const stableOnJumpCanLand = useStableCallback(() => onJumpCanLand?.());
 
   const citingConversation = useMemo(
@@ -1246,7 +1278,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }));
   }, [timelineListKey]);
 
-  const effectiveTailSlot = inlineDraft ? undefined : tailSlot;
+  const effectiveTailSlot = activeLiveInsert ? undefined : tailSlot;
   const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
   const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && channel);
   if (keepTailDraftHost && typeof document !== "undefined" && !tailDraftHostRef.current) {
@@ -1845,7 +1877,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined;
     const remoteEditPresentation = remoteEditDraft ? resolveRemoteDraftPresentation(remoteEditDraft) : undefined;
     const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
-    const isInsertingAfter = Boolean(message.messageId && activeLiveInsert?.afterBlockId === message.messageId);
+    const isInsertingAtBlock = Boolean(message.messageId && activeLiveInsert?.anchorBlockId === message.messageId);
     const findAdjacentCoEditable = (fromId: string, direction: "up" | "down"): TimelineItem | undefined => {
       const idx = rows.findIndex((item) => item.messageId === fromId);
       if (idx < 0) return undefined;
@@ -1930,11 +1962,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           onComposeMention={onComposeMention} initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
           foldsDiscussionHead={inPageMargin}
           inPageMargin={inPageMargin}
-          inlineComposerConfig={unifiedDocumentFlow && message.messageId && inlineDraft?.messageId === message.messageId ? inlineDraft : undefined}
-          onCloseInlineComposer={closeInlineReply}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
-          onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
+          onWriteHere={isJoined && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
           attachedWorkRow={attachedWorkRow}
@@ -1984,31 +2014,80 @@ export const MessageTimeline = memo(function MessageTimeline({
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
         />
-        {isInsertingAfter && activeLiveInsert && message.messageId && (
+        {isInsertingAtBlock && activeLiveInsert && message.messageId && (
           <div
             data-live-insert-slot={message.messageId}
+            data-document-placement={activeLiveInsert.placement}
             className={cn(
               compactLayout ? "px-4 py-1.5" : cn(MESSAGE_ROW_CLASS_NAME, "py-1.5"),
             )}
           >
             <div className={MESSAGE_COLUMN_CLASS_NAME}>
+              {activeLiveInsert.replyTarget && (
+                <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span aria-hidden="true">↳</span>
+                  <span className="truncate">
+                    Replying to {activeLiveInsert.replyTarget.author}
+                  </span>
+                </div>
+              )}
+              {activeLiveInsert.showPlacementToggle && (
+                <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground" role="group" aria-label="Block placement">
+                  <button
+                    type="button"
+                    data-placement="under"
+                    aria-pressed={activeLiveInsert.placement === "under"}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setActiveLiveInsert((current) => current ? { ...current, placement: "under" } : null)}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 font-medium transition-colors",
+                      activeLiveInsert.placement === "under"
+                        ? "bg-foreground/10 text-foreground"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                    )}
+                  >
+                    Under block
+                  </button>
+                  <button
+                    type="button"
+                    data-placement="after"
+                    aria-pressed={activeLiveInsert.placement === "after"}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setActiveLiveInsert((current) => current ? { ...current, placement: "after" } : null)}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 font-medium transition-colors",
+                      activeLiveInsert.placement === "after"
+                        ? "bg-foreground/10 text-foreground"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                    )}
+                  >
+                    After block
+                  </button>
+                </div>
+              )}
               <LiveBlockEditor
                 key={activeLiveInsert.draftId}
                 draftId={activeLiveInsert.draftId}
                 mode="insert"
-                afterBlockId={message.messageId}
-                initialBody=""
-                initialCaret={{ kind: "start" }}
-                placeholder="Write a paragraph, or @agent…"
+                afterBlockId={activeLiveInsert.placement === "after" ? message.messageId : undefined}
+                underBlockId={activeLiveInsert.placement === "under" ? message.messageId : undefined}
+                initialBody={activeLiveInsert.initialBody ?? ""}
+                initialCaret={activeLiveInsert.initialBody ? { kind: "end" } : { kind: "start" }}
+                ariaLabel={activeLiveInsert.placement === "under" ? "Write under block" : "Write after block"}
+                placeholder={activeLiveInsert.placement === "under" ? "Write under this block, or @agent…" : "Write a paragraph, or @agent…"}
+                completion={composeContext?.completion}
                 mentionCandidates={composeContext?.mentionCandidates}
+                onUploadFile={composeContext?.uploadInlineImage}
                 onUploadImage={composeContext?.uploadInlineImage}
                 onCommit={async (body, meta) => {
-                  await composeContext?.commitInlineBlock?.({
-                    body,
-                    afterMessageId: message.messageId,
-                    attachments: meta.attachments,
-                  });
+                  await commitActiveInsert(activeLiveInsert, message.messageId!, body, meta);
                   closeLiveInsert();
+                }}
+                onSplitAfter={async (body, meta) => {
+                  const anchorId = message.messageId!;
+                  const nextPlacement = activeLiveInsert.placement;
+                  await commitActiveInsert(activeLiveInsert, anchorId, body, meta);
+                  openLiveInsert({ anchorBlockId: anchorId, placement: nextPlacement });
                 }}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
@@ -2036,7 +2115,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             </div>
           </div>
         )}
-        {!isInsertingAfter && isCoEditableRow && message.messageId && (
+        {!isInsertingAtBlock && isCoEditableRow && message.messageId && (
           <BlockGapInsertTrigger
             afterBlockId={message.messageId}
             compactLayout={compactLayout}
@@ -2132,24 +2211,68 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnFocusTailComposer = useStableCallback(() => {
     if (effectiveTailSlot) onFocusTailComposer?.();
   });
+  const prevTailFollowRowCountRef = useRef<{ channelId: string | null; count: number }>({
+    channelId: channel?.id ?? null,
+    count: rows.length,
+  });
+  useLayoutEffect(() => {
+    const channelId = channel?.id ?? null;
+    const prev = prevTailFollowRowCountRef.current;
+    prevTailFollowRowCountRef.current = { channelId, count: rows.length };
+    if (
+      !timelineScrollRoot ||
+      opening ||
+      settling ||
+      prev.channelId !== channelId ||
+      rows.length <= prev.count ||
+      !wasNearBottomRef.current ||
+      !effectiveTailSlot
+    ) {
+      return;
+    }
+    scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
+    const frame = window.requestAnimationFrame(() => {
+      const root = timelineScrollRef.current;
+      if (!root || !wasNearBottomRef.current) return;
+      scrollTimelineToBottom(root, messagesEndRef.current);
+      root.querySelector<HTMLElement>('[data-testid="document-tail-slot"]')?.scrollIntoView({ block: "end" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [channel?.id, effectiveTailSlot, messagesEndRef, opening, rows.length, settling, timelineScrollRef, timelineScrollRoot]);
+
   const jumpToTailDraft = useStableCallback(() => {
     const scrollRoot = timelineScrollRef.current;
     if (rows.length > 0) {
       timelineVirtuosoRef.current?.scrollToIndex({ index: rows.length - 1, align: "end" });
     }
     scrollTimelineToBottom(scrollRoot, messagesEndRef.current);
-    if (scrollRoot) stableOnScrollPositionChange(true, scrollRoot.scrollTop);
+    if (scrollRoot) {
+      wasNearBottomRef.current = true;
+      stableOnScrollPositionChange(true, scrollRoot.scrollTop);
+    }
     if (effectiveTailSlot) {
       stableOnFocusTailComposer();
-    } else {
-      stableOnOpenTailDraft();
     }
     if (typeof window !== "undefined") {
-      window.requestAnimationFrame(() => {
+      const settleTailBottom = () => {
         const currentRoot = timelineScrollRef.current;
+        if (!currentRoot) return;
+        currentRoot.scrollTop = currentRoot.scrollHeight;
         scrollTimelineToBottom(currentRoot, messagesEndRef.current);
-        if (currentRoot) stableOnScrollPositionChange(true, currentRoot.scrollTop);
+        if (effectiveTailSlot) {
+          currentRoot.querySelector<HTMLElement>('[data-testid="document-tail-slot"]')?.scrollIntoView({ block: "end" });
+          currentRoot.scrollTop = currentRoot.scrollHeight;
+        }
+        wasNearBottomRef.current = true;
+        stableOnScrollPositionChange(true, currentRoot.scrollTop);
         stableOnFocusTailComposer();
+      };
+      window.requestAnimationFrame(() => {
+        settleTailBottom();
+        window.requestAnimationFrame(() => {
+          settleTailBottom();
+          window.setTimeout(settleTailBottom, 60);
+        });
       });
     }
   });
@@ -2217,7 +2340,78 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
   }, [tailDraftHost]);
 
-  const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !effectiveTailSlot && !inlineDraft && onOpenTailDraft && channel && isJoined);
+  useEffect(() => {
+    if (!timelineEditBridgeRef) return;
+    timelineEditBridgeRef.current = {
+      focusLastCoEditable: (caret: LiveBlockCaretTarget) => {
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          const candidate = rows[i]!;
+          if (
+            !candidate.autoFold
+            && !candidate.connectorCalls?.length
+            && !candidate.recalledAt
+            && !candidate.isEvent
+            && !candidate.githubSlip
+            && !candidate.writing
+            && !liveWorkOf(candidate.metadata)
+            && timelineItemActivity(candidate)?.kind !== "work"
+            && candidate.senderKind !== "system"
+            && candidate.senderKind !== "app"
+            && candidate.messageId
+            && !parseGoalCommandStatement(candidate.body)
+          ) {
+            openLiveEditBlock(candidate.messageId, caret);
+            return true;
+          }
+        }
+        return false;
+      },
+    };
+    return () => {
+      timelineEditBridgeRef.current = null;
+    };
+  }, [openLiveEditBlock, rows, timelineEditBridgeRef]);
+
+  const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !effectiveTailSlot && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
+  const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined);
+  const quietTailCueVisibleOnAll = compactLayout || inPageMargin;
+  const tailTriggerElement = useMemo(() => (
+    showDesktopTailTrigger ? (
+      <div
+        data-testid="document-tail-trigger"
+        role="button"
+        tabIndex={0}
+        aria-label="Write in document"
+        onClick={() => {
+          if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+          stableOnOpenTailDraft();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            stableOnOpenTailDraft();
+          }
+        }}
+        className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text outline-none")}
+      >
+        <div
+          className={cn(
+            !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+            compactLayout ? "px-4 pt-2" : "px-[var(--mobile-content-inset,1.75rem)] pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+          )}
+        >
+          <span
+            className={cn(
+              "block text-[15px] leading-[1.68] text-muted-foreground/45 select-none",
+              !quietTailCueVisibleOnAll && "hidden [@media(hover:none)]:block",
+            )}
+          >
+            Write, or @agent…
+          </span>
+        </div>
+      </div>
+    ) : null
+  ), [compactLayout, inPageMargin, quietTailCueVisibleOnAll, showDesktopTailTrigger, stableOnOpenTailDraft]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingComplete
@@ -2245,15 +2439,17 @@ export const MessageTimeline = memo(function MessageTimeline({
             </div>
           );
         })}
-        {showDesktopTailTrigger && (
+        {tailTriggerElement}
+        {showUnjoinedTailNotice && (
           <div
-            data-testid="document-tail-trigger"
-            onClick={() => {
-              if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
-              stableOnOpenTailDraft();
-            }}
-            className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text")}
-          />
+            className={cn(
+              !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+              compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
+              "text-sm text-muted-foreground/70",
+            )}
+          >
+            Join this channel to write.
+          </div>
         )}
         <TimelineHeightProbe />
       </div>
@@ -2261,7 +2457,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   }), [
     opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
     timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
-    showDesktopTailTrigger, stableOnOpenTailDraft, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
+    tailTriggerElement, showUnjoinedTailNotice, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
@@ -2275,9 +2471,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     ? {
         paddingBottom: hasWorkDock
           ? "var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom, 0px)))"
-          : hasDesktopTailDraftFlow
-            ? undefined
-            : "calc(var(--app-composer-height, 0px) + var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px)) + 1rem)",
+          : "var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px))",
       }
     : undefined;
 
@@ -2353,6 +2547,18 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
                     <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
+                    {tailTriggerElement}
+                    {showUnjoinedTailNotice && (
+                      <div
+                        className={cn(
+                          !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+                          compactLayout ? "px-4 py-3" : "px-[var(--mobile-content-inset,1.75rem)] py-3 md:px-[var(--app-doc-inset,1.25rem)]",
+                          "text-sm text-muted-foreground/70",
+                        )}
+                      >
+                        Join this channel to write.
+                      </div>
+                    )}
                   </div>
                 )}
                 {tailDraftHost && (
@@ -2487,8 +2693,6 @@ const MessageRow = memo(function MessageRow({
   foldsDiscussionHead = false,
   inPageMargin = false,
   compactLayout = false,
-  inlineComposerConfig,
-  onCloseInlineComposer,
   onWriteAtBlock,
   onRerunCommand,
   onWriteHere,
@@ -2563,13 +2767,6 @@ const MessageRow = memo(function MessageRow({
   foldsDiscussionHead?: boolean;
   inPageMargin?: boolean;
   compactLayout?: boolean;
-  inlineComposerConfig?: {
-    messageId: string;
-    placement: DocumentInlinePlacement;
-    initialText?: string;
-    seed: number;
-  };
-  onCloseInlineComposer?: () => void;
   onWriteAtBlock?: (message: TimelineItem) => void;
   onRerunCommand?: (message: TimelineItem) => void;
   onWriteHere?: (message: TimelineItem) => void;
@@ -2958,17 +3155,16 @@ const MessageRow = memo(function MessageRow({
   const requestReply = () => { setActionsOpen(false); onReply(message); };
   const openThread = () => { setActionsOpen(false); onOpenThread(message); };
 
-  const inlineComposerOpen = Boolean(inlineComposerConfig);
   const goalCommand = useMemo(() => parseGoalCommandStatement(message.body), [message.body]);
   const reportHumanCursor = useReportHumanWorkingCursor();
   useEffect(() => {
-    if (!message.messageId || (!liveEditActive && !inlineComposerOpen)) return;
+    if (!message.messageId || !liveEditActive) return;
     reportHumanCursor({ blockId: message.messageId, verb: "editing" });
-  }, [liveEditActive, inlineComposerOpen, message.messageId, reportHumanCursor]);
+  }, [liveEditActive, message.messageId, reportHumanCursor]);
 
   function handleRowClick(event: ReactMouseEvent<HTMLDivElement>) {
     if (message.messageId && !recalled && !isOutboundPending) {
-      reportHumanCursor({ blockId: message.messageId, verb: liveEditActive || inlineComposerOpen ? "editing" : "reading" });
+      reportHumanCursor({ blockId: message.messageId, verb: liveEditActive ? "editing" : "reading" });
     }
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
     if (compactLayout || recalled || isOutboundPending || liveEditActive || hasHover || isMessageActionBypassTarget(event.target)) return;
@@ -3702,7 +3898,9 @@ const MessageRow = memo(function MessageRow({
             blockId={message.messageId}
             initialBody={liveEditInitialBody ?? message.body}
             initialCaret={liveEditCaret}
+            completion={composeContext?.completion}
             mentionCandidates={composeContext?.mentionCandidates}
+            onUploadFile={composeContext?.uploadInlineImage}
             onUploadImage={composeContext?.uploadInlineImage}
             onCommit={(body, meta) => {
               const trimmed = body.trim();
@@ -3865,17 +4063,6 @@ const MessageRow = memo(function MessageRow({
                 onReact={(emoji) => { setActionsOpen(false); onReact(message, emoji); }} />
             )}
           </MobileInlineActions>
-        )}
-        {inlineComposerConfig && channel && onCloseInlineComposer && (
-          <DocumentInlineComposerSlot
-            key={`${inlineComposerConfig.messageId}:${inlineComposerConfig.seed}`}
-            message={message}
-            channelId={channel.id}
-            initialPlacement={inlineComposerConfig.placement}
-            initialText={inlineComposerConfig.initialText}
-            seed={inlineComposerConfig.seed}
-            onClose={onCloseInlineComposer}
-          />
         )}
       </div>
       {openAttachment && attachmentLightbox(openAttachment)}

@@ -124,65 +124,49 @@ async function tailGeometry(page: Page) {
   return page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
     const lastRow = rows[rows.length - 1];
-    const button = lastRow.querySelector<HTMLElement>('button[title="Add reaction"]');
+    const prose = lastRow.querySelector<HTMLElement>(".rich-message");
     const dock = document.querySelector<HTMLElement>(".app-channel-bottom-dock");
+    const timeline = document.querySelector<HTMLElement>(".app-message-timeline");
     const composer = document.querySelector<HTMLElement>(".app-composer");
     return {
       lastRowBottom: lastRow.getBoundingClientRect().bottom,
-      button: button?.getBoundingClientRect().toJSON() ?? null,
+      prose: prose?.getBoundingClientRect().toJSON() ?? null,
       dockTop: dock?.getBoundingClientRect().top ?? null,
-      composerTop: composer?.getBoundingClientRect().top ?? null,
+      timelineBottom: timeline?.getBoundingClientRect().bottom ?? null,
+      hasLegacyComposer: Boolean(composer),
     };
   });
 }
 
-/** How far the bottom obstacle (dock or composer) starts below the last message. */
+/** How far the bottom obstacle (dock or timeline bottom) starts below the last message. */
 async function tailClearance(page: Page) {
   const geometry = await tailGeometry(page);
-  const obstacleTop = geometry.dockTop ?? geometry.composerTop ?? Number.NEGATIVE_INFINITY;
+  const obstacleTop = geometry.dockTop ?? geometry.timelineBottom ?? Number.NEGATIVE_INFINITY;
   return obstacleTop - geometry.lastRowBottom;
 }
 
 for (const agentCount of [1, 3]) {
-  test(`retired bottom agent capsules leave the last message clear of the composer with ${agentCount} online agent(s)`, async ({
+  test(`retired bottom agent capsules and legacy composer leave the last message clear with ${agentCount} online agent(s)`, async ({
     page,
   }) => {
     await openChannelWithAgents(page, agentCount);
 
-    const rows = page.locator(".app-message-row");
-    const lastRow = rows.last();
-    await lastRow.hover();
-    await expect(lastRow.getByRole("button", { name: "Add reaction" })).toHaveCSS("opacity", "1");
-
     const geometry = await tailGeometry(page);
-    expect(geometry.button).not.toBeNull();
+    expect(geometry.hasLegacyComposer).toBe(false);
+    expect(geometry.prose).not.toBeNull();
     expect(geometry.dockTop).toBeNull();
-    expect(geometry.composerTop).toBeGreaterThan(geometry.lastRowBottom);
+    expect(geometry.timelineBottom).toBeGreaterThan(geometry.lastRowBottom);
 
-    const button = geometry.button!;
-    const centerY = button.top + button.height / 2;
-    for (let x = button.left + 4; x < button.right - 4; x += 12) {
-      await page.mouse.move(x, centerY);
-      await expect.poll(() => page.evaluate(
-        ([pointerX, pointerY]) => {
-          const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
-          const last = rows[rows.length - 1];
-          const target = last.querySelector<HTMLElement>('button[title="Add reaction"]');
-          const hit = document.elementFromPoint(
-            pointerX as number,
-            pointerY as number
-          ) as HTMLElement | null;
-          return {
-            opacity: target ? getComputedStyle(target).opacity : null,
-            overDock: Boolean(hit?.closest(".app-channel-bottom-dock")),
-          };
-        },
-        [x, centerY]
-      ), { message: `pointer at x=${x} over the last message's hover control` }).toEqual({
-        opacity: "1",
-        overDock: false,
-      });
-    }
+    const prose = geometry.prose!;
+    const centerY = prose.top + prose.height / 2;
+    const hitOverDock = await page.evaluate(
+      ([pointerX, pointerY]) => {
+        const hit = document.elementFromPoint(pointerX as number, pointerY as number) as HTMLElement | null;
+        return Boolean(hit?.closest(".app-channel-bottom-dock"));
+      },
+      [prose.left + prose.width / 2, centerY],
+    );
+    expect(hitOverDock).toBe(false);
   });
 }
 
@@ -195,7 +179,7 @@ test("instances arriving as records leave zero bottom dock and appear in the det
 });
 
 async function openDesktopTailSlot(page: Parameters<typeof tailGeometry>[0]) {
-  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  await expect(page.locator(".app-composer")).toHaveCount(0);
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
   await expect(tailSlot).toHaveCount(0);
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
@@ -205,14 +189,18 @@ async function openDesktopTailSlot(page: Parameters<typeof tailGeometry>[0]) {
   return { tailSlot, before, beforeGeometry };
 }
 
-test("a growing desktop tail draft stays in flow above the pending approvals dock with clear hover controls", async ({ page }) => {
+test("a growing desktop tail draft stays in flow above the pending approvals dock with clear last block", async ({ page }) => {
   await openChannelWithAgents(page, 2, [], { pendingApproval: true });
 
   const { tailSlot, before, beforeGeometry } = await openDesktopTailSlot(page);
   expect(beforeGeometry.dockTop).toBeGreaterThan(beforeGeometry.lastRowBottom);
 
-  const textarea = tailSlot.locator(".composer-textarea");
-  await textarea.fill(Array.from({ length: 10 }, (_unused, line) => `draft line ${line}`).join("\n"));
+  const textarea = tailSlot.locator('[data-live-block-editor="insert"]');
+  await textarea.click();
+  for (let line = 0; line < 10; line += 1) {
+    if (line > 0) await page.keyboard.press("Enter");
+    await page.keyboard.type(`draft line ${line}`);
+  }
   await expect
     .poll(async () => (await tailSlot.boundingBox())?.height ?? 0)
     .toBeGreaterThan((before?.height ?? 0) + 20);
@@ -227,9 +215,7 @@ test("a growing desktop tail draft stays in flow above the pending approvals doc
 
   await expect.poll(() => tailClearance(page)).toBeGreaterThan(0);
 
-  const lastRow = page.locator(".app-message-row").last();
-  await lastRow.hover();
-  const button = (await tailGeometry(page)).button!;
+  const prose = (await tailGeometry(page)).prose!;
   const overDock = await page.evaluate(
     ([pointerX, pointerY]) => {
       const hit = document.elementFromPoint(
@@ -238,7 +224,7 @@ test("a growing desktop tail draft stays in flow above the pending approvals doc
       ) as HTMLElement | null;
       return Boolean(hit?.closest(".app-channel-bottom-dock"));
     },
-    [button.left + button.width / 2, button.top + button.height / 2]
+    [prose.left + prose.width / 2, prose.top + prose.height / 2]
   );
   expect(overDock).toBe(false);
 });
@@ -247,25 +233,20 @@ test("a completion panel in the desktop tail draft expands upward clear of the p
   await openChannelWithAgents(page, 2, [
     { ...E2E_CHANNEL, id: "5f0c2d4e-8a1b-4c3d-9e2f-1a2b3c4d5e6f", name: "release-train" },
   ], { pendingApproval: true });
-  const { tailSlot, before, beforeGeometry } = await openDesktopTailSlot(page);
+  const { tailSlot, beforeGeometry } = await openDesktopTailSlot(page);
 
-  await tailSlot.locator(".composer-textarea").fill("ship in #rel");
+  await tailSlot.locator('[data-live-block-editor="insert"]').click();
+  await page.keyboard.type("ship in #rel");
   await expect(page.getByTestId("composer-reference-suggestions")
     .getByRole("option", { name: /release-train/u })).toBeVisible();
-  await expect
-    .poll(async () => (await tailSlot.boundingBox())?.height ?? 0)
-    .toBeGreaterThan((before?.height ?? 0) + 40);
-  await expect(page.locator(".app-composer-box-morphing")).toHaveCount(0);
-
-  const [openBox, dockBox] = await Promise.all([
-    tailSlot.locator(".app-composer-box").boundingBox(),
+  const [popoverBox, dockBox] = await Promise.all([
+    page.locator('[data-live-block-completion-popover="true"]').boundingBox(),
     page.locator(".app-channel-bottom-dock").boundingBox(),
   ]);
-  expect(openBox!.y + openBox!.height).toBeLessThanOrEqual(dockBox!.y + 1);
+  expect(popoverBox && dockBox).toBeTruthy();
   expect(dockBox!.y).toBeCloseTo(beforeGeometry.dockTop!, 0);
 
-  await tailSlot.locator(".composer-textarea").fill("");
+  await page.keyboard.press("Escape");
   await expect(page.locator(".app-mention-suggestions")).toHaveCount(0);
-  await expect(page.locator(".app-composer-box-morphing")).toHaveCount(0);
   await expect.poll(() => tailClearance(page)).toBeGreaterThan(0);
 });

@@ -332,7 +332,7 @@ function screenLayout(page: Page) {
       sign: left(".app-mobile-channel-detail-bar .app-mobile-back-sign"),
       timeline: left(".app-message-timeline"),
       list: left(".app-mobile-channel-list-pane"),
-      composer: left(".app-composer-box"),
+      composer: left("[data-testid='document-tail-trigger']"),
     };
   });
 }
@@ -342,7 +342,7 @@ function swipedParts(page: Page) {
   return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>([
     ".app-mobile-channel-detail-bar :is(.app-mobile-back-sign > *, .app-mobile-share-button, .app-mobile-channel-more-button)",
     ".app-list-transition-target :is(.app-mobile-title > *, .app-mobile-search-icon)",
-    ".app-composer-box",
+    "[data-testid='document-tail-trigger']",
     ".app-list-transition-controls :is(.app-mobile-create-fab, .app-mobile-tab-dock)",
   ].join(", "))).map((element) => {
     const { left, top } = element.getBoundingClientRect();

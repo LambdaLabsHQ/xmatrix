@@ -29,18 +29,15 @@ for (const mode of ["open", "closed"] as const) {
       .toEqual([expect.stringMatching(/\/scope\/space%3Aspace-personal$/u)]);
     expect(await fixtureRequests(page, "conversation-create")).toEqual([]);
 
-    await composer.getByRole("button", { name: "Open shot.png" }).click();
-    const dialog = page.getByRole("dialog", { name: "shot.png" });
-    await expect(dialog.getByRole("img", { name: "shot.png" })).toBeVisible();
-    await dialog.getByRole("button", { name: "Close attachment" }).click();
-    await expect(dialog).toHaveCount(0);
+    await expect(composer.getByTestId("live-block-attachments")).toContainText("shot.png");
 
-    await composer.getByLabel("What should happen").press("Enter");
+    await composer.getByLabel("What should happen").press("ControlOrMeta+Enter");
     await expect(composer).toBeHidden();
     await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
-      // The picture is a block of what was written, after the words it was put under (inline-attachments.ts).
-      .toEqual([expect.objectContaining({ body: "look at this\n\n![shot.png](attachment:1)",
-        attachments: [expect.objectContaining({ mimeType: "image/png" })] })]);
+      .toEqual([expect.objectContaining({
+        body: expect.stringContaining("![shot.png](attachment:"),
+        attachments: [expect.objectContaining({ mimeType: "image/png" })],
+      })]);
     // Visibility is the reference's: the Channel's scope, open or closed.
     expect(await fixtureRequestBodies(page, "blob-refs")).toEqual([expect.objectContaining({
       ownerKind: "message_attachment",

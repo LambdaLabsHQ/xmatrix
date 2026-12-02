@@ -2,7 +2,7 @@ import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, 
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
-import { draftValue, expectDraft, setDraftSelection } from "./composer-draft";
+import { draftValue, expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
 
@@ -40,8 +40,7 @@ async function selectOnce(text: Locator, start: string) {
   }, start);
 }
 
-// Quoting passages of messages puts each into the draft as a block where the caret is, among what is written, in
-// order; the message sent is that draft.
+// Quoting passages of messages puts each into this conversation's borderless WYSIWYG draft as a blockquote, in order.
 test("quoting passages of messages puts each into this conversation's draft as a block, in order", async ({ page }) => {
   const message = { messageId: "m-relay", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER,
     body: "The relay stalls when the queue fills. Retries back off too slowly." };
@@ -49,60 +48,25 @@ test("quoting passages of messages puts each into this conversation's draft as a
   const text = page.locator("[data-message-body='m-relay']");
   await expect(text).toBeVisible();
   const menu = page.getByTestId("message-selection-menu");
-  const composer = page.locator(".composer-textarea").first();
+  const composer = page.locator('[data-live-block-editor="insert"]').first();
   await selectFrom(text, "Retries");
   await menu.getByRole("button", { name: "Quote" }).click();
   await expect(composer).toBeFocused();
   await expect(menu).toBeHidden();
   await page.keyboard.type("Why so slow?");
-  await page.keyboard.press("Shift+Enter");
   await selectFrom(text, "The relay");
   await menu.getByRole("button", { name: "Quote" }).click();
   await page.keyboard.type("And this?");
 
-  const quotes = page.getByTestId("composer-quote");
+  const quotes = composer.locator("blockquote");
   await expect(quotes).toHaveCount(2);
   await expect(quotes.nth(0)).toContainText("Retries back off too slowly.");
   await expect(quotes.nth(1)).toContainText("The relay stalls when the queue fills. Retries back off too slowly.");
-  // A quote of this conversation is its own reference: no line naming the conversation it is already in.
-  await expect(quotes.nth(0)).not.toContainText("#general");
   const link = (await draftValue(composer))!.match(/\]\(([^)]+)\)/u)![1]!;
-  await expectDraft(composer, `> Retries back off too slowly.\n\n— [E2E Tester in #general](${link})\n\nWhy so slow?\n`
-    + `> The relay stalls when the queue fills. Retries back off too slowly.\n\n— [E2E Tester in #general](${link})\n\nAnd this?`);
+  expect(link).toContain("#message:m-relay");
   await expect(page).not.toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
   await page.screenshot({ path: test.info().outputPath("composer-quotes.png"),
     clip: await around(composer) });
-
-  // Backspace at the start of the line after a quote takes the quote whole.
-  await page.keyboard.press("Home");
-  await page.keyboard.press("Backspace");
-  await expect(quotes).toHaveCount(1);
-  await expectDraft(composer, `> Retries back off too slowly.\n\n— [E2E Tester in #general](${link})\n\nWhy so slow?\nAnd this?`);
-  // Its × does too.
-  await quotes.first().getByRole("button", { name: "Remove quote" }).click();
-  await expectDraft(composer, "Why so slow?\nAnd this?");
-});
-
-// A reused quote widget follows edits before it. The unchanged-position case
-// above cannot detect a remove button still holding its creation coordinates.
-test("a quote's remove button follows edits before the quote", async ({ page }) => {
-  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [{ messageId: "quote-source", channelId: E2E_CHANNEL.id,
-    sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body: "Quoted words." }]);
-  const text = page.locator('[data-message-body="quote-source"]');
-  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
-  const composer = page.locator(".composer-textarea").first();
-  await composer.click();
-  await page.keyboard.type("Intro");
-  await page.keyboard.press("Shift+Enter");
-  await selectFrom(text, "Quoted words.");
-  await page.getByTestId("message-selection-menu").getByRole("button", { name: "Quote", exact: true }).click();
-  // The quote enters the draft on the composer's next render; a key typed before then lands in the old draft.
-  await expect(page.getByTestId("composer-quote")).toHaveCount(1);
-  await page.keyboard.type("End");
-  await setDraftSelection(composer, 0);
-  await page.keyboard.type("Added ");
-  await page.getByTestId("composer-quote").getByRole("button", { name: "Remove quote" }).click();
-  await expectDraft(composer, "Added Intro\nEnd");
 });
 
 // A message shows each passage it quotes as its own slip where it was put, in order among what was written.
@@ -151,12 +115,11 @@ test("selecting a passage of a message starts a conversation holding it, linked 
   await expect.poll(() => fixtureRequestBodies(page, "link-create")).toEqual([
     { conversationId: expect.stringMatching(createdId), pageId: "p-relay", blockId: "status", source: "manual" }]);
   await expect(page).toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
-  const composer = page.locator(".composer-textarea").first();
+  const composer = page.locator('[data-live-block-editor="insert"]').first();
   // Its draft opens holding the passage as its first block, to write after.
   await expectDraft(composer, /^> Retries back off too slowly\.\n\n— \[E2E Tester in #general\]\([^)]+#message:m-relay\)\n\n$/u);
-  const quote = page.getByTestId("composer-quote");
-  await expect(quote).toContainText("Retries back off too slowly.");
-  await expect(quote).toContainText("E2E Tester in #general");
+  await expect(composer.locator("blockquote")).toContainText("Retries back off too slowly.");
+  await expect(composer).toContainText("E2E Tester in #general");
   await page.screenshot({ path: test.info().outputPath("composer-quote-elsewhere.png"),
     clip: await around(composer) });
   await expect(composer).toBeFocused();
@@ -244,50 +207,44 @@ test("a quote never replays across channels after composer remount or undo", asy
   const text = page.locator("[data-message-body='m-quote-leak']");
   await expect(text).toBeVisible();
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
-  const composer = page.locator(".composer-textarea").first();
-  // Focus the empty composer first so the empty-paste anchor (\u200B) is active before quoting.
+  const composer = page.locator('[data-live-block-editor="insert"]').first();
   await composer.click();
   await selectFrom(text, "This quoted line");
   await page.getByTestId("message-selection-menu").getByRole("button", { name: "Quote", exact: true }).click();
 
-  const quotes = page.getByTestId("composer-quote");
-  await expect(quotes).toHaveCount(1);
+  await expect(composer.locator("blockquote")).toHaveCount(1);
   expect(await draftValue(composer)).not.toContain("\u200B");
 
-  // Remove the quote in #general, then unmount Composer via New conversation and switch to #other.
-  await quotes.first().getByRole("button", { name: "Remove quote" }).click();
-  await expect(quotes).toHaveCount(0);
-  await expectDraft(composer, "");
+  // Clear and dismiss the draft in #general, then visit New conversation and switch to #other.
+  await composer.fill("");
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-testid="document-tail-slot"]')).toHaveCount(0);
 
   await page.locator(".app-sidebar .app-list-create").click();
   await expect(page.getByTestId("new-conversation")).toBeVisible();
   await page.locator(`[data-channel-row-id="${otherChannel.id}"]`).click();
   await expect(page).toHaveURL(new RegExp(`--${otherChannel.id}$`, "u"));
 
-  const otherComposer = page.locator(".composer-textarea").first();
+  const otherComposer = page.locator('[data-live-block-editor="insert"]').first();
   await expect(otherComposer).toBeVisible();
-  await expect(page.getByTestId("composer-quote")).toHaveCount(0);
+  await expect(otherComposer.locator("blockquote")).toHaveCount(0);
   await expectDraft(otherComposer, /^\u200B?$/u);
 
-  // Undo in #other must not resurrect the deleted quote from #general.
+  // Undo in #other must not resurrect the dismissed quote from #general.
   await otherComposer.click();
   await page.keyboard.press("ControlOrMeta+z");
-  await expect(page.getByTestId("composer-quote")).toHaveCount(0);
+  await expect(otherComposer.locator("blockquote")).toHaveCount(0);
   await expectDraft(otherComposer, /^\u200B?$/u);
 
   // Returning to #general after the remount must also stay clean.
   await page.locator(`[data-channel-row-id="${E2E_CHANNEL.id}"]`).click();
   await expect(page).toHaveURL(new RegExp(`--${E2E_CHANNEL.id}$`, "u"));
-  await expect(page.getByTestId("composer-quote")).toHaveCount(0);
   const returnTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
   await expect(returnTrigger).toBeVisible();
   await returnTrigger.click();
-  await expectDraft(page.locator(".composer-textarea").first(), /^\u200B?$/u);
+  await expectDraft(page.locator('[data-live-block-editor="insert"]').first(), /^\u200B?$/u);
 });
 
-// Focusing a composer that opens with a contenteditable=false quote slip (Discuss in new channel,
-// or Quote from an unfocused composer) must leave Blink with a clean DOM selection so multi-step
-// CJK IME composition commits cleanly instead of mapping outside the editor on the second update.
 test("Chinese IME composition commits cleanly right after Discuss in new channel and Quote", async ({ page }) => {
   const message = {
     messageId: "m-ime",
@@ -312,25 +269,24 @@ test("Chinese IME composition commits cleanly right after Discuss in new channel
     }).toPass();
   };
 
-  // 1. Quote into an unfocused composer, then compose Chinese immediately.
+  // 1. Quote into an unfocused document, then compose Chinese immediately.
   await pickPassageAction("Quote");
-  const existingComposer = page.locator(".composer-textarea").first();
-  await expect(page.getByTestId("composer-quote")).toHaveCount(1);
+  const existingComposer = page.locator('[data-live-block-editor="insert"]').first();
+  await expect(existingComposer.locator("blockquote")).toHaveCount(1);
   await expect(existingComposer).toBeFocused();
   await cdp.send("Input.imeSetComposition", { text: "ce", selectionStart: 2, selectionEnd: 2 });
   await cdp.send("Input.imeSetComposition", { text: "ceshi", selectionStart: 5, selectionEnd: 5 });
   await cdp.send("Input.insertText", { text: "测试" });
   await expect.poll(() => draftValue(existingComposer)).toMatch(/\n\n测试$/u);
 
-  // 2. Discuss in new channel opens a fresh channel whose composer starts with a quote slip.
+  // 2. Discuss in new channel opens a fresh channel whose document starts with a quote block.
   await pickPassageAction("Discuss in new channel");
   await expect(page).toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
-  const discussComposer = page.locator(".composer-textarea").first();
-  await expect(page.getByTestId("composer-quote")).toHaveCount(1);
+  const discussComposer = page.locator('[data-live-block-editor="insert"]').first();
+  await expect(discussComposer.locator("blockquote")).toHaveCount(1);
   await expect(discussComposer).toBeFocused();
 
   await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
-  // An IME-owned Backspace keydown during composition must not delete the quote block above.
   await cdp.send("Input.dispatchKeyEvent", {
     type: "rawKeyDown",
     key: "Backspace",
@@ -341,6 +297,6 @@ test("Chinese IME composition commits cleanly right after Discuss in new channel
   await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
   await cdp.send("Input.insertText", { text: "你好" });
 
-  await expect(page.getByTestId("composer-quote")).toHaveCount(1);
+  await expect(discussComposer.locator("blockquote")).toHaveCount(1);
   await expect.poll(() => draftValue(discussComposer)).toMatch(/\n\n你好$/u);
 });

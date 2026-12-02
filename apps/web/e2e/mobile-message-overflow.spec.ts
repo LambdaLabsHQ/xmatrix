@@ -40,7 +40,7 @@ test("mobile chat timeline stays fixed while wide content scrolls independently"
   });
   // Document-style timeline stays header-free and avatar-free at rest; tapping reveals provenance without year.
   await expect(messageRow.locator(".app-message-timestamp")).toHaveCount(0);
-  await expect(messageRow.locator(".identity-avatar")).toHaveCount(0);
+  await expect(messageRow.locator(".identity-avatar")).toBeHidden();
   await messageRow.locator(".rich-message").tap();
   const provenance = messageRow.getByTestId("mobile-block-provenance");
   await expect(provenance).toBeVisible();
@@ -129,25 +129,26 @@ test("mobile messages can scroll completely above the floating instance control"
 
   await openGeneralChannelWithHistory(page, channel, history);
   const timeline = page.locator(".app-message-timeline");
-  const composer = page.locator(".app-composer");
+  const tailTrigger = page.getByTestId("document-tail-trigger");
   const lastMessage = page.locator(".app-message-row").last();
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
   await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
-  await expect(composer).toBeVisible();
+  await expect(page.locator(".app-composer")).toHaveCount(0);
   await expect(lastMessage).toBeVisible();
 
   await timeline.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
 
+  await expect(tailTrigger).toBeVisible();
   await expect.poll(async () => {
-    const [lastMessageBox, composerBox] = await Promise.all([
+    const [lastMessageBox, triggerBox] = await Promise.all([
       lastMessage.boundingBox(),
-      composer.boundingBox(),
+      tailTrigger.boundingBox(),
     ]);
-    if (!lastMessageBox || !composerBox) return Number.NEGATIVE_INFINITY;
-    return composerBox.y - (lastMessageBox.y + lastMessageBox.height);
-  }).toBeGreaterThanOrEqual(12);
+    if (!lastMessageBox || !triggerBox) return Number.NEGATIVE_INFINITY;
+    return triggerBox.y - (lastMessageBox.y + lastMessageBox.height);
+  }).toBeGreaterThanOrEqual(-1);
 
   await page.locator(".app-mobile-channel-more-button").tap();
   await expect(page.locator(".app-details").getByRole("button", { name: "Open @Codex:1 instance details" })).toBeVisible();

@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
 
 test("composer routes with @mentions and does not expose a separate auto-route form", async ({ page }) => {
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  await expect(page.locator(".composer-textarea").first()).toBeVisible();
+  await expect(page.locator('[data-live-block-editor="insert"]').first()).toBeVisible();
   await expect(page.getByText("Auto route this task", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Send and auto route", exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Model", { exact: true })).toHaveCount(0);
@@ -50,13 +50,15 @@ for (const mobile of [false, true]) {
     capabilities: locations.map(location => ({ harness: location.key.harness, models: [], locations: [location] })),
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  const draft = page.locator(".composer-textarea").first();
+  if (mobile) {
+    await page.getByTestId("document-tail-trigger").tap();
+  }
+  const draft = page.locator('[data-live-block-editor="insert"]').first();
   await draft.fill("@");
   await expect(page.getByRole("listbox").getByText("In this conversation", { exact: true })).toBeVisible();
   const instance = page.getByRole("option", { name: /^codex:1\s/u });
   await expect(instance).toBeVisible();
-  await expect.poll(() => page.locator(".app-composer-box").first()
-    .evaluate(box => box.getAnimations().length)).toBe(0);
+  await expect(page.locator(".app-composer-box")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("active-instance-mention.png") });
   await instance.click();
   await expectDraft(draft, "@codex:1 ");
@@ -67,7 +69,7 @@ for (const mobile of [false, true]) {
 async function canonicalComposer(page: import("@playwright/test").Page) {
   const locations = await installCanonicalCatalog(page);
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  const draft = page.locator(".composer-textarea").first();
+  const draft = page.locator('[data-live-block-editor="insert"]').first();
   return { draft, locations };
 }
 
@@ -78,7 +80,7 @@ async function selectMacBook(page: import("@playwright/test").Page, draft: impor
 }
 
 async function sendSelectedDraft(page: import("@playwright/test").Page, draft: import("@playwright/test").Locator) {
-  await draft.press("Escape"); await draft.press("Enter");
+  await draft.press("Escape"); await draft.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "routing-source")).length).toBe(1);
   return (await fixtureRequestBodies(page, "routing-source"))[0];
 }
@@ -128,7 +130,10 @@ for (const mobile of [false, true]) {
         registrations: locations, capabilities: [{ harness: "codex", models: ["same-model"], locations }],
       });
       await page.goto("/app/personal-sspaceperso/channels/channel-general");
-      const draft = page.locator(".composer-textarea").first();
+      if (mobile) {
+        await page.getByTestId("document-tail-trigger").tap();
+      }
+      const draft = page.locator('[data-live-block-editor="insert"]').first();
       await draft.fill("@");
       await expect(page.getByRole("option", { name: /^auto\s*Picks an Agent by what each is good at$/u })).toBeVisible();
       await expect(page.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
@@ -152,7 +157,7 @@ test("a described harness shows its description and invites no edit", async ({ p
     registrations: locations, capabilities: [{ harness: "codex", models: ["same-model"], locations }],
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  await page.locator(".composer-textarea").first().fill("@");
+  await page.locator('[data-live-block-editor="insert"]').first().fill("@");
   await expect(page.getByRole("option", { name: /codex.*Careful code review/u })).toBeVisible();
   await expect(page.getByRole("button", { name: "Say what codex is good at" })).toHaveCount(0);
 });
@@ -164,7 +169,7 @@ test("an undescribed harness invites only readers who may describe it", async ({
     registrations: locations, capabilities: [{ harness: "codex", models: [], locations }],
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  await page.locator(".composer-textarea").first().fill("@");
+  await page.locator('[data-live-block-editor="insert"]').first().fill("@");
   await expect(page.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
   await expect(page.getByRole("button", { name: "Say what codex is good at" })).toHaveCount(0);
 });
@@ -182,7 +187,7 @@ test.describe("what an agent is good at, in Chinese", () => {
       registrations: locations, capabilities: [{ harness: "codex", models: ["same-model"], locations }],
     });
     await page.goto("/app/personal-sspaceperso/channels/channel-general");
-    const draft = page.locator(".composer-textarea").first();
+    const draft = page.locator('[data-live-block-editor="insert"]').first();
     await draft.fill("@");
     await expect(page.getByRole("option", { name: /^auto\s*按各 Agent 适合做什么自动分配$/u })).toBeVisible();
     await page.getByRole("button", { name: "写下 codex 适合做什么" }).click();

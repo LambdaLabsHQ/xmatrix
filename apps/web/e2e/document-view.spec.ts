@@ -165,30 +165,27 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   // 1. Desktop removes bottom floating input capsule AND hides the tail draft at rest until the person types or clicks.
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
   const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
-  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  await expect(page.locator(".app-composer")).toHaveCount(0);
   await expect(tailSlot).toHaveCount(0);
   await expect(tailTrigger).toBeVisible();
 
-  // Direct typing while document-focused opens the pure-paper tail draft and keeps the first keystroke.
+  // Direct typing while document-focused opens the pure-paper WYSIWYG tail block (zero box, zero Send button) and keeps the first keystroke.
   await page.keyboard.type("draft on demand");
   await expect(tailSlot).toBeVisible();
-  const tailPaperStyle = await tailSlot.locator(".app-composer-box").evaluate((el) => {
-    const s = getComputedStyle(el);
-    const noShadow = s.boxShadow === "none" || s.boxShadow.split(/,(?![^(]*\))/u).every((part) => /0px 0px 0px 0px/u.test(part));
-    return { noShadow, backdropFilter: s.backdropFilter || s.webkitBackdropFilter };
-  });
-  expect(tailPaperStyle).toEqual({ noShadow: true, backdropFilter: "none" });
-  await expect(tailSlot.locator(".composer-textarea")).toBeFocused();
-  await expectDraft(tailSlot.locator(".composer-textarea").first(), "draft on demand");
+  await expect(tailSlot.locator(".app-composer-box")).toHaveCount(0);
+  await expect(tailSlot.getByRole("button", { name: "Send" })).toHaveCount(0);
+  const tailLiveEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
+  await expect(tailLiveEditor).toBeFocused();
+  await expectDraft(tailLiveEditor, "draft on demand");
 
   // Clearing and pressing Escape immediately dismisses the empty tail draft; clicking the quiet tail trigger reopens it,
   // and blurring while empty dismisses it again.
-  await tailSlot.locator(".composer-textarea").first().fill("");
+  await tailLiveEditor.fill("");
   await page.keyboard.press("Escape");
   await expect(tailSlot).toHaveCount(0);
   await tailTrigger.click();
   await expect(tailSlot).toBeVisible();
-  await expect(tailSlot.locator(".composer-textarea")).toBeFocused();
+  await expect(tailLiveEditor).toBeFocused();
   await page.locator('[id="message:m-goal-5"]').click();
   await expect(tailSlot).toHaveCount(0);
 
@@ -247,52 +244,47 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await page.screenshot({ path: "/tmp/shot-repl-provenance-and-goal.png" });
   await page.screenshot({ path: testInfo.outputPath("repl-provenance-and-goal.png") });
 
-  // 4. `+ Write at block` opens pure-paper inline draft (`Edit != Eval` on multi-line, `underMessageId` payload)
-  //    and suppresses any bottom tail composer so two composers never coexist on screen.
-  await resultRow.hover();
-  await resultRow.getByRole("button", { name: "Write at block" }).click();
-  const inlineSlot = resultRow.locator('[data-document-inline-composer="m-result-4"]');
+  // 4. Right-click `Write here` opens pure-paper WYSIWYG inline block (`underMessageId` payload, zero box/Send button)
+  //    and suppresses any tail editor so two editors never coexist on screen.
+  await resultRow.locator(".rich-message").click({ button: "right" });
+  await page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]').click();
+  const inlineSlot = resultRow.locator('[data-live-insert-slot="m-result-4"]');
   await expect(inlineSlot).toBeVisible();
   await expect(tailSlot).toHaveCount(0);
-  const inlineNoShadow = await inlineSlot.locator(".app-composer-box").evaluate((el) => {
-    const shadow = getComputedStyle(el).boxShadow;
-    return shadow === "none" || shadow.split(/,(?![^(]*\))/u).every((part) => /0px 0px 0px 0px/u.test(part));
-  });
-  expect(inlineNoShadow).toBe(true);
+  await expect(inlineSlot.locator(".app-composer-box")).toHaveCount(0);
 
-  const inlineEditor = inlineSlot.locator(".composer-textarea").first();
-  await inlineEditor.focus();
-  await inlineEditor.fill("@claude 精简第二节措辞\n保持无阴影纯纸面");
-  await inlineEditor.press("End");
-  // Plain Enter on a multi-line draft inserts a newline instead of prematurely sending (`Edit != Eval`).
-  await inlineEditor.press("Enter");
-  await page.keyboard.type("第三行补充验证");
+  const inlineEditor = inlineSlot.locator('[data-live-block-editor="insert"]').first();
+  await expect(inlineEditor).toBeFocused();
+  await page.keyboard.type("@claude 精简第二节措辞");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("保持无阴影纯纸面");
   expect(await fixtureRequestBodies(page, "doc-inline-send")).toHaveLength(0);
 
   await page.screenshot({ path: "/tmp/shot-repl-explicit-eval.png" });
   await page.screenshot({ path: testInfo.outputPath("repl-explicit-eval.png") });
 
-  await inlineSlot.locator('[data-action="eval-draft"]').click();
+  await page.keyboard.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).map((b) => ({
     body: String(b.body).trim(),
     underMessageId: b.underMessageId,
     replyToMessageId: b.replyToMessageId,
   }))).toEqual([{
-    body: "@claude 精简第二节措辞\n保持无阴影纯纸面\n第三行补充验证",
+    body: "@claude 精简第二节措辞\n\n保持无阴影纯纸面",
     underMessageId: "m-result-4",
     replyToMessageId: undefined,
   }]);
   await expect(inlineSlot).toHaveCount(0);
 
-  // 5. Fork-and-Eval re-run on `/goal` command block pre-fills `After block` draft and posts `afterMessageId`.
-  await goalRow.hover();
-  await goalRow.getByRole("button", { name: "Modify and re-run command" }).click();
-  const rerunSlot = goalRow.locator('[data-document-inline-composer="m-goal-5"]');
+  // 5. Fork-and-Eval re-run on `/goal` command block pre-fills `After block` borderless editor and posts `afterMessageId`.
+  await goalRow.locator(".rich-message").click({ button: "right" });
+  await page.locator('[data-testid="block-context-menu"] [data-action="rerun-command"]').click();
+  const rerunSlot = goalRow.locator('[data-live-insert-slot="m-goal-5"]');
   await expect(rerunSlot).toHaveAttribute("data-document-placement", "after");
-  const rerunEditor = rerunSlot.locator(".composer-textarea").first();
+  const rerunEditor = rerunSlot.locator('[data-live-block-editor="insert"]').first();
   await expectDraft(rerunEditor, "@antigravity:6 /goal 完成 REPL Web 半边并上线 beta");
-  await rerunEditor.fill("@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图");
-  await rerunSlot.locator('[data-action="eval-draft"]').click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图");
+  await page.keyboard.press("ControlOrMeta+Enter");
 
   await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).at(-1)).toMatchObject({
     body: "@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图",
@@ -300,11 +292,11 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   });
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
 
-  // 6. Opening the on-demand Channel details popover and clicking Handoff populates the desktop tail draft.
+  // 6. Opening the on-demand Channel details popover and clicking Handoff populates the borderless tail editor.
   const reopenedRail = await openChannelDetails(page);
   await reopenedRail.locator('[data-rail-agent="instance-agy-6"] [data-rail-agent-details-trigger="instance-agy-6"]').click();
   await reopenedRail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
-  await expectDraft(tailSlot.locator(".composer-textarea").first(), "@antigravity:6:handoff:@");
+  await expectDraft(tailSlot.locator('[data-live-block-editor="insert"]').first(), "@antigravity:6:handoff:@");
 });
 
 function buildNumberedDocumentFixture(
@@ -393,11 +385,12 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   }));
   expect(beforeScroll.scrollTop).toBeLessThan(beforeScroll.maxScrollTop - 250);
 
-  await row40.hover();
-  await row40.getByRole("button", { name: "Write at block" }).click();
-  const inlineSlot = row40.locator('[data-document-inline-composer="m-40"]');
-  await inlineSlot.locator(".composer-textarea").first().fill(insertedUnder40.body);
-  await inlineSlot.locator('[data-action="eval-draft"]').click();
+  await row40.locator(".rich-message").click({ button: "right" });
+  await page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]').click();
+  const inlineSlot = row40.locator('[data-live-insert-slot="m-40"]');
+  await expect(inlineSlot.locator('[data-live-block-editor="insert"]').first()).toBeFocused();
+  await page.keyboard.type(insertedUnder40.body);
+  await page.keyboard.press("ControlOrMeta+Enter");
 
   const insertedRow = page.locator('[id="message:m-under-40"]');
   await expect(insertedRow).toBeVisible();
@@ -421,9 +414,9 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   // Scrolling up to block #20 surfaces Jump to end; Jump to end and End return to the tail without forcing an empty draft open,
   // and when an unsent tail draft IS open they return to and focus it.
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
-  const tailEditor = tailSlot.locator(".composer-textarea").first();
+  const tailEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
   const row20 = page.locator('[id="message:m-20"]');
-  const row60 = page.locator('[id="message:m-60"]');
+  const row80 = page.locator('[id="message:m-80"]');
   const scrollToRow20 = async () => {
     await page.locator(".app-message-timeline").hover();
     for (let step = 0; step < 30; step += 1) {
@@ -444,28 +437,28 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   await expect(jumpToTail).toBeVisible();
 
   await jumpToTail.click();
-  await expect(row60).toBeInViewport();
+  await expect(row80).toBeInViewport();
   await expect(tailSlot).toHaveCount(0);
 
   await scrollToRow20();
-  await row20.click();
+  await page.locator(".app-panel-header").first().click();
   await page.keyboard.press("End");
-  await expect(row60).toBeInViewport();
+  await expect(row80).toBeInViewport();
   await expect(tailSlot).toHaveCount(0);
 
-  // When a tail draft is actively open with unsent text, Jump to end and End scroll back and focus it.
+  // When a tail editor is open with unsent text, Jump to end and End scroll back and focus it.
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect(tailSlot).toBeVisible();
   await tailEditor.fill("keep tail draft");
-  await scrollToRow20();
+  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = 1200; });
   await expect(tailSlot).not.toBeInViewport();
   await jumpToTail.click();
   await expect(tailSlot).toBeInViewport();
   await expect(tailEditor).toBeFocused();
 
-  await scrollToRow20();
+  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = 1200; });
   await expect(tailSlot).not.toBeInViewport();
-  await row20.click();
+  await page.locator(".app-panel-header").first().click();
   await page.keyboard.press("End");
   await expect(tailSlot).toBeInViewport();
   await expect(tailEditor).toBeFocused();
@@ -481,12 +474,12 @@ test("3-block short document stays clean at rest, opens on demand hugging the la
   );
 
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
-  const tailEditor = tailSlot.locator(".composer-textarea").first();
+  const tailEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
   const row3 = page.locator('[id="message:short-doc-3"]');
   await expect(row3).toBeVisible();
   await expect(tailSlot).toHaveCount(0);
 
-  await page.keyboard.type("tail draft stays focused");
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect(tailSlot).toBeInViewport();
   await expect(tailEditor).toBeFocused();
 
@@ -501,6 +494,7 @@ test("3-block short document stays clean at rest, opens on demand hugging the la
   expect(timelineBox!.y + timelineBox!.height - (tailBox!.y + tailBox!.height)).toBeGreaterThan(200);
   await expect(page.getByTestId("timeline-jump-to-tail")).toHaveCount(0);
 
+  await page.keyboard.type("tail draft stays focused");
   const agent = space.agents[0]!;
   for (let seq = 4; seq <= 18; seq += 1) {
     send({
@@ -571,7 +565,7 @@ test("desktop keeps the in-flow tail draft and Jump to end when a pending approv
 
   const dock = page.locator(".app-channel-bottom-dock");
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
-  const tailEditor = tailSlot.locator(".composer-textarea").first();
+  const tailEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
 
   await expect(dock).toBeVisible();
   await expect(page.getByRole("region", { name: "Pending approvals" })).toBeVisible();
