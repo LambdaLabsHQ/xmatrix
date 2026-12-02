@@ -217,6 +217,9 @@ test("completed tasks, non-contiguous PR lifecycles, bare receipts, and changes-
   const prFold = page.getByTestId("pr-lifecycle-fold");
   await expect(prFold).toHaveCount(1);
   await expect(prFold).toHaveAttribute("data-pr-status", "released");
+  await expect(prFold).toHaveAttribute("data-pr-review-state", "settled");
+  await expect(prFold).not.toHaveAttribute("data-pr-unfinished");
+  await expect(prFold.getByTestId("pr-pending-review-badge")).toHaveCount(0);
   await expect(prFold).toContainText("#2402");
   await expect(prFold).toContainText("已发布");
   await expect(prFold).toContainText("3 条事件");
@@ -250,4 +253,112 @@ test("completed tasks, non-contiguous PR lifecycles, bare receipts, and changes-
   await expect(list).toHaveCount(0);
   await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="edited"]')).toBeVisible();
   await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="added"]')).toHaveCount(2);
+});
+
+test("PR fact blocks show pending review as unfinished across multi-event rows and single-event slips", async ({ page }) => {
+  const prUrl = (n: number) => `https://github.com/LambdaLabsHQ/xmatrix/pull/${n}`;
+  const prOpened = (seq: number, n: number) => ({
+    messageId: `activity:pr-${n}`,
+    channelId: "channel-general",
+    sequence: seq,
+    from: claude,
+    body: `Opened pull request LambdaLabsHQ/xmatrix#${n}`,
+    sentAt: at(seq),
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: { kind: "pull_request", repository: "LambdaLabsHQ/xmatrix", number: n, url: prUrl(n) },
+    },
+  });
+  const prFact = (seq: number, n: number, fact: Record<string, unknown>, body: string, idSuffix: string) => ({
+    messageId: `app:github:pr:${n}:${idSuffix}`,
+    channelId: "channel-general",
+    sequence: seq,
+    from: githubApp,
+    body,
+    sentAt: at(seq),
+    metadata: {
+      xmatrixGitHubPullRequest: { repository: "LambdaLabsHQ/xmatrix", number: n, url: prUrl(n), ...fact },
+    },
+  });
+  const talk = (seq: number, body: string) => ({
+    messageId: `sep-${seq}`,
+    channelId: "channel-general",
+    sequence: seq,
+    from: E2E_USER_SENDER,
+    body,
+    sentAt: at(seq),
+  });
+
+  const messages = [
+    // PR #2441: opened + CI passed, no review -> multi-event PrLifecycleFoldRow with unfinished "待评审".
+    prOpened(1, 2441),
+    talk(2, "先看下一条"),
+    prFact(3, 2441, { event: "ci_passed", sha: "111aaaa" }, "CI passed on LambdaLabsHQ/xmatrix#2441", "ci"),
+    // PR #2442: opened + CI passed + changes requested -> unfinished "待修改", review words visible.
+    prOpened(4, 2442),
+    talk(5, "再看 #2442"),
+    prFact(6, 2442, { event: "ci_passed", sha: "222bbbb" }, "CI passed on LambdaLabsHQ/xmatrix#2442", "ci"),
+    prFact(
+      7,
+      2442,
+      { event: "reviewed", actor: "Daniel", verdict: "changes requested", words: "请补上单测。" },
+      "Daniel requested changes on #2442",
+      "rev-cr",
+    ),
+    // PR #2443: opened + CI passed + approved -> review settled "已批准" (not unfinished).
+    prOpened(8, 2443),
+    talk(9, "再看 #2443"),
+    prFact(10, 2443, { event: "ci_passed", sha: "333cccc" }, "CI passed on LambdaLabsHQ/xmatrix#2443", "ci"),
+    prFact(
+      11,
+      2443,
+      { event: "reviewed", actor: "Daniel", verdict: "approved", words: "可以合。" },
+      "Daniel approved #2443",
+      "rev-ok",
+    ),
+    // PR #2444: single-event open PR -> native PullRequestSlip with unfinished "待评审".
+    talk(12, "还有一个刚开的 PR"),
+    prOpened(13, 2444),
+  ];
+
+  await openGeneralChannelWithHistory(
+    page,
+    {
+      ...E2E_CHANNEL,
+      messageCount: messages.length,
+      lastMessageSequence: messages.length,
+      readSequence: messages.length,
+      updatedAt: at(13),
+    },
+    messages,
+  );
+
+  // #2441: CI passed, pending review -> unfinished + brass "待评审" badge.
+  const pr2441 = page.locator('[data-testid="pr-lifecycle-fold"][data-auto-fold-id="fold-pr:lambdalabshq/xmatrix#2441"]');
+  await expect(pr2441).toHaveAttribute("data-pr-status", "ci_passed");
+  await expect(pr2441).toHaveAttribute("data-pr-review-state", "pending_review");
+  await expect(pr2441).toHaveAttribute("data-pr-unfinished", "true");
+  await expect(pr2441.getByTestId("pr-pending-review-badge")).toHaveText("待评审");
+  await expect(pr2441.getByTestId("pr-pending-review-badge")).toHaveClass(/app-status-chip-attention/);
+
+  // #2442: changes requested -> unfinished + brass "待修改" badge, review words stay visible.
+  const pr2442 = page.locator('[data-testid="pr-lifecycle-fold"][data-auto-fold-id="fold-pr:lambdalabshq/xmatrix#2442"]');
+  await expect(pr2442).toHaveAttribute("data-pr-review-state", "changes_requested");
+  await expect(pr2442).toHaveAttribute("data-pr-unfinished", "true");
+  await expect(pr2442.getByTestId("pr-pending-review-badge")).toHaveText("待修改");
+  await expect(page.getByText("请补上单测。")).toBeVisible();
+
+  // #2443: approved -> settled "已批准" badge (not unfinished).
+  const pr2443 = page.locator('[data-testid="pr-lifecycle-fold"][data-auto-fold-id="fold-pr:lambdalabshq/xmatrix#2443"]');
+  await expect(pr2443).toHaveAttribute("data-pr-review-state", "approved");
+  await expect(pr2443).not.toHaveAttribute("data-pr-unfinished");
+  await expect(pr2443.getByTestId("pr-pending-review-badge")).toHaveText("已批准");
+  await expect(pr2443.getByTestId("pr-pending-review-badge")).not.toHaveClass(/app-status-chip-attention/);
+
+  // #2444: single-event PullRequestSlip -> unfinished + brass "待评审" badge.
+  const pr2444 = page.locator('[data-pull-request="#2444"]');
+  await expect(pr2444).toHaveAttribute("data-pr-review-state", "pending_review");
+  await expect(pr2444).toHaveAttribute("data-pr-unfinished", "true");
+  await expect(pr2444.getByTestId("pr-pending-review-badge")).toHaveText("待评审");
+  await expect(pr2444.getByTestId("pr-pending-review-badge")).toHaveClass(/app-status-chip-attention/);
 });

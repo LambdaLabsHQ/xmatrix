@@ -7,11 +7,12 @@ import {
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { statusInkClass, type StatusTone } from "@/components/ui/status-tone";
+import { statusChipClass, statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
+import { prFactKey, prReviewBadgeCopy, type PrReviewState } from "./timeline-auto-fold";
 import { summarizeWorkSteps, WORK_FOLD_SUMMARY_CLASS } from "./work-activity-summary";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 import {
@@ -160,7 +161,13 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
  * messages puts its latest time on its entry when that is not the header's.
  */
-export function PullRequestSlip({ entries }: { entries: readonly GitHubSlipEntry[] }) {
+export function PullRequestSlip({
+  entries,
+  reviewStatesByPr,
+}: {
+  entries: readonly GitHubSlipEntry[];
+  reviewStatesByPr?: ReadonlyMap<string, PrReviewState>;
+}) {
   const pullRequests = entries
     .filter((entry): entry is Extract<GitHubSlipEntry, { kind: "pull_request" }> => entry.kind === "pull_request")
     .map((entry) => `#${entry.ref.number}`)
@@ -173,6 +180,18 @@ export function PullRequestSlip({ entries }: { entries: readonly GitHubSlipEntry
         }
         const { ref, items, title } = entry;
         const state = pullRequestState(items);
+        const reviewState: PrReviewState = state.ended
+          ? "settled"
+          : (reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
+        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested";
+        const unfinished = !state.ended && (pendingReview || state.tone === "alert");
+        const reviewBadge = prReviewBadgeCopy(reviewState);
+        const headTone: StatusTone =
+          state.tone === "alert"
+            ? "alert"
+            : !state.ended && pendingReview && state.icon === GitPullRequest
+              ? "attention"
+              : state.tone;
         const steps = items.filter(isPullRequestStep);
         const lastVerdict = steps.reduce((found, item, index) => {
           const event = timelineItemGitHubFact(item)?.event;
@@ -184,9 +203,23 @@ export function PullRequestSlip({ entries }: { entries: readonly GitHubSlipEntry
         const time = entries.length > 1
           || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
         return (
-          <div key={`${ref.repository}#${ref.number}`} className="app-connector-receipt-entry" data-pull-request={`#${ref.number}`}>
-            <SlipHead icon={state.icon} tone={state.tone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
+          <div
+            key={`${ref.repository}#${ref.number}`}
+            className="app-connector-receipt-entry"
+            data-pull-request={`#${ref.number}`}
+            data-pr-review-state={reviewState}
+            data-pr-unfinished={unfinished ? "true" : undefined}
+          >
+            <SlipHead icon={state.icon} tone={headTone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
               <PullRef {...ref} />{(state.title || title) && <> {state.title || title}</>}
+              {reviewBadge && (
+                <span
+                  data-testid="pr-pending-review-badge"
+                  className={statusChipClass(reviewBadge.tone, "ml-1.5 align-middle")}
+                >
+                  {reviewBadge.label}
+                </span>
+              )}
             </SlipHead>
             {/* The subscription keeps its anchor, so a link to its message still lands on this entry. */}
             {items.filter((item) => !isPullRequestStep(item)).map((item) => (
