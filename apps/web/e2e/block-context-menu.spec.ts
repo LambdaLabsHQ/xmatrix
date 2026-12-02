@@ -157,7 +157,7 @@ test("blocks and the tail draft slot keep the desktop document reading margin", 
   expect(tailInset.pr).toBe(expected);
 });
 
-test("desktop left-gutter author avatars and time stay pure paper at rest, reveal on hover left-aligned at full opacity, and never overlap prose", async ({ page }) => {
+test("desktop left-gutter author avatars and time stay pure paper at rest, reveal on hover right-aligned against prose at full opacity, and never overlap prose", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 860 });
   const sentAt = new Date(Date.parse(E2E_NOW) + 12 * 3_600_000).toISOString();
   const agentFrom = {
@@ -198,7 +198,7 @@ test("desktop left-gutter author avatars and time stay pure paper at rest, revea
     expect(Number.parseFloat(await gutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(0);
   }
 
-  // Hovering a row smoothly reveals its full-opacity left-aligned avatar + time strictly left of prose.
+  // Hovering a row smoothly reveals its full-opacity right-aligned avatar + time hugging the prose edge.
   await firstRow.hover();
   await expect.poll(async () => Number.parseFloat(await firstGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
   await expect(firstGutter.getByTestId("block-author-time")).toBeVisible();
@@ -213,7 +213,8 @@ test("desktop left-gutter author avatars and time stay pure paper at rest, revea
     agentGutter.boundingBox(),
     agentRow.locator(".rich-message").boundingBox(),
   ]);
-  expect(Math.abs(firstAvatarBox.x - agentAvatarBox!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((firstAvatarBox.x + firstAvatarBox.width) - (agentAvatarBox!.x + agentAvatarBox!.width))).toBeLessThanOrEqual(1);
+  expect(proseBox!.x - (agentAvatarBox!.x + agentAvatarBox!.width)).toBeLessThanOrEqual(20);
   expect(gutterBox!.x + gutterBox!.width).toBeLessThan(proseBox!.x);
 
   // Hovering the revealed gutter opens the provenance popover strictly left of prose.
