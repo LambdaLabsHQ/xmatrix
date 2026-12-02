@@ -237,7 +237,8 @@ test("sortChannelHistory unifies sequence stream and fractional block positions 
     messageId: "live-1",
     sentAt: "2026-12-01T10:15:00.000Z",
     body: "streaming tail row",
+    writing: true,
   };
-  const withLive = [...merged, liveTail].sort(channelHistory.compareHistoryOrder);
+  const withLive = [...merged, liveTail].sort(history.exports.compareHistoryOrder);
   assert.deepEqual(withLive.map((m) => m.messageId), ["m1", "m3-under-1", "m2", "live-1"]);
 });

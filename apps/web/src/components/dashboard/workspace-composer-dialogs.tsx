@@ -754,7 +754,7 @@ const ComposerVisit = memo(function ComposerVisit({
       surfaceElement.style.removeProperty("--app-composer-height");
       delete surfaceElement.dataset.composerPanelOpen;
     };
-  }, [compact]);
+  }, [compact, documentBlockMode]);
 
   // Bind this keyed conversation visit's single RAII Scope: disposing on unmount or
   // channel switch aborts non-detached draft uploads, revokes preview object URLs,
@@ -1714,7 +1714,9 @@ const ComposerVisit = memo(function ComposerVisit({
   }
 
   const paperBlock = documentBlockMode || inlineBlockMode;
-  const explicitEval = paperBlock && requiresExplicitEval(localDraft);
+  const explicitEval = inlineBlockMode
+    ? requiresExplicitEval(localDraft)
+    : documentBlockMode && (localDraft.includes("\n") || /^```/m.test(localDraft.trim()));
   const useEvalButton = inlineBlockMode || explicitEval;
 
   return (

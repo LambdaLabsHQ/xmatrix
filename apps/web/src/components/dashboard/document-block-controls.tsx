@@ -8,8 +8,8 @@ import type {
 } from "@xmatrix/protocol";
 import { Check, ChevronRight, CornerDownRight, Loader2, Target, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { GoalCommandStatement } from "./repl-command-blocks";
-import type { DocumentBlockProvenance, TimelineItem } from "./workspace-shell-message-model";
+import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
+import type { TimelineItem } from "./workspace-shell-message-model";
 
 export type DocumentInlinePlacement = "under" | "after";
 
@@ -46,17 +46,18 @@ export const DocumentProvenanceBar = memo(function DocumentProvenanceBar({
   provenance,
   onJump,
 }: {
-  provenance: DocumentBlockProvenance;
+  provenance: TimelineItem;
   onJump?: (messageId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const summary = singleLineSummary(provenance.body);
+  const sourceMessageId = provenance.messageId || provenance.id;
 
   return (
     <div
       className="mb-1.5"
       data-testid="document-provenance-bar"
-      data-source-message-id={provenance.messageId}
+      data-source-message-id={sourceMessageId}
     >
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <button
@@ -86,12 +87,12 @@ export const DocumentProvenanceBar = memo(function DocumentProvenanceBar({
           className="mt-1 border-l-2 border-foreground/15 pl-2.5 text-xs whitespace-pre-wrap break-words text-muted-foreground"
         >
           <div>{provenance.body}</div>
-          {onJump && (
+          {onJump && sourceMessageId && (
             <button
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                onJump(provenance.messageId);
+                onJump(sourceMessageId);
               }}
               className="mt-1 inline-flex items-center text-[11px] font-medium text-foreground/70 hover:text-foreground hover:underline"
             >
@@ -104,7 +105,7 @@ export const DocumentProvenanceBar = memo(function DocumentProvenanceBar({
   );
 });
 
-const GOAL_ACTION_LABEL: Record<GoalCommandStatement["action"], string> = {
+const GOAL_ACTION_LABEL: Record<GoalSubcommand, string> = {
   set: "Goal set",
   replace: "Goal replaced",
   clear: "Goal cleared",
@@ -124,24 +125,25 @@ export const GoalCommandReceiptBar = memo(function GoalCommandReceiptBar({
   rejections = [],
   executions = [],
 }: {
-  statement: GoalCommandStatement;
+  statement: ReplCommandStatement;
   launches?: readonly SerializedAgentLaunch[];
   rejections?: readonly SerializedAgentInvocationRejection[];
   executions?: NonNullable<AgentInvocationQueryPage["executions"]>;
 }) {
+  const goalAction: GoalSubcommand = statement.goalAction ?? "status";
   const hasFailure =
     rejections.length > 0 ||
-    launches.some((item) => item.status === "failed") ||
+    launches.some((item) => item.state === "failed" || Boolean(item.errorCode)) ||
     executions.some((item) => item.state === "failed");
   const isRunning =
-    launches.some((item) => item.status === "starting" || item.status === "running") ||
+    launches.some((item) => item.state === "spawned") ||
     executions.some((item) => item.state === "running");
   const isQueued =
-    launches.some((item) => item.status === "queued") ||
-    executions.some((item) => item.state === "admitted");
+    launches.some((item) => item.state === "queued" || item.state === "prepared" || item.state === "admitted") ||
+    executions.some((item) => item.state === "accepted");
   const isApplied =
-    launches.some((item) => item.status === "completed") ||
     executions.some((item) => item.state === "completed") ||
+    launches.some((item) => Boolean(item.firstReplyAt || item.connectedAt)) ||
     (!hasFailure && !isRunning && !isQueued);
 
   const statusLabel = hasFailure
@@ -157,19 +159,19 @@ export const GoalCommandReceiptBar = memo(function GoalCommandReceiptBar({
   return (
     <div
       data-testid="goal-command-receipt"
-      data-command-action={statement.action}
+      data-command-action={goalAction}
       data-receipt-status={statusLabel.toLowerCase()}
       className="mt-1.5 flex flex-wrap items-center gap-1.5 border-l-2 border-foreground/15 pl-2.5 text-xs text-muted-foreground"
     >
       <Target className="size-3.5 shrink-0 text-primary/80" aria-hidden="true" />
       <span className="font-semibold text-foreground/85">
-        {GOAL_ACTION_LABEL[statement.action]}
+        {GOAL_ACTION_LABEL[goalAction]}
       </span>
-      {statement.targetMention && (
-        <span className="font-mono text-[11px] text-foreground/75">{statement.targetMention}</span>
+      {statement.target && (
+        <span className="font-mono text-[11px] text-foreground/75">@{statement.target}</span>
       )}
-      {statement.goalText && (
-        <span className="max-w-md truncate text-muted-foreground">· {statement.goalText}</span>
+      {statement.value && (
+        <span className="max-w-md truncate text-muted-foreground">· {statement.value}</span>
       )}
       <span
         className={cn(

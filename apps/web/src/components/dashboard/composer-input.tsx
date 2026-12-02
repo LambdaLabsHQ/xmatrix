@@ -362,12 +362,13 @@ function ComposerInputSurface({
     >
       <LiquidGlassSurface
         ref={boxRef}
+        enabled={!paperBlock}
         fill={!paperBlock}
         data-panel-placement={panelPlacement}
         style={panelPlacement === "below" ? { ["--app-composer-morph-justify" as string]: "flex-start" } : undefined}
         className={cn(
           paperBlock
-            ? "app-composer-box app-composer-box-paper relative min-w-0 flex-1 bg-transparent shadow-none transition-colors duration-150"
+            ? "app-composer-box app-composer-box-paper relative min-h-[3.25rem] min-w-0 flex-1 !rounded-none !border-0 !border-l-2 !border-foreground/15 !bg-transparent !shadow-none !backdrop-blur-none transition-colors duration-150 focus-within:!border-primary/65"
             : "app-composer-box app-material-liquid-pill relative min-w-0 flex-1 border border-input bg-card shadow-sm transition-colors duration-200 focus-within:border-ring",
           (completion.isCompletionOpen || panel) && "app-composer-box-mentions-open",
           boxClassName
@@ -472,7 +473,7 @@ function ComposerInputSurface({
             }
             className={cn(
               "app-composer-send flex shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors disabled:pointer-events-none disabled:*:opacity-40",
-              sendLabel && "app-composer-send-eval",
+              sendLabel && "app-composer-send-eval h-10 min-w-10 gap-1 px-2.5 text-xs font-bold",
               readyToSend && "app-composer-send-ready"
             )}
           >

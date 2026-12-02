@@ -99,12 +99,11 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, complete, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** Every row of the window is drawn, so the content starts at its top like the list's. */
   complete: boolean;
   header: ReactNode;
-  footer?: ReactNode;
   footerClassName: string;
   children: ReactNode;
   /** The heights of the rows drawn here, again whenever one of them changes. */
@@ -128,7 +127,11 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
       onSettled();
       return;
     }
-    viewport.style.height = `${scrollRoot.clientHeight}px`;
+    const updateViewportHeight = () => {
+      const tailHeight = scrollRoot.querySelector<HTMLElement>("[data-document-tail-section]")?.offsetHeight ?? 0;
+      viewport.style.height = `${Math.max(0, scrollRoot.clientHeight - tailHeight)}px`;
+    };
+    updateViewportHeight();
 
     const measure = (): TimelineOpeningMeasure => {
       // A row's height is the distance to the next one, so margins between rows count.
@@ -218,9 +221,11 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     landing.observe(list, { attributes: true, attributeFilter: ["style"] });
     // The composer and the bars around the timeline settle after it mounts.
     const resize = new ResizeObserver(() => {
-      viewport.style.height = `${scrollRoot.clientHeight}px`;
+      updateViewportHeight();
     });
     resize.observe(scrollRoot);
+    const tailSection = scrollRoot.querySelector<HTMLElement>("[data-document-tail-section]");
+    if (tailSection) resize.observe(tailSection);
     return () => {
       cancelAnimationFrame(quietFrame);
       scrollRoot.removeEventListener("scroll", awaitQuietFrame);
@@ -238,7 +243,7 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
         <div ref={contentRef} className={cn("shrink-0", complete && "min-h-full")}>
           {complete && <div ref={headerRef}>{header}</div>}
           {children}
-          <div ref={footerRef} className={footerClassName}>{footer}</div>
+          <div ref={footerRef} className={footerClassName} />
         </div>
       </div>
     </section>

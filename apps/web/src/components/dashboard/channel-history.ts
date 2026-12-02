@@ -138,9 +138,12 @@ export function effectiveHistoryPosition(entry: {
 }
 
 export function compareHistoryOrder(
-  a: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string },
-  b: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string },
+  a: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string; writing?: boolean },
+  b: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string; writing?: boolean },
 ): number {
+  const liveA = Boolean(a.writing);
+  const liveB = Boolean(b.writing);
+  if (liveA !== liveB) return liveA ? 1 : -1;
   if (
     !a.position &&
     !b.position &&
@@ -158,8 +161,6 @@ export function compareHistoryOrder(
       { position: posB, messageId: b.messageId || b.id || "" },
     );
   }
-  if (posA !== undefined && posB === undefined) return -1;
-  if (posA === undefined && posB !== undefined) return 1;
   const byTime = Date.parse(a.sentAt) - Date.parse(b.sentAt);
   if (byTime !== 0) return byTime;
   return (a.messageId || a.id || "").localeCompare(b.messageId || b.id || "");
