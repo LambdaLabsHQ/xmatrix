@@ -19,6 +19,7 @@ import type { MachineDaemonCliReleaseNotice, MachineDaemonServerMessage } from "
 import type { ChannelAgentPresenceDelivery } from "./channel-agent-presence-delivery";
 import { ChannelLiveOutput, type ChannelLiveWatch, type LiveWatchStorage } from "./live-output-watches";
 import type { InstanceLiveDelivery } from "./live-output-delivery";
+import type { AgentAttentionDelivery } from "./agent-attention";
 import type { AgentWaitingResolution } from "./working-presence-waiting";
 import { MachineDaemonRuntimeTransport, sameRouteIdentity, type MachineDaemonSocketBackend,
   type MachineDaemonRouteIdentity } from "./machine-daemon-port";
@@ -261,8 +262,10 @@ export function createRelayRuntimeProductAdapter(
     const { reason, session, status } = input;
     const instanceId = session.run.instanceId;
     const channelId = session.run.channelId;
-    if (reason === "disconnect" || status === "offline" || status === "idle") {
-      liveOutput.clearAgent(instanceId, channelId);
+    if (reason === "disconnect" || status === "offline") {
+      liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: false });
+    } else if (status === "idle") {
+      liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
     } else if (session.presentation?.runtimeState?.waiting) {
       const waiting = session.presentation.runtimeState.waiting;
       const activeMessageId = session.presentation.runtimeState.activeMessageId;
@@ -511,7 +514,46 @@ export class RelayRuntimeProductCallbackAdapter {
   deliverAgentChannelMessage(
     input: AgentChannelLiveDeliveryInput,
   ): AgentChannelLiveDeliveryResult {
-    return this.agentInstance.deliverChannelMessage(input);
+    const { attentionDeliveries, ...result } = this.agentInstance.deliverChannelMessage(input);
+    const channelId = typeof input.channelId === "string" ? input.channelId.trim() : "";
+    if (this.liveOutput && channelId && attentionDeliveries?.length) {
+      const now = Date.now();
+      for (const entry of attentionDeliveries) {
+        this.liveOutput.updateAgentAttention(
+          {
+            instanceId: entry.instanceId,
+            channelId,
+            ...(entry.actorName ? { actorName: entry.actorName } : {}),
+          },
+          { blockId: entry.blockId, verb: "reading", source: entry.source },
+          now,
+        );
+      }
+    }
+    return result;
+  }
+
+  /** Records a permission-gated Hub read/write attention cursor update for an Agent Instance. */
+  recordAgentAttention(delivery: AgentAttentionDelivery): boolean {
+    if (!this.liveOutput) return false;
+    const live = this.agentInstance.liveSessions().find((s) => s.run.instanceId === delivery.instanceId);
+    const actorName = live?.principal.agentName
+      ? `${live.principal.agentName}:${live.run.channelInstanceId || "1"}`
+      : delivery.actorName;
+    return this.liveOutput.updateAgentAttention(
+      {
+        instanceId: delivery.instanceId,
+        containerKind: delivery.containerKind,
+        containerId: delivery.containerId,
+        ...(actorName ? { actorName } : {}),
+      },
+      {
+        blockId: delivery.blockId,
+        verb: delivery.verb,
+        source: delivery.source,
+        ...(delivery.object ? { object: delivery.object } : {}),
+      },
+    ) !== undefined;
   }
 
   deliverHumanChannelMessage(

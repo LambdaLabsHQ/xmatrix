@@ -15,7 +15,8 @@ import { pageRepositoryOptions } from "./page-blocks-flag";
 import { pageDatabaseOptions } from "./index-routes-pages";
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { authorityFailure, requestPrincipal } from "./run-principal";
+import { authorityFailure, runPrincipalOf } from "./run-principal";
+import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
 /**
@@ -51,21 +52,26 @@ function optionalInt(value: unknown): number | undefined {
   return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
 }
 
+async function resolvePlacementAuth(c: HubContext) {
+  const authUser = await requireAuth(c.req.raw, c.env);
+  const resolved = runPrincipalOf(authUser);
+  const principal: BlockPlacementPrincipal = resolved.kind === "agent"
+    ? {
+        kind: "agent",
+        id: resolved.id,
+        ...(resolved.label ? { label: resolved.label } : {}),
+        runProof: resolved.runProof,
+      }
+    : {
+        kind: "user",
+        id: resolved.id,
+        ...(resolved.label ? { label: resolved.label } : {}),
+      };
+  return { principal, agentRun: authUser.agentRun };
+}
+
 async function resolvePlacementPrincipal(c: HubContext): Promise<BlockPlacementPrincipal> {
-  const resolved = await requestPrincipal(c);
-  if (resolved.kind === "agent") {
-    return {
-      kind: "agent",
-      id: resolved.id,
-      ...(resolved.label ? { label: resolved.label } : {}),
-      runProof: resolved.runProof,
-    };
-  }
-  return {
-    kind: "user",
-    id: resolved.id,
-    ...(resolved.label ? { label: resolved.label } : {}),
-  };
+  return (await resolvePlacementAuth(c)).principal;
 }
 
 function parseAnchorOptions(body: Record<string, unknown>): {
@@ -167,15 +173,26 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
   );
 
   app.get(`${containersBase}/blocks/:blockId`, (c) =>
-    runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) =>
-      repo.readContainerBlock({
+    runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
+      const { principal, agentRun } = await resolvePlacementAuth(c);
+      const result = await repo.readContainerBlock({
         requestId: crypto.randomUUID(),
         spaceId,
-        principal: await resolvePlacementPrincipal(c),
+        principal,
         containerId,
         blockId,
-      }),
-    ),
+      });
+      if (agentRun && (result.block.containerKind === "channel" || result.block.containerKind === "page")) {
+        scheduleAgentRunAttention(c, agentRun, {
+          containerKind: result.block.containerKind,
+          containerId,
+          blockId,
+          verb: "reading",
+          source: "explicit_read",
+        });
+      }
+      return result;
+    }),
   );
 
   app.post(`${containersBase}/blocks/place`, (c) =>
@@ -184,15 +201,26 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       async ({ spaceId, containerId, repo }) => {
         const body = await readJsonBody(c);
         const headingSlug = typeof body.headingSlug === "string" ? body.headingSlug : undefined;
-        return repo.placeBlock({
+        const { principal, agentRun } = await resolvePlacementAuth(c);
+        const targetBlockId = optionalString(body.blockId) ?? "";
+        const result = await repo.placeBlock({
           requestId: crypto.randomUUID(),
           spaceId,
-          principal: await resolvePlacementPrincipal(c),
-          blockId: optionalString(body.blockId) ?? "",
+          principal,
+          blockId: targetBlockId,
           targetContainerId: containerId,
           ...parseAnchorOptions(body),
           ...(headingSlug !== undefined ? { headingSlug } : {}),
         });
+        if (agentRun && targetBlockId) {
+          scheduleAgentRunAttention(c, agentRun, {
+            channelId: containerId,
+            blockId: targetBlockId,
+            verb: "editing",
+            source: "explicit_write",
+          });
+        }
+        return result;
       },
       201,
     ),
@@ -201,14 +229,24 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
   app.post(`${containersBase}/blocks/:blockId/move`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
       const body = await readJsonBody(c);
-      return repo.movePlacedBlock({
+      const { principal, agentRun } = await resolvePlacementAuth(c);
+      const result = await repo.movePlacedBlock({
         requestId: crypto.randomUUID(),
         spaceId,
-        principal: await resolvePlacementPrincipal(c),
+        principal,
         containerId,
         blockId,
         ...parseAnchorOptions(body),
       });
+      if (agentRun) {
+        scheduleAgentRunAttention(c, agentRun, {
+          channelId: containerId,
+          blockId,
+          verb: "editing",
+          source: "explicit_write",
+        });
+      }
+      return result;
     }),
   );
 
@@ -229,7 +267,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       const body = await readJsonBody(c);
       const expectedVersion = optionalInt(body.expectedVersion);
       const sourceExecutionId = optionalString(body.sourceExecutionId);
-      const principal = await resolvePlacementPrincipal(c);
+      const { principal, agentRun } = await resolvePlacementAuth(c);
       const result = await repo.editPlacedBlockContent({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -240,6 +278,15 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         ...(sourceExecutionId ? { sourceExecutionId } : {}),
       });
+      if (agentRun && (result.homeContainerKind === "channel" || result.homeContainerKind === "page")) {
+        scheduleAgentRunAttention(c, agentRun, {
+          containerKind: result.homeContainerKind,
+          containerId: result.homeContainerId,
+          blockId: result.blockId,
+          verb: "editing",
+          source: "explicit_write",
+        });
+      }
       if (result.kind === "edit") {
         const tasks: Promise<unknown>[] = [];
         if (result.homeContainerKind === "page") {
