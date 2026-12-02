@@ -298,6 +298,11 @@ export type TimelineItem = {
    * chronologically (conversation-activity-rows.ts).
    */
   githubSlip?: GitHubSlipEntry[];
+  /**
+   * Cross-event auto-fold group (completed task or collapsed PR lifecycle) produced by
+   * `applyAutoFoldToTimelineRows` (timeline-auto-fold.ts).
+   */
+  autoFold?: Extract<import("./timeline-auto-fold").AutoFoldEntry, { kind: "completed_task" | "pr_lifecycle" }>;
   /** Same sender as the row above, moments later, with the same tags: no header. */
   continuation?: boolean;
   /** Fractional document-order sort key when positioned via `after:` or `under:`. */

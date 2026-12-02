@@ -3,6 +3,7 @@ const { test } = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
+  applyAutoFoldToTimelineRows,
   extractLeadSentence,
   foldCompletedTimeline,
   formatAutoFoldDuration,
@@ -105,6 +106,27 @@ function makePrFactItem(number, event, overrides = {}) {
         number,
         url: `https://github.com/LambdaLabsHQ/xmatrix/pull/${number}`,
         title: `Feature #${number}`,
+      },
+    },
+    ...overrides,
+  });
+}
+
+function makeReleaseRunItem(name, runId, runNumber, overrides = {}) {
+  const url = `https://github.com/LambdaLabsHQ/xmatrix/actions/runs/${runId}`;
+  const label = runNumber ? `${name} #${runNumber}` : name;
+  return makeItem({
+    messageId: `app:github:run:${runId}:ch-1`,
+    senderKind: "app",
+    senderId: "github",
+    author: "GitHub",
+    body: `Workflow run [${label}](${url}) in LambdaLabsHQ/xmatrix passed.`,
+    metadata: {
+      xmatrixGitHubWorkflowRun: {
+        kind: "completed",
+        verdict: "passed",
+        repository: "LambdaLabsHQ/xmatrix",
+        run: { name, ...(runNumber ? { runNumber } : {}), url },
       },
     },
     ...overrides,
@@ -233,24 +255,8 @@ test("Tier 2: non-contiguous PR opened, CI, merged, and release events collapse 
       sentAt: "2026-12-01T22:12:00.000Z",
     }),
     makePrFactItem(2402, "merged", { sequence: 14, sentAt: "2026-12-01T22:15:00.000Z" }),
-    makeItem({
-      messageId: "app:github:run:46771771194:ch-1",
+    makeReleaseRunItem("Production Release xmatrix-v4.16.1-beta.58 #2402", 46771771194, undefined, {
       sequence: 15,
-      senderKind: "app",
-      senderId: "github",
-      author: "GitHub",
-      body: "Workflow run [Production Release xmatrix-v4.16.1-beta.58 #2402](https://github.com/LambdaLabsHQ/xmatrix/actions/runs/46771771194) in LambdaLabsHQ/xmatrix passed.",
-      metadata: {
-        xmatrixGitHubWorkflowRun: {
-          kind: "completed",
-          verdict: "passed",
-          repository: "LambdaLabsHQ/xmatrix",
-          run: {
-            name: "Production Release xmatrix-v4.16.1-beta.58 #2402",
-            url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/46771771194",
-          },
-        },
-      },
       sentAt: "2026-12-01T22:30:00.000Z",
     }),
   ];
@@ -271,19 +277,22 @@ test("Tier 2: non-contiguous PR opened, CI, merged, and release events collapse 
   assert.equal(entries[2].items.length, 4);
 });
 
-test("Tier 2: PR with failed CI collapses duplicates into one row but stays marked needsAttention (expanded)", () => {
-  const items = [
-    makePrOpenedItem(2407, { sequence: 1 }),
-    makePrFactItem(2407, "ci_failed", { sequence: 2 }),
-  ];
-
+function foldSinglePr(items) {
   const entries = foldCompletedTimeline(items, { lastReadSequence: 10 });
   assert.equal(entries.length, 1);
   assert.equal(entries[0].kind, "pr_lifecycle");
-  assert.equal(entries[0].status, "ci_failed");
-  assert.equal(entries[0].statusLabel, "CI 失败");
-  assert.equal(entries[0].needsAttention, true);
-  assert.equal(entries[0].collapsed, false);
+  return entries[0];
+}
+
+test("Tier 2: PR with failed CI collapses duplicates into one row but stays marked needsAttention (expanded)", () => {
+  const entry = foldSinglePr([
+    makePrOpenedItem(2407, { sequence: 1 }),
+    makePrFactItem(2407, "ci_failed", { sequence: 2 }),
+  ]);
+  assert.equal(entry.status, "ci_failed");
+  assert.equal(entry.statusLabel, "CI 失败");
+  assert.equal(entry.needsAttention, true);
+  assert.equal(entry.collapsed, false);
 });
 
 test("Tier 3: running, pending approval, open questionnaire, active cursor, open CI, and unread tasks NEVER fold", () => {
@@ -484,34 +493,13 @@ test("P1-9: release train workflow run without PR number folds onto its PR by me
         },
       },
     }),
-    makeItem({
-      messageId: "app:github:run:46770210583:ch-1",
-      sequence: 3,
-      senderKind: "app",
-      senderId: "github",
-      author: "GitHub",
-      body: "Workflow run [Production Release train from a708f34 #4514](https://github.com/LambdaLabsHQ/xmatrix/actions/runs/46770210583) in LambdaLabsHQ/xmatrix passed.",
-      metadata: {
-        xmatrixGitHubWorkflowRun: {
-          kind: "completed",
-          verdict: "passed",
-          repository: "LambdaLabsHQ/xmatrix",
-          run: {
-            name: "Production Release train from a708f34",
-            runNumber: 4514,
-            url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/46770210583",
-          },
-        },
-      },
-    }),
+    makeReleaseRunItem("Production Release train from a708f34", 46770210583, 4514, { sequence: 3 }),
   ];
 
-  const entries = foldCompletedTimeline(items, { lastReadSequence: 10 });
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].kind, "pr_lifecycle");
-  assert.equal(entries[0].id, "fold-pr:lambdalabshq/xmatrix#2402");
-  assert.equal(entries[0].status, "released");
-  assert.equal(entries[0].items.length, 3);
+  const entry = foldSinglePr(items);
+  assert.equal(entry.id, "fold-pr:lambdalabshq/xmatrix#2402");
+  assert.equal(entry.status, "released");
+  assert.equal(entry.items.length, 3);
 });
 
 test("P2-11: bare [result] Interrupted receipt folds into its task's processItems instead of sitting exposed in prose", () => {
@@ -617,4 +605,60 @@ test("P0-3: summarizeChangesSince distinguishes newly added blocks and edited ol
   });
   assert.equal(emptyDiff.totalCount, 0);
   assert.equal(emptyDiff.summaryLine, undefined);
+});
+
+test("Timeline adapter: applyAutoFoldToTimelineRows respects multi_event PR mode, requireExecutionOrProcess, and #2418 documentProvenance", () => {
+  // Single PR row stays untouched under multi_event mode; 2+ non-contiguous PR rows collapse.
+  const singlePr = makePrOpenedItem(3043, { sequence: 1 });
+  const multiPrOpen = makePrOpenedItem(2402, { sequence: 2 });
+  const chat = makeItem({ messageId: "chat-1", sequence: 3, body: "先看下其他事" });
+  const multiPrMerged = makePrFactItem(2402, "merged", { sequence: 4 });
+  const simpleQ = makeItem({ messageId: "q-1", sequence: 5, body: "简短提问" });
+  const simpleA = makeItem({
+    messageId: "a-1",
+    sequence: 6,
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    author: "claude:7",
+    replyToMessageId: "q-1",
+    body: "直接结论",
+  });
+  const provPrompt = makeItem({ messageId: "prov-q", sequence: 7, body: "修下光标" });
+  const provAnswer = makeItem({
+    messageId: "prov-a",
+    sequence: 8,
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    author: "antigravity:1",
+    documentProvenance: provPrompt,
+    body: "工作光标已修好并验证。",
+    sentAt: "2026-12-01T23:02:00.000Z",
+  });
+
+  const rows = applyAutoFoldToTimelineRows(
+    [singlePr, multiPrOpen, chat, multiPrMerged, simpleQ, simpleA, provAnswer],
+    {
+      executions: [makeExecution({
+        sourceMessageId: "prov-q",
+        startedAt: "2026-12-01T23:00:00.000Z",
+        finishedAt: "2026-12-01T23:02:00.000Z",
+        finalReply: { messageId: "prov-a", committedAt: "2026-12-01T23:02:00.000Z" },
+      })],
+      lastReadSequence: 20,
+      prCollapseMode: "multi_event",
+      requireExecutionOrProcess: true,
+    },
+  );
+
+  // singlePr stays native, multiPr collapses into 1 row, simpleQ/simpleA stay untouched, provAnswer folds!
+  assert.equal(rows.length, 6);
+  assert.equal(rows[0].autoFold, undefined);
+  assert.equal(rows[0].messageId, "activity:pr-3043");
+  assert.equal(rows[1].messageId, "chat-1");
+  assert.equal(rows[2].autoFold?.kind, "pr_lifecycle");
+  assert.equal(rows[2].autoFold?.ref.number, 2402);
+  assert.equal(rows[3].messageId, "q-1");
+  assert.equal(rows[4].messageId, "a-1");
+  assert.equal(rows[5].autoFold?.kind, "completed_task");
+  assert.equal(rows[5].autoFold?.id, "fold-task:prov-q");
 });

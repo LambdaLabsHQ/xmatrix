@@ -12,6 +12,7 @@ import {
   timelineItemWorkflowRun,
 } from "./conversation-activity-rows";
 import { liveWorkOf } from "./live-reply-rows";
+import { formatWorkingCursorElapsed } from "./working-cursor-state";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 /**
@@ -112,6 +113,20 @@ export interface AutoFoldContext {
   expandedGroupIds?: ReadonlySet<string>;
   /** Optional tail count of most recent timeline blocks kept expanded regardless of completion. */
   keepRecentTailCount?: number;
+  /**
+   * Controls when bare PR events emit a `pr_lifecycle` row:
+   * - `"all"` (default): every bare PR event emits a `pr_lifecycle` row.
+   * - `"multi_event"`: only PRs spanning 2+ separate rows collapse into `pr_lifecycle`,
+   *   preserving single-row native `PullRequestSlip` rows untouched.
+   */
+  prCollapseMode?: "all" | "multi_event";
+  /**
+   * When true, a human request folds into `completed_task` only if authoritative
+   * `executions` confirm completion with `finalReply`, OR if intermediate process
+   * items (work blocks, "收到" acks, `[result]` receipts) sit between request and
+   * conclusion — leaving simple 1-turn Q&A blocks untouched for `#2418` `↳` provenance.
+   */
+  requireExecutionOrProcess?: boolean;
 }
 
 type PrRef = { repository: string; number: number; url: string };
@@ -273,16 +288,8 @@ export function extractLeadSentence(body: string, maxChars: number): string {
 /** Formats an elapsed millisecond interval into compact `12s` / `4m` / `1h 5m` text. */
 export function formatAutoFoldDuration(durationMs: number | undefined): string | undefined {
   if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return undefined;
-  const totalSeconds = Math.max(1, Math.round(durationMs / 1000));
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const totalMinutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (totalMinutes < 60) {
-    return seconds >= 10 && totalMinutes < 10 ? `${totalMinutes}m ${seconds}s` : `${totalMinutes}m`;
-  }
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  const roundedSeconds = Math.max(1, Math.round(durationMs / 1_000));
+  return formatWorkingCursorElapsed(0, roundedSeconds * 1_000);
 }
 
 function prKey(ref: Pick<PrRef, "repository" | "number">): string {
@@ -552,14 +559,18 @@ export function foldCompletedTimeline(
   // --- Pass 1: Group all non-contiguous bare PR lifecycle events by repo#number ---
   const knownReposByPrNumber = new Map<number, PrRef>();
   const knownPrByShortSha = new Map<string, PrRef>();
-  for (const item of items) {
+  const registerPrRefsFrom = (item: TimelineItem) => {
     const direct = timelineItemPullRequest(item);
     if (direct) {
       knownReposByPrNumber.set(direct.number, direct);
       const sha = extractCommitSha(item);
       if (sha) knownPrByShortSha.set(sha, direct);
     }
-  }
+    if (item.githubSlip && item.folded) {
+      for (const child of item.folded) registerPrRefsFrom(child);
+    }
+  };
+  for (const item of items) registerPrRefsFrom(item);
 
   interface PrAccumulator {
     key: string;
@@ -575,17 +586,18 @@ export function foldCompletedTimeline(
   const prByKey = new Map<string, PrAccumulator>();
   const prIndexOwner = new Map<number, string>();
 
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]!;
-    const event = prLifecycleEventOf(item, knownReposByPrNumber, knownPrByShortSha);
-    if (!event) continue;
+  const recordPrEvent = (
+    index: number,
+    sourceItem: TimelineItem,
+    event: { ref: PrRef; status: PrLifecycleStatus; title?: string; releaseLabel?: string },
+  ) => {
     const key = prKey(event.ref);
     prIndexOwner.set(index, key);
     const existing = prByKey.get(key);
-    const unread = isUnreadItem(item, context);
+    const unread = isUnreadItem(sourceItem, context);
     if (existing) {
-      existing.indices.push(index);
-      existing.items.push(item);
+      if (!existing.indices.includes(index)) existing.indices.push(index);
+      existing.items.push(sourceItem);
       existing.status = nextPrStatus(existing.status, event.status);
       if (event.title) existing.title = event.title;
       if (event.releaseLabel) existing.releaseLabel = event.releaseLabel;
@@ -598,9 +610,36 @@ export function foldCompletedTimeline(
         status: event.status,
         ...(event.releaseLabel ? { releaseLabel: event.releaseLabel } : {}),
         indices: [index],
-        items: [item],
+        items: [sourceItem],
         unread,
       });
+    }
+  };
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    // If `buildConversationRows` pre-grouped a single PR's contiguous events into a `githubSlip`,
+    // unwrap them when all entries belong to the same PR so a later merge/release folds them all into one row.
+    if (item.githubSlip && item.githubSlip.length === 1 && item.githubSlip[0]!.kind === "pull_request" && item.folded?.length) {
+      for (const child of item.folded) {
+        const event = prLifecycleEventOf(child, knownReposByPrNumber, knownPrByShortSha);
+        if (event) recordPrEvent(index, child, event);
+      }
+      continue;
+    }
+    const event = prLifecycleEventOf(item, knownReposByPrNumber, knownPrByShortSha);
+    if (!event) continue;
+    recordPrEvent(index, item, event);
+  }
+
+  // In `"multi_event"` mode, only PRs spanning 2+ separate rows collapse into `pr_lifecycle`;
+  // a PR that already lives in a single row stays untouched as its native slip.
+  if (context.prCollapseMode === "multi_event") {
+    for (const [key, acc] of [...prByKey.entries()]) {
+      if (acc.indices.length < 2) {
+        for (const idx of acc.indices) prIndexOwner.delete(idx);
+        prByKey.delete(key);
+      }
     }
   }
 
@@ -649,8 +688,16 @@ export function foldCompletedTimeline(
 
   for (let rootIndex = 0; rootIndex < items.length; rootIndex += 1) {
     if (claimedIndices.has(rootIndex) || prIndexOwner.has(rootIndex)) continue;
-    const request = items[rootIndex]!;
-    if (!isHumanRequestCandidate(request)) continue;
+    const itemAtRoot = items[rootIndex]!;
+    const provenancePrompt = (itemAtRoot as TimelineItem & { documentProvenance?: TimelineItem }).documentProvenance;
+    const isProvenanceWrapped = Boolean(
+      provenancePrompt &&
+      isHumanRequestCandidate(provenancePrompt) &&
+      isAgentBlock(itemAtRoot) &&
+      (executionsBySource.get(provenancePrompt.messageId!)?.length ?? 0) > 0,
+    );
+    const request = isProvenanceWrapped ? provenancePrompt! : itemAtRoot;
+    if (!isProvenanceWrapped && !isHumanRequestCandidate(request)) continue;
     const rootMsgId = request.messageId!;
     const rootExecutions = executionsBySource.get(rootMsgId) ?? [];
 
@@ -668,9 +715,10 @@ export function foldCompletedTimeline(
         const finalId = exec.finalReply?.messageId;
         if (!finalId) continue;
         const idx = indexByMessageId.get(finalId);
-        if (idx !== undefined && idx > rootIndex && !claimedIndices.has(idx) && !prIndexOwner.has(idx)) {
-          memberIndices.add(idx);
-          finalIndices.push(idx);
+        const validPosition = isProvenanceWrapped ? idx !== undefined && idx >= rootIndex : idx !== undefined && idx > rootIndex;
+        if (validPosition && !claimedIndices.has(idx!) && !prIndexOwner.has(idx!)) {
+          memberIndices.add(idx!);
+          finalIndices.push(idx!);
         }
       }
       if (finalIndices.length === 0) continue;
@@ -706,16 +754,19 @@ export function foldCompletedTimeline(
         }
       }
     } else {
-      // Fallback when execution records are unavailable: group direct Agent replies under this request.
+      // Fallback when execution records are unavailable: group direct Agent replies and bare receipts under this request.
       const directReplyIndices: number[] = [];
       for (let idx = rootIndex + 1; idx < items.length; idx += 1) {
         if (claimedIndices.has(idx) || prIndexOwner.has(idx)) continue;
         const candidate = items[idx]!;
-        if (!isAgentBlock(candidate)) continue;
-        if (parentIdOf(candidate) === rootMsgId) {
+        if (parentIdOf(candidate) !== rootMsgId) continue;
+        if (isBareReceiptItem(candidate)) {
           memberIndices.add(idx);
-          directReplyIndices.push(idx);
+          continue;
         }
+        if (!isAgentBlock(candidate)) continue;
+        memberIndices.add(idx);
+        directReplyIndices.push(idx);
       }
       if (directReplyIndices.length === 0) continue;
 
@@ -741,6 +792,8 @@ export function foldCompletedTimeline(
         .sort((a, b) => a - b);
       if (substantive.length === 0) continue;
       conclusionIndex = substantive[substantive.length - 1]!;
+      // When `requireExecutionOrProcess` is set, only fold without execution records if intermediate process items exist.
+      if (context.requireExecutionOrProcess && memberIndices.size <= 2) continue;
     }
 
     const sortedIndices = [...memberIndices].sort((a, b) => a - b);
@@ -848,6 +901,35 @@ export function foldCompletedTimeline(
   }
 
   return entries;
+}
+
+/**
+ * Adapts `foldCompletedTimeline` directly onto `TimelineItem[]` so Virtuoso,
+ * `scrollToMessage`, and working-cursor viewport partitioning keep operating on
+ * one unified `TimelineItem` array.
+ */
+export function applyAutoFoldToTimelineRows(
+  rows: readonly TimelineItem[],
+  context: AutoFoldContext = {},
+): TimelineItem[] {
+  const entries = foldCompletedTimeline(rows, context);
+  return entries.map((entry): TimelineItem => {
+    if (entry.kind === "item") return entry.item;
+    if (entry.kind === "completed_task") {
+      return {
+        ...entry.request,
+        id: entry.id,
+        folded: entry.items,
+        autoFold: entry,
+      };
+    }
+    return {
+      ...entry.latestItem,
+      id: entry.id,
+      folded: entry.items,
+      autoFold: entry,
+    };
+  });
 }
 
 /**
