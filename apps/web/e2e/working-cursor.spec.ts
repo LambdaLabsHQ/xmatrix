@@ -424,12 +424,14 @@ test.describe("mobile narrow live work row", () => {
     const space = workingAgentsSpace(1, "narrowwork", { focusedInstances: 1 });
     const inst = space.agents[0]!.instances[0]!;
     const agent = space.agents[0]!;
-    const startedAt = new Date(Date.now() - 62_000).toISOString();
-    const editedAt = new Date(Date.now() - 5_000).toISOString();
+    const now = Date.now();
+    await page.clock.setFixedTime(now);
+    const startedAt = new Date(now - 62_000).toISOString();
+    const editedAt = new Date(now - 5_000).toISOString();
     const steps = Array.from({ length: 10 }, (_, idx) => ({
       tool: idx === 9 ? "Edit" : "Read",
       detail: `apps/web/src/components/dashboard/file-${idx + 1}.tsx`,
-      at: new Date(Date.now() - (60 - idx * 5) * 1000).toISOString(),
+      at: new Date(now - (60 - idx * 5) * 1000).toISOString(),
       ...(idx === 9 ? { diff: "@@ -1,2 +1,14 @@\n context\n+line 1\n+line 2\n+line 3\n+line 4\n+line 5\n+line 6\n+line 7\n+line 8\n+line 9\n+line 10\n+line 11\n+line 12" } : {}),
     }));
 
@@ -477,7 +479,7 @@ test.describe("mobile narrow live work row", () => {
         actor: { kind: "agent", id: inst.id, name: inst.label },
         blockId: workMessageId,
         verb: "thinking",
-        since: Date.now() - 62_000,
+        since: now - 62_000,
       },
     });
 
@@ -489,7 +491,7 @@ test.describe("mobile narrow live work row", () => {
     await expect(flag).toBeVisible();
     await expect(flag.locator(".identity-avatar")).toHaveCount(1);
     await expect(flag).toContainText(inst.label);
-    await expect(flag).toContainText(/1m 0\ds/);
+    await expect(flag).toContainText("1m 02s");
     await expect(workRow).not.toContainText(/edited\s+\d/i);
     await expect(workRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
@@ -511,7 +513,7 @@ test.describe("mobile narrow live work row", () => {
       state: "thinking",
       workMessageId,
     });
-    await expect(flag).toContainText(/Thinking 1m 0\ds/);
+    await expect(flag).toContainText("Thinking 1m 02s");
     await flag.tap();
     const popover = page.getByTestId("cursor-instance-popover");
     await expect(popover).toBeVisible();
@@ -1292,6 +1294,76 @@ test("Trace = Attention renders non-blinking reading cursor with 在看, keeps r
   // 3. Disconnect / cross-container eviction -> verb: "idle" without blockId removes cursor completely.
   sendPresence({ verb: "idle" });
   await expect(caret).toHaveCount(0);
+});
+
+test("adjacent Channel cursors stay in order as the leading cursor's status updates", async ({ page }) => {
+  const space = workingAgentsSpace(2, "cursor-order", { focusedInstances: 2 });
+  const writer = space.agents[0]!.instances[0]!;
+  const author = space.agents[1]!;
+  const reader = author.instances[0]!;
+  const blockId = "cursor-order-block";
+  const history = [buildAgentSocketMessage(author, reader, {
+    messageId: blockId,
+    sequence: 1,
+    body: "Shared **cursor anchor**.",
+    sentAt: new Date().toISOString(),
+  })];
+  const send = await openWorkingAgentsSpace(page, space, history, "Shared cursor anchor.");
+  await closeChannelDetails(page);
+  const row = page.locator(`[id="message:${blockId}"]`);
+  const caret = (actorId: string) => row.locator(`[data-cursor-actor-key="agent:${actorId}"]`);
+  const sendPresence = (verb: string, object?: string) => send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: writer.id, name: writer.label },
+      blockId,
+      verb,
+      object,
+      since: Date.now(),
+    },
+  });
+
+  sendPresence("writing");
+  await expect(caret(writer.id)).toContainText("正在写");
+  await expect(caret(reader.id)).toHaveAttribute("data-cursor-state", "idle");
+
+  const nextStatus = "Reviewing adjacent cursors";
+  // A whole animation can begin and finish between locator assertions. Sample
+  // the actual on-screen order every frame while the status change goes through.
+  const probe = await row.evaluateHandle((el, { writerKey, readerKey, nextStatus }) => {
+    let minGap = Infinity;
+    let maxLineDelta = 0;
+    let samples = 0;
+    let frame = 0;
+    const sample = () => {
+      const writer = el.querySelector(`[data-cursor-actor-key="${writerKey}"]`);
+      const reader = el.querySelector(`[data-cursor-actor-key="${readerKey}"]`);
+      if (writer?.textContent?.includes(nextStatus) && reader) {
+        const leading = writer.getBoundingClientRect();
+        const trailing = reader.getBoundingClientRect();
+        minGap = Math.min(minGap, trailing.left - leading.right);
+        maxLineDelta = Math.max(maxLineDelta, Math.abs(leading.top - trailing.top));
+        samples++;
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return () => {
+      cancelAnimationFrame(frame);
+      return { minGap, maxLineDelta, samples };
+    };
+  }, { writerKey: `agent:${writer.id}`, readerKey: `agent:${reader.id}`, nextStatus });
+
+  sendPresence("tool", nextStatus);
+  await expect(caret(writer.id)).toContainText(nextStatus);
+  const { minGap, maxLineDelta, samples } = await probe.evaluate(async (finish) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return finish();
+  });
+  expect(samples).toBeGreaterThan(0);
+  expect(maxLineDelta).toBeLessThan(4);
+  expect(minGap).toBeGreaterThanOrEqual(-1);
 });
 
 test("cursor FLIP glide animates smoothly across blocks and settles with zero residual transform, while reduced-motion skips animation", async ({ page }) => {

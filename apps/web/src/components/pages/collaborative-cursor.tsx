@@ -17,8 +17,10 @@ import {
 export interface CollaborativeCursorNodeOptions {
   /** Stable per-actor identity (`"${actorKind}:${actorId}"`) for cross-block FLIP glide tracking. */
   readonly actorKey?: string;
-  /** Host block id so intra-block live streaming keeps the caret razor-locked to incoming glyphs. */
+  /** Host block id for tracking the caret's text position. */
   readonly blockId?: string;
+  /** The caret's source offset. Unspecified means the end of the block. */
+  readonly textOffset?: number;
   /** True while this host block is actively streaming characters out. */
   readonly streaming?: boolean;
   readonly color: string;
@@ -148,6 +150,7 @@ export function buildPageCursorElement(
 export function PageCollaborativeCursor({
   actorKey,
   blockId,
+  textOffset,
   streaming = false,
   color,
   actorKind = "agent",
@@ -165,7 +168,7 @@ export function PageCollaborativeCursor({
 }: CollaborativeCursorNodeOptions & { className?: string }) {
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
-  useCursorGlide(rootRef, resolvedActorKey, { blockId, streaming: streaming || typing });
+  useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
   const showFlag = Boolean(label) && (live || parked);
   const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
   const flagContent = (

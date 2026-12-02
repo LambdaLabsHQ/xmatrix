@@ -86,6 +86,7 @@ interface CursorAnchor {
   readonly docY: number;
   readonly scrollEl: HTMLElement | null;
   readonly blockId?: string;
+  readonly textOffset?: number;
   readonly at: number;
 }
 
@@ -147,6 +148,7 @@ function measureCursorAnchor(
   scrollEl: HTMLElement | null,
   now: number,
   blockId?: string,
+  textOffset?: number,
 ): CursorAnchor | null {
   const rect = el.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return null;
@@ -156,7 +158,8 @@ function measureCursorAnchor(
       docX: rect.left - hostRect.left + scrollEl.scrollLeft,
       docY: rect.top - hostRect.top + scrollEl.scrollTop,
       scrollEl,
-      ...(blockId ? { blockId } : {}),
+      blockId,
+      textOffset,
       at: now,
     };
   }
@@ -164,7 +167,8 @@ function measureCursorAnchor(
     docX: rect.left + window.scrollX,
     docY: rect.top + window.scrollY,
     scrollEl: null,
-    ...(blockId ? { blockId } : {}),
+    blockId,
+    textOffset,
     at: now,
   };
 }
@@ -176,19 +180,20 @@ function prefersReducedMotion(): boolean {
 
 /**
  * Applies a compositor-only Web Animations API FLIP glide whenever a collaborative cursor
- * mounts on a new block or shifts position inside the same block, while canceling cleanly on
+ * moves to a different block or text offset, while canceling cleanly on
  * user scroll so manual scrolling never produces ghost trails.
  */
 export function useCursorGlide(
   ref: RefObject<HTMLElement | null>,
   actorKey: string | undefined,
-  options?: { readonly blockId?: string; readonly streaming?: boolean },
+  options?: { readonly blockId?: string; readonly textOffset?: number; readonly streaming?: boolean },
 ): void {
   const tracker = useContext(CursorMotionContext);
   const activeAnimRef = useRef<Animation | null>(null);
   const scrollCleanupRef = useRef<(() => void) | null>(null);
   const lastAnchorRef = useRef<CursorAnchor | null>(null);
   const blockId = options?.blockId;
+  const textOffset = options?.textOffset;
   const streaming = Boolean(options?.streaming);
 
   useLayoutEffect(() => {
@@ -208,7 +213,7 @@ export function useCursorGlide(
     let origin = tracker.read(actorKey);
     if (activeAnimRef.current) {
       if (activeAnimRef.current.playState === "running") {
-        const visualAnchor = measureCursorAnchor(el, scrollEl, now, blockId);
+        const visualAnchor = measureCursorAnchor(el, scrollEl, now, origin?.blockId, origin?.textOffset);
         if (visualAnchor) origin = visualAnchor;
       }
       detachScrollListener();
@@ -216,15 +221,16 @@ export function useCursorGlide(
       activeAnimRef.current = null;
     }
 
-    const current = measureCursorAnchor(el, scrollEl, now, blockId);
+    const current = measureCursorAnchor(el, scrollEl, now, blockId, textOffset);
     if (!current) return;
     lastAnchorRef.current = current;
     tracker.write(actorKey, current);
 
-    // While characters actively stream inside the same block, keep the caret locked
-    // onto the leading glyph without adding lag behind `useSmoothStreamText`.
-    const skipSameBlockStream = streaming && Boolean(blockId) && origin?.blockId === blockId;
-    if (!skipSameBlockStream && origin && origin.scrollEl === current.scrollEl && typeof el.animate === "function") {
+    // A time or status change can resize a neighboring flag. Follow that
+    // layout immediately and glide only when the caret's text position moves.
+    const skipSameBlockGlide = blockId !== undefined && origin?.blockId === blockId
+      && (streaming || origin.textOffset === textOffset);
+    if (!skipSameBlockGlide && origin && origin.scrollEl === current.scrollEl && typeof el.animate === "function") {
       const plan = computeCursorGlide({
         dx: origin.docX - current.docX,
         dy: origin.docY - current.docY,
@@ -254,7 +260,7 @@ export function useCursorGlide(
             activeAnimRef.current = null;
           }
           detachScrollListener();
-          const refreshed = measureCursorAnchor(el, scrollEl, Date.now(), blockId);
+          const refreshed = measureCursorAnchor(el, scrollEl, Date.now(), blockId, textOffset);
           if (refreshed) {
             lastAnchorRef.current = refreshed;
             tracker.write(actorKey, refreshed);
