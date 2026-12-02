@@ -397,3 +397,66 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
     });
   });
 }
+
+test.describe("desktop channel startup shell parity", () => {
+  test.use(E2E_DESKTOP_CONTEXT);
+
+  test("the channel startup frame matches the signed-in header, reading column, and docked right drawer", async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as Record<string, unknown>).__xmatrixDisableMockAuth = true;
+    });
+    const channel = {
+      ...E2E_CHANNEL,
+      messageCount: 40,
+      historyHeadSequence: 40,
+      updatedAt: E2E_NOW,
+      summary: "Startup shell parity summary.",
+    };
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+    await fixtureRule(page, {
+      id: HELD_STARTUP_SESSION_RULE,
+      pattern: "**/api/auth/get-session**",
+      responder: {
+        kind: "deferred",
+        json: {
+          user: { id: "e2e-user", email: "e2e@xmatrix.test", name: "E2E Tester" },
+          session: { token: "channel-startup-session", expiresAt: "2099-01-01T00:00:00.000Z" },
+        },
+        headers: { "set-auth-jwt": "channel-startup-jwt" },
+      },
+    });
+    await fixtureRule(page, {
+      id: SLOW_HISTORY_RULE,
+      pattern: "**/api/xmatrix/channels/channel-general/history**",
+      responder: { kind: "deferred", json: { messages: history(40), hasMore: false } },
+    });
+
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+    await expect.poll(async () => (await fixtureRequests(page, HELD_STARTUP_SESSION_RULE)).length).toBeGreaterThan(0);
+
+    // Phase 1: StartupShell paints the same Channel header, timeline skeleton, and docked right drawer.
+    const startup = page.locator(".xmatrix-app-shell[aria-busy=true]");
+    await expect(startup).toBeVisible();
+    const startupHeader = await box(startup.locator(".app-panel-header"));
+    const startupRow = await messageRowBoxes(startup.locator(".app-message-skeleton-row").last(), true);
+    const startupDrawer = await box(startup.locator('[data-details-drawer="docked"]'));
+
+    // Phase 2: Signed-in shell lands with identical header, reading column, and right drawer boxes.
+    await releaseFixture(page, HELD_STARTUP_SESSION_RULE);
+    await expect(startup).toHaveCount(0);
+    await releaseFixture(page, SLOW_HISTORY_RULE);
+
+    const lastMessage = page.locator(".app-message-timeline .app-message-row", { hasText: "Message 40." });
+    await expect(lastMessage).toBeVisible();
+    await expect(page.locator(".app-message-timeline-skeleton")).toHaveCount(0);
+
+    const liveHeader = await box(page.locator(".app-main .app-panel-header").first());
+    const liveRow = await messageRowBoxes(lastMessage, false);
+    const liveDrawer = await box(page.locator('[data-details-drawer="docked"]'));
+
+    expectSameBox(startupHeader, liveHeader, 1);
+    expectSameBox(startupDrawer, liveDrawer, 1);
+    expectSameBox(startupRow.row, liveRow.row, 1);
+    expectSameBox(startupRow.text, liveRow.text, 1);
+  });
+});
