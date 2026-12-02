@@ -27,7 +27,7 @@ type TrackB2Frame = HumanSocketFrame & {
 test.describe("Track B2 desktop borderless live editing", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1280 } });
 
-  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after 1.5s pause with notifyAgents, inserts via gap, and renders remote live drafts", async ({ page }) => {
+  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after 1.5s pause with notifyAgents, splits into insert block via double-Enter with zero gap dividers, and renders remote live drafts", async ({ page }) => {
     const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
     const agent = space.agents[0]!.instances[0]!;
     const sent: TrackB2Frame[] = [];
@@ -190,8 +190,13 @@ test.describe("Track B2 desktop borderless live editing", () => {
       await page.screenshot({ path: `${process.env.TRACK_B2_SCREENSHOT_DIR}/track-b2-desktop-1280.png` });
     }
 
-    // 5. Click gap after Agent block -> opens borderless insert editor, supports `@` mention menu, commits via `⌘/Ctrl+Enter` with `afterMessageId`.
-    await page.locator('[data-block-gap-after="b2-agent-block"]').click();
+    // 5. Zero Notion-style `+ ────` gap divider triggers between blocks; double-Enter at the end of the Agent block
+    //    splits into a borderless insert editor, supports `@` mention menu, and commits via `⌘/Ctrl+Enter` with `afterMessageId`.
+    await expect(page.locator("[data-block-gap-after]")).toHaveCount(0);
+    await expect(liveEditor).toBeVisible();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
     const insertEditor = page.locator('[data-live-block-editor="insert"]');
     await expect(insertEditor).toBeVisible();
     await page.keyboard.type("在块间隙直插新段 @");
@@ -311,6 +316,96 @@ test.describe("Track B2 desktop borderless live editing", () => {
     }).toBe(3);
     const continuedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[2] as Record<string, unknown>;
     expect(String(continuedPatch.body)).toContain("第二段可合并正文 继续写");
+  });
+
+  test("edit mode matches view mode 1:1 across headings, lists, quotes, code, tables, links, and @mentions with <= 2px height delta and zero syntax markers", async ({ page }) => {
+    const space = workingAgentsSpace(1, "live", { focusedInstances: 1 });
+    const richBody = [
+      "## 实时共编对齐方案",
+      "",
+      "为什么 **PR CI** 没拦住：`tier == 'fast'` 与 [查看详情](https://example.com/pr/2524) 以及 @agent0:1 都应保持一致。",
+      "",
+      "- 无序列表第一条",
+      "- 无序列表第二条",
+      "",
+      "1. 有序列表第一条",
+      "2. 有序列表第二条",
+      "",
+      "> 编辑态和查看态共享同一张纸的排版，点击后除了光标不应有任何跳动。",
+      "",
+      "```ts",
+      "const viewEditParity = true;",
+      "```",
+      "",
+      "| 维度 | 查看态 | 编辑态 |",
+      "| --- | --- | --- |",
+      "| 标题与列表 | 一致 | 一致 |",
+    ].join("\n");
+    const history = channelHistory(1, "parity", () => richBody);
+    const blockId = history[0]!.messageId;
+
+    await openWorkingAgentsSpace(page, space, history, "实时共编对齐方案");
+    const row = page.locator(`[id="message:${blockId}"]`);
+    const readContainer = row.locator(".rich-message");
+    await expect(readContainer).toBeVisible();
+
+    const measureStyles = async (selectorRoot: string) =>
+      page.evaluate((rootSel) => {
+        const root = document.querySelector<HTMLElement>(rootSel);
+        if (!root) throw new Error(`missing root ${rootSel}`);
+        const pick = (sel: string, props: readonly string[]) => {
+          const el = root.querySelector<HTMLElement>(sel);
+          if (!el) throw new Error(`missing ${sel} in ${rootSel}`);
+          const cs = getComputedStyle(el);
+          return Object.fromEntries(props.map((p) => [p, cs.getPropertyValue(p)]));
+        };
+        const codeContainerSel = root.querySelector(".message-code-block") ? ".message-code-block" : "pre";
+        return {
+          height: root.getBoundingClientRect().height,
+          h2: pick("h2", ["font-size", "font-weight", "line-height", "margin-top"]),
+          p: pick("p", ["font-size", "line-height", "margin-top"]),
+          strong: pick("strong", ["font-weight"]),
+          inlineCode: pick("p code", ["font-size", "background-color", "border-radius", "padding-left", "padding-right"]),
+          link: pick("a", ["color", "font-weight", "text-decoration-line"]),
+          mention: pick(".app-mention-chip", ["color", "background-color", "font-weight", "border-radius", "padding-left", "padding-right"]),
+          ul: pick("ul", ["list-style-type", "padding-left", "margin-top"]),
+          ol: pick("ol", ["list-style-type", "padding-left", "margin-top"]),
+          blockquote: pick("blockquote", ["background-color", "border-radius", "padding-left", "padding-top", "margin-top"]),
+          codeBlock: pick(codeContainerSel, ["background-color", "border-radius", "margin-top"]),
+          th: pick("th", ["font-size", "font-weight", "color", "border-bottom-width", "padding-top", "padding-bottom"]),
+          td: pick("td", ["border-bottom-width", "padding-top", "padding-bottom"]),
+        };
+      }, selectorRoot);
+
+    const viewMetrics = await measureStyles(`[id="message:${blockId}"] .rich-message`);
+    if (process.env.TRACK_B2_SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${process.env.TRACK_B2_SCREENSHOT_DIR}/parity-01-view-1280.png` });
+    }
+
+    // Click straight onto bold text inside the rich block: must enter edit mode without popping `**` or changing layout.
+    await row.locator("strong").click();
+    const editor = row.locator('[data-live-block-editor="edit"]');
+    await expect(editor).toBeVisible();
+    await expect(row.locator(".page-md-syntax")).toHaveCount(0);
+
+    const editMetrics = await measureStyles(`[id="message:${blockId}"] [data-live-block-editor="edit"]`);
+    if (process.env.TRACK_B2_SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${process.env.TRACK_B2_SCREENSHOT_DIR}/parity-02-edit-1280.png` });
+    }
+
+    expect(Math.abs(editMetrics.height - viewMetrics.height)).toBeLessThanOrEqual(2);
+    expect(editMetrics.h2).toEqual(viewMetrics.h2);
+    expect(editMetrics.p).toEqual(viewMetrics.p);
+    expect(editMetrics.strong).toEqual(viewMetrics.strong);
+    expect(editMetrics.inlineCode).toEqual(viewMetrics.inlineCode);
+    expect(editMetrics.link).toEqual(viewMetrics.link);
+    expect(editMetrics.mention).toEqual(viewMetrics.mention);
+    expect(editMetrics.ul).toEqual(viewMetrics.ul);
+    expect(editMetrics.ol).toEqual(viewMetrics.ol);
+    expect(editMetrics.blockquote).toEqual(viewMetrics.blockquote);
+    expect(editMetrics.codeBlock).toEqual(viewMetrics.codeBlock);
+    expect(editMetrics.th).toEqual(viewMetrics.th);
+    expect(editMetrics.td).toEqual(viewMetrics.td);
   });
 });
 

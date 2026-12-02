@@ -33,7 +33,7 @@ const agentSender = {
   email: "",
 };
 
-test("desktop REPL document view: tail paper draft, positioned provenance collapse, Edit!=Eval under/after, and /goal receipts + rerun", async ({ page }, testInfo) => {
+test("desktop REPL document view: tail paper draft, positioned under/after flow, Edit!=Eval, and /goal receipts + rerun", async ({ page }, testInfo) => {
   const waitingSince = Date.now() - 2 * 60_000 - 10_000;
   const channel = {
     ...E2E_CHANNEL,
@@ -189,15 +189,24 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await page.locator('[id="message:m-goal-5"]').click();
   await expect(tailSlot).toHaveCount(0);
 
-  // 2. Positioned `under:` result (`m-result-4`, seq 4) stands ABOVE `m-norn-2` (seq 2) and folds `m-prompt-1` into `↳` provenance.
+  // 2. Positioned `under:` result (`m-result-4`, seq 4) stands directly below `m-prompt-1` and ABOVE `m-norn-2` (seq 2);
+  //    short human prompts stay directly visible rather than retiring into a `↳` provenance bar.
+  const promptRow = page.locator('[id="message:m-prompt-1"]');
   const resultRow = page.locator('[id="message:m-result-4"]');
   const nornRow = page.locator('[id="message:m-norn-2"]');
   const goalRow = page.locator('[id="message:m-goal-5"]');
+  await expect(promptRow).toBeVisible();
   await expect(resultRow).toBeVisible();
   await expect(nornRow).toBeVisible();
-  await expect(page.locator('[id="message:m-prompt-1"]')).toHaveCount(0);
+  await expect(promptRow).toContainText("把底部输入框和胶囊干掉");
+  await expect(resultRow.getByTestId("document-provenance-bar")).toHaveCount(0);
 
-  const [resultBox, nornBox] = await Promise.all([resultRow.boundingBox(), nornRow.boundingBox()]);
+  const [promptBox, resultBox, nornBox] = await Promise.all([
+    promptRow.boundingBox(),
+    resultRow.boundingBox(),
+    nornRow.boundingBox(),
+  ]);
+  expect(promptBox!.y).toBeLessThan(resultBox!.y);
   expect(resultBox!.y).toBeLessThan(nornBox!.y);
 
   // On-demand Channel details drawer hosts single-line Agent row (<=56px) whose details popover carries Waiting + Locate / Handoff / Reborn / Stop.
@@ -217,12 +226,6 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await expect(railToolbar.getByRole("button", { name: "Stop antigravity:6" })).toBeVisible();
   await page.keyboard.press("Escape");
   await closeChannelDetails(page);
-
-  const provenanceBar = resultRow.getByTestId("document-provenance-bar");
-  await expect(provenanceBar).toContainText("把底部输入框和胶囊干掉");
-  await expect(provenanceBar).not.toContainText(E2E_USER_SENDER.label);
-  await provenanceBar.getByRole("button").click();
-  await expect(resultRow.getByTestId("document-provenance-expanded")).toContainText("原请求折成单行来历");
 
   // 3. `/goal` command block shows GoalCommandReceiptBar and supports `Modify and re-run command` (`after:<id>`).
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
@@ -246,8 +249,8 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
 
   // 4. Right-click `Write here` opens pure-paper WYSIWYG inline block (`underMessageId` payload, zero box/Send button)
   //    and suppresses any tail editor so two editors never coexist on screen.
-  await resultRow.locator(".rich-message").click({ button: "right" });
-  await page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]').click();
+  await resultRow.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
   const inlineSlot = resultRow.locator('[data-live-insert-slot="m-result-4"]');
   await expect(inlineSlot).toBeVisible();
   await expect(tailSlot).toHaveCount(0);
@@ -276,8 +279,8 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await expect(inlineSlot).toHaveCount(0);
 
   // 5. Fork-and-Eval re-run on `/goal` command block pre-fills `After block` borderless editor and posts `afterMessageId`.
-  await goalRow.locator(".rich-message").click({ button: "right" });
-  await page.locator('[data-testid="block-context-menu"] [data-action="rerun-command"]').click();
+  await goalRow.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Modify and re-run" }).click();
   const rerunSlot = goalRow.locator('[data-live-insert-slot="m-goal-5"]');
   await expect(rerunSlot).toHaveAttribute("data-document-placement", "after");
   const rerunEditor = rerunSlot.locator('[data-live-block-editor="insert"]').first();
@@ -385,8 +388,8 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   }));
   expect(beforeScroll.scrollTop).toBeLessThan(beforeScroll.maxScrollTop - 250);
 
-  await row40.locator(".rich-message").click({ button: "right" });
-  await page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]').click();
+  await row40.locator(".rich-message").click({ button: "right", position: { x: 40, y: 12 } });
+  await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
   const inlineSlot = row40.locator('[data-live-insert-slot="m-40"]');
   await expect(inlineSlot.locator('[data-live-block-editor="insert"]').first()).toBeFocused();
   await page.keyboard.type(insertedUnder40.body);

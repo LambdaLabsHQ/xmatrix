@@ -11,7 +11,7 @@ import {
   type MachineDaemonServerMessage,
 } from "@xmatrix/protocol/connections/machine-daemon";
 import type { SerializedMachineDaemon } from "@xmatrix/protocol";
-import { isAgentStatus, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_LOG_EXCERPT_CAPABILITY, MACHINE_SLEEP_CAPABILITY,
+import { isAgentStatus, MACHINE_CODEX_VOICE_CAPABILITY, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_LOG_EXCERPT_CAPABILITY, MACHINE_SLEEP_CAPABILITY,
   MACHINE_TEXT_TASK_CAPABILITY,
   MACHINE_WORKTREE_ACTION_CAPABILITY,
   type TextTaskResult,
@@ -77,6 +77,7 @@ const COMPLETION_EVENTS = new Set([
   "machine_text_task_result",
   "machine_sleep_result",
   "machine_log_excerpt_result",
+  "machine_codex_voice_result",
 ]);
 // A completed command that names a Run still has a Channel route. Only these
 // reports are Run lifecycle. A sleep or reply-recovery result is not: the
@@ -92,6 +93,8 @@ const PRIVATE_AUDIT_FIELDS = new Set([
   "userCode",
   "verificationUriComplete",
   "secretGrantId",
+  "sdpOffer",
+  "sdpAnswer",
 ]);
 
 export interface PostgresMachineDaemonPortDependencies {
@@ -272,6 +275,9 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       throw new RuntimeClientOperationError("machine_report_unsupported");
     }
     if (message.type === "machine_log_excerpt_result" && !session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY)) {
+      throw new RuntimeClientOperationError("machine_report_unsupported");
+    }
+    if (message.type === "machine_codex_voice_result" && !session.capabilities.includes(MACHINE_CODEX_VOICE_CAPABILITY)) {
       throw new RuntimeClientOperationError("machine_report_unsupported");
     }
     if (message.type === "machine_worktree_action_result" &&
@@ -645,7 +651,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
   async claimCommands(
     session: Readonly<MachineDaemonRuntimeSession>,
     commandTypes: readonly ("spawn" | "stop" | "cleanup" | "request_resolve" | "recover_reply" | "quota_probe" |
-      "harness_action" | "worktree_action" | "text_task" | "sleep" | "log_excerpt")[] = [
+      "harness_action" | "worktree_action" | "text_task" | "sleep" | "log_excerpt" | "codex_voice")[] = [
       "spawn", "stop", "cleanup", "request_resolve",
     ],
   ): Promise<readonly MachineDaemonServerMessage[]> {
@@ -659,6 +665,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
         ["text_task", MACHINE_TEXT_TASK_CAPABILITY],
         ["sleep", MACHINE_SLEEP_CAPABILITY],
         ["log_excerpt", MACHINE_LOG_EXCERPT_CAPABILITY],
+        ["codex_voice", MACHINE_CODEX_VOICE_CAPABILITY],
       ];
       const gatedMap = new Map(gatedTypes);
       const effectiveCommandTypes = [

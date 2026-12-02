@@ -65,3 +65,25 @@ test("without a cache location the command simply runs", () => {
   const { appCacheDir } = layout();
   assert.equal(runWithNextBuildCache("build", [], { cacheDir: null, appCacheDir, run: () => ({ status: 3 }) }), 3);
 });
+
+test("stale webpack .old backup packs are pruned after a successful build before budgeting and saving", () => {
+  const { cacheDir, appCacheDir } = layout();
+  const code = runWithNextBuildCache("build", [], {
+    cacheDir,
+    appCacheDir,
+    maxBytes: 64 * 1024,
+    run: () => {
+      const clientDir = path.join(appCacheDir, "webpack", "client-production");
+      mkdirSync(clientDir, { recursive: true });
+      writeFileSync(path.join(clientDir, "index.pack"), "live-index");
+      writeFileSync(path.join(clientDir, "0.pack"), "live-pack");
+      // Without pruning, this dead .old backup pushes the directory over maxBytes.
+      writeFileSync(path.join(clientDir, "index.pack.old"), "x".repeat(128 * 1024));
+      return { status: 0 };
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "index.pack")), true);
+  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "0.pack")), true);
+  assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "index.pack.old")), false);
+});

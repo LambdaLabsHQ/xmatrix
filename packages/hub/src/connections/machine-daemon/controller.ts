@@ -26,6 +26,7 @@ const MACHINE_DAEMON_MESSAGE_TYPES = new Set([
   "machine_text_task_result",
   "machine_sleep_result",
   "machine_log_excerpt_result",
+  "machine_codex_voice_result",
   "machine_command_lease_renew",
   "machine_command_admitted",
   "machine_activation_begin",

@@ -240,7 +240,7 @@ export function isInlineEditBypassTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   return Boolean(
     target.closest(
-      "a, button, input, textarea, select, summary, [role='button'], [role='link'], [data-working-cursor-flag], [data-agent-edit-diff], [data-document-provenance-bar], [data-block-gap-after], [contenteditable='true']",
+      "a, button, input, textarea, select, summary, [role='button'], [role='link'], [data-working-cursor-flag], [data-agent-edit-diff], [contenteditable='true']",
     ),
   );
 }

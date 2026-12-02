@@ -11,6 +11,7 @@ import { registerHarnessSignInRequestRoutes } from "./index-routes-harness-sign-
 import { registerSettingsRequestRoutes } from "./index-routes-settings-requests";
 import { registerWorktreeActionRoutes } from "./index-routes-worktree-actions";
 import { registerLogExcerptRoutes } from "./index-routes-log-excerpts";
+import { registerCodexVoiceRoutes } from "./index-routes-codex-voice";
 import { registerCliUpdateCheckRoutes } from "./index-routes-cli-update-check";
 import { registerHandoffP2pRoutes } from "./handoff-p2p-pipe";
 import { registerMachineResourceRoutes } from "./index-routes-machine-resources";
@@ -163,6 +164,7 @@ registerHarnessSignInRequestRoutes(app);
 registerSettingsRequestRoutes(app);
 registerWorktreeActionRoutes(app);
 registerLogExcerptRoutes(app);
+registerCodexVoiceRoutes(app);
 registerCliUpdateCheckRoutes(app);
 registerHandoffP2pRoutes(app);
 registerSetupIntentRoutes(app);

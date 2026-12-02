@@ -7,6 +7,7 @@ import {
   type MachineDaemonHarnessActionCommand,
   type MachineDaemonInlineLaunchContext,
   type MachineDaemonInlineSpawnAdmission,
+  type MachineDaemonCodexVoiceCommand,
   type MachineDaemonLogExcerptCommand,
   type MachineDaemonQuotaProbeCommand,
   type MachineDaemonRecoverReplyCommand,
@@ -19,11 +20,13 @@ import {
   type MachineDaemonWorktreeCleanupCommand,
 } from "@xmatrix/protocol/connections/machine-daemon";
 import {
+  MACHINE_CODEX_VOICE_CAPABILITY,
   MACHINE_HARNESS_ACTION_CAPABILITY,
   MACHINE_LOG_EXCERPT_CAPABILITY,
   MACHINE_SLEEP_CAPABILITY,
   MACHINE_TEXT_TASK_CAPABILITY,
   MACHINE_WORKTREE_ACTION_CAPABILITY,
+  parseCodexVoiceRequest,
   parseHarnessActionRequest,
   parseLogExcerptRequest,
   parseRoutingQuotaProbeRequest,
@@ -46,6 +49,7 @@ export type MachineDaemonLeasedCommand =
   | MachineDaemonTextTaskCommand
   | MachineDaemonSleepCommand
   | MachineDaemonLogExcerptCommand
+  | MachineDaemonCodexVoiceCommand
   | MachineDaemonQuotaProbeCommand
   | MachineDaemonRecoverReplyCommand
   | MachineDaemonSpawnCommand
@@ -143,6 +147,14 @@ function claimedCommand(value: unknown, capabilities: readonly string[]): Machin
       throw new Error("PostgreSQL returned an invalid log excerpt command");
     }
     return { type, requestId };
+  }
+  if (type === "machine_codex_voice") {
+    const request = parseCodexVoiceRequest(payload);
+    if (request.requestId !== requestId ||
+        Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "initialItems", "role", "text", "relayLease"].includes(key))) {
+      throw new Error("PostgreSQL returned an invalid Codex voice command");
+    }
+    return { type, ...request };
   }
   if (type === "machine_sleep_agent") {
     if (!["runId", "executionKey", "instanceId"].every(key => optionalString(payload[key])) ||
@@ -382,6 +394,9 @@ export async function enrichRawClaimedCommands(input: {
     }
     if (command.type === "machine_log_excerpt" && !session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY)) {
       throw new Error("Log excerpt command does not match a capable connection");
+    }
+    if (command.type === "machine_codex_voice" && !session.capabilities.includes(MACHINE_CODEX_VOICE_CAPABILITY)) {
+      throw new Error("Codex voice command does not match a capable connection");
     }
     if (command.type === "machine_sleep_agent" && !session.capabilities.includes(MACHINE_SLEEP_CAPABILITY)) {
       throw new Error("Sleep command does not match a capable connection");

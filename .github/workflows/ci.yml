@@ -341,7 +341,9 @@ jobs:
         with:
           path: ~/.cache/xmatrix/next-cache/hosted
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
-          restore-keys: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+          restore-keys: |
+            next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+            next-cache-
       # Turbo's content-addressed cache replays an unchanged build or unit
       # test run instead of repeating it. Product jobs share one scope;
       # browser shards keep another. Actions matches restore-keys by prefix
@@ -374,9 +376,9 @@ jobs:
         # Keep the complete browser matrix required remotely while allowing
         # developers to run/retry it independently of the commit hook.
         run: node scripts/ci.mjs ${{ matrix.partitions }}
-      # One writer per run; main refreshes it, and a branch seeds a cold cache.
+      # One writer per run; main refreshes it, and a branch seeds a cold cache or new lockfile prefix.
       - name: Save the Next.js build cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.next && matrix.primary && success() && (github.ref == 'refs/heads/main' || steps.next-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.next && matrix.primary && success() && steps.next-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.next-cache.outputs.cache-matched-key, format('next-cache-{0}-', hashFiles('pnpm-lock.yaml'))))
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/next-cache/hosted

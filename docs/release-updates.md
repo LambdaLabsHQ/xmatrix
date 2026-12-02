@@ -1,5 +1,21 @@
 # Release Updates
 
+## Unreleased: microphone authorization for Codex Voice on macOS
+
+The signed Mac app declares why Codex Voice uses the microphone and carries
+the Hardened Runtime audio input entitlement in both signing configurations.
+The macOS release verifies both are present in the packaged app.
+
+Desktop only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: live microphone input meter for Codex Voice
+
+The Codex Voice dock shows the level of the browser's microphone input beside
+the mute control. The meter reads the active call's microphone stream locally,
+clears when muted and releases the analyser when the call ends.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: production Google Play connects request Cloud Storage read access
 
 Google approved `devstorage.read_only` for the company OAuth client. The production Hub sets `CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE=1`, so a new or reconnected Google Play Console connection asks for Cloud Storage read access and `@googleplay:store_reports` can read that account's `pubsite_prod_rev_*` bulk reports without a service account. Existing two-scope grants keep refreshing and ask for a reconnect. Other deployments leave the var unset.

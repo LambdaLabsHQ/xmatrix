@@ -53,6 +53,8 @@ export interface LiveBlockDraftInput {
  */
 export interface LiveBlockDraftRecord extends LiveBlockDraftInput {
   actor: LiveBlockDraftActor;
+  /** Epoch milliseconds when this draft stream was first opened (stable sort tie-breaker). */
+  createdAt?: number;
   /** Epoch milliseconds when Hub processed this draft frame. */
   updatedAt: number;
   /** Soft-expiry epoch milliseconds when `active === true`; absent when `active === false`. */
@@ -141,6 +143,15 @@ export function parseLiveBlockDraftRecord(value: unknown): LiveBlockDraftRecord 
   if (typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt) || updatedAt < 0) {
     return undefined;
   }
+  const rawCreatedAt = value.createdAt;
+  let createdAt: number | undefined;
+  if (rawCreatedAt !== undefined) {
+    if (typeof rawCreatedAt !== "number" || !Number.isSafeInteger(rawCreatedAt) ||
+        rawCreatedAt < 0 || rawCreatedAt > updatedAt) {
+      return undefined;
+    }
+    createdAt = rawCreatedAt;
+  }
   const rawExpiresAt = value.expiresAt;
   let expiresAt: number | undefined;
   if (rawExpiresAt !== undefined) {
@@ -153,6 +164,7 @@ export function parseLiveBlockDraftRecord(value: unknown): LiveBlockDraftRecord 
   return {
     ...input,
     actor: { kind: "user", id: actorId, ...(actorName ? { name: actorName } : {}) },
+    ...(createdAt !== undefined ? { createdAt } : {}),
     updatedAt,
     ...(expiresAt !== undefined ? { expiresAt } : {}),
   };

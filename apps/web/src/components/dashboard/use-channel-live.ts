@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import { isLiveAgentStatus, type ChannelSnapshot, type LiveChannel } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
-import type { InstanceLiveProgress, LiveReplyRef, LiveWorkRef } from "./instance-live-state";
+import type { InstanceLiveProgress, LiveBlockEditView, LiveReplyRef, LiveWorkRef } from "./instance-live-state";
 import type { InstanceLiveStore } from "./instance-live-store";
 import { useRealtimeChannelValue, type LiveChannelSource } from "./realtime-channels";
 
@@ -85,4 +85,12 @@ function useInstanceLiveValue(read: (store: InstanceLiveStore) => string | undef
 export function useLiveReplyText(replyMessageId: string | undefined): string | undefined {
   return useInstanceLiveValue(useCallback(
     (store: InstanceLiveStore) => (replyMessageId ? store.replyText(replyMessageId) : undefined), [replyMessageId]));
+}
+
+/** Active in-place live edit stream targeting `blockId` (`edit:<id>` or coalesced progress append). */
+export function useLiveBlockEdit(blockId: string | undefined): LiveBlockEditView | undefined {
+  const store = useContext(InstanceLiveContext);
+  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
+  const snapshot = useCallback(() => (store && blockId ? store.blockEdit(blockId) : undefined), [store, blockId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

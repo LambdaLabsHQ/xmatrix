@@ -1229,3 +1229,67 @@ test("off-viewport folded live work pill reuses in-document LiveAgentCursorStatu
   await expect(inlineFlag).toContainText(inst.label);
   await expect(inlineFlag).toContainText(/Thinking \d+s/u);
 });
+
+test("Trace = Attention renders non-blinking reading cursor with 在看, keeps resting idle cursor without status text, and clears on unanchored idle", async ({ page }, testInfo) => {
+  const space = workingAgentsSpace(1, "attention", { focusedInstances: 1 });
+  const inst = space.agents[0]!.instances[0]!;
+  const history = channelHistory(2, "attention", (row) => (
+    row === 1
+      ? "Document intro block authored by Daniel for Trace = Attention verification."
+      : "Edited block mentioning @agent0:1 — the woken Agent should show a visible solid reading cursor, rest here on idle, and disappear on unanchored idle."
+  ));
+  const targetBlockId = history[1]!.messageId;
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Edited block mentioning @agent0:1");
+  const row = page.locator(`[id="message:${targetBlockId}"]`);
+  await expect(row).toBeVisible();
+
+  const sendPresence = (fields: Record<string, unknown>) =>
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: inst.id, name: inst.label },
+        since: Date.now(),
+        ...fields,
+      },
+    });
+
+  // 1. Authorized read / wake -> verb: "reading" renders solid non-blinking cursor with avatar + name + "在看".
+  sendPresence({ blockId: targetBlockId, verb: "reading" });
+  const caret = row.locator('[data-working-cursor-caret="true"]');
+  const flag = caret.locator('[data-working-cursor-flag="true"]');
+  await expect(caret).toBeVisible();
+  await expect(caret).toHaveAttribute("data-cursor-state", "idle");
+  await expect(flag).toBeVisible();
+  await expect(flag.locator(".identity-avatar")).toHaveCount(1);
+  await expect(flag).toContainText(inst.label);
+  await expect(flag).toContainText("在看");
+  const readingStyle = await flag.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, color: cs.color };
+  });
+  expect(readingStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(readingStyle.color).toBe("rgb(255, 255, 255)");
+  await page.screenshot({ path: testInfo.outputPath("trace-attention-reading.png") });
+  if (process.env.TRACE_ATTENTION_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.TRACE_ATTENTION_SCREENSHOT_DIR}/trace-attention-reading-1280.png` });
+  }
+
+  // 2. Resting trace -> verb: "idle" with blockId keeps solid cursor with avatar + name only (no status text).
+  sendPresence({ blockId: targetBlockId, verb: "idle" });
+  await expect(caret).toBeVisible();
+  await expect(caret).toHaveAttribute("data-cursor-state", "idle");
+  await expect(flag).toContainText(inst.label);
+  await expect(flag).not.toContainText("在看");
+  await expect(flag).not.toContainText("空闲");
+  await expect(flag.locator(".identity-avatar")).toHaveCount(1);
+  await page.screenshot({ path: testInfo.outputPath("trace-attention-resting.png") });
+  if (process.env.TRACE_ATTENTION_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.TRACE_ATTENTION_SCREENSHOT_DIR}/trace-attention-resting-1280.png` });
+  }
+
+  // 3. Disconnect / cross-container eviction -> verb: "idle" without blockId removes cursor completely.
+  sendPresence({ verb: "idle" });
+  await expect(caret).toHaveCount(0);
+});

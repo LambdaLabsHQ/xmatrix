@@ -193,6 +193,13 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     machine_log_excerpts: `${api}/machine-daemons/log-excerpts` as const,
     machine_log_excerpt: (controlId: string) =>
     `${api}/machine-daemons/log-excerpts/${encodeURIComponent(controlId)}`,
+    /** Live Codex voice availability and signaling for the signed-in owner's own Codex Machine in this Space. */
+    space_codex_voice_status: (spaceId: string) =>
+    `${api}/spaces/${encodeURIComponent(spaceId)}/voice/codex/status`,
+    space_codex_voice_actions: (spaceId: string) =>
+    `${api}/spaces/${encodeURIComponent(spaceId)}/voice/codex/actions`,
+    space_codex_voice_action: (spaceId: string, controlId: string) =>
+    `${api}/spaces/${encodeURIComponent(spaceId)}/voice/codex/actions/${encodeURIComponent(controlId)}`,
     agent_instances: `${api}/agent-instances` as const,
     /** The Norn program a message carries, for whoever can read its conversation: how it stands and what it does next. */
   

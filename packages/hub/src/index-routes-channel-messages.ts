@@ -11,6 +11,7 @@ import type { Env } from "./types";
 import { LIVE_RUN_LAUNCH_FIELDS, liveRunIsAdmitted, snapshotLiveRunFromProductGateway } from "./live-run-admission";
 import { type AuthUser } from "./auth";
 import { agentMessagePresentationForLiveBinding, loadLiveAgentPresenceFromRuntime } from "./runtime-transport/agent-presence-snapshot";
+import { recordChannelBlockAttention } from "./runtime-transport/agent-attention";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { requireAgentRunChannelDelegation } from "./agent-run-channel-delegation";
 import { dispatchProductMessagePostCommit, productMessageControlFinishesBeforeResponse } from "./product-message-post-commit";
@@ -546,6 +547,9 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             commandRefusals = (await postCommit).refusals;
           } else c.executionCtx.waitUntil(postCommit.catch(() => undefined));
         }
+        if (authUser.agentRun) {
+          recordChannelBlockAttention(c, authUser.agentRun, channelId, messageId, "writing");
+        }
         return c.json({
           message: {
             messageId,
@@ -696,58 +700,59 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "edit-message", command));
     if (!result.ok) return result.response;
+    recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing");
     return mutationMessageResponse(c, mutation, result.payload, {
       ...(result.payload.from ? { from: result.payload.from } : {}),
       ...(typeof result.payload.entityVersion === "number" ? { entityVersion: result.payload.entityVersion } : {}),
+      ...(typeof result.payload.position === "string" ? { position: result.payload.position } : {}),
+      ...(typeof result.payload.parentMessageId === "string" ? { parentMessageId: result.payload.parentMessageId } : {}),
       ...(result.payload.editedBy ? { editedBy: result.payload.editedBy } : {}),
       ...(Array.isArray(result.payload.wokenInstanceIds)
         ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
       body: typeof body.body === "string" ? body.body.trim() : "",
-      sentAt: result.payload.editedAt,
+      sentAt: typeof result.payload.sentAt === "string" ? result.payload.sentAt : result.payload.editedAt,
       editedAt: result.payload.editedAt,
     });
   }));
+  const executeMove = async (
+    c: MessageRouteContext,
+    mutation: Exclude<Awaited<ReturnType<typeof messageMutationContext>>, Response>,
+    kind: "move-message" | "revert-message-move",
+    extra?: { afterMessageId?: string; underMessageId?: string },
+  ) => {
+    const { channelId, messageId, principal } = mutation;
+    const result = await channelMessageResult(() =>
+      channelMessageMove(c.env, channelId, kind, {
+        commandId: productCommandId(c.req.raw, kind),
+        channelId,
+        messageId,
+        principal,
+        actorSnapshot: moveActorSnapshot(mutation),
+        ...extra,
+      }),
+    );
+    if (!result.ok) return result.response;
+    recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing");
+    return c.json({ ok: true, ...result.payload });
+  };
   app.post("/api/channels/:channelId/messages/:messageId/move", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);
     if (mutation instanceof Response) return mutation;
-    const { channelId, messageId, principal } = mutation;
     const rawBody = await c.req.json().catch(() => ({}));
     if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
       return c.json({ error: "Move request must be a JSON object" }, 400);
     }
     const placement = parsePlacementAnchors(rawBody as { afterMessageId?: unknown; underMessageId?: unknown }, true);
     if (!placement.ok) return c.json({ error: placement.error }, 400);
-    const command = {
-      commandId: productCommandId(c.req.raw, "move-message"),
-      channelId,
-      messageId,
-      principal,
-      actorSnapshot: moveActorSnapshot(mutation),
+    return executeMove(c, mutation, "move-message", {
       ...(placement.afterMessageId !== undefined ? { afterMessageId: placement.afterMessageId } : {}),
       ...(placement.underMessageId !== undefined ? { underMessageId: placement.underMessageId } : {}),
-    };
-    const result = await channelMessageResult(() =>
-      channelMessageMove(c.env, channelId, "move-message", command),
-    );
-    if (!result.ok) return result.response;
-    return c.json({ ok: true, ...result.payload });
+    });
   }));
   app.post("/api/channels/:channelId/messages/:messageId/move/revert", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);
     if (mutation instanceof Response) return mutation;
-    const { channelId, messageId, principal } = mutation;
-    const command = {
-      commandId: productCommandId(c.req.raw, "revert-message-move"),
-      channelId,
-      messageId,
-      principal,
-      actorSnapshot: moveActorSnapshot(mutation),
-    };
-    const result = await channelMessageResult(() =>
-      channelMessageMove(c.env, channelId, "revert-message-move", command),
-    );
-    if (!result.ok) return result.response;
-    return c.json({ ok: true, ...result.payload });
+    return executeMove(c, mutation, "revert-message-move");
   }));
   app.get("/api/channels/:channelId/messages/:messageId/moves", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);
@@ -755,12 +760,15 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     const { channelId, messageId, principal } = mutation;
     const limitParam = c.req.query("limit");
     const limit = limitParam !== undefined ? Number.parseInt(limitParam, 10) : undefined;
-    return channelMessageResponse(() => channelMessageMoves(c.env, {
+    const result = await channelMessageResult(() => channelMessageMoves(c.env, {
       channelId,
       messageId,
       principal,
       ...(limit !== undefined && Number.isSafeInteger(limit) && limit >= 1 ? { limit } : {}),
     }));
+    if (!result.ok) return result.response;
+    recordChannelBlockAttention(c, mutation.run, channelId, messageId, "reading");
+    return c.json(result.payload, 200, { "cache-control": "private, no-store" });
   }));
   app.delete("/api/channels/:channelId/messages/:messageId", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);

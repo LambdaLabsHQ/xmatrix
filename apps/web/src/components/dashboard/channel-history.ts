@@ -1,6 +1,5 @@
 import {
-  compareMessagePosition,
-  defaultMessagePosition,
+  compareBlockOrder,
   mergeCommandResult,
   mergeCommandResults,
   type CommandResult,
@@ -124,46 +123,11 @@ export function filterHistoryForChannel<T extends ChannelHistoryLike>(
   return messages.filter((message) => message.channelId === channelId);
 }
 
-export function effectiveHistoryPosition(entry: {
-  position?: string;
-  sequence?: number;
-}): string | undefined {
-  if (typeof entry.position === "string" && entry.position.length > 0) {
-    return entry.position;
-  }
-  if (typeof entry.sequence === "number" && Number.isFinite(entry.sequence) && entry.sequence >= 1) {
-    return defaultMessagePosition(entry.sequence);
-  }
-  return undefined;
-}
-
 export function compareHistoryOrder(
   a: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string; writing?: boolean },
   b: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string; writing?: boolean },
 ): number {
-  if (
-    !a.position &&
-    !b.position &&
-    a.sequence !== undefined &&
-    b.sequence !== undefined &&
-    a.sequence !== b.sequence
-  ) {
-    return a.sequence - b.sequence;
-  }
-  const posA = effectiveHistoryPosition(a);
-  const posB = effectiveHistoryPosition(b);
-  if (posA !== undefined && posB !== undefined) {
-    return compareMessagePosition(
-      { position: posA, messageId: a.messageId || a.id || "" },
-      { position: posB, messageId: b.messageId || b.id || "" },
-    );
-  }
-  const tailLiveA = Boolean(a.writing) && posA === undefined;
-  const tailLiveB = Boolean(b.writing) && posB === undefined;
-  if (tailLiveA !== tailLiveB) return tailLiveA ? 1 : -1;
-  const byTime = Date.parse(a.sentAt) - Date.parse(b.sentAt);
-  if (byTime !== 0) return byTime;
-  return (a.messageId || a.id || "").localeCompare(b.messageId || b.id || "");
+  return compareBlockOrder(a, b);
 }
 
 export function sortChannelHistory<T extends ChannelHistoryLike>(messages: T[]): T[] {
@@ -196,7 +160,17 @@ export function editedHistoryMessage<T extends ChannelHistoryLike & { editedAt?:
   const held = messages.find((message) => message.messageId === edit.messageId);
   if (!held || held.recalledAt || !edit.editedAt) return undefined;
   if (held.editedAt && Date.parse(held.editedAt) > Date.parse(edit.editedAt)) return undefined;
-  return { ...held, ...edit };
+  // An in-place edit never changes original creation timestamp or document placement.
+  return {
+    ...held,
+    ...edit,
+    sentAt: held.sentAt,
+    ...(held.position !== undefined && edit.position === undefined ? { position: held.position } : {}),
+    ...(held.parentMessageId !== undefined && edit.parentMessageId === undefined
+      ? { parentMessageId: held.parentMessageId } : {}),
+    ...(held.afterMessageId !== undefined && edit.afterMessageId === undefined
+      ? { afterMessageId: held.afterMessageId } : {}),
+  };
 }
 
 export function mergeChannelHistory<T extends ChannelHistoryLike>(
