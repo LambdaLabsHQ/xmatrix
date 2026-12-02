@@ -75,10 +75,11 @@ jobs:
             ~/.cache/xmatrix/playwright-linux-deps
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs') }}
 
-      - name: Ensure Playwright Chromium and Linux libraries are ready
+      - name: Ensure Playwright Chromium, Linux libraries, and CJK fonts are ready
         if: steps.gate.outputs.should_run == 'true'
         run: |
           set -euo pipefail
+          bash scripts/ensure-cjk-fonts.sh
           pnpm --filter @xmatrix/web exec playwright install chromium
           node scripts/playwright-linux-deps.mjs "$HOME/.cache/xmatrix/playwright-linux-deps"
 
