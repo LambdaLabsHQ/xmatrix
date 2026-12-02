@@ -205,7 +205,7 @@ export function OverlayScrollbars() {
         reversed: { y: reversed === "column-reverse", x: reversed === "row-reverse" } };
       for (const axis of axes) {
         const thumb = document.createElement("div");
-        thumb.className = "overlay-scrollbar-thumb";
+        thumb.className = "overlay-scrollbar-thumb absolute opacity-0 transition-opacity duration-200 ease-out data-[visible]:opacity-100 data-[visible]:duration-0 data-[visible]:pointer-events-auto before:content-[''] before:absolute before:rounded-full before:bg-[oklch(0.3_0_0/0.42)] before:transition-[width,height,background-color] before:duration-120 before:ease-out data-[axis=y]:before:inset-y-0 data-[axis=y]:before:right-[2px] data-[axis=y]:before:w-[6px] data-[axis=x]:before:inset-x-0 data-[axis=x]:before:bottom-[2px] data-[axis=x]:before:h-[6px] data-[axis=y]:hover:before:w-[9px] data-[axis=y]:data-[dragging]:before:w-[9px] data-[axis=x]:hover:before:h-[9px] data-[axis=x]:data-[dragging]:before:h-[9px] hover:before:bg-[oklch(0.3_0_0/0.58)] data-[dragging]:before:bg-[oklch(0.3_0_0/0.58)]";
         thumb.dataset.axis = axis;
         thumb.addEventListener("pointerenter", () => {
           scroller.held = true;
@@ -245,5 +245,5 @@ export function OverlayScrollbars() {
     };
   }, []);
 
-  return <div ref={layerRef} className="overlay-scrollbars" aria-hidden="true" />;
+  return <div ref={layerRef} className="overlay-scrollbars fixed inset-0 z-[2147483647] overflow-hidden pointer-events-none" aria-hidden="true" />;
 }

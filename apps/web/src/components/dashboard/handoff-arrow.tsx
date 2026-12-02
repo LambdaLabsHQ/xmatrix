@@ -78,13 +78,19 @@ export function HandoffArrowLabel({ sourceName, sourceOrdinal, sourceFace, succe
   const auto = successorAuto ?? (successorName.trim().toLowerCase() === "auto");
   return <>
     <HandoffEnd name={sourceName} ordinal={sourceOrdinal} face={sourceFace} side={view.source} />
-    <span className="app-handoff-arrow" aria-hidden="true" data-flowing={view.flowing ? "true" : undefined}
-      data-tone={view.successor.tone}>
+    <span
+      className="app-handoff-arrow group/handoff [--invocation-color:var(--muted-foreground)] data-[tone=active]:[--invocation-color:var(--primary)] data-[tone=success]:[--invocation-color:oklch(0.6_0.12_155)] data-[tone=error]:[--invocation-color:var(--destructive)] relative inline-flex flex-none self-center text-[var(--invocation-color)] [&_svg]:w-[2.4em] [&_svg]:h-auto [&_svg]:overflow-visible [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:[stroke-width:1.5] [&_svg]:[stroke-linecap:round] [&_svg]:[stroke-linejoin:round]"
+      aria-hidden="true"
+      data-flowing={view.flowing ? "true" : undefined}
+      data-tone={view.successor.tone}
+    >
       <svg viewBox="0 0 44 12" width="44" height="12">
-        <path className="app-handoff-line" d="M2 6h38" pathLength="40" />
+        <path className="app-handoff-line group-data-[tone=error]/handoff:[stroke-dasharray:2_3] group-data-[flowing=true]/handoff:opacity-30" d="M2 6h38" pathLength="40" />
       </svg>
-      <span className="app-handoff-comet-window"><span className="app-handoff-comet" /></span>
-      <span className="app-handoff-head">
+      <span className="app-handoff-comet-window absolute left-[calc(2.4em*0.7/44)] top-[calc(2.4em*4.7/44)] w-[calc(2.4em*40.6/44)] h-[calc(2.4em*2.6/44)] overflow-hidden rounded-full">
+        <span className="app-handoff-comet absolute inset-y-0 left-0 w-[calc(2.4em*12.1/44)] rounded-[inherit] bg-current opacity-0 group-data-[flowing=true]/handoff:opacity-100 group-data-[flowing=true]/handoff:animate-[app-handoff-comet_1.3s_cubic-bezier(0.5,0,0.25,1)_infinite] motion-reduce:animate-none" />
+      </span>
+      <span className="app-handoff-head absolute inset-0 group-data-[flowing=true]/handoff:animate-[app-handoff-land_1.3s_ease-out_infinite] motion-reduce:animate-none [&_svg]:size-full">
         <svg viewBox="0 0 44 12" width="44" height="12">
           <path d="M36 1.5l4.5 4.5-4.5 4.5" />
         </svg>
@@ -138,7 +144,7 @@ export function HandoffCard({ sourceName, sourceOrdinal, successorName, successo
     // that already carries the decision stays lit and still.
     if (auto && !launch && fresh && fillKey) noteJevReading(fillKey);
   }, [auto, launch, fresh, fillKey]);
-  return <span className="app-mention-handoff" aria-label={`@${sourceName}:${sourceOrdinal} hands off to ${successorText ?? `@${successorName}`}${announcement ? `. ${announcement}` : ""}`}>
+  return <span className="app-mention-handoff inline-flex flex-wrap items-center gap-x-[0.1em] gap-y-[0.2em] max-w-full align-baseline cursor-default has-[.app-summon-condition]:inline [&:has(.app-summon-condition)_.app-handoff-arrow]:align-middle" aria-label={`@${sourceName}:${sourceOrdinal} hands off to ${successorText ?? `@${successorName}`}${announcement ? `. ${announcement}` : ""}`}>
     <HandoffArrowLabel sourceName={sourceName} sourceOrdinal={sourceOrdinal}
       sourceFace={addressedAgentFace({ name: sourceName, address: `@${sourceName}` })}
       successorName={successorName} successorLabel={successorLabel} successorAuto={auto && !launch}

@@ -488,10 +488,10 @@ function createStatusPulseEffects(element: HTMLElement): readonly KeyframeEffect
 export function StatusPulseIcon({ className, live = false }: { className?: string; live?: boolean }) {
   const animationRef = useDecorationAnimationGroup(createStatusPulseEffects, live);
   return (
-    <span ref={animationRef} className={cn("app-status-pulse", className)} data-live={live || undefined}
+    <span ref={animationRef} className={cn("app-status-pulse group/pulse relative inline-block flex-none align-middle [mask-size:100%_100%] [mask-repeat:no-repeat] [-webkit-mask-size:100%_100%] [-webkit-mask-repeat:no-repeat] before:content-[''] before:absolute before:inset-0 before:bg-current data-[live]:before:hidden motion-reduce:data-[live]:before:block", className)} data-live={live || undefined}
       style={{ maskImage: STATUS_PULSE_MASK, WebkitMaskImage: STATUS_PULSE_MASK }}
       aria-hidden="true">
-      <span className="app-status-pulse-sweep" />
+      <span className="app-status-pulse-sweep hidden group-data-[live]/pulse:block group-data-[live]/pulse:absolute group-data-[live]/pulse:inset-y-0 group-data-[live]/pulse:left-[-140%] group-data-[live]/pulse:w-[240%] group-data-[live]/pulse:[background:linear-gradient(to_right,currentColor_0%_46.666667%,transparent_46.666667%_53.333333%,currentColor_53.333333%_100%)] group-data-[live]/pulse:translate-x-0 motion-reduce:group-data-[live]/pulse:hidden motion-reduce:group-data-[live]/pulse:animate-none" />
     </span>
   );
 }
@@ -1099,7 +1099,7 @@ export function DesktopUpdateRailButton({
       {state === "installing"
         ? <SpinningLoader className="size-[18px]" />
         : (
-          <span ref={arrowRef} className="app-rail-update-window">
+          <span ref={arrowRef} className="app-rail-update-window absolute inset-0 flex items-center justify-center overflow-hidden rounded-[inherit]">
             <span className="app-rail-update-arrow inline-flex size-[18px]">
               <ArrowUp className="size-full" strokeWidth={2.25} />
             </span>

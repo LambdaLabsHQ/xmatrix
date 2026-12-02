@@ -1967,15 +1967,15 @@ const ComposerVisit = memo(function ComposerVisit({
                 /* The page this message goes with: not a file, a page the Agent reads (`xmatrix browse`). It is
                    drawn as the conversation's page bookmarks are (conversation-page-cards.tsx). */
                 <div className="px-2 pt-2">
-                  <div className="conversation-page-bookmark composer-browser-page cursor-default" title={browserPage.href}>
+                  <div className="conversation-page-bookmark composer-browser-page flex flex-1 items-start gap-1.5 min-w-[13rem] max-w-[22rem] px-2 py-1.5 border-0 rounded-lg bg-transparent text-foreground text-left cursor-default transition-colors duration-120 hover:bg-white [&_.app-page-reference-chip-icon]:flex-none [&_.app-page-reference-chip-icon]:size-[14px] [&_.app-page-reference-chip-icon]:mt-[3px] [&_.app-page-reference-chip-icon]:mr-0 [&_.app-page-reference-chip-icon]:text-muted-foreground [&_.app-page-reference-chip-label]:flex [&_.app-page-reference-chip-label]:flex-1 [&_.app-page-reference-chip-label]:flex-col [&_.app-page-reference-chip-label]:gap-[1px] [&_.app-page-reference-chip-label]:min-w-0 [&_.app-page-reference-chip-label]:[overflow-wrap:normal]" title={browserPage.href}>
                     <span className="app-page-reference-chip-icon" aria-hidden="true"><Globe /></span>
                     <span className="app-page-reference-chip-label">
-                      <span className="conversation-page-bookmark-head">
-                        <span className="conversation-page-bookmark-title">
+                      <span className="conversation-page-bookmark-head flex min-w-0 items-baseline gap-2">
+                        <span className="conversation-page-bookmark-title flex-1 min-w-0 truncate text-[13px] font-medium leading-[20px]">
                           {browserPage.title || new URL(browserPage.href).host}
                         </span>
                       </span>
-                      <span className="conversation-page-bookmark-detail">{new URL(browserPage.href).host}</span>
+                      <span className="conversation-page-bookmark-detail truncate text-[12px] leading-[18px] text-muted-foreground">{new URL(browserPage.href).host}</span>
                     </span>
                     <button type="button" title="Don't send this page" aria-label="Don't send this page"
                       onClick={leaveOutEmbedBrowserPage}

@@ -24,6 +24,18 @@ import { useNow } from "./agent-work-intent";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { PROBLEM_COPY } from "@/lib/problem-copy";
 
+const INVOCATION_POPUP_CLASS =
+  "app-invocation-popup [--invocation-color:var(--primary)] data-[tone=waiting]:[--invocation-color:oklch(0.66_0.13_78)] data-[tone=error]:[--invocation-color:var(--destructive)] data-[tone=success]:[--invocation-color:oklch(0.6_0.12_155)] data-[tone=neutral]:[--invocation-color:var(--muted-foreground)] w-[min(360px,calc(100vw-24px))] has-[.app-routing-board,.app-connector-receipt]:w-[min(520px,calc(100vw-24px))] max-h-[var(--available-height)] overflow-y-auto overscroll-contain p-[18px] text-foreground text-[13px] leading-[1.5]";
+const INVOCATION_HEADING_CLASS = "app-invocation-heading flex items-start justify-between gap-3 [&>div]:min-w-0";
+const INVOCATION_TITLE_CLASS = "app-invocation-title m-0 text-[14px] font-[650] [overflow-wrap:anywhere]";
+const INVOCATION_MACHINE_CLASS = "app-invocation-machine mt-[3px] mb-0 text-[12px] text-muted-foreground [overflow-wrap:anywhere]";
+const INVOCATION_CLOSE_CLASS = "app-invocation-close flex flex-none items-center justify-center size-8 border-0 rounded-lg bg-transparent text-inherit cursor-pointer hover:bg-accent pointer-coarse:size-[44px]";
+const INVOCATION_DESC_CLASS = "app-invocation-description mt-1.5 mb-3 text-muted-foreground [overflow-wrap:anywhere]";
+const INVOCATION_CODE_CLASS = "app-invocation-code mt-2 mb-0 text-[11px] text-muted-foreground [overflow-wrap:anywhere]";
+const INTENT_DECLINED_CLASS =
+  "app-mention-intent-declined inline p-0 m-0 border-0 bg-none [font:inherit] text-inherit cursor-help underline decoration-dotted decoration-[color-mix(in_oklab,var(--muted-foreground)_70%,transparent)] [text-decoration-thickness:1.5px] underline-offset-[.22em] animate-[intent-settle_320ms_ease-out_both] transition-[color,text-decoration-color] duration-200 hover:text-foreground hover:decoration-foreground data-[popup-open]:text-foreground data-[popup-open]:decoration-foreground data-[launching=true]:decoration-solid data-[launching=true]:decoration-[oklch(0.72_0.16_70)] data-[launching=true]:bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_18%,transparent)] data-[launching=true]:rounded-[6px] data-[launching=true]:animate-[intent-relight_900ms_ease-in-out_infinite_alternate] focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:rounded-[4px] motion-reduce:animate-none motion-reduce:data-[launching=true]:animate-none";
+const INTENT_READING_CLASS = "app-intent-reading mt-[14px] mb-[10px] text-[13.5px] leading-[1.55] [&_strong]:font-[650]";
+
 const InvocationPopoverContext = createContext<{
   openId: string | null; setOpenId: Dispatch<SetStateAction<string | null>>;
 } | null>(null);
@@ -39,18 +51,18 @@ function InvocationRuntimeDetails({ activity, view, unavailable }: {
 }) {
   return <>
     {activity?.operationFailure?.originStage && activity.operationFailure.originStage !== activity.operationFailure.stage &&
-      <p className="app-invocation-description">Origin: {operationFailureStageLabel(activity.operationFailure.originStage)}.</p>}
-    {activity?.connectionRetry && <p className="app-invocation-description">
+      <p className={INVOCATION_DESC_CLASS}>Origin: {operationFailureStageLabel(activity.operationFailure.originStage)}.</p>}
+    {activity?.connectionRetry && <p className={INVOCATION_DESC_CLASS}>
       {activity.connectionRetry.kind === "channel_join" ? "Channel join retries"
         : activity.connectionRetry.kind === "credential_refresh" ? "Credential refresh retries" : "Connection retries"}: {activity.connectionRetry.attempt}.
       {activity.connectionRetry.nextAttemptAt && !view.terminal && !unavailable && !activity.evidenceStale && <> Next attempt scheduled for {formatZonedDateTime(activity.connectionRetry.nextAttemptAt)}.</>}
     </p>}
-    {activity?.observedAt && <p className="app-invocation-description">Machine evidence updated {formatZonedDateTime(activity.observedAt)}.</p>}
+    {activity?.observedAt && <p className={INVOCATION_DESC_CLASS}>Machine evidence updated {formatZonedDateTime(activity.observedAt)}.</p>}
   </>;
 }
 
 function RepositoryBaselineDetails({ baseline }: { baseline: NonNullable<AgentLaunchActivity["repositoryBaseline"]> }) {
-  return <div className="app-invocation-description">
+  return <div className={INVOCATION_DESC_CLASS}>
     <p>Checkout base: <code>{baseline.baseRef} @ {baseline.baseOid}</code></p>
     <p>{baseline.confirmedAt ? `Confirmed ${baseline.confirmedAt} (UTC).` : "Original confirmation time unavailable."}</p>
     {baseline.historyRewritten === true && <p>The previous tip of this same remote branch was replaced or rolled back.</p>}
@@ -116,7 +128,7 @@ export function MentionInvocationChip({ label, labelContent, announcement, launc
     diagnosticId={activity?.diagnosticId}
     onRetry={launch.state === "failed" && launch.retryable && onRetry && !unavailable ? () => onRetry(launch) : undefined}
     context={<>
-      {shared && <p className="app-invocation-description">This mention shares the first invocation of this agent and lifecycle in this message.</p>}
+      {shared && <p className={INVOCATION_DESC_CLASS}>This mention shares the first invocation of this agent and lifecycle in this message.</p>}
       {execution && !unavailable && <MentionReplyRecovery key={execution.id} execution={execution} />}
       {notes?.length ? <NoticeLines notices={notes} agent={`@${launch.targetName || label}`} /> : null}
     </>}
@@ -126,7 +138,7 @@ export function MentionInvocationChip({ label, labelContent, announcement, launc
       {decision && <RoutingDecisionBoard decision={decision} evidenceOnly />}
       <InvocationRuntimeDetails activity={view.terminal ? undefined : activity} view={view} unavailable={unavailable} />
       {activity?.repositoryBaseline && <RepositoryBaselineDetails baseline={activity.repositoryBaseline} />}
-      {launch.attempt > 0 && <p className="app-invocation-description">Command delivery retries: {launch.attempt}</p>}
+      {launch.attempt > 0 && <p className={INVOCATION_DESC_CLASS}>Command delivery retries: {launch.attempt}</p>}
     </>} />;
 }
 
@@ -179,6 +191,25 @@ function useInvocationPopover() {
   return { portal, open, rootProps: { ...(group ? { open } : {}), onOpenChange } };
 }
 
+function InvocationPopoverFrame({ container, className, tone, title, subtitle, closeLabel, onWheel, children }: {
+  container?: HTMLElement | null; className: string; tone: string;
+  title: ReactNode; subtitle: ReactNode; closeLabel: string;
+  onWheel?: (event: React.WheelEvent) => void; children: ReactNode;
+}) {
+  return <Popover.Portal container={container}>
+    <Popover.Positioner side="bottom" align="start" sideOffset={8} collisionPadding={12} className="app-invocation-positioner z-[80]">
+      <Popover.Popup render={<LiquidGlassCard />} className={className} data-tone={tone}
+        onClick={(event) => event.stopPropagation()} onWheel={onWheel}>
+        <div className={INVOCATION_HEADING_CLASS}><div>
+          <Popover.Title className={INVOCATION_TITLE_CLASS}>{title}</Popover.Title>
+          <p className={INVOCATION_MACHINE_CLASS}>{subtitle}</p>
+        </div><Popover.Close className={INVOCATION_CLOSE_CLASS} aria-label={closeLabel}><X size={16} /></Popover.Close></div>
+        {children}
+      </Popover.Popup>
+    </Popover.Positioner>
+  </Popover.Portal>;
+}
+
 function MentionProseCard({ card, sourceMention, labelContent, title, ariaLabel, className, launching, children }: {
   card: ReturnType<typeof useInvocationPopover>;
   sourceMention: string; labelContent?: ReactNode; title: string; ariaLabel: string; className: string;
@@ -193,17 +224,10 @@ function MentionProseCard({ card, sourceMention, labelContent, title, ariaLabel,
       onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
       {labelContent ?? sourceMention}
     </Popover.Trigger>
-    <Popover.Portal container={portal.container}>
-      <Popover.Positioner side="bottom" align="start" sideOffset={8} collisionPadding={12} className="app-invocation-positioner">
-        <Popover.Popup render={<LiquidGlassCard />} className="app-invocation-popup app-intent-popup" data-tone="neutral" onClick={(event) => event.stopPropagation()}>
-          <div className="app-invocation-heading"><div>
-            <Popover.Title className="app-invocation-title">{title}</Popover.Title>
-            <p className="app-invocation-machine">{sourceMention}</p>
-          </div><Popover.Close className="app-invocation-close" aria-label="Close"><X size={16} /></Popover.Close></div>
-          {children}
-        </Popover.Popup>
-      </Popover.Positioner>
-    </Popover.Portal>
+    <InvocationPopoverFrame container={portal.container} className={`${INVOCATION_POPUP_CLASS} app-intent-popup`}
+      tone="neutral" title={title} subtitle={sourceMention} closeLabel="Close">
+      {children}
+    </InvocationPopoverFrame>
   </Popover.Root>;
 }
 
@@ -226,19 +250,19 @@ export function MentionOnlyChip({ rejection, labelContent, onStart }: {
     catch { setStarting("failed"); }
   };
   return <MentionProseCard card={card} sourceMention={rejection.sourceMention} labelContent={labelContent} title="Mentioned"
-    className="app-mention-intent-declined"
+    className={INTENT_DECLINED_CLASS}
     launching={starting === "starting" || starting === "sent"}
     ariaLabel={`${rejection.sourceMention}: mentioned, not started. Show details`}>
-    <Popover.Description className="app-intent-reading">
+    <Popover.Description className={INTENT_READING_CLASS}>
       This message names the Agent without asking it to start, so none was started.
     </Popover.Description>
-    {onStart && <button type="button" className="app-intent-launch" data-state={starting}
+    {onStart && <button type="button" className="app-intent-launch inline-flex items-center gap-1.5 mb-[10px] px-3 py-[7px] border border-[color-mix(in_oklab,oklch(0.72_0.16_70)_45%,var(--border))] rounded-[10px] bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_12%,transparent)] text-foreground [font:inherit] font-semibold cursor-pointer transition-[background-color,transform] duration-160 hover:enabled:bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_22%,transparent)] active:enabled:scale-[.97] disabled:cursor-default disabled:opacity-80 [&_svg]:text-[oklch(0.68_0.16_70)] data-[state=launching]:[&_[data-slot=animated-icon]]:animate-[intent-zap_700ms_ease-in-out_infinite_alternate] motion-reduce:data-[state=launching]:[&_[data-slot=animated-icon]]:animate-none" data-state={starting}
       disabled={starting === "starting" || starting === "sent"} onClick={() => void start()}>
       <AnimatedIcon icon={Zap} aria-hidden="true" size={14} />
       {starting === "starting" ? "Starting…" : starting === "sent" ? "Start requested" : "Start"}
     </button>}
-    {starting === "failed" && <p role="alert" className="app-invocation-action-error">The start was not accepted. Refresh the message and try again.</p>}
-    <p className="app-invocation-description">An Agent starts one with <code>⟦say launch⟧</code>.</p>
+    {starting === "failed" && <p role="alert" className="app-invocation-action-error text-destructive">The start was not accepted. Refresh the message and try again.</p>}
+    <p className={INVOCATION_DESC_CLASS}>An Agent starts one with <code>⟦say launch⟧</code>.</p>
   </MentionProseCard>;
 }
 
@@ -289,15 +313,15 @@ function NoticeLines({ notices, agent }: { notices: readonly CommandNotice[]; ag
   const locale = useReaderLocale();
   return <>{notices.map(notice => {
     if (!agent || !notice.code || !Object.hasOwn(STARTUP_FAILURES, notice.code)) {
-      return <p key={notice.messageId} className="app-invocation-description">{notice.body}</p>;
+      return <p key={notice.messageId} className={INVOCATION_DESC_CLASS}>{notice.body}</p>;
     }
     const words = startupFailureWords(notice.code, locale, { agent });
     const cause = notice.body.split(/\n\s*\n/u).slice(1).join("\n").trim();
     return <Fragment key={notice.messageId}>
-      <p className="app-invocation-description"><strong>{words.title}</strong></p>
-      <p className="app-invocation-description">{words.explanation}</p>
-      {cause && <p className="app-invocation-code">{cause}</p>}
-      {words.steps.map((step, index) => <p key={step} className="app-invocation-description">{words.steps.length > 1 ? `${index + 1}. ` : ""}{step}</p>)}
+      <p className={INVOCATION_DESC_CLASS}><strong>{words.title}</strong></p>
+      <p className={INVOCATION_DESC_CLASS}>{words.explanation}</p>
+      {cause && <p className={INVOCATION_CODE_CLASS}>{cause}</p>}
+      {words.steps.map((step, index) => <p key={step} className={INVOCATION_DESC_CLASS}>{words.steps.length > 1 ? `${index + 1}. ` : ""}{step}</p>)}
     </Fragment>;
   })}</>;
 }
@@ -388,12 +412,12 @@ export function MentionControlChip({ invocation, outcome, notice, sentAt, onRunC
       failure: "That was not sent. Try again.", run: () => onRunCommand!(next.body) }}
     lead={notes?.length ? <NoticeLines notices={notes} /> : undefined}
     context={options.length ? <>
-      <p className="app-invocation-description">
+      <p className={INVOCATION_DESC_CLASS}>
         {options.map((option, index) => <Fragment key={option}>{index > 0 && " "}
           <code data-current={option === (outcome as { current?: string }).current || undefined}>{option}</code></Fragment>)}
       </p>
       {/* A model the provider refuses is still listed: it says until when. */}
-      {usedUp.map(({ option, resetsAt }) => <p key={option} className="app-invocation-description">
+      {usedUp.map(({ option, resetsAt }) => <p key={option} className={INVOCATION_DESC_CLASS}>
         <code>{option}</code> provider quota used up until {formatZonedDateTime(resetsAt)}.</p>)}
     </> : undefined} />;
 }
@@ -417,14 +441,14 @@ export function MentionRefusedLifecycleChip({ kind, text, agentName, ordinal, su
     const words = lifecycleRefusalWords(kind, code, locale, { source: `@${agentName}:${ordinal}`, successor });
     view = { ...view, detail: words.title };
     lead = <>
-      {words.explanation && <p className="app-invocation-description">{words.explanation}</p>}
+      {words.explanation && <p className={INVOCATION_DESC_CLASS}>{words.explanation}</p>}
       {words.steps.length > 0 && <>
-        <p className="app-invocation-description"><strong>{chrome.stepsLabel}</strong></p>
-        {words.steps.map((step, index) => <p key={step} className="app-invocation-description">{words.steps.length > 1 ? `${index + 1}. ` : ""}{step}</p>)}
+        <p className={INVOCATION_DESC_CLASS}><strong>{chrome.stepsLabel}</strong></p>
+        {words.steps.map((step, index) => <p key={step} className={INVOCATION_DESC_CLASS}>{words.steps.length > 1 ? `${index + 1}. ` : ""}{step}</p>)}
       </>}
     </>;
-    details = <><p className="app-invocation-description">{chrome.rawLabel}</p>
-      {notices.map(notice => <p key={notice.messageId} className="app-invocation-code">{notice.body}</p>)}</>;
+    details = <><p className={INVOCATION_DESC_CLASS}>{chrome.rawLabel}</p>
+      {notices.map(notice => <p key={notice.messageId} className={INVOCATION_CODE_CLASS}>{notice.body}</p>)}</>;
   }
   return <InvocationChip label={text.replace(/^[@＠]/u, "")} labelContent={text}
     name={agentName} instanceOrdinal={String(ordinal)}
@@ -451,9 +475,9 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
   const title = LAUNCH_HINT_TITLES[rejection.code] ?? "How to start";
   const detail = launchRejectionCause(rejection.code, useReaderLocale()) ?? rejection.message;
   return <MentionProseCard card={card} sourceMention={rejection.sourceMention} labelContent={labelContent} title={title}
-    className="app-mention-intent-declined app-mention-launch-hint"
+    className={`${INTENT_DECLINED_CLASS} app-mention-launch-hint`}
     ariaLabel={`${rejection.sourceMention}: ${title}. Show details`}>
-    <Popover.Description className="app-intent-reading">{detail}</Popover.Description>
+    <Popover.Description className={INTENT_READING_CLASS}>{detail}</Popover.Description>
   </MentionProseCard>;
 }
 
@@ -463,10 +487,10 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
  *  parameters that arrive afterwards highlight once inside the same mention. */
 export function MentionSummonPending({ labelContent, starting, fillKey }: { labelContent: ReactNode; starting: boolean; fillKey?: string }) {
   useEffect(() => { if (starting && fillKey) noteJevReading(fillKey); }, [starting, fillKey]);
-  return <span className="app-mention-chip app-mention-invocation app-mention-summon-written" data-reading={starting ? "true" : undefined}>
+  return <span className="app-mention-chip app-mention-invocation app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]! data-[reading=true]:[background:linear-gradient(100deg,transparent_20%,color-mix(in_oklab,var(--invocation-color)_30%,transparent)_50%,transparent_80%)_0_0/220%_100%_no-repeat,color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:animate-[intent-reading-sweep_1.6s_cubic-bezier(.45,0,.25,1)_infinite] motion-reduce:data-[reading=true]:animate-none motion-reduce:data-[reading=true]:[background:color-mix(in_oklab,var(--invocation-color)_14%,transparent)]!" data-reading={starting ? "true" : undefined}>
     <span className="app-mention-chip-label">{labelContent}</span>
     {starting && <span className="app-mention-invocation-status" role="status">
-      <span aria-hidden="true">·</span><span className="app-intent-reading-label">Starting</span>
+      <span aria-hidden="true">·</span><span className="app-intent-reading-label font-semibold text-[var(--invocation-color)]">Starting</span>
     </span>}
   </span>;
 }
@@ -493,7 +517,7 @@ export function MentionInstanceCallChip({ name, harness, conversation, busy, sen
   const now = useNow(working ? 1_000 : 60_000);
   const view = instanceCallView({ name, busy, sent, execution, failure, now });
   const open = onOpenConversation && conversation !== null
-    ? <button type="button" className="app-invocation-open" onClick={onOpenConversation}>
+    ? <button type="button" className="app-invocation-open mt-3 block border-0 bg-none p-0 font-semibold text-primary cursor-pointer hover:underline" onClick={onOpenConversation}>
       {execution?.finalReply ? "Open the reply" : `Open # ${conversation}`}</button>
     : undefined;
   return <InvocationChip label={name} name={name} face={{ kind: "agent", name, harness }} sourceAddress={`@${name}`}
@@ -547,7 +571,10 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
     {/* A span, not a button: a button is always an atomic inline-block, which
         kept a summon with conditions from wrapping and stretched its line. */}
     <Popover.Trigger ref={portal.triggerRef} openOnHover delay={250} closeDelay={180} nativeButton={false} render={<span />}
-      className={variant === "handoff" ? "app-mention-handoff" : "app-mention-chip app-mention-invocation"} data-tone={view.tone}
+      className={variant === "handoff"
+        ? "app-mention-handoff inline-flex flex-wrap items-center gap-x-[0.1em] gap-y-[0.2em] max-w-full align-baseline cursor-default has-[.app-summon-condition]:inline [&:has(.app-summon-condition)_.app-handoff-arrow]:align-middle"
+        : "app-mention-chip app-mention-invocation"}
+      data-tone={view.tone}
       aria-label={`@${label}: ${statusText}. ${announcement ? `${announcement}. ` : ""}Show invocation details`}
       onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
       {variant !== "handoff" && <span className="app-mention-chip-avatar" aria-hidden="true">
@@ -559,7 +586,7 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
           already, so the `→ @target` summary lives only in the popover title. */}
       {variant === "handoff" ? labelContent : <span className="app-mention-chip-label">{labelContent ?? <>@{label}</>}</span>}
       {variant !== "handoff" && <span className="app-mention-invocation-status" contentEditable={false}>
-        <span aria-hidden="true">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[.9em] app-invocation-spinner" : "size-[.9em]"} />
+        <span aria-hidden="true">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[.9em]"} />
         {liveStage
           ? <span className="app-mention-invocation-step" data-state={liveStage.state}>{statusText}</span>
           : <span>{view.label}</span>}
@@ -570,24 +597,18 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
       onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
       {trailing.content}
     </Popover.Trigger>}
-    <Popover.Portal container={portal.container}>
-      <Popover.Positioner side="bottom" align="start" sideOffset={8} collisionPadding={12} className="app-invocation-positioner">
-        <Popover.Popup render={<LiquidGlassCard />} className="app-invocation-popup" data-tone={view.tone} onClick={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
-          <div className="app-invocation-heading"><div>
-            <Popover.Title className="app-invocation-title">@{name}{instanceOrdinal && <>:{instanceOrdinal}</>}{destinationName && <> → @{destinationName}</>}</Popover.Title>
-            <p className="app-invocation-machine">{subtitle}</p>
-          </div><Popover.Close className="app-invocation-close" aria-label="Close invocation details"><X size={16} /></Popover.Close></div>
-          <div className="app-invocation-current"><Icon size={16} aria-hidden="true" /><strong>{view.label}</strong></div>
-          {view.detail && <Popover.Description className="app-invocation-description">{view.detail}</Popover.Description>}
-          {action && !done && <button type="button" className="app-invocation-retry" disabled={retrying} onClick={() => void retry()}>{retrying ? action.busyLabel : action.label}</button>}
-          {action?.explanation && !done && <p className="app-invocation-description">{action.explanation}</p>}
-          {done && <p role="status" className="app-invocation-description">Sent.</p>}
-          {actionError && <p role="alert" className="app-invocation-action-error">{actionError}</p>}
-          <InvocationPanelBody jev={jev} view={view} lead={lead} context={context} details={details}
-            sourceAddress={sourceAddress} errorCode={errorCode} diagnosticId={diagnosticId} invocationId={invocationId} />
-        </Popover.Popup>
-      </Popover.Positioner>
-    </Popover.Portal>
+    <InvocationPopoverFrame container={portal.container} className={INVOCATION_POPUP_CLASS} tone={view.tone}
+      title={<>@{name}{instanceOrdinal && <>:{instanceOrdinal}</>}{destinationName && <> → @{destinationName}</>}</>}
+      subtitle={subtitle} closeLabel="Close invocation details" onWheel={(event) => event.stopPropagation()}>
+      <div className="app-invocation-current mt-4 flex items-center gap-2 [&_svg]:text-[var(--invocation-color)]"><Icon size={16} aria-hidden="true" /><strong>{view.label}</strong></div>
+      {view.detail && <Popover.Description className={INVOCATION_DESC_CLASS}>{view.detail}</Popover.Description>}
+      {action && !done && <button type="button" className="app-invocation-retry mt-3 border-0 px-3 py-[9px] rounded-lg bg-primary text-primary-foreground font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-wait pointer-coarse:min-h-[44px]" disabled={retrying} onClick={() => void retry()}>{retrying ? action.busyLabel : action.label}</button>}
+      {action?.explanation && !done && <p className={INVOCATION_DESC_CLASS}>{action.explanation}</p>}
+      {done && <p role="status" className={INVOCATION_DESC_CLASS}>Sent.</p>}
+      {actionError && <p role="alert" className="app-invocation-action-error text-destructive">{actionError}</p>}
+      <InvocationPanelBody jev={jev} view={view} lead={lead} context={context} details={details}
+        sourceAddress={sourceAddress} errorCode={errorCode} diagnosticId={diagnosticId} invocationId={invocationId} />
+    </InvocationPopoverFrame>
   </Popover.Root>;
 }
 
@@ -614,33 +635,33 @@ function InvocationPanelBody({ jev, view, lead, context, details, sourceAddress,
   const steps = decided ? view.steps.filter(step => step.label !== "Read as a request" && !(placed && step.label === "Environment selected"))
     .map(step => step.label === "Environment selected" ? { ...step, label: "Machine selected" } : step) : view.steps;
   return <>
-    {jev?.invocationId && (state.cause ? <p role="status" className="app-invocation-description">Cause: {state.cause}</p>
-      : !state.loaded && state.busy ? <p className="app-invocation-description">Checking failure reason…</p>
-        : state.loaded && !state.cursor ? <p className="app-invocation-description">Detailed failure reason was not retained.</p> : null)}
+    {jev?.invocationId && (state.cause ? <p role="status" className={INVOCATION_DESC_CLASS}>Cause: {state.cause}</p>
+      : !state.loaded && state.busy ? <p className={INVOCATION_DESC_CLASS}>Checking failure reason…</p>
+        : state.loaded && !state.cursor ? <p className={INVOCATION_DESC_CLASS}>Detailed failure reason was not retained.</p> : null)}
     {lead}
     {decided && <JevDecisionSection decisions={state.decisions} parameters={jev?.parameters} />}
     {steps.length > 0 && <InvocationSteps steps={steps} label="Invocation progress" />}
     {context}
-    <details className="app-invocation-request"><summary>Details</summary>
+    <details className="app-invocation-request my-[10px] text-[12px] text-muted-foreground [&_summary]:cursor-pointer [&_code]:mt-1.5 [&_code]:block [&_code]:[overflow-wrap:anywhere]"><summary>Details</summary>
       {details}
       {jev && <JevDecisionFiles state={state} />}
-      <p className="app-invocation-description">Invocation address</p><code>{sourceAddress}</code>
-      {errorCode && <p className="app-invocation-code">{errorCode}</p>}
-      {diagnosticId && <p className="app-invocation-code">{diagnosticId}</p>}
-      {invocationId && <p className="app-invocation-code">Invocation {invocationId.slice(-12)}</p>}
+      <p className={INVOCATION_DESC_CLASS}>Invocation address</p><code>{sourceAddress}</code>
+      {errorCode && <p className={INVOCATION_CODE_CLASS}>{errorCode}</p>}
+      {diagnosticId && <p className={INVOCATION_CODE_CLASS}>{diagnosticId}</p>}
+      {invocationId && <p className={INVOCATION_CODE_CLASS}>Invocation {invocationId.slice(-12)}</p>}
     </details>
   </>;
 }
 
 function InvocationSteps({ steps, label }: { steps: InvocationStep[]; label: string }) {
-  return <ol className="app-invocation-steps" aria-label={label}>
+  return <ol className="app-invocation-steps my-3 list-none border-y border-border py-3" aria-label={label}>
     {steps.map((step) => {
       // The step in progress says what is happening now, in the chip's word.
       const live = step.state === "current" && step.status;
-      return <li key={step.label} data-state={step.state}>
-        <span className="app-invocation-step-mark" aria-hidden="true">{step.state === "done" ? <Check size={12} /> : step.state === "failed" ? <X size={12} /> : step.state === "current" ? <span /> : null}</span>
-        <span>{live || step.label}{step.note && <span className="app-invocation-step-note"> · {step.note}</span>}</span>
-        <span className="app-invocation-step-time">{step.at
+      return <li key={step.label} data-state={step.state} className="group/step relative grid grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2 py-1 data-[state=current]:font-[650] data-[state=current]:text-[var(--invocation-color)]">
+        <span className="app-invocation-step-mark flex size-4 items-center justify-center rounded-full border border-border group-data-[state=done]/step:border-transparent group-data-[state=done]/step:bg-accent group-data-[state=current]/step:border-[var(--invocation-color)] group-data-[state=failed]/step:border-destructive group-data-[state=failed]/step:text-destructive [&>span]:size-1.5 [&>span]:rounded-full [&>span]:bg-[var(--invocation-color)]" aria-hidden="true">{step.state === "done" ? <Check size={12} /> : step.state === "failed" ? <X size={12} /> : step.state === "current" ? <span /> : null}</span>
+        <span>{live || step.label}{step.note && <span className="app-invocation-step-note font-normal text-muted-foreground"> · {step.note}</span>}</span>
+        <span className="app-invocation-step-time text-[11px] tabular-nums text-muted-foreground">{step.at
           ? <time dateTime={step.at}>{new Date(step.at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>
           : step.state === "current" ? (live ? "" : "Waiting") : step.state === "failed" ? "Reported" : ""}</span>
       </li>;
