@@ -565,6 +565,27 @@ pub enum MachineDaemonCommand {
         #[serde(default)]
         relay_lease: Option<MachineDaemonCommandLease>,
     },
+    /// Full-duplex live voice over this Machine's local Codex subscription
+    /// (`codex app-server` `thread/realtime/*` with WebRTC transport).
+    MachineCodexVoice {
+        request_id: String,
+        session_id: String,
+        action: String,
+        #[serde(default)]
+        sdp_offer: Option<String>,
+        #[serde(default)]
+        voice: Option<String>,
+        #[serde(default)]
+        instructions: Option<String>,
+        #[serde(default)]
+        initial_items: Option<Vec<MachineCodexVoiceInitialItem>>,
+        #[serde(default)]
+        role: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        relay_lease: Option<MachineDaemonCommandLease>,
+    },
     /// The owner lists or reclaims the git worktrees on this Machine. Paths
     /// name trees from a listing; the daemon reclaims only trees it finds
     /// registered with git itself, behind its own gates.
@@ -587,6 +608,31 @@ pub struct MachineLogExcerptOutcome {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub excerpt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineCodexVoiceInitialItem {
+    pub role: String,
+    pub text: String,
+}
+
+/// The protocol's `CodexVoiceResult`: `ready` with WebRTC SDP answer,
+/// `sent` for sideband context appends, `stopped` for cleanup, or `failed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineCodexVoiceOutcome {
+    pub session_id: String,
+    pub action: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub sdp_answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub realtime_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
 }
@@ -853,6 +899,12 @@ pub enum MachineDaemonReport {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         relay_lease: Option<MachineDaemonCommandLease>,
     },
+    MachineCodexVoiceResult {
+        request_id: String,
+        result: MachineCodexVoiceOutcome,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        relay_lease: Option<MachineDaemonCommandLease>,
+    },
     /// The protocol's `WorktreeActionResult`, built by the repo-pool inventory.
     MachineWorktreeActionResult {
         request_id: String,
@@ -1095,6 +1147,7 @@ impl MachineDaemonCommand {
             | Self::MachineTextTask { relay_lease, .. }
             | Self::MachineSleepAgent { relay_lease, .. }
             | Self::MachineLogExcerpt { relay_lease, .. }
+            | Self::MachineCodexVoice { relay_lease, .. }
             | Self::MachineWorktreeAction { relay_lease, .. } => relay_lease.as_ref(),
         }
     }
