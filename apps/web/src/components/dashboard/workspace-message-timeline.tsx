@@ -172,6 +172,7 @@ import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
+  useRecentOffscreenUpdates,
   useReportHumanWorkingCursor,
   useWorkingCursors,
   useWorkingCursorViewportPartition,
@@ -180,6 +181,7 @@ import { WorkingCursorEdgeCounter } from "./working-cursor-row";
 import {
   activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
+  buildOffscreenActivityItems,
   collaborativeInkRange,
   isCursorOnOwnWorkRow,
   isOpaqueWorkingActorId,
@@ -1267,7 +1269,59 @@ export const MessageTimeline = memo(function MessageTimeline({
       });
     },
   );
-  const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
+  const cursorPartition = useWorkingCursorViewportPartition(
+    timelineScrollRoot,
+    rows,
+    workingCursors,
+    { excludeUserId: viewerUserId },
+  );
+  const recentOffscreenUpdates = useRecentOffscreenUpdates({
+    channelId: channel?.id,
+    opening,
+    scrollRoot: timelineScrollRoot,
+    rows,
+    currentUserIdentityId,
+  });
+  const resolveOffscreenActor = useCallback(
+    (actor: { kind: "agent" | "user"; id: string; name?: string }): { name: string; face: FaceOf } => {
+      const key = `${actor.kind}:${actor.id}`;
+      const explicitName = actor.name?.trim().replace(/^@+/, "");
+      const knownName = cursorDirectory.names.get(key);
+      const name = (explicitName && !isOpaqueWorkingActorId(explicitName) ? explicitName : undefined)
+        ?? knownName
+        ?? (actor.kind === "user" ? "Member" : "Agent");
+      const face: FaceOf = cursorDirectory.faces.get(key)
+        ?? (actor.kind === "agent"
+          ? { kind: "agent", id: actor.id, name }
+          : { kind: "user", id: actor.id, name });
+      return { name, face };
+    },
+    [cursorDirectory],
+  );
+  const aboveOffscreenItems = useMemo(
+    () => buildOffscreenActivityItems({
+      records: cursorPartition.above,
+      recentUpdates: recentOffscreenUpdates,
+      direction: "above",
+      viewerUserId,
+      actorColors: workingCursorColors,
+      railPositions: cursorPartition.railPositions,
+      resolveActor: resolveOffscreenActor,
+    }),
+    [cursorPartition.above, cursorPartition.railPositions, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor],
+  );
+  const belowOffscreenItems = useMemo(
+    () => buildOffscreenActivityItems({
+      records: cursorPartition.below,
+      recentUpdates: recentOffscreenUpdates,
+      direction: "below",
+      viewerUserId,
+      actorColors: workingCursorColors,
+      railPositions: cursorPartition.railPositions,
+      resolveActor: resolveOffscreenActor,
+    }),
+    [cursorPartition.below, cursorPartition.railPositions, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor],
+  );
   const visibleCursorsForRow = useCallback((row: TimelineItem) => {
     const key = row.messageId || row.id;
     const raw = activeCursorsByBlock.get(key) ?? activeCursorsByBlock.get(row.id);
@@ -1341,7 +1395,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           changeKind && "pt-6",
         )}
       >
-        {isWriteTarget && !hasWorkingCursor && (
+        {isWriteTarget && (
           <span
             aria-hidden="true"
             data-write-target-line=""
@@ -1626,8 +1680,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
+                    items={aboveOffscreenItems}
                     onJump={stableOnJumpToMessage}
-                    className="ml-auto"
                   />
                 </div>
               )}
@@ -1707,7 +1761,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     }} />
                 )}
               </div>
-              {!inPageMargin && (cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
+              {!inPageMargin && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
                 <nav
                   aria-label="Below view"
                   data-timeline-bottom-slot
@@ -1716,10 +1770,11 @@ export const MessageTimeline = memo(function MessageTimeline({
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                   )}
                 >
-                  {cursorPartition.belowBlockIds.length > 0 && (
+                  {(belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
                     <WorkingCursorEdgeCounter
                       direction="below"
                       blockIds={cursorPartition.belowBlockIds}
+                      items={belowOffscreenItems}
                       onJump={stableOnJumpToMessage}
                     />
                   )}

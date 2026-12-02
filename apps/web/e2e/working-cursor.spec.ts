@@ -84,16 +84,42 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(waiterRow).toContainText("在等你 · 批准发布");
   await closeChannelDetails(page);
 
-  // Viewer stayed at the bottom (never auto-jumped!) and sees the off-viewport counter `上面 1 块在变`.
+  // Viewer stayed at the bottom (never auto-jumped!) and sees the sliding off-viewport avatar showing who is doing what above.
   await expect(bottomRow).toBeVisible();
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
   await expect(aboveCounter).toBeVisible();
-  await expect(aboveCounter).toContainText("上面 1 块在变");
+  await expect(aboveCounter).toHaveAttribute("data-offscreen-count", "1");
+  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(aboveCounter.locator(".app-offscreen-avatar-runner.is-gliding")).toHaveCount(1);
+  await expect(aboveCounter).toContainText(space.agents[0]!.instances[0]!.label);
+  await expect(aboveCounter).toContainText("正在改 · Section 3");
+
+  // Remote human editing another off-viewport block above also appears with their avatar and live action.
+  const remoteHumanAboveId = history[5]!.messageId;
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "user", id: "user-alice", name: "Alice" },
+      blockId: remoteHumanAboveId,
+      verb: "writing",
+      since: Date.now() - 2_000,
+    },
+  });
+  await expect(aboveCounter).toHaveAttribute("data-offscreen-actors", "2");
+  await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"] .identity-avatar-face')).toHaveCount(1);
+  await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("Alice");
+  await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("正在写");
+
+  // Scrolling upward glides the off-viewport avatar carriage smoothly along the top edge rail.
+  const railPosBefore = await aboveCounter.getAttribute("data-offscreen-rail-pos");
+  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 420); });
+  await expect.poll(() => aboveCounter.getAttribute("data-offscreen-rail-pos")).not.toBe(railPosBefore);
 
   await page.screenshot({ path: testInfo.outputPath("working-cursor-offscreen-counter.png") });
 
-  // 3. One click on `上面 1 块在变` jumps directly to the old block being edited!
-  await aboveCounter.click();
+  // 3. One click on the Agent's sliding edge avatar jumps directly to the old block being edited!
+  await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).click();
   const targetRow = page.locator(`[id="message:${targetOldId}"]`);
   await expect(targetRow).toBeVisible();
   await expect(targetRow).toHaveAttribute("data-working-cursor-active", "true");
@@ -161,10 +187,13 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/cursor-old-block-1280.png` });
   }
 
-  // Off-viewport edge counters live in dedicated slots outside the scrolling prose area (never covering message text).
+  // Off-viewport sliding avatars live in dedicated edge slots outside the scrolling prose area (never covering message text).
   const belowCounter = page.getByTestId("working-cursor-edge-below");
   await expect(belowCounter).toBeVisible();
-  await expect(belowCounter).toContainText("下面 1 块在变");
+  await expect(belowCounter).toHaveAttribute("data-offscreen-count", "1");
+  await expect(belowCounter.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(belowCounter).toContainText(space.agents[1]!.instances[0]!.label);
+  await expect(belowCounter).toContainText("在等你 · 批准发布");
   const bottomSlotBox = await page.locator("[data-timeline-bottom-slot]").boundingBox();
   const scrollBox = await page.locator(".app-message-timeline").boundingBox();
   expect(bottomSlotBox).not.toBeNull();

@@ -4,6 +4,7 @@ import {
   parseWorkingPresenceRecord,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
+  type FaceOf,
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import type { HumanWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
@@ -497,6 +498,161 @@ export interface WorkingCursorViewportPartition {
   readonly belowBlockIds: readonly string[];
   /** Distinct active block IDs visible in viewport whose top edge scrolled above the scrollport top. */
   readonly topClippedBlockIds: readonly string[];
+  /** Normalized 0..1 horizontal rail position per off-viewport blockId for smooth edge sliding. */
+  readonly railPositions?: ReadonlyMap<string, number>;
+}
+
+export interface OffscreenActivityItem {
+  readonly actorKey: string;
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly name: string;
+  readonly face: FaceOf;
+  readonly action: string;
+  readonly blockId: string;
+  readonly color: string;
+  readonly waitingOnViewer: boolean;
+  /** True when the actor is actively mutating/working (drives subtle live edge glide). */
+  readonly active: boolean;
+  /** Normalized 0..1 anchor along the top/bottom horizontal sliding rail. */
+  readonly railPosition: number;
+  readonly since: number;
+}
+
+export interface RecentOffscreenUpdate {
+  readonly actorKey: string;
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly name: string;
+  readonly face: FaceOf;
+  readonly blockId: string;
+  readonly direction: "above" | "below";
+  readonly kind: "sent" | "edited";
+  readonly updatedAt: number;
+  readonly railPosition: number;
+}
+
+/** True when a presence record represents an update/work worth surfacing at the viewport edge. */
+export function isOffscreenNotablePresence(record: WorkingPresenceRecord): boolean {
+  if (!isActiveWorkingPresenceVerb(record.verb)) return false;
+  // Passive human reading is not an off-viewport update; editing/writing/working is.
+  if (record.actor.kind === "user" && record.verb === "reading") return false;
+  return true;
+}
+
+/**
+ * Computes a smooth 0..1 horizontal rail anchor for an off-viewport block based on its
+ * relative document position and the scroll container's scroll ratio so scrolling glides
+ * the avatar continuously along the top/bottom edge.
+ */
+export function computeOffscreenRailPosition(
+  blockIndex: number,
+  totalRows: number,
+  scrollRatio: number,
+  direction: "above" | "below",
+): number {
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+  const docFraction = totalRows > 1 ? clamp(blockIndex / (totalRows - 1), 0, 1) : 0.5;
+  const clampedScroll = clamp(scrollRatio, 0, 1);
+  const distance = direction === "above"
+    ? clamp(clampedScroll - docFraction, 0, 1)
+    : clamp(docFraction - clampedScroll, 0, 1);
+  // As the reader scrolls closer to the off-screen update, the avatar glides smoothly across the rail.
+  return clamp(0.12 + (1 - distance) * 0.76, 0.08, 0.92);
+}
+
+function offscreenActorPriority(item: { waitingOnViewer: boolean; verb?: string; active: boolean }): number {
+  if (item.waitingOnViewer) return 5;
+  if (item.verb === "editing" || item.verb === "writing") return 4;
+  if (item.verb === "tool" || item.verb === "thinking") return 3;
+  if (item.active) return 2;
+  return 1;
+}
+
+/**
+ * Merges live off-viewport `WorkingPresenceRecord`s and transient `RecentOffscreenUpdate`s
+ * for one viewport edge (`above` or `below`) into sorted, deduplicated avatar items.
+ */
+export function buildOffscreenActivityItems(params: {
+  readonly records: readonly WorkingPresenceRecord[];
+  readonly recentUpdates?: readonly RecentOffscreenUpdate[];
+  readonly direction: "above" | "below";
+  readonly viewerUserId?: string | null;
+  readonly actorColors?: ReadonlyMap<string, string>;
+  readonly railPositions?: ReadonlyMap<string, number>;
+  readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
+}): readonly OffscreenActivityItem[] {
+  const { records, recentUpdates, direction, viewerUserId, actorColors, railPositions, resolveActor } = params;
+  const byActor = new Map<string, { item: OffscreenActivityItem; verb?: string }>();
+
+  for (const record of records) {
+    if (!record.blockId || !isOffscreenNotablePresence(record)) continue;
+    if (record.actor.kind === "user" && viewerUserId && record.actor.id === viewerUserId) continue;
+    const actorKey = workingPresenceActorKey(record.actor);
+    const resolved = resolveActor(record.actor);
+    const displayName = resolveWorkingActorDisplayName(record, () => resolved.name);
+    const waitingOnViewer = isWorkingCursorWaitingOnViewer(record, viewerUserId);
+    const action = formatWorkingCursorAction(record, viewerUserId);
+    const color = resolveWorkingCursorColor(
+      { kind: record.actor.kind, id: record.actor.id, name: displayName },
+      actorColors,
+    );
+    const railPosition = railPositions?.get(record.blockId) ?? 0.5;
+    byActor.set(actorKey, {
+      verb: record.verb,
+      item: {
+        actorKey,
+        actorKind: record.actor.kind,
+        actorId: record.actor.id,
+        name: displayName,
+        face: resolved.face,
+        action,
+        blockId: record.blockId,
+        color,
+        waitingOnViewer,
+        active: record.verb !== "waiting" && record.verb !== "reading",
+        railPosition,
+        since: record.since,
+      },
+    });
+  }
+
+  if (recentUpdates) {
+    for (const update of recentUpdates) {
+      if (update.direction !== direction) continue;
+      if (update.actorKind === "user" && viewerUserId && update.actorId === viewerUserId) continue;
+      if (byActor.has(update.actorKey)) continue;
+      const color = resolveWorkingCursorColor(
+        { kind: update.actorKind, id: update.actorId, name: update.name },
+        actorColors,
+      );
+      byActor.set(update.actorKey, {
+        item: {
+          actorKey: update.actorKey,
+          actorKind: update.actorKind,
+          actorId: update.actorId,
+          name: update.name,
+          face: update.face,
+          action: update.kind === "edited" ? "刚改了内容" : "刚发了消息",
+          blockId: update.blockId,
+          color,
+          waitingOnViewer: false,
+          active: true,
+          railPosition: railPositions?.get(update.blockId) ?? update.railPosition,
+          since: update.updatedAt,
+        },
+      });
+    }
+  }
+
+  return [...byActor.values()]
+    .sort((a, b) => (
+      offscreenActorPriority({ waitingOnViewer: b.item.waitingOnViewer, verb: b.verb, active: b.item.active })
+      - offscreenActorPriority({ waitingOnViewer: a.item.waitingOnViewer, verb: a.verb, active: a.item.active })
+      || b.item.since - a.item.since
+      || a.item.actorKey.localeCompare(b.item.actorKey)
+    ))
+    .map((entry) => entry.item);
 }
 
 export interface BlockVerticalBounds {

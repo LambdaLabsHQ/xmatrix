@@ -6,12 +6,15 @@ const {
   activeWorkingCursorsByBlock,
   applyWorkingPresenceRecord,
   assignWorkingCursorColors,
+  buildOffscreenActivityItems,
   collaborativeInkRange,
+  computeOffscreenRailPosition,
   mapRawRangeToRendered,
   createWorkingCursorStore,
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
   isCursorOnOwnWorkRow,
+  isOffscreenNotablePresence,
   isOpaqueWorkingActorId,
   isWorkingCursorWaitingOnViewer,
   NO_WORKING_CURSORS,
@@ -285,6 +288,83 @@ test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live
   assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-2", author: "claude:7" }, rec), false);
   assert.equal(isCursorOnOwnWorkRow({ isLiveWork: false, senderInstanceId: "inst-6", author: "antigravity:6" }, rec), false);
   assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-6", author: "antigravity:6" }, { ...rec, actor: { kind: "user", id: "user-bob", name: "Bob" } }), false);
+});
+
+test("isOffscreenNotablePresence ignores passive human reading and idle while keeping human edits and active AI work", () => {
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "reading", since: 1 }), false);
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "editing", since: 1 }), true);
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "writing", since: 1 }), true);
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "agent", id: "a1" }, blockId: "b1", verb: "tool", since: 1 }), true);
+  assert.equal(isOffscreenNotablePresence({ actor: { kind: "agent", id: "a1" }, blockId: "b1", verb: "idle", since: 1 }), false);
+});
+
+test("computeOffscreenRailPosition glides smoothly along [0.08, 0.92] as scroll approaches off-viewport blocks", () => {
+  const farAbove = computeOffscreenRailPosition(0, 40, 1.0, "above");
+  const nearerAbove = computeOffscreenRailPosition(0, 40, 0.35, "above");
+  assert.ok(farAbove >= 0.08 && farAbove <= 0.92);
+  assert.ok(nearerAbove > farAbove, "scrolling up toward an above block glides its edge avatar forward");
+
+  const farBelow = computeOffscreenRailPosition(39, 40, 0.0, "below");
+  const nearerBelow = computeOffscreenRailPosition(39, 40, 0.65, "below");
+  assert.ok(farBelow >= 0.08 && farBelow <= 0.92);
+  assert.ok(nearerBelow > farBelow, "scrolling down toward a below block glides its edge avatar forward");
+});
+
+test("buildOffscreenActivityItems merges live presence and recent updates for AI and humans with viewer exclusion and priority", () => {
+  const records = [
+    { actor: { kind: "agent", id: "a-edit", name: "claude:7" }, blockId: "b-1", verb: "editing", object: "Section 3", since: 2_000 },
+    { actor: { kind: "agent", id: "a-wait", name: "codex:2" }, blockId: "b-2", verb: "waiting", object: "批准发布", waitingOn: { kind: "user", id: "u-me" }, since: 1_000 },
+    { actor: { kind: "user", id: "u-me", name: "Me" }, blockId: "b-3", verb: "editing", since: 3_000 },
+    { actor: { kind: "user", id: "u-bob", name: "Bob" }, blockId: "b-4", verb: "reading", since: 4_000 },
+  ];
+  const recentUpdates = [
+    {
+      actorKey: "user:u-cara",
+      actorKind: "user",
+      actorId: "u-cara",
+      name: "Cara",
+      face: { kind: "user", id: "u-cara", name: "Cara" },
+      blockId: "b-5",
+      direction: "above",
+      kind: "edited",
+      updatedAt: 5_000,
+      railPosition: 0.72,
+    },
+    // Duplicate of a-edit: live working_presence must win over transient update.
+    {
+      actorKey: "agent:a-edit",
+      actorKind: "agent",
+      actorId: "a-edit",
+      name: "claude:7",
+      face: { kind: "agent", id: "a-edit", name: "claude:7" },
+      blockId: "b-1",
+      direction: "above",
+      kind: "edited",
+      updatedAt: 6_000,
+      railPosition: 0.4,
+    },
+  ];
+  const items = buildOffscreenActivityItems({
+    records,
+    recentUpdates,
+    direction: "above",
+    viewerUserId: "u-me",
+    railPositions: new Map([["b-1", 0.3], ["b-2", 0.6]]),
+    resolveActor: (actor) => ({
+      name: actor.name || actor.id,
+      face: actor.kind === "agent"
+        ? { kind: "agent", id: actor.id, name: actor.name || actor.id, harness: "claude" }
+        : { kind: "user", id: actor.id, name: actor.name || actor.id },
+    }),
+  });
+  // Viewer self (`u-me`) and passive human reader (`u-bob`) are excluded; `a-edit` is not duplicated.
+  assert.deepEqual(items.map((item) => item.actorKey), ["agent:a-wait", "agent:a-edit", "user:u-cara"]);
+  assert.equal(items[0].waitingOnViewer, true);
+  assert.equal(items[0].action, "在等你 · 批准发布");
+  assert.equal(items[1].action, "正在改 · Section 3");
+  assert.equal(items[1].railPosition, 0.3);
+  assert.equal(items[2].action, "刚改了内容");
+  assert.equal(items[2].face.kind, "user");
 });
 
 test("working cursor never leaks raw channel:instance UUIDs and backfills names from live frames or instance directory", () => {
