@@ -2374,25 +2374,8 @@ async fn run_daemon_connection(
                         config::spawn_profile_task(async move {
                             let _in_flight = in_flight;
                             let DaemonSpawnRuntime { hub_url, relay, command_results, .. } = &runtime;
-                            let admission = if let Some(token) =
-                                inline_spawn_admission_token(&command)
-                            {
-                                Ok(DaemonSpawnAdmission::Authorized(token))
-                            } else if daemon_spawn_has_combined_admission_authority(&command) {
-                                match relay.machine_credential() {
-                                    Ok(credential) => admit_and_authorize_daemon_spawn_http(
-                                        hub_url,
-                                        &credential,
-                                        &command,
-                                    )
-                                    .await,
-                                    Err(error) => Err(error),
-                                }
-                            } else {
-                                admit_pushed_daemon_command(hub_url, relay, &command)
-                                    .await
-                                    .map(|_| DaemonSpawnAdmission::Authorized(String::new()))
-                            };
+                            let admission =
+                                admit_daemon_spawn_command(hub_url, relay, None, &command).await;
                             let Some(intent) = DaemonSpawnRequest::from_command(command) else {
                                 return;
                             };
@@ -2526,130 +2509,109 @@ async fn run_daemon_connection(
                             }
                         });
                     }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineRecoverReply { .. }) => {
+                    MachineDaemonConnectionEvent::Command(command) => {
                         let Some((control_id, _)) = command_dispatch else { continue; };
+                        let failure_label = match &command {
+                            MachineDaemonCommand::MachineRecoverReply { .. } => "send reply recovery result",
+                            MachineDaemonCommand::MachineRequestResolve { .. } => {
+                                if request_broker.is_none() { continue; }
+                                "send daemon request resolve result"
+                            }
+                            MachineDaemonCommand::MachineWorktreeCleanup { .. } => "report worktree cleanup",
+                            MachineDaemonCommand::MachineQuotaProbe { .. } => "report quota probe result",
+                            MachineDaemonCommand::MachineHarnessAction { .. } => "report harness action result",
+                            MachineDaemonCommand::MachineTextTask { .. } => "report text task result",
+                            MachineDaemonCommand::MachineSleepAgent { .. } => "report sleep result",
+                            MachineDaemonCommand::MachineLogExcerpt { .. } => "report log excerpt",
+                            MachineDaemonCommand::MachineWorktreeAction { .. } => "report worktree action result",
+                            MachineDaemonCommand::MachineSpawnAgent { .. }
+                            | MachineDaemonCommand::MachineStopAgent { .. } => continue,
+                        };
                         let broker = request_broker.clone();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "send reply recovery result", move |_context, command| async move {
-                            runtime_reply_recovery::execute(broker.as_ref(), command).await.ok()
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineRequestResolve { .. }) => {
-                        let Some(broker) = request_broker.clone() else { continue; };
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "send daemon request resolve result", move |_context, command| async move {
-                            let MachineDaemonCommand::MachineRequestResolve {
-                                request_id,
-                                daemon_request_id,
-                                relay_lease,
-                                ..
-                            } = command
-                            else {
-                                return None;
-                            };
-                            // Host-command approvals are gone: an older Hub's card
-                            // learns that nothing will run.
-                            Some(MachineDaemonReport::MachineRequestResolveResult {
-                                request_id,
-                                daemon_request_id,
-                                machine_id: broker.machine_id.clone(),
-                                host_id: None,
-                                ok: false,
-                                status: None,
-                                error: Some("This xMatrix daemon no longer runs approved host commands".to_string()),
-                                relay_lease,
-                            })
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineWorktreeCleanup { .. }) => {
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report worktree cleanup", move |_context, command| async move {
-                            let MachineDaemonCommand::MachineWorktreeCleanup {
-                                request_id,
-                                workspace,
-                                channel_id,
-                                scope_channel_id,
-                                worktree_path,
-                                relay_lease,
-                                ..
-                            } = command
-                            else {
-                                return None;
-                            };
-                            let result = match (
-                                std::fs::canonicalize(&worktree_path),
-                                std::fs::canonicalize(run_worktree::run_worktrees_root()),
-                            ) {
-                                (Ok(path), Ok(managed_root)) if path.starts_with(&managed_root) => {
-                                    run_worktree::reclaim_run_worktree(&path, true).await
-                                }
-                                _ => Err("cleanup target is outside the managed Run worktree root".into()),
-                            };
-                            let (ok, removed, needs_cleanup, error) = match result {
-                                Ok(needs_snapshot) => (true, Some(true), Some(needs_snapshot), None),
-                                Err(error) => (false, Some(false), Some(true), Some(error)),
-                            };
-                            Some(MachineDaemonReport::MachineWorktreeCleanupResult {
-                                request_id,
-                                workspace,
-                                channel_id,
-                                scope_channel_id: Some(scope_channel_id),
-                                ok,
-                                removed,
-                                needs_cleanup,
-                                error,
-                                relay_lease,
-                            })
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineQuotaProbe { .. }) => {
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report quota probe result", move |_context, command| async move {
-                            let MachineDaemonCommand::MachineQuotaProbe { request_id, probe, relay_lease } = command else {
-                                return None;
-                            };
-                            Some(runtime_daemon_quota_probe::execute_machine_quota_probe(request_id, probe, relay_lease).await)
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineHarnessAction { .. }) => {
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
                         let run_registry = run_registry.clone();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report harness action result", move |context, command| async move {
-                            execute_leased_harness_action(&context.hub_url, &context.relay, &run_registry, command).await
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineTextTask { .. }) => {
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report text task result", move |context, command| async move {
-                            execute_leased_text_task(&context.hub_url, &context.relay, command).await
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineSleepAgent { .. }) => {
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        let registry = run_registry.clone();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report sleep result", move |_context, command| async move {
-                            execute_sleep_on_hub_word(&registry, command).await
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineLogExcerpt { .. }) => {
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report log excerpt", move |_context, command| async move {
-                            let MachineDaemonCommand::MachineLogExcerpt { request_id, relay_lease } = command else {
-                                return None;
-                            };
-                            let result = crate::runtime_daemon_log_excerpt::read_redacted_daemon_log().await;
-                            Some(MachineDaemonReport::MachineLogExcerptResult { request_id, result, relay_lease })
-                        });
-                    }
-                    MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineWorktreeAction { .. }) => {
-                        let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        let live_cwds: std::collections::HashSet<std::path::PathBuf> = run_registry
-                            .lock()
-                            .await
-                            .values()
-                            .filter_map(|child| child.cwd.clone())
-                            .collect();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report worktree action result", move |context, command| async move {
-                            execute_leased_worktree_action(&context.hub_url, &context.relay, live_cwds, command).await
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, failure_label, move |context, command| async move {
+                            match command {
+                                MachineDaemonCommand::MachineRecoverReply { .. } => {
+                                    runtime_reply_recovery::execute(broker.as_ref(), command).await.ok()
+                                }
+                                MachineDaemonCommand::MachineRequestResolve {
+                                    request_id,
+                                    daemon_request_id,
+                                    relay_lease,
+                                    ..
+                                } => Some(MachineDaemonReport::MachineRequestResolveResult {
+                                    request_id,
+                                    daemon_request_id,
+                                    machine_id: broker.as_ref().and_then(|b| b.machine_id.clone()),
+                                    host_id: None,
+                                    ok: false,
+                                    status: None,
+                                    // Host-command approvals are gone: an older Hub's card learns nothing will run.
+                                    error: Some("This xMatrix daemon no longer runs approved host commands".to_string()),
+                                    relay_lease,
+                                }),
+                                MachineDaemonCommand::MachineWorktreeCleanup {
+                                    request_id,
+                                    workspace,
+                                    channel_id,
+                                    scope_channel_id,
+                                    worktree_path,
+                                    relay_lease,
+                                    ..
+                                } => {
+                                    let result = match (
+                                        std::fs::canonicalize(&worktree_path),
+                                        std::fs::canonicalize(run_worktree::run_worktrees_root()),
+                                    ) {
+                                        (Ok(path), Ok(managed_root)) if path.starts_with(&managed_root) => {
+                                            run_worktree::reclaim_run_worktree(&path, true).await
+                                        }
+                                        _ => Err("cleanup target is outside the managed Run worktree root".into()),
+                                    };
+                                    let (ok, removed, needs_cleanup, error) = match result {
+                                        Ok(needs_snapshot) => (true, Some(true), Some(needs_snapshot), None),
+                                        Err(error) => (false, Some(false), Some(true), Some(error)),
+                                    };
+                                    Some(MachineDaemonReport::MachineWorktreeCleanupResult {
+                                        request_id,
+                                        workspace,
+                                        channel_id,
+                                        scope_channel_id: Some(scope_channel_id),
+                                        ok,
+                                        removed,
+                                        needs_cleanup,
+                                        error,
+                                        relay_lease,
+                                    })
+                                }
+                                MachineDaemonCommand::MachineQuotaProbe { request_id, probe, relay_lease } => {
+                                    Some(runtime_daemon_quota_probe::execute_machine_quota_probe(request_id, probe, relay_lease).await)
+                                }
+                                MachineDaemonCommand::MachineHarnessAction { .. } => {
+                                    execute_leased_harness_action(&context.hub_url, &context.relay, &run_registry, command).await
+                                }
+                                MachineDaemonCommand::MachineTextTask { .. } => {
+                                    execute_leased_text_task(&context.hub_url, &context.relay, command).await
+                                }
+                                MachineDaemonCommand::MachineSleepAgent { .. } => {
+                                    execute_sleep_on_hub_word(&run_registry, command).await
+                                }
+                                MachineDaemonCommand::MachineLogExcerpt { request_id, relay_lease } => {
+                                    let result = crate::runtime_daemon_log_excerpt::read_redacted_daemon_log().await;
+                                    Some(MachineDaemonReport::MachineLogExcerptResult { request_id, result, relay_lease })
+                                }
+                                MachineDaemonCommand::MachineWorktreeAction { .. } => {
+                                    let live_cwds: std::collections::HashSet<std::path::PathBuf> = run_registry
+                                        .lock()
+                                        .await
+                                        .values()
+                                        .filter_map(|child| child.cwd.clone())
+                                        .collect();
+                                    execute_leased_worktree_action(&context.hub_url, &context.relay, live_cwds, command).await
+                                }
+                                MachineDaemonCommand::MachineSpawnAgent { .. }
+                                | MachineDaemonCommand::MachineStopAgent { .. } => None,
+                            }
                         });
                     }
                     MachineDaemonConnectionEvent::Disconnected { reason } => {

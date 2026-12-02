@@ -802,33 +802,23 @@ async fn request_local_daemon_request_json_with_rediscovery<T: for<'de> Deserial
     {
         Ok(response) => Ok(response),
         Err(first_error) => {
-            if let Some((rediscovered_url, rediscovered_capability)) =
-                rediscovered_daemon_auth_binding(
-                    base_url,
-                    capability,
-                    local_daemon_request_lineage_binding(),
-                )
-            {
-                return request_local_daemon_request_json(
-                    &rediscovered_url,
-                    &rediscovered_capability,
-                    method,
-                    path,
-                    body,
-                )
-                .await;
-            }
-            let rediscovered_url = rediscovered_daemon_auth_url(
+            let state = read_daemon_request_broker_state();
+            let Some((rediscovered_url, rediscovered_capability)) = rediscover_daemon_broker_binding(
                 base_url,
-                read_daemon_request_broker_state()
-                    .as_ref()
-                    .map(|state| state.url.as_str()),
-            );
-            let Some(rediscovered_url) = rediscovered_url else {
+                capability,
+                local_daemon_request_lineage_binding(),
+                state.as_ref().map(|s| s.url.as_str()),
+            ) else {
                 return Err(first_error);
             };
-            request_local_daemon_request_json(&rediscovered_url, capability, method, path, body)
-                .await
+            request_local_daemon_request_json(
+                &rediscovered_url,
+                &rediscovered_capability,
+                method,
+                path,
+                body,
+            )
+            .await
         }
     }
 }
