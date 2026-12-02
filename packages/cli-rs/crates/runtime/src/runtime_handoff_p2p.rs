@@ -371,15 +371,7 @@ pub(crate) fn unpack_handoff_package_file(
 }
 
 fn create_private_file(path: &Path) -> Result<std::fs::File, String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    options
-        .open(path)
+    xmatrix_cli_core::config::create_private_file(path)
         .map_err(|error| format!("could not create private file: {error}"))
 }
 

@@ -1810,107 +1810,122 @@ fn goal_runtime_fixture_path() -> String {
         .to_string()
 }
 
-#[tokio::test]
-async fn codex_submit_turn_finishes_when_idle_precedes_turn_completed() {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mut codex = initialized_codex_fixture("codex-turn-order").await;
-
-        let turn = codex
-            .submit_turn(CodexTurnRequest::new(
-                "finish this fixture turn",
-                &test_serialized_agent("codex-turn-order"),
-            ))
-            .await
-            .expect("turn/completed must finish the wrapper turn");
-
-        assert_eq!(turn.local_output, "fixture complete");
-        assert!(!turn.failed);
+async fn run_codex_fixture<F, Fut>(mode: &str, timeout_secs: u64, timeout_msg: &str, f: F)
+where
+    F: FnOnce(CodexAppSession) -> Fut,
+    Fut: std::future::Future<Output = CodexAppSession>,
+{
+    tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+        let codex = initialized_codex_fixture(mode).await;
+        let mut codex = f(codex).await;
         codex.shutdown().await;
     })
     .await
-    .expect("wrapper waited for an impossible post-completion idle event");
+    .expect(timeout_msg);
+}
+
+#[tokio::test]
+async fn codex_submit_turn_finishes_when_idle_precedes_turn_completed() {
+    run_codex_fixture(
+        "codex-turn-order",
+        3,
+        "wrapper waited for an impossible post-completion idle event",
+        |mut codex| async move {
+            let turn = codex
+                .submit_turn(CodexTurnRequest::new(
+                    "finish this fixture turn",
+                    &test_serialized_agent("codex-turn-order"),
+                ))
+                .await
+                .expect("turn/completed must finish the wrapper turn");
+            assert_eq!(turn.local_output, "fixture complete");
+            assert!(!turn.failed);
+            codex
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn codex_vendor_error_survives_combined_bootstrap_turn() {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut codex = CodexAppSession::spawn_stdio_with_prefix_args(
-            "node",
-            &[goal_runtime_fixture_path(), "codex-turn-failure".to_string()],
-            Some(cwd),
-            None,
-        )
-        .await
-        .expect("spawn Codex failure fixture");
-        codex.initialize(Some(cwd), None, false).await.unwrap();
-        // A renamed profile must not determine the error's vendor.
-        let agent = test_serialized_agent("reviewer");
-        let expected = "Codex error: This request was blocked by our safety systems. Reason: Potentially unintended activity.";
-        let mut bootstrap = Some("bootstrap the channel".to_string());
-        let prompt = super::codex_turn_with_bootstrap(&mut bootstrap, "reproduce the failure");
-        let turn = codex
-            .submit_turn(CodexTurnRequest::new(&prompt, &agent))
-            .await
-            .expect("vendor failure is a completed adapter result");
-        assert!(turn.failed);
-        assert!(!turn.restart_after_turn);
-        assert_eq!(turn.failure_detail.as_deref(), Some(expected));
-        assert!(bootstrap.is_none(), "bootstrap must be consumed exactly once");
-        codex.shutdown().await;
-    })
-    .await
-    .expect("Codex failure fixture timed out");
+    run_codex_fixture(
+        "codex-turn-failure",
+        5,
+        "Codex failure fixture timed out",
+        |mut codex| async move {
+            // A renamed profile must not determine the error's vendor.
+            let agent = test_serialized_agent("reviewer");
+            let expected = "Codex error: This request was blocked by our safety systems. Reason: Potentially unintended activity.";
+            let mut bootstrap = Some("bootstrap the channel".to_string());
+            let prompt = super::codex_turn_with_bootstrap(&mut bootstrap, "reproduce the failure");
+            let turn = codex
+                .submit_turn(CodexTurnRequest::new(&prompt, &agent))
+                .await
+                .expect("vendor failure is a completed adapter result");
+            assert!(turn.failed);
+            assert!(!turn.restart_after_turn);
+            assert_eq!(turn.failure_detail.as_deref(), Some(expected));
+            assert!(bootstrap.is_none(), "bootstrap must be consumed exactly once");
+            codex
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn codex_channel_interrupt_yields_without_provider_completion() {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mode = "codex-interrupt-no-completion";
-        let mut codex = initialized_codex_fixture(mode).await;
-        let mut event_rx = test_event_after(
-            Duration::from_millis(100),
-            interrupting_channel_message_event("m2", "chan-a", "continue now"),
-            "deliver interrupting channel message",
-        );
-        let mut pending = VecDeque::new();
-        let agent = test_serialized_agent(mode);
-        let result =
-            submit_old_codex_test_turn(&mut codex, &mut event_rx, &mut pending, &agent).await;
-        assert_interrupted_for(&result, &pending, "m2");
-        codex.shutdown().await;
-    })
-    .await
-    .expect("wrapper waited for turn/completed after native interruption");
+    let mode = "codex-interrupt-no-completion";
+    run_codex_fixture(
+        mode,
+        3,
+        "wrapper waited for turn/completed after native interruption",
+        |mut codex| async move {
+            let mut event_rx = test_event_after(
+                Duration::from_millis(100),
+                interrupting_channel_message_event("m2", "chan-a", "continue now"),
+                "deliver interrupting channel message",
+            );
+            let mut pending = VecDeque::new();
+            let agent = test_serialized_agent(mode);
+            let result =
+                submit_old_codex_test_turn(&mut codex, &mut event_rx, &mut pending, &agent).await;
+            assert_interrupted_for(&result, &pending, "m2");
+            codex
+        },
+    )
+    .await;
 }
 
 /// A steer Codex refuses, as when its turn just ended, does not cancel the
 /// turn: the message waits as the next input, so it is never lost.
 #[tokio::test]
 async fn codex_rejected_steer_waits_for_the_next_turn() {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mode = "codex-steer-rejected";
-        let mut codex = initialized_codex_fixture(mode).await;
-        let mut event_rx = test_event_after(
-            Duration::from_millis(100),
-            steering_channel_message_event("m2", "chan-a", "also check the docs"),
-            "deliver steering channel message",
-        );
-        let mut pending = VecDeque::new();
-        let agent = test_serialized_agent(mode);
-        let result =
-            submit_old_codex_test_turn(&mut codex, &mut event_rx, &mut pending, &agent).await;
-        assert!(!matches!(result, super::InterruptibleCodexTurn::Interrupted));
-        assert!(matches!(
-            pending.front(),
-            Some(AgentInstanceConnectionEvent::Server(
-                AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-            )) if message.message_id == "m2"
-        ));
-        codex.shutdown().await;
-    })
-    .await
-    .expect("the turn with a rejected steer did not end");
+    let mode = "codex-steer-rejected";
+    run_codex_fixture(
+        mode,
+        3,
+        "the turn with a rejected steer did not end",
+        |mut codex| async move {
+            let mut event_rx = test_event_after(
+                Duration::from_millis(100),
+                steering_channel_message_event("m2", "chan-a", "also check the docs"),
+                "deliver steering channel message",
+            );
+            let mut pending = VecDeque::new();
+            let agent = test_serialized_agent(mode);
+            let result =
+                submit_old_codex_test_turn(&mut codex, &mut event_rx, &mut pending, &agent).await;
+            assert!(!matches!(result, super::InterruptibleCodexTurn::Interrupted));
+            assert!(matches!(
+                pending.front(),
+                Some(AgentInstanceConnectionEvent::Server(
+                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
+                )) if message.message_id == "m2"
+            ));
+            codex
+        },
+    )
+    .await;
 }
 
 /// The turn yielded to `message_id`, which waits as the next input.
@@ -1954,8 +1969,7 @@ fn steering_channel_message_event(
 
 #[tokio::test]
 async fn codex_steered_message_joins_the_running_turn() {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let mut codex = initialized_codex_fixture("codex-steer").await;
+    run_codex_fixture("codex-steer", 5, "steered Codex turn timed out", |mut codex| async move {
         // The relay stays open after the message, as a live one does.
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
@@ -1977,54 +1991,51 @@ async fn codex_steered_message_joins_the_running_turn() {
         };
         assert_eq!(turn.local_output, "answered the steer");
         assert!(pending.is_empty(), "the steered message was queued: {pending:?}");
-        codex.shutdown().await;
+        codex
     })
-    .await
-    .expect("steered Codex turn timed out");
+    .await;
 }
 
 #[tokio::test]
 async fn codex_shutdown_interrupts_and_quiesces_active_turn_before_exit() {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mut codex = initialized_codex_fixture("codex-interrupt-no-completion").await;
+    run_codex_fixture(
+        "codex-interrupt-no-completion",
+        3,
+        "graceful shutdown waited for turn/completed instead of idle",
+        |mut codex| async move {
+            let mut event_rx = test_event_after(
+                Duration::from_millis(100),
+                AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ShutdownRequested {
+                    reason: Some("reborn".to_string()),
+                }),
+                "deliver shutdown request",
+            );
+            let mut pending = VecDeque::new();
+            let agent = test_serialized_agent("codex-graceful-shutdown");
+            let result =
+                submit_old_codex_test_turn(&mut codex, &mut event_rx, &mut pending, &agent).await;
 
-        let mut event_rx = test_event_after(
-            Duration::from_millis(100),
-            AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ShutdownRequested {
-                reason: Some("reborn".to_string()),
-            }),
-            "deliver shutdown request",
-        );
-        let mut pending = VecDeque::new();
-        let agent = test_serialized_agent("codex-graceful-shutdown");
-        let result =
-            submit_old_codex_test_turn(&mut codex, &mut event_rx, &mut pending, &agent).await;
-
-        assert!(matches!(
-            result,
-            super::InterruptibleCodexTurn::Shutdown(reason) if reason == "reborn"
-        ));
-        assert!(
+            assert!(matches!(
+                result,
+                super::InterruptibleCodexTurn::Shutdown(reason) if reason == "reborn"
+            ));
+            assert!(
+                codex.active_turn.lock().expect("active turn lock").is_none(),
+                "Codex must report idle before shutdown proceeds"
+            );
             codex
-                .active_turn
-                .lock()
-                .expect("active turn lock")
-                .is_none(),
-            "Codex must report idle before shutdown proceeds"
-        );
-        codex.shutdown().await;
-    })
-    .await
-    .expect("graceful shutdown waited for turn/completed instead of idle");
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn codex_shutdown_forces_exit_when_native_interrupt_never_quiesces() {
-    tokio::time::timeout(
-        Duration::from_secs(super::CODEX_SHUTDOWN_INTERRUPT_GRACE_SECS + 2),
-        async {
-            let mut codex = initialized_codex_fixture("codex-interrupt-no-ack").await;
-
+    run_codex_fixture(
+        "codex-interrupt-no-ack",
+        super::CODEX_SHUTDOWN_INTERRUPT_GRACE_SECS + 2,
+        "unresponsive Codex prevented forced shutdown",
+        |mut codex| async move {
             let mut event_rx = test_event_after(
                 Duration::from_millis(100),
                 AgentInstanceConnectionEvent::Server(
@@ -2049,89 +2060,91 @@ async fn codex_shutdown_forces_exit_when_native_interrupt_never_quiesces() {
                     >= Duration::from_secs(super::CODEX_SHUTDOWN_INTERRUPT_GRACE_SECS),
                 "shutdown must give Codex its bounded interrupt grace period"
             );
-            codex.shutdown().await;
+            codex
         },
     )
-    .await
-    .expect("unresponsive Codex prevented forced shutdown");
+    .await;
 }
 
 #[tokio::test]
 async fn codex_submit_turn_drops_session_quota_snapshots_before_presence_updates() {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mut codex = initialized_codex_fixture("codex-session-rate-limit-turn").await;
-
-        let turn = codex
-            .submit_turn(CodexTurnRequest::new(
-                "finish this session rate-limit fixture turn",
-                &test_serialized_agent("codex-session-rate-limit"),
-            ))
-            .await
-            .expect("session rate-limit fixture turn");
-
-        assert_eq!(turn.local_output, "session rate limit fixture complete");
-        assert!(
-            turn.usage.and_then(|usage| usage.quota_usages).is_none(),
-            "session-local quota snapshot must not reach PresenceUpdate"
-        );
-        codex.shutdown().await;
-    })
-    .await
-    .expect("session quota snapshot fixture timed out");
+    run_codex_fixture(
+        "codex-session-rate-limit-turn",
+        3,
+        "session quota snapshot fixture timed out",
+        |mut codex| async move {
+            let turn = codex
+                .submit_turn(CodexTurnRequest::new(
+                    "finish this session rate-limit fixture turn",
+                    &test_serialized_agent("codex-session-rate-limit"),
+                ))
+                .await
+                .expect("session rate-limit fixture turn");
+            assert_eq!(turn.local_output, "session rate limit fixture complete");
+            assert!(
+                turn.usage.and_then(|usage| usage.quota_usages).is_none(),
+                "session-local quota snapshot must not reach PresenceUpdate"
+            );
+            codex
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn codex_submit_turn_accepts_redirected_thread_events_for_the_active_turn() {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mut codex = initialized_codex_fixture("codex-redirected-turn").await;
-
-        let turn = codex
-            .submit_turn(CodexTurnRequest::new(
-                "finish this redirected fixture turn",
-                &test_serialized_agent("codex-redirected-turn"),
-            ))
-            .await
-            .expect("redirected turn/completed must finish the wrapper turn");
-
-        assert_eq!(turn.local_output, "redirected fixture complete");
-        assert!(!turn.failed);
-        codex.shutdown().await;
-    })
-    .await
-    .expect("redirected active turn did not finish");
+    run_codex_fixture(
+        "codex-redirected-turn",
+        3,
+        "redirected active turn did not finish",
+        |mut codex| async move {
+            let turn = codex
+                .submit_turn(CodexTurnRequest::new(
+                    "finish this redirected fixture turn",
+                    &test_serialized_agent("codex-redirected-turn"),
+                ))
+                .await
+                .expect("redirected turn/completed must finish the wrapper turn");
+            assert_eq!(turn.local_output, "redirected fixture complete");
+            assert!(!turn.failed);
+            codex
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn codex_submit_turn_keeps_active_goal_open_across_continuations() {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        let mut codex = initialized_codex_fixture("codex-goal-turn-order").await;
-        let goal = codex
-            .set_goal("finish both fixture turns")
-            .await
-            .ok()
-            .and_then(|value| codex_goal_status_from_get_response(&value))
-            .expect("set active fixture goal");
-
-        let turn = codex
-            .submit_turn(CodexTurnRequest {
-                initial_goal: Some(&goal),
-                ..CodexTurnRequest::new(
-                    "start the fixture goal",
-                    &test_serialized_agent("codex-goal-turn-order"),
-                )
-            })
-            .await
-            .expect("goal continuation must reach its terminal turn");
-
-        assert_eq!(turn.local_output, "completed goal output");
-        assert_eq!(
-            turn.goal.and_then(|goal| goal.status).as_deref(),
-            Some("complete")
-        );
-        codex.shutdown().await;
-    })
-    .await
-    .expect("active Codex goal continuation did not finish");
+    run_codex_fixture(
+        "codex-goal-turn-order",
+        3,
+        "active Codex goal continuation did not finish",
+        |mut codex| async move {
+            let goal = codex
+                .set_goal("finish both fixture turns")
+                .await
+                .ok()
+                .and_then(|value| codex_goal_status_from_get_response(&value))
+                .expect("set active fixture goal");
+            let turn = codex
+                .submit_turn(CodexTurnRequest {
+                    initial_goal: Some(&goal),
+                    ..CodexTurnRequest::new(
+                        "start the fixture goal",
+                        &test_serialized_agent("codex-goal-turn-order"),
+                    )
+                })
+                .await
+                .expect("goal continuation must reach its terminal turn");
+            assert_eq!(turn.local_output, "completed goal output");
+            assert_eq!(
+                turn.goal.and_then(|goal| goal.status).as_deref(),
+                Some("complete")
+            );
+            codex
+        },
+    )
+    .await;
 }
 
 /// Credential-free adapter E2E: drive the real Codex app-server, Claude
@@ -2145,19 +2158,7 @@ async fn provider_goal_adapters_round_trip_offline() {
 
         let fixture = goal_runtime_fixture_path();
         let cwd = env!("CARGO_MANIFEST_DIR");
-
-        let mut codex = CodexAppSession::spawn_stdio_with_prefix_args(
-            "node",
-            &[fixture.clone(), "codex".to_string()],
-            Some(cwd),
-            None,
-        )
-        .await
-        .expect("spawn Codex goal fixture");
-        codex
-            .initialize(Some(cwd), None, false)
-            .await
-            .expect("initialize Codex goal fixture");
+        let mut codex = initialized_codex_fixture("codex").await;
         let objective = "ship the provider-neutral goal path";
         let set = codex.set_goal(objective).await.expect("Codex goal set");
         let set_goal = codex_goal_status_from_get_response(&set).expect("Codex set goal");
@@ -3046,12 +3047,7 @@ fn managed_status_file_is_never_reported_as_an_orphan() {
 
 #[test]
 fn daemon_run_artifact_pruning_is_bounded_and_preserves_recovery_evidence() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "xmatrix-run-artifact-prune-{}-{}",
-        std::process::id(),
-        super::unix_millis_now()
-    ));
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TempDir::new("run-artifact-prune");
     for index in 0..(super::DAEMON_RUN_ARTIFACT_RETENTION_MAX_GROUPS + 2) {
         fs::write(temp_dir.join(format!("run-{index}.status.json")), b"{}")
             .expect("status artifact");
@@ -3092,18 +3088,11 @@ fn daemon_run_artifact_pruning_is_bounded_and_preserves_recovery_evidence() {
             .count(),
         super::DAEMON_RUN_ARTIFACT_RETENTION_MAX_GROUPS + 2
     );
-
-    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn daemon_run_artifact_pruning_expires_old_unprotected_groups() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "xmatrix-run-artifact-expiry-{}-{}",
-        std::process::id(),
-        super::unix_millis_now()
-    ));
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TempDir::new("run-artifact-expiry");
     let status_path = temp_dir.join("run-expired.status.json");
     let stderr_path = temp_dir.join("run-expired.err.log");
     fs::write(&status_path, b"{}").expect("status artifact");
@@ -3118,18 +3107,11 @@ fn daemon_run_artifact_pruning_expires_old_unprotected_groups() {
     );
     assert!(!status_path.exists());
     assert!(!stderr_path.exists());
-
-    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn nested_process_cannot_mutate_sidecar_owned_status_file() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "xmatrix-sidecar-status-owner-{}-{}",
-        std::process::id(),
-        super::unix_millis_now()
-    ));
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TempDir::new("sidecar-status-owner");
     let status_path = temp_dir.join("run-owned.status.json");
     write_daemon_run_status_marker_to_path(&status_path, "spawned", false, None);
 
@@ -3152,18 +3134,11 @@ fn nested_process_cannot_mutate_sidecar_owned_status_file() {
     assert_eq!(marker.phase, "spawned");
     assert!(!marker.completed);
     assert_eq!(marker.pid, std::process::id());
-
-    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn registry_reconciliation_detects_missing_sidecar() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "xmatrix-sidecar-reconcile-{}-{}",
-        std::process::id(),
-        super::unix_millis_now()
-    ));
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TempDir::new("sidecar-reconcile");
     let status_path = temp_dir.join("run-reconcile.status.json");
     let run = super::PersistedDaemonRun {
         pid: std::process::id(),
@@ -3189,18 +3164,11 @@ fn registry_reconciliation_detects_missing_sidecar() {
     assert!(!super::persisted_daemon_run_sidecars_match(
         std::slice::from_ref(&run)
     ));
-
-    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn daemon_run_sidecar_removal_reports_removed_missing_and_failed() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "xmatrix-sidecar-removal-{}-{}",
-        std::process::id(),
-        super::unix_millis_now()
-    ));
-    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let temp_dir = TempDir::new("sidecar-removal");
     let sidecar_path = temp_dir.join("run.json");
     fs::write(&sidecar_path, b"{}").expect("sidecar");
 
@@ -3220,8 +3188,6 @@ fn daemon_run_sidecar_removal_reports_removed_missing_and_failed() {
         super::remove_daemon_run_sidecar_path(&temp_dir, 424242),
         super::DaemonRunSidecarRemoval::Failed
     );
-
-    let _ = fs::remove_dir_all(&temp_dir);
 }
 
 #[test]

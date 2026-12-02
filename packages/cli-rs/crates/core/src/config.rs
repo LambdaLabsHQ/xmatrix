@@ -15,6 +15,16 @@ pub fn non_empty_env(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Whether an optional flag value represents a truthy toggle (`1`, `true`, `yes`, `on`).
+pub fn env_flag_enabled(value: Option<&str>) -> bool {
+    xmatrix_harness::quota::is_flag_enabled_value(value)
+}
+
+/// Whether environment variable `name` is set to a truthy toggle.
+pub fn env_flag(name: &str) -> bool {
+    env_flag_enabled(crate::run_env::var(name).ok().as_deref())
+}
+
 /// The bounded opaque key used by management workspace producers and consumers.
 pub fn normalized_management_workspace_key(value: &str) -> Option<&str> {
     let value = value.trim();
@@ -443,6 +453,47 @@ pub fn write_json_atomically(
         return Err(format!("{}: {error}", path.display()));
     }
     Ok(())
+}
+
+/// Opens or truncates `path` for writing with owner-only (`0600` on Unix) permissions.
+pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Writes `bytes` to `path` with owner-only (`0600` on Unix) permissions.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    create_private_file(path)?.write_all(bytes)
+}
+
+/// Atomically writes `bytes` to `path` via a sibling private temp file (`0600` on Unix).
+pub fn write_private_file_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = unique_temporary_path(path);
+    let result =
+        write_private_file(&temporary, bytes).and_then(|()| replace_file_atomically(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    result
 }
 
 /// Root of Claude Code's per-project transcript store (`<claude config>/projects`).
