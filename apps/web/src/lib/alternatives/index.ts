@@ -35,26 +35,26 @@ const localeCopyMap: Readonly<Record<NonDefaultSiteLocale, Readonly<Record<Alter
   es: alternativesCopyEs,
 };
 
-const localeDefaults: Readonly<Record<SiteLocale, {
+type LocaleDefault = {
   verifiedDate: string;
   eyebrow: (name: string) => string;
   metaTitle: (name: string) => string;
-}>> = {
+};
+
+const zhDefaults: LocaleDefault = {
+  verifiedDate: "2026 年 11 月 22 日",
+  eyebrow: (name) => `${name} 替代方案 · ${name} vs xMatrix`,
+  metaTitle: (name) => `${name} 替代方案 (2026)：${name} vs xMatrix`,
+};
+
+const localeDefaults: Readonly<Record<SiteLocale, LocaleDefault>> = {
   en: {
     verifiedDate: "November 22, 2026",
     eyebrow: (name) => `${name} Alternative · ${name} vs xMatrix`,
     metaTitle: (name) => `${name} Alternatives (2026): ${name} vs xMatrix`,
   },
-  zh: {
-    verifiedDate: "2026 年 11 月 22 日",
-    eyebrow: (name) => `${name} 替代方案 · ${name} vs xMatrix`,
-    metaTitle: (name) => `${name} 替代方案 (2026)：${name} vs xMatrix`,
-  },
-  "zh-tw": {
-    verifiedDate: "2026 年 11 月 22 日",
-    eyebrow: (name) => `${name} 替代方案 · ${name} vs xMatrix`,
-    metaTitle: (name) => `${name} 替代方案 (2026)：${name} vs xMatrix`,
-  },
+  zh: zhDefaults,
+  "zh-tw": zhDefaults,
   ja: {
     verifiedDate: "2026年11月22日",
     eyebrow: (name) => `${name} 代替 · ${name} vs xMatrix`,
