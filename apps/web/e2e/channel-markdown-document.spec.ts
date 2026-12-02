@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import {
+  closeChannelDetails,
   codexInstanceRecord,
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -188,6 +189,11 @@ test.describe("desktop document channel layout", () => {
     const { timeline, row } = await openEditedDocumentChannel(page, "message-centered-edited");
     const prose = row.locator(".rich-message").first();
     await expect(prose).toBeVisible();
+
+    // Docked right details drawer is open by default on 1440px desktop; collapsing it centers the 48rem column symmetrically.
+    await expect(page.locator('[data-details-drawer="docked"]')).toBeVisible();
+    await closeChannelDetails(page);
+
     const tailTrigger = page.getByTestId("document-tail-trigger");
     await expect(tailTrigger).toBeVisible();
     await tailTrigger.click();
