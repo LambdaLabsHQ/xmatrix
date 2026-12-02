@@ -205,10 +205,13 @@ test("desktop left-gutter author avatars and time show on speaker change, stay b
   await expect(agentGutter).toBeVisible();
   await expect(agentGutter).toHaveAttribute("data-gutter-visible", "true");
   expect(Number.parseFloat(await agentGutter.evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
-  const [gutterBox, proseBox] = await Promise.all([
+  const [firstAvatarBox, agentAvatarBox, gutterBox, proseBox] = await Promise.all([
+    firstGutter.locator(".identity-avatar").first().boundingBox(),
+    agentGutter.locator(".identity-avatar").first().boundingBox(),
     agentGutter.boundingBox(),
     agentRow.locator(".rich-message").boundingBox(),
   ]);
+  expect(Math.abs(firstAvatarBox!.x - agentAvatarBox!.x)).toBeLessThanOrEqual(1);
   expect(gutterBox!.x + gutterBox!.width).toBeLessThan(proseBox!.x);
 
   // Hovering the gutter opens the provenance popover strictly left of prose.
