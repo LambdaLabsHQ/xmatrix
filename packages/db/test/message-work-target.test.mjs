@@ -4,10 +4,13 @@ import { resolveMessageWorkTarget } from "../dist/message-work-target.js";
 
 function mockTx(handlers) {
   const queries = [];
+  const calls = [];
   return {
     queries,
+    calls,
     async query(spec) {
       queries.push(spec.name);
+      calls.push({ name: spec.name, values: spec.values ?? [] });
       const fn = handlers[spec.name];
       if (!fn) throw new Error(`Unexpected query ${spec.name}`);
       return fn(spec.values ?? []);
@@ -15,20 +18,29 @@ function mockTx(handlers) {
   };
 }
 
-test("bare Agent mention bypasses default target selection, while human-only @mention suppresses all Agents", async () => {
-  const names = [
-    { kind: "user", name: "Daniel", handle: "daniel" },
-    { kind: "agent", name: "Reviewer", handle: "claude" },
-  ];
-  const txAgent = mockTx({ message_work_target_mention_names_v1: () => names });
+test("bare Agent mention bypasses via dedicated ANY query without querying Humans; human-only @mention suppresses all Agents", async () => {
+  const txAgent = mockTx({
+    message_work_target_agent_mentions_v2: (values) => {
+      assert.deepEqual(values[1], ["reviewer", "reviewer check"]);
+      return [{ name: "Reviewer", handle: "claude" }];
+    },
+  });
   assert.deepEqual(
     await resolveMessageWorkTarget(txAgent, {
       spaceId: "s-1", channelId: "c-1", body: "@Reviewer check this", senderKind: "user",
     }),
     { mode: "bypass" },
   );
+  // Agent match short-circuits before querying space_members at all.
+  assert.deepEqual(txAgent.queries, ["message_work_target_agent_mentions_v2"]);
 
-  const txHuman = mockTx({ message_work_target_mention_names_v1: () => names });
+  const txHuman = mockTx({
+    message_work_target_agent_mentions_v2: () => [],
+    message_work_target_human_mentions_v2: (values) => {
+      assert.ok(values[2].includes("daniel"));
+      return [{ name: "Daniel", handle: "daniel" }];
+    },
+  });
   assert.deepEqual(
     await resolveMessageWorkTarget(txHuman, {
       spaceId: "s-1", channelId: "c-1", body: "@daniel please take a look", senderKind: "user",
@@ -36,8 +48,49 @@ test("bare Agent mention bypasses default target selection, while human-only @me
     }),
     { mode: "none", targetInstanceId: null },
   );
-  // Human-only mention short-circuits before querying reply/live/resting candidates.
-  assert.deepEqual(txHuman.queries, ["message_work_target_mention_names_v1"]);
+  assert.deepEqual(txHuman.queries, [
+    "message_work_target_agent_mentions_v2",
+    "message_work_target_human_mentions_v2",
+  ]);
+
+  // Quoted/code mentions do not trigger any mention query; candidate tokens cap at 16; CJK suffix extracts ASCII prefix.
+  const txQuoted = mockTx({
+    message_work_target_live_candidate_v2: () => [{ instance_id: "inst-a" }],
+  });
+  assert.deepEqual(
+    await resolveMessageWorkTarget(txQuoted, {
+      spaceId: "s-1", channelId: "c-1", body: "check `@claude` and `foo@bar.com`", senderKind: "user",
+    }),
+    { mode: "live", targetInstanceId: "inst-a" },
+  );
+  assert.deepEqual(txQuoted.queries, ["message_work_target_live_candidate_v2"]);
+
+  const txCjk = mockTx({
+    message_work_target_agent_mentions_v2: (values) => {
+      assert.ok(values[1].includes("codex"));
+      return [{ name: "codex", handle: "codex" }];
+    },
+  });
+  assert.deepEqual(
+    await resolveMessageWorkTarget(txCjk, {
+      spaceId: "s-1", channelId: "c-1", body: "@codex的输出请核对", senderKind: "user",
+    }),
+    { mode: "bypass" },
+  );
+
+  const manyMentions = Array.from({ length: 30 }, (_, i) => `@u${i}`).join(" ");
+  const txCap = mockTx({
+    message_work_target_agent_mentions_v2: (values) => {
+      assert.equal(values[1].length, 16, "candidate tokens must be capped at 16");
+      return [];
+    },
+    message_work_target_human_mentions_v2: () => [],
+    message_work_target_live_candidate_v2: () => [],
+    message_work_target_resting_candidate_v1: () => [],
+  });
+  await resolveMessageWorkTarget(txCap, {
+    spaceId: "s-1", channelId: "c-1", body: manyMentions, senderKind: "user",
+  });
 });
 
 test("reply without @ targets the replied-to Agent when live or resting, and falls back only for Human senders when terminal", async () => {
@@ -71,7 +124,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
   const txTerminalHuman = mockTx({
     message_work_target_reply_author_v1: () => replyRow,
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: false }],
-    message_work_target_live_candidate_v1: () => [{ instance_id: "inst-b" }],
+    message_work_target_live_candidate_v2: () => [{ instance_id: "inst-b" }],
   });
   assert.deepEqual(
     await resolveMessageWorkTarget(txTerminalHuman, {
@@ -132,7 +185,7 @@ test("unmentioned Agent messages wake zero peers unless replying to another live
 
 test("Human unmentioned message falls back to one resting Instance when no live candidates exist, or none when empty", async () => {
   const txResting = mockTx({
-    message_work_target_live_candidate_v1: () => [],
+    message_work_target_live_candidate_v2: () => [],
     message_work_target_resting_candidate_v1: () => [{ instance_id: "inst-sleep-newest" }],
   });
   assert.deepEqual(
@@ -143,7 +196,7 @@ test("Human unmentioned message falls back to one resting Instance when no live 
   );
 
   const txEmpty = mockTx({
-    message_work_target_live_candidate_v1: () => [],
+    message_work_target_live_candidate_v2: () => [],
     message_work_target_resting_candidate_v1: () => [],
   });
   assert.deepEqual(

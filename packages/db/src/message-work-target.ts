@@ -3,6 +3,7 @@ import {
   TERMINAL_RUN_STATUS_SQL,
   canonicalMentionToken,
   filterOperationalMentions,
+  isMentionAddressStart,
   mentionAddressTokens,
   scanMentionAddresses,
   utf8ByteLength,
@@ -15,8 +16,8 @@ import { channelCapabilityPredicate } from "./channel-capability-policy.js";
  * normal Human or Agent message with no explicit Agent `@` address and no
  * broadcast (`@all`).
  *
- * - `bypass`: the message operationally mentions a Channel Agent by its bare
- *   name (e.g. `@claude`), so existing mention/launch behavior stays intact.
+ * - `bypass`: the message operationally mentions a Channel/Space Agent by its
+ *   bare name (e.g. `@claude`), so existing mention/launch behavior stays intact.
  * - `live`: deliver `work` only to `targetInstanceId`; all other live peers
  *   receive `context`, and no resting instances are woken.
  * - `resting`: no live target was chosen (or the replied-to Agent is resting);
@@ -39,7 +40,13 @@ export interface MessageWorkTargetInput {
   replyToMessageId?: string;
 }
 
+const MAX_BARE_MENTION_CANDIDATE_TOKENS = 16;
+const BARE_TOKEN_SEGMENT = /^([^\s([{"'“”‘’（）【】《》「」『』、，。；：！？.,!?;:\]})]{1,80})/u;
+const ASCII_PREFIX_TOKEN = /^([a-z0-9][a-z0-9_-]{0,79})/iu;
+const SECOND_WORD_SEGMENT = /^ ([^\s([{"'“”‘’（）【】《》「」『』、，。；：！？.,!?;:\]})]{1,40})/u;
+
 const LIVE_ELIGIBLE_SQL = `i.status IN ('online','idle','busy')
+  AND NULLIF(i.presentation_json->>'offlineReason', '') IS NULL
   AND r.status IN ('starting','running')
   AND r.metadata_json->'stopRequest' IS NULL
   AND r.metadata_json->'executionCancellation' IS NULL
@@ -56,8 +63,50 @@ const RESTING_ELIGIBLE_SQL = `i.status = 'offline'
     WHERE s.run_id = r.run_id AND s.state = 'pending'
   )`;
 
+/**
+ * Ranks live-eligible Instances in one Channel using a single `LEFT JOIN LATERAL`
+ * keyed by `e.run_id = i.run_id` so PostgreSQL uses the existing
+ * `UNIQUE (run_id, execution_id, source_message_id)` index on
+ * `data.agent_message_executions` without scanning unrelated Channel history.
+ */
+const LIVE_WORK_TARGET_CANDIDATE_SQL = `WITH live_candidates AS (
+  SELECT i.instance_id,
+    i.updated_at,
+    i.channel_instance_id,
+    (i.status IN ('online','idle')
+      AND NOT COALESCE(exec_stats.has_active_exec, FALSE)) AS is_idle,
+    exec_stats.last_completed_ms,
+    exec_stats.last_exec_updated_ms
+  FROM data.instances i
+  JOIN data.runs r ON r.run_id = i.run_id AND r.channel_id = i.channel_id
+  LEFT JOIN LATERAL (
+    SELECT
+      BOOL_OR(e.state IN ('accepted','running')) AS has_active_exec,
+      MAX(e.finished_at_millis) FILTER (WHERE e.state = 'completed') AS last_completed_ms,
+      MAX(e.updated_at_millis) AS last_exec_updated_ms
+    FROM data.agent_message_executions e
+    WHERE e.run_id = i.run_id
+  ) exec_stats ON TRUE
+ WHERE i.channel_id = $1
+   AND (${LIVE_ELIGIBLE_SQL})
+)
+SELECT instance_id
+  FROM live_candidates
+ ORDER BY
+   CASE
+     WHEN is_idle AND last_completed_ms IS NOT NULL THEN 0
+     WHEN is_idle THEN 1
+     ELSE 2
+   END ASC,
+   CASE
+     WHEN is_idle AND last_completed_ms IS NOT NULL THEN last_completed_ms
+     ELSE COALESCE(last_exec_updated_ms, floor(extract(epoch from updated_at) * 1000)::bigint)
+   END DESC,
+   updated_at DESC,
+   channel_instance_id DESC
+ LIMIT 1`;
+
 interface MentionNameRow extends QueryResultRow {
-  kind: string;
   name: string | null;
   handle: string | null;
 }
@@ -79,57 +128,120 @@ interface CandidateRow extends QueryResultRow {
 }
 
 /**
- * Classifies bare `@name` operational mentions in `body` against the Channel's
- * readable Humans and active/resting Agents. An explicit `@name:N` or broadcast
- * (`@all`) is already handled before this resolver runs.
+ * Pure scanner that extracts at most {@link MAX_BARE_MENTION_CANDIDATE_TOKENS}
+ * canonical bare `@name` candidate tokens from operational (non-quoted,
+ * non-code) positions in `body`. Used to push `= ANY($n::text[])` filters into
+ * PostgreSQL instead of scanning the Space's entire member directory.
+ */
+function extractBareMentionCandidateTokens(
+  body: string,
+  maxTokens = MAX_BARE_MENTION_CANDIDATE_TOKENS,
+): string[] {
+  if (!body || !/[@＠]/u.test(body) || utf8ByteLength(body) > 64 * 1024) return [];
+  const rawSpans: Array<{ start: number; end: number; first: string; second?: string }> = [];
+  for (let index = 0; index < body.length; index += 1) {
+    if (!isMentionAddressStart(body, index)) continue;
+    const afterAt = body.slice(index + 1);
+    const firstMatch = BARE_TOKEN_SEGMENT.exec(afterAt);
+    if (!firstMatch) continue;
+    const first = firstMatch[1]!;
+    const afterFirst = afterAt.slice(first.length);
+    // Skip exact `@name:1` instance mentions (handled before default target selection).
+    if (/^[:：]\d/u.test(afterFirst)) continue;
+    const secondMatch = SECOND_WORD_SEGMENT.exec(afterFirst);
+    rawSpans.push({
+      start: index,
+      end: index + 1 + first.length,
+      first,
+      ...(secondMatch ? { second: `${first} ${secondMatch[1]!}` } : {}),
+    });
+  }
+  if (rawSpans.length === 0) return [];
+  const operational = filterOperationalMentions(body, rawSpans);
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string): boolean => {
+    const token = canonicalMentionToken(raw);
+    if (!token || seen.has(token)) return tokens.length < maxTokens;
+    seen.add(token);
+    tokens.push(token);
+    return tokens.length < maxTokens;
+  };
+  for (const span of operational) {
+    if (!add(span.first)) break;
+    const asciiPrefix = ASCII_PREFIX_TOKEN.exec(span.first)?.[1];
+    if (asciiPrefix && asciiPrefix.length < span.first.length && !add(asciiPrefix)) break;
+    if (span.second && !add(span.second)) break;
+  }
+  return tokens;
+}
+
+function hasOperationalBareMatch(body: string, rows: readonly MentionNameRow[]): boolean {
+  const names: string[] = [];
+  for (const row of rows) {
+    if (row.name) names.push(row.name);
+    if (row.handle) names.push(row.handle);
+  }
+  const tokens = mentionAddressTokens(names);
+  if (tokens.length === 0) return false;
+  for (const match of filterOperationalMentions(body, scanMentionAddresses(body, tokens))) {
+    if (/^[:：]\d/u.test(body.slice(match.start + 1 + match.token.length))) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Classifies bare `@name` operational mentions in `body` using two independent
+ * `= ANY(...)` queries (Agents first, Humans second) so large Space membership
+ * can never truncate or crowd out Agent registrations.
  */
 async function classifyBareMentions(
   transaction: DatabaseTransaction,
   input: Pick<MessageWorkTargetInput, "spaceId" | "channelId" | "body">,
 ): Promise<"agent" | "human" | "none"> {
-  if (!/[@＠]/u.test(input.body) || utf8ByteLength(input.body) > 64 * 1024) return "none";
-  const rows = await transaction.query<MentionNameRow>({
-    name: "message_work_target_mention_names_v1",
-    text: `SELECT 'user'::text AS kind,
-        COALESCE(NULLIF(h.name,''), m.display_name, '') AS name, h.handle
+  const candidates = extractBareMentionCandidateTokens(input.body);
+  if (candidates.length === 0) return "none";
+
+  const agentRows = await transaction.query<MentionNameRow>({
+    name: "message_work_target_agent_mentions_v2",
+    text: `SELECT COALESCE(NULLIF(registration.display_name,''), registration.harness) AS name,
+        registration.harness AS handle
+      FROM data.space_agent_registrations registration
+     WHERE registration.space_id = $1
+       AND (
+         lower(btrim(registration.display_name)) = ANY($2::text[])
+         OR lower(btrim(registration.harness)) = ANY($2::text[])
+       )
+     LIMIT 64`,
+    values: [input.spaceId, candidates],
+    maxRows: 64,
+  });
+  if (hasOperationalBareMatch(input.body, agentRows)) return "agent";
+
+  const humanRows = await transaction.query<MentionNameRow>({
+    name: "message_work_target_human_mentions_v2",
+    text: `SELECT COALESCE(NULLIF(h.name,''), m.display_name, '') AS name,
+        h.handle
       FROM data.channels c
       JOIN data.space_members m ON m.space_id = c.space_id
       LEFT JOIN control.auth_users h ON h.id = m.user_id
      WHERE c.space_id = $1 AND c.channel_id = $2
+       AND (
+         lower(btrim(COALESCE(NULLIF(h.name,''), m.display_name, ''))) = ANY($3::text[])
+         OR lower(btrim(COALESCE(h.handle, ''))) = ANY($3::text[])
+       )
        AND ${channelCapabilityPredicate({
          capability: "message_content_read",
          channelAlias: "c",
          principalKindSql: "'user'",
          principalIdSql: "m.user_id",
        })}
-    UNION ALL
-    SELECT 'agent'::text AS kind,
-        COALESCE(NULLIF(registration.display_name,''), registration.harness) AS name,
-        registration.harness AS handle
-      FROM data.space_agent_registrations registration
-     WHERE registration.space_id = $1
-    LIMIT 2000`,
-    values: [input.spaceId, input.channelId],
-    maxRows: 2000,
+     LIMIT 64`,
+    values: [input.spaceId, input.channelId, candidates],
+    maxRows: 64,
   });
-  const agentTokens = new Set<string>();
-  const humanTokens = new Set<string>();
-  for (const row of rows) {
-    const bucket = row.kind === "agent" ? agentTokens : humanTokens;
-    for (const raw of [row.name, row.handle]) {
-      const token = canonicalMentionToken(raw ?? "");
-      if (token) bucket.add(token);
-    }
-  }
-  const tokens = mentionAddressTokens([...agentTokens, ...humanTokens]);
-  if (tokens.length === 0) return "none";
-  let hasHuman = false;
-  for (const match of filterOperationalMentions(input.body, scanMentionAddresses(input.body, tokens))) {
-    if (/^[:：]\d/u.test(input.body.slice(match.start + 1 + match.token.length))) continue;
-    if (agentTokens.has(match.token)) return "agent";
-    if (humanTokens.has(match.token)) hasHuman = true;
-  }
-  return hasHuman ? "human" : "none";
+  return hasOperationalBareMatch(input.body, humanRows) ? "human" : "none";
 }
 
 /**
@@ -197,47 +309,8 @@ export async function resolveMessageWorkTarget(
   // recently completed turn first, then idle without completed turns, then
   // most recently active busy Instance.
   const live = (await transaction.query<CandidateRow>({
-    name: "message_work_target_live_candidate_v1",
-    text: `WITH live_candidates AS (
-      SELECT i.instance_id,
-        i.updated_at,
-        i.channel_instance_id,
-        (i.status IN ('online','idle')
-          AND NOT EXISTS (
-            SELECT 1 FROM data.agent_message_executions active_exec
-            WHERE active_exec.channel_id = i.channel_id
-              AND active_exec.instance_id = i.instance_id
-              AND active_exec.state IN ('accepted','running')
-          )) AS is_idle,
-        (SELECT MAX(done_exec.finished_at_millis)
-          FROM data.agent_message_executions done_exec
-          WHERE done_exec.channel_id = i.channel_id
-            AND done_exec.instance_id = i.instance_id
-            AND done_exec.state = 'completed') AS last_completed_ms,
-        (SELECT MAX(any_exec.updated_at_millis)
-          FROM data.agent_message_executions any_exec
-          WHERE any_exec.channel_id = i.channel_id
-            AND any_exec.instance_id = i.instance_id) AS last_exec_updated_ms
-      FROM data.instances i
-      JOIN data.runs r ON r.run_id = i.run_id AND r.channel_id = i.channel_id
-     WHERE i.channel_id = $1
-       AND (${LIVE_ELIGIBLE_SQL})
-    )
-    SELECT instance_id
-      FROM live_candidates
-     ORDER BY
-       CASE
-         WHEN is_idle AND last_completed_ms IS NOT NULL THEN 0
-         WHEN is_idle THEN 1
-         ELSE 2
-       END ASC,
-       CASE
-         WHEN is_idle AND last_completed_ms IS NOT NULL THEN last_completed_ms
-         ELSE COALESCE(last_exec_updated_ms, floor(extract(epoch from updated_at) * 1000)::bigint)
-       END DESC,
-       updated_at DESC,
-       channel_instance_id DESC
-     LIMIT 1`,
+    name: "message_work_target_live_candidate_v2",
+    text: LIVE_WORK_TARGET_CANDIDATE_SQL,
     values: [input.channelId],
     maxRows: 1,
   }))[0];
