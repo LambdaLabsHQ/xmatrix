@@ -76,6 +76,9 @@ scratch/
 # reads the same file twice and trips the zero-duplicate gate.
 apps/web/src/lib/relay-v2/.xmatrix-*/
 
+# moonbit build output
+packages/core-mbt/mbt/_build/
+
 # local scratch build dirs
 packages/cli-rs/target-*/
 
