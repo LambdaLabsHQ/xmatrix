@@ -471,13 +471,24 @@ test.describe.serial("PR visual review dual-width walkthrough", () => {
     const send = await openWorkingAgentsSpace(page, space, history, "Movable release note block:");
     for (const [idx, agent] of space.agents.entries()) {
       const inst = agent.instances[0]!;
+      const replyMessageId = `inline-caret-reply-${idx}`;
+      send({
+        type: "working_presence",
+        channelId: E2E_CHANNEL.id,
+        record: {
+          actor: { kind: "agent", id: inst.id, name: inst.label },
+          blockId: replyMessageId,
+          verb: "writing",
+          since: Date.now(),
+        },
+      });
       send({
         type: "instance_live",
         instanceId: inst.id,
         channelId: E2E_CHANNEL.id,
         seq: idx + 1,
         segmentId: `inline-caret-${idx}`,
-        replyMessageId: `inline-caret-reply-${idx}`,
+        replyMessageId,
         state: "writing",
         append: `Concurrent inline stream from ${inst.label}`,
       });
