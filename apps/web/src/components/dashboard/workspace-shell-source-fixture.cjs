@@ -89,44 +89,43 @@ function loadWorkspaceShellSource(dashboardDir = __dirname) {
   return REQUIRED_SHELL_MODULES.map((file) => map.get(file)).join("\n\n");
 }
 
-/**
- * Collect declaration nodes that define `functionName`.
- * - FunctionDeclaration named X
- * - VariableStatement / VariableDeclaration named X (const X = memo(function X...) etc.)
- * @param {ts.SourceFile} sf
- * @param {string} functionName
- * @param {boolean} nested
- * @returns {ts.Node[]}
- */
-function collectNamedDefinitions(sf, functionName, nested) {
-  /** @type {ts.Node[]} */
-  const hits = [];
+const parsedFileCache = new Map();
 
-  const considerVariable = (stmt) => {
-    if (!ts.isVariableStatement(stmt)) return;
-    for (const decl of stmt.declarationList.declarations) {
-      if (ts.isIdentifier(decl.name) && decl.name.text === functionName) {
-        hits.push(stmt);
-      }
-    }
+function indexTopLevelDefinitions(sf) {
+  const index = new Map();
+  const add = (name, stmt) => {
+    let list = index.get(name);
+    if (!list) index.set(name, (list = []));
+    list.push(stmt);
   };
-
-  if (!nested) {
-    for (const stmt of sf.statements) {
-      if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === functionName) {
-        hits.push(stmt);
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) add(stmt.name.text, stmt);
+    else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) add(decl.name.text, stmt);
       }
-      considerVariable(stmt);
     }
-    return hits;
   }
+  return index;
+}
 
+function getParsedFile(fileName, source) {
+  const cached = parsedFileCache.get(fileName);
+  if (cached && cached.source === source) return cached;
+  const scriptKind = fileName.endsWith(".ts") && !fileName.endsWith(".tsx")
+    ? ts.ScriptKind.TS
+    : ts.ScriptKind.TSX;
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, scriptKind);
+  const entry = { source, sf, topLevel: indexTopLevelDefinitions(sf) };
+  parsedFileCache.set(fileName, entry);
+  return entry;
+}
+
+function collectNestedDefinitions(sf, functionName) {
+  const hits = [];
   const visit = (node) => {
-    if (ts.isFunctionDeclaration(node) && node.name?.text === functionName) {
-      hits.push(node);
-    }
+    if (ts.isFunctionDeclaration(node) && node.name?.text === functionName) hits.push(node);
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === functionName) {
-      // Prefer the enclosing VariableStatement when present.
       const parent = node.parent?.parent;
       hits.push(parent && ts.isVariableStatement(parent) ? parent : node);
     }
@@ -136,31 +135,11 @@ function collectNamedDefinitions(sf, functionName, nested) {
   return hits;
 }
 
-/**
- * Extract a unique named definition from one owning module via TS AST.
- * Handles function declarations, const/memo components, prop destructuring,
- * return type annotations, and async.
- * Default: top-level SourceFile.statements only (owning-module contract).
- * Nested declarations require explicit allowNested:true (no silent fallback).
- * @param {string} source
- * @param {string} functionName
- * @param {{ fileName?: string, allowNested?: boolean }} [options]
- */
 function extractFunctionSource(source, functionName, options = {}) {
   const fileName = options.fileName || "module.tsx";
   const allowNested = options.allowNested === true;
-  const scriptKind = fileName.endsWith(".ts") && !fileName.endsWith(".tsx")
-    ? ts.ScriptKind.TS
-    : ts.ScriptKind.TSX;
-  const sf = ts.createSourceFile(
-    fileName,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    scriptKind,
-  );
-
-  const hits = collectNamedDefinitions(sf, functionName, allowNested);
+  const { sf, topLevel } = getParsedFile(fileName, source);
+  const hits = allowNested ? collectNestedDefinitions(sf, functionName) : (topLevel.get(functionName) ?? []);
   if (hits.length === 0) {
     throw new Error(
       `function ${functionName} not found in ${fileName}` +
@@ -168,9 +147,7 @@ function extractFunctionSource(source, functionName, options = {}) {
     );
   }
   if (hits.length > 1) {
-    throw new Error(
-      `function ${functionName} is not unique in ${fileName} (${hits.length} declarations)`,
-    );
+    throw new Error(`function ${functionName} is not unique in ${fileName} (${hits.length} declarations)`);
   }
   const node = hits[0];
   return source.slice(node.getStart(sf), node.getEnd());

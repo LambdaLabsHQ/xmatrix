@@ -127,26 +127,73 @@ async function jsonResponse(
   return payload;
 }
 
-/**
- * Replays a control hop through a transient failure — a Hub restart, a brief
- * database outage — under the shared retry policy. Safe because every attempt
- * carries the same `requestId`, which the Hub treats as one command; bounded
- * by the hop's own deadline as well as the policy.
- */
-async function replayTransient<T>(attempt: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+type RetryDelayFn = (failures: number, error: unknown) => number;
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return signal?.aborted ? Promise.reject(signal.reason) : Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const wake = () => { clearTimeout(timer); reject(signal?.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", wake); resolve(); }, ms);
+    signal?.addEventListener("abort", wake, { once: true });
+  });
+}
+
+async function retryTransient<T>(
+  attempt: () => Promise<T>,
+  shouldRetry: (failures: number, error: unknown) => boolean,
+  retryDelayMs: RetryDelayFn = xmatrixRetryDelayMs,
+  signal?: AbortSignal,
+): Promise<T> {
   for (let failures = 0; ; failures += 1) {
     try {
       return await attempt();
     } catch (error) {
-      if (signal?.aborted || !shouldRetryXMatrixQuery(failures, error)) throw error;
-      await new Promise<void>((resolve, reject) => {
-        const wake = () => { clearTimeout(timer); reject(signal?.reason); };
-        const timer = setTimeout(() => { signal?.removeEventListener("abort", wake); resolve(); },
-          xmatrixRetryDelayMs(failures, error));
-        signal?.addEventListener("abort", wake, { once: true });
-      });
+      if (signal?.aborted || !shouldRetry(failures, error)) throw error;
+      await sleepAbortable(retryDelayMs(failures, error), signal);
     }
   }
+}
+
+async function withControlDeadline<T>(
+  deadlineMs: number,
+  what: string,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const deadline = deadlineSignal(deadlineMs);
+  try {
+    return await run(deadline.signal);
+  } catch (error) {
+    throw deadlineError(error, what);
+  } finally {
+    deadline.done();
+  }
+}
+
+async function replayControlJson(input: {
+  path: string;
+  token: string;
+  body?: string;
+  fallback: string;
+  what: string;
+  deadlineMs: number;
+  retryDelayMs?: RetryDelayFn;
+}): Promise<Record<string, unknown>> {
+  return withControlDeadline(input.deadlineMs, input.what, (signal) =>
+    retryTransient(async () => jsonResponse(
+      await xmatrixRawResponse(webProxyPath(input.path), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${input.token}`,
+          ...(input.body ? { "content-type": "application/json" } : {}),
+        },
+        ...(input.body ? { body: input.body } : {}),
+        cache: "no-store",
+        signal,
+      }),
+      input.fallback,
+      signal,
+    ), shouldRetryXMatrixQuery, input.retryDelayMs, signal),
+  );
 }
 
 export async function sha256Blob(
@@ -180,6 +227,8 @@ export async function prepareMessageAttachmentUpload(input: {
   controlDeadlineMs?: number;
   /** Overridden by tests; defaults to `UPLOAD_STALL_DEADLINE_MS`. */
   stallDeadlineMs?: number;
+  /** Overridden by tests; defaults to `xmatrixRetryDelayMs`. */
+  retryDelayMs?: RetryDelayFn;
 }): Promise<PreparedMessageAttachmentUpload> {
   const contentHash = await sha256Blob(input.file, (progress) => {
     input.onProgress?.(Math.max(1, Math.min(8, Math.round(progress * 0.08))));
@@ -187,50 +236,31 @@ export async function prepareMessageAttachmentUpload(input: {
   const intentId = randomId();
   const paths = relayV2BlobUploadPaths(intentId, input.visibilityScopeId);
   let partBytes: number | undefined;
-  const intentDeadline = deadlineSignal(input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS);
-  try {
-    // The deadline has to stay armed across reading the body, not just until
-    // headers arrive: a response whose JSON never finishes streaming is the
-    // same permanent hang as one that never answers at all.
-    const intentBody = JSON.stringify({
-      requestId: randomId(),
-      intentId,
-      visibilityScopeId: input.visibilityScopeId,
-      contentHash,
-      encodedSize: input.file.size,
-      expiresAt: new Date(Date.now() + UPLOAD_INTENT_TTL_MS).toISOString(),
-    });
-    const admitted = await replayTransient(async () => jsonResponse(
-      await xmatrixRawResponse(webProxyPath(RELAY_V2_BLOB_UPLOAD_INTENT_PATH), {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${input.token}`,
-          "content-type": "application/json",
-        },
-        body: intentBody,
-        cache: "no-store",
-        signal: intentDeadline.signal,
-      }),
-      "Failed to create attachment upload",
-      intentDeadline.signal,
-    ), intentDeadline.signal);
-    const upload = (admitted.upload && typeof admitted.upload === "object" ? admitted.upload : {}) as {
-      finalPath?: unknown; partBytes?: unknown;
-    };
-    // The Hub selects the owning scoped authority. Accept only the exact path
-    // implied by this request, so a malformed response cannot redirect the
-    // authenticated upload to another Hub route or visibility scope.
-    if (upload.finalPath !== paths.single) {
-      throw new Error("Attachment upload authority returned an invalid path");
-    }
-    // The largest body the Hub takes in one request; a larger file goes in parts of it.
-    if (Number.isSafeInteger(upload.partBytes) && (upload.partBytes as number) > 0) {
-      partBytes = upload.partBytes as number;
-    }
-  } catch (error) {
-    throw deadlineError(error, "Creating the attachment upload");
-  } finally {
-    intentDeadline.done();
+  const intentBody = JSON.stringify({
+    requestId: randomId(),
+    intentId,
+    visibilityScopeId: input.visibilityScopeId,
+    contentHash,
+    encodedSize: input.file.size,
+    expiresAt: new Date(Date.now() + UPLOAD_INTENT_TTL_MS).toISOString(),
+  });
+  const admitted = await replayControlJson({
+    path: RELAY_V2_BLOB_UPLOAD_INTENT_PATH,
+    token: input.token,
+    body: intentBody,
+    fallback: "Failed to create attachment upload",
+    what: "Creating the attachment upload",
+    deadlineMs: input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS,
+    retryDelayMs: input.retryDelayMs,
+  });
+  const upload = (admitted.upload && typeof admitted.upload === "object" ? admitted.upload : {}) as {
+    finalPath?: unknown; partBytes?: unknown;
+  };
+  if (upload.finalPath !== paths.single) {
+    throw new Error("Attachment upload authority returned an invalid path");
+  }
+  if (Number.isSafeInteger(upload.partBytes) && (upload.partBytes as number) > 0) {
+    partBytes = upload.partBytes as number;
   }
 
   /** One PUT of `body`, which starts `offset` bytes into the file, for progress. */
@@ -355,29 +385,6 @@ export async function prepareMessageAttachmentUpload(input: {
   };
 }
 
-/** A JSON control hop of a multipart upload, under its own deadline and replayed when transient. */
-async function multipartControl(
-  token: string, path: string, what: string, deadlineMs: number,
-): Promise<Record<string, unknown>> {
-  const deadline = deadlineSignal(deadlineMs);
-  try {
-    return await replayTransient(async () => jsonResponse(
-      await xmatrixRawResponse(webProxyPath(path), {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-        signal: deadline.signal,
-      }),
-      `Failed to ${what}`,
-      deadline.signal,
-    ), deadline.signal);
-  } catch (error) {
-    throw deadlineError(error, what.charAt(0).toUpperCase() + what.slice(1));
-  } finally {
-    deadline.done();
-  }
-}
-
 /**
  * Sends a file larger than one request in parts, from wherever the Hub says
  * the upload stands: a part it already holds is not sent again, and a part
@@ -390,10 +397,18 @@ async function uploadInParts(input: {
   paths: ReturnType<typeof relayV2BlobUploadPaths>;
   partBytes: number;
   controlDeadlineMs?: number;
+  retryDelayMs?: RetryDelayFn;
   send: (path: string, body: Blob, offset: number) => Promise<void>;
 }): Promise<void> {
   const controlMs = input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS;
-  const status = await multipartControl(input.token, input.paths.multipart, "start the attachment upload", controlMs);
+  const status = await replayControlJson({
+    path: input.paths.multipart,
+    token: input.token,
+    fallback: "Failed to start the attachment upload",
+    what: "Start the attachment upload",
+    deadlineMs: controlMs,
+    retryDelayMs: input.retryDelayMs,
+  });
   if (status.complete === true) return;
   const partBytes = status.partBytes;
   if (partBytes !== input.partBytes || status.partCount !== relayV2BlobPartCount(input.file.size, partBytes) ||
@@ -404,18 +419,20 @@ async function uploadInParts(input: {
   for (let part = (status.uploadedParts as number) + 1; part <= partCount; part += 1) {
     const offset = (part - 1) * partBytes;
     const body = input.file.slice(offset, Math.min(input.file.size, offset + partBytes));
-    for (let failures = 0; ; failures += 1) {
-      try {
-        await input.send(input.paths.part(part), body, offset);
-        break;
-      } catch (error) {
-        if (failures + 1 >= PART_ATTEMPTS || !isTransientFailure(error)) throw error;
-        await new Promise((resolve) => setTimeout(resolve, xmatrixRetryDelayMs(failures, error)));
-      }
-    }
+    await retryTransient(
+      () => input.send(input.paths.part(part), body, offset),
+      (failures, error) => failures + 1 < PART_ATTEMPTS && isTransientFailure(error),
+      input.retryDelayMs,
+    );
   }
-  await multipartControl(input.token, input.paths.complete, "finish the attachment upload",
-    Math.max(controlMs, MULTIPART_COMPLETE_DEADLINE_MS));
+  await replayControlJson({
+    path: input.paths.complete,
+    token: input.token,
+    fallback: "Failed to finish the attachment upload",
+    what: "Finish the attachment upload",
+    deadlineMs: Math.max(controlMs, MULTIPART_COMPLETE_DEADLINE_MS),
+    retryDelayMs: input.retryDelayMs,
+  });
 }
 
 export async function commitMessageAttachmentRefs(input: {
@@ -429,12 +446,14 @@ export async function commitMessageAttachmentRefs(input: {
   attachments: readonly PreparedMessageAttachmentUpload[];
   /** Overridden by tests; defaults to `UPLOAD_CONTROL_DEADLINE_MS`. */
   controlDeadlineMs?: number;
+  /** Overridden by tests; defaults to `xmatrixRetryDelayMs`. */
+  retryDelayMs?: RetryDelayFn;
 }): Promise<MessageAttachmentBinding[]> {
   const committed = await Promise.all(input.attachments.map(async (attachment) => {
     const { refId } = await commitBlobRef({
       token: input.token, intentId: attachment.intentId, refId: attachment.attachmentId,
       ownerKind: "message_attachment", ownerId: input.messageId, visibilityScopeId: input.visibilityScopeId,
-      controlDeadlineMs: input.controlDeadlineMs,
+      controlDeadlineMs: input.controlDeadlineMs, retryDelayMs: input.retryDelayMs,
     });
     // The owner already holds these bytes under one ref. Keep that id; a second
     // slot with the same bytes is the same attachment.
@@ -457,38 +476,26 @@ export async function commitBlobRef(input: {
   ownerId: string;
   visibilityScopeId: string;
   controlDeadlineMs?: number;
+  retryDelayMs?: RetryDelayFn;
 }): Promise<{ refId: string }> {
-  const deadline = deadlineSignal(input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS);
-  try {
-    // Armed across the body read too — see the intent hop above.
-    const body = JSON.stringify({
-      requestId: randomId(),
-      intentId: input.intentId,
-      refId: input.refId,
-      ownerKind: input.ownerKind,
-      ownerId: input.ownerId,
-      visibilityScopeId: input.visibilityScopeId,
-    });
-    const committed = await replayTransient(async () => jsonResponse(
-      await xmatrixRawResponse(webProxyPath(RELAY_V2_BLOB_REF_PATH), {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${input.token}`,
-          "content-type": "application/json",
-        },
-        body,
-        cache: "no-store",
-        signal: deadline.signal,
-      }),
-      "Failed to commit attachment",
-      deadline.signal,
-    ), deadline.signal);
-    const refId = typeof committed.refId === "string" && committed.refId.length > 0
-      ? committed.refId : input.refId;
-    return { refId };
-  } catch (error) {
-    throw deadlineError(error, "Committing the attachment");
-  } finally {
-    deadline.done();
-  }
+  const body = JSON.stringify({
+    requestId: randomId(),
+    intentId: input.intentId,
+    refId: input.refId,
+    ownerKind: input.ownerKind,
+    ownerId: input.ownerId,
+    visibilityScopeId: input.visibilityScopeId,
+  });
+  const committed = await replayControlJson({
+    path: RELAY_V2_BLOB_REF_PATH,
+    token: input.token,
+    body,
+    fallback: "Failed to commit attachment",
+    what: "Committing the attachment",
+    deadlineMs: input.controlDeadlineMs ?? UPLOAD_CONTROL_DEADLINE_MS,
+    retryDelayMs: input.retryDelayMs,
+  });
+  const refId = typeof committed.refId === "string" && committed.refId.length > 0
+    ? committed.refId : input.refId;
+  return { refId };
 }

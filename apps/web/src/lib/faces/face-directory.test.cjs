@@ -33,7 +33,8 @@ global.window = {
   },
 };
 
-const { FaceDirectory } = require("./face-directory.ts");
+const { createFaceDirectory } = require("./face-directory.ts");
+const newDirectory = () => createFaceDirectory({ saveDelayMs: 0 });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 test.beforeEach(() => {
@@ -44,7 +45,7 @@ test.beforeEach(() => {
 });
 
 test("the faces one render asks for are read together, once, in the reader's Space", async () => {
-  const directory = new FaceDirectory();
+  const directory = newDirectory();
   let changes = 0;
   directory.subscribe(() => changes++);
   directory.want("user:ada", "space-1", "token");
@@ -61,7 +62,7 @@ test("the faces one render asks for are read together, once, in the reader's Spa
 });
 
 test("a person without a picture is known to have none; a failed read keeps what was known and is tried again", async () => {
-  const directory = new FaceDirectory();
+  const directory = newDirectory();
   directory.want("user:bob", "space-1", "token");
   await settle();
   assert.deepEqual(directory.get("user:bob"), { imageUrl: null, at: directory.get("user:bob").at });
@@ -76,12 +77,12 @@ test("a person without a picture is known to have none; a failed read keeps what
 });
 
 test("what was read survives a reload, and the reader's own new picture shows at once", async () => {
-  const first = new FaceDirectory();
+  const first = newDirectory();
   first.want("user:ada", "space-1", "token");
   await settle();
   first.set("user:me", "https://hub.example/api/avatars/me/2.png");
-  await new Promise((resolve) => setTimeout(resolve, 1_100));
-  const reloaded = new FaceDirectory();
+  await settle();
+  const reloaded = newDirectory();
   assert.equal(reloaded.get("user:ada").imageUrl, faces["user:ada"]);
   assert.equal(reloaded.get("user:me").imageUrl, "https://hub.example/api/avatars/me/2.png");
   reloaded.want("user:ada", "space-1", "token");
@@ -90,21 +91,21 @@ test("what was read survives a reload, and the reader's own new picture shows at
 });
 
 test("more faces than one read carries are read in several", async () => {
-  const directory = new FaceDirectory();
+  const directory = newDirectory();
   for (let index = 0; index < 120; index++) directory.want(`user:u${index}`, "space-1", "token");
   await settle();
   assert.deepEqual(reads.map((read) => read.users.length), [50, 50, 20]);
 });
 
 test("switching accounts isolates cached faces and negative entries, and clear wipes storage on sign-out", async () => {
-  const directory = new FaceDirectory();
+  const directory = newDirectory();
   directory.setAccount("user-1");
   directory.want("user:ada", "space-1", "token-1");
   directory.want("user:private", "space-1", "token-1");
   await settle();
   assert.equal(directory.get("user:ada").imageUrl, faces["user:ada"]);
   assert.equal(directory.get("user:private").imageUrl, null);
-  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  await settle();
 
   // Switching to user-2 hides user-1's cached faces and negative cache, and reads fresh for user-2.
   faces["user:private"] = "https://hub.example/api/avatars/private/1.png";
@@ -116,7 +117,7 @@ test("switching accounts isolates cached faces and negative entries, and clear w
   assert.equal(directory.get("user:private").imageUrl, "https://hub.example/api/avatars/private/1.png");
 
   // Sign-out clears in-memory and persisted storage for the active account.
-  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  await settle();
   assert.equal(stored.has("xmatrix.faces.v1:user-2"), true);
   directory.clear();
   assert.equal(directory.get("user:private"), undefined);
