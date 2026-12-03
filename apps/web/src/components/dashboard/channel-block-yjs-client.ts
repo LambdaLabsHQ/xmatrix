@@ -166,6 +166,9 @@ export class ChannelBlockYjsSession {
 
   private destroyed = false;
   private draining = false;
+  private composing = false;
+  private pendingLocalUpdates: Uint8Array[] = [];
+  private deferredSyncReplyOnSettle = false;
   private drainTimer: ReturnType<typeof setTimeout> | undefined;
   private hasSyncedOnce = false;
   private readonly heartbeatSockets = new WeakSet<SocketTransport>();
@@ -235,14 +238,34 @@ export class ChannelBlockYjsSession {
   }
 
   /**
+   * Pauses outbound Yjs `SYNC` frames while the browser IME is mid-composition so
+   * uncommitted pre-edit pinyin/kana never reaches Hub or other peers. On settle
+   * (`composing = false`), collapses all buffered mutations via `Y.mergeUpdates`
+   * into one atomic update containing only the final committed text.
+   */
+  setComposing(composing: boolean): void {
+    if (this.destroyed || this.draining) return;
+    if (composing) {
+      this.composing = true;
+      return;
+    }
+    if (!this.composing && this.pendingLocalUpdates.length === 0 && !this.deferredSyncReplyOnSettle) {
+      return;
+    }
+    this.composing = false;
+    this.flushPendingLocalUpdates();
+  }
+
+  /**
    * Sends a `CHANNEL_BLOCK_YJS_MSG_FLUSH` command to persist the current `Y.Doc` state
    * on the Hub and optionally wake `@mentioned` Agents. Returns `false` when the CRDT
-   * session is not active/open so callers can fall back if needed.
+   * session is not active/open or while IME composition is in progress.
    */
   flush(payload: ChannelBlockYjsFlushPayload): boolean {
-    if (this.destroyed || this.fallback || !this.synced) return false;
+    if (this.destroyed || this.fallback || !this.synced || this.composing) return false;
     const socket = this.connection.current;
     if (!isSocketOpen(socket)) return false;
+    this.flushPendingLocalUpdates();
     socket.send(encodeChannelBlockFlush(payload));
     return true;
   }
@@ -257,6 +280,9 @@ export class ChannelBlockYjsSession {
     if (options?.drainFlush && isSocketOpen(this.connection.current) && !this.fallback && this.synced) {
       if (this.draining) return;
       this.draining = true;
+      this.composing = false;
+      this.pendingLocalUpdates = [];
+      this.deferredSyncReplyOnSettle = false;
       this.listeners.clear();
       this.doc.off("update", this.handleLocalDocUpdate);
       awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
@@ -269,8 +295,29 @@ export class ChannelBlockYjsSession {
 
   private readonly handleLocalDocUpdate = (update: Uint8Array, origin: unknown): void => {
     if (origin === this || this.destroyed || this.draining) return;
+    if (this.composing) {
+      this.pendingLocalUpdates.push(update);
+      return;
+    }
     this.sendBinary(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
   };
+
+  private flushPendingLocalUpdates(): void {
+    if (this.destroyed || this.draining || this.composing) return;
+    if (this.deferredSyncReplyOnSettle) {
+      this.deferredSyncReplyOnSettle = false;
+      this.pendingLocalUpdates = [];
+      this.sendBinary(
+        encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(this.doc))),
+      );
+      return;
+    }
+    if (this.pendingLocalUpdates.length === 0) return;
+    const updates = this.pendingLocalUpdates;
+    this.pendingLocalUpdates = [];
+    const merged = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    this.sendBinary(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, merged)));
+  }
 
   private readonly handleLocalAwarenessUpdate = (
     changes: { added: number[]; updated: number[]; removed: number[] },
@@ -351,7 +398,13 @@ export class ChannelBlockYjsSession {
     if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
       if (this.draining) return;
       const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
-      if (reply) this.sendBinary(reply);
+      if (reply) {
+        if (this.composing) {
+          this.deferredSyncReplyOnSettle = true;
+        } else {
+          this.sendBinary(reply);
+        }
+      }
       if (syncKind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
         this.synced = true;
         this.hasSyncedOnce = true;
@@ -393,6 +446,9 @@ export class ChannelBlockYjsSession {
     if (this.destroyed) return;
     this.destroyed = true;
     this.draining = false;
+    this.composing = false;
+    this.pendingLocalUpdates = [];
+    this.deferredSyncReplyOnSettle = false;
     if (this.drainTimer !== undefined) {
       clearTimeout(this.drainTimer);
       this.drainTimer = undefined;

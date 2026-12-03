@@ -362,3 +362,101 @@ test("createChannelBlockLocalUndoManager reverts ONLY local collaborator A's edi
   docB.destroy();
   seed.destroy();
 });
+
+test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends one merged update on settle", async () => {
+  const serverDoc = new Y.Doc();
+  const serverFrag = serverDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  prosemirrorToYXmlFragment(markdownToPageDoc("不是命令"), serverFrag);
+
+  const socket = createFakeSocket();
+  const session = new ChannelBlockYjsSession({
+    channelId: "ch-1",
+    blockId: "blk-ime",
+    token: "tok",
+    user: { id: "u1", name: "Daniel", color: "#2563eb" },
+    requestTicket: async () => ({
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-ime`,
+      socketPath: "/ws/channels/ch-1/blocks/blk-ime/yjs",
+      canEdit: true,
+      entityVersion: 1,
+      fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+      heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+    }),
+    createSocket: () => socket,
+  });
+
+  const applyClientSyncToServer = (frame) => {
+    const dec = decoding.createDecoder(frame);
+    assert.equal(decoding.readVarUint(dec), CHANNEL_BLOCK_YJS_MSG_SYNC);
+    const reply = encoding.createEncoder();
+    encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
+    return encoding.length(reply) > 1 ? encoding.toUint8Array(reply) : null;
+  };
+
+  try {
+    session.start();
+    await flushMicrotasks();
+    socket.open();
+    const step2 = applyClientSyncToServer(socket.sent[0]);
+    assert.ok(step2);
+    socket.receiveBinary(step2);
+    assert.equal(session.synced, true);
+    assert.equal(fragmentToMarkdown(session.fragment), "不是命令");
+
+    // 1) Fast path: pre-edit pinyin ("s" -> "shi") is buffered locally and collapsed on settle via Y.mergeUpdates.
+    const sentBeforeFirst = socket.sent.length;
+    session.setComposing(true);
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "s");
+    }, ySyncPluginKey);
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "hi");
+    }, ySyncPluginKey);
+    assert.equal(socket.sent.length, sentBeforeFirst, "must not transmit pre-edit pinyin frames");
+    assert.equal(session.flush({ notifyAgents: true, reason: "pause" }), false, "must refuse FLUSH mid-IME");
+
+    // User selects candidate "式", replacing "shi".
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.delete(text.length - 3, 3);
+      text.insert(text.length, "式");
+    }, ySyncPluginKey);
+    assert.equal(socket.sent.length, sentBeforeFirst, "still silent until composition settles");
+    assert.equal(fragmentToMarkdown(serverFrag), "不是命令", "Hub never receives uncommitted pinyin");
+
+    session.setComposing(false);
+    assert.equal(socket.sent.length, sentBeforeFirst + 1, "emits one merged SYNC frame on settle");
+    applyClientSyncToServer(socket.sent[sentBeforeFirst]);
+    assert.equal(fragmentToMarkdown(serverFrag), "不是命令式");
+
+    // 2) Reconnect SyncStep1 arriving mid-composition must also wait until settle before replying.
+    const sentBeforeSecond = socket.sent.length;
+    session.setComposing(true);
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.insert(text.length, "ma");
+    }, ySyncPluginKey);
+    const serverStep1 = encoding.createEncoder();
+    encoding.writeVarUint(serverStep1, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeSyncStep1(serverStep1, serverDoc);
+    socket.receiveBinary(encoding.toUint8Array(serverStep1));
+    assert.equal(socket.sent.length, sentBeforeSecond, "SyncStep1 reply defers while composing");
+
+    session.doc.transact(() => {
+      const text = session.fragment.get(0).get(0);
+      text.delete(text.length - 2, 2);
+      text.insert(text.length, "吗");
+    }, ySyncPluginKey);
+    session.setComposing(false);
+    assert.equal(socket.sent.length, sentBeforeSecond + 1);
+    applyClientSyncToServer(socket.sent[sentBeforeSecond]);
+    assert.equal(fragmentToMarkdown(serverFrag), "不是命令式吗");
+    assert.equal(session.flush({ notifyAgents: true, reason: "pause" }), true);
+  } finally {
+    session.destroy();
+    serverDoc.destroy();
+  }
+});
