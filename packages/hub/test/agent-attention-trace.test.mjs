@@ -29,6 +29,38 @@ function createLiveTracker() {
   return { delivered, live };
 }
 
+function makeAgentSocket(agentName, ordinal, instanceId, instanceStatus = "idle") {
+  return new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName,
+      agentId: `agent:owner-1:${agentName}`,
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: `run-${instanceId}`,
+      executionKey: `exec-${instanceId}`,
+      machineId: "m-1",
+    },
+    run: { channelId: "ch-1", instanceId, channelInstanceId: ordinal, status: "running", instanceStatus },
+  }));
+}
+
+function makeCallbackAdapter(live, sockets) {
+  const noop = { async authenticate() { throw new Error("not used"); }, async execute() { return { frames: [] }; }, async focusChannel() {}, async disconnected() {} };
+  const agentTransport = new AgentInstanceRuntimeTransport(noop);
+  for (const sock of sockets) {
+    assert.equal(agentTransport.rehydrate(sock, sock.deserializeAttachment()), true);
+  }
+  return new RelayRuntimeProductCallbackAdapter(
+    { getWebSockets: () => [], acceptWebSocket() {} },
+    new HumanRuntimeTransport(noop),
+    agentTransport,
+    new MachineDaemonRuntimeTransport({ ...noop, async execute() { return {}; } }),
+    undefined,
+    live,
+  );
+}
+
 test("Trace = Attention lifecycle: reading -> thinking (inherits block) -> editing (no downgrade) -> idle resting trace -> disconnect clear", () => {
   const { delivered, live } = createLiveTracker();
   live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" }, 1_000);
@@ -184,50 +216,9 @@ test("Edited block adding @antigravity:1 wakes ONLY targeted Agent with editedBy
   const { delivered, live } = createLiveTracker();
   live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" }, Date.now());
 
-  const noopBackend = {
-    async authenticate() { throw new Error("not used"); },
-    async execute() { return { frames: [] }; },
-    async focusChannel() {},
-    async disconnected() {},
-  };
-  const agentTransport = new AgentInstanceRuntimeTransport(noopBackend);
-  const sockTarget = new AttachedSocket(agentInstanceAttachment({
-    principal: {
-      ownerUserId: "owner-1",
-      agentName: "antigravity",
-      agentId: "agent:owner-1:antigravity",
-      spaceId: "sp-1",
-      channelId: "ch-1",
-      runId: "run-ag1",
-      executionKey: "exec-ag1",
-      machineId: "m-1",
-    },
-    run: { channelId: "ch-1", instanceId: "inst-ag1", channelInstanceId: "1", status: "running", instanceStatus: "idle" },
-  }));
-  const sockBystander = new AttachedSocket(agentInstanceAttachment({
-    principal: {
-      ownerUserId: "owner-1",
-      agentName: "claude",
-      agentId: "agent:owner-1:claude",
-      spaceId: "sp-1",
-      channelId: "ch-1",
-      runId: "run-cl2",
-      executionKey: "exec-cl2",
-      machineId: "m-1",
-    },
-    run: { channelId: "ch-1", instanceId: "inst-cl2", channelInstanceId: "2", status: "running", instanceStatus: "idle" },
-  }));
-  assert.equal(agentTransport.rehydrate(sockTarget, sockTarget.deserializeAttachment()), true);
-  assert.equal(agentTransport.rehydrate(sockBystander, sockBystander.deserializeAttachment()), true);
-
-  const adapter = new RelayRuntimeProductCallbackAdapter(
-    { getWebSockets: () => [], acceptWebSocket() {} },
-    new HumanRuntimeTransport({ async authenticate() { throw new Error(); }, async focusChannel() {}, async disconnected() {} }),
-    agentTransport,
-    new MachineDaemonRuntimeTransport({ async authenticate() { throw new Error(); }, async execute() { return {}; }, async disconnected() {} }),
-    undefined,
-    live,
-  );
+  const sockTarget = makeAgentSocket("antigravity", "1", "inst-ag1");
+  const sockBystander = makeAgentSocket("claude", "2", "inst-cl2");
+  const adapter = makeCallbackAdapter(live, [sockTarget, sockBystander]);
 
   const res = adapter.deliverAgentChannelMessage({
     channelId: "ch-1",
@@ -427,50 +418,9 @@ test("Edited block wake carries interrupt/steer semantics, respects explicit att
   live.clearAgent("inst-skew", "ch-1", 11_500, { preserveRestingTrace: false });
   delivered.length = 0;
 
-  const noopBackend = {
-    async authenticate() { throw new Error("not used"); },
-    async execute() { return { frames: [] }; },
-    async focusChannel() {},
-    async disconnected() {},
-  };
-  const agentTransport = new AgentInstanceRuntimeTransport(noopBackend);
-  const sockAg1 = new AttachedSocket(agentInstanceAttachment({
-    principal: {
-      ownerUserId: "owner-1",
-      agentName: "antigravity",
-      agentId: "agent:owner-1:antigravity",
-      spaceId: "sp-1",
-      channelId: "ch-1",
-      runId: "run-ag1",
-      executionKey: "exec-ag1",
-      machineId: "m-1",
-    },
-    run: { channelId: "ch-1", instanceId: "inst-ag1", channelInstanceId: "1", status: "running", instanceStatus: "busy" },
-  }));
-  const sockAg2 = new AttachedSocket(agentInstanceAttachment({
-    principal: {
-      ownerUserId: "owner-1",
-      agentName: "antigravity",
-      agentId: "agent:owner-1:antigravity",
-      spaceId: "sp-1",
-      channelId: "ch-1",
-      runId: "run-ag2",
-      executionKey: "exec-ag2",
-      machineId: "m-1",
-    },
-    run: { channelId: "ch-1", instanceId: "inst-ag2", channelInstanceId: "2", status: "running", instanceStatus: "idle" },
-  }));
-  assert.equal(agentTransport.rehydrate(sockAg1, sockAg1.deserializeAttachment()), true);
-  assert.equal(agentTransport.rehydrate(sockAg2, sockAg2.deserializeAttachment()), true);
-
-  const adapter = new RelayRuntimeProductCallbackAdapter(
-    { getWebSockets: () => [], acceptWebSocket() {} },
-    new HumanRuntimeTransport({ async authenticate() { throw new Error(); }, async focusChannel() {}, async disconnected() {} }),
-    agentTransport,
-    new MachineDaemonRuntimeTransport({ async authenticate() { throw new Error(); }, async execute() { return {}; }, async disconnected() {} }),
-    undefined,
-    live,
-  );
+  const sockAg1 = makeAgentSocket("antigravity", "1", "inst-ag1", "busy");
+  const sockAg2 = makeAgentSocket("antigravity", "2", "inst-ag2", "idle");
+  const adapter = makeCallbackAdapter(live, [sockAg1, sockAg2]);
 
   // 1) Explicit @antigravity:1 on edit wakes busy target with interruptRequested=true and NO steerAllowed (cancels active turn).
   const targetedRes = adapter.deliverAgentChannelMessage({
@@ -530,34 +480,23 @@ test("idle->idle presence_update heartbeat never clobbers a freshly delivered re
   const { createRelayRuntimeProductAdapter } = await import("../src/runtime-transport/relay-runtime-product-adapter.ts");
   const at = new Date().toISOString();
 
-  const sockAgent = new AttachedSocket(agentInstanceAttachment({
-    principal: {
-      ownerUserId: "owner-1",
-      agentName: "antigravity",
-      agentId: "agent:owner-1:antigravity",
-      spaceId: "sp-1",
-      channelId: "ch-1",
-      runId: "run-ag2",
-      executionKey: "exec-ag2",
-      machineId: "m-1",
-    },
-    run: { channelId: "ch-1", instanceId: "inst-ag2", channelInstanceId: "2", status: "running", instanceStatus: "idle" },
-  }));
+  const sockAgent = makeAgentSocket("antigravity", "2", "inst-ag2", "idle");
+  const humanSession = {
+    user: { id: "viewer-1", email: "v@example.test", name: "Daniel" },
+    connectedAt: at,
+    lastSeenAt: at,
+    focusedChannelId: "ch-1",
+    deviceClient: "web",
+    clientVersion: "1.8.0",
+    clientProtocolVersion: 2,
+    instanceLive: true,
+    workingPresence: true,
+  };
   const sockHuman = new AttachedSocket({
-    version: 1,
     domain: "human",
+    version: 1,
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    session: {
-      user: { id: "viewer-1", email: "v@example.test", name: "Daniel" },
-      connectedAt: at,
-      lastSeenAt: at,
-      focusedChannelId: "ch-1",
-      deviceClient: "web",
-      clientVersion: "1.8.0",
-      clientProtocolVersion: 2,
-      instanceLive: true,
-      workingPresence: true,
-    },
+    session: humanSession,
   });
 
   const adapter = createRelayRuntimeProductAdapter(

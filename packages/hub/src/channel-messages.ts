@@ -294,6 +294,16 @@ function effectiveEditMentionScope(
   };
 }
 
+function instanceMatchesEditScope(
+  scopeBody: string,
+  record: EditNotifyInstanceCandidate,
+): boolean {
+  return addressesInstance(scopeBody, {
+    names: [record.agentName, record.registrationPresentation?.displayName],
+    ordinal: record.channelInstanceId,
+  });
+}
+
 function editWakesAllLiveAgents(
   edited: Record<string, unknown>,
   options?: { hasNewInstanceSummon?: boolean; previousBody?: string },
@@ -353,14 +363,9 @@ export function selectEditNotifyInstanceIds(
   if (live.length === 0) return [];
   const scope = effectiveEditMentionScope(edited, options?.previousBody);
   if (scope.hasBroadcast) return Array.from(new Set(live.map((record) => record.id)));
-  const matchesBody = (record: EditNotifyInstanceCandidate) =>
-    addressesInstance(scope.body, {
-      names: [record.agentName, record.registrationPresentation?.displayName],
-      ordinal: record.channelInstanceId,
-    });
-  const mentioned = live.filter(matchesBody).map((record) => record.id);
+  const mentioned = live.filter((record) => instanceMatchesEditScope(scope.body, record)).map((record) => record.id);
   if (mentioned.length > 0) return Array.from(new Set(mentioned));
-  if (scope.hasExact || instanceRecords.some((record) => !live.includes(record) && matchesBody(record))) {
+  if (scope.hasExact || instanceRecords.some((record) => !live.includes(record) && instanceMatchesEditScope(scope.body, record))) {
     return [];
   }
   if (options?.hasNewInstanceSummon) {
@@ -431,16 +436,13 @@ export function selectEditRestingWakePlan(
   if (scope.hasBroadcast) {
     return resting.length > 0 || instanceRecords.length === 0 ? { mode: "all" } : { mode: "none" };
   }
-  const matchesBody = (record: EditNotifyInstanceCandidate) =>
-    addressesInstance(scope.body, {
-      names: [record.agentName, record.registrationPresentation?.displayName],
-      ordinal: record.channelInstanceId,
-    });
-  const mentionedResting = Array.from(new Set(resting.filter(matchesBody).map((record) => record.id)));
+  const mentionedResting = Array.from(
+    new Set(resting.filter((record) => instanceMatchesEditScope(scope.body, record)).map((record) => record.id)),
+  );
   if (mentionedResting.length > 0) {
     return { mode: "targets", instanceIds: mentionedResting, wakeAllTargets: true };
   }
-  if (scope.hasExact || live.some(matchesBody)) {
+  if (scope.hasExact || live.some((record) => instanceMatchesEditScope(scope.body, record))) {
     return { mode: "none" };
   }
   if (options?.hasNewInstanceSummon || live.length > 0 || resting.length === 0) {
