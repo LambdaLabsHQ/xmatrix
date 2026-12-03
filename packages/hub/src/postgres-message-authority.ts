@@ -1429,6 +1429,7 @@ async function updateEditableRelayMessage<TPlan extends {
     principal: AuthorityPrincipal;
     family: string;
     access: "author" | "participant";
+    bumpContentRevision?: boolean;
     validateCandidate: (candidate: Record<string, unknown>) => void;
     plan: (bundle: ReturnType<typeof decodeRelayV2MessagePayloadBundle>) => TPlan;
   },
@@ -1496,6 +1497,7 @@ async function updateEditableRelayMessage<TPlan extends {
     expectedEntityVersion, principal: actor, editedAt, prepared: stored, access: input.access,
     // Activity/live-status blocks are status counters, never block revision history (design §2.5).
     recordBlockRevision: false,
+    ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
   });
   return {
     plan,
@@ -1527,6 +1529,9 @@ export async function postgresMessageUpdateWorkActivity(
     ...input,
     family: "work-activity-update",
     access: "author",
+    // Ephemeral in-progress checkpoints already stream live over WS; only finalizing
+    // bumps content_revision so daemon/web history caches do not full-walk on every checkpoint.
+    bumpContentRevision: input.activity.inProgress !== true,
     validateCandidate(candidate) {
       if (candidate.messageKind !== CHANNEL_ACTIVITY_MESSAGE_KIND || candidate.recalledAt) {
         throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable work activity");
