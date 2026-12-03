@@ -135,6 +135,35 @@ test("a request of an Agent reads as the request, without the Agent's copy of th
   await page.screenshot({ path: test.info().outputPath("norn-agent-request.png") });
 });
 
+test("a scheduled Instance mention shows missing execution and its own attempt's timeout", async ({ page }) => {
+  const address = "@claude:8";
+  const asked = `${address}\n\n**Request** \`request:rabcdefgh23\``;
+  const messageIds = ["norn:rabcdefgh23:0", "norn:rabcdefgh23:1"];
+  const channel = { ...CHANNEL, messageCount: 2, lastMessageSequence: 2 };
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureJson(page, "history", `**/api/xmatrix/channels/${channel.id}/history**`, { hasMore: false,
+    messages: messageIds.map((messageId, index) => ({ messageId, sequence: index + 1, channelId: channel.id,
+      sentAt: E2E_NOW, from: XMATRIX, body: `${asked}\n\nThe request is from a program.`,
+      metadata: { nornAnswerFrom: asked.length } })) });
+  await fixtureJson(page, "request", "**/api/xmatrix/spaces/*/norn-requests/rabcdefgh23", { request: {
+    ref: "rabcdefgh23", channelId: channel.id, deliveryMessageId: messageIds[1],
+    holder: "@claude", text: "Review the feedback", state: "no_reply", reply: null } });
+  await fixtureJson(page, "invocations", `**/api/xmatrix/channels/${channel.id}/agent-launches/query`, {
+    launches: [], executions: [], targets: messageIds.map(sourceMessageId => ({ id: sourceMessageId, channelId: channel.id,
+      sourceMessageId, sourceInputVersion: 1, sourceEntityVersion: 1, sourceBodyHash: "a".repeat(64),
+      sourceMention: address, targetName: "claude", channelInstanceId: "8", resolution: "resolved",
+      instanceId: `${channel.id}:8`, runId: `${channel.id}:8#7`, runStatus: "exited", createdAt: E2E_NOW })),
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+
+  const earlier = page.getByRole("button", { name: "@claude:8: Unconfirmed. Show invocation details" });
+  await earlier.click({ timeout: 20_000 });
+  await expect(page.getByRole("dialog")).toContainText("The original Run has ended. No execution was recorded for this request.");
+  const timedOut = page.getByRole("button", { name: "@claude:8: Failed. Show invocation details" });
+  await timedOut.click();
+  await expect(page.getByRole("dialog")).toContainText("The request closed without a reply.");
+});
+
 test("an Agent's answer to a request shows the request answered at once, without waiting for its next read", async ({ page }) => {
   const asked = "@claude repo:acme/app\n\n**Request** `request:rabcdefgh23`";
   const socket = await routeHumanSocket(page, () => {});

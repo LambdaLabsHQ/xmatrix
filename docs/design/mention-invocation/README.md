@@ -14,10 +14,15 @@ An `@` on a page that calls a live Instance by name writes `@name:slot channel:<
 conversations, so the conversation is what says which one was called, to every reader and every Agent reading the
 page. The `@` menu names each Instance's conversation (`# name`) with its presence dot, says Busy for a busy one and
 lists free ones first. On the page the name and its conversation read as one chip, `@grok:1 # Daily costs`, which
-every reader sees with the Instance's live presence dot and which opens the conversation. The caller's chip is the
-one place a settled chip follows the turn past its start, because the page shows no conversation beneath it: Sent
-while the Instance has not taken the message, Queued when it is busy finishing something else, Working with how
-long it has run, then Replied (its popover opens the reply), Done when the turn ended without one, or Failed.
+every reader sees with the Instance's live presence dot and which opens the conversation. The caller's chip follows
+its turn: Sent while the Instance has not taken the message, Queued when it is busy finishing something else,
+Working with how long it has run, then Replied (its popover opens the reply), Done when the turn ended without one,
+or Failed.
+
+A Norn request delivered to an existing Instance shows its status on the address in the Channel. The chip reads the
+recorded target and execution for that message. Missing or stale execution evidence shows Unconfirmed. A request
+outcome applies to its own delivery message, so a timeout or reply from a later holding leaves earlier delivery
+statuses tied to their own evidence.
 
 These screenshots use local synthetic fixtures and the repository theme, not production data.
 
