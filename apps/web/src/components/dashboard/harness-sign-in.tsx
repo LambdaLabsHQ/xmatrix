@@ -97,11 +97,14 @@ export function harnessSignInView(input: {
   const capabilities = daemon?.metadata.capabilities;
   const capable = Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGIN_CAPABILITY);
   const item = parseHarnessInventory(daemon?.metadata.harnesses)?.items.find((entry) => entry.id === registration.key.harness);
+  const account = item?.installed && item.login !== "signed_out" ? item.loginAccount : undefined;
   return {
-    visible: owner && Boolean(login),
+    visible: owner && (Boolean(login) || Boolean(account)),
+    canSignIn: Boolean(login),
     canCancelStart: Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY),
     flow: login?.flow,
     state: item?.login,
+    account,
     /** Its own words, when started like a launch, for why it cannot take work. */
     detail: item?.login === "signed_out" ? item.loginDetail : undefined,
     /** Signed out with no sign-in xMatrix can run: it is set up on its machine. */
@@ -193,7 +196,7 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
     }
   }, [deviceStartId, terminalControlId, signedIn, queryClient, daemonKey, queue]);
 
-  if (!view.visible) return null;
+  if (!view.visible || (bare && !view.canSignIn)) return null;
   const busy = queue.isPending || Boolean(operation);
   const starting = busy && !prompt && !status.isError && waitState === "normal";
   const waitingForDevice = Boolean(prompt && prompt.flow === "device_code");
@@ -202,10 +205,11 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
       <div className="space-y-3 text-sm" data-testid="harness-sign-in">
         <div className="flex flex-wrap items-center justify-between gap-2">
           {!bare && <p>
-            {view.state ? LOGIN_STATE_LABEL[view.state] : "Not checked yet"}
-            <span className="text-muted-foreground"> · its own account on {registration.machineName}</span>
+            {view.state ? LOGIN_STATE_LABEL[view.state] : view.account ? "Signed in" : "Not checked yet"}
+            {view.account && <span className="font-medium text-foreground" data-testid="harness-sign-in-account"> · {view.account}</span>}
+            <span className="text-muted-foreground"> · {view.account ? `on ${registration.machineName}` : `its own account on ${registration.machineName}`}</span>
           </p>}
-          {!prompt && <div className="flex flex-wrap items-center gap-2">
+          {view.canSignIn && !prompt && <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" disabled={busy || Boolean(view.blocker)}
               onClick={() => queue.mutate({ step: "start" })}>
               {starting ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : <LogIn />}

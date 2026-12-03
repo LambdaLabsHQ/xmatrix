@@ -262,6 +262,7 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
   // Installed is not yet able to work: its owner signs the program in on this Machine, from this row.
   const machine = context.current;
   const signedOut = installed && item?.login === "signed_out";
+  const account = installed && !signedOut ? item?.loginAccount : undefined;
   const signIn = signedOut && spaceSwitches.owner && context.token && machine?.machineId && preset.management?.login
     ? { machineName: machine.machineName ?? machine.name, key: { ownerUserId: context.userId, machineId: machine.machineId, harness: preset.id } }
     : null;
@@ -295,7 +296,7 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
           className="block max-w-full truncate text-left underline-offset-2 hover:underline" onClick={() => onOpenAgent!(preset.id)}>{name}</button>
           : <span className="block truncate">{name}</span>}
         {line && <p className={cn("truncate text-xs", attention ? statusInkClass("attention") : "text-muted-foreground")} data-testid="harness-state">
-          {line}{installed && !tooOld && updateAvailable && autoState !== "enabled" ? ` · ${item!.latestVersion} available` : ""}</p>}
+          {line}{account && !tooOld ? ` · ${account}` : ""}{installed && !tooOld && updateAvailable && autoState !== "enabled" ? ` · ${item!.latestVersion} available` : ""}</p>}
       </div>
       {installed && spaceSwitch?.on && agent && agent.usage.length > 0 && <span className="hidden shrink-0 sm:block">
         <MachineLoadGlanceBars glance={agent.usage} testId="harness-usage-glance"
@@ -327,6 +328,10 @@ function HarnessRow({ row: { preset, item }, state, context, spaceSwitches, reco
         <HarnessQuotaAccess bare hasReading={item?.quotaAccess === "granted"} target={quotaAccess}
           token={context.token!} userId={context.userId} /></div>}
       {installed && open && <div className="mt-2 space-y-2 text-xs" data-testid="harness-upkeep">
+        {account && <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="harness-account">
+          <span className="text-muted-foreground">Account</span>
+          <span className="[overflow-wrap:anywhere]">{account}</span>
+        </div>}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="text-muted-foreground">Version</span>
           <span className="[overflow-wrap:anywhere]">{item?.version ?? "Installed"}</span>

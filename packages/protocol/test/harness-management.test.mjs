@@ -160,6 +160,28 @@ test("a remote sign-in carries a pasted code only on login_finish and answers wi
   assert.equal(parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "signed_in" }] }).items[0].login,
     "signed_in");
   assert.equal(parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "yes" }] }), undefined);
+  assert.equal(
+    parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "signed_in", loginAccount: "dev@example.com" }] })
+      .items[0].loginAccount,
+    "dev@example.com",
+  );
+  // Signed-out or uninstalled items never retain a login account label; malformed labels fail closed.
+  assert.equal(
+    parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "signed_out", loginAccount: "dev@example.com" }] })
+      .items[0].loginAccount,
+    undefined,
+  );
+  assert.equal(
+    parseHarnessInventory({ ...inventory, items: [{ id: "codex", installed: false, probeStatus: "missing", loginAccount: "dev@example.com" }] })
+      .items[0].loginAccount,
+    undefined,
+  );
+  for (const badAccount of ["", "a\nb", "x".repeat(161)]) {
+    assert.equal(
+      parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], loginAccount: badAccount }] }),
+      undefined,
+    );
+  }
 });
 
 test("sign-in is offered exactly for presets with an official headless sign-in", () => {
@@ -171,7 +193,7 @@ test("sign-in is offered exactly for presets with an official headless sign-in",
     if (!login) continue;
     assert.ok(["device_code", "url_paste_code"].includes(login.flow), preset.id);
     assert.ok(preset.launcherNames.includes(login.start.command) || login.start.command === preset.runtime, preset.id);
-    for (const pattern of [login.urlRegex, login.codeRegex, login.rejectedRegex, login.status?.signedInRegex]) {
+    for (const pattern of [login.urlRegex, login.codeRegex, login.rejectedRegex, login.status?.signedInRegex, login.status?.accountRegex]) {
       if (pattern) assert.doesNotThrow(() => new RegExp(pattern.replace(/^\(\?[a-z]+\)/u, "")), `${preset.id}: ${pattern}`);
     }
   }

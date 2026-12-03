@@ -213,9 +213,10 @@ export function FleetView({
   const inventoryOf = (machine: MachineSummary) => machine.daemon?.userId === currentUserId
     ? parseHarnessInventory(machine.daemon.metadata.harnesses)?.items : undefined;
   const cellKey = (row: string, harness: string) => `${row}|${harness}`;
-  const agentCell = (row: AgentRow): FleetMatrixCell => ({
+  const agentCell = (row: AgentRow, account?: string): FleetMatrixCell => ({
     kind: "agent", state: row.activity.state, working: row.activity.working, usage: row.usage,
     detail: rowLine(row), name: row.machineInLine ? row.title : undefined,
+    ...(account ? { account } : {}),
     // Its row already says its machine is offline: the cell says only that the agent is on, beside those that are off.
     label: row.activity.state === "running" ? (row.activity.working > 0 ? `${row.activity.working} working` : "Ready")
       : row.activity.state === "offline" ? "On" : row.activity.state === "paused" ? "Off" : cellAttention(row.activity.brief),
@@ -279,11 +280,13 @@ export function FleetView({
       const rowOf = (harness: string) => rows.find((candidate) => candidate.harness === harness && Boolean(machineId)
         && candidate.registration.key.machineId === machineId);
       const cells = cellsOf(key, (harness) => {
-        const row = rowOf(harness);
-        if (row) return agentCell(row);
         const item = items?.find((entry) => entry.id === harness);
+        const account = item?.installed && item.login !== "signed_out" ? item.loginAccount : undefined;
+        const row = rowOf(harness);
+        if (row) return agentCell(row, account);
         if (!machine || !item) return { kind: "unknown" };
-        return item.installed ? { kind: "off" } : item.probeStatus === "unsupported" ? { kind: "unsupported" } : { kind: "absent" };
+        return item.installed ? { kind: "off", ...(account ? { account } : {}) }
+          : item.probeStatus === "unsupported" ? { kind: "unsupported" } : { kind: "absent" };
       });
       const loadAlerts = machine && online && machine.daemon
         ? machineGlanceReadings(machineLoadReadings(machineResourceObservation(machine.daemon.metadata?.machineResources, now)))

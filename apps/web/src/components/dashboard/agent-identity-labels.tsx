@@ -3,8 +3,8 @@ import { cn } from "@/lib/utils";
 
 import { StatusChipBadge, type StatusChip } from "./workspace-shell-recovered";
 
-export function identityStatusChips({ name, owner, machine, machineBusy, machineTarget, workspace }: {
-  name?: string; owner?: string; machine?: string;
+export function identityStatusChips({ name, owner, account, machine, machineBusy, machineTarget, workspace }: {
+  name?: string; owner?: string; account?: string; machine?: string;
   /** How busy that Machine is now, toned behind its name. */
   machineBusy?: StatusChip["busy"];
   /** Which Machine the name is, so its tag can open that Machine's page. */
@@ -17,6 +17,7 @@ export function identityStatusChips({ name, owner, machine, machineBusy, machine
   const chips: StatusChip[] = [];
   if (name) chips.push({ id: "name", label: "Name", value: name });
   if (owner) chips.push({ id: "owner", label: "Owner", value: owner });
+  if (account) chips.push({ id: "account", label: "Account", value: account });
   if (machine) chips.push({ id: "machine", label: "Machine", value: machine,
     ...(machineBusy ? { busy: machineBusy } : {}), ...(machineTarget ? { machine: machineTarget } : {}) });
   if (workspace) chips.push(workspace);
@@ -25,13 +26,13 @@ export function identityStatusChips({ name, owner, machine, machineBusy, machine
 
 /* Who, where, and in what. These answer which of two same-named Agents is
    speaking, so they stay whole and the tags after them give way first. */
-export const AgentIdentityLabels = memo(function AgentIdentityLabels({ name, owner, machine, machineBusy, machineTarget, workspace, wrap }: {
-  name?: string; owner?: string; machine?: string; machineBusy?: StatusChip["busy"];
+export const AgentIdentityLabels = memo(function AgentIdentityLabels({ name, owner, account, machine, machineBusy, machineTarget, workspace, wrap }: {
+  name?: string; owner?: string; account?: string; machine?: string; machineBusy?: StatusChip["busy"];
   machineTarget?: StatusChip["machine"]; workspace?: StatusChip;
   /** Set where the cluster owns its own lines; a one-line header keeps them together. */
   wrap?: boolean;
 }) {
-  const chips = identityStatusChips({ name, owner, machine, machineBusy, machineTarget, workspace });
+  const chips = identityStatusChips({ name, owner, account, machine, machineBusy, machineTarget, workspace });
   if (!chips.length) return null;
   return <span className={cn(
     "app-agent-identity-labels inline-flex items-center gap-1",
