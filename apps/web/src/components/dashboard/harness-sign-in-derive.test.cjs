@@ -100,4 +100,38 @@ test("deriveHarnessSignIn derives start, device_code prompt, retry, signed_in, f
   const queuedErr = deriveHarnessSignIn({}, undefined, undefined, undefined, new Error("boom"));
   assert.equal(queuedErr.notice?.error, true);
   assert.ok(queuedErr.notice?.text.length > 0);
+
+  // Logout running -> activeOp is logoutOp, no prompt
+  const logoutOp = op("logout");
+  const loggingOut = deriveHarnessSignIn({ logout: logoutOp }, undefined, undefined, undefined, null, status("ctrl-logout", "running"));
+  assert.deepEqual(loggingOut, { activeOp: logoutOp, prompt: null, notice: null, terminalControlId: null, signedIn: false });
+
+  // Logout succeeded signed_out -> terminal with settled notice
+  const loggedOut = deriveHarnessSignIn(
+    { logout: logoutOp }, undefined, undefined, undefined, null,
+    status("ctrl-logout", "succeeded", { result: { item: { id: "claude", installed: true, probeStatus: "ok", login: "signed_out" } } }),
+  );
+  assert.deepEqual(loggedOut, {
+    activeOp: null, prompt: null, notice: { text: "Signed out.", error: false }, terminalControlId: "ctrl-logout", signedIn: false,
+  });
+
+  // Logout succeeded but re-probe still reports signed_in -> warning/error notice
+  const stillSignedIn = deriveHarnessSignIn(
+    { logout: logoutOp }, undefined, undefined, undefined, null,
+    status("ctrl-logout", "succeeded", { result: { outputTail: "cleared local file", item: { id: "claude", installed: true, probeStatus: "ok", login: "signed_in" } } }),
+  );
+  assert.equal(stillSignedIn.terminalControlId, "ctrl-logout");
+  assert.equal(stillSignedIn.notice?.error, true);
+  assert.match(stillSignedIn.notice?.text ?? "", /still reports signed in/u);
+  assert.equal(stillSignedIn.notice?.outputTail, "cleared local file");
+
+  // Logout failed -> error notice with outputTail
+  const failedLogout = deriveHarnessSignIn(
+    { logout: logoutOp }, undefined, undefined, undefined, null,
+    status("ctrl-logout", "failed", { error: "Exited with code 1", result: { outputTail: "logout error" } }),
+  );
+  assert.deepEqual(failedLogout, {
+    activeOp: null, prompt: null, notice: { text: "Exited with code 1", error: true, outputTail: "logout error" },
+    terminalControlId: "ctrl-logout", signedIn: false,
+  });
 });

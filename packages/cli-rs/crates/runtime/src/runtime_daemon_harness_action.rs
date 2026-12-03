@@ -176,7 +176,7 @@ pub(crate) fn with_tail(mut result: HarnessActionResult, text: &str) -> HarnessA
     result
 }
 
-async fn run_recipe(
+pub(crate) async fn run_recipe(
     preset_id: &str,
     action: HarnessAction,
     recipe: &HarnessCommand,
@@ -621,7 +621,10 @@ pub(crate) async fn probed_item(preset: &AgentPreset) -> Option<serde_json::Valu
 pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessActionResult {
     if matches!(
         action,
-        HarnessAction::LoginStart | HarnessAction::LoginFinish | HarnessAction::LoginCancel
+        HarnessAction::LoginStart
+            | HarnessAction::LoginFinish
+            | HarnessAction::LoginCancel
+            | HarnessAction::Logout
     ) {
         return crate::runtime_daemon_harness_login::execute(preset_id, action, None).await;
     }

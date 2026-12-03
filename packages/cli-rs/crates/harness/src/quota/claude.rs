@@ -59,6 +59,15 @@ const CLAUDE_RATE_LIMIT_VERDICT_TTL: Duration = Duration::from_secs(10 * 60);
 static CLAUDE_RATE_LIMIT_VERDICT: std::sync::Mutex<Option<(std::time::Instant, LlmUsage)>> =
     std::sync::Mutex::new(None);
 
+/// Drop cached Claude Code quota readings and any held rate-limit verdict so a
+/// newly signed-in (or signed-out) account never inherits the previous one.
+pub(crate) fn invalidate_claude_quota_cache() {
+    CLAUDE_USAGE.clear();
+    if let Ok(mut verdict) = CLAUDE_RATE_LIMIT_VERDICT.lock() {
+        *verdict = None;
+    }
+}
+
 /// Claude Code's `rate_limit_event` as a partial reading: the account windows
 /// of `unifiedWindows` only, never a model's own limit.
 ///

@@ -106,6 +106,7 @@ const CLIENT_DEFECT_ACTIONS = [
   "Couldn't rename the channel",
   "Couldn't rename the page",
   "Couldn't request the sign-in",
+  "Couldn't request the sign-out",
   "Couldn't request the summary",
   "Couldn't restart the Agent",
   "Couldn't restore the Space",

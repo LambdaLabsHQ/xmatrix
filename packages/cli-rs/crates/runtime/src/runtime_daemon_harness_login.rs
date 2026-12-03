@@ -21,7 +21,9 @@ use xmatrix_cli_core::machine_daemon_connection::{
     HarnessLoginState,
 };
 
-use crate::runtime_daemon_harness_action::{probed_item, registry_preset, result, with_tail};
+use crate::runtime_daemon_harness_action::{
+    probed_item, registry_preset, result, run_recipe, with_tail,
+};
 use crate::runtime_daemon_harness_inventory::{
     harness_command, resolve_launcher, resolve_recipe_program,
 };
@@ -33,6 +35,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(45);
 const SESSION_TTL: Duration = Duration::from_secs(15 * 60);
 /// After a pasted code, the harness only exchanges it for a token.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(60);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_KEEP: usize = 16 * 1024;
 const URL_MAX: usize = 2048;
@@ -232,11 +235,37 @@ pub(crate) async fn execute(
                 Some(progress(HarnessLoginState::Cancelled, login.flow)),
             )
         }
+        HarnessAction::Logout => logout(preset, login).await,
         _ => result(preset_id, action, HarnessActionStatus::Unsupported),
     };
     if action != HarnessAction::LoginStart || outcome.status != HarnessActionStatus::Succeeded {
         outcome.item = probed_item(preset).await;
     }
+    outcome
+}
+
+/// Drop pre-started standby wrappers and cached provider quota for `preset`
+/// once its sign-in changed so neither the next Run nor the next quota probe
+/// inherits the previous account.
+async fn reset_after_account_change(preset: &AgentPreset) {
+    crate::discard_standby_slots_for_preset(preset);
+    xmatrix_harness::quota::invalidate_quota_cache(&preset.id).await;
+}
+
+async fn logout(preset: &AgentPreset, login: &HarnessLogin) -> HarnessActionResult {
+    let Some(recipe) = login.logout.as_ref() else {
+        return result(
+            &preset.id,
+            HarnessAction::Logout,
+            HarnessActionStatus::Unsupported,
+        );
+    };
+    if let Some(mut session) = take_session(&preset.id) {
+        session.end();
+    }
+    let outcome = run_recipe(&preset.id, HarnessAction::Logout, recipe, LOGOUT_TIMEOUT).await;
+    reset_after_account_change(preset).await;
+    crate::runtime_daemon_harness_inventory::refresh_readiness_of(preset).await;
     outcome
 }
 
@@ -588,9 +617,7 @@ async fn finish(
         failed.exit_code = exit_code.flatten().map(i64::from);
         return failed;
     }
-    if preset.id == "antigravity" {
-        xmatrix_harness::quota::antigravity::invalidate_antigravity_quota_cache();
-    }
+    reset_after_account_change(preset).await;
     answer(
         &preset.id,
         action,
@@ -1257,6 +1284,15 @@ mod tests {
                 "{}: a sign-in runs the harness's own launcher",
                 preset.id
             );
+            if let Some(logout) = &login.logout {
+                assert!(
+                    logout.command == preset.runtime
+                        || preset.launcher_names.contains(&logout.command),
+                    "{}: a sign-out runs the harness's own launcher",
+                    preset.id
+                );
+                assert!(!logout.args.is_empty(), "{}: logout args", preset.id);
+            }
             if let Some(pattern) = login
                 .status
                 .as_ref()
@@ -1265,5 +1301,40 @@ mod tests {
                 Regex::new(pattern).unwrap_or_else(|_| panic!("{} status", preset.id));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn logout_is_unsupported_without_a_recipe_and_stops_a_waiting_session() {
+        let unsupported = execute("antigravity", HarnessAction::Logout, None).await;
+        assert_eq!(unsupported.status, HarnessActionStatus::Unsupported);
+        assert!(unsupported.login.is_none());
+
+        let mut preset = agent_preset_by_id("codex").unwrap().clone();
+        preset.id = "test-logout-stops-session".into();
+        let mut login = login("codex").clone();
+        login.logout = Some(xmatrix_cli_agent::management::HarnessCommand {
+            command: "xmatrix-definitely-missing-logout-binary".into(),
+            args: vec!["logout".into()],
+        });
+        let (_exit_tx, exited) = watch::channel(None);
+        let (stop, stopped) = oneshot::channel();
+        SESSIONS.lock().unwrap().insert(
+            preset.id.clone(),
+            Session {
+                flow: LoginFlow::DeviceCode,
+                prompt: (String::new(), None),
+                input: None,
+                output: Arc::new(Mutex::new(Vec::new())),
+                exited,
+                stop: Some(stop),
+            },
+        );
+        let outcome = logout(&preset, &login).await;
+        assert_eq!(outcome.status, HarnessActionStatus::Failed);
+        assert!(outcome.login.is_none());
+        assert!(
+            stopped.await.is_ok(),
+            "logout ends any waiting sign-in session for that preset"
+        );
     }
 }
