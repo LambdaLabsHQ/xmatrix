@@ -441,6 +441,9 @@ export class AgentInstanceRuntimeTransport {
     const wakeSubscribers = input.wakeSubscriberInstanceIds !== undefined
       ? new Set(input.wakeSubscriberInstanceIds)
       : null;
+    const attentionTargets = input.attentionTargetInstanceIds !== undefined
+      ? new Set(input.attentionTargetInstanceIds)
+      : null;
     for (const [socket, session] of this.sockets.entries()) {
       if (session.run.channelId !== channelId) continue;
       if (input.wakeOnlyTargetedSubscribers === true && !wakeSubscribers?.has(session.run.instanceId)) {
@@ -472,18 +475,37 @@ export class AgentInstanceRuntimeTransport {
               agentId: session.principal.agentId,
               channelInstanceId: session.run.channelInstanceId,
             };
+            const explicitlyAddressed = message.from.kind !== "app" && (
+              attentionTargets !== null
+                ? attentionTargets.has(session.run.instanceId)
+                : messageAddressesRecipient(message.body, recipient)
+            );
+            const interruptRequested = message.from.kind !== "app";
+            const steerAllowed = interruptRequested && !explicitlyAddressed;
+            const cancelsActiveTurn = interruptRequested && !steerAllowed &&
+              (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
             const wakeOutbound: Extract<AgentInstanceServerMessage, { type: "channel_message_received" }> = {
               type: "channel_message_received",
               message,
               prompt: renderAgentTurnMessage(message, recipient, new Date().toISOString()),
               ackRequired: true,
+              ...(interruptRequested ? { interruptRequested: true as const } : {}),
+              ...(steerAllowed ? { steerAllowed: true as const } : {}),
             };
             this.sockets.send(socket, wakeOutbound);
             wokenInstanceIds.push(session.run.instanceId);
             workDeliveredInstanceIds.push(session.run.instanceId);
+            if (interruptRequested) interrupted += 1;
+            if (cancelsActiveTurn) {
+              interruptedInstances.push({
+                instanceId: session.run.instanceId,
+                agentName: session.principal.agentName,
+                ...(session.run.channelInstanceId ? { channelInstanceId: session.run.channelInstanceId } : {}),
+              });
+            }
             // Decouple diff push / wake from Trace = Attention: only an explicit
             // operational `@` addressing this Instance pulls its cursor here.
-            if (message.from.kind !== "app" && messageAddressesRecipient(message.body, recipient)) {
+            if (explicitlyAddressed) {
               options?.onAttentionDelivery?.({
                 instanceId: session.run.instanceId,
                 ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
@@ -1100,6 +1122,7 @@ export class AgentInstanceRuntimeTransport {
       const output = await this.backend.execute(session, message);
       this.sockets.sendOutput(ws, output);
       if (message.type === "presence_update") {
+        const previousStatus = session.run.instanceStatus;
         if (nextPresentation) session.presentation = nextPresentation;
         else delete session.presentation;
         for (const waiter of this.reportWaiters) waiter(session);
@@ -1112,6 +1135,7 @@ export class AgentInstanceRuntimeTransport {
           reason: "update",
           session,
           status: message.status,
+          previousStatus,
           ...(session.presentation?.activity
             ? { activity: session.presentation.activity }
             : {}),
@@ -1219,6 +1243,8 @@ export type AgentInstancePresenceChangeHandler = (input: {
   reason: "connect" | "update" | "disconnect";
   session: Readonly<AgentInstanceRuntimeSession>;
   status?: AgentStatus;
+  /** Prior live status before this `presence_update` landed (distinguishes busy->idle from idle->idle heartbeats). */
+  previousStatus?: LiveAgentStatus;
   /** Ephemeral activity label from presence_update (Room-parity for human channel cards). */
   activity?: string;
 }) => void | Promise<void>;
@@ -1314,6 +1340,8 @@ export type AgentChannelLiveDeliveryInput = {
   appMentions?: unknown[];
   /** Explicit subscribing Instances to wake as work (peers get silent update or context). */
   wakeSubscriberInstanceIds?: readonly string[];
+  /** Explicit Instances whose attention cursor should move to `reading` on an edit wake (`[]` suppresses stale-mention yanks). */
+  attentionTargetInstanceIds?: readonly string[];
   /** On `deliveryKind: "update"`, wake all live Instances in the Channel (legacy relations without subscribers). */
   wakeAllLiveAgents?: boolean;
   /** Deliver `work` ONLY to live sockets listed in `wakeSubscriberInstanceIds`, skipping all other sockets. */

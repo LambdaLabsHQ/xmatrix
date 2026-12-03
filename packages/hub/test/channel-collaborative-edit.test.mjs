@@ -653,6 +653,66 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     ["inst-2"],
     "explicit @name:N still wakes that exact live peer alongside a new-instance summon",
   );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      {
+        body: "React JSX 主要问题是什么？\n\n等 @claude:1 把当前重构收尾后再试跑。",
+        from: { kind: "agent", instanceId: "inst-4", agentName: "antigravity", label: "antigravity:4" },
+      },
+      instances,
+      { previousBody: "React JSX 不是状态机重灾区。\n\n等 @claude:1 把当前重构收尾后再试跑。" },
+    ),
+    ["inst-1", "inst-2", "inst-4"],
+    "prose edit on an Agent block containing a stale @peer:N wakes all live peers (including the block author) instead of being hijacked by the old mention",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      {
+        body: "Clarified question\n\nEarlier note mentioned offline @gemini:3.",
+        from: { kind: "agent", instanceId: "inst-4", agentName: "antigravity", label: "antigravity:4" },
+      },
+      instances,
+      { previousBody: "Earlier note mentioned offline @gemini:3." },
+    ),
+    ["inst-1", "inst-2", "inst-4"],
+    "prose edit on an Agent block containing a stale offline @peer:N never suppresses waking live peers",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      {
+        body: "Follow-up @antigravity:4\n\n等 @claude:1 收尾。",
+        from: { kind: "agent", instanceId: "inst-4", agentName: "antigravity", label: "antigravity:4" },
+      },
+      instances,
+      { previousBody: "等 @claude:1 收尾。" },
+    ),
+    ["inst-4"],
+    "newly added @antigravity:4 in an Agent block edit wakes ONLY the newly mentioned instance",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      {
+        body: "Refined question @antigravity:4",
+        from: { kind: "user", userId: "user-daniel" },
+      },
+      instances,
+      { previousBody: "Initial question @antigravity:4" },
+    ),
+    ["inst-4"],
+    "refining a Human block without adding new mentions keeps addressing its explicit @name:N",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      {
+        body: "Original @claude:1 and now @antigravity:4 please check",
+        from: { kind: "user", userId: "user-daniel" },
+      },
+      instances,
+      { previousBody: "Original @claude:1" },
+    ),
+    ["inst-4"],
+    "adding a new @name:N to a Human block that already mentioned another peer targets ONLY the newly added peer",
+  );
 });
 
 test("addedSummonTexts extracts only newly introduced operational new-instance summons across edits", () => {
@@ -769,6 +829,18 @@ test("selectEditRestingWakePlan mirrors send-message resting wake rules on Human
     ),
     { mode: "none" },
     "reborn directives own their target instead of triggering resting wake",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      {
+        body: "Added follow-up question\n\nEarlier note mentioned @claude:1.",
+        from: { kind: "agent", instanceId: "inst-new" },
+      },
+      restingOnly,
+      { previousBody: "Earlier note mentioned @claude:1." },
+    ),
+    { mode: "targets", instanceIds: ["inst-new", "inst-old"], wakeAllTargets: false },
+    "prose edit on an Agent block containing a stale @peer:N wakes the newest resting candidate rather than being hijacked by the old mention",
   );
 });
 
