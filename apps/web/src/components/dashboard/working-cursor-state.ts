@@ -1,20 +1,18 @@
 import {
+  filterRecords,
   HUMAN_WORKING_PRESENCE_TTL_MS,
   isActiveWorkingPresenceVerb,
   parseWorkingPresenceRecord,
   workingPresenceActorKey,
-  workingPresenceFromLiveFrame,
-  workingPresenceFromRuntimeWaiting,
-  type AgentRuntimeWaiting,
   type FaceOf,
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import type { HumanWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
+import { createChannelFrameStream } from "./channel-frame-stream";
 import {
   extractWorkingPresenceSelection,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
-import { isInstanceLiveFrame } from "./instance-live-state";
 
 /**
  * Web-extended `WorkingPresenceRecord` carrying optional remote text-selection
@@ -32,83 +30,22 @@ export type WorkingPresenceRecordWithSelection = WorkingPresenceRecord & {
  */
 export const AUTO_FOLLOW_WORKING_CURSOR = false;
 
-interface WorkingCursorState {
-  readonly records: ReadonlyMap<string, WorkingPresenceRecord>;
+function shouldKeepWorkingPresence(record: WorkingPresenceRecord): boolean {
+  return isActiveWorkingPresenceVerb(record.verb) || (record.actor.kind === "agent" && Boolean(record.blockId));
 }
 
-export const NO_WORKING_CURSORS: WorkingCursorState = { records: new Map() };
+function isWorkingPresenceAlive(record: WorkingPresenceRecord, now: number): boolean {
+  return record.actor.kind !== "user" || now - record.since < HUMAN_WORKING_PRESENCE_TTL_MS;
+}
 
-function isWorkingPresenceFrame(value: unknown): value is HumanWorkingPresenceMessage {
-  if (!value || typeof value !== "object") return false;
+function parseWorkingPresenceFrame(value: unknown, channelId: string): WorkingPresenceRecordWithSelection | undefined {
+  if (!value || typeof value !== "object") return undefined;
   const frame = value as Partial<HumanWorkingPresenceMessage>;
-  if (frame.type !== "working_presence" || typeof frame.channelId !== "string" || frame.channelId.length === 0) {
-    return false;
-  }
-  return parseWorkingPresenceRecord(frame.record) !== undefined;
-}
-
-/**
- * Applies a `WorkingPresenceRecord` to the channel's active presence map.
- * One record per `(actor.kind, actor.id)` — newer overwrites older, `"idle"` clears,
- * and unknown non-idle verbs are kept as active working for forward compatibility.
- */
-export function applyWorkingPresenceRecord(
-  state: WorkingCursorState,
-  record: WorkingPresenceRecord,
-): WorkingCursorState {
-  const key = workingPresenceActorKey(record.actor);
-  const keepRestingAgent = !isActiveWorkingPresenceVerb(record.verb) &&
-    record.actor.kind === "agent" && Boolean(record.blockId);
-  if (!isActiveWorkingPresenceVerb(record.verb) && !keepRestingAgent) {
-    if (!state.records.has(key)) return state;
-    const records = new Map(state.records);
-    records.delete(key);
-    return { records };
-  }
-  const records = new Map(state.records);
-  records.set(key, record);
-  return { records };
-}
-
-function filterWorkingCursorRecords(
-  state: WorkingCursorState,
-  shouldKeep: (record: WorkingPresenceRecord) => boolean,
-): WorkingCursorState {
-  let dropped = false;
-  for (const record of state.records.values()) {
-    if (!shouldKeep(record)) {
-      dropped = true;
-      break;
-    }
-  }
-  if (!dropped) return state;
-  const records = new Map<string, WorkingPresenceRecord>();
-  for (const [key, record] of state.records) {
-    if (shouldKeep(record)) records.set(key, record);
-  }
-  return { records };
-}
-
-/** Prunes expired Human (`actor.kind === "user"`) records; Agent records never expire on TTL. */
-export function pruneExpiredHumanWorkingPresence(
-  state: WorkingCursorState,
-  now: number,
-): WorkingCursorState {
-  return filterWorkingCursorRecords(
-    state,
-    (record) => record.actor.kind !== "user" || now - record.since < HUMAN_WORKING_PRESENCE_TTL_MS,
-  );
-}
-
-/** Drops Agent presence records whose Instance is no longer live in the focused Channel. */
-function keepLiveWorkingCursorAgents(
-  state: WorkingCursorState,
-  liveInstanceIds: ReadonlySet<string>,
-): WorkingCursorState {
-  return filterWorkingCursorRecords(
-    state,
-    (record) => record.actor.kind !== "agent" || liveInstanceIds.has(record.actor.id),
-  );
+  if (frame.type !== "working_presence" || frame.channelId !== channelId) return undefined;
+  const record = parseWorkingPresenceRecord(frame.record);
+  if (!record) return undefined;
+  const selection = extractWorkingPresenceSelection(frame.record);
+  return selection ? { ...record, ...selection } : record;
 }
 
 /** True ONLY when this record is waiting specifically on the currently viewing person. */
@@ -386,106 +323,9 @@ export function mapRawRangeToRendered(
   const end = Math.max(start, vb + 1);
   return { start, end };
 }
-function pickPrimaryWorkingCursor(
-  records: readonly WorkingPresenceRecord[],
-  currentUserId?: string | null,
-): WorkingPresenceRecord | null {
-  if (records.length === 0) return null;
-  const priority = (record: WorkingPresenceRecord): number => {
-    if (isWorkingCursorWaitingOnViewer(record, currentUserId)) return 4;
-    if (record.verb === "editing") return 3;
-    if (record.verb === "writing") return 2;
-    if (!isActiveWorkingPresenceVerb(record.verb)) return 0;
-    return 1;
-  };
-  let primary = records[0]!;
-  for (let index = 1; index < records.length; index += 1) {
-    const candidate = records[index]!;
-    if (priority(candidate) > priority(primary) || (priority(candidate) === priority(primary) && candidate.since > primary.since)) {
-      primary = candidate;
-    }
-  }
-  return primary;
-}
-
-export interface WorkingCursorBlockPresentation {
-  readonly text: string;
-  readonly actorName: string;
-  readonly actorId: string;
-  readonly verbText: string;
-  readonly waitingOnViewer: boolean;
-  readonly color: string;
-  readonly actorKind: "agent" | "user";
-  /** True when the actor is actively writing/editing/working on the block (renders a blinking inline caret). */
-  readonly showCaret: boolean;
-  /** Optional active selection start offset when `selectionStart < selectionEnd`. */
-  readonly selectionStart?: number;
-  /** Optional active selection end offset when `selectionStart < selectionEnd`. */
-  readonly selectionEnd?: number;
-}
-
 export interface WorkingCursorPresentationOptions {
   readonly resolveActorName?: (record: WorkingPresenceRecord) => string | undefined;
   readonly actorColors?: ReadonlyMap<string, string>;
-}
-
-/**
- * Full block-level collaborative cursor presentation (inline breathing caret,
- * persistent flag with avatar + actor name + verb, and waiting highlight) shared
- * by both Agent and Human cursors.
- */
-export function workingCursorBlockPresentation(
-  records: readonly WorkingPresenceRecord[],
-  currentUserId?: string | null,
-  options?: WorkingCursorPresentationOptions,
-): WorkingCursorBlockPresentation | null {
-  const primary = pickPrimaryWorkingCursor(records, currentUserId);
-  if (!primary) return null;
-  const waitingOnViewer = isWorkingCursorWaitingOnViewer(primary, currentUserId);
-  const rawName = resolveWorkingActorDisplayName(primary, options?.resolveActorName);
-  let verbText: string;
-  switch (primary.verb) {
-    case "editing":
-      verbText = "正在改";
-      break;
-    case "writing":
-      verbText = "正在写";
-      break;
-    case "thinking":
-      verbText = "思考中";
-      break;
-    case "tool":
-      verbText = primary.object?.trim() ? primary.object.trim().slice(0, 28) : "运行工具";
-      break;
-    case "reading":
-      verbText = "在看";
-      break;
-    case "waiting":
-      verbText = waitingOnViewer ? "在等你" : primary.waitingOn?.kind === "ci" ? "在等 CI" : "等待中";
-      break;
-    case "idle":
-      verbText = "";
-      break;
-    default:
-      verbText = "在干活";
-      break;
-  }
-  const suffix = records.length > 1 ? ` +${records.length - 1}` : "";
-  const showCaret = isActiveWorkingPresenceVerb(primary.verb) &&
-    primary.verb !== "reading" && primary.verb !== "waiting";
-  const primarySelection = extractWorkingPresenceSelection(primary);
-  const formattedVerb = verbText ? `${verbText}${suffix}` : suffix.trim();
-  return {
-    text: formattedVerb ? `${rawName} ${formattedVerb}` : rawName,
-    actorName: rawName,
-    actorId: primary.actor.id,
-    verbText: formattedVerb,
-    waitingOnViewer,
-    color: workingCursorColor(primary, options?.actorColors),
-    actorKind: primary.actor.kind,
-    showCaret,
-    ...primarySelection,
-  };
 }
 
 /**
@@ -569,84 +409,6 @@ export interface OffscreenActivityItem {
   /** Document-column-relative horizontal offset (px) matching the cursor's in-view X position. */
   readonly anchorX: number;
   readonly since: number;
-}
-
-/** Formats the latest concrete tool step from persisted work history (`Tool · detail`), if any. */
-export function latestPersistedWorkStepLabel(
-  steps: readonly { readonly tool: string; readonly detail?: string }[] | undefined,
-): string | undefined {
-  if (!steps || steps.length === 0) return undefined;
-  const last = steps[steps.length - 1];
-  if (!last) return undefined;
-  const tool = last.tool.trim();
-  const detail = last.detail?.trim();
-  if (!tool) return detail || undefined;
-  return detail ? `${tool} · ${detail}` : tool;
-}
-
-export interface FoldedLiveWorkPresence {
-  readonly record: WorkingPresenceRecord;
-  readonly hasConcreteAction: boolean;
-}
-
-/**
- * Resolves a folded live-work row's presence record anchored onto its host prose block:
- * prefers any active `working_presence` / `instance_live` record, then structured runtime
- * waiting state, then the latest persisted work step — never fabricating a generic
- * `"working"` ("在干活") verb.
- */
-export function resolveFoldedLiveWorkPresence(params: {
-  readonly instanceId: string;
-  readonly label: string;
-  readonly targetBlockId: string;
-  readonly since: number;
-  readonly existing?: WorkingPresenceRecord;
-  readonly waiting?: AgentRuntimeWaiting;
-  readonly latestStep?: { readonly tool: string; readonly detail?: string };
-}): FoldedLiveWorkPresence {
-  const { instanceId, label, targetBlockId, since, existing, waiting, latestStep } = params;
-  if (existing && isActiveWorkingPresenceVerb(existing.verb)) {
-    return {
-      record: {
-        ...existing,
-        actor: { ...existing.actor, name: label },
-        blockId: targetBlockId,
-      },
-      hasConcreteAction: true,
-    };
-  }
-  if (waiting) {
-    return {
-      record: workingPresenceFromRuntimeWaiting(
-        { kind: "agent", id: instanceId, name: label },
-        waiting,
-        { blockId: targetBlockId },
-      ),
-      hasConcreteAction: true,
-    };
-  }
-  const stepLabel = latestStep ? latestPersistedWorkStepLabel([latestStep]) : undefined;
-  if (stepLabel) {
-    return {
-      record: {
-        actor: { kind: "agent", id: instanceId, name: label },
-        verb: "tool",
-        object: stepLabel,
-        blockId: targetBlockId,
-        since,
-      },
-      hasConcreteAction: true,
-    };
-  }
-  return {
-    record: {
-      actor: { kind: "agent", id: instanceId, name: label },
-      verb: "thinking",
-      blockId: targetBlockId,
-      since,
-    },
-    hasConcreteAction: false,
-  };
 }
 
 export interface RecentOffscreenUpdate {
@@ -760,7 +522,6 @@ export function buildOffscreenActivityItems(params: {
   readonly actorColors?: ReadonlyMap<string, string>;
   readonly anchorXByActor?: ReadonlyMap<string, number>;
   readonly persistedWorkStartedAtByInstance?: ReadonlyMap<string, string>;
-  readonly noStaticActionAgentIds?: ReadonlySet<string>;
   readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
 }): readonly OffscreenActivityItem[] {
   const {
@@ -771,7 +532,6 @@ export function buildOffscreenActivityItems(params: {
     actorColors,
     anchorXByActor,
     persistedWorkStartedAtByInstance,
-    noStaticActionAgentIds,
     resolveActor,
   } = params;
   const byActor = new Map<string, { item: OffscreenActivityItem; verb?: string }>();
@@ -784,8 +544,7 @@ export function buildOffscreenActivityItems(params: {
     const displayName = resolveWorkingActorDisplayName(record, () => resolved.name);
     const waitingOnViewer = isWorkingCursorWaitingOnViewer(record, viewerUserId);
     const liveInstanceId = record.actor.kind === "agent" ? record.actor.id : undefined;
-    const suppressStaticAction = Boolean(liveInstanceId && noStaticActionAgentIds?.has(liveInstanceId));
-    const action = suppressStaticAction ? "" : formatWorkingCursorAction(record, viewerUserId);
+    const action = formatWorkingCursorAction(record, viewerUserId);
     const persistedWorkStartedAt = liveInstanceId
       ? persistedWorkStartedAtByInstance?.get(liveInstanceId)
       : undefined;
@@ -925,80 +684,18 @@ export function activeWorkingCursorsByBlock(
   return grouped;
 }
 
-/** Trailing debounce (ms) absorbing transient cross-block non-writing cursor hops. */
-export const WORKING_CURSOR_MOVE_DEBOUNCE_MS = 260;
-
-export interface WorkingCursorTimerScheduler {
-  readonly setTimeout: (fn: () => void, ms: number) => unknown;
-  readonly clearTimeout: (handle: unknown) => void;
-}
-
 interface WorkingCursorStoreOptions {
   now?: () => number;
-  /** Cross-block non-writing move trailing debounce in ms (defaults to 260ms; `0` disables). */
-  moveDebounceMs?: number;
-  /** Optional custom timer scheduler for deterministic virtual-clock tests. */
-  scheduler?: WorkingCursorTimerScheduler;
-}
-
-const DEFAULT_TIMER_SCHEDULER: WorkingCursorTimerScheduler = {
-  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
-  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
-};
-
-const NO_RECORDS: readonly WorkingPresenceRecord[] = [];
-
-type WorkingPresenceSource = "working_presence" | "instance_live";
-
-interface PendingCursorMove {
-  readonly handle: unknown;
-  readonly record: WorkingPresenceRecord;
-  readonly source: WorkingPresenceSource;
-}
-
-function shouldApplyCursorMoveImmediately(
-  prev: WorkingPresenceRecord | undefined,
-  next: WorkingPresenceRecord,
-  moveDebounceMs: number,
-): boolean {
-  if (moveDebounceMs <= 0) return true;
-  if (!prev || !prev.blockId) return true;
-  if (!next.blockId) return true;
-  if (prev.blockId === next.blockId) return true;
-  if (next.verb === "writing" || next.verb === "editing") return true;
-  return false;
 }
 
 /**
- * Lightweight store holding unified `WorkingPresenceRecord`s for the focused Channel,
- * fed by both `working_presence` frames (including late-joiner snapshots) and `instance_live` frames.
+ * Single-stream functional channel attention reader fed EXCLUSIVELY by Hub's
+ * authoritative `working_presence` frames (`createChannelFrameStream`).
+ * Zero dual-track `receiveLive`, zero debounce timer state machine, zero mutable Map state.
  */
 export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}) {
-  const now = options.now ?? Date.now;
-  const moveDebounceMs = Math.max(0, options.moveDebounceMs ?? WORKING_CURSOR_MOVE_DEBOUNCE_MS);
-  const scheduler = options.scheduler ?? DEFAULT_TIMER_SCHEDULER;
-  const listeners = new Set<() => void>();
-  let state: WorkingCursorState = NO_WORKING_CURSORS;
-  let snapshot: readonly WorkingPresenceRecord[] = NO_RECORDS;
-  let focusedChannelId: string | null = null;
   let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: new Set() };
   let knownNames = new Map<string, string>();
-  const pendingMoves = new Map<string, PendingCursorMove>();
-  const actorSources = new Map<string, WorkingPresenceSource>();
-
-  function cancelPendingMove(key: string): void {
-    const existing = pendingMoves.get(key);
-    if (!existing) return;
-    scheduler.clearTimeout(existing.handle);
-    pendingMoves.delete(key);
-  }
-
-  function cancelAllPendingMoves(): void {
-    for (const existing of pendingMoves.values()) {
-      scheduler.clearTimeout(existing.handle);
-    }
-    pendingMoves.clear();
-  }
 
   function enrichActorName(record: WorkingPresenceRecord): WorkingPresenceRecord {
     if (record.actor.kind !== "agent" || cleanActorNameCandidate(record.actor.name)) return record;
@@ -1007,150 +704,58 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     return { ...record, actor: { ...record.actor, name: known } };
   }
 
-  function commit(next: WorkingCursorState): void {
-    const pruned = pruneExpiredHumanWorkingPresence(next, now());
-    if (pruned === state) return;
-    state = pruned;
-    for (const key of actorSources.keys()) {
-      if (!pruned.records.has(key)) actorSources.delete(key);
-    }
-    snapshot = pruned.records.size === 0 ? NO_RECORDS : [...pruned.records.values()];
-    for (const notify of listeners) notify();
-  }
-
-  function applyRecord(record: WorkingPresenceRecord, source: WorkingPresenceSource): void {
-    const key = workingPresenceActorKey(record.actor);
-    const prev = state.records.get(key);
-    if (shouldApplyCursorMoveImmediately(prev, record, moveDebounceMs)) {
-      cancelPendingMove(key);
-      const nextState = applyWorkingPresenceRecord(state, record);
-      if (nextState.records.has(key)) actorSources.set(key, source);
-      else actorSources.delete(key);
-      commit(nextState);
-      return;
-    }
-
-    // Trailing debounce: absorb intermediate cross-block hops (A -> B -> C within 260ms)
-    // and settle smoothly onto the stable destination block.
-    cancelPendingMove(key);
-    const expectedChannelId = focusedChannelId;
-    const handle = scheduler.setTimeout(() => {
-      const pending = pendingMoves.get(key);
-      if (!pending || pending.handle !== handle) return;
-      pendingMoves.delete(key);
-      if (focusedChannelId !== expectedChannelId) return;
-      const hydrated = enrichActorName(pending.record);
-      const nextState = applyWorkingPresenceRecord(state, hydrated);
-      if (nextState.records.has(key)) actorSources.set(key, pending.source);
-      else actorSources.delete(key);
-      commit(nextState);
-    }, moveDebounceMs);
-    pendingMoves.set(key, { handle, record, source });
-  }
+  const stream = createChannelFrameStream<WorkingPresenceRecord>({
+    parse: (frame, channelId) => {
+      const parsed = parseWorkingPresenceFrame(frame, channelId);
+      return parsed ? enrichActorName(parsed) : undefined;
+    },
+    keyOf: (record) => workingPresenceActorKey(record.actor),
+    shouldKeep: shouldKeepWorkingPresence,
+    isAlive: isWorkingPresenceAlive,
+    now: options.now,
+  });
 
   return {
     /** Accepts a Hub `working_presence` frame (snapshot or incremental delta). */
-    receive(frame: unknown): void {
-      if (focusedChannelId === null || !isWorkingPresenceFrame(frame) || frame.channelId !== focusedChannelId) return;
-      const record = parseWorkingPresenceRecord(frame.record);
-      if (!record) return;
-      const selection = extractWorkingPresenceSelection(frame.record);
-      const enriched: WorkingPresenceRecordWithSelection = {
-        ...enrichActorName(record),
-        ...selection,
-      };
-      applyRecord(enriched, "working_presence");
-    },
-    /** Derives an Agent's working-presence record from an `instance_live` frame. */
-    receiveLive(frame: unknown): void {
-      if (focusedChannelId === null || !isInstanceLiveFrame(frame) || frame.channelId !== focusedChannelId) return;
-      const at = now();
-      const key = workingPresenceActorKey({ kind: "agent", id: frame.instanceId });
-      const prev = state.records.get(key);
-      const pending = pendingMoves.get(key);
-      const effectivePrev = pending?.record ?? prev;
-      const effectiveSource = pending?.source ?? actorSources.get(key);
-      const actorName = cleanActorNameCandidate((frame as { actorName?: string }).actorName)
-        ?? cleanActorNameCandidate(knownNames.get(frame.instanceId))
-        ?? cleanActorNameCandidate(effectivePrev?.actor.name);
-      const derived = workingPresenceFromLiveFrame(frame, effectivePrev?.since ?? at, actorName);
-      const hasExplicitLiveTarget = Boolean(
-        frame.workingPresence?.blockId || frame.anchorMessageId || frame.replyMessageId,
-      );
-      // Do not let a fallback-only `instance_live` frame (carrying only an older `replyToMessageId`)
-      // snap the cursor backward from a newer block established by `working_presence`.
-      const preservePresenceBlock = !hasExplicitLiveTarget
-        && Boolean(derived.blockId)
-        && effectiveSource === "working_presence"
-        && Boolean(effectivePrev?.blockId)
-        && derived.blockId !== effectivePrev?.blockId;
-      const nextSince = frame.workingPresence?.since
-        ?? (effectivePrev && isActiveWorkingPresenceVerb(effectivePrev.verb) && isActiveWorkingPresenceVerb(derived.verb)
-          && (effectivePrev.verb === "waiting") === (derived.verb === "waiting")
-          ? effectivePrev.since
-          : at);
-      const nextRecord: WorkingPresenceRecord = {
-        ...derived,
-        ...(preservePresenceBlock && effectivePrev?.blockId ? { blockId: effectivePrev.blockId } : {}),
-        since: nextSince,
-      };
-      applyRecord(nextRecord, preservePresenceBlock ? "working_presence" : "instance_live");
-    },
+    receive: stream.receive,
     focus(channelId: string | null): void {
-      if (channelId === focusedChannelId) return;
-      cancelAllPendingMoves();
-      actorSources.clear();
-      focusedChannelId = channelId;
+      if (channelId === stream.focusedChannelId()) return;
       knownNames = new Map();
-      commit(NO_WORKING_CURSORS);
+      stream.focus(channelId);
     },
     instances(channelId: string | null, ids: ReadonlySet<string>, names?: ReadonlyMap<string, string>): void {
       live = { channelId, ids };
-      if (channelId === focusedChannelId) {
-        if (names) {
-          knownNames = new Map();
-          for (const [id, name] of names) {
-            const clean = cleanActorNameCandidate(name);
-            if (clean) knownNames.set(id, clean);
-          }
+      if (channelId !== stream.focusedChannelId()) return;
+      if (names) {
+        knownNames = new Map();
+        for (const [id, name] of names) {
+          const clean = cleanActorNameCandidate(name);
+          if (clean) knownNames.set(id, clean);
         }
-        for (const [key, pending] of pendingMoves.entries()) {
-          if (pending.record.actor.kind === "agent" && !ids.has(pending.record.actor.id)) {
-            cancelPendingMove(key);
-          }
-        }
-        let nextState = keepLiveWorkingCursorAgents(state, ids);
-        let backfilled = false;
-        for (const [key, record] of nextState.records) {
-          const enriched = enrichActorName(record);
-          if (enriched !== record) {
-            if (!backfilled) {
-              nextState = { records: new Map(nextState.records) };
-              backfilled = true;
-            }
-            (nextState.records as Map<string, WorkingPresenceRecord>).set(key, enriched);
-          }
-        }
-        commit(nextState);
       }
+      stream.transform((records) => {
+        const liveOnly = filterRecords(records, (record) => record.actor.kind !== "agent" || ids.has(record.actor.id));
+        let changed = false;
+        const enriched = liveOnly.map((record) => {
+          const next = enrichActorName(record);
+          if (next !== record) changed = true;
+          return next;
+        });
+        return changed ? enriched : liveOnly;
+      });
     },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    clear: () => {
-      cancelAllPendingMoves();
-      actorSources.clear();
-      focusedChannelId = null;
+    subscribe: stream.subscribe,
+    clear(): void {
       live = { channelId: null, ids: new Set() };
       knownNames = new Map();
-      commit(NO_WORKING_CURSORS);
+      stream.clear();
     },
-    records: (): readonly WorkingPresenceRecord[] => snapshot,
+    records: stream.records,
     recordFor(actor: { kind: "agent" | "user"; id: string }): WorkingPresenceRecord | undefined {
-      return state.records.get(workingPresenceActorKey(actor));
+      const key = workingPresenceActorKey(actor);
+      return stream.records().find((record) => workingPresenceActorKey(record.actor) === key);
     },
-    liveIds: (): ReadonlySet<string> => (live.channelId === focusedChannelId ? live.ids : new Set()),
+    liveIds: (): ReadonlySet<string> => (live.channelId === stream.focusedChannelId() ? live.ids : new Set()),
   };
 }
 

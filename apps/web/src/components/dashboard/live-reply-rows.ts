@@ -9,7 +9,7 @@ import {
   type PresenceInstanceId,
 } from "@xmatrix/protocol";
 import { compareHistoryOrder } from "./channel-history";
-import type { LiveReplyRef, LiveWorkRef } from "./instance-live-state";
+import type { LiveReplyRef } from "./instance-live-state";
 
 /** Who a reply being written is from, as its Instance's presence names it. */
 function senderOf(instance: AgentInstancePresence): MessageSender {
@@ -99,9 +99,8 @@ export function liveReplyMessages(
   channelId: string | undefined,
   history: readonly ChannelMessage[],
   instances: ReadonlyMap<PresenceInstanceId, AgentInstancePresence> | undefined,
-  work: readonly LiveWorkRef[] = [],
 ): ChannelMessage[] {
-  if (!channelId || (replies.length === 0 && work.length === 0)) return [];
+  if (!channelId || replies.length === 0) return [];
   const held = new Set(history.map((message) => message.messageId));
   const orderedHistory = history.length > 1 ? [...history].sort(compareHistoryOrder) : history;
   const placeAt = createAnchorPlacer(orderedHistory);
@@ -147,56 +146,5 @@ export function liveReplyMessages(
       ...(reply.replyToMessageId ? { replyToMessageId: reply.replyToMessageId } : {}),
     });
   }
-  // Anchored work rows sit in place under their working block; unanchored work rows stand at the channel tail.
-  const anchoredWork: Array<{ entry: LiveWorkRef; from: MessageSender; placement: AnchorPlacement }> = [];
-  const tailWork: Array<{ entry: LiveWorkRef; from: MessageSender }> = [];
-  for (const entry of work) {
-    if (entry.channelId !== channelId || (entry.workMessageId && held.has(entry.workMessageId))) continue;
-    const instance = instances?.get(presenceInstanceId(entry.instanceId));
-    const from = lastSender.get(entry.instanceId) ?? (instance && senderOf(instance));
-    if (!from) continue;
-    const placement = placeAt("after", entry.anchorMessageId);
-    if (placement) {
-      anchoredWork.push({ entry, from, placement });
-    } else {
-      tailWork.push({ entry, from });
-    }
-  }
-  for (const { entry, from, placement } of anchoredWork) {
-    messages.push({
-      messageId: liveWorkRowId(entry), channelId, body: "", from, sentAt: placement.sentAt,
-      ...(placement.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
-      ...(placement.parentMessageId ? { parentMessageId: placement.parentMessageId } : {}),
-      ...(placement.position ? { position: placement.position } : {}),
-      metadata: { liveWork: { instanceId: entry.instanceId } },
-    });
-  }
-  const shownTail = tailWork.length > LIVE_WORK_ROWS_SHOWN ? tailWork.slice(-LIVE_WORK_ROWS_SHOWN) : tailWork;
-  const others = tailWork.slice(0, tailWork.length - shownTail.length).map(({ from }) => from.instanceLabel
-    ? `${from.agentName ?? from.label}:${from.instanceLabel}` : from.label);
-  shownTail.forEach(({ entry, from }, index) => {
-    after = Math.max(after + 1, entry.since);
-    messages.push({
-      messageId: liveWorkRowId(entry), channelId, body: "", from, sentAt: new Date(after).toISOString(),
-      ...(entry.anchorMessageId && held.has(entry.anchorMessageId) ? { afterMessageId: entry.anchorMessageId } : {}),
-      metadata: { liveWork: { instanceId: entry.instanceId, ...(index === 0 && others.length ? { others } : {}) } },
-    });
-  });
   return messages;
-}
-
-/** At most this many work rows stand at once; the rest are named on the first. */
-export const LIVE_WORK_ROWS_SHOWN = 3;
-
-/** A work row's id: the message its stretch becomes, or one only this reader's row holds. */
-export function liveWorkRowId(entry: LiveWorkRef): string {
-  return entry.workMessageId ?? `live-work:${entry.instanceId}`;
-}
-
-/** The work row a timeline item is, if it is one: whose work and who else is working out of sight. */
-export function liveWorkOf(metadata: unknown): { instanceId: string; others?: string[] } | undefined {
-  const value = (metadata as { liveWork?: unknown } | undefined)?.liveWork as { instanceId?: unknown; others?: unknown } | undefined;
-  if (!value || typeof value.instanceId !== "string") return undefined;
-  const others = Array.isArray(value.others) ? value.others.filter((name): name is string => typeof name === "string") : undefined;
-  return { instanceId: value.instanceId, ...(others?.length ? { others } : {}) };
 }
