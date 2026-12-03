@@ -1,4 +1,8 @@
 import {
+  blockResolveOneLevelParent,
+  blockResolveReplyIntentCode,
+} from "@xmatrix/core-mbt";
+import {
   compareBytewise,
   compareMessagePosition,
   defaultMessagePosition,
@@ -9,8 +13,8 @@ import {
  * Canonical block placement algebra shared by streaming, live inline editing,
  * pending outgoing rows, and committed PostgreSQL history (`order=position`).
  *
- * Design invariants (formally verified by `block-placement-model-check.test.mjs`
- * and `docs/formal/block-ordering.tla`):
+ * Design invariants (formally proved in `packages/core-mbt/mbt/block_placement.mbt`
+ * via Z3 `moon prove`, with integration model tests in `block-placement-model-check.test.mjs`):
  *
  * 1. Single ordering truth: document order is `(effectiveBlockPosition, messageId)`
  *    using bytewise `COLLATE "C"` comparison. In-place edits never mutate
@@ -166,13 +170,19 @@ export function resolveBlockPlacementInMemory(
   const targetParent = target.parentMessageId ?? undefined;
   const targetPos = effectiveBlockPosition(target);
 
-  const resolvedParentId = intent.mode === "under"
-    ? (targetParent ?? intent.targetId)
-    : targetParent;
-
-  const subtreeParentId = intent.mode === "under"
-    ? (targetParent ?? intent.targetId)
-    : (targetParent === undefined ? intent.targetId : undefined);
+  const parentPlan = blockResolveOneLevelParent(intent.mode === "under", targetParent !== undefined);
+  const resolvedParentId =
+    parentPlan.resolvedParentKind === "target_parent"
+      ? targetParent
+      : parentPlan.resolvedParentKind === "target_self"
+        ? intent.targetId
+        : undefined;
+  const subtreeParentId =
+    parentPlan.subtreeParentKind === "target_parent"
+      ? targetParent
+      : parentPlan.subtreeParentKind === "target_self"
+        ? intent.targetId
+        : undefined;
 
   let loIndex = targetIndex;
   let loPos = targetPos;
@@ -283,20 +293,17 @@ export function resolveReplyPlacementIntent(input: {
   readonly underMessageId?: string;
   readonly defaultUnderMessageId?: string;
 }): BlockPlacementIntent {
-  if (input.editMessageId) {
-    return { kind: "edit", blockId: input.editMessageId, editMode: "replace" };
-  }
-  if (input.coalescedTargetId) {
-    return { kind: "edit", blockId: input.coalescedTargetId, editMode: "append" };
-  }
-  if (input.underMessageId) {
-    return { kind: "insert", mode: "under", targetId: input.underMessageId };
-  }
-  if (input.afterMessageId) {
-    return { kind: "insert", mode: "after", targetId: input.afterMessageId };
-  }
-  if (input.defaultUnderMessageId) {
-    return { kind: "insert", mode: "under", targetId: input.defaultUnderMessageId };
-  }
+  const choice = blockResolveReplyIntentCode({
+    hasEdit: Boolean(input.editMessageId),
+    hasCoalesced: Boolean(input.coalescedTargetId),
+    hasUnder: Boolean(input.underMessageId),
+    hasAfter: Boolean(input.afterMessageId),
+    hasDefaultUnder: Boolean(input.defaultUnderMessageId),
+  });
+  if (choice === "edit_replace") return { kind: "edit", blockId: input.editMessageId!, editMode: "replace" };
+  if (choice === "edit_append") return { kind: "edit", blockId: input.coalescedTargetId!, editMode: "append" };
+  if (choice === "insert_under") return { kind: "insert", mode: "under", targetId: input.underMessageId! };
+  if (choice === "insert_after") return { kind: "insert", mode: "after", targetId: input.afterMessageId! };
+  if (choice === "insert_default_under") return { kind: "insert", mode: "under", targetId: input.defaultUnderMessageId! };
   return { kind: "append" };
 }

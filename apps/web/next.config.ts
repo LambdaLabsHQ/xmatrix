@@ -28,7 +28,7 @@ const nextConfig: NextConfig = {
   ...(skipBuildChecks
     ? { eslint: { ignoreDuringBuilds: true }, typescript: { ignoreBuildErrors: true } }
     : {}),
-  transpilePackages: ["@xmatrix/protocol"],
+  transpilePackages: ["@xmatrix/protocol", "@xmatrix/core-mbt"],
   // The Worker has no image optimizer binding: /_next/image answered every
   // width with the original file and no cache lifetime, so each view
   // downloaded it again. Images are shipped at the size they are drawn and

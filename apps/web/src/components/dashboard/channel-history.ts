@@ -1,4 +1,9 @@
 import {
+  historyCanApplyEdit,
+  historyMergeRecallWinner,
+  historyPlanCompaction,
+} from "@xmatrix/core-mbt";
+import {
   compareBlockOrder,
   mergeCommandResult,
   mergeCommandResults,
@@ -158,8 +163,14 @@ export function editedHistoryMessage<T extends ChannelHistoryLike & { editedAt?:
   edit: T,
 ): T | undefined {
   const held = messages.find((message) => message.messageId === edit.messageId);
-  if (!held || held.recalledAt || !edit.editedAt) return undefined;
-  if (held.editedAt && Date.parse(held.editedAt) > Date.parse(edit.editedAt)) return undefined;
+  if (!held || !edit.editedAt) return undefined;
+  if (!historyCanApplyEdit({
+    heldRecalled: Boolean(held.recalledAt),
+    editTimestampMs: Date.parse(edit.editedAt),
+    heldEditTimestampMs: held.editedAt ? Date.parse(held.editedAt) : undefined,
+  })) {
+    return undefined;
+  }
   // An in-place edit never changes original creation timestamp or document placement.
   return {
     ...held,
@@ -203,9 +214,13 @@ const HUB_JUDGMENTS = [
 ] as const;
 
 function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): T {
-  if ((incoming as { recalledAt?: string }).recalledAt) return incoming;
+  const recallWinner = historyMergeRecallWinner(
+    Boolean((held as { recalledAt?: string }).recalledAt),
+    Boolean((incoming as { recalledAt?: string }).recalledAt),
+  );
+  if (recallWinner === "incoming_recalled") return incoming;
   // A recall is final: a page read before it reached the Hub does not bring the message back.
-  if ((held as { recalledAt?: string }).recalledAt) return held;
+  if (recallWinner === "held_recalled") return held;
   if (held.commandResult && incoming.commandResult) incoming = {
     ...incoming, commandResult: mergeCommandResults(held.commandResult, incoming.commandResult),
   };
@@ -225,8 +240,14 @@ export function compactChannelHistoryWindow<T extends ChannelHistoryLike>(
     throw new Error("invalid Channel history cache limit");
   }
   const sorted = sortChannelHistory(filterHistoryForChannel(channelId, messages));
+  const plan = historyPlanCompaction({
+    totalLen: sorted.length,
+    hasOlder: hasOlderMessages,
+    maxMessages,
+    isPinned: false,
+  });
   return {
-    messages: sorted.slice(-maxMessages),
-    hasOlderMessages: hasOlderMessages || sorted.length > maxMessages,
+    messages: sorted.slice(plan.dropCount),
+    hasOlderMessages: plan.nextHasOlder,
   };
 }

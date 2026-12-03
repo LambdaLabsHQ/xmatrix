@@ -81,8 +81,29 @@ export function countTree(root) {
   return counts;
 }
 
+function findStandaloneTlaFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist" || entry.name === "target" || entry.name === "_build") {
+      continue;
+    }
+    const target = path.join(dir, entry.name);
+    if (entry.isDirectory()) findStandaloneTlaFiles(target, out);
+    else if (entry.name.endsWith(".tla")) out.push(target);
+  }
+  return out;
+}
+
 function main() {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const tlaFiles = findStandaloneTlaFiles(repo);
+  if (tlaFiles.length) {
+    for (const file of tlaFiles) {
+      console.error(`${path.relative(repo, file)}: standalone .tla specs drift from implementation and are forbidden. ` +
+        "Encode formal invariants directly in packages/core-mbt/mbt/*.mbt and verify them with `pnpm run moon:check` (`moon prove`).");
+    }
+    process.exitCode = 1;
+    return;
+  }
   const root = path.join(repo, "apps/web/src");
   const budgetFile = path.join(repo, "apps/web/lifecycle-budget.json");
   const counts = countTree(root);

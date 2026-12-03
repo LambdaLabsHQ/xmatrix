@@ -13,3 +13,9 @@ Carry a change on this repository all the way: open its pull request, merge it o
 Branches on this repository are created with `gh workflow run new-branch.yml -f name=<branch>`, which makes the branch at the current main; a push cannot create one. A branch then moves only by fast-forward, so bring in main with a merge, not a rebase and force push. This keeps a checkout that still holds the private history from publishing it.
 
 Maintainers and their Agents use those upstream branches for implementation pull requests. If branch creation or a push is refused, resolve that workflow or permission failure; do not fall back to a personal fork, whose pull requests are closed as external contributions.
+
+## Pure functional cores and formal verification
+
+- **No split-brain arbiters or imperative state machines**: when fixing multi-source inconsistency bugs, remove the duplicate source of truth instead of adding a priority arbiter or client-side deduplication layer. Model domain transitions with pure functions, immutable values, and `pipeStream` / `async` + `AbortSignal` rather than hand-written state machines or `step(State, Event)` reducers.
+- **Formally verified core in MoonBit (`packages/core-mbt`)**: pure cross-cutting invariants (attention exclusivity, quota/handoff consistency, tail contiguity, draft conservation, history compaction, live draft validation, fractional block ordering) live in `packages/core-mbt/mbt/*.mbt` with `proof_require` / `proof_ensure` contracts verified by Z3 (`pnpm run moon:check`). Regenerate deterministic ESM output with `pnpm run moon:build` whenever `.mbt` files change.
+- **No standalone `.tla` specs**: formal invariants must be proved directly on executable MoonBit code rather than maintained in separate TLA+ files that drift from production code (`pnpm run check:lifecycle` enforces zero `.tla` files).
