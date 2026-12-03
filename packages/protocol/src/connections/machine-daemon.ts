@@ -735,6 +735,8 @@ export interface MachineDaemonCodexVoiceCommand {
   initialItems?: import("../codex-voice.js").CodexVoiceInitialItem[];
   role?: import("../codex-voice.js").CodexVoiceRole;
   text?: string;
+  afterSeq?: number;
+  waitMs?: number;
   relayLease?: MachineDaemonCommandLease;
 }
 

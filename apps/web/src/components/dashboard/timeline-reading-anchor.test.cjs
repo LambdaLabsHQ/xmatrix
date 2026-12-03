@@ -369,6 +369,39 @@ test("continuous reading mode never writes scrollTop during active iPhone touch 
   assert.equal(view.textTop(), 80);
 });
 
+test("continuous reading mode follows programmatic scroll without snapping back", () => {
+  const view = timeline();
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Voice or programmatic scrollTo moves scrollTop with no preceding user pointer/touch event.
+  view.scrollBy(120, { input: false });
+  assert.equal(view.textTop(), -20);
+
+  // Subsequent layout growth above still anchors at the new scrolled position.
+  view.growAbove(75);
+  view.resize();
+  assert.equal(view.textTop(), -20);
+});
+
+test("continuous reading mode never kills iPhone momentum scroll after finger lift", () => {
+  const view = timeline({ userAgent: IPHONE });
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Initial flick followed by momentum scroll frames >140ms later with layout growth mid-glide.
+  view.scrollBy(30, { input: true });
+  view.advance(160);
+  view.growAbove(40);
+  view.scrollBy(35, { input: false });
+  // Must continue gliding forward (textTop = 100 - 30 + 40 - 35 = 75), never snap back to 100.
+  assert.equal(view.textTop(), 75);
+
+  view.advance(180);
+  view.scrollBy(25, { input: false });
+  assert.equal(view.textTop(), 50);
+});
+
 test("continuous reading mode never snaps back downward scroll when layout shifts above in the same frame", () => {
   const view = timeline();
   view.anchor.setReadingMode(true);
@@ -392,7 +425,7 @@ test("continuous reading mode follows momentum scroll and scrollbar drag without
   view.anchor.setReadingMode(true);
   assert.equal(view.textTop(), 100);
 
-  // Scrollbar drag or momentum scroll after the 140ms input window expires (no wheel/touch event).
+  // Scrollbar drag or momentum scroll after the input tail window expires (no wheel/touch event).
   view.advance(300);
   view.scrollBy(60);
   assert.equal(view.scrollTop(), 60);

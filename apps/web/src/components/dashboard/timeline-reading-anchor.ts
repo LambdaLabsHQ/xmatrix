@@ -26,6 +26,7 @@ const READING_ANCHOR_SETTLE_MS = 750;
    reader input renews this bounded window, so it cannot expire mid-scroll on
    a slow renderer. The quiet timer still releases an ordinarily settled page. */
 const READING_ANCHOR_MAX_MS = 10_000;
+const USER_SCROLL_TAIL_MS = 200;
 
 /* The row wrapper carries the anchor id; its last child is the message row
    itself, below any day divider the wrapper also renders. */
@@ -181,6 +182,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       heldRootTop: number;
     } | null = null;
     let pointerHeld = false;
+    let touchHeld = false;
     /* If this stabilizer compensates a layout shift before Virtuoso's own
        ResizeObserver runs `scrollBy` for that exact same height change, record
        the correction briefly so Virtuoso's duplicate echo in the same frame is
@@ -188,7 +190,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     let pendingVirtuosoEcho = 0;
     let virtuosoEchoUntil = -1;
 
-    const isUserScrolling = (now: number) => pointerHeld || now < userInputUntilRef.current;
+    const isUserScrolling = (now: number) => pointerHeld || touchHeld || now < userInputUntilRef.current;
 
     const clearVirtuosoEcho = () => {
       pendingVirtuosoEcho = 0;
@@ -261,7 +263,6 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (now >= virtuosoEchoUntil) clearVirtuosoEcho();
       const sample = inspectAnchor();
       if (!sample || !state) return;
-
       const scrollMoved = Math.abs(sample.scrollDelta) >= 0.5;
       const layoutShifted = Math.abs(sample.layoutDelta) >= 0.5;
 
@@ -321,7 +322,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const now = performance.now();
       if (now >= virtuosoEchoUntil) clearVirtuosoEcho();
       if (isUserScrolling(now)) {
-        userInputUntilRef.current = Math.max(userInputUntilRef.current, now + 140);
+        userInputUntilRef.current = Math.max(userInputUntilRef.current, now + USER_SCROLL_TAIL_MS);
       }
       const sample = inspectAnchor();
       if (!sample || !state) return;
@@ -347,13 +348,21 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const onUserInput = (event: Event) => {
       if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
       if (event.type === "pointerdown") pointerHeld = true;
+      if (event.type === "touchstart" || event.type === "touchmove") touchHeld = true;
       clearVirtuosoEcho();
-      userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + 140);
+      userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
     };
     const onPointerRelease = () => {
       if (!pointerHeld) return;
       pointerHeld = false;
-      userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + 140);
+      userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
+    };
+    const onTouchRelease = (event: Event) => {
+      if (!touchHeld) return;
+      const touches = (event as TouchEvent).touches;
+      if (touches && touches.length > 0) return;
+      touchHeld = false;
+      userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
     };
 
     const initial = captureCurrent();
@@ -364,6 +373,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const ownerWindow = root.ownerDocument?.defaultView;
     ownerWindow?.addEventListener("pointerup", onPointerRelease, { passive: true });
     ownerWindow?.addEventListener("pointercancel", onPointerRelease, { passive: true });
+    ownerWindow?.addEventListener("touchend", onTouchRelease, { passive: true });
+    ownerWindow?.addEventListener("touchcancel", onTouchRelease, { passive: true });
 
     readingReconcileRef.current = compensate;
     readingReleaseRef.current = () => {
@@ -372,6 +383,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       for (const event of inputEvents) root.removeEventListener(event, onUserInput);
       ownerWindow?.removeEventListener("pointerup", onPointerRelease);
       ownerWindow?.removeEventListener("pointercancel", onPointerRelease);
+      ownerWindow?.removeEventListener("touchend", onTouchRelease);
+      ownerWindow?.removeEventListener("touchcancel", onTouchRelease);
     };
   }, [root]);
 
@@ -458,7 +471,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const onInput = (event: Event) => {
       if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
       if (SCROLLING_MOVES_NO_ROWS) {
-        userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + 140);
+        userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
         release();
         return;
       }
@@ -477,7 +490,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
 
     const releaseIfMobileScrolled = () => {
       if (!SCROLLING_MOVES_NO_ROWS || root.scrollTop === heldScrollTop) return false;
-      userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + 140);
+      userInputUntilRef.current = Math.max(userInputUntilRef.current, performance.now() + USER_SCROLL_TAIL_MS);
       release();
       return true;
     };

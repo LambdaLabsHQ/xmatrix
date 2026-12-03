@@ -81,12 +81,14 @@ test("a logged line is titled with the facts it logged, not [object Object] (XMA
   console.error("xMatrix runtime authority rejection", {
     code: "runtime.authority_rejected", authorityCode: "machine_command_result_mismatch",
     diagnosticId: "diag_1", retryable: false, operation: "MachineControlError", status: 409,
+    authorityReason: "complete.quota_probe.observation_in_future", commandType: "quota_probe",
   });
   await sendErrorReports();
   const [event] = events();
   const title = "xMatrix runtime authority rejection code=runtime.authority_rejected " +
     "authorityCode=machine_command_result_mismatch diagnosticId=diag_1 retryable=false " +
-    "operation=MachineControlError status=409";
+    "operation=MachineControlError status=409 " +
+    "authorityReason=complete.quota_probe.observation_in_future commandType=quota_probe";
   assert.equal(event.exception?.values[0].value ?? event.message, title);
   assert.doesNotMatch(JSON.stringify([event.message, event.exception]), /\[object Object\]/u);
 });

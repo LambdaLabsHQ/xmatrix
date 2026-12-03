@@ -52,11 +52,11 @@ use runtime_agent_connection_lifecycle::{
 mod runtime_run_loop_input;
 use runtime_run_loop_input::{
     ActiveTurnInterrupter, ChannelControlledRuntime, RunLoopEvents, RunLoopInput,
-    SWITCH_CONTINUATION_FRAME, active_turn_interrupt_request, await_turn_with_event_queue,
+    SWITCH_CONTINUATION_FRAME, active_turn_interrupt_request, await_turn_with_live_sync,
     handle_active_turn_event, handle_busy_control_switch_event,
 };
 #[cfg(test)]
-use runtime_run_loop_input::await_turn_with_events;
+use runtime_run_loop_input::{await_turn_with_event_queue, await_turn_with_events};
 mod runtime_goal_inbox;
 use runtime_goal_inbox::{
     GOAL_INBOX_ENV, bind_goal_inbox_path, bound_goal_inbox_path, cmd_goal,
@@ -137,6 +137,7 @@ mod runtime_harness_questions;
 mod runtime_headless_runs;
 mod runtime_live_output;
 mod runtime_live_output_diff;
+mod runtime_live_sync;
 mod runtime_marked_reply;
 mod runtime_page_co_write;
 mod runtime_page_output;

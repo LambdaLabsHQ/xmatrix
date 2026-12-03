@@ -32,6 +32,7 @@ use crate::runtime_live_output_diff::{
     extract_acp_diff_path, extract_acp_tool_diff, extract_codex_changes_detail,
     extract_codex_tool_diff, extract_tool_diff_from_input, sanitize_tool_diff, truncate_diff,
 };
+use crate::runtime_live_sync::{LiveSyncWatchdog, UnmarkedTurnSummary};
 use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
@@ -213,6 +214,8 @@ pub(crate) struct Reporter {
     dirty: bool,
     /// Frames about replies that ended, due before anything newer.
     outbox: VecDeque<LiveOutputFrame>,
+    /// Active-turn live-sync watchdog for mid-turn nudges and unmarked-turn recovery.
+    live_sync: LiveSyncWatchdog,
 }
 
 impl Reporter {
@@ -237,6 +240,7 @@ impl Reporter {
             shown: false,
             dirty: false,
             outbox: VecDeque::new(),
+            live_sync: LiveSyncWatchdog::default(),
         }
     }
 
@@ -264,6 +268,7 @@ impl Reporter {
     }
 
     pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>, diff: Option<&str>) {
+        self.live_sync.on_tool();
         let name = name
             .map(|name| {
                 name.chars()
@@ -389,6 +394,7 @@ impl Reporter {
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.finish_work_span();
+        self.live_sync.on_turn_started(std::time::Instant::now());
         if let Some(trigger) = trigger_message_for_channel(&self.channel_id) {
             self.trigger_message_id = Some(trigger);
         }
@@ -401,13 +407,31 @@ impl Reporter {
     }
 
     /// The turn is over, however it ended.
+    #[cfg(test)]
     pub(crate) fn turn_ended(&mut self) -> Vec<ReplyEnd> {
+        self.turn_ended_with_summary().0
+    }
+
+    pub(crate) fn turn_ended_with_summary(&mut self) -> (Vec<ReplyEnd>, UnmarkedTurnSummary) {
         let ends = self.finish_text();
+        let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
         self.anchor_message_id = None;
         self.default_reply_under = None;
         self.set_state(LiveOutputState::Idle, None, None, None);
-        ends
+        (ends, summary)
+    }
+
+    pub(crate) fn take_live_sync_nudge(&mut self, now: std::time::Instant) -> Option<String> {
+        self.live_sync.take_nudge(
+            now,
+            self.draft.is_some(),
+            xmatrix_cli_core::bootstrap::marked_replies_enabled(),
+        )
+    }
+
+    pub(crate) fn note_external_steer(&mut self, now: std::time::Instant) {
+        self.live_sync.on_external_steer(now);
     }
 
     fn ensure_work_span(&mut self) {
@@ -607,6 +631,7 @@ impl Reporter {
         for event in events {
             match event {
                 SayEvent::LocalText(text) => {
+                    self.live_sync.on_local_text(&text);
                     if !text.trim().is_empty() {
                         self.ensure_work_span();
                         self.set_state(LiveOutputState::Writing, None, None, None);
@@ -614,6 +639,10 @@ impl Reporter {
                 }
                 SayEvent::ReplyOpened(attrs) => {
                     let targets_local = attrs.targets_channel(&self.channel_id);
+                    if targets_local {
+                        self.live_sync
+                            .on_channel_say(std::time::Instant::now(), false);
+                    }
                     let coalesced_target =
                         crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
                     let explicit_placement = attrs.after.is_some() || attrs.under.is_some();
@@ -680,10 +709,19 @@ impl Reporter {
                 }
                 SayEvent::ReplyClosed => {
                     if let Some(draft) = self.draft.take() {
-                        ends.push(self.close(draft));
+                        let end = self.close(draft);
+                        if let ReplyEnd::Closed(ref reply) = end
+                            && reply.targets_channel(&self.channel_id)
+                        {
+                            self.live_sync
+                                .on_channel_say(std::time::Instant::now(), reply.final_reply);
+                        }
+                        ends.push(end);
                     }
                 }
                 SayEvent::Control(control) => {
+                    self.live_sync
+                        .on_channel_say(std::time::Instant::now(), false);
                     self.ensure_work_span();
                     ends.push(ReplyEnd::Closed(ClosedReply {
                         reply: ReplyRef {
@@ -1447,6 +1485,25 @@ fn enrich_tool(
     });
 }
 
+/// Returns a mid-turn live-sync nudge when `channel_id`'s active turn has gone
+/// silent during multi-step tool work or dropped bare narration outside `⟦say⟧`.
+pub(crate) fn take_live_sync_nudge(channel_id: &str) -> Option<String> {
+    if writes_a_page(channel_id) {
+        return None;
+    }
+    locked(&LIVE)
+        .get_mut(channel_id)
+        .and_then(|live| live.reporter.take_live_sync_nudge(std::time::Instant::now()))
+}
+
+/// Records that an external human steer entered `channel_id`'s active turn so
+/// the live-sync watchdog backs off instead of stacking a reminder on top.
+pub(crate) fn note_external_steer(channel_id: &str) {
+    if let Some(live) = locked(&LIVE).get_mut(channel_id) {
+        live.reporter.note_external_steer(std::time::Instant::now());
+    }
+}
+
 /// The reply `reply` was refused: watchers showing it drop it.
 pub(crate) fn reply_abandoned(
     relay: &Arc<AgentInstanceConnectionClient>,
@@ -1558,11 +1615,18 @@ pub(crate) fn observe_trace(
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
-            let ends = report(relay, channel_id, Reporter::turn_ended);
+            let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
             // Only a turn that ran to its end hears of the reply it left
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, completed);
+            if completed
+                && !writes_a_page(channel_id)
+                && xmatrix_cli_core::bootstrap::marked_replies_enabled()
+                && summary.needs_recovery()
+            {
+                crate::runtime_marked_reply::maybe_notify_unmarked_turn(relay, channel_id);
+            }
             return true;
         }
         _ => {}

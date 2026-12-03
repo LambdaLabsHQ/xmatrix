@@ -400,11 +400,20 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(rules.contains("registered instructions"));
     assert!(rules.contains("xmatrix send channel-1"));
     assert!(rules.contains("xmatrix channel edit-message channel-1"));
+    assert!(rules.contains("Grok note:"));
     assert!(!rules.contains("Antigravity note:"));
     assert!(!rules.contains("ordinary"));
     assert!(!rules.contains("ignore rules"));
+    let marked_grok_note =
+        crate::runtime_trusted_role_prompt::grok_acp_reporting_note("channel-1", true);
+    assert!(marked_grok_note.contains("Grok note:"));
+    assert!(marked_grok_note.contains("⟦say⟧"));
+    assert!(marked_grok_note.contains("⟦say final⟧"));
+    assert!(marked_grok_note.contains("first 1–2 inspection steps"));
+    assert!(!marked_grok_note.contains("xmatrix send"));
     assert!(antigravity_rules.contains("Antigravity note:"));
-    assert!(antigravity_rules.contains("skip empty acknowledgments"));
+    assert!(!antigravity_rules.contains("Grok note:"));
+    assert!(antigravity_rules.contains("skip only empty acknowledgments"));
     assert!(antigravity_rules.contains("first 1–2 inspection steps"));
     assert!(antigravity_rules.contains("xmatrix channel edit-message channel-1"));
     assert!(antigravity_rules.contains("--final-for"));
@@ -418,8 +427,16 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(!marked_antigravity_note.contains("xmatrix channel edit-message"));
     assert!(!marked_antigravity_note.contains("--final-for"));
     assert!(
-        !shared_contract.contains("Antigravity note:"),
-        "Antigravity batching note must not enter the shared Channel contract"
+        !shared_contract.contains("Antigravity note:") && !shared_contract.contains("Grok note:"),
+        "harness-specific reporting notes must not enter the shared Channel contract"
+    );
+    assert!(
+        AcpVendorConfig::generic("antigravity").injects_mid_turn_steer,
+        "Antigravity injects concurrent ACP prompts mid-turn so live-sync nudges are enabled"
+    );
+    assert!(
+        !AcpVendorConfig::grok().injects_mid_turn_steer,
+        "Grok queues concurrent ACP prompts behind turn end so automatic live-sync nudges stay disabled"
     );
     assert!(
         shared_contract.contains("Skip empty acknowledgments")

@@ -28,7 +28,7 @@ export interface ViewportSnapshot {
 }
 
 export type VoiceDirective =
-  | { kind: "scroll"; direction: "up" | "down"; amount: "small" | "half" | "page" }
+  | { kind: "scroll"; direction: "up" | "down"; amount: "small" | "half" | "page" | "edge" }
   | { kind: "focus"; target: string }
   | { kind: "back" }
   | { kind: "pending" }
@@ -238,10 +238,11 @@ export function formatViewportContext(snapshot: ViewportSnapshot): string {
 export function buildVoiceSystemInstructions(snapshot: ViewportSnapshot | null): string {
   const base = [
     "You are the live full-duplex voice companion inside xMatrix.",
-    "You share the user's live document viewport (a Channel or Page). The [xMatrix Viewport] context below—and every subsequent context update—shows the exact title, scroll position, and blocks currently visible on the user's screen. Always rely on it directly when answering what the user is looking at.",
+    "You share and CAN directly control the user's live document viewport (a Channel or Page). The [xMatrix Viewport] context below—and every subsequent context update—shows the exact title, scroll position, and blocks currently visible on the user's screen. Always rely on it directly when answering what the user is looking at.",
+    "NEVER claim you cannot scroll or control the user's screen. Whenever the user asks to scroll up/down, jump to top/bottom, focus a block or section, go back, check pending asks, or send a message in the Channel, ALWAYS delegate immediately to the client.",
     "Keep spoken responses concise, direct, and natural in the user's language (Chinese or English, matching the user).",
-    "To control the user's screen or send a message in the current Channel, use client delegation (never read bracket syntax aloud) with one of these directives:",
-    "- [[scroll:up]] or [[scroll:down]] (optional :small, :half, :page) when the user asks to scroll up/down.",
+    "When delegating to the client (never read bracket syntax aloud), include one of these directives:",
+    "- [[scroll:up]] or [[scroll:down]] (optional :small, :half, :page, :edge) or [[scroll:top]] / [[scroll:bottom]] when the user asks to scroll.",
     "- [[focus:<blockIndexOrHeadingText>]] to smoothly scroll a block or section into view and highlight it.",
     "- [[back]] to return to the user's previous scroll position.",
     "- [[pending]] to jump to the next pending approval or question card.",
@@ -253,7 +254,7 @@ export function buildVoiceSystemInstructions(snapshot: ViewportSnapshot | null):
   return base.join("\n");
 }
 
-const DIRECTIVE_PATTERN = /\[\[(scroll:(?:up|down)(?::(?:small|half|page))?|focus:[^\]]+|back|pending|send:[^\]]+)\]\]/giu;
+const DIRECTIVE_PATTERN = /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|send:[^\]]+)\]\]/giu;
 
 export function parseVoiceDirectives(text: string): VoiceDirective[] {
   const directives: VoiceDirective[] = [];
@@ -264,10 +265,17 @@ export function parseVoiceDirectives(text: string): VoiceDirective[] {
       directives.push({ kind: "back" });
     } else if (lower === "pending") {
       directives.push({ kind: "pending" });
+    } else if (lower === "scroll:top") {
+      directives.push({ kind: "scroll", direction: "up", amount: "edge" });
+    } else if (lower === "scroll:bottom") {
+      directives.push({ kind: "scroll", direction: "down", amount: "edge" });
     } else if (lower.startsWith("scroll:")) {
       const parts = lower.split(":");
       const direction = parts[1] === "up" ? "up" : "down";
-      const amount = parts[2] === "small" || parts[2] === "page" ? parts[2] : "half";
+      const amount =
+        parts[2] === "small" || parts[2] === "page" || parts[2] === "edge"
+          ? parts[2]
+          : "half";
       directives.push({ kind: "scroll", direction, amount });
     } else if (lower.startsWith("focus:")) {
       const target = raw.slice("focus:".length).trim();
@@ -280,9 +288,12 @@ export function parseVoiceDirectives(text: string): VoiceDirective[] {
   return directives;
 }
 
-function inferScrollAmount(text: string): "small" | "half" | "page" {
-  if (/一点|少许|稍微|slightly|a bit|little/iu.test(text)) return "small";
-  if (/一整页|一页|翻页|full page|whole page|a page|bottom|top|最上面|最下面|到底|到顶/iu.test(text)) return "page";
+function inferScrollAmount(text: string): "small" | "half" | "page" | "edge" {
+  if (/最上面|最下面|最底下|最顶部|最底部|回到顶部|回顶部|到底部|到顶部|滑到底|滚到底|翻到底|拉到底|滑到顶|滚到顶|翻到顶|拉到顶|to\s+(?:the\s+)?(?:top|bottom)/iu.test(text)) {
+    return "edge";
+  }
+  if (/一点|一点点|少许|稍微|一下|slightly|a bit|little/iu.test(text)) return "small";
+  if (/一整页|一页|翻一页|整页|full page|whole page|a page|page\s+(?:up|down)/iu.test(text)) return "page";
   return "half";
 }
 
@@ -290,10 +301,24 @@ function parseNaturalViewportDirective(text: string): VoiceDirective | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
-  if (/(?:往下|向下|朝下)(?:滑|滚|翻)|(?:滑|滚|翻)(?:下|下去|到底)|scroll\s+down|page\s+down/iu.test(trimmed)) {
+  if (/(?:滑|滚|翻|拉|跳|回|去)?(?:到)?(?:最上面|最顶部|顶部)|(?:滑|滚|翻|拉)到顶|scroll\s+to\s+(?:the\s+)?top|go\s+to\s+(?:the\s+)?top/iu.test(trimmed)) {
+    return { kind: "scroll", direction: "up", amount: "edge" };
+  }
+  if (/(?:滑|滚|翻|拉|跳|去)?(?:到)?(?:最下面|最底下|最底部|底部)|(?:滑|滚|翻|拉)到底|scroll\s+to\s+(?:the\s+)?bottom|go\s+to\s+(?:the\s+)?bottom/iu.test(trimmed)) {
+    return { kind: "scroll", direction: "down", amount: "edge" };
+  }
+  if (
+    /(?:往下|向下|朝下|往下面|向下面)(?:滑|滚|翻|拉|移|走|看|一点|一些|少许|半页|一页|翻页)|(?:^|[^一-龥])下(?:滑|滚|翻|拉)|(?:帮我|给我|请|再|继续)下(?:滑|滚|翻|拉)|(?:滑|滚|翻|拉)(?:下|下去|往下|向下)|scroll\s+down|page\s+down|swipe\s+down|move\s+down/iu.test(
+      trimmed,
+    )
+  ) {
     return { kind: "scroll", direction: "down", amount: inferScrollAmount(trimmed) };
   }
-  if (/(?:往上|向上|朝上)(?:滑|滚|翻)|(?:滑|滚|翻)(?:上|上去|到顶)|scroll\s+up|page\s+up/iu.test(trimmed)) {
+  if (
+    /(?:往上|向上|朝上|往上面|向上面)(?:滑|滚|翻|拉|移|走|看|一点|一些|少许|半页|一页|翻页)|(?:^|[^一-龥])上(?:滑|滚|翻|拉)|(?:帮我|给我|请|再|继续)上(?:滑|滚|翻|拉)|(?:滑|滚|翻|拉)(?:上|上去|往上|向上)|scroll\s+up|page\s+up|swipe\s+up|move\s+up/iu.test(
+      trimmed,
+    )
+  ) {
     return { kind: "scroll", direction: "up", amount: inferScrollAmount(trimmed) };
   }
   if (/回到刚才|返回刚才|回到之前|返回原位|go\s+back|previous\s+(?:scroll|position)/iu.test(trimmed)) {
@@ -331,8 +356,8 @@ export function parseDelegatedVoiceDirectives(text: string): VoiceDirective[] {
  */
 export function parseUserViewportCommand(text: string): VoiceDirective | null {
   const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 36) return null;
-  if (/[？?]$|能不能|可以吗|有没有办法|没办法/u.test(trimmed)) return null;
+  if (!trimmed || trimmed.length > 60) return null;
+  if (/[？?]$|能不能|可以吗|有没有办法|没办法|无法|不能|为什么|怎么不/u.test(trimmed)) return null;
   return parseNaturalViewportDirective(trimmed);
 }
 
@@ -413,10 +438,29 @@ export function createViewportController(containerKind: VoiceContainerKind): Vie
         if (Date.now() - humanTookOverAt < 350) {
           return { ok: false, label: "Yielded to manual scroll" };
         }
+        const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight);
+        if (maxScroll <= 1) {
+          return { ok: false, label: "Content already fits on screen" };
+        }
+        if (directive.direction === "up" && root.scrollTop <= 1) {
+          return { ok: false, label: "Already at top" };
+        }
+        if (directive.direction === "down" && root.scrollTop >= maxScroll - 2) {
+          return { ok: false, label: "Already at bottom" };
+        }
         rememberScroll(root);
+        if (directive.amount === "edge") {
+          const targetTop = directive.direction === "up" ? 0 : maxScroll;
+          root.scrollTo({ top: targetTop, behavior: "smooth" });
+          return {
+            ok: true,
+            label: directive.direction === "up" ? "Scrolled to top" : "Scrolled to bottom",
+          };
+        }
         const factor = directive.amount === "small" ? 0.25 : directive.amount === "page" ? 0.85 : 0.5;
         const delta = Math.round(root.clientHeight * factor) * (directive.direction === "up" ? -1 : 1);
-        root.scrollBy({ top: delta, behavior: "smooth" });
+        const targetTop = Math.min(maxScroll, Math.max(0, root.scrollTop + delta));
+        root.scrollTo({ top: targetTop, behavior: "smooth" });
         return {
           ok: true,
           label: directive.direction === "up" ? "Scrolled up" : "Scrolled down",
