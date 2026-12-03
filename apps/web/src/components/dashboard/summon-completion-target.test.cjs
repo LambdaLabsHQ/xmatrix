@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, insertHandoffIntoDraft, summonConditionCandidates, summonStartCandidates } = require("./auto-launch-completion.ts");
+const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, insertHandoffIntoDraft, summonConditionCandidates, summonStartCandidates } = require("./auto-launch-completion.ts");
 
 test("runtime picks are top-level addresses and their conditions continue at the caret", () => {
   assert.equal(completeLaunchFragment("@cod", { start: 0, tokenEnd: 4 }, { harness: "codex" }).value, "@codex ");
@@ -471,5 +471,7 @@ test("newlines end summon continuation so later lines never reopen launch condit
     const draft = `@codex${space}`;
     assert.equal(summonAtCompletion(draft, draft.length)?.tags.harness, "codex");
     assert.equal(findLaunchFieldCompletion(`${draft}repo:`, draft.length + 5)?.query, "repo:");
+    assert.equal(SINGLE_HORIZONTAL_SPACE_END_RE.test(draft), true, `single space matches: ${JSON.stringify(draft)}`);
+    assert.equal(SINGLE_HORIZONTAL_SPACE_END_RE.test(`${draft}${space}`), false, `double space stops boundary continuation: ${JSON.stringify(draft + space)}`);
   }
 });

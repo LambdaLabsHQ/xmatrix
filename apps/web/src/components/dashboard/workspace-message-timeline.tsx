@@ -3541,7 +3541,7 @@ const MessageRow = memo(function MessageRow({
               : display.kind === "markdown" ? <Maximize2 className="size-4 shrink-0 text-muted-foreground" /> : <Download className="size-4 shrink-0 text-muted-foreground" />}
           </button>
         ) : (
-          <button type="button" title={`Open ${display.name}`} aria-label={`Open ${display.name}`}
+          <button type="button" aria-label={`Open ${display.name}`}
             onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
             className="message-image-attachment relative block w-full! max-w-[min(18rem,100%)] overflow-hidden rounded-[0.75rem]! border border-border bg-transparent! text-left shadow-none! before:content-none after:content-none [&_img]:block [&_img]:rounded-[inherit] [&_img]:bg-transparent [&_img]:opacity-100 [&_img]:filter-none">
             {upload && <SentUploadProgress upload={upload} media />}
@@ -4164,7 +4164,7 @@ const MessageRow = memo(function MessageRow({
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
       )}
-      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
+      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !isOutboundPending && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
         <BlockAuthorGutter
           authors={blockAuthorsOfItems([message])}
           timestamp={message.sentAt}
@@ -4175,12 +4175,17 @@ const MessageRow = memo(function MessageRow({
           )}
         />
       )}
+      {message.sendStatus === "pending" && (
+        <div
+          className={cn(
+            "pointer-events-none absolute right-[var(--mobile-content-inset,1.75rem)] md:right-[var(--app-doc-inset,1.25rem)] @[540px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.5rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
+            message.continuation ? "top-[8px]" : "top-[18px]",
+          )}
+        >
+          <MessageSendingMark label />
+        </div>
+      )}
       <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
-        {message.sendStatus === "pending" && (
-          <div className="pointer-events-none absolute -top-4 left-0">
-            <MessageSendingMark label />
-          </div>
-        )}
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {foldsDiscussionHead && !workActivity && !liveWork && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>

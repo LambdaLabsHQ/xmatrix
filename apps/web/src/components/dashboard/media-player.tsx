@@ -135,7 +135,6 @@ export function MessageVideoAttachment({
       {uploadOverlay}
       <button
         type="button"
-        title={`Open ${name}`}
         aria-label={`Open ${name}`}
         onClick={onOpen}
         className="absolute left-2 top-2 z-10 flex size-9 items-center justify-center rounded-full bg-black/65 text-white shadow-lg transition hover:bg-black/80"

@@ -134,7 +134,6 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
       {showTime && timeText && (
         <time
           dateTime={timestamp ?? undefined}
-          title={fullTimeText ?? undefined}
           data-testid="block-author-time"
           className={cn(
             "app-block-author-time shrink-0 whitespace-nowrap text-right leading-none tabular-nums text-muted-foreground/75",
@@ -156,7 +155,6 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
             size="xs"
             shape="circle"
             glass={false}
-            title={author.name}
             className="rounded-full ring-[1.75px] ring-[var(--m-island-bg,var(--card))]"
           />
         ))}

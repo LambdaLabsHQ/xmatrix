@@ -589,7 +589,7 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
           already, so the `→ @target` summary lives only in the popover title. */}
       {variant === "handoff" ? labelContent : <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{label}</>}</span>}
       {variant !== "handoff" && <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
-        <span aria-hidden="true">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[.9em]"} />
+        <span aria-hidden="true" className="opacity-40">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[0.84em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[0.84em]"} />
         {liveStage
           ? <span className={MENTION_INVOCATION_STEP_CLASS} data-state={liveStage.state}>{statusText}</span>
           : <span>{view.label}</span>}

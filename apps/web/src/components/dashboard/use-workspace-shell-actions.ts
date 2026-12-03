@@ -2123,7 +2123,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const nextPath = channelAppPath(channel, s.spaces);
     pushBrowserPath(nextPath);
     setBrowserPath(nextPath);
-    await deliverOutgoingMessage(channel, {
+    return deliverOutgoingMessage(channel, {
       body: snapshot.body,
       attachments: snapshot.attachments,
       uploads: snapshot.uploads,
