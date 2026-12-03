@@ -125,7 +125,8 @@ integration("a revoked grant drops the windows read beside an account billing ho
           login: { state: "signed_in", flow: "device_code" },
           item: { id: "cursor", installed: true, probeStatus: "ok", version: "1", login: "signed_in" } } });
     });
-    assert.deepEqual(cleared, { quotaCleared: 1 }, "signing in again clears the previous account's hold");
+    assert.deepEqual(cleared, { quotaCleared: 1, quotaProbeHarness: "cursor" },
+      "signing in again clears the previous account's hold and schedules a fresh quota probe");
     assert.equal(await row(), undefined, "the previous account's quota observation is gone");
 
     // Signing out likewise drops any quota observation left for that harness.

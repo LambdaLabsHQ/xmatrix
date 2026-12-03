@@ -16,12 +16,12 @@ const ERROR_MAX = 256;
  */
 export async function recordHarnessActionInventory(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string; hostId: string; result: HarnessActionResult; at: string;
-}): Promise<{ quotaCleared: number }> {
+}): Promise<{ quotaCleared: number; quotaProbeHarness?: string }> {
   const { ownerUserId, machineId, result } = input;
-  const accountChanged = result.status === "succeeded" && (
-    result.action === "logout" ||
-    (result.action === "login_finish" && result.login?.state === "signed_in")
-  );
+  const signedIn = result.status === "succeeded"
+    && result.action === "login_finish"
+    && result.login?.state === "signed_in";
+  const accountChanged = signedIn || (result.status === "succeeded" && result.action === "logout");
   let quotaCleared = accountChanged
     ? await clearRegistrationQuotaForAccountChange(tx, { ownerUserId, machineId, harnesses: [result.presetId] })
     : 0;
@@ -30,7 +30,7 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
   quotaCleared += await clearUngrantedRegistrationQuota(tx, { ownerUserId, machineId,
     harnesses: ungrantedHarnesses(result.inventory?.items ?? (result.item ? [result.item] : [])) });
   await foldHarnessActionInventory(tx, input);
-  return { quotaCleared };
+  return { quotaCleared, ...(signedIn ? { quotaProbeHarness: result.presetId } : {}) };
 }
 
 async function foldHarnessActionInventory(tx: DatabaseTransaction, input: {
