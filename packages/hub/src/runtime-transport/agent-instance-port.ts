@@ -415,6 +415,24 @@ export class AgentInstanceRuntimeTransport {
     let interrupted = 0;
     const interruptedInstances: AgentInterruptedInstance[] = [];
     const wokenInstanceIds: string[] = [];
+    const workDeliveredInstanceIds: string[] = [];
+    const connectedInstances: AgentConnectedLiveInstance[] = [];
+    const seenConnectedInstanceIds = new Set<string>();
+    const recordConnectedInstance = (session: Readonly<AgentInstanceRuntimeSession>) => {
+      if (seenConnectedInstanceIds.has(session.run.instanceId)) return;
+      seenConnectedInstanceIds.add(session.run.instanceId);
+      const effectiveStatus = session.run.instanceStatus === "busy" ||
+          session.presentation?.runtimeState?.status === "running"
+        ? "busy"
+        : session.run.instanceStatus;
+      connectedInstances.push({
+        instanceId: session.run.instanceId,
+        status: effectiveStatus,
+        ...(session.run.channelInstanceId ? { channelInstanceId: session.run.channelInstanceId } : {}),
+        ...(session.lastSeenAt ? { lastSeenAt: session.lastSeenAt } : {}),
+        ...(session.connectedAt ? { connectedAt: session.connectedAt } : {}),
+      });
+    };
     const actorNameOf = (session: Readonly<AgentInstanceRuntimeSession>): string | undefined =>
       session.principal.agentName
         ? `${session.principal.agentName}:${session.run.channelInstanceId || "1"}`
@@ -424,6 +442,9 @@ export class AgentInstanceRuntimeTransport {
       : null;
     for (const [socket, session] of this.sockets.entries()) {
       if (session.run.channelId !== channelId) continue;
+      if (input.wakeOnlyTargetedSubscribers === true && !wakeSubscribers?.has(session.run.instanceId)) {
+        continue;
+      }
       if (input.deliveryKind !== "update" && deliveryWasAuthoredBy(input.from, session)) continue;
       // The Instance id alone names the replier: the relay's Agent id is the
       // sender snapshot's, which need not equal this socket principal's agentId.
@@ -434,6 +455,7 @@ export class AgentInstanceRuntimeTransport {
         try {
           this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
           delivered += 1;
+          recordConnectedInstance(session);
           // A terminal update on a subscribed fact block wakes the explicit
           // subscribing Instance(s) as work (or all live Instances for legacy
           // pre-rollout relations that recorded no subscriber) without posting a new block.
@@ -453,6 +475,7 @@ export class AgentInstanceRuntimeTransport {
             };
             this.sockets.send(socket, wakeOutbound);
             wokenInstanceIds.push(session.run.instanceId);
+            workDeliveredInstanceIds.push(session.run.instanceId);
             options?.onAttentionDelivery?.({
               instanceId: session.run.instanceId,
               ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
@@ -499,7 +522,9 @@ export class AgentInstanceRuntimeTransport {
       try {
         this.sockets.send(socket, outbound);
         delivered += 1;
+        recordConnectedInstance(session);
         if (deliveryIntent === "work") {
+          workDeliveredInstanceIds.push(session.run.instanceId);
           options?.onAttentionDelivery?.({
             instanceId: session.run.instanceId,
             ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
@@ -528,6 +553,8 @@ export class AgentInstanceRuntimeTransport {
       interrupted,
       ...(interruptedInstances.length ? { interruptedInstances } : {}),
       ...(wokenInstanceIds.length ? { wokenInstanceIds } : {}),
+      ...(workDeliveredInstanceIds.length ? { workDeliveredInstanceIds } : {}),
+      ...(connectedInstances.length ? { connectedInstances } : {}),
     };
   }
 
@@ -1275,12 +1302,22 @@ export type AgentChannelLiveDeliveryInput = {
   wakeSubscriberInstanceIds?: readonly string[];
   /** On `deliveryKind: "update"`, wake all live Instances in the Channel (legacy relations without subscribers). */
   wakeAllLiveAgents?: boolean;
+  /** Deliver `work` ONLY to live sockets listed in `wakeSubscriberInstanceIds`, skipping all other sockets. */
+  wakeOnlyTargetedSubscribers?: boolean;
 };
 
 export type AgentInterruptedInstance = {
   instanceId: string;
   agentName: string;
   channelInstanceId?: string;
+};
+
+export type AgentConnectedLiveInstance = {
+  instanceId: string;
+  status: string;
+  channelInstanceId?: string;
+  lastSeenAt?: string;
+  connectedAt?: string;
 };
 
 type AgentAttentionDeliveryEvent = {
@@ -1296,6 +1333,8 @@ export type AgentChannelLiveDeliveryResult = {
   interrupted: number;
   interruptedInstances?: AgentInterruptedInstance[];
   wokenInstanceIds?: string[];
+  workDeliveredInstanceIds?: string[];
+  connectedInstances?: AgentConnectedLiveInstance[];
 };
 
 
