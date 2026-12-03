@@ -32,6 +32,9 @@ export interface PageMediaSource {
 }
 
 const SHOWN_TYPES = new Set<string>(Object.values(PAGE_MEDIA_TYPES));
+/** `accept` attribute for `<input type="file">` picking inline page images and videos. */
+export const PAGE_MEDIA_ACCEPT = `image/*,video/*,${Object.keys(PAGE_MEDIA_TYPES).map((ext) => `.${ext}`).join(",")}`;
+const SUPPORTED_MEDIA_MESSAGE = "Pages support PNG, JPEG, GIF, WebP, AVIF, MP4, WebM, and MOV files.";
 /** A file another writer has only just pasted is still uploading; it is read again a few times. */
 const UNSAVED_RETRY_MS = [2_000, 4_000, 8_000, 15_000, 30_000, 60_000];
 
@@ -165,6 +168,96 @@ function mediaFiles(data: DataTransfer | null): File[] {
   return resolved;
 }
 
+export type PageMediaInsertAt = number | null | "end";
+
+export interface PageMediaInsertOptions {
+  upload: () => UploadPageMedia | undefined;
+  local: Map<string, LocalMedia>;
+  onFailure: (message: string) => void;
+  /** When true (explicit file-picker upload), report unsupported selections instead of ignoring them silently. */
+  reportUnsupported?: boolean;
+}
+
+/**
+ * Uploads one or more image/video files into a page and places them inline at
+ * the caret, at an explicit document position, or in a new trailing paragraph.
+ */
+export async function insertPageMediaFiles(
+  view: EditorView,
+  rawFiles: readonly File[],
+  at: PageMediaInsertAt,
+  input: PageMediaInsertOptions,
+): Promise<void> {
+  const upload = input.upload();
+  if (!upload || rawFiles.length === 0) return;
+  const resolved: File[] = [];
+  let unsupportedCount = 0;
+  for (const file of rawFiles) {
+    const normalized = resolvePageMediaFile(file);
+    if (normalized) resolved.push(normalized);
+    else unsupportedCount += 1;
+  }
+  if (unsupportedCount > 0 && input.reportUnsupported) {
+    input.onFailure(SUPPORTED_MEDIA_MESSAGE);
+  }
+  if (!resolved.length) return;
+  const accepted = resolved.filter((file) => {
+    if (file.size <= RELAY_V2_BLOB_MAX_BYTES) return true;
+    input.onFailure(`${file.name || "The file"} is larger than ${RELAY_V2_BLOB_MAX_BYTES / 1024 ** 3} GB.`);
+    return false;
+  });
+  const placed = await Promise.all(accepted.map(async (file) => {
+    const contentHash = await sha256Blob(file);
+    const src = pageMediaReference(contentHash, file.type)!;
+    const name = parsePageMedia(src)!.file;
+    // One preview per file. A second paste of a file already on the page shares it,
+    // and a failure of that paste must not revoke the preview the first one still shows.
+    const local = retainPageMedia(input.local, name, () => URL.createObjectURL(file));
+    return { id: crypto.randomUUID(), file, src, local, name };
+  }));
+  const releasePlaced = () => {
+    for (const item of placed) releasePageMedia(input.local, item.name, item.local, URL.revokeObjectURL);
+  };
+  if (!placed.length || view.isDestroyed) {
+    releasePlaced();
+    return;
+  }
+  const inlineContent = Fragment.from(placed.map(({ file, src }) => pageSchema.nodes.image.create({ src, alt: file.name || "" })));
+  const selection = { from: view.state.selection.from, to: view.state.selection.to };
+  let tr;
+  let range: { from: number; to: number };
+  if (at === "end") {
+    const endPos = view.state.doc.content.size;
+    const paragraph = pageSchema.nodes.paragraph.create(null, inlineContent);
+    tr = view.state.tr.insert(endPos, paragraph);
+    range = { from: endPos, to: endPos + paragraph.nodeSize };
+  } else {
+    const insertAt = at === null ? null : Math.min(at, view.state.doc.content.size);
+    tr = insertAt === null
+      ? view.state.tr.replaceSelection(new Slice(inlineContent, 0, 0))
+      : view.state.tr.insert(insertAt, inlineContent);
+    range = insertAt === null ? selection : { from: insertAt, to: insertAt };
+  }
+  rememberOwnedImages(tr, range, placed);
+  view.dispatch(tr.scrollIntoView());
+  for (const { id, file, local, name } of placed) {
+    const report = (progress: number | null) => {
+      local.progress = progress;
+      for (const listener of local.listeners) listener();
+    };
+    upload(file, report).then(() => {
+      // The preview stays: the node is still drawn from this copy. Its holder is released with the editor.
+      report(null);
+      local.listeners.clear();
+    }, (error: unknown) => {
+      input.onFailure(`${file.name || "The file"} could not be uploaded${
+        error instanceof Error && error.message ? `: ${error.message}` : "."}`);
+      if (!view.isDestroyed) view.dispatch(dropOwnedMedia(view.state, id));
+      releasePageMedia(input.local, name, local, URL.revokeObjectURL);
+    });
+  }
+}
+
 /**
  * Pasting or dropping images and videos uploads them into the page: each is in
  * the text at once, drawn from the writer's own copy until it has uploaded.
@@ -175,54 +268,6 @@ export function pageMediaPaste(input: {
   local: Map<string, LocalMedia>;
   onFailure: (message: string) => void;
 }): Plugin {
-  const insert = async (view: EditorView, files: File[], at: number | null) => {
-    const upload = input.upload();
-    if (!upload) return;
-    const accepted = files.filter((file) => {
-      if (file.size <= RELAY_V2_BLOB_MAX_BYTES) return true;
-      input.onFailure(`${file.name || "The file"} is larger than ${RELAY_V2_BLOB_MAX_BYTES / 1024 ** 3} GB.`);
-      return false;
-    });
-    const placed = await Promise.all(accepted.map(async (file) => {
-      const contentHash = await sha256Blob(file);
-      const src = pageMediaReference(contentHash, file.type)!;
-      const name = parsePageMedia(src)!.file;
-      // One preview per file. A second paste of a file already on the page shares it,
-      // and a failure of that paste must not revoke the preview the first one still shows.
-      const local = retainPageMedia(input.local, name, () => URL.createObjectURL(file));
-      return { id: crypto.randomUUID(), file, src, local, name };
-    }));
-    const releasePlaced = () => {
-      for (const item of placed) releasePageMedia(input.local, item.name, item.local, URL.revokeObjectURL);
-    };
-    if (!placed.length || view.isDestroyed) {
-      releasePlaced();
-      return;
-    }
-    const content = Fragment.from(placed.map(({ file, src }) => pageSchema.nodes.image.create({ src, alt: file.name || "" })));
-    const selection = { from: view.state.selection.from, to: view.state.selection.to };
-    const insertAt = at === null ? null : Math.min(at, view.state.doc.content.size);
-    const tr = insertAt === null ? view.state.tr.replaceSelection(new Slice(content, 0, 0))
-      : view.state.tr.insert(insertAt, content);
-    rememberOwnedImages(tr, insertAt === null ? selection : { from: insertAt, to: insertAt }, placed);
-    view.dispatch(tr.scrollIntoView());
-    for (const { id, file, local, name } of placed) {
-      const report = (progress: number | null) => {
-        local.progress = progress;
-        for (const listener of local.listeners) listener();
-      };
-      upload(file, report).then(() => {
-        // The preview stays: the node is still drawn from this copy. Its holder is released with the editor.
-        report(null);
-        local.listeners.clear();
-      }, (error: unknown) => {
-        input.onFailure(`${file.name || "The file"} could not be uploaded${
-          error instanceof Error && error.message ? `: ${error.message}` : "."}`);
-        if (!view.isDestroyed) view.dispatch(dropOwnedMedia(view.state, id));
-        releasePageMedia(input.local, name, local, URL.revokeObjectURL);
-      });
-    }
-  };
   const unread = () => input.onFailure("The file could not be read.");
   return new Plugin({
     key: pageMediaOwnKey,
@@ -236,7 +281,7 @@ export function pageMediaPaste(input: {
         const names = new Set(files.map((file) => file.name));
         if (text && !text.split(/\r?\n/u).every((line) => names.has(line.trim()))) return false;
         event.preventDefault();
-        insert(view, files, null).catch(unread);
+        insertPageMediaFiles(view, files, null, input).catch(unread);
         return true;
       },
       handleDrop(view, event) {
@@ -245,7 +290,7 @@ export function pageMediaPaste(input: {
         const at = view.posAtCoords({ left: (event as DragEvent).clientX, top: (event as DragEvent).clientY });
         if (!at) return false;
         event.preventDefault();
-        insert(view, files, at.pos).catch(unread);
+        insertPageMediaFiles(view, files, at.pos, input).catch(unread);
         return true;
       },
     },

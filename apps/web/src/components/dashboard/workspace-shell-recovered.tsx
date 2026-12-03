@@ -1,6 +1,7 @@
 "use client";
 import { compressImageSourceToJpegBlob, encodeJpegLadder } from "./image-canvas";
 export { compressImageSourceToJpegBlob, loadImage, canvasToBlob } from "./image-canvas";
+import { prepareVideoAttachmentFile } from "./video-attachment-compression";
 import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
@@ -466,6 +467,24 @@ export async function uploadChannelAttachment(
     contentHash: upload.contentHash,
     relayV2Upload: upload,
   } as ComposerChannelAttachment;
+}
+
+/**
+ * Uploads an attachment from the live document flow (Channel tail, inline edit,
+ * or New Conversation), running best-effort browser video compression and
+ * recording video dimensions/duration so portrait and landscape clips render cleanly.
+ */
+export async function uploadDocumentAttachment(
+  visibilityScopeId: string,
+  token: string,
+  file: File,
+): Promise<ChannelAttachment> {
+  const isVideo = channelAttachmentKindForFile(file) === "video";
+  const prepared = isVideo
+    ? await prepareVideoAttachmentFile(file).catch(() => file)
+    : file;
+  const uploaded = await uploadChannelAttachment(visibilityScopeId, token, prepared);
+  return isVideo ? await attachVideoMetadata(prepared, uploaded) : uploaded;
 }
 
 export async function attachVideoMetadata(
