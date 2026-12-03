@@ -1,10 +1,20 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Lock, LockOpen, X } from "lucide-react";
-import type { ChannelAttachment, ChannelSnapshot, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
+import {
+  spaceVisibilityScope,
+  type ChannelAttachment,
+  type ChannelSnapshot,
+  type SerializedSpace,
+  type SerializedWorkspace,
+} from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
+import { useAgentRegistrationCatalog } from "./agent-capability-select";
+import { extractTransferFiles } from "./composer-attachment-drop";
+import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
+import { Face } from "./face";
 import { LiveBlockEditor, type LiveBlockCommitMeta, type LiveBlockCompletionContext } from "./live-block-editor";
 import type { MentionLocalContext } from "./mention-complete";
 import { DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME } from "./row-frames";
@@ -15,8 +25,8 @@ import { uploadChannelAttachment } from "./workspace-shell-recovered";
 
 /**
  * A new conversation is a blank WYSIWYG paper document with no boxed input bar.
- * Writing on the paper creates it on first commit (1.5s pause, ⌘/Ctrl+Enter,
- * double-Enter, or blur), Jev routes that first block as usual, and xMatrix
+ * Writing on the paper creates it on first commit (⌘/Ctrl+Enter, double-Enter,
+ * or the inline send control), Jev routes that first block as usual, and xMatrix
  * names and summarises the conversation from what it is about.
  */
 export function NewConversation({
@@ -46,11 +56,34 @@ export function NewConversation({
 }) {
   const [mode, setMode] = useState<"open" | "closed">("open");
   const [sending, setSending] = useState(false);
-  // Created once, by the first send or file upload, so a retry after a failed send never
-  // creates a second conversation.
+  const [draftBody, setDraftBody] = useState(initialDraft);
+  const [seedState, setSeedState] = useState<{ seq: number; body: string }>({ seq: 0, body: initialDraft });
+  const uploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
+  // Created once, by the first send or closed-channel file upload, so a retry
+  // after a failed send never creates a second conversation.
   const created = useRef<Promise<ChannelSnapshot> | null>(null);
   const [locked, setLocked] = useState(false);
   useSystemBackDismiss(true, onCancel, sending);
+
+  const registrationCatalog = useAgentRegistrationCatalog(
+    space?.id ?? "",
+    token ?? "",
+    Boolean(space?.id && token),
+  );
+  const starterHarnesses = useMemo(() => {
+    const registrations = registrationCatalog.data?.registrations ?? [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const reg of registrations) {
+      if (reg.state === "disabled") continue;
+      const harness = reg.key?.harness?.trim();
+      if (!harness || seen.has(harness)) continue;
+      seen.add(harness);
+      list.push(harness);
+      if (list.length >= 4) break;
+    }
+    return list;
+  }, [registrationCatalog.data?.registrations]);
 
   const conversation = useCallback((body: string) => {
     if (!created.current) {
@@ -81,12 +114,40 @@ export function NewConversation({
 
   const uploadFile = useCallback(async (file: File): Promise<ChannelAttachment | null> => {
     if (!token || !space) return null;
-    try {
-      return await uploadChannelAttachment(`space:${space.id}`, token, file);
-    } catch {
-      return null;
-    }
+    return await uploadChannelAttachment(spaceVisibilityScope(space.id), token, file);
   }, [space, token]);
+
+  useAttachmentDropSink({
+    id: "new-conversation-drop",
+    priority: 20,
+    active: Boolean(space && token),
+    label: "New conversation",
+    onCandidates: (candidates) => {
+      const files = candidates.filter((candidate) => !candidate.isDirectory).map((candidate) => candidate.file);
+      if (files.length > 0) uploadHandleRef.current?.(files);
+    },
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !space || !token) return;
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable='true'], [role='textbox']")) return;
+      const files = extractTransferFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      uploadHandleRef.current?.(files);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [space, token]);
+
+  const seedStarter = useCallback((tokenText: string) => {
+    const next = `${tokenText} `;
+    setDraftBody(next);
+    setSeedState((prev) => ({ seq: prev.seq + 1, body: next }));
+  }, []);
 
   const commitDraft = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     const trimmed = body.trim();
@@ -114,39 +175,43 @@ export function NewConversation({
     ? "Closed: only people you add can see it"
     : "Open: everyone in the Space can see it";
   const ModeIcon = mode === "closed" ? Lock : LockOpen;
+  const isDraftEmpty = draftBody.trim().length === 0;
 
   return (
     <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card" data-testid="new-conversation">
       {!companion && (
-        <div className="app-panel-header flex shrink-0 items-center justify-between gap-3 bg-card px-4 py-2">
-          <div className="min-w-0 text-[18px] font-black leading-none">New conversation</div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              title={modeLabel}
-              aria-label={modeLabel}
-              disabled={locked || sending}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setMode(mode === "closed" ? "open" : "closed")}
-              className="flex size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-            >
-              <ModeIcon className="size-4" />
-            </button>
-            <button
-              type="button"
-              title="Close"
-              aria-label="Close"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={onCancel}
-              disabled={sending}
-              className="flex size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-            >
-              <X className="size-4" />
-            </button>
+        <div className="app-page-band shrink-0 bg-card px-4 py-2 md:px-6">
+          <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "flex items-center justify-between gap-3")}>
+            <div className="min-w-0 text-sm font-semibold text-muted-foreground">New conversation</div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                title={modeLabel}
+                aria-label={modeLabel}
+                disabled={locked || sending}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setMode(mode === "closed" ? "open" : "closed")}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+              >
+                <ModeIcon className="size-3.5" aria-hidden="true" />
+                <span>{mode === "closed" ? "Private" : "Open"}</span>
+              </button>
+              <button
+                type="button"
+                title="Close"
+                aria-label="Close"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onCancel}
+                disabled={sending}
+                className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
           </div>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto bg-card pt-4 md:pt-8">
+      <div className="min-h-0 flex-1 overflow-y-auto bg-card pt-6 md:pt-12">
         <div className={cn(!companion && DOCUMENT_COLUMN_CLASS_NAME)}>
           {companion && (
             <div className="mb-4 px-4">
@@ -175,20 +240,59 @@ export function NewConversation({
             <div className={MESSAGE_COLUMN_CLASS_NAME}>
               {error && <p className="mb-3 text-sm font-medium text-destructive">{error}</p>}
               <LiveBlockEditor
-                draftId="new-conversation"
+                key={`new-conversation:${seedState.seq}`}
+                draftId={`new-conversation:${seedState.seq}`}
                 mode="insert"
                 ariaLabel="What should happen"
                 placeholder="Write to start, or @agent…"
                 autoFocus={autoFocus}
-                initialBody={initialDraft}
-                initialDirty={Boolean(initialDraft.trim())}
+                initialBody={seedState.body}
+                initialCaret={seedState.body ? { kind: "end" } : { kind: "start" }}
+                initialDirty={Boolean(seedState.body.trim())}
+                uploadHandleRef={uploadHandleRef}
                 completion={completionContext}
+                onBodyChange={setDraftBody}
                 onUploadFile={uploadFile}
                 onUploadImage={uploadFile}
                 onCommit={commitDraft}
                 onSplitAfter={commitDraft}
                 onCancel={onCancel}
               />
+              {!companion && isDraftEmpty && (
+                <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-conversation-starters">
+                  {starterHarnesses.map((harness) => (
+                    <button
+                      key={harness}
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => seedStarter(`@${harness}`)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <Face
+                        of={{ kind: "agent", name: harness, harness }}
+                        size="xs"
+                        shape="circle"
+                        glass={false}
+                        className="size-4! pointer-events-none rounded-full"
+                      />
+                      <span>@{harness}</span>
+                    </button>
+                  ))}
+                  {starterHarnesses.length > 0 && (
+                    <button
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => seedStarter("@auto")}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <span>@auto</span>
+                    </button>
+                  )}
+                  <span className="ml-auto text-[11px] text-muted-foreground/70">
+                    ⌘↵ to start · ⌘V to paste images
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -1,5 +1,5 @@
 "use client";
-import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName } from "@xmatrix/protocol";
+import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, type AgentInvocationSelection } from "@xmatrix/protocol";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 import type { UnsentMessageAction } from "./message-unsent-notice";
@@ -673,7 +673,15 @@ export type MessageRowProps = {
   mediaStore: MessageAttachmentMediaStore;
   isJoined: boolean;
   onReact: (message: TimelineItem, emoji: string) => void;
-  onEdit: (message: TimelineItem, body: string, options?: { notifyAgents?: boolean }) => void;
+  onEdit: (
+    message: TimelineItem,
+    body: string,
+    options?: {
+      notifyAgents?: boolean;
+      attachments?: readonly ChannelAttachment[];
+      selections?: readonly AgentInvocationSelection[];
+    },
+  ) => void;
   onRecall: (message: TimelineItem) => void;
   onUndoBlock?: (
     message: TimelineItem,

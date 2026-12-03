@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import type {
   AgentInvocationSelection,
@@ -11,7 +11,7 @@ import type {
   SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import { Paperclip, X } from "lucide-react";
+import { ArrowUp, Paperclip, X } from "lucide-react";
 import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -47,6 +47,7 @@ import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
 } from "./channel-block-yjs-client";
+import { extractTransferFiles } from "./composer-attachment-drop";
 import { useComposerCompletion } from "./composer-completion";
 import {
   buildMentionSpanDecorations,
@@ -143,6 +144,8 @@ export interface LiveBlockEditorProps {
   readonly initialCaret?: LiveBlockCaretTarget;
   readonly initialDirty?: boolean;
   readonly initialFiles?: readonly File[];
+  /** Live imperative handle for forwarding files dropped/pasted outside the editor while mounted. */
+  readonly uploadHandleRef?: MutableRefObject<((files: readonly File[]) => void) | null>;
   readonly autoFocus?: boolean;
   readonly allowUnchangedShortcutCommit?: boolean;
   readonly ariaLabel?: string;
@@ -160,6 +163,8 @@ export interface LiveBlockEditorProps {
   readonly onSplitAfter?: (currentBody: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
   readonly onMergeWithPrevious?: (currentBody: string) => boolean;
   readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;
+  /** Optional whisper-quiet inline action bar in `insert` mode (attach + send). Defaults to true. */
+  readonly showInlineActions?: boolean;
   readonly className?: string;
 }
 
@@ -394,10 +399,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   authUserRef.current = user;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const composingRef = useRef(false);
   const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
+  const commitNowRef = useRef<() => void>(() => {});
   const [portals] = useState(() => new PortalRegistry());
   const portalEntries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
   const [picks, setPicks] = useState<ComposerInvocationDraft | undefined>(() => props.initialInvocationDraft);
@@ -643,7 +650,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
 
       // Direct per-block Y.Doc CRDT flush path: persist on Hub via FLUSH without duplicate HTTP PATCH.
-      if (isCrdtActive() && attachments.length === 0) {
+      // Bypass CRDT-only flush when attachments or explicit agent invocation selections must travel via HTTP PATCH.
+      const hasExplicitSelections = Boolean(picksRef.current?.bindings.some(isAgentBinding));
+      if (isCrdtActive() && attachments.length === 0 && !hasExplicitSelections) {
         if (!hasUserDocChange) {
           if (closeAfter) {
             dismissed = true;
@@ -700,6 +709,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         });
       return true;
     };
+    commitNowRef.current = () => {
+      commitIfDirty("shortcut", true);
+    };
 
     const scheduleAutoCommit = () => {
       if (autoCommitTimer !== null) {
@@ -723,10 +735,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const uploadFiles = (files: readonly File[]) => {
       const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
       if (!uploader || files.length === 0) return;
+      setCommitError(null);
       setUploadingCount((count) => count + files.length);
-      void Promise.all(files.map((file) => uploader(file))).then((results) => {
-        const valid = results.filter((item): item is ChannelAttachment => item !== null);
+      void Promise.allSettled(files.map((file) => uploader(file))).then((settled) => {
+        const valid: ChannelAttachment[] = [];
+        let firstError: string | null = null;
+        for (let i = 0; i < settled.length; i += 1) {
+          const outcome = settled[i]!;
+          if (outcome.status === "fulfilled" && outcome.value !== null) {
+            valid.push(outcome.value);
+          } else if (outcome.status === "rejected" && !firstError) {
+            firstError = userErrorMessage(outcome.reason, "That didn't work") ?? "Couldn't upload file";
+          } else if (outcome.status === "fulfilled" && outcome.value === null && !firstError) {
+            firstError = `Couldn't upload ${files[i]?.name || "file"}`;
+          }
+        }
         setUploadingCount((count) => Math.max(0, count - files.length));
+        if (firstError && !dismissed) setCommitError(firstError);
         if (valid.length === 0 || dismissed) return;
         setAttachedFiles((prev) => [...prev, ...valid]);
         const imageTokens = valid
@@ -745,6 +770,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
     };
     uploadFilesRef.current = uploadFiles;
+    const uploadHandle = propsRef.current.uploadHandleRef;
+    if (uploadHandle) {
+      uploadHandle.current = uploadFiles;
+    }
 
     const updateMentionMenu = () => {
       if (propsRef.current.completion?.enabled) {
@@ -769,6 +798,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       tr.setMeta("liveBlockUndo", true);
       view.dispatch(tr);
       return true;
+    };
+    commitNowRef.current = () => {
+      commitIfDirty("shortcut", true);
     };
 
     const handleEnter = (): boolean => {
@@ -828,6 +860,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       emitDraft(false, true);
       return true;
     };
+    commitNowRef.current = () => {
+      commitIfDirty("shortcut", true);
+    };
 
     const handleVerticalNav = (direction: "up" | "down"): boolean => {
       if (mentionOpenRef.current) {
@@ -847,6 +882,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       clearTimers();
       emitDraft(false, true);
       return true;
+    };
+    commitNowRef.current = () => {
+      commitIfDirty("shortcut", true);
     };
 
     let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; set: DecorationSet } | null = null;
@@ -1069,22 +1107,29 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         return completionRef.current.handleCompletionKeyDown(keyEvent(event));
       },
       handlePaste: (_view, event) => {
-        const items = event.clipboardData?.files;
-        if (!items || items.length === 0) return false;
         const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
-        if (!uploader) return false;
-        const files = Array.from(items);
+        if (!uploader || !event.clipboardData) return false;
+        const files = extractTransferFiles(event.clipboardData);
         if (files.length === 0) return false;
+        // Copying files from Finder/Explorer can also put their filenames in text/plain;
+        // if clipboard holds unrelated non-filename text alongside a non-image file, paste the text instead.
+        const plainText = event.clipboardData.getData("text/plain").trim();
+        const names = new Set(files.map((file) => file.name).filter(Boolean));
+        if (plainText && !plainText.split(/\r?\n/u).every((line) => names.has(line.trim()))) {
+          const allImages = files.every((file) => file.type.startsWith("image/"));
+          if (!allImages) return false;
+        }
         event.preventDefault();
         uploadFiles(files);
         return true;
       },
       handleDrop: (_view, event) => {
-        const files = event.dataTransfer?.files;
         const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
-        if (!files || files.length === 0 || !uploader) return false;
+        if (!uploader || !event.dataTransfer) return false;
+        const files = extractTransferFiles(event.dataTransfer);
+        if (files.length === 0) return false;
         event.preventDefault();
-        uploadFiles(Array.from(files));
+        uploadFiles(files);
         return true;
       },
       handleDOMEvents: {
@@ -1374,6 +1419,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         reportHumanCursorRef.current({ verb: "idle", blockId: propsRef.current.blockId });
       }
       delete (view.dom as HTMLElement & { composerField?: ComposerField }).composerField;
+      if (uploadHandle?.current === uploadFiles) {
+        uploadHandle.current = null;
+      }
       fieldRef.current = null;
       viewRef.current = null;
       view.destroy();
@@ -1417,8 +1465,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           ))}
         </div>
       )}
-      {props.mode === "insert" && (props.onUploadFile || props.onUploadImage) && (
+      {(props.onUploadFile || props.onUploadImage) && (
         <input
+          ref={fileInputRef}
           type="file"
           multiple
           className="hidden"
@@ -1444,25 +1493,38 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         entry.face ? createPortal(<MentionChipFace of={entry.face} />, entry.element, entry.key) : null
       ))}
       {attachedFiles.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="live-block-attachments">
-          {attachedFiles.map((file) => (
-            <span
-              key={file.id}
-              className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 py-0.5 text-xs text-foreground/85"
-            >
-              <Paperclip className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span className="truncate">{file.name || "attachment"}</span>
-              <button
-                type="button"
-                aria-label={`Remove ${file.name || "attachment"}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
-                className="ml-0.5 inline-flex size-4 items-center justify-center rounded hover:bg-foreground/10"
+        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="live-block-attachments">
+          {attachedFiles.map((file) => {
+            const isImage = file.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif)$/iu.test(file.name || "");
+            const previewUrl = isImage && typeof file.url === "string" && file.url ? file.url : null;
+            return (
+              <span
+                key={file.id}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2 py-1 text-xs text-foreground/85"
               >
-                <X className="size-3" aria-hidden="true" />
-              </button>
-            </span>
-          ))}
+                {previewUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- local object URL preview for a freshly pasted image.
+                  <img
+                    src={previewUrl}
+                    alt={file.name || "image"}
+                    className="size-8 shrink-0 rounded object-cover"
+                  />
+                ) : (
+                  <Paperclip className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                )}
+                <span className="max-w-[14rem] truncate">{file.name || "attachment"}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name || "attachment"}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
+                  className="ml-0.5 inline-flex size-4 items-center justify-center rounded hover:bg-foreground/10"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
         </div>
       )}
       {uploadingCount > 0 && (
@@ -1473,6 +1535,38 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       {commitError && (
         <div className="mt-1 text-xs font-medium text-destructive" role="alert">
           {commitError}
+        </div>
+      )}
+      {props.mode === "insert" && props.showInlineActions !== false && (
+        <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-1">
+            {(props.onUploadFile || props.onUploadImage) && (
+              <button
+                type="button"
+                aria-label="Attach files"
+                title="Attach or paste images & files"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Paperclip className="size-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Attach</span>
+              </button>
+            )}
+          </div>
+          {(!isEmptyDoc || attachedFiles.length > 0) && (
+            <button
+              type="button"
+              aria-label="Send"
+              data-testid="live-block-send-button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => commitNowRef.current()}
+              className="inline-flex items-center gap-1 rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-medium text-background transition-opacity hover:opacity-90"
+            >
+              <span>⌘↵</span>
+              <ArrowUp className="size-3" aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
       {completionEnabled && completion.isCompletionOpen && (

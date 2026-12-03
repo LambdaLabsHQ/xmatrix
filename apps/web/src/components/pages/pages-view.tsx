@@ -598,7 +598,12 @@ function PagesView({
     return ["claude", "codex", ...writers.agents.map((a) => a.harness)].find((h) => h !== quiet && writers.agents.some((a) => a.harness === h));
   };
 
-  const coWriteRef = useRef<((harness: string, blockId: string | null, summon?: PageSummon) => Promise<void>) | null>(null);
+  const coWriteRef = useRef<((
+    harness: string,
+    blockId: string | null,
+    summon?: PageSummon,
+    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+  ) => Promise<void>) | null>(null);
   const callInstanceRef = useRef<((instance: PageInstance, blockId: string | null, summon: PageSummon) => Promise<void>) | null>(null);
   const { summons, add: addSummon, update: updateSummon } = usePageSummons(spaceId);
   const pageSummons = useMemo<PageSummons>(() => ({
@@ -614,11 +619,11 @@ function PagesView({
     spaceId, pages: tree.data ?? NO_PAGES, channels: referenceCatalog?.channels ?? [],
     channelActivityMs: referenceCatalog?.channelActivityMs, agents: writers.agents, instances,
     readPage: (id) => queryClient.fetchQuery(pageDocumentQuery(userId, spaceId, id, token)),
-    summonAgent: (harness, blockId, at) => {
+    summonAgent: (harness, blockId, at, options) => {
       if (!page) return;
       const summon: PageSummon = { id: crypto.randomUUID(), pageId: page.pageId, harness, at, conversationId: null, messageId: null, failure: null };
       addSummon(summon);
-      void coWriteRef.current?.(harness, blockId || null, summon);
+      void coWriteRef.current?.(harness, blockId || null, summon, options);
     },
     summonInstance: (instance, blockId, at) => {
       if (!page) return;
@@ -718,7 +723,12 @@ function PagesView({
   };
   const resolveDiscussion = (linkId: string) => pageApi.resolveLink(spaceId, token, linkId, true).then(() => links.refetch(), (e: Error) => setNotice(e.message));
 
-  const coWrite = async (harness: string, blockId: string | null, summon?: PageSummon) => {
+  const coWrite = async (
+    harness: string,
+    blockId: string | null,
+    summon?: PageSummon,
+    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+  ) => {
     if (!page || startingWriter.current) {
       if (summon) updateSummon(summon.id, { failure: "Another Agent was still being called. Mention it again." });
       return;
@@ -727,15 +737,20 @@ function PagesView({
     setNotice(null);
     const section = blockId ? blocks.find((b) => b.id === blockId)?.title ?? null : null;
     try {
-      writers.choose(harness);
+      if (harness !== "auto") writers.choose(harness);
       const writing = pending && session ? await session.make() : page.pageId;
       if (summon && writing !== summon.pageId) updateSummon(summon.id, { pageId: writing });
       const where = `page:${writing}${blockId ? ` (section #${blockId})` : ""}`;
-      const firstMessage = summon ? `@${harness} ${pageReferenceToken(writing, blockId)}`
+      const mentionToken = options?.mentionText?.trim() || `@${harness}`;
+      const firstMessage = summon ? `${mentionToken} ${pageReferenceToken(writing, blockId)}`
         : `@${harness} You're co-writing ${where} with me live. The page sends you what changed as I write, and you answer there, in the page; nothing to do here until it does.`;
+      const firstSelections = summon && options?.selection
+        ? [{ ...options.selection, start: 0, end: mentionToken.length, text: mentionToken }]
+        : undefined;
       const conversationId = await onDiscuss({
         spaceId, pageId: writing, blockId: blockId ?? "", restricted,
         name: `Co-writing ${section ? `${page.title} › ${section}` : page.title}`, firstMessage, open: false, coWrite: true,
+        ...(firstSelections ? { firstSelections } : {}),
         ...(summon ? {
           planned: (id: string) => updateSummon(summon.id, { conversationId: id }),
           sent: (messageId: string | null) => updateSummon(summon.id, messageId ? { messageId } : { failure: "The call was not sent. Its conversation can send it again." }),
@@ -1077,6 +1092,31 @@ function PagesView({
                           }}
                           readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia} onChanges={setSessionChanges}
                           blame={blame} writing={writingNow} />
+                      )}
+                      {pending && drawn && (
+                        <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-page-starters">
+                          {writers.agents.slice(0, 4).map((agent) => (
+                            <button
+                              key={agent.harness}
+                              type="button"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => void coWrite(agent.harness, null)}
+                              className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+                            >
+                              <Face
+                                of={{ kind: "agent", name: agent.harness, harness: agent.harness }}
+                                size="xs"
+                                shape="circle"
+                                glass={false}
+                                className="size-4! pointer-events-none rounded-full"
+                              />
+                              <span>Co-write with @{agent.harness}</span>
+                            </button>
+                          ))}
+                          <span className="ml-auto text-[11px] text-muted-foreground/70">
+                            Type to create · @ to summon · ⌘V to paste images
+                          </span>
+                        </div>
                       )}
                     </div>
                   </div>

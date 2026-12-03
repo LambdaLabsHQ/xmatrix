@@ -92,3 +92,13 @@ export function transferAttachmentCandidates<TFile>(input: {
   }
   return candidates;
 }
+
+/** Extracts non-directory files from a browser `ClipboardEvent` or `DragEvent` transfer. */
+export function extractTransferFiles(
+  transfer: { items?: ArrayLike<TransferItemLike<File>> | null; files?: ArrayLike<File> | null } | null | undefined,
+): File[] {
+  if (!transfer) return [];
+  return transferAttachmentCandidates({ items: transfer.items, files: transfer.files })
+    .filter((candidate) => !candidate.isDirectory)
+    .map((candidate) => candidate.file);
+}

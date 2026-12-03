@@ -1,0 +1,417 @@
+import { PostgresPageRepository, type PagePrincipal } from "@xmatrix/db";
+import {
+  addressesInstance,
+  existingInstanceMentionScanner,
+  filterOperationalMentions,
+  pageChangedBlocks,
+  pageReferenceToken,
+} from "@xmatrix/protocol";
+import { addedSummonTexts, deliverChannelMessage } from "./channel-messages";
+import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { pageRepositoryOptions } from "./page-blocks-flag";
+import { tellPageCoWriter } from "./page-co-write-instruction";
+import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
+import {
+  postgresMessageHistory,
+  postgresMessageLiveAgentPresence,
+  postgresMessageLiveAudience,
+  withPostgresMessageRequestScope,
+} from "./postgres-message-authority";
+import { dispatchProductMessageAppend } from "./product-message-append";
+import { dispatchRegistrationLaunchesAfterMessage } from "./registration-launch-dispatch";
+import { hasBroadcastMention } from "./runtime-transport/channel-message-frame";
+import { createChannel } from "./spaces";
+import type { Env } from "./types";
+
+const MAX_LINKED_CONVERSATIONS = 12;
+const MAX_DIFF_LINES = 8;
+const MAX_DIFF_CHARS = 800;
+const RECENT_SUMMON_DEDUP_MS = 60_000;
+
+export interface PageEditDeliveryAnalysis {
+  readonly changedBlockIds: readonly string[];
+  readonly addedLines: readonly string[];
+  readonly addedExactMentions: readonly string[];
+  readonly addedBroadcastMention: boolean;
+  readonly addedSummons: readonly string[];
+}
+
+function exactOperationalMentions(body: string): string[] {
+  const raw = [...body.matchAll(existingInstanceMentionScanner())].map((match) => {
+    const token = match[1]!;
+    const start = match.index! + match[0].length - token.length - 1;
+    return { start, end: start + token.length + 1, text: `@${token}` };
+  });
+  return filterOperationalMentions(body, raw).map((item) => item.text);
+}
+
+/**
+ * Pure diff analyzer for a Human Page commit: identifies changed sections,
+ * concise newly added/edited lines, and newly introduced operational `@`
+ * mentions (exact `@name:N`, `@all`, and new-instance summons like `@harness`,
+ * `@auto`, or launch conditions).
+ */
+export function analyzePageEditForDelivery(
+  previousBody: string,
+  nextBody: string,
+): PageEditDeliveryAnalysis {
+  const prev = previousBody ?? "";
+  const next = nextBody ?? "";
+  if (prev === next) {
+    return {
+      changedBlockIds: [],
+      addedLines: [],
+      addedExactMentions: [],
+      addedBroadcastMention: false,
+      addedSummons: [],
+    };
+  }
+
+  const changedBlockIds = pageChangedBlocks(prev, next).filter(Boolean);
+
+  const prevLineCounts = new Map<string, number>();
+  for (const rawLine of prev.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    prevLineCounts.set(trimmed, (prevLineCounts.get(trimmed) ?? 0) + 1);
+  }
+  const addedLines: string[] = [];
+  let charBudget = 0;
+  for (const rawLine of next.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const prevCount = prevLineCounts.get(trimmed) ?? 0;
+    if (prevCount > 0) {
+      prevLineCounts.set(trimmed, prevCount - 1);
+      continue;
+    }
+    if (addedLines.length >= MAX_DIFF_LINES || charBudget >= MAX_DIFF_CHARS) break;
+    const clipped = trimmed.length > 220 ? `${trimmed.slice(0, 217)}…` : trimmed;
+    addedLines.push(clipped);
+    charBudget += clipped.length + 2;
+  }
+
+  const prevExactCounts = new Map<string, number>();
+  for (const token of exactOperationalMentions(prev)) {
+    const key = token.toLowerCase();
+    prevExactCounts.set(key, (prevExactCounts.get(key) ?? 0) + 1);
+  }
+  const addedExactMentions: string[] = [];
+  for (const token of exactOperationalMentions(next)) {
+    const key = token.toLowerCase();
+    const prevCount = prevExactCounts.get(key) ?? 0;
+    if (prevCount > 0) {
+      prevExactCounts.set(key, prevCount - 1);
+    } else {
+      addedExactMentions.push(token);
+    }
+  }
+
+  const addedBroadcastMention = hasBroadcastMention(next) && !hasBroadcastMention(prev);
+  const addedSummons = addedSummonTexts(prev, next);
+
+  return {
+    changedBlockIds,
+    addedLines,
+    addedExactMentions,
+    addedBroadcastMention,
+    addedSummons,
+  };
+}
+
+export function formatPageEditUpdateBody(input: {
+  pageId: string;
+  pageTitle: string;
+  revision: number;
+  editorLabel: string;
+  analysis: PageEditDeliveryAnalysis;
+}): string {
+  const firstBlockId = input.analysis.changedBlockIds[0] ?? null;
+  const ref = pageReferenceToken(input.pageId, firstBlockId);
+  const sections = input.analysis.changedBlockIds.length > 0
+    ? ` (sections: ${input.analysis.changedBlockIds.slice(0, 4).map((id) => `#${id}`).join(", ")})`
+    : "";
+  const header = `[Page "${input.pageTitle || "Untitled"}" (${ref}) updated to r${input.revision} by ${input.editorLabel}${sections}]`;
+  if (input.analysis.addedLines.length === 0) return header;
+  const excerpt = input.analysis.addedLines.map((line) => `> ${line}`).join("\n");
+  return `${header}\n${excerpt}`;
+}
+
+function pageRepository(env: Env): PostgresPageRepository {
+  return new PostgresPageRepository(
+    createPostgresAuthorityDatabase(env, {
+      applicationName: "xmatrix-page-change-delivery",
+      connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS,
+      statementTimeoutMs: 5_000,
+      transactionTimeoutMs: 10_000,
+      lockTimeoutMs: 2_000,
+    }),
+    pageRepositoryOptions(env),
+  );
+}
+
+/**
+ * Delivers a Human's committed Page changes and newly added `@` mentions to
+ * live Agents in linked conversations — and launches newly summoned Agents
+ * (`@harness`, `@auto`, launch conditions) that were typed directly into the
+ * Page without clicking a dropdown menu.
+ *
+ * - Ordinary page edits deliver zero-spam `channel_message_updated` frames
+ *   ONLY to Agent cells (`recipientUserIds: []`), so human timelines stay clean.
+ * - Newly added `@name:N` or `@all` mentions wake the matching live Instance(s)
+ *   in linked conversations immediately.
+ * - Newly added new-instance summons (`@antigravity`, `@claude machine:...`,
+ *   `@auto`) launch in an active linked/co-writing conversation (or create one
+ *   if none exists), deduplicated against recent frontend summons.
+ */
+export async function deliverPageEditToLinkedAgents(
+  env: Env,
+  input: {
+    spaceId: string;
+    pageId: string;
+    pageTitle: string;
+    restricted?: boolean;
+    revision: number;
+    previousBody: string;
+    nextBody: string;
+    principal: { kind: "user"; id: string; label: string };
+    connectedCoWriterConversationIds?: readonly string[];
+    updatedAt: string;
+  },
+): Promise<{
+  notifiedConversations: number;
+  wokenInstanceIds: string[];
+  dispatchedSummons: string[];
+}> {
+  const analysis = analyzePageEditForDelivery(input.previousBody, input.nextBody);
+  const hasChange =
+    analysis.changedBlockIds.length > 0 ||
+    analysis.addedLines.length > 0 ||
+    analysis.addedExactMentions.length > 0 ||
+    analysis.addedBroadcastMention ||
+    analysis.addedSummons.length > 0;
+  if (!hasChange) {
+    return { notifiedConversations: 0, wokenInstanceIds: [], dispatchedSummons: [] };
+  }
+
+  const repo = pageRepository(env);
+  const actorPrincipal: PagePrincipal = {
+    kind: "user",
+    id: input.principal.id,
+    label: input.principal.label,
+  };
+  let listed: Awaited<ReturnType<PostgresPageRepository["links"]>>;
+  try {
+    listed = await repo.links({
+      requestId: crypto.randomUUID(),
+      spaceId: input.spaceId,
+      pageId: input.pageId,
+      principal: actorPrincipal,
+    });
+  } catch {
+    return { notifiedConversations: 0, wokenInstanceIds: [], dispatchedSummons: [] };
+  }
+
+  const activeConversationIds = [
+    ...new Set(
+      listed.links
+        .filter((link) => link.resolvedAt === null)
+        .map((link) => link.conversationId),
+    ),
+  ].slice(0, MAX_LINKED_CONVERSATIONS);
+
+  const connectedCoWriters = new Set(input.connectedCoWriterConversationIds ?? []);
+  const exactMentionText = analysis.addedExactMentions.join(" ");
+  const updateBody = formatPageEditUpdateBody({
+    pageId: input.pageId,
+    pageTitle: input.pageTitle,
+    revision: input.revision,
+    editorLabel: input.principal.label,
+    analysis,
+  });
+
+  const wokenInstanceIds = new Set<string>();
+  let notifiedConversations = 0;
+
+  await withPostgresMessageRequestScope(env, async (scope) => {
+    for (const conversationId of activeConversationIds) {
+      const [presence, audience] = await Promise.all([
+        postgresMessageLiveAgentPresence(env, conversationId, scope).catch(() => undefined),
+        postgresMessageLiveAudience(env, conversationId, scope).catch(() => undefined),
+      ]);
+      if (!presence || !audience || audience.instanceOwnerUserIds.length === 0) continue;
+      const liveInstances = presence.instanceRecords.filter(
+        (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
+      );
+      if (liveInstances.length === 0) continue;
+
+      const wakeIds: string[] = [];
+      if (analysis.addedBroadcastMention) {
+        for (const record of liveInstances) wakeIds.push(record.id);
+      } else if (exactMentionText) {
+        for (const record of liveInstances) {
+          if (
+            addressesInstance(exactMentionText, {
+              names: [record.agentName, record.registrationPresentation?.displayName],
+              ordinal: record.channelInstanceId,
+            })
+          ) {
+            wakeIds.push(record.id);
+          }
+        }
+      }
+
+      // Live co-writers already receive 1.5s/4s PageCoWriter turns on their WebSocket;
+      // still deliver when an explicit `@name:N` or `@all` targets an instance in this conversation.
+      if (connectedCoWriters.has(conversationId) && wakeIds.length === 0) continue;
+
+      const delivery = await deliverChannelMessage(
+        env,
+        {
+          messageId: `page-update:${input.pageId}`,
+          channelId: conversationId,
+          sequence: Math.max(1, input.revision),
+          entityVersion: Math.max(2, input.revision),
+          body: updateBody,
+          from: {
+            kind: "user",
+            userId: input.principal.id,
+            label: input.principal.label,
+          },
+          sentAt: input.updatedAt,
+          editedAt: input.updatedAt,
+          deliveryKind: "update",
+          ...(wakeIds.length > 0 ? { wakeSubscriberInstanceIds: wakeIds } : {}),
+        },
+        {
+          recipientUserIds: [],
+          recipientNotifications: [],
+          instanceOwnerUserIds: audience.instanceOwnerUserIds,
+        },
+      ).catch(() => undefined);
+
+      if (delivery) {
+        notifiedConversations += 1;
+        for (const id of delivery.wokenInstanceIds) wokenInstanceIds.add(id);
+      }
+    }
+  }).catch(() => undefined);
+
+  const dispatchedSummons: string[] = [];
+  if (analysis.addedSummons.length > 0) {
+    const nowMs = Date.now();
+    const recentBodies: string[] = [];
+    for (const conversationId of activeConversationIds.slice(0, 4)) {
+      const history = await postgresMessageHistory(env, {
+        channelId: conversationId,
+        limit: 5,
+        principal: { kind: "user", id: input.principal.id },
+      }).catch(() => undefined);
+      const messages = Array.isArray(history?.messages) ? history.messages : [];
+      for (const raw of messages) {
+        if (!raw || typeof raw !== "object") continue;
+        const msg = raw as { body?: unknown; sentAt?: unknown };
+        if (typeof msg.body !== "string" || typeof msg.sentAt !== "string") continue;
+        const ageMs = nowMs - Date.parse(msg.sentAt);
+        if (Number.isFinite(ageMs) && ageMs >= -5_000 && ageMs <= RECENT_SUMMON_DEDUP_MS && msg.body.includes(`page:${input.pageId}`)) {
+          recentBodies.push(msg.body.toLowerCase());
+        }
+      }
+    }
+
+    const pendingSummons = analysis.addedSummons.filter((summon) => {
+      const lowered = summon.toLowerCase();
+      const head = lowered.split(/\s+/u)[0] ?? lowered;
+      return !recentBodies.some((body) => body.includes(lowered) || (head.startsWith("@") && body.includes(head)));
+    });
+
+    if (pendingSummons.length > 0) {
+      let targetConversationId = activeConversationIds[0] ?? null;
+      const firstBlockId = analysis.changedBlockIds[0] ?? null;
+      if (!targetConversationId) {
+        const createdChannelId = crypto.randomUUID();
+        try {
+          await createChannel(env, {
+            commandId: `page-summon-channel:${input.pageId}:r${input.revision}`.slice(0, 200),
+            channelId: createdChannelId,
+            spaceId: input.spaceId,
+            name: `Co-writing ${input.pageTitle || "Untitled"}`.slice(0, 120),
+            mode: input.restricted ? "closed" : "open",
+            principal: { kind: "user", id: input.principal.id },
+            metadata: { fromPageId: input.pageId },
+          });
+          await repo.link({
+            requestId: crypto.randomUUID(),
+            spaceId: input.spaceId,
+            pageId: input.pageId,
+            conversationId: createdChannelId,
+            ...(firstBlockId ? { blockId: firstBlockId } : {}),
+            source: "manual",
+            principal: actorPrincipal,
+          });
+          await repo.startCoWriting({
+            requestId: crypto.randomUUID(),
+            spaceId: input.spaceId,
+            pageId: input.pageId,
+            conversationId: createdChannelId,
+            principal: actorPrincipal,
+          });
+          await tellPageCoWriter(env, {
+            spaceId: input.spaceId,
+            pageId: input.pageId,
+            conversationId: createdChannelId,
+            userId: input.principal.id,
+            active: true,
+          });
+          targetConversationId = createdChannelId;
+        } catch (error) {
+          console.warn("Page summon conversation creation failed", {
+            pageId: input.pageId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      if (targetConversationId) {
+        const ref = pageReferenceToken(input.pageId, firstBlockId);
+        const excerpt = analysis.addedLines.length > 0
+          ? `\n\n${analysis.addedLines.map((line) => `> ${line}`).join("\n")}`
+          : "";
+        const summonBody = `${pendingSummons.join(" ")} ${ref}${excerpt}`;
+        const messageId = `page-summon:${input.pageId}:r${input.revision}`;
+        try {
+          const response = await dispatchProductMessageAppend(env, targetConversationId, {
+            commandId: `page-summon:${input.pageId}:r${input.revision}`.slice(0, 200),
+            messageId,
+            channelId: targetConversationId,
+            body: summonBody,
+            principal: { kind: "user", id: input.principal.id },
+            launch: true,
+          });
+          if (response.ok) {
+            await dispatchRegistrationLaunchesAfterMessage({
+              env,
+              channelId: targetConversationId,
+              messageId,
+              body: summonBody,
+              actorUserId: input.principal.id,
+            });
+            dispatchedSummons.push(...pendingSummons);
+          }
+        } catch (error) {
+          console.warn("Page summon delivery failed", {
+            pageId: input.pageId,
+            conversationId: targetConversationId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    notifiedConversations,
+    wokenInstanceIds: [...wokenInstanceIds],
+    dispatchedSummons,
+  };
+}

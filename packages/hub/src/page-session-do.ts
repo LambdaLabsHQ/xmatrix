@@ -23,6 +23,7 @@ import { runAsDeliveryInvocation } from "./runtime-transport/runtime-principal-d
 import { parsePageOutputWrite } from "./page-output-receipts";
 import { parseUnifiedBlockDiffFrame, type PageScheduleProblem } from "@xmatrix/protocol";
 import { fanoutEditedPageBlocks } from "./block-placement-fanout";
+import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { syncPageFacts } from "./norn-facts";
 import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, syncPagePrograms } from "./norn-page-programs";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
@@ -231,8 +232,9 @@ export class RelayPageSession extends DurableObject<Env> {
       },
       commit: async (principal, input) => {
         try {
+          const { previousBody, ...editInput } = input;
           const result = await pages(this.env).edit({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
-            pageId: this.need("page"), principal: pagePrincipalFromSession(principal), ...input });
+            pageId: this.need("page"), principal: pagePrincipalFromSession(principal), ...editInput });
           if (result.revision.kind !== "suggestion") {
             this.programsChanged(principal, input.body);
             if (input.factsChanged) this.factsChanged(principal);
@@ -241,6 +243,22 @@ export class RelayPageSession extends DurableObject<Env> {
                 fanoutEditedPageBlocks(this.env, {
                   spaceId: this.need("space"),
                   editedBlocks: result.editedBlocks,
+                  updatedAt: result.revision.createdAt,
+                }),
+              );
+            }
+            if (principal.kind === "user" && typeof previousBody === "string") {
+              this.later(
+                deliverPageEditToLinkedAgents(this.env, {
+                  spaceId: this.need("space"),
+                  pageId: this.need("page"),
+                  pageTitle: result.page.title,
+                  restricted: result.page.accessMode === "restricted",
+                  revision: result.revision.revision,
+                  previousBody,
+                  nextBody: input.body,
+                  principal: { kind: "user", id: principal.id, label: principal.label },
+                  connectedCoWriterConversationIds: [...this.connectedCoWriters()],
                   updatedAt: result.revision.createdAt,
                 }),
               );
