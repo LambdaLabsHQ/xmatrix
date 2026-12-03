@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageAuthorityError } from "@xmatrix/db";
 import { postgresMessageMutation, postgresProductMessage } from "../src/postgres-message-authority.ts";
-import { selectEditNotifyInstanceIds } from "../src/channel-messages.ts";
+import { addedSummonTexts, selectEditNotifyInstanceIds } from "../src/channel-messages.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
 import {
@@ -336,8 +336,17 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     from: { kind: "agent", agentName: "claude", instanceId: "inst-1", label: "claude:1" },
     deliveryKind: "update",
   };
-  const passiveRes = transport.deliverChannelMessage(passivePayload);
+  const passiveRes = transport.deliverChannelMessage({
+    ...passivePayload,
+    reportLiveDeliveryInventory: true,
+  });
   assert.equal(passiveRes.wokenInstanceIds, undefined);
+  assert.equal(passiveRes.workDeliveredInstanceIds, undefined);
+  assert.deepEqual(
+    (passiveRes.connectedInstances ?? []).map((entry) => entry.instanceId).sort(),
+    ["inst-1", "inst-2"],
+    "passive update reports all actually-connected live sockets when requested",
+  );
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_updated").length, 1);
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_received").length, 0);
   assert.equal(sock2.sent.filter((f) => f.type === "channel_message_received").length, 0);
@@ -347,10 +356,34 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     ...passivePayload,
     body: "@codex:2 please take over this updated paragraph",
     wakeSubscriberInstanceIds: ["inst-2"],
+    reportLiveDeliveryInventory: true,
   });
   assert.deepEqual(directedRes.wokenInstanceIds, ["inst-2"]);
+  assert.deepEqual(directedRes.workDeliveredInstanceIds, ["inst-2"]);
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_received").length, 0, "unrelated peer inst-1 stays asleep");
   assert.equal(sock2.sent.filter((f) => f.type === "channel_message_received").length, 1, "targeted inst-2 wakes once");
+
+  // 2b) Fallback wake with `wakeOnlyTargetedSubscribers: true` skips non-targeted sockets completely.
+  const sock1CountBefore = sock1.sent.length;
+  const sock2CountBefore = sock2.sent.length;
+  const targetedOnlyRes = transport.deliverChannelMessage({
+    channelId: "ch-1",
+    messageId: "m-edit-1",
+    sequence: 9,
+    entityVersion: 2,
+    body: "Fallback wake for human edit",
+    sentAt: SENT_AT,
+    from: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    wakeSubscriberInstanceIds: ["inst-2"],
+    wakeOnlyTargetedSubscribers: true,
+    reportLiveDeliveryInventory: true,
+  });
+  assert.deepEqual(targetedOnlyRes.wokenInstanceIds, ["inst-2"]);
+  assert.deepEqual(targetedOnlyRes.workDeliveredInstanceIds, ["inst-2"]);
+  assert.equal(sock1.sent.length, sock1CountBefore, "non-targeted socket receives zero frames on wakeOnlyTargetedSubscribers");
+  assert.equal(sock2.sent.length, sock2CountBefore + 1, "targeted socket receives exactly one work frame");
+  assert.equal(sock2.sent[sock2.sent.length - 1].type, "channel_message_received");
+  assert.equal(sock2.sent[sock2.sent.length - 1].deliveryIntent, undefined);
   assert.ok(env.RELAY_RUNTIME, "namespace helper available");
 
   // 3) Target selection rules for notifyAgents: true.
@@ -437,5 +470,45 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     ),
     [],
     "empty label/agentName never match a live instance by accident",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Please launch @antigravity machine:test-box", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+      { hasNewInstanceSummon: true },
+    ),
+    [],
+    "newly summoned new-instance mention does not mis-wake an unrelated idlest live peer",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "@codex:2 also launch @antigravity", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+      { hasNewInstanceSummon: true },
+    ),
+    ["inst-2"],
+    "explicit @name:N still wakes that exact live peer alongside a new-instance summon",
+  );
+});
+
+test("addedSummonTexts extracts only newly introduced operational new-instance summons across edits", () => {
+  assert.deepEqual(
+    addedSummonTexts("Initial draft", "Initial draft @antigravity"),
+    ["@antigravity"],
+  );
+  assert.deepEqual(
+    addedSummonTexts(
+      "@codex fix bug",
+      "@codex fix bug\n\n@antigravity machine:test-box model:gemini-4-neon-high check this",
+    ),
+    ["@antigravity machine:test-box model:gemini-4-neon-high"],
+  );
+  assert.deepEqual(
+    addedSummonTexts("Already mentioned @antigravity", "Already mentioned @antigravity and tweaked wording"),
+    [],
+  );
+  assert.deepEqual(
+    addedSummonTexts("Normal text", "In code: `@antigravity` and quoted:\n> @claude"),
+    [],
   );
 });

@@ -3,8 +3,14 @@ import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
   messagePublicationEvidence,
+  selectionLaunchConditions,
+  summonMentions,
   type CommandResultInterrupt,
 } from "@xmatrix/protocol";
+import {
+  dispatchRegistrationLaunchAnyway,
+  dispatchRegistrationLaunchesAfterMessage,
+} from "./registration-launch-dispatch";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   hasBroadcastMention,
@@ -109,6 +115,7 @@ async function broadcastMessageUpdateFrames(
   label: string,
   scope: Parameters<typeof postgresMessageLiveAudience>[2],
   wakeSubscriberInstanceIds?: readonly string[],
+  fallbackWakeOnZeroWork = false,
 ): Promise<string[]> {
   if (messages.length === 0) return [];
   try {
@@ -126,7 +133,7 @@ async function broadcastMessageUpdateFrames(
       }, {
         recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
         instanceOwnerUserIds: audience.instanceOwnerUserIds,
-      });
+      }, undefined, { fallbackWakeOnZeroWork });
       for (const id of delivery.wokenInstanceIds) woken.add(id);
     }
     return [...woken];
@@ -139,15 +146,19 @@ async function broadcastMessageUpdateFrames(
   }
 }
 
-type EditNotifyInstanceCandidate = {
+type IdlestInstanceSortable = {
   id: string;
+  status: string;
+  channelInstanceId?: string;
+  lastSeenAt?: string;
+  connectedAt?: string;
+};
+
+type EditNotifyInstanceCandidate = IdlestInstanceSortable & {
   agentName: string;
   channelInstanceId: string;
   label: string;
-  status: string;
   offlineReason?: string;
-  lastSeenAt?: string;
-  connectedAt?: string;
   registrationPresentation?: { displayName?: string };
 };
 
@@ -165,12 +176,12 @@ function compareEditNotifyInstanceId(a: string, b: string): number {
 }
 
 /**
- * Picks the single idlest live Instance for an unmentioned Human block edit:
+ * Picks the single idlest live Instance:
  * 1. Idle (`idle` / `online`) strictly before `busy`;
  * 2. Longest idle first (earliest `lastSeenAt`, then earliest `connectedAt`);
  * 3. Deterministic tie-break by `channelInstanceId`, then `id`.
  */
-function selectIdlestLiveInstanceId(live: readonly EditNotifyInstanceCandidate[]): string | null {
+function selectIdlestLiveInstance<T extends IdlestInstanceSortable>(live: readonly T[]): T | null {
   if (live.length === 0) return null;
   const sorted = [...live].sort((a, b) => {
     const tierA = a.status === "idle" || a.status === "online" ? 0 : 1;
@@ -180,11 +191,48 @@ function selectIdlestLiveInstanceId(live: readonly EditNotifyInstanceCandidate[]
     if (seenDiff !== 0) return seenDiff;
     const connectedDiff = editNotifyTimestampMs(a.connectedAt) - editNotifyTimestampMs(b.connectedAt);
     if (connectedDiff !== 0) return connectedDiff;
-    const ordinalDiff = compareEditNotifyInstanceId(a.channelInstanceId, b.channelInstanceId);
+    const ordinalDiff = compareEditNotifyInstanceId(a.channelInstanceId ?? "", b.channelInstanceId ?? "");
     if (ordinalDiff !== 0) return ordinalDiff;
     return a.id.localeCompare(b.id);
   });
-  return sorted[0]?.id ?? null;
+  return sorted[0] ?? null;
+}
+
+function editAllowsIdlestLiveFallback(edited: Record<string, unknown>): boolean {
+  const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
+    ? edited.from as Record<string, unknown>
+    : undefined;
+  if (from?.kind !== "user") return false;
+  const body = typeof edited.body === "string" ? edited.body : "";
+  return !hasBroadcastMention(body) && !hasExactInstanceMention(body);
+}
+
+/**
+ * Returns operational new-instance summon phrases (`@harness`, `@auto`,
+ * `@harness machine:...`, etc.) that were newly added by an edit from
+ * `previousBody` to `nextBody`.
+ */
+export function addedSummonTexts(previousBody: string, nextBody: string): string[] {
+  const previousCounts = new Map<string, number>();
+  for (const mention of summonMentions(previousBody)) {
+    const full = previousBody.slice(mention.start, selectionLaunchConditions(previousBody, mention).end).trim();
+    if (!full) continue;
+    const key = full.toLowerCase();
+    previousCounts.set(key, (previousCounts.get(key) ?? 0) + 1);
+  }
+  const added: string[] = [];
+  for (const mention of summonMentions(nextBody)) {
+    const full = nextBody.slice(mention.start, selectionLaunchConditions(nextBody, mention).end).trim();
+    if (!full) continue;
+    const key = full.toLowerCase();
+    const prev = previousCounts.get(key) ?? 0;
+    if (prev > 0) {
+      previousCounts.set(key, prev - 1);
+    } else {
+      added.push(full);
+    }
+  }
+  return added;
 }
 
 /**
@@ -193,12 +241,15 @@ function selectIdlestLiveInstanceId(live: readonly EditNotifyInstanceCandidate[]
  * 1. Operational `@all` broadcast wakes every live Instance;
  * 2. Any live Instance explicitly addressed via operational `@mention` in the edited body
  *    (if an offline or unknown `@name:N` is explicitly addressed instead, return `[]` rather than waking another peer);
- * 3. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
- * 4. Else, if the edited block was authored by a Human, wake the single idlest live Instance.
+ * 3. If the edit newly summons a new Instance (`@harness` / `@auto` / launch condition),
+ *    return `[]` so the edit launches that new Instance instead of waking an unrelated peer;
+ * 4. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
+ * 5. Else, if the edited block was authored by a Human, wake the single idlest live Instance.
  */
 export function selectEditNotifyInstanceIds(
   edited: Record<string, unknown>,
   instanceRecords: readonly EditNotifyInstanceCandidate[],
+  options?: { hasNewInstanceSummon?: boolean },
 ): string[] {
   const live = instanceRecords.filter(
     (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
@@ -214,6 +265,9 @@ export function selectEditNotifyInstanceIds(
   const mentioned = live.filter(matchesBody).map((record) => record.id);
   if (mentioned.length > 0) return Array.from(new Set(mentioned));
   if (hasExactInstanceMention(body) || instanceRecords.some((record) => !live.includes(record) && matchesBody(record))) {
+    return [];
+  }
+  if (options?.hasNewInstanceSummon) {
     return [];
   }
   const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
@@ -237,8 +291,8 @@ export function selectEditNotifyInstanceIds(
     return [];
   }
   if (from?.kind === "user") {
-    const idlest = selectIdlestLiveInstanceId(live);
-    return idlest ? [idlest] : [];
+    const idlest = selectIdlestLiveInstance(live);
+    return idlest ? [idlest.id] : [];
   }
   return [];
 }
@@ -248,9 +302,10 @@ async function resolveEditNotifyInstanceIds(
   channelId: string,
   edited: Record<string, unknown>,
   scope: Parameters<typeof postgresMessageLiveAgentPresence>[2],
+  options?: { hasNewInstanceSummon?: boolean },
 ): Promise<string[]> {
   const presence = await postgresMessageLiveAgentPresence(env, channelId, scope).catch(() => undefined);
-  return presence ? selectEditNotifyInstanceIds(edited, presence.instanceRecords) : [];
+  return presence ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, options) : [];
 }
 
 async function maybeFanoutEditedChannelBlock(
@@ -288,21 +343,69 @@ export async function channelMessageCommand(
       ? { ...input, sealedAttachments: await sealAttachments(env, channelId, input) }
       : input;
     const result = await postgresMessageMutation(env, family, command, scope);
-    const { tombstoneMessage, editedMessage, fanoutSpaceId, ...receipt } = result;
+    const { tombstoneMessage, editedMessage, fanoutSpaceId, previousBody, ...receipt } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
       // Every edit reaches both the people reading the Channel and its live
       // Agent Instances as a non-interrupting block diff by default. When a
       // Human explicitly commits with `notifyAgents: true` (pause-to-handoff),
-      // wake only explicitly @mentioned live Instances or the edited Agent block's
-      // live author — never broadcasting wake to unrelated peers.
+      // wake explicitly @mentioned live Instances, launch newly summoned
+      // Instances (`@harness` / `@auto` / launch conditions), or wake the
+      // edited Agent block's live author / idlest live Instance.
       const edited = editedMessage as Record<string, unknown>;
+      const principal = input.principal && typeof input.principal === "object" && !Array.isArray(input.principal)
+        ? input.principal as { kind?: unknown; id?: unknown }
+        : undefined;
+      const actorUserId = principal?.kind === "user" && typeof principal.id === "string" ? principal.id : undefined;
+      const editedBody = typeof edited.body === "string" ? edited.body : "";
+      const prevBody = typeof previousBody === "string" ? previousBody : "";
+      const newSummons = input.notifyAgents === true && actorUserId
+        ? addedSummonTexts(prevBody, editedBody)
+        : [];
+      const hasNewInstanceSummon = newSummons.length > 0 || Boolean(input.notifyAgents === true && actorUserId && input.invocationSelections !== undefined);
       const wakeTargetIds = input.notifyAgents === true
-        ? await resolveEditNotifyInstanceIds(env, channelId, edited, scope)
+        ? await resolveEditNotifyInstanceIds(env, channelId, edited, scope, { hasNewInstanceSummon })
         : [];
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [edited], "Message edit", scope, wakeTargetIds,
+        input.notifyAgents === true && !hasNewInstanceSummon && editAllowsIdlestLiveFallback(edited),
       );
+      if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
+        const hadPriorSummons = summonMentions(prevBody).length > 0;
+        if (!hadPriorSummons) {
+          await dispatchRegistrationLaunchesAfterMessage({
+            env,
+            channelId,
+            messageId: edited.messageId,
+            body: editedBody,
+            actorUserId,
+          }).catch((error: unknown) => {
+            console.warn("Edit message agent launch dispatch failed", {
+              channelId,
+              messageId: edited.messageId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        } else {
+          for (const sourceMention of newSummons) {
+            await dispatchRegistrationLaunchAnyway({
+              env,
+              channelId,
+              messageId: edited.messageId,
+              body: editedBody,
+              actorUserId,
+              sourceMention,
+            }).catch((error: unknown) => {
+              console.warn("Edit message incremental agent launch failed", {
+                channelId,
+                messageId: edited.messageId,
+                sourceMention,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+          }
+        }
+      }
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
       if (
         input.skipYjsSync !== true &&
@@ -728,11 +831,88 @@ function isLiveRouting(value: unknown): value is LiveRouting {
  * serves, so an Instance receives the message once however many people read
  * the Channel.
  */
-async function deliverChannelMessage(
+type LiveConnectedCandidate = IdlestInstanceSortable & {
+  ownerUserId: string;
+};
+
+type AgentDeliveryResponseBody = {
+  agent?: {
+    interruptedInstances?: unknown;
+    wokenInstanceIds?: unknown;
+    workDeliveredInstanceIds?: unknown;
+    connectedInstances?: unknown;
+  };
+};
+
+function collectDeliveryAgentResponse(
+  ownerUserId: string,
+  body: AgentDeliveryResponseBody | null,
+  options: {
+    collectWoken: boolean;
+    collectInterrupted: boolean;
+    collectConnected: boolean;
+  },
+  sink: {
+    woken: Set<string>;
+    workDelivered: Set<string>;
+    interrupted: Map<string, Omit<CommandResultInterrupt, "at">>;
+    connected: Map<string, LiveConnectedCandidate>;
+  },
+): void {
+  const agent = body?.agent;
+  if (!agent) return;
+  if (options.collectWoken && Array.isArray(agent.wokenInstanceIds)) {
+    for (const id of agent.wokenInstanceIds) {
+      if (typeof id === "string" && id.trim()) sink.woken.add(id.trim());
+    }
+  }
+  if (Array.isArray(agent.workDeliveredInstanceIds)) {
+    for (const id of agent.workDeliveredInstanceIds) {
+      if (typeof id === "string" && id.trim()) sink.workDelivered.add(id.trim());
+    }
+  }
+  if (options.collectConnected && Array.isArray(agent.connectedInstances)) {
+    for (const item of agent.connectedInstances) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      const instanceId = typeof record.instanceId === "string" ? record.instanceId.trim() : "";
+      const status = typeof record.status === "string" ? record.status.trim() : "";
+      if (!instanceId || !status || status === "offline" || sink.connected.has(instanceId)) continue;
+      const channelInstanceId = typeof record.channelInstanceId === "string" ? record.channelInstanceId.trim() : undefined;
+      const lastSeenAt = typeof record.lastSeenAt === "string" ? record.lastSeenAt.trim() : undefined;
+      const connectedAt = typeof record.connectedAt === "string" ? record.connectedAt.trim() : undefined;
+      sink.connected.set(instanceId, {
+        id: instanceId,
+        ownerUserId,
+        status,
+        ...(channelInstanceId ? { channelInstanceId } : {}),
+        ...(lastSeenAt ? { lastSeenAt } : {}),
+        ...(connectedAt ? { connectedAt } : {}),
+      });
+    }
+  }
+  if (!options.collectInterrupted || !Array.isArray(agent.interruptedInstances)) return;
+  for (const item of agent.interruptedInstances) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const instanceId = typeof record.instanceId === "string" ? record.instanceId.trim() : "";
+    const agentName = typeof record.agentName === "string" ? record.agentName.trim() : "";
+    const ordinal = typeof record.channelInstanceId === "string" ? record.channelInstanceId.trim() : "";
+    if (!instanceId || !agentName || sink.interrupted.has(instanceId)) continue;
+    sink.interrupted.set(instanceId, {
+      instanceId,
+      agentName,
+      ...(ordinal ? { channelInstanceId: ordinal } : {}),
+    });
+  }
+}
+
+export async function deliverChannelMessage(
   env: Env,
   payload: Omit<Record<string, unknown>, "recipientUserIds">,
   routing: LiveRouting,
   self?: RuntimeLiveDeliverySelf,
+  options?: { fallbackWakeOnZeroWork?: boolean },
 ): Promise<{ interruptedInstances: Omit<CommandResultInterrupt, "at">[]; wokenInstanceIds: string[] }> {
   const notifications = new Map(routing.recipientNotifications.flatMap((entry) =>
     typeof entry.userId === "string" ? [[entry.userId, entry] as const] : []));
@@ -757,9 +937,17 @@ async function deliverChannelMessage(
     else delete next.metadata;
     return next;
   })();
-  const interrupted = new Map<string, Omit<CommandResultInterrupt, "at">>();
-  const woken = new Set<string>();
+  const sink = {
+    interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
+    woken: new Set<string>(),
+    workDelivered: new Set<string>(),
+    connected: new Map<string, LiveConnectedCandidate>(),
+  };
+  const isUpdate = payload.deliveryKind === "update";
   const collectWoken = Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0;
+  const allowFallbackWake = isUpdate
+    ? options?.fallbackWakeOnZeroWork === true
+    : routing.workTarget?.mode === "live";
   await deliverToAudience({
     env, audience, label: "Channel", ...(self ? { self } : {}),
     request: (share) => {
@@ -767,37 +955,59 @@ async function deliverChannelMessage(
       const notification = share.human ? notifications.get(share.owner) : undefined;
       return runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
         ...deliveredPayload,
+        ...(allowFallbackWake ? { reportLiveDeliveryInventory: true } : {}),
         recipientUserIds: share.human ? [share.owner] : [],
         ...(notification ? { recipientNotifications: [notification] } : {}),
         instances: share.instances,
       });
     },
-    onResponse: payload.deliveryKind === "update" && !collectWoken ? undefined : async (share, response) => {
+    onResponse: isUpdate && !collectWoken && !allowFallbackWake ? undefined : async (share, response) => {
       if (!share.instances) return;
-      const body = await response.json<{ agent?: { interruptedInstances?: unknown; wokenInstanceIds?: unknown } }>()
-        .catch(() => null);
-      if (collectWoken && Array.isArray(body?.agent?.wokenInstanceIds)) {
-        for (const id of body.agent.wokenInstanceIds) {
-          if (typeof id === "string" && id.trim()) woken.add(id.trim());
-        }
-      }
-      if (payload.deliveryKind === "update" || !Array.isArray(body?.agent?.interruptedInstances)) return;
-      for (const item of body.agent.interruptedInstances) {
-        if (!item || typeof item !== "object") continue;
-        const record = item as Record<string, unknown>;
-        const instanceId = typeof record.instanceId === "string" ? record.instanceId.trim() : "";
-        const agentName = typeof record.agentName === "string" ? record.agentName.trim() : "";
-        const ordinal = typeof record.channelInstanceId === "string" ? record.channelInstanceId.trim() : "";
-        if (!instanceId || !agentName || interrupted.has(instanceId)) continue;
-        interrupted.set(instanceId, {
-          instanceId,
-          agentName,
-          ...(ordinal ? { channelInstanceId: ordinal } : {}),
-        });
-      }
+      const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
+      collectDeliveryAgentResponse(
+        share.owner,
+        body,
+        { collectWoken, collectInterrupted: !isUpdate, collectConnected: allowFallbackWake },
+        sink,
+      );
     },
   });
-  return { interruptedInstances: [...interrupted.values()], wokenInstanceIds: [...woken] };
+  const zeroWorkDelivered = isUpdate ? sink.woken.size === 0 : sink.workDelivered.size === 0;
+  if (allowFallbackWake && zeroWorkDelivered && sink.connected.size > 0) {
+    const fallback = selectIdlestLiveInstance([...sink.connected.values()]);
+    if (fallback) {
+      const { deliveryKind: _ignoredDeliveryKind, ...basePayload } = deliveredPayload;
+      const fallbackMetadata = {
+        ...sanitizedMetadata,
+        [WORK_TARGET_INSTANCE_KEY]: fallback.id,
+      };
+      await deliverToAudience({
+        env,
+        audience: { humans: [], instanceOwners: [fallback.ownerUserId] },
+        label: "Channel",
+        ...(self ? { self } : {}),
+        request: () => runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
+          ...basePayload,
+          metadata: fallbackMetadata,
+          wakeSubscriberInstanceIds: [fallback.id],
+          wakeOnlyTargetedSubscribers: true,
+          recipientUserIds: [],
+          instances: true,
+        }),
+        onResponse: async (share, response) => {
+          if (!share.instances) return;
+          const body = await response.json<AgentDeliveryResponseBody>().catch(() => null);
+          collectDeliveryAgentResponse(
+            share.owner,
+            body,
+            { collectWoken: true, collectInterrupted: !isUpdate, collectConnected: false },
+            sink,
+          );
+        },
+      });
+    }
+  }
+  return { interruptedInstances: [...sink.interrupted.values()], wokenInstanceIds: [...sink.woken] };
 }
 
 /** The live routing the append of `committed` read, when this request made it; a replay has none. */

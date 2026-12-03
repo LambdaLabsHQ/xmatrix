@@ -38,7 +38,8 @@ import { cn } from "@/lib/utils";
 const MOBILE_DOCK_PAGE_CLASS =
   "app-mobile-dock-page flex min-w-0 min-h-0 w-1/4 flex-none flex-col overflow-clip [&[inert]]:pointer-events-none [&[inert]_*]:[animation-play-state:paused]! [&[inert]_*::before]:[animation-play-state:paused]! [&[inert]_*::after]:[animation-play-state:paused]!";
 
-import { AttachmentDropZoneProvider } from "./composer-attachment-drop-zone";
+import { AttachmentDropZoneProvider, useAttachmentDropSink } from "./composer-attachment-drop-zone";
+import { extractTransferFiles } from "./composer-attachment-drop";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
@@ -169,6 +170,30 @@ const AgentInstanceDetailWindow = dynamic(() => import("./agent-trace-window").t
 
 /** The search dialog's pages while the tree has not been read: one array, so the dialog keeps its memo. */
 const NO_PAGES: NonNullable<ReturnType<typeof usePageTree>["data"]> = [];
+
+function ChannelAttachmentDropBridge({
+  sinkId,
+  active,
+  label,
+  onDropFiles,
+}: {
+  sinkId: string;
+  active: boolean;
+  label?: string | null;
+  onDropFiles: (files: File[]) => void;
+}) {
+  useAttachmentDropSink({
+    id: sinkId,
+    priority: 10,
+    active,
+    label,
+    onCandidates: (candidates) => {
+      const files = candidates.filter((candidate) => !candidate.isDirectory).map((candidate) => candidate.file);
+      if (files.length > 0) onDropFiles(files);
+    },
+  });
+  return null;
+}
 
 export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [deletingChannel, setDeletingChannel] = useState<typeof model.selectedChannel>(null);
@@ -1259,6 +1284,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const el = timelineScrollRef.current?.querySelector<HTMLElement>('[data-testid="document-tail-slot"] [data-live-block-editor]');
     el?.focus();
   });
+  const tailUploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
+  const attachFilesToChannelTail = useStableCallback((channelId: string, files: File[]) => {
+    if (files.length === 0) return;
+    if (tailUploadHandleRef.current) {
+      tailUploadHandleRef.current(files);
+      return;
+    }
+    openTailDraft({ channelId, initialFiles: files });
+  });
 
   useEffect(() => {
     if (
@@ -1300,23 +1334,30 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       if (!event.dataTransfer?.types?.includes("Files")) return;
       openTailDraft({ channelId });
     };
+    const onDragOver = (event: DragEvent) => {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      event.preventDefault();
+    };
     const onDrop = (event: DragEvent) => {
-      const files = event.dataTransfer?.files;
-      if (!files || files.length === 0) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest("[data-live-block-editor]")) return;
+      const files = extractTransferFiles(event.dataTransfer);
+      if (files.length === 0) return;
       event.preventDefault();
-      openTailDraft({ channelId, initialFiles: Array.from(files) });
+      attachFilesToChannelTail(channelId, files);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
     window.addEventListener("drop", onDrop);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
       window.removeEventListener("drop", onDrop);
     };
   }, [
+    attachFilesToChannelTail,
     canUseSelectedChannel,
     deletingChannel,
     inlineDraftActive,
@@ -1327,6 +1368,40 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     unifiedTailDraftOpen,
     workspaceSearchOpen,
   ]);
+
+  // Channel-level clipboard image/file paste & window drag-and-drop sink when viewing a channel:
+  // even when the tail editor is hidden at rest, pressing ⌘V or dropping files opens the tail editor with those files.
+  const channelMediaIntakeActive = Boolean(
+    view === "messages" &&
+    selectedChannel &&
+    canUseSelectedChannel &&
+    !composingConversation &&
+    !timelineLoading &&
+    !workspaceSearchOpen &&
+    !deletingChannel,
+  );
+  useEffect(() => {
+    if (!channelMediaIntakeActive || !selectedChannel || typeof window === "undefined") return;
+    const channelId = selectedChannel.id;
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !event.clipboardData) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest(
+          "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='dialog'], [role='alertdialog']",
+        )
+      ) {
+        return;
+      }
+      if (document.querySelector("[role='dialog'], [role='alertdialog']")) return;
+      const files = extractTransferFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      attachFilesToChannelTail(channelId, files);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [attachFilesToChannelTail, channelMediaIntakeActive, selectedChannel]);
   const openComposerApps = useStableCallback((spaceId: string) => openAppsForSpace(spaceId));
   const handleDocumentComposeMention = useStableCallback((mention: string) => {
     const tokenText = mention.startsWith("@") ? mention : `@${mention}`;
@@ -1387,16 +1462,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
   const uploadInlineDocumentImage = useCallback(async (file: File): Promise<ChannelAttachment | null> => {
     if (!selectedChannel || !token || !canUseSelectedChannel) return null;
-    try {
-      const scope = channelVisibilityScope({
-        mode: selectedChannel.mode,
-        channelId: selectedChannel.id,
-        spaceId: selectedChannel.spaceId,
-      });
-      return await uploadChannelAttachment(scope, token, file);
-    } catch {
-      return null;
-    }
+    const scope = channelVisibilityScope({
+      mode: selectedChannel.mode,
+      channelId: selectedChannel.id,
+      spaceId: selectedChannel.spaceId,
+    });
+    return await uploadChannelAttachment(scope, token, file);
   }, [selectedChannel, token, canUseSelectedChannel]);
   const inlineMentionCandidates = useMemo(() => {
     if (!selectedChannel) return [];
@@ -1929,6 +2000,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   initialCaret={{ kind: "end" }}
                   initialDirty={Boolean(activeTailDraft?.initialDirty || persistedChannelDraft.text.trim().length > 0)}
                   initialFiles={activeTailDraft?.initialFiles}
+                  uploadHandleRef={tailUploadHandleRef}
                   completion={liveBlockCompletionContext}
                   mentionCandidates={inlineMentionCandidates}
                   onBodyChange={(nextBody) => {
@@ -2149,6 +2221,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     // Files are accepted by the whole window, not by the composer element, so
     // the drop surface has to sit above the app's isolate stacking context.
     <AttachmentDropZoneProvider>
+    <ChannelAttachmentDropBridge
+      sinkId={selectedChannel ? `channel-live-tail:${selectedChannel.id}` : "channel-live-tail:none"}
+      active={channelMediaIntakeActive}
+      label={selectedChannel ? `#${channelTitle(selectedChannel)}` : null}
+      onDropFiles={(files) => {
+        if (selectedChannel) attachFilesToChannelTail(selectedChannel.id, files);
+      }}
+    />
     <AgentAccessConfirmationHost />
     <SupportHandoffDialog token={token} />
     {deletingChannel && <ChannelDeletionDialog key={deletingChannel.id} channel={deletingChannel} token={token}

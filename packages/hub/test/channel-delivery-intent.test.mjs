@@ -154,6 +154,27 @@ test("Auto summons are context for existing live instances", () => {
   }
 });
 
+test("explicit @agent:N and @all mentions still wake live instances when combined with a new-instance summon", () => {
+  const addressed = { agentName: "antigravity", channelInstanceId: "1" };
+  const bystander = { agentName: "antigravity", channelInstanceId: "2" };
+  const mixed = framed({ body: "Need wake @antigravity @cursor @antigravity:1" });
+  assert.equal(agentChannelMessageDeliveryIntent(mixed, addressed), "work");
+  assert.equal(agentChannelMessageRequestsInterrupt(mixed, addressed), true);
+  assert.equal(agentChannelMessageMaySteer(mixed, addressed), false);
+  assert.equal(agentChannelMessageDeliveryIntent(mixed, bystander), "context");
+
+  const withAuto = framed({ body: "@auto repo:LambdaLabsHQ/xmatrix and @antigravity:1 check this" });
+  assert.equal(agentChannelMessageDeliveryIntent(withAuto, addressed), "work");
+  assert.equal(agentChannelMessageDeliveryIntent(withAuto, bystander), "context");
+
+  const broadcast = framed({ body: "@antigravity @all sync status" });
+  assert.equal(agentChannelMessageDeliveryIntent(broadcast, addressed), "work");
+  assert.equal(agentChannelMessageDeliveryIntent(broadcast, bystander), "work");
+
+  const controlMixed = framed({ body: "@antigravity @antigravity:1:reborn" });
+  assert.equal(agentChannelMessageDeliveryIntent(controlMixed, addressed), "context");
+});
+
 test("explicit addresses, broadcasts and controls follow the same rule for people and Agents; unmentioned Agent posts stay context unless replying to the recipient", () => {
   const recipient = { agentName: "Analyst", agentId: "agent:analyst", instanceId: "ch-1:2", channelInstanceId: "2" };
   const human = BASE.from;

@@ -122,24 +122,29 @@ export function shouldResolveDefaultWorkTarget(input: {
  * The join window is the other context source, and that one is a property of
  * the read rather than the message; callers pass it in.
  */
-export function channelMessageDeliveryIntent(
-  message: ChannelMessage,
-): "work" | "context" {
+function isStructuralContextMessage(message: ChannelMessage): boolean {
   const containerKind = (message as ChannelMessage & { containerKind?: unknown }).containerKind;
   if (containerKind !== undefined && containerKind !== "channel") {
-    return "context";
+    return true;
   }
   // A thread's root copy is orientation for the thread, not new work: its
   // author already received their reply flow in the parent channel, and a
   // catch-up replay of it must never re-assign the root as work.
   if (typeof message.messageId === "string" && message.messageId.startsWith("thread-root:")) {
-    return "context";
+    return true;
   }
+  return isAgentContextMessage(message.metadata);
+}
+
+export function channelMessageDeliveryIntent(
+  message: ChannelMessage,
+): "work" | "context" {
+  if (isStructuralContextMessage(message)) return "context";
   // The launch authority sends the selected Run its initial input separately.
   // This applies to catch-up as well as live delivery: reconnecting observers
   // must not turn a previously committed summon into another assignment.
   if (parseAutoLaunchMentions(message.body).length > 0) return "context";
-  return isAgentContextMessage(message.metadata) ? "context" : "work";
+  return "work";
 }
 
 /** The live Instance a delivery is framed for. */
@@ -160,9 +165,9 @@ function addressable(recipient: AgentDeliveryRecipient): AddressableInstance {
  *
  * Unaddressed messages remain work for every live Instance. An exact Instance
  * assignment is context for its peers. Automation becomes work only
- * for the exact live `@agent:N` address it contains. This keeps a fresh
- * `@auto repo:<owner/repo>` summon from interrupting unrelated existing Agents,
- * and makes an Automation that mentions its own live ordinal actionable.
+ * for the exact live `@agent:N` address it contains. Explicit `@agent:N`
+ * addresses and `@all` broadcasts still wake their live recipients even when
+ * the same message also summons a new bare harness or `@auto` launch.
  * Who wrote the message never matters: a person's and an Agent's are the same
  * delivery.
  */
@@ -174,8 +179,7 @@ export function agentChannelMessageDeliveryIntent(
   if (message.from.kind === "app" || target) {
     return target && (!target.instanceId || target.instanceId === recipient.instanceId) ? "work" : "context";
   }
-  const baseIntent = channelMessageDeliveryIntent(message);
-  if (baseIntent === "context") return baseIntent;
+  if (isStructuralContextMessage(message)) return "context";
   // Stop is a control-plane fact committed into the Channel for auditability.
   // The Machine Daemon receives the actual command through its fenced control
   // path; delivering the same text as work makes every live peer improvise a
@@ -198,9 +202,16 @@ export function agentChannelMessageDeliveryIntent(
   const hasBroadcast = hasBroadcastMention(message.body);
   const addressed = hasExactInstanceMention(message.body) && !hasBroadcast;
   const metadata = message.metadata;
-  if (!addressed && (!metadata || typeof metadata !== "object" ||
-      (metadata as Record<string, unknown>).xmatrixProvenance !== "scheduled_automation")) {
-    if (hasBroadcast) return "work";
+  const isScheduledAutomation = Boolean(
+    metadata && typeof metadata === "object" &&
+    (metadata as Record<string, unknown>).xmatrixProvenance === "scheduled_automation",
+  );
+  if (hasBroadcast && !isScheduledAutomation) return "work";
+  if (addressed) {
+    return addressesInstance(message.body, addressable(recipient)) ? "work" : "context";
+  }
+  if (channelMessageDeliveryIntent(message) === "context") return "context";
+  if (!isScheduledAutomation) {
     const workTarget = workTargetInstanceIdOf(metadata);
     if (workTarget === WORK_TARGET_NONE) return "context";
     if (workTarget !== undefined) {

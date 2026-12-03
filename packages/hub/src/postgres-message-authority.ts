@@ -1246,17 +1246,18 @@ export async function postgresMessageMutation(
     const sourceExecutionId = typeof input.sourceExecutionId === "string" && input.sourceExecutionId.trim()
       ? input.sourceExecutionId.trim().slice(0, 300)
       : undefined;
+    const launchOnEdit = family === "edit-message" && actor.kind === "user" && input.notifyAgents === true;
     const result = await messages.updatePrepared({
       ...base,
       access: mutationAccess,
       editedAt,
       prepared: stored,
       recordBlockRevision,
-      ...(recordBlockRevision ? {
-        previousBody: bundle.body,
-        nextBody: body,
-        ...(sourceExecutionId ? { sourceExecutionId } : {}),
-      } : {}),
+      previousBody: bundle.body,
+      nextBody: body,
+      ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
+      ...(launchOnEdit ? { launch: true } : {}),
+      ...(launchOnEdit && input.invocationSelections !== undefined ? { invocationSelections: input.invocationSelections } : {}),
     });
     if (family !== "edit-message") return result;
     // The edited message as every reader of the Channel now sees it, for the
@@ -1278,6 +1279,7 @@ export async function postgresMessageMutation(
       from: editedMessage.from,
       ...(editedMessage.editedBy ? { editedBy: editedMessage.editedBy } : {}),
       fanoutSpaceId: spaceId,
+      previousBody: bundle.body,
       editedMessage,
     };
   }

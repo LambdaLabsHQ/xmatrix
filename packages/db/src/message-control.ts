@@ -2610,6 +2610,8 @@ export class PostgresMessageRepository {
     previousBody?: string | null;
     nextBody?: string | null;
     coalesceWindowMs?: number;
+    launch?: boolean;
+    invocationSelections?: unknown;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
@@ -2620,20 +2622,52 @@ export class PostgresMessageRepository {
       const now = timestamp(input.editedAt, "editedAt");
       const entityVersion = expectedVersion + 1;
       const { bodyHash, recordDigest, senderSnapshotDigest } = preparedDigests(input.prepared);
+      const nextBodyText = typeof input.nextBody === "string" ? input.nextBody : "";
+      let authorizedSelections: Awaited<ReturnType<typeof authorizeMessageInvocationSelections>> | undefined;
+      if (input.invocationSelections !== undefined) {
+        const normalizedSelections = input.invocationSelections && typeof input.invocationSelections === "object" && !Array.isArray(input.invocationSelections)
+          ? { ...(input.invocationSelections as Record<string, unknown>), sourceRevision: entityVersion }
+          : input.invocationSelections;
+        authorizedSelections = await authorizeMessageInvocationSelections(transaction, {
+          spaceId, channelId, principal, body: nextBodyText, bodyHash,
+          revision: entityVersion, selections: normalizedSelections,
+        });
+      }
+      const wantsLaunch = principal.kind === "user" && input.launch === true && (
+        authorizedSelections !== undefined || messageSummons(nextBodyText)
+      );
+      if (wantsLaunch && authorizedSelections === undefined) {
+        await requireChannelCapability(transaction, {
+          spaceId, channelId, principal, capability: "runtime_new_work",
+          error: (failure) => new MessageAuthorityError(failure.code, failure.status, failure.message),
+        });
+      }
+      const agentInvocationTargetsJson = wantsLaunch
+        ? JSON.stringify({
+            entityVersion,
+            bodyHash,
+            targets: [],
+            ...(authorizedSelections ? { selections: authorizedSelections } : {}),
+            launch: true,
+            editorUserId: principal.id,
+          })
+        : undefined;
+      const editValues = [spaceId, channelId, messageId, entityVersion, bodyHash, now,
+        input.prepared.codecId, input.prepared.payloadSchemaVersion,
+        input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
+        senderSnapshotDigest, recordDigest, input.prepared.recordEncodedBytes, expectedVersion,
+        storedMessagePreview(input.prepared.preview)];
+      const hasLaunchTargets = agentInvocationTargetsJson !== undefined;
       const updated = await transaction.query({
-        name: "message_edit_update_v1",
+        name: hasLaunchTargets ? "message_edit_update_with_launch_v1" : "message_edit_update_v1",
         text: `UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, content_hash = $5, edited_at = $6,
           updated_at = $6, codec_id = $7, payload_schema_version = $8,
           field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
           sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
-          preview_json = $15::jsonb
+          preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $16::jsonb" : ""}
           WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
             AND entity_version = $14 RETURNING message_id`,
-        values: [spaceId, channelId, messageId, entityVersion, bodyHash, now,
-          input.prepared.codecId, input.prepared.payloadSchemaVersion,
-          input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
-          senderSnapshotDigest, recordDigest, input.prepared.recordEncodedBytes, expectedVersion,
-          storedMessagePreview(input.prepared.preview)],
+        values: hasLaunchTargets ? [...editValues, agentInvocationTargetsJson] : editValues,
         maxRows: 1,
       });
       requireMessageUpdate(updated);
