@@ -363,11 +363,12 @@ test("continuous reading mode never writes scrollTop during active iPhone touch 
   view.resize();
   // Still inside active touch input window: no mid-flick write on iPhone WebKit.
   assert.equal(view.textTop(), 160);
-  // Once touch window settles, subsequent growth compensates normally.
+  // Once touch window settles, subsequent growth holds the current reading position
+  // (160) without snapping back to the pre-touch stale offset (80).
   view.advance(250);
   view.growAbove(50);
   view.resize();
-  assert.equal(view.textTop(), 80);
+  assert.equal(view.textTop(), 160);
 });
 
 test("continuous reading mode follows programmatic scroll without snapping back", () => {
@@ -508,4 +509,18 @@ test("on iOS prepend anchor releases without writing scrollTop when resize arriv
   view.resize();
   assert.equal(view.scrollTop(), -6);
   assert.equal(view.active(), false);
+});
+
+test("continuous reading mode settles cleanly when virtualizer atomically flushes deviation + scrollBy in the same turn", () => {
+  const view = timeline({ userAgent: IPHONE });
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Virtualizer flushes marginTop and scrollBy together before paint:
+  // scroll event fires with layoutDelta === scrollDelta, followed by resize/style mutation.
+  view.compensate(-360);
+  view.scrollBy(0);
+  view.resize();
+  assert.equal(view.scrollTop(), -360);
+  assert.equal(view.textTop(), 100);
 });
