@@ -61,8 +61,10 @@ export async function agentRunDelegationDenied(
 }
 
 /**
- * Who edits or deletes a message. A Run acts as its own Agent identity, so the
- * message authority's author check lets it change only what it wrote.
+ * Who edits or deletes a message. A Run acts as its own Agent identity after
+ * proving both the active Run and its owner hold Channel write access; the
+ * message authority then permits collaborative prose edits/removals while
+ * keeping system/app/card blocks fail-closed.
  */
 export async function messageMutationActor(env: Env, authUser: AuthUser, channelId: string): Promise<{
   run?: AgentRunPrincipal;

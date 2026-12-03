@@ -104,7 +104,8 @@ function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } =
         spec.text?.includes("FROM data.channels")) {
       return [{ channel_id: "ch-1", space_id: "sp-1", mode: "open", metadata_json: {}, authorized: true }];
     }
-    if (spec.name === "message_mutation_candidate_read_v1") {
+    if (spec.name === "message_mutation_candidate_read_v1" ||
+        spec.name === "message_mutation_candidate_read_deleted_v1") {
       return [{ ...currentRow }];
     }
     if (spec.name === "message_mutation_candidate_lock_v1") {
@@ -125,6 +126,22 @@ function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } =
         body_hash: spec.values[4],
         sender_snapshot_digest: spec.values[10],
         record_digest: spec.values[11],
+      };
+      return [{ message_id: currentRow.message_id }];
+    }
+    if (spec.name === "message_recall_update_v1" || spec.name === "message_delete_update_v1") {
+      currentRow = {
+        ...currentRow,
+        ...(spec.name === "message_recall_update_v1"
+          ? { recalled_at: spec.values[3] }
+          : { deleted_at: spec.values[3] }),
+        entity_version: spec.values[4],
+        updated_at: spec.values[3],
+        content_hash: spec.values[5],
+        payload_kind: "redacted",
+        payload_ref: spec.values[7],
+        payload_bundle_base64: null,
+        body_hash: null,
       };
       return [{ message_id: currentRow.message_id }];
     }
@@ -219,66 +236,193 @@ test("Human member collaboratively edits an Agent prose block, preserves origina
   assert.equal(selfResult.editedBy, undefined);
 });
 
-test("Collaborative edit fails closed on system, app, activity, card, and thread-root blocks, and keeps Agents strictly author-only", async () => {
+test("Collaborative edit and removal fail closed on system, app, activity, card, thread-root, and streaming blocks for Humans and Agents", async () => {
   const cases = [
-    { label: "system author", opts: { authorKind: "system", authorId: "system:xmatrix" }, expectedStatus: 409 },
-    { label: "app author", opts: { authorKind: "app", authorId: "app:github" }, expectedStatus: 409 },
-    { label: "activity kind", opts: { messageKind: "xmatrix.activity" }, expectedStatus: 409 },
-    { label: "system_fact provenance", opts: { appMetadata: { xmatrixProvenance: "system_fact" } }, expectedStatus: 409 },
-    { label: "event card metadata", opts: { appMetadata: { xmatrixEventCard: { title: "Alert" } } }, expectedStatus: 409 },
-    { label: "settings card metadata", opts: { appMetadata: { xmatrixSettingsRequest: { id: "s1" } } }, expectedStatus: 409 },
-    { label: "questionnaire metadata", opts: { appMetadata: { questionnaire: { questions: [] } } }, expectedStatus: 409 },
-    { label: "thread-root prefix", opts: { messageId: "thread-root:m-1" }, expectedStatus: 409 },
-    { label: "norn-ask prefix", opts: { messageId: "norn-ask:req-1" }, expectedStatus: 409 },
+    { label: "system author", opts: { authorKind: "system", authorId: "system:xmatrix" }, expectedCode: "message_not_editable" },
+    { label: "app author", opts: { authorKind: "app", authorId: "app:github" }, expectedCode: "message_not_editable" },
+    { label: "activity kind", opts: { messageKind: "xmatrix.activity" }, expectedCode: "message_not_editable" },
+    { label: "system_fact provenance", opts: { appMetadata: { xmatrixProvenance: "system_fact" } }, expectedCode: "message_not_editable" },
+    { label: "event card metadata", opts: { appMetadata: { xmatrixEventCard: { title: "Alert" } } }, expectedCode: "message_not_editable" },
+    { label: "settings card metadata", opts: { appMetadata: { xmatrixSettingsRequest: { id: "s1" } } }, expectedCode: "message_not_editable" },
+    { label: "questionnaire metadata", opts: { appMetadata: { questionnaire: { questions: [] } } }, expectedCode: "message_not_editable" },
+    { label: "thread-root prefix", opts: { messageId: "thread-root:m-1" }, expectedCode: "message_not_editable" },
+    { label: "norn-ask prefix", opts: { messageId: "norn-ask:req-1" }, expectedCode: "message_not_editable" },
+    { label: "streaming block", opts: { appMetadata: { xmatrixStreaming: true } }, expectedCode: "block_streaming" },
   ];
 
   for (const entry of cases) {
-    const row = await makeStoredBlock(entry.opts);
-    const { db } = makeEditDb(row, { isAdmin: true });
+    for (const principal of [
+      { kind: "user", id: "user-daniel" },
+      { kind: "agent", id: "agent:owner-1:antigravity" },
+    ]) {
+      const row = await makeStoredBlock(entry.opts);
+      const { db } = makeEditDb(row, { isAdmin: principal.kind === "user" });
+      await assert.rejects(
+        () => postgresMessageMutation(
+          ENV_BASE,
+          "edit-message",
+          {
+            commandId: `cmd-reject-edit-${principal.kind}-${entry.label}`,
+            channelId: "ch-1",
+            messageId: row.message_id,
+            expectedEntityVersion: 1,
+            body: "Attempted override",
+            principal,
+          },
+          { database: db, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+        ),
+        (err) => err instanceof MessageAuthorityError && err.status === 409 && err.code === entry.expectedCode,
+        `${principal.kind} edit on ${entry.label} must fail closed with 409 ${entry.expectedCode}`,
+      );
+    }
+
+    // Agents must also fail closed when attempting to recall or delete non-prose / streaming blocks.
+    const removeRow = await makeStoredBlock(entry.opts);
+    const { db: removeDb } = makeEditDb(removeRow);
     await assert.rejects(
       () => postgresMessageMutation(
         ENV_BASE,
-        "edit-message",
+        "delete-message",
         {
-          commandId: `cmd-reject-${entry.label}`,
+          commandId: `cmd-reject-delete-agent-${entry.label}`,
           channelId: "ch-1",
-          messageId: row.message_id,
+          messageId: removeRow.message_id,
           expectedEntityVersion: 1,
-          body: "Attempted override",
-          principal: { kind: "user", id: "user-daniel" },
+          principal: { kind: "agent", id: "agent:owner-1:antigravity" },
         },
-        { database: db, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+        { database: removeDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
       ),
-      (err) => err instanceof MessageAuthorityError && err.status === entry.expectedStatus && err.code === "message_not_editable",
-      `${entry.label} must fail closed with 409 message_not_editable`,
+      (err) => err instanceof MessageAuthorityError && err.status === 409 && err.code === entry.expectedCode,
+      `agent delete on ${entry.label} must fail closed with 409 ${entry.expectedCode}`,
     );
   }
 
-  // An Agent attempting to edit another Agent's or Human's prose block fails closed with 403 forbidden.
+  // Non-admin Humans cannot delete card/system blocks, while Space owner/admin moderation stays intact.
+  const cardRow = await makeStoredBlock({ appMetadata: { xmatrixEventCard: { title: "Alert" } } });
+  const { db: memberDb } = makeEditDb(cardRow, { isAdmin: false });
+  await assert.rejects(
+    () => postgresMessageMutation(
+      ENV_BASE,
+      "delete-message",
+      {
+        commandId: "cmd-member-delete-card-forbidden",
+        channelId: "ch-1",
+        messageId: cardRow.message_id,
+        expectedEntityVersion: 1,
+        principal: { kind: "user", id: "user-member" },
+      },
+      { database: memberDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+    ),
+    (err) => err instanceof MessageAuthorityError && err.status === 403 && err.code === "forbidden",
+  );
+
+  const { db: adminDb, getRow: getAdminRow } = makeEditDb(cardRow, { isAdmin: true });
+  const moderated = await postgresMessageMutation(
+    ENV_BASE,
+    "delete-message",
+    {
+      commandId: "cmd-admin-delete-card",
+      channelId: "ch-1",
+      messageId: cardRow.message_id,
+      expectedEntityVersion: 1,
+      principal: { kind: "user", id: "user-admin" },
+    },
+    { database: adminDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+  );
+  assert.equal(moderated.entityVersion, 2);
+  assert.ok(getAdminRow().deleted_at);
+});
+
+test("Channel-authorized Agent collaboratively edits and removes Human and peer-Agent prose blocks with forced block_revisions", async () => {
+  const agentSnapshot = {
+    identityId: "agent:owner-1:antigravity",
+    kind: "agent",
+    label: "antigravity",
+    agentName: "antigravity",
+    userId: "user-daniel",
+    instanceId: "ch-1:6",
+  };
+  const scope = { spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } };
+
+  // 1. Agent co-edits a Human's prose block: preserves Human `from`, stamps Agent `editedBy`, records block_revisions.
   const humanRow = await makeStoredBlock({
     messageId: "msg-human-1",
     authorKind: "user",
     authorId: "user-daniel",
+    body: "Original human draft",
     senderSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
   });
-  const { db: humanDb } = makeEditDb(humanRow);
-  await assert.rejects(
-    () => postgresMessageMutation(
-      ENV_BASE,
-      "edit-message",
-      {
-        commandId: "cmd-agent-forbidden",
-        channelId: "ch-1",
-        messageId: humanRow.message_id,
-        expectedEntityVersion: 1,
-        body: "Unauthorized agent edit",
-        principal: { kind: "agent", id: "agent:owner-1:claude" },
-      },
-      { database: humanDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
-    ),
-    (err) => err instanceof MessageAuthorityError && err.status === 403 && err.code === "forbidden",
-    "Agents remain strictly author-only",
+  const { db: humanDb, getRow: getHumanRow, blockRevisionQueries: humanRevisions } = makeEditDb(humanRow);
+  const editedHuman = await postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      commandId: "cmd-agent-coedit-human",
+      channelId: "ch-1",
+      messageId: humanRow.message_id,
+      expectedEntityVersion: 1,
+      body: "Crystallized design summary",
+      actorSnapshot: agentSnapshot,
+      principal: { kind: "agent", id: "agent:owner-1:antigravity" },
+    },
+    { ...scope, database: humanDb },
   );
+  assert.equal(editedHuman.from.kind, "user");
+  assert.equal(editedHuman.from.userId, "user-daniel");
+  assert.deepEqual(editedHuman.editedBy, agentSnapshot);
+  assert.equal(editedHuman.editedMessage.body, "Crystallized design summary");
+  assert.ok(humanRevisions.length > 0, "agent co-edit records block_revisions");
+  assert.equal(getHumanRow().entity_version, 2);
+
+  // 2. Agent permanently deletes a stopped peer Agent's obsolete prose block with forced block_revisions backup.
+  const peerAgentRow = await makeStoredBlock({
+    messageId: "msg-peer-agent-1",
+    authorKind: "agent",
+    authorId: "agent:owner-1:codex",
+    body: "Superseded discussion block",
+    senderSnapshot: { kind: "agent", agentId: "agent:owner-1:codex", agentName: "codex", label: "codex:1" },
+  });
+  const { db: peerDb, getRow: getPeerRow, blockRevisionQueries: peerRevisions } = makeEditDb(peerAgentRow);
+  const deletedPeer = await postgresMessageMutation(
+    ENV_BASE,
+    "delete-message",
+    {
+      commandId: "cmd-agent-delete-peer",
+      channelId: "ch-1",
+      messageId: peerAgentRow.message_id,
+      expectedEntityVersion: 1,
+      principal: { kind: "agent", id: "agent:owner-1:antigravity" },
+    },
+    { ...scope, database: peerDb },
+  );
+  assert.equal(deletedPeer.entityVersion, 2);
+  assert.ok(getPeerRow().deleted_at);
+  assert.ok(peerRevisions.length > 0, "cross-author delete forces block_revisions audit snapshot");
+
+  // 3. Agent recalls a Human's obsolete prose block with forced block_revisions backup.
+  const recallRow = await makeStoredBlock({
+    messageId: "msg-human-recall",
+    authorKind: "user",
+    authorId: "user-daniel",
+    body: "Delete this paragraph please",
+    senderSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  });
+  const { db: recallDb, getRow: getRecallRow, blockRevisionQueries: recallRevisions } = makeEditDb(recallRow);
+  const recalled = await postgresMessageMutation(
+    ENV_BASE,
+    "recall-message",
+    {
+      commandId: "cmd-agent-recall-human",
+      channelId: "ch-1",
+      messageId: recallRow.message_id,
+      expectedEntityVersion: 1,
+      principal: { kind: "agent", id: "agent:owner-1:antigravity" },
+    },
+    { ...scope, database: recallDb },
+  );
+  assert.equal(recalled.entityVersion, 2);
+  assert.ok(getRecallRow().recalled_at);
+  assert.ok(recallRevisions.length > 0, "cross-author recall forces block_revisions audit snapshot");
 });
 
 test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted Agent(s) when notifyAgents: true", async () => {

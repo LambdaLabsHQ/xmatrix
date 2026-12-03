@@ -628,12 +628,13 @@ async function effectiveAppendPrincipal(
 /**
  * `author` changes what a message says or carries, so only its author (or a
  * Space owner/admin) may; `participant` adds a participant's own response, such
- * as a reaction, which anyone who may act in the Channel may do, or a
- * collaborative prose edit (`"coedit"`), which lets any Human with Channel
- * write access edit Human- or Agent-authored prose blocks while keeping
- * system/app/non-prose blocks non-editable and Agents strictly author-only.
+ * as a reaction, which anyone who may act in the Channel may do; `coedit` lets
+ * any Human or Agent with Channel write access edit Human- or Agent-authored
+ * prose blocks while keeping system/app/non-prose blocks fail-closed; and
+ * `coedit_or_admin` applies the same collaborative prose rule for recall/delete
+ * while preserving Space owner/admin moderation on non-prose blocks.
  */
-export type MessageMutationAccess = "author" | "participant" | "coedit";
+export type MessageMutationAccess = "author" | "participant" | "coedit" | "coedit_or_admin";
 
 function preparedDigests(prepared: PreparedPostgresMessageRecord) {
   return {
@@ -728,17 +729,22 @@ async function mutableMessage(
   if (message.author_kind === input.principal.kind && message.author_id === input.principal.id) {
     return message;
   }
+  const isCollaborativeProse =
+    (message.author_kind === "user" || message.author_kind === "agent") &&
+    message.message_kind === "xmatrix.message.text";
   if (access === "coedit") {
-    if (input.principal.kind === "user") {
-      if ((message.author_kind === "user" || message.author_kind === "agent") &&
-          message.message_kind === "xmatrix.message.text") {
-        return message;
-      }
+    if (input.principal.kind === "user" || input.principal.kind === "agent") {
+      if (isCollaborativeProse) return message;
       throw new MessageAuthorityError(
         "message_not_editable", 409, "System and app blocks cannot be edited collaboratively",
       );
     }
     throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
+  }
+  if (access === "coedit_or_admin" &&
+      (input.principal.kind === "user" || input.principal.kind === "agent") &&
+      isCollaborativeProse) {
+    return message;
   }
   if (input.principal.kind === "user") {
     const admins = await transaction.query({
@@ -748,6 +754,11 @@ async function mutableMessage(
       values: [input.spaceId, input.principal.id], maxRows: 1,
     });
     if (admins[0]) return message;
+  }
+  if (access === "coedit_or_admin") {
+    throw new MessageAuthorityError(
+      "message_not_editable", 409, "System and app blocks cannot be removed collaboratively",
+    );
   }
   throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
 }
@@ -3025,6 +3036,7 @@ export class PostgresMessageRepository {
 
   async tombstone(input: PostgresMessageMutationBase & {
     kind: "recall" | "delete";
+    access?: MessageMutationAccess;
     redactedContentHash: string;
     recordBlockRevision?: boolean;
     sourceExecutionId?: string | null;
@@ -3035,7 +3047,7 @@ export class PostgresMessageRepository {
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
     const redactedContentHash = digest(input.redactedContentHash, "redactedContentHash");
     const commandKind = `message-${input.kind}`;
-    return this.mutateMessage(mutation, commandKind, commandKind, "author", async (transaction, candidate) => {
+    return this.mutateMessage(mutation, commandKind, commandKind, input.access ?? "author", async (transaction, candidate) => {
       const now = input.occurredAt === undefined ? new Date().toISOString() : timestamp(input.occurredAt, "occurredAt");
       const entityVersion = expectedVersion + 1;
       const field = input.kind === "recall" ? "recalled_at" : "deleted_at";
