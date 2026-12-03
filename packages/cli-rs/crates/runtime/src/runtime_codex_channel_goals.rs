@@ -395,15 +395,16 @@ fn event_reaches_active_turn(
     if bound_channel_id.is_some_and(|bound| bound != message.channel_id) {
         return false;
     }
-    let authored_here = message.from.kind == "agent"
+    let actor = message.edited_by.as_ref().unwrap_or(&message.from);
+    let authored_here = actor.kind == "agent"
         && own_identity_id
-            .is_some_and(|identity| message.from.identity_id.as_deref() == Some(identity));
+            .is_some_and(|identity| actor.identity_id.as_deref() == Some(identity));
     if authored_here {
         return false;
     }
     // Hub decides catch-up exactly as it decides live delivery. Only a Hub
     // that predates that verdict leaves it to this host's older rule.
-    hub_verdict.unwrap_or(!(replayed && message.from.kind == "agent"))
+    hub_verdict.unwrap_or(!(replayed && actor.kind == "agent"))
 }
 
 /// The message a delivery may join to the running turn instead of cancelling
