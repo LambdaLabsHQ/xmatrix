@@ -686,6 +686,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       body?: string;
       sourceExecutionId?: string;
       notifyAgents?: unknown;
+      invocationSelections?: unknown;
     };
     if (body.notifyAgents !== undefined && typeof body.notifyAgents !== "boolean") {
       return c.json({ error: "notifyAgents must be a boolean" }, 400);
@@ -710,6 +711,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       actorSnapshot: moveActorSnapshot(mutation),
       ...(sourceExecutionId ? { sourceExecutionId } : {}),
       ...(body.notifyAgents === true && principal.kind === "user" ? { notifyAgents: true } : {}),
+      ...(body.notifyAgents === true && principal.kind === "user" && body.invocationSelections !== undefined
+        ? { invocationSelections: body.invocationSelections } : {}),
       principal,
     };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "edit-message", command));

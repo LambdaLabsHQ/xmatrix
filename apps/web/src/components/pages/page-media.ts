@@ -119,8 +119,50 @@ export function imageView(source: () => PageMediaSource | undefined): (node: Doc
   return (node: DocNode) => new ImageView(node, source());
 }
 
+const MIME_ALIASES: Readonly<Record<string, string>> = {
+  "image/jpg": "image/jpeg",
+};
+
+function resolvePageMediaFile(file: File): File | null {
+  const rawType = (file.type || "").trim().toLowerCase();
+  const normalized = MIME_ALIASES[rawType] ?? rawType;
+  if (SHOWN_TYPES.has(normalized)) {
+    return normalized === file.type
+      ? file
+      : new File([file], file.name || "image", { type: normalized, lastModified: file.lastModified });
+  }
+  const extMatch = /\.([a-z0-9]+)$/iu.exec(file.name || "");
+  const ext = extMatch?.[1]?.toLowerCase() ?? "";
+  const inferred = ext && Object.hasOwn(PAGE_MEDIA_TYPES, ext) ? PAGE_MEDIA_TYPES[ext]! : "";
+  if (inferred && SHOWN_TYPES.has(inferred)) {
+    return new File([file], file.name || `image.${ext}`, { type: inferred, lastModified: file.lastModified });
+  }
+  return null;
+}
+
 function mediaFiles(data: DataTransfer | null): File[] {
-  return [...data?.files ?? []].filter((file) => SHOWN_TYPES.has(file.type));
+  if (!data) return [];
+  const raw: File[] = [];
+  if (data.items && data.items.length > 0) {
+    for (let index = 0; index < data.items.length; index += 1) {
+      const item = data.items[index];
+      if (!item || (item.kind && item.kind !== "file")) continue;
+      const file = item.getAsFile ? item.getAsFile() : null;
+      if (file) raw.push(file);
+    }
+  }
+  if (raw.length === 0 && data.files && data.files.length > 0) {
+    for (let index = 0; index < data.files.length; index += 1) {
+      const file = data.files[index];
+      if (file) raw.push(file);
+    }
+  }
+  const resolved: File[] = [];
+  for (const file of raw) {
+    const normalized = resolvePageMediaFile(file);
+    if (normalized) resolved.push(normalized);
+  }
+  return resolved;
 }
 
 /**
