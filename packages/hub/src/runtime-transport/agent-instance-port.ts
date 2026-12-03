@@ -460,7 +460,11 @@ export class AgentInstanceRuntimeTransport {
           // A terminal update on a subscribed fact block wakes the explicit
           // subscribing Instance(s) as work (or all live Instances for legacy
           // pre-rollout relations that recorded no subscriber) without posting a new block.
-          const shouldWakeOnUpdate = input.wakeAllLiveAgents === true || Boolean(wakeSubscribers?.has(session.run.instanceId));
+          const updateWasAuthoredBySelf = input.editedBy
+            ? deliveryWasAuthoredBy(input.editedBy, session)
+            : deliveryWasAuthoredBy(input.from, session);
+          const shouldWakeOnUpdate = !updateWasAuthoredBySelf &&
+            (input.wakeAllLiveAgents === true || Boolean(wakeSubscribers?.has(session.run.instanceId)));
           if (shouldWakeOnUpdate) {
             const recipient = {
               agentName: session.principal.agentName,

@@ -227,11 +227,6 @@ export function agentChannelMessageDeliveryIntent(
     if (workTarget !== undefined) {
       return recipient.instanceId === workTarget ? "work" : "context";
     }
-    // An unaddressed Agent message never wakes peers unless a Hub-stamped reply
-    // target above names this Instance or it explicitly addresses it by name.
-    if (message.from.kind === "agent" && !messageAddressesRecipient(message.body, recipient)) {
-      return "context";
-    }
     return "work";
   }
   return addressesInstance(message.body, addressable(recipient)) ? "work" : "context";

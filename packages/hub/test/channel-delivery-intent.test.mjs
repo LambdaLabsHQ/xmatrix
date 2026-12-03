@@ -44,11 +44,10 @@ test("quoted instance addresses neither route Automation work nor interrupt peer
   for (const body of ["`@codex:2`", "> @codex:2", "```\n@codex:2\n```", "[@codex:2](https://example.test)"]) {
     assert.equal(agentChannelMessageDeliveryIntent(framed({ body,
       metadata: { xmatrixProvenance: "scheduled_automation" } }), recipient), "context");
-    // A quoted address from a person is ordinary text: it joins a busy turn, it never cancels it.
+    // A quoted address from a person or an Agent is ordinary text: it joins a busy turn, it never cancels it.
     assert.equal(agentChannelMessageMaySteer(framed({ body }), recipient), true);
-    // An unaddressed Agent message with only a quoted address stays context for peers.
     assert.equal(agentChannelMessageMaySteer(framed({ body,
-      from: { ...BASE.from, kind: "agent", identityId: "peer" } }), recipient), false);
+      from: { ...BASE.from, kind: "agent", identityId: "peer" } }), recipient), true);
   }
   assert.equal(agentChannelMessageDeliveryIntent(framed({ body: "ordinary Human text" }), recipient), "work");
 });
@@ -175,11 +174,11 @@ test("explicit @agent:N and @all mentions still wake live instances when combine
   assert.equal(agentChannelMessageDeliveryIntent(controlMixed, addressed), "context");
 });
 
-test("explicit addresses, broadcasts and controls follow the same rule for people and Agents; unmentioned Agent posts stay context unless replying to the recipient", () => {
+test("explicit addresses, broadcasts, controls, and unmentioned messages follow the exact same rule for people and Agents", () => {
   const recipient = { agentName: "Analyst", agentId: "agent:analyst", instanceId: "ch-1:2", channelInstanceId: "2" };
   const human = BASE.from;
   const agent = { kind: "agent", identityId: "agent:critic", userId: "user-1", label: "Critic", email: "critic@example.test" };
-  for (const body of ["@Analyst:2 revise this", "@Analyst:3 revise this", "@Analyst look", "@all heads up", "/kill all"]) {
+  for (const body of ["My analysis is ready", "@Analyst:2 revise this", "@Analyst:3 revise this", "@Analyst look", "@all heads up", "/kill all"]) {
     const verdict = (from) => {
       const message = framed({ from, body });
       return [agentChannelMessageDeliveryIntent(message, recipient), agentChannelMessageRequestsInterrupt(message, recipient),
@@ -188,17 +187,22 @@ test("explicit addresses, broadcasts and controls follow the same rule for peopl
     assert.deepEqual(verdict(agent), verdict(human), body);
   }
   const peer = framed({ from: agent, body: "My analysis is ready" });
-  assert.equal(agentChannelMessageDeliveryIntent(peer, recipient), "context");
-  assert.equal(agentChannelMessageRequestsInterrupt(peer, recipient), false);
-  assert.equal(agentChannelMessageMaySteer(peer, recipient), false);
-  const replyToRecipient = framed({
+  assert.equal(agentChannelMessageDeliveryIntent(peer, recipient), "work");
+  assert.equal(agentChannelMessageRequestsInterrupt(peer, recipient), true);
+  assert.equal(agentChannelMessageMaySteer(peer, recipient), true, "an unmentioned peer post steers without cancelling");
+  const allLive = framed({
     from: agent,
     body: "My analysis is ready",
-    metadata: { xmatrixWorkTargetInstanceId: recipient.instanceId },
+    metadata: { xmatrixWorkTargetInstanceId: "all_live" },
   });
-  assert.equal(agentChannelMessageDeliveryIntent(replyToRecipient, recipient), "work");
-  assert.equal(agentChannelMessageRequestsInterrupt(replyToRecipient, recipient), true);
-  assert.equal(agentChannelMessageMaySteer(replyToRecipient, recipient), true, "an unmentioned reply to this Agent joins the turn without cancelling it");
+  assert.equal(agentChannelMessageDeliveryIntent(allLive, recipient), "work");
+  assert.equal(agentChannelMessageMaySteer(allLive, recipient), true);
+  const suppressed = framed({
+    from: agent,
+    body: "@daniel please review",
+    metadata: { xmatrixWorkTargetInstanceId: "none" },
+  });
+  assert.equal(agentChannelMessageDeliveryIntent(suppressed, recipient), "context");
   const addressed = framed({ from: agent, body: "@Analyst:2 revise this" });
   assert.equal(agentChannelMessageMaySteer(addressed, recipient), false, "an exact address cancels, whoever wrote it");
 });
