@@ -13,12 +13,10 @@ const {
   createWorkingCursorStore,
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
-  isCursorOnOwnWorkRow,
   isOffscreenNotablePresence,
   isOpaqueWorkingActorId,
   isWorkingCursorWaitingOnViewer,
   latestPersistedWorkStepLabel,
-  mergeFoldedWorkingCursors,
   NO_WORKING_CURSORS,
   partitionWorkingCursorsByViewport,
   pruneExpiredHumanWorkingPresence,
@@ -290,15 +288,6 @@ test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST te
   const mapped = mapRawRangeToRendered(after, rendered, rawRange.start, rawRange.end);
   assert.equal(rendered.slice(mapped.start, mapped.end), "shipped to beta");
 });
-test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live work row", () => {
-  const rec = { actor: { kind: "agent", id: "inst-6", name: "antigravity:6" }, blockId: "work-1", verb: "thinking", since: 1_000 };
-  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-6", author: "antigravity:6" }, rec), true);
-  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, author: "antigravity:6" }, rec), true);
-  // Different agent on the same live work row or non-work prose row keeps its cursor.
-  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-2", author: "claude:7" }, rec), false);
-  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: false, senderInstanceId: "inst-6", author: "antigravity:6" }, rec), false);
-  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-6", author: "antigravity:6" }, { ...rec, actor: { kind: "user", id: "user-bob", name: "Bob" } }), false);
-});
 
 test("isOffscreenNotablePresence ignores passive human reading and idle while keeping human edits and active AI work", () => {
   assert.equal(isOffscreenNotablePresence({ actor: { kind: "user", id: "u1" }, blockId: "b1", verb: "reading", since: 1 }), false);
@@ -518,19 +507,7 @@ test("resolveFoldedLiveWorkPresence preserves live tool/waiting/step detail and 
   assert.equal(remapped.record.object, "Bash · pnpm test");
   assert.equal(formatWorkingCursorAction(remapped.record), "Bash · pnpm test");
 
-  // 2. Replacing dangling folded-work records avoids duplicate presence entries for the same actor.
-  const otherAgent = {
-    actor: { kind: "agent", id: "inst-2", name: "claude:2" },
-    blockId: "prose-2",
-    verb: "editing",
-    since: 11_000,
-  };
-  const merged = mergeFoldedWorkingCursors([existingTool, otherAgent], new Map([["inst-1", remapped.record]]));
-  assert.equal(merged.length, 2);
-  assert.equal(merged[0].blockId, "prose-1");
-  assert.equal(merged[1].blockId, "prose-2");
-
-  // 3. Without live presence yet, persisted work steps populate a concrete tool action instead of "在干活".
+  // 2. Without live presence yet, persisted work steps populate a concrete tool action instead of "在干活".
   const fromPersistedStep = resolveFoldedLiveWorkPresence({
     instanceId: "inst-3",
     label: "antigravity:1",

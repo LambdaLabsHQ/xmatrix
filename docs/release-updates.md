@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased: unified single-attention model for Agent Instance cursors
+
+Replaces fragmented multi-channel cursor rendering with a single canonical per-Instance attention model so one Agent Instance never displays two cursors at the same time across Channels, Pages, or CRDT co-editing:
+
+- **Canonical Channel attention projection (`agent-attention-model.ts`)**: resolves every Agent Instance in a Channel into at most one `ResolvedAgentAttention` slot (`writing > active working_presence > folded-work > single standalone-work > settling reply > resting > parked`) before grouping by block, driving in-document carets, work-row folding, reading focus, and off-viewport edge pills from one source of truth. Removes uncoordinated side-channel Agent cursor synthesis in `MessageRow` (`writing && !liveWork` and unguarded `liveWork` rows) and distinguishes actively streaming replies from `settling` replies in `instance-live-state.ts`.
+- **Hub & Protocol single-stream anchor alignment (`live-output-watches.ts`, `working-presence.ts`)**: `ChannelLiveOutput.frame()` prefers the Agent's latest `attentionAnchor` over the frozen turn-trigger `activeMessageId`, never injects a stale `anchorMessageId` onto streaming `replyMessageId`/`editMessageId` frames, and avoids clobbering `agentTraceLocation`'s content block with ephemeral `workMessageId`s; `workingPresenceFromLiveFrame` prioritizes `editMessageId` and active `replyMessageId` over stale anchors.
+- **Pages & Channel CRDT Yjs awareness deduplication (`page-cursor-dom.ts`, `page-editor-setup.ts`, `live-block-editor.tsx`)**: filters `yCursorPlugin` awareness states with `isPrimaryAgentAwarenessClient` so transient reconnect overlaps never draw two Yjs carets for the same Agent.
+- **Formal specification (`docs/formal/agent-attention.tla`)**: documents the five single-attention safety invariants alongside unit and Playwright E2E regression tests.
+
+Protocol, Hub, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: first-time voice picker for Codex Voice
 
 The first time a signed-in user starts Codex Voice without a saved voice preference, a picker dialog opens with their online Codex machine's natively reported voices and default voice preselected. Confirming saves the choice to the account (`PUT /api/me/codex-voice`) and starts the call immediately; later calls skip the dialog and use the saved voice (still editable anytime in Settings → Voice). If the machine's voice list is unavailable (for example, an older CLI), the dialog fails open so the user can start with Codex's default voice.

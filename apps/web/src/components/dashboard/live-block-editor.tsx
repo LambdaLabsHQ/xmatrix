@@ -41,6 +41,7 @@ import { codeHighlight } from "../pages/page-code-highlight";
 import {
   buildUnifiedPageCursorElement,
   buildUnifiedPageSelectionAttrs,
+  isPrimaryAgentAwarenessClient,
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
 } from "../pages/page-cursor-dom";
@@ -1567,6 +1568,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const crdtPlugins: Plugin[] = [
         ySyncPlugin(session.fragment),
         yCursorPlugin(session.awareness, {
+          awarenessStateFilter: (own: number, clientId: number) =>
+            isPrimaryAgentAwarenessClient(session.awareness.getStates(), clientId, {
+              ownClientId: own,
+              meta: session.awareness.meta,
+            }),
           cursorBuilder: (peerUser, clientId) => {
             const peerState = session.awareness.getStates().get(clientId);
             const appearance = propsRef.current.crdtSession?.resolveCursorFace?.(

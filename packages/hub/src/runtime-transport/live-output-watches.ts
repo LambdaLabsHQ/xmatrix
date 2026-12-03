@@ -452,8 +452,11 @@ export class ChannelLiveOutput {
         prevTrace.containerId === source.channelId
       ? prevTrace.blockId
       : undefined;
-    const inferredAnchor = !frame.anchorMessageId && !frame.replyToMessageId
-      ? (source.activeMessageId ?? attentionAnchor)
+    const hasExplicitTarget = Boolean(
+      frame.anchorMessageId || frame.replyMessageId || frame.editMessageId || frame.replyToMessageId,
+    );
+    const inferredAnchor = !hasExplicitTarget
+      ? (attentionAnchor ?? source.activeMessageId)
       : undefined;
     const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
     const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
@@ -462,7 +465,11 @@ export class ChannelLiveOutput {
       ...derived,
       since: resolveWorkingSince(previous, derived.verb, frame.workingPresence?.since, now),
     };
-    this.migrateAgentTrace(key, record.actor, "channel", source.channelId, record.blockId, now);
+    const traceBlockId =
+      record.blockId && frame.workMessageId && record.blockId === frame.workMessageId && attentionAnchor
+        ? attentionAnchor
+        : record.blockId;
+    this.migrateAgentTrace(key, record.actor, "channel", source.channelId, traceBlockId, now);
     this.storeRecord(source.channelId, record, undefined);
 
     const watchers = this.watches.watchers(source.channelId, now);

@@ -93,6 +93,36 @@ test("workingPresenceFromLiveFrame follows explicit → anchor → reply → wor
     since: 5_000,
   });
 
+  // Active streaming reply prefers replyMessageId over any stale anchorMessageId.
+  const writingReply = workingPresenceFromLiveFrame({
+    instanceId: "inst-1",
+    state: "writing",
+    anchorMessageId: "old-trigger-1",
+    replyMessageId: "reply-new-2",
+    workMessageId: "work-1",
+    replyToMessageId: "req-9",
+  }, 5_200, "claude:7");
+  assert.deepEqual(writingReply, {
+    actor: { kind: "agent", id: "inst-1", name: "claude:7" },
+    blockId: "reply-new-2",
+    verb: "writing",
+    since: 5_200,
+  });
+
+  // In-place edit stream prefers editMessageId and resolves verb to editing.
+  const editStream = workingPresenceFromLiveFrame({
+    instanceId: "inst-1",
+    state: "writing",
+    editMessageId: "target-edit-3",
+    anchorMessageId: "old-trigger-1",
+  }, 5_400, "claude:7");
+  assert.deepEqual(editStream, {
+    actor: { kind: "agent", id: "inst-1", name: "claude:7" },
+    blockId: "target-edit-3",
+    verb: "editing",
+    since: 5_400,
+  });
+
   // Tool frames prefer the growing workMessageId over triggering replyToMessageId.
   const tool = workingPresenceFromLiveFrame({
     instanceId: "inst-1",

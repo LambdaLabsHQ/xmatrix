@@ -116,6 +116,8 @@ export type LiveReplyRef = Readonly<{
   replyUnderMessageId?: string;
   anchorMessageId?: string;
   since: number;
+  /** True once the reply finished streaming (or its Instance moved on / went idle) and is only awaiting commit. */
+  settling?: true;
 }>;
 
 /** An Agent's live in-place edit stream (`edit:<id>` or coalesced progress append) onto an existing committed block. */
@@ -368,6 +370,7 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
       ...(entry.replyAfterMessageId ? { replyAfterMessageId: entry.replyAfterMessageId } : {}),
       ...(entry.replyUnderMessageId ? { replyUnderMessageId: entry.replyUnderMessageId } : {}),
       ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}),
+      ...(entry.state === "idle" ? { settling: true as const } : {}),
     });
   }
   for (const reply of state.settling) {
@@ -379,6 +382,7 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
       ...(reply.replyAfterMessageId ? { replyAfterMessageId: reply.replyAfterMessageId } : {}),
       ...(reply.replyUnderMessageId ? { replyUnderMessageId: reply.replyUnderMessageId } : {}),
       ...(reply.anchorMessageId ? { anchorMessageId: reply.anchorMessageId } : {}),
+      settling: true as const,
     });
   }
   return replies.sort((left, right) => left.since - right.since);

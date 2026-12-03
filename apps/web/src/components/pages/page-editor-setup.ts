@@ -24,6 +24,7 @@ import * as Y from "yjs";
 import { buildPageCursorElement } from "./collaborative-cursor";
 import {
   buildUnifiedPageSelectionAttrs,
+  isPrimaryAgentAwarenessClient,
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
 } from "./page-cursor-dom";
@@ -1225,7 +1226,12 @@ export function editorPlugins(input: {
   return [
     ySyncPlugin(input.fragment),
     yCursorPlugin(input.awareness, {
-      awarenessStateFilter: (own: number, clientId: number) => own !== clientId && presenceOf(clientId) !== null,
+      awarenessStateFilter: (own: number, clientId: number) =>
+        isPrimaryAgentAwarenessClient(input.awareness.getStates(), clientId, {
+          ownClientId: own,
+          presenceOf,
+          meta: input.awareness.meta,
+        }),
       cursorBuilder: (user, clientId) => {
         const state = input.awareness.getStates().get(clientId);
         const appearance = state ? input.cursorAppearance?.()?.(state) : undefined;
