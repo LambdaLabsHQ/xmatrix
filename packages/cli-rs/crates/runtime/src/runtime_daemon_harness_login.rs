@@ -15,7 +15,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::ChildStdin;
 use tokio::sync::{oneshot, watch};
 use xmatrix_cli_agent::AgentPreset;
-use xmatrix_cli_agent::management::{HarnessLogin, LoginFlow};
+use xmatrix_cli_agent::management::{HarnessLogin, LoginFlow, LoginStatus};
 use xmatrix_cli_core::machine_daemon_connection::{
     HarnessAction, HarnessActionResult, HarnessActionStatus, HarnessLoginProgress,
     HarnessLoginState,
@@ -620,9 +620,131 @@ async fn refused(login: &HarnessLogin, session: &Session, mark: usize) -> Option
     None
 }
 
-/// The harness's own answer to whether it is signed in; `None` when it has
-/// no status command or did not answer.
-pub(crate) async fn status(preset: &AgentPreset) -> Option<bool> {
+const ACCOUNT_MAX: usize = 160;
+
+/// Normalize and validate a harness account label (such as an email address).
+/// Fails closed on control characters, oversize values, or token-shaped strings
+/// so credentials can never enter inventory metadata.
+pub(crate) fn sanitize_login_account(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch| matches!(ch, '"' | '\'' | '<' | '>' | ',' | ';'));
+    if trimmed.is_empty()
+        || trimmed.chars().count() > ACCOUNT_MAX
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if [
+        "sk-",
+        "pk-",
+        "ghp_",
+        "gho_",
+        "github_pat_",
+        "xai-",
+        "eyj",
+        "bearer ",
+        "ya29.",
+        "aiza",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+    {
+        return None;
+    }
+    // Reject long opaque secret-like blobs that contain neither '@' nor whitespace.
+    if trimmed.len() >= 32 && !trimmed.contains('@') && !trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+pub(crate) fn account_from_status_output(recipe: &LoginStatus, text: &str) -> Option<String> {
+    let pattern = recipe.account_regex.as_deref()?;
+    let captured = capture(pattern, text)?;
+    sanitize_login_account(&captured)
+}
+
+fn gemini_account_from_json(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let active = value.get("active").and_then(serde_json::Value::as_str)?;
+    sanitize_login_account(active)
+}
+
+fn grok_account_from_auth_json(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let root = value.as_object()?;
+    for entry in root.values() {
+        let Some(email) = entry.get("email").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if let Some(account) = sanitize_login_account(email) {
+            return Some(account);
+        }
+    }
+    None
+}
+
+fn antigravity_account_from_json(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let email = value
+        .get("id_token_email")
+        .or_else(|| value.get("email"))
+        .and_then(serde_json::Value::as_str)?;
+    sanitize_login_account(email)
+}
+
+fn read_bounded_json_file(path: &std::path::Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() > 256 * 1024 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// Account identifier read through an official CLI RPC or local account
+/// metadata when a harness's status command does not print the account itself.
+async fn fallback_login_account(preset: &AgentPreset) -> Option<String> {
+    match preset.id.as_str() {
+        "codex" => {
+            let program = program(preset, "codex")?;
+            let email = xmatrix_harness::quota::codex::read_codex_account_email(&program, None)
+                .await?;
+            sanitize_login_account(&email)
+        }
+        "gemini" => {
+            let path = dirs::home_dir()?.join(".gemini").join("google_accounts.json");
+            let raw = read_bounded_json_file(&path)?;
+            gemini_account_from_json(&raw)
+        }
+        "grok" => {
+            let path = dirs::home_dir()?.join(".grok").join("auth.json");
+            let raw = read_bounded_json_file(&path)?;
+            grok_account_from_auth_json(&raw)
+        }
+        "antigravity" => {
+            let dir = std::env::var_os("ANTIGRAVITY_APP_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    dirs::home_dir().map(|home| home.join(".gemini").join("antigravity-cli"))
+                })?;
+            for name in ["antigravity-oauth-token", "oauth_creds.json"] {
+                if let Some(raw) = read_bounded_json_file(&dir.join(name))
+                    && let Some(account) = antigravity_account_from_json(&raw)
+                {
+                    return Some(account);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The harness's own answer to whether it is signed in and which account is
+/// active; `None` when it has no status command or did not answer.
+pub(crate) async fn status_observation(preset: &AgentPreset) -> Option<(bool, Option<String>)> {
     let recipe = preset
         .management
         .as_ref()?
@@ -654,29 +776,47 @@ pub(crate) async fn status(preset: &AgentPreset) -> Option<bool> {
     .await;
     pumps.iter().for_each(tokio::task::JoinHandle::abort);
     let text = plain_output(&snapshot(&output));
-    Some(
-        exit.success()
-            && recipe
-                .signed_in_regex
-                .as_deref()
-                .is_none_or(|pattern| Regex::new(pattern).is_ok_and(|re| re.is_match(&text))),
-    )
+    let signed_in = exit.success()
+        && recipe
+            .signed_in_regex
+            .as_deref()
+            .is_none_or(|pattern| Regex::new(pattern).is_ok_and(|re| re.is_match(&text)));
+    let account = signed_in
+        .then(|| account_from_status_output(recipe, &text))
+        .flatten();
+    Some((signed_in, account))
 }
 
-/// The inventory's sign-in observation for an installed preset.
-pub(crate) async fn inventory_state(preset: &AgentPreset) -> Option<&'static str> {
-    preset
+/// The harness's own answer to whether it is signed in; `None` when it has
+/// no status command or did not answer.
+pub(crate) async fn status(preset: &AgentPreset) -> Option<bool> {
+    status_observation(preset)
+        .await
+        .map(|(signed_in, _)| signed_in)
+}
+
+/// The inventory's sign-in and account observations for an installed preset.
+pub(crate) async fn inventory_login(preset: &AgentPreset) -> (Option<&'static str>, Option<String>) {
+    let has_status = preset
         .management
-        .as_ref()?
-        .login
-        .as_ref()?
-        .status
-        .as_ref()?;
-    Some(match status(preset).await {
-        Some(true) => "signed_in",
-        Some(false) => "signed_out",
-        None => "unknown",
-    })
+        .as_ref()
+        .and_then(|management| management.login.as_ref())
+        .is_some_and(|login| login.status.is_some());
+    if has_status {
+        match status_observation(preset).await {
+            Some((true, account)) => {
+                let account = match account {
+                    Some(account) => Some(account),
+                    None => fallback_login_account(preset).await,
+                };
+                (Some("signed_in"), account)
+            }
+            Some((false, _)) => (Some("signed_out"), None),
+            None => (Some("unknown"), None),
+        }
+    } else {
+        (None, fallback_login_account(preset).await)
+    }
 }
 
 #[cfg(test)]
@@ -725,6 +865,71 @@ mod tests {
         assert!(
             take_session(&preset.id).is_none(),
             "late output cannot restore the cancelled session"
+        );
+    }
+
+    #[test]
+    fn sanitize_login_account_keeps_identifiers_and_rejects_tokens() {
+        assert_eq!(
+            sanitize_login_account("  <dev@example.com>, "),
+            Some("dev@example.com".to_string())
+        );
+        assert_eq!(sanitize_login_account("daniel"), Some("daniel".to_string()));
+        for rejected in [
+            "",
+            "   ",
+            "dev@example.com\nsecret",
+            "sk-1234567890abcdef",
+            "ghp_secret123456",
+            "eyJhbGciOiJIUzI1NiJ9.payload.sig",
+            "Bearer token-value",
+            "xai-abcdef123456",
+            "0123456789abcdef0123456789abcdef",
+            &"a".repeat(161),
+        ] {
+            assert_eq!(sanitize_login_account(rejected), None, "rejected: {rejected}");
+        }
+    }
+
+    #[test]
+    fn status_and_local_account_extractors_read_only_account_labels() {
+        let claude_status = login("claude").status.as_ref().unwrap();
+        assert_eq!(
+            account_from_status_output(
+                claude_status,
+                r#"{"loggedIn":true,"email":"alice@example.com","subscriptionType":"max"}"#
+            ),
+            Some("alice@example.com".to_string())
+        );
+        let cursor_status = login("cursor").status.as_ref().unwrap();
+        assert_eq!(
+            account_from_status_output(cursor_status, "✓ Logged in as bob@example.com\n"),
+            Some("bob@example.com".to_string())
+        );
+        assert_eq!(
+            gemini_account_from_json(r#"{"active":"carol@example.com","old":["old@example.com"]}"#),
+            Some("carol@example.com".to_string())
+        );
+        assert_eq!(
+            grok_account_from_auth_json(
+                r#"{"https://auth.x.ai::client":{"key":"xai-secret","email":"dan@example.com","refresh_token":"rt"}}"#
+            ),
+            Some("dan@example.com".to_string())
+        );
+        assert_eq!(
+            antigravity_account_from_json(
+                r#"{"access_token":"ya29.secret","id_token_email":"eve@example.com"}"#
+            ),
+            Some("eve@example.com".to_string())
+        );
+        // Token-only payloads never surface a token as an account label.
+        assert_eq!(
+            grok_account_from_auth_json(r#"{"https://auth.x.ai::client":{"key":"xai-secret"}}"#),
+            None
+        );
+        assert_eq!(
+            antigravity_account_from_json(r#"{"access_token":"ya29.secret"}"#),
+            None
         );
     }
 

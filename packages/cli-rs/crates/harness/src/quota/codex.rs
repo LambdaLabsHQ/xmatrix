@@ -31,6 +31,12 @@ use crate::usage::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaUsage, LlmUsage, ha
 /// The app-server request that answers the signed-in account's rate limits.
 pub const ACCOUNT_RATE_LIMITS_METHOD: &str = "account/rateLimits/read";
 
+/// The app-server request that answers the signed-in account's identity.
+pub const ACCOUNT_READ_METHOD: &str = "account/read";
+
+/// Bound on one account identity read via `codex app-server`.
+const ACCOUNT_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// First Codex release whose app-server answers [`ACCOUNT_RATE_LIMITS_METHOD`].
 pub const MIN_ACCOUNT_RATE_LIMITS_VERSION: (u64, u64, u64) = (0, 48, 0);
 
@@ -280,6 +286,32 @@ fn probe_command(program: &Path, home: Option<&Path>) -> tokio::process::Command
     command
 }
 
+/// The signed-in email in an `account/read` result, if Codex is signed in
+/// with a ChatGPT account. Never reads any credential file.
+pub fn codex_account_email_from_response(response: &Value) -> Option<String> {
+    let email = response
+        .get("account")
+        .and_then(|account| account.get("email"))
+        .and_then(Value::as_str)?
+        .trim();
+    (!email.is_empty()).then(|| email.to_string())
+}
+
+/// Ask `codex app-server` for the signed-in account's email without refreshing
+/// tokens or opening any credential file.
+pub async fn read_codex_account_email(program: &Path, home: Option<&Path>) -> Option<String> {
+    let response = probe_app_server_request(program, home, ACCOUNT_READ_TIMEOUT, |_| {
+        Some(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": RATE_LIMITS_ID,
+            "method": ACCOUNT_READ_METHOD,
+            "params": { "refreshToken": false },
+        }))
+    })
+    .await?;
+    codex_account_email_from_response(&response)
+}
+
 /// Start `codex app-server`, complete the `initialize` handshake, ask
 /// [`ACCOUNT_RATE_LIMITS_METHOD`], and stop the server. The result object, or
 /// `None` on an older release, a refusal, a timeout, or an exit.
@@ -287,6 +319,30 @@ async fn probe_account_rate_limits(
     program: &Path,
     home: Option<&Path>,
     timeout: Duration,
+) -> Option<Value> {
+    probe_app_server_request(program, home, timeout, |version| {
+        if !account_rate_limits_supported(version) {
+            return None;
+        }
+        let mut request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": RATE_LIMITS_ID,
+            "method": ACCOUNT_RATE_LIMITS_METHOD,
+        });
+        let params = account_rate_limits_params(version);
+        if !params.is_null() {
+            request["params"] = params;
+        }
+        Some(request)
+    })
+    .await
+}
+
+async fn probe_app_server_request(
+    program: &Path,
+    home: Option<&Path>,
+    timeout: Duration,
+    build_request: impl FnOnce(Option<CodexVersion>) -> Option<Value>,
 ) -> Option<Value> {
     let mut child = probe_command(program, home).spawn().ok()?;
     let mut stdin = child.stdin.take()?;
@@ -307,23 +363,12 @@ async fn probe_account_rate_limits(
         .await?;
         let initialized = read_result(&mut lines, INITIALIZE_ID).await?;
         let version = codex_version_from_initialize(&initialized);
-        if !account_rate_limits_supported(version) {
-            return None;
-        }
+        let request = build_request(version)?;
         write_json_line(
             &mut stdin,
             &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized" }),
         )
         .await?;
-        let mut request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": RATE_LIMITS_ID,
-            "method": ACCOUNT_RATE_LIMITS_METHOD,
-        });
-        let params = account_rate_limits_params(version);
-        if !params.is_null() {
-            request["params"] = params;
-        }
         write_json_line(&mut stdin, &request).await?;
         read_result(&mut lines, RATE_LIMITS_ID).await
     };
@@ -392,6 +437,28 @@ mod tests {
             "rateLimitResetCredits": { "availableCount": 1, "credits": null },
             "rateLimitUpsell": null
         })
+    }
+
+    #[test]
+    fn account_read_extracts_chatgpt_email_and_ignores_api_key_or_blank() {
+        assert_eq!(
+            codex_account_email_from_response(&serde_json::json!({
+                "account": { "type": "chatgpt", "email": " dev@example.com ", "planType": "plus" }
+            })),
+            Some("dev@example.com".to_string())
+        );
+        assert_eq!(
+            codex_account_email_from_response(&serde_json::json!({
+                "account": { "type": "apiKey", "email": null }
+            })),
+            None
+        );
+        assert_eq!(
+            codex_account_email_from_response(&serde_json::json!({
+                "account": { "email": "   " }
+            })),
+            None
+        );
     }
 
     #[test]
