@@ -102,6 +102,10 @@ import { useChannelForComposer } from "./realtime-channels";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { useReportHumanWorkingCursor, useSendLiveBlockDraft } from "./use-working-cursor";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
+import type {
+  DocumentAttachmentUploadOptions,
+  DocumentAttachmentUploadStatus,
+} from "./workspace-shell-recovered";
 
 const NO_WORKSPACES: SerializedWorkspace[] = [];
 
@@ -173,8 +177,14 @@ export interface LiveBlockEditorProps {
   readonly completion?: LiveBlockCompletionContext;
   readonly crdtSession?: LiveBlockCrdtSessionConfig;
   readonly mentionCandidates?: readonly InlineMentionCandidate[];
-  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
-  readonly onUploadFile?: (file: File) => Promise<ChannelAttachment | null>;
+  readonly onUploadImage?: (
+    file: File,
+    options?: DocumentAttachmentUploadOptions,
+  ) => Promise<ChannelAttachment | null>;
+  readonly onUploadFile?: (
+    file: File,
+    options?: DocumentAttachmentUploadOptions,
+  ) => Promise<ChannelAttachment | null>;
   readonly onBodyChange?: (body: string) => void;
   readonly onInvocationDraftChange?: (draft: ComposerInvocationDraft | undefined) => void;
   readonly onCommit: (body: string, meta: LiveBlockCommitMeta) => void | string | null | Promise<void | string | null>;
@@ -194,6 +204,39 @@ interface DocSnapshot {
   readonly doc: DocNode;
   readonly from: number;
   readonly to: number;
+}
+
+interface PendingLiveUpload {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "video" | "image" | "file";
+  readonly previewUrl: string | null;
+  readonly status: DocumentAttachmentUploadStatus;
+  readonly progress: number;
+  readonly controller: AbortController;
+  request: XMLHttpRequest | null;
+}
+
+const UPLOAD_RING_RADIUS = 15;
+const UPLOAD_RING_CIRCUMFERENCE = 2 * Math.PI * UPLOAD_RING_RADIUS;
+
+function detectLiveMediaKind(file: { kind?: string; type?: string; mimeType?: string; name?: string }): "video" | "image" | "file" {
+  const mime = file.mimeType ?? file.type ?? "";
+  const name = file.name ?? "";
+  if (file.kind === "video" || mime.startsWith("video/") || /\.(mp4|webm|mov|m4v|ogv|mkv|avi|mpe?g)$/iu.test(name)) {
+    return "video";
+  }
+  if (file.kind === "image" || mime.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif)$/iu.test(name)) {
+    return "image";
+  }
+  return "file";
+}
+
+function uploadProgressLabel(status: DocumentAttachmentUploadStatus, progress: number): string {
+  const pct = Math.max(0, Math.min(100, Math.round(progress)));
+  if (status === "compressing") return `Compressing ${pct}%`;
+  if (status === "uploading") return `Uploading ${pct}%`;
+  return "Preparing…";
 }
 
 const UNDO_GROUP_MS = 600;
@@ -452,11 +495,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [mentionIndex, setMentionIndex] = useState(0);
   const [caretRect, setCaretRect] = useState<CaretRect | null>(null);
   const [attachedFiles, setAttachedFiles] = useState<ChannelAttachment[]>([]);
-  const [uploadingCount, setUploadingCount] = useState(0);
+  const [pendingUploads, setPendingUploads] = useState<PendingLiveUpload[]>([]);
+  const pendingUploadsRef = useRef<Map<string, PendingLiveUpload>>(new Map());
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [attachOwnerId] = useState(() => `live-block-attach:${crypto.randomUUID()}`);
+
+  const cancelPendingUpload = (id: string) => {
+    const entry = pendingUploadsRef.current.get(id);
+    if (!entry) return;
+    pendingUploadsRef.current.delete(id);
+    uploadingCountRef.current = pendingUploadsRef.current.size;
+    entry.controller.abort();
+    entry.request?.abort();
+    if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+    setPendingUploads((prev) => prev.filter((item) => item.id !== id));
+  };
 
   const pickNativeAttachment = (source: NativeAttachmentPickerSource) => {
     setAttachMenuOpen(false);
@@ -728,7 +783,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean): boolean => {
-      if (dismissed || committing) return false;
+      if (dismissed || committing || uploadingCountRef.current > 0) return false;
       if (propsRef.current.mode === "insert" && committedOnce) {
         if (closeAfter) {
           dismissed = true;
@@ -888,44 +943,83 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
     resumeAutoCommitRef.current = scheduleAutoCommit;
 
+    const activePendingUploads = pendingUploadsRef.current;
     const uploadFiles = (files: readonly File[]) => {
       const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
       if (!uploader || files.length === 0) return;
       setCommitError(null);
-      uploadingCountRef.current += files.length;
-      setUploadingCount((count) => count + files.length);
-      void Promise.allSettled(files.map((file) => uploader(file))).then((settled) => {
-        const valid: ChannelAttachment[] = [];
-        let firstError: string | null = null;
-        for (let i = 0; i < settled.length; i += 1) {
-          const outcome = settled[i]!;
-          if (outcome.status === "fulfilled" && outcome.value !== null) {
-            valid.push(outcome.value);
-          } else if (outcome.status === "rejected" && !firstError) {
-            firstError = userErrorMessage(outcome.reason, "That didn't work") ?? "Couldn't upload file";
-          } else if (outcome.status === "fulfilled" && outcome.value === null && !firstError) {
-            firstError = `Couldn't upload ${files[i]?.name || "file"}`;
-          }
-        }
-        uploadingCountRef.current = Math.max(0, uploadingCountRef.current - files.length);
-        setUploadingCount((count) => Math.max(0, count - files.length));
-        if (firstError && !dismissed) setCommitError(firstError);
-        if (valid.length === 0 || dismissed) return;
-        setAttachedFiles((prev) => [...prev, ...valid]);
-        const imageTokens = valid
-          .filter((item) => item.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif)$/iu.test(item.name || ""))
-          .map((item) => `![${item.name || "image"}](attachment:${item.id})`)
-          .join("\n");
-        if (imageTokens && !view.isDestroyed) {
-          const cur = editableMarkdownOf(view.state.doc);
-          const prefix = cur.trim().length > 0 && !cur.endsWith("\n") ? "\n\n" : "";
-          const tr = view.state.tr.insertText(`${prefix}${imageTokens}`);
-          view.dispatch(tr);
-        } else {
-          hasUserDocChange = true;
-          scheduleAutoCommit();
-        }
+      const entries: Array<{ file: File; pending: PendingLiveUpload }> = files.map((file) => {
+        const kind = detectLiveMediaKind(file);
+        const previewUrl = kind === "video" || kind === "image" ? URL.createObjectURL(file) : null;
+        const pending: PendingLiveUpload = {
+          id: crypto.randomUUID(),
+          name: file.name || (kind === "video" ? "video" : kind === "image" ? "image" : "attachment"),
+          kind,
+          previewUrl,
+          status: "preparing",
+          progress: 0,
+          controller: new AbortController(),
+          request: null,
+        };
+        pendingUploadsRef.current.set(pending.id, pending);
+        return { file, pending };
       });
+      uploadingCountRef.current = pendingUploadsRef.current.size;
+      setPendingUploads((prev) => [...prev, ...entries.map((item) => item.pending)]);
+
+      for (const { file, pending } of entries) {
+        const updatePending = (patch: Partial<Pick<PendingLiveUpload, "status" | "progress">>) => {
+          const live = pendingUploadsRef.current.get(pending.id);
+          if (!live || live.controller.signal.aborted || dismissed) return;
+          const next: PendingLiveUpload = { ...live, ...patch };
+          pendingUploadsRef.current.set(pending.id, next);
+          setPendingUploads((prev) => prev.map((item) => (item.id === pending.id ? next : item)));
+        };
+        const finishPending = () => {
+          const existing = pendingUploadsRef.current.get(pending.id);
+          if (!existing) return false;
+          pendingUploadsRef.current.delete(pending.id);
+          uploadingCountRef.current = pendingUploadsRef.current.size;
+          if (existing.previewUrl) URL.revokeObjectURL(existing.previewUrl);
+          setPendingUploads((prev) => prev.filter((item) => item.id !== pending.id));
+          return true;
+        };
+
+        void uploader(file, {
+          signal: pending.controller.signal,
+          onProgress: ({ status, progress }) => updatePending({ status, progress }),
+          onRequest: (request) => {
+            const live = pendingUploadsRef.current.get(pending.id);
+            if (!live || live.controller.signal.aborted || dismissed) return false;
+            live.request = request;
+          },
+        }).then((uploaded) => {
+          const wasActive = finishPending();
+          if (!wasActive || pending.controller.signal.aborted || dismissed) {
+            if (uploaded?.url) URL.revokeObjectURL(uploaded.url);
+            return;
+          }
+          if (!uploaded) {
+            setCommitError(`Couldn't upload ${file.name || "file"}`);
+            return;
+          }
+          setAttachedFiles((prev) => [...prev, uploaded]);
+          if (detectLiveMediaKind(uploaded) === "image" && !view.isDestroyed) {
+            const token = `![${uploaded.name || "image"}](attachment:${uploaded.id})`;
+            const cur = editableMarkdownOf(view.state.doc);
+            const prefix = cur.trim().length > 0 && !cur.endsWith("\n") ? "\n\n" : "";
+            view.dispatch(view.state.tr.insertText(`${prefix}${token}`));
+          } else {
+            hasUserDocChange = true;
+            scheduleAutoCommit();
+          }
+        }, (error: unknown) => {
+          const wasActive = finishPending();
+          if (!wasActive || pending.controller.signal.aborted || dismissed) return;
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          setCommitError(userErrorMessage(error, "That didn't work") ?? "Couldn't upload file");
+        });
+      }
     };
     uploadFilesRef.current = uploadFiles;
     const uploadHandle = propsRef.current.uploadHandleRef;
@@ -1531,6 +1625,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
         reportHumanCursorRef.current({ verb: "idle", blockId: propsRef.current.blockId });
       }
+      for (const item of activePendingUploads.values()) {
+        item.controller.abort();
+        item.request?.abort();
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      activePendingUploads.clear();
+      uploadingCountRef.current = 0;
       delete (view.dom as HTMLElement & { composerField?: ComposerField }).composerField;
       if (uploadHandle?.current === uploadFiles) {
         uploadHandle.current = null;
@@ -1605,17 +1706,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       {portalEntries.map((entry) => (
         entry.face ? createPortal(<MentionChipFace of={entry.face} />, entry.element, entry.key) : null
       ))}
-      {attachedFiles.length > 0 && (
+      {(attachedFiles.length > 0 || pendingUploads.length > 0) && (
         <div className="mt-2.5 flex flex-wrap items-start gap-2.5" data-testid="live-block-attachments">
           {attachedFiles.map((file) => {
-            const isVideo = file.kind === "video"
-              || file.mimeType?.startsWith("video/")
-              || /\.(mp4|webm|mov|m4v|ogv|mkv|avi|mpe?g)$/iu.test(file.name || "");
-            const isImage = !isVideo && (
-              file.kind === "image"
-              || file.mimeType?.startsWith("image/")
-              || /\.(png|jpe?g|gif|webp|avif)$/iu.test(file.name || "")
-            );
+            const mediaKind = detectLiveMediaKind(file);
+            const isVideo = mediaKind === "video";
+            const isImage = mediaKind === "image";
             const mediaUrl = typeof file.url === "string" && file.url ? file.url : null;
             const removeButton = (
               <button
@@ -1685,11 +1781,123 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               </span>
             );
           })}
-        </div>
-      )}
-      {uploadingCount > 0 && (
-        <div className="mt-1 text-[11px] text-muted-foreground" data-testid="live-block-uploading">
-          Uploading…
+          {pendingUploads.map((item) => {
+            const measured = item.status === "uploading" || item.status === "compressing";
+            const pct = Math.max(0, Math.min(100, Math.round(item.progress)));
+            const statusText = uploadProgressLabel(item.status, pct);
+            const cancelButton = (
+              <button
+                type="button"
+                aria-label={`Cancel ${item.name}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => cancelPendingUpload(item.id)}
+                className={cn(
+                  "inline-flex items-center justify-center rounded-full transition-colors",
+                  item.kind === "video" || item.kind === "image"
+                    ? "absolute right-1.5 top-1.5 z-20 size-6 bg-black/65 text-white hover:bg-black/85"
+                    : "ml-0.5 size-4 hover:bg-foreground/10",
+                )}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            );
+            const progressOverlay = (
+              <div
+                role="progressbar"
+                aria-label={`${statusText} ${item.name}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={measured ? pct : undefined}
+                data-testid="live-block-uploading"
+                className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 px-3 text-white"
+              >
+                <svg viewBox="0 0 36 36" className={cn("size-9", !measured && "animate-spin")} aria-hidden="true">
+                  <circle cx="18" cy="18" r={UPLOAD_RING_RADIUS} fill="none" stroke="currentColor" strokeOpacity="0.3" strokeWidth="3" />
+                  <circle
+                    cx="18" cy="18" r={UPLOAD_RING_RADIUS} fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"
+                    transform="rotate(-90 18 18)"
+                    strokeDasharray={UPLOAD_RING_CIRCUMFERENCE}
+                    strokeDashoffset={UPLOAD_RING_CIRCUMFERENCE * (1 - (measured ? pct : 25) / 100)}
+                    className="transition-[stroke-dashoffset] duration-150"
+                  />
+                </svg>
+                <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-xs font-medium tabular-nums">
+                  {statusText}
+                </span>
+                <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
+                  <div
+                    className="h-full bg-white transition-[width] duration-150"
+                    style={{ width: `${measured ? pct : 15}%` }}
+                  />
+                </div>
+              </div>
+            );
+            if (item.kind === "video") {
+              return (
+                <figure
+                  key={item.id}
+                  data-testid="live-block-upload-placeholder"
+                  className="relative w-full max-w-md overflow-hidden rounded-xl border border-border/60 bg-muted/40"
+                >
+                  {cancelButton}
+                  <div className="relative aspect-video max-h-64 w-full bg-black/90">
+                    {item.previewUrl && (
+                      <video
+                        src={item.previewUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="block size-full object-contain opacity-85"
+                      />
+                    )}
+                    {progressOverlay}
+                  </div>
+                  <figcaption className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs text-muted-foreground">
+                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    <span className="shrink-0 tabular-nums">{statusText}</span>
+                  </figcaption>
+                </figure>
+              );
+            }
+            if (item.kind === "image" && item.previewUrl) {
+              return (
+                <figure
+                  key={item.id}
+                  data-testid="live-block-upload-placeholder"
+                  className="relative max-w-[16rem] overflow-hidden rounded-xl border border-border/60 bg-muted/40"
+                >
+                  {cancelButton}
+                  <div className="relative min-h-28 min-w-36 bg-muted/60">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview for an uploading image. */}
+                    <img
+                      src={item.previewUrl}
+                      alt={item.name}
+                      className="block max-h-48 w-full object-cover opacity-80"
+                    />
+                    {progressOverlay}
+                  </div>
+                  <figcaption className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-muted-foreground">
+                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    <span className="shrink-0 tabular-nums">{statusText}</span>
+                  </figcaption>
+                </figure>
+              );
+            }
+            return (
+              <span
+                key={item.id}
+                data-testid="live-block-upload-placeholder"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
+              >
+                <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="max-w-[12rem] truncate">{item.name}</span>
+                <span className="shrink-0 text-muted-foreground tabular-nums" data-testid="live-block-uploading">
+                  {statusText}
+                </span>
+                {cancelButton}
+              </span>
+            );
+          })}
         </div>
       )}
       {commitError && (
