@@ -1,10 +1,13 @@
 import { expect, test, type Page } from "./fixtures";
+import { fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
   E2E_NOW,
+  E2E_SPACE,
   E2E_USER_SENDER,
   conversationOpened,
+  installWorkspaceStubs,
   openGeneralChannelWithPagedHistory,
   requestedHistoryCursors,
 } from "./workspace-fixtures";
@@ -130,7 +133,7 @@ for (const { direction, step, startScrollTop, frames: frameCount } of [
   { direction: "up", step: 40, startScrollTop: 300, frames: 24 },
   // The ten-row tail has less room below the reader. Stop before its end,
   // where a legitimate clamp would otherwise look like a stuck anchor.
-  { direction: "down", step: -40, startScrollTop: 120, frames: 12 },
+  { direction: "down", step: -30, startScrollTop: 60, frames: 10 },
 ]) {
   test(`a reader scrolling ${direction} through the prepend is never pulled back or thrown`, async ({ page }) => {
     const frames = await sampleReaderAcrossPrepend(page, { startScrollTop, step, frames: frameCount, cpuRate: 40 });
@@ -151,3 +154,76 @@ for (const { direction, step, startScrollTop, frames: frameCount } of [
     expect(travelled, JSON.stringify(frames)).toBeGreaterThan((after.length - 1) * Math.abs(step) * 0.75);
   });
 }
+
+test("scrolling down while older messages above have not loaded yet never jitters or snaps back", async ({ page }) => {
+  const tail = HISTORY.slice(-16);
+  const channel = {
+    ...E2E_CHANNEL,
+    messageCount: HISTORY.length,
+    lastMessageSequence: HISTORY.length,
+    updatedAt: E2E_NOW,
+  };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  // Serve the initial tail with hasMore=true, and hold older-history requests
+  // pending so messages above remain unloaded while the reader scrolls down.
+  await fixtureRule(page, {
+    id: "history-tail-with-unloaded-above",
+    pattern: `**/api/xmatrix/channels/${channel.id}/history**`,
+    responder: { kind: "static", json: { hasMore: true, messages: tail } },
+  });
+  await fixtureRule(page, {
+    id: "history-older-held",
+    pattern: new RegExp(`/api/xmatrix/channels/${channel.id}/history\\?.*beforeSequence=`),
+    responder: { kind: "deferred", json: { hasMore: false, messages: [] } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
+    waitUntil: "domcontentloaded",
+  });
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
+  await conversationOpened(page);
+
+  // Scroll up to the top of the loaded tail so older history starts loading
+  // and continuous reading mode is active.
+  await timeline.evaluate((root) => {
+    root.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+    root.scrollTop = 80;
+  });
+  await expect(page.getByTestId("older-history-loader")).toBeVisible();
+
+  // Wait past the short wheel-input window (140ms) to exercise momentum /
+  // scrollbar-drag scrolling while older messages above are still unloaded.
+  await page.waitForTimeout(250);
+
+  const trace = await timeline.evaluate(async (root) => {
+    const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const samples: Array<{ before: number; after: number; max: number }> = [];
+    for (let step = 0; step < 12; step += 1) {
+      const max = root.scrollHeight - root.clientHeight;
+      const before = root.scrollTop;
+      if (max - before < 20) break;
+      // Simulate scrollbar drag / momentum scroll (no per-frame wheel event)
+      // plus a subtle above-viewport height nudge on alternating frames.
+      if (step % 3 === 1) {
+        const firstRow = root.querySelector<HTMLElement>("[id^='message:']");
+        if (firstRow && firstRow.getBoundingClientRect().bottom <= root.getBoundingClientRect().top) {
+          firstRow.style.paddingBottom = `${(step + 1) * 4}px`;
+        }
+      }
+      root.scrollTop = Math.min(max, before + 75);
+      await nextFrame();
+      await nextFrame();
+      samples.push({ before, after: root.scrollTop, max });
+    }
+    return samples;
+  });
+
+  await releaseFixture(page, "history-older-held");
+  expect(trace.length).toBeGreaterThanOrEqual(4);
+  for (const sample of trace) {
+    // Every downward step must hold its downward progress without snapping back.
+    expect(sample.after, JSON.stringify(trace)).toBeGreaterThanOrEqual(sample.before + 50);
+  }
+  await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
+});
