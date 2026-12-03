@@ -22,6 +22,7 @@ import {
   channelPresenceInstances,
   connectorReceiptFixesOf,
   eventCardOf,
+  existingInstanceMentionScanner,
   faceKey,
   firstMessageDecisionWindow,
   harnessLaunchOption,
@@ -37,6 +38,7 @@ import {
   parseConnectorReceipt,
   playableMediaKind,
   quotaRetryOfferId,
+  requestReferenceSpans,
   resolveVisualInsertAnchorId,
   settingsCardOf,
   staticFace,
@@ -560,6 +562,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     rejections: Map<string, SerializedAgentInvocationRejection[]>;
     stops: Map<string, SerializedAgentStop[]>;
     continuations: Map<string, SerializedAgentContinuation[]>;
+    targets: Map<string, NonNullable<AgentInvocationQueryPage["targets"]>>;
     evidence: Map<string, { executions: NonNullable<AgentInvocationQueryPage["executions"]> }>;
     launchChoices: Map<string, NonNullable<AgentInvocationQueryPage["launchChoices"]>[number]>;
     asks: Map<string, NonNullable<AgentInvocationQueryPage["asks"]>[number]>;
@@ -569,6 +572,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     rejections: new Map(),
     stops: new Map(),
     continuations: new Map(),
+    targets: new Map(),
     evidence: new Map(),
     launchChoices: new Map(),
     asks: new Map(),
@@ -588,6 +592,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const continuationsByMessage = useMemo(
     () => (heldInvocationMapsRef.current.continuations = shareMapValues(heldInvocationMapsRef.current.continuations, groupBySourceMessageId(invocationQueryData?.continuations))),
+    [invocationQueryData],
+  );
+  const invocationTargetsByMessage = useMemo(
+    () => (heldInvocationMapsRef.current.targets = shareMapValues(heldInvocationMapsRef.current.targets,
+      groupBySourceMessageId(invocationQueryData?.targets))),
     [invocationQueryData],
   );
   const messageTargetEvidence = useMemo(() => {
@@ -1995,6 +2004,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           invocationRejections={invocationRejectionsByMessage.get(messageKey) ?? NO_REJECTIONS}
           continuationInvocations={continuationsByMessage.get(messageKey) ?? NO_CONTINUATIONS}
           messageTargetEvidence={messageTargetEvidence.get(messageKey)}
+          invocationTargets={invocationTargetsByMessage.get(messageKey)}
           launchStatusUnavailable={agentLaunchQuery.isError}
           onLaunchAnyway={launchAnyway} onRunCommand={onRunChannelCommand}
           onResendRefusedSummon={resendRefusedSummon} ownsRefusedSummon={ownsRefusedSummon}
@@ -2902,6 +2912,7 @@ const MessageRow = memo(function MessageRow({
   invocationRejections,
   continuationInvocations,
   messageTargetEvidence,
+  invocationTargets,
   launchStatusUnavailable,
   onRetryAgentLaunch,
   onLaunchAnyway,
@@ -2976,6 +2987,7 @@ const MessageRow = memo(function MessageRow({
   invocationRejections?: readonly SerializedAgentInvocationRejection[];
   continuationInvocations?: readonly SerializedAgentContinuation[];
   messageTargetEvidence?: { executions: NonNullable<AgentInvocationQueryPage["executions"]> };
+  invocationTargets?: AgentInvocationQueryPage["targets"];
   launchStatusUnavailable?: boolean;
   onRetryAgentLaunch: (launch: SerializedAgentLaunch) => Promise<void>;
   onLaunchAnyway?: (messageId: string, body: string, sourceMention: string) => Promise<void>;
@@ -3120,7 +3132,17 @@ const MessageRow = memo(function MessageRow({
   const controlInvocations = useMemo(() => (contextOnly || message.editedAt ? [] : parseAgentControlInvocations(displayBody)),
     [contextOnly, message.editedAt, displayBody]);
 
+  const nornDelivery = useMemo(() => {
+    if (contextOnly || message.editedAt || !message.messageId || typeof answerFrom !== "number" || answerFrom <= 0) return;
+    const address = displayBody.split("\n", 1)[0]!;
+    if (existingInstanceMentionScanner().exec(address)?.[0] !== address) return;
+    const [ref] = requestReferenceSpans(displayBody);
+    if (ref) return { address, ref: ref.requestRef, messageId: message.messageId,
+      target: invocationTargets?.find(target => target.sourceMention === address) };
+  }, [answerFrom, contextOnly, displayBody, invocationTargets, message.editedAt, message.messageId]);
+
   const mentionReadMessageScope = useMemo<MentionReadMessageScope>(() => ({
+    nornDelivery,
     launches: contextOnly || message.editedAt ? [] : agentLaunches,
     ...(contextOnly || message.editedAt ? {} : { stops: agentStops, stopReceiptsLoaded }),
     rejections: contextOnly ? [] : invocationRejections,
@@ -3139,7 +3161,7 @@ const MessageRow = memo(function MessageRow({
   }), [
     message.mentionReadStatuses, message.sequence, agentLaunches, agentStops, stopReceiptsLoaded, invocationRejections,
     controlInvocations, message.commandNotices, message.interruptedInstances, continuationInvocations, messageTargetEvidence,
-    launchStatusUnavailable, onRetryAgentLaunch, onLaunchAnyway, onRunCommand, contextOnly, displayBody, nonOperationalRanges,
+    launchStatusUnavailable, onRetryAgentLaunch, onLaunchAnyway, onRunCommand, contextOnly, displayBody, nonOperationalRanges, nornDelivery,
     message.editedAt, message.own, message.messageId, message.body, message.sentAt,
   ]);
 

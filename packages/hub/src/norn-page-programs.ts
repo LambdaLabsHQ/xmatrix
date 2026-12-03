@@ -273,7 +273,7 @@ export async function nornRequestView(env: Env, input: { spaceId: string; reques
   const found = await readNornRequest(database(env), { requestId: crypto.randomUUID(), ...input });
   const request = found?.request as LedgerRequest | null | undefined;
   if (!found || !request) return undefined;
-  return { ref: input.requestRef, channelId: found.channelId, ...nornRequestWords(request),
+  return { ref: input.requestRef, channelId: found.channelId, deliveryMessageId: found.deliveryMessageId, ...nornRequestWords(request),
     state: request.reply === null ? "open" : OUTCOMES[request.reply.tag],
     reply: request.reply === null ? null : request.reply.tag === "Answered" ? answerText(request.reply.value)
       : "reason" in request.reply ? request.reply.reason : null,

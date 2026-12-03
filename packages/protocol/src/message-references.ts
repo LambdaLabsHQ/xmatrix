@@ -55,6 +55,8 @@ export function requestReferenceSpans(text: string): RequestReferenceSpan[] {
 export interface NornRequestView {
   ref: string;
   channelId: string;
+  /** The delivery whose holding these outcomes describe. Missing on older Hubs. */
+  deliveryMessageId?: string;
   holder: string;
   text: string;
   /** How it stands: open, or how it ended. */
