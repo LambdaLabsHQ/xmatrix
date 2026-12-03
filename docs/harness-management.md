@@ -105,7 +105,7 @@ there reads the code's text without the program's name.
 ## Harness actions
 
 `HARNESS_ACTIONS` are `install`, `update`, `uninstall`, `auto_update_on`,
-`auto_update_off`, `refresh`, `release`, `check`, and the sign-in actions `login_start`,
+`auto_update_off`, `refresh`, `release`, `check`, `logout`, and the sign-in actions `login_start`,
 `login_finish` and `login_cancel` (see [Remote sign-in](#remote-sign-in)). `harnessActionAvailable` says whether a preset has an official
 recipe or control for one; anything else is refused when issued.
 
@@ -275,12 +275,14 @@ Sign-in section with the harness's state on that Machine and a Sign in button.
   harness reads on stdin). `start` is the harness's own sign-in argv; `urlRegex`
   and `codeRegex` capture group 1 from its output after ANSI and control
   characters are removed; `rejectedRegex` marks a refused pasted code; `status`
-  is a read-only check (exit 0, and `signedInRegex` if set, means signed in).
-- **Actions.** `login_start`, `login_finish` and `login_cancel` are harness
+  is a read-only check (exit 0, and `signedInRegex` if set, means signed in);
+  `logout` (optional) is the harness's official non-interactive sign-out argv.
+- **Actions.** `login_start`, `login_finish`, `login_cancel` and `logout` are harness
   actions on the same command path. Only `login_finish` may carry `code`, one
   printable line of at most 2,048 characters; machine control drops it from the
-  stored command once the daemon answers. They are issued and leased only to
-  daemons advertising `machine_harness_login_v1`.
+  stored command once the daemon answers. `login_*` actions are issued and leased only to
+  daemons advertising `machine_harness_login_v1`; `logout` requires
+  `machine_harness_logout_v1`.
 - **On the daemon.** `login_start` replaces any sign-in waiting for that preset,
   runs `start` from the home directory with piped stdin, or in a pseudo-terminal
   when the recipe sets `terminal` (its prompt refuses a pipe; a pasted code is
@@ -290,9 +292,11 @@ Sign-in section with the harness's state on that Machine and a Sign in button.
   at most 15 minutes. `login_finish` writes the pasted code (paste flows) and
   waits for the process: a refused code answers `failed` with the same prompt so
   the owner can paste again; otherwise the status check decides `signed_in` or
-  `failed`. `login_cancel` ends the process tree. Sign-in never takes the
-  preset's install/update lock and its argv only ever comes from the compiled
-  registry.
+  `failed`. `login_cancel` ends the process tree. `logout` cancels any waiting
+  sign-in for that preset, runs `login.logout` with a 60-second deadline and
+  closed stdin, refreshes readiness, and re-probes the preset. Sign-in and
+  sign-out never take the preset's install/update lock and their argv only ever
+  come from the registry.
 - **From an Agent.** `xmatrix request sign-in <harness> [--machine]` posts the
   same signed-out card in the Agent's Channel; its owner signs in there for any
   harness on any of their Machines, without an Agent for it in that Space. A

@@ -1,7 +1,7 @@
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY } from "@xmatrix/protocol";
+import { MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY } from "@xmatrix/protocol";
 import { PostgresMachineControlRepository, readHarnessActionStatus, readRecentHarnessActions } from "../dist/index.js";
 import { machineUnansweredAtSql } from "../dist/machine-control.js";
 
@@ -155,6 +155,28 @@ integration("harness actions need the owner and a capable daemon, answer exactly
     assert.deepEqual((await controls.command({ ...machine, commandId: randomUUID(), action: "claim",
       principal, connectionEpoch: asking.connectionEpoch, commandTypes: ["harness_action"], payload: {} }))
       .commands.map(command => command.payload.requestId), [checkId]);
+
+    // And a `logout` requires a logout-capable daemon and an official logout recipe.
+    await assert.rejects(issue(id(), { action: "logout" }), error => error.code === "harness_action_unavailable");
+    await assert.rejects(issue(id(), { presetId: "antigravity", action: "logout" }), error => error.code === "invalid_harness_action");
+    const logoutId = id();
+    await connect(["machine_harness_action_v1", MACHINE_HARNESS_LOGOUT_CAPABILITY]);
+    await issue(logoutId, { action: "logout" });
+    const withoutLogout = await connect(["machine_harness_action_v1", "machine_harness_login_v1"]);
+    assert.equal((await controls.command({ ...machine, commandId: randomUUID(), action: "claim",
+      principal, connectionEpoch: withoutLogout.connectionEpoch, commandTypes: ["harness_action"], payload: {} })).commands.length, 0);
+    const withLogout = await connect(["machine_harness_action_v1", MACHINE_HARNESS_LOGOUT_CAPABILITY]);
+    const claimedLogout = await controls.command({ ...machine, commandId: randomUUID(), action: "claim",
+      principal, connectionEpoch: withLogout.connectionEpoch, commandTypes: ["harness_action"], payload: {} });
+    assert.deepEqual(claimedLogout.commands.map(command => command.payload.requestId), [logoutId]);
+    await controls.command({ ...machine, commandId: randomUUID(), action: "complete", principal,
+      connectionEpoch: withLogout.connectionEpoch, controlId: logoutId, eventType: "machine_harness_action_result",
+      relayLease: claimedLogout.commands[0].payload.relayLease, payload: { type: "machine_harness_action_result", requestId: logoutId,
+        result: { presetId: "claude", action: "logout", status: "succeeded", exitCode: 0,
+          item: { id: "claude", installed: true, version: "2.0.0", probeStatus: "ok", login: "signed_out" } } } });
+    const afterLogout = (await client.query("SELECT metadata_json->'harnesses' AS h FROM data.machine_daemons WHERE daemon_id=$1",
+      [machine.daemonId])).rows[0].h;
+    assert.equal(afterLogout.items.find(item => item.id === "claude").login, "signed_out");
   } finally { await fixture.close(); }
 });
 

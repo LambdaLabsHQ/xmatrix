@@ -365,6 +365,13 @@ pub(crate) fn opencode_go_usage_from_value(value: &Value) -> Option<LlmUsage> {
 static OPENCODE_LIMITS: tokio::sync::Mutex<Option<(Instant, Option<Value>)>> =
     tokio::sync::Mutex::const_new(None);
 
+/// Drop cached OpenCode quota readings so a newly signed-in (or signed-out)
+/// account never inherits the previous one.
+pub(crate) async fn invalidate_opencode_quota_cache() {
+    super::cache::account_meter_cache(super::cache::AccountMeter::OpenCode).clear();
+    *OPENCODE_LIMITS.lock().await = None;
+}
+
 async fn read_opencode_usage_limits(
     program: &Path,
     home: Option<&Path>,

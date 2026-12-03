@@ -116,6 +116,30 @@ integration("a revoked grant drops the windows read beside an account billing ho
     assert.equal(held.scoped_windows_json, null);
     assert.deepEqual(live(held).quota.windows, undefined, "no window read under the grant is shown");
     assert.deepEqual(live(held).quota.account, { allowed: false }, "the hold reads as the provider refusing");
+
+    // Signing in again replaces the account, so even the previous account's
+    // daemon hold is cleared.
+    await database.transaction({}, async tx => {
+      cleared = await recordHarnessActionInventory(tx, { ownerUserId: "owner", machineId: "m1", hostId: "h1",
+        at: new Date().toISOString(), result: { presetId: "cursor", action: "login_finish", status: "succeeded",
+          login: { state: "signed_in", flow: "device_code" },
+          item: { id: "cursor", installed: true, probeStatus: "ok", version: "1", login: "signed_in" } } });
+    });
+    assert.deepEqual(cleared, { quotaCleared: 1 }, "signing in again clears the previous account's hold");
+    assert.equal(await row(), undefined, "the previous account's quota observation is gone");
+
+    // Signing out likewise drops any quota observation left for that harness.
+    await sql(`INSERT INTO control.registration_quota_observations
+        (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,windows_json) VALUES
+      ('owner','registration:m1:cursor',40,now()-interval '1 minute',now()+interval '14 minutes','provider',
+        '[{"label":"1mo","usedPercent":60,"resetAt":"2099-01-01T00:00:00Z"}]'::jsonb)`);
+    await database.transaction({}, async tx => {
+      cleared = await recordHarnessActionInventory(tx, { ownerUserId: "owner", machineId: "m1", hostId: "h1",
+        at: new Date().toISOString(), result: { presetId: "cursor", action: "logout", status: "succeeded",
+          item: { id: "cursor", installed: true, probeStatus: "ok", version: "1", login: "signed_out" } } });
+    });
+    assert.deepEqual(cleared, { quotaCleared: 1 }, "signing out clears stored quota readings");
+    assert.equal(await row(), undefined, "no stale quota remains after sign-out");
   } finally {
     await close();
   }

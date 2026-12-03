@@ -28,6 +28,10 @@ const DEEPSEEK_API_KEY_ROUTE: &str = "deepseek-official";
 
 static DEEPSEEK_BALANCE: ProviderUsageCache = ProviderUsageCache::account_meter();
 
+pub(crate) fn invalidate_deepseek_quota_cache() {
+    DEEPSEEK_BALANCE.clear();
+}
+
 /// The harness home: `$DSH_HOME` unless blank, else `~/.dsh`.
 fn dsh_home() -> Option<PathBuf> {
     let home = home_dir_path();

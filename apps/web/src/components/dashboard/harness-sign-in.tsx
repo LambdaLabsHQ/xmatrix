@@ -3,10 +3,11 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, ExternalLink, Loader2, LogIn } from "lucide-react";
+import { Copy, ExternalLink, Loader2, LogIn, LogOut } from "lucide-react";
 import {
-  MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY, agentPresetById, parseHarnessInventory,
-  type AgentRegistrationSummary, type HarnessActionStatus,
+  MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY,
+  agentPresetById, parseHarnessInventory,
+  type AgentRegistrationSummary, type HarnessAction, type HarnessActionStatus,
 } from "@xmatrix/protocol";
 
 import { Button } from "@/components/ui/button";
@@ -21,9 +22,9 @@ import { ToolDetailSection } from "./tool-split";
 import { fetchMachineDaemons } from "./workspace-admin-views";
 import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 
-type Step = "start" | "finish" | "cancel";
+type Step = "start" | "finish" | "cancel" | "logout";
 type Operation = { controlId: string; step: Step; startedAt: number };
-type Run = { start?: Operation; finish?: Operation; cancel?: Operation };
+type Run = { start?: Operation; finish?: Operation; cancel?: Operation; logout?: Operation };
 
 const SETTLED = (status?: HarnessActionStatus["status"]) => Boolean(status && !["queued", "running"].includes(status));
 const OBSERVATION_TIMEOUT = 20 * 60_000;
@@ -36,26 +37,36 @@ export function deriveHarnessSignIn(
   finishData: HarnessActionStatus | undefined,
   cancelData: HarnessActionStatus | undefined,
   queueError: unknown,
+  logoutData?: HarnessActionStatus,
+  queueStep?: Step,
 ) {
   const doneStart = run.start && SETTLED(startData?.status) ? startData : undefined;
   const doneFinish = run.finish && SETTLED(finishData?.status) ? finishData : undefined;
   const doneCancel = run.cancel && SETTLED(cancelData?.status) ? cancelData : undefined;
+  const doneLogout = run.logout && SETTLED(logoutData?.status) ? logoutData : undefined;
   const activeOp = doneCancel ? null
     : run.cancel ? run.cancel
+    : run.logout && !doneLogout ? run.logout
     : run.finish && !doneFinish ? run.finish
     : run.start && !doneStart ? run.start
     : null;
   const startLogin = doneStart?.result?.login;
   const finishLogin = doneFinish?.result?.login;
   const startPrompt = doneStart?.status === "succeeded" && startLogin?.state === "awaiting_user" ? startLogin : null;
-  const prompt = doneCancel ? null : doneFinish ? (finishLogin?.state === "awaiting_user" ? finishLogin : null) : startPrompt;
-  const signedIn = Boolean(!doneCancel && doneFinish?.status === "succeeded" && finishLogin?.state === "signed_in");
+  const prompt = doneCancel || run.logout ? null : doneFinish ? (finishLogin?.state === "awaiting_user" ? finishLogin : null) : startPrompt;
+  const signedIn = Boolean(!doneCancel && !run.logout && doneFinish?.status === "succeeded" && finishLogin?.state === "signed_in");
   const terminalControlId = doneCancel?.controlId
+    ?? doneLogout?.controlId
     ?? (doneFinish && finishLogin?.state !== "awaiting_user" ? doneFinish.controlId : null)
     ?? (doneStart && !startPrompt ? doneStart.controlId : null);
   const queueNotice: { text: string; error: boolean; outputTail?: string } | null = queueError
-    ? { text: userErrorMessage(queueError, "Couldn't request the sign-in") ?? "", error: true } : null;
+    ? { text: userErrorMessage(queueError, queueStep === "logout" ? "Couldn't request the sign-out" : "Couldn't request the sign-in") ?? "", error: true } : null;
   const notice: { text: string; error: boolean; outputTail?: string } | null = queueNotice ?? (doneCancel ? null
+    : doneLogout ? (doneLogout.status === "succeeded"
+      ? (doneLogout.result?.item?.login === "signed_in"
+        ? { text: "Sign-out finished, but it still reports signed in. An environment variable or external token may still be active on the machine.", error: true, outputTail: doneLogout.result?.outputTail }
+        : { text: "Signed out.", error: false })
+      : { text: doneLogout.error ?? "The sign-out did not finish.", error: true, outputTail: doneLogout.result?.outputTail })
     : doneFinish ? (finishLogin?.state === "awaiting_user"
       ? { text: doneFinish.error ?? "The code was not accepted. Paste it again.", error: true }
       : signedIn ? { text: "Signed in.", error: false }
@@ -91,15 +102,19 @@ export function harnessSignInView(input: {
   daemons?: readonly { userId: string; machineId?: string; hostId?: string; status: string; metadata: Record<string, unknown> }[];
 }) {
   const { registration, userId } = input;
-  const login = agentPresetById(registration.key.harness)?.management?.login;
+  const preset = agentPresetById(registration.key.harness);
+  const login = preset?.management?.login;
   const owner = Boolean(userId && registration.key.ownerUserId === userId);
   const daemon = input.daemons?.find((item) => item.machineId === registration.key.machineId && item.status === "online");
   const capabilities = daemon?.metadata.capabilities;
   const capable = Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGIN_CAPABILITY);
+  const logoutCapable = Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGOUT_CAPABILITY);
   const item = parseHarnessInventory(daemon?.metadata.harnesses)?.items.find((entry) => entry.id === registration.key.harness);
   return {
     visible: owner && Boolean(login),
+    canSignOut: owner && Boolean(login?.logout),
     canCancelStart: Array.isArray(capabilities) && capabilities.includes(MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY),
+    program: preset?.displayName ?? registration.key.harness,
     flow: login?.flow,
     state: item?.login,
     /** Its own words, when started like a launch, for why it cannot take work. */
@@ -110,6 +125,9 @@ export function harnessSignInView(input: {
     daemon,
     blocker: !daemon ? "Connect this machine to sign in from here."
       : !capable ? "Update this machine's xMatrix daemon to sign in from here."
+        : item && !item.installed ? "Install it on the machine first." : undefined,
+    signOutBlocker: !daemon ? "Connect this machine to sign out from here."
+      : !logoutCapable ? "Update this machine's xMatrix daemon to sign out from here."
         : item && !item.installed ? "Install it on the machine first." : undefined,
   };
 }
@@ -122,10 +140,12 @@ export function signedOutRegistrations(registrations: readonly AgentRegistration
     harnessSignInView({ registration, userId, daemons }).state === "signed_out");
 }
 
-export function HarnessSignInSection({ registration, token, userId, bare = false, signInLabel = "Sign in", onSignedIn, otherChoice }: {
+export function HarnessSignInSection({ registration, token, userId, bare = false, signInLabel = "Sign in", onSignedIn, onSignedOut, otherChoice }: {
   registration: HarnessSignInTarget; token: string; userId: string;
   /** Called once a sign-in started here finishes signed in. */
   onSignedIn?: () => void;
+  /** Called once a sign-out started here finishes signed out. */
+  onSignedOut?: () => void;
   /** Only the sign-in itself, under a sentence the caller already wrote. */
   bare?: boolean;
   /** The button's word in the caller's language. */
@@ -141,33 +161,40 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
   const [run, setRun] = useState<Run>({});
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
+  const [signOutArmed, setSignOutArmed] = useState(false);
 
   // Determine whether the current operation has expired before polling; refreshed by timer below.
   const [waitState, setWaitState] = useState<"normal" | "slow" | "expired">("normal");
   const startStatus = useHarnessActionStatus(userId, token, run.start, Boolean(run.cancel) || (waitState === "expired" && !run.finish));
   const finishStatus = useHarnessActionStatus(userId, token, run.finish, Boolean(run.cancel) || waitState === "expired");
   const cancelStatus = useHarnessActionStatus(userId, token, run.cancel, waitState === "expired");
+  const logoutStatus = useHarnessActionStatus(userId, token, run.logout, waitState === "expired");
 
   const queue = useMutation({
     mutationFn: async (input: { step: Step; code?: string }) => {
       const daemon = view.daemon;
       if (!daemon?.machineId) throw new UserFacingProblem("This machine is offline.", true);
+      const action: HarnessAction = input.step === "logout" ? "logout" : `login_${input.step}`;
       const result = await queueHarnessAction(token, daemon.machineId, daemon.hostId, registration.key.harness,
-        `login_${input.step}`, AbortSignal.timeout(30_000), input.code);
+        action, AbortSignal.timeout(30_000), input.code);
       return { ...input, controlId: result.controlId };
     },
     onSuccess: ({ step, controlId }) => {
       const next: Operation = { controlId, step, startedAt: Date.now() };
       if (step === "start") setRun({ start: next });
+      else if (step === "logout") { setRun({ logout: next }); setCode(""); }
       else if (step === "finish") { setRun((cur) => ({ ...cur, finish: next, cancel: undefined })); setCode(""); }
       else { setRun((cur) => ({ ...cur, cancel: next })); setCode(""); }
     },
   });
 
   const { activeOp: operation, prompt, notice, terminalControlId, signedIn } = deriveHarnessSignIn(
-    run, startStatus.data, finishStatus.data, cancelStatus.data, queue.error,
+    run, startStatus.data, finishStatus.data, cancelStatus.data, queue.error, logoutStatus.data, queue.variables?.step,
   );
-  const status = operation === run.cancel ? cancelStatus : operation === run.finish ? finishStatus : startStatus;
+  const status = operation === run.cancel ? cancelStatus
+    : operation === run.logout ? logoutStatus
+    : operation === run.finish ? finishStatus
+    : startStatus;
 
   useEffect(() => {
     setWaitState("normal");
@@ -178,9 +205,11 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
     return () => { clearTimeout(slow); clearTimeout(expired); };
   }, [operation]);
 
-  const settledRefs = useRef({ autoFinished: null as string | null, reported: null as string | null, onSignedIn });
+  const settledRefs = useRef({ autoFinished: null as string | null, reported: null as string | null, onSignedIn, onSignedOut });
   settledRefs.current.onSignedIn = onSignedIn;
+  settledRefs.current.onSignedOut = onSignedOut;
   const deviceStartId = prompt?.flow === "device_code" && !run.finish && !run.cancel ? run.start?.controlId ?? null : null;
+  const signedOut = Boolean(run.logout && logoutStatus.data?.status === "succeeded" && logoutStatus.data.result?.item?.login !== "signed_in");
   useEffect(() => {
     if (deviceStartId && settledRefs.current.autoFinished !== deviceStartId) {
       settledRefs.current.autoFinished = deviceStartId;
@@ -189,14 +218,20 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
     if (terminalControlId && settledRefs.current.reported !== terminalControlId) {
       settledRefs.current.reported = terminalControlId;
       if (signedIn) settledRefs.current.onSignedIn?.();
+      if (signedOut) settledRefs.current.onSignedOut?.();
       void queryClient.invalidateQueries({ queryKey: daemonKey });
+      void queryClient.invalidateQueries({ queryKey: xmatrixQueryKeys.domain({ userId }, "agent-registration-catalog") });
     }
-  }, [deviceStartId, terminalControlId, signedIn, queryClient, daemonKey, queue]);
+  }, [deviceStartId, terminalControlId, signedIn, signedOut, queryClient, daemonKey, userId, queue]);
 
   if (!view.visible) return null;
   const busy = queue.isPending || Boolean(operation);
-  const starting = busy && !prompt && !status.isError && waitState === "normal";
+  const isLogoutOp = (queue.isPending && queue.variables?.step === "logout") || operation?.step === "logout";
+  const opKind = isLogoutOp ? "sign-out" : "sign-in";
+  const starting = busy && !isLogoutOp && !prompt && !status.isError && waitState === "normal";
+  const signingOut = busy && isLogoutOp && !status.isError && waitState === "normal";
   const waitingForDevice = Boolean(prompt && prompt.flow === "device_code");
+  const showSignOut = !bare && view.canSignOut && view.state !== "signed_out";
 
   const body = (
       <div className="space-y-3 text-sm" data-testid="harness-sign-in">
@@ -207,27 +242,43 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
           </p>}
           {!prompt && <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" disabled={busy || Boolean(view.blocker)}
-              onClick={() => queue.mutate({ step: "start" })}>
+              onClick={() => { setSignOutArmed(false); queue.mutate({ step: "start" }); }}>
               {starting ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : <LogIn />}
-              {starting ? "Starting sign-in…" : operation ? "Sign-in pending" : view.state === "signed_in" ? "Sign in again" : signInLabel}
+              {starting ? "Starting sign-in…" : operation && !isLogoutOp ? "Sign-in pending" : view.state === "signed_in" ? "Sign in again" : signInLabel}
             </Button>
+            {showSignOut && <Button size="sm" variant={signOutArmed ? "destructive" : "ghost"}
+              disabled={busy || Boolean(view.signOutBlocker)}
+              title={view.signOutBlocker}
+              onBlur={() => setSignOutArmed(false)}
+              onClick={() => {
+                if (!signOutArmed) { setSignOutArmed(true); return; }
+                setSignOutArmed(false);
+                queue.mutate({ step: "logout" });
+              }}>
+              {signingOut ? <AnimatedIcon icon={Loader2} className="animate-spin" /> : <LogOut />}
+              {signingOut ? "Signing out…" : operation && isLogoutOp ? "Sign-out pending" : signOutArmed ? "Confirm sign out" : "Sign out"}
+            </Button>}
             {!busy && otherChoice}
           </div>}
         </div>
-        {operation && !prompt && view.canCancelStart && <Button size="sm" variant="ghost"
+        {signOutArmed && <p className="text-xs text-muted-foreground">
+          Clears {view.program}&apos;s stored sign-in on {registration.machineName}. Running work may stop until it signs in again.
+        </p>}
+        {operation && !prompt && !isLogoutOp && view.canCancelStart && <Button size="sm" variant="ghost"
           disabled={queue.isPending || operation.step === "cancel"}
           onClick={() => queue.mutate({ step: "cancel" })}>Cancel sign-in</Button>}
-        {operation && !prompt && !view.canCancelStart && <p className="text-xs text-muted-foreground">
+        {operation && !prompt && !isLogoutOp && !view.canCancelStart && <p className="text-xs text-muted-foreground">
           Update this machine&apos;s xMatrix daemon to cancel before its sign-in link arrives.
         </p>}
         {operation && waitState !== "normal" && !status.isError && <p role="status" className="text-xs text-muted-foreground">
           {waitState === "expired"
-            ? "Stopped checking after 20 minutes. The sign-in may still be running on the machine. Resolve this sign-in before starting again."
+            ? `Stopped checking after 20 minutes. The ${opKind} may still be running on the machine.${isLogoutOp ? "" : " Resolve this sign-in before starting again."}`
             : status.data?.status === "queued"
-              ? "The machine has not picked up this sign-in request yet."
-              : "The machine has not returned a sign-in result yet."}
+              ? `The machine has not picked up this ${opKind} request yet.`
+              : `The machine has not returned a ${opKind} result yet.`}
         </p>}
         {view.blocker && <p className="text-xs text-muted-foreground">{view.blocker}</p>}
+        {showSignOut && !view.blocker && view.signOutBlocker && <p className="text-xs text-muted-foreground">{view.signOutBlocker}</p>}
         {prompt?.verificationUri && (
           <div className="space-y-2">
             <p>
@@ -282,7 +333,7 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
           )}
         </div>}
         {status.isError && operation && <div className="space-y-2">
-          <p role="status" className="text-xs text-destructive">Status could not be checked. The sign-in may still be running on the machine.</p>
+          <p role="status" className="text-xs text-destructive">Status could not be checked. The {opKind} may still be running on the machine.</p>
           {waitState !== "expired" && <Button size="sm" variant="outline" disabled={status.isFetching}
             onClick={() => { void status.refetch(); }}>Check status again</Button>}
         </div>}
