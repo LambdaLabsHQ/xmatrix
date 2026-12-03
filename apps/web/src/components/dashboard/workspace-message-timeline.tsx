@@ -454,7 +454,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   writeTargetMessageId,
   onOpenThread,
   onDiscussPassage,
-  onQuotePassage,
   onMentionSender,
   onRebornSender,
   reborningSenderKeys,
@@ -503,7 +502,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenHumanProfile: (userId: string) => void;
   currentUserIdentityId: string;
   onDiscussPassage?: (message: TimelineItem, quote: string) => void;
-  onQuotePassage?: (message: TimelineItem, quote: string) => void;
   writeTargetMessageId?: string | null;
   reborningSenderKeys: ReadonlySet<string>;
   onOpenPage: PageReferenceScope["onOpenPage"];
@@ -2797,11 +2795,11 @@ export const MessageTimeline = memo(function MessageTimeline({
                     components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
                   />
                 )}
-                {(onQuotePassage || onDiscussPassage) && (
-                  <MessagePassageActions rootRef={timelineScrollRef} quote={Boolean(onQuotePassage)} discuss={Boolean(onDiscussPassage)}
-                    onAction={(action, messageId, quote) => {
+                {onDiscussPassage && (
+                  <MessagePassageActions rootRef={timelineScrollRef}
+                    onDiscuss={(messageId, quote) => {
                       const message = timeline.find((i) => i.messageId === messageId);
-                      if (message) (action === "quote" ? onQuotePassage : onDiscussPassage)?.(message, quote);
+                      if (message) onDiscussPassage(message, quote);
                     }} />
                 )}
               </div>

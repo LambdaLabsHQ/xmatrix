@@ -313,7 +313,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
     handleTimelineDiscussPassage,
-    handleTimelineQuotePassage,
     handleTimelineRebornSender,
     handleTimelineQuestionnaireAnswer,
     handleTimelineOpenInternalAppLink,
@@ -1480,19 +1479,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         : `${existing}\n${commandPrefix}`;
     openTailDraft({ initialBody: nextBody, initialDirty: existing.trim().length > 0 });
   });
-  const handleDocumentQuotePassage = useStableCallback((message: Parameters<typeof handleTimelineQuotePassage>[0], quote: string) => {
-    if (!selectedChannel) return;
-    handleTimelineQuotePassage(message, quote);
-    const updated = composerDraftAtom.read(channelKey(selectedChannel.id));
-    if (updated.text.trim()) {
-      openTailDraft({
-        channelId: selectedChannel.id,
-        initialBody: updated.text,
-        initialDirty: false,
-        initialInvocationDraft: updated.invocationDraft,
-      });
-    }
-  });
   const commitInlineDocumentBlock = useCallback(async (input: InlineBlockCommitInput): Promise<string | null> => {
     if (!selectedChannel || !canUseSelectedChannel) return null;
     const trimmed = input.body.trim();
@@ -2211,7 +2197,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onReply={handleTimelineReply}
         onOpenThread={handleTimelineOpenThread}
         onDiscussPassage={handleTimelineDiscussPassage}
-        onQuotePassage={handleDocumentQuotePassage}
         onMentionSender={handleDocumentMentionSender}
         onRebornSender={handleTimelineRebornSender}
         reborningSenderKeys={reborningAgentInstanceIds}
