@@ -1,3 +1,5 @@
+import { readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
+
 /**
  * Pure helpers for rendering Google Docs-style remote collaborator text selections
  * on Channel prose blocks and Pages documents:
@@ -110,19 +112,7 @@ export function normalizeSelectionRange(
   end: number | undefined,
   maxLength?: number,
 ): { readonly start: number; readonly end: number } | null {
-  if (typeof start !== "number" || typeof end !== "number") return null;
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
-  const floorStart = Math.max(0, Math.floor(start));
-  const floorEnd = Math.max(0, Math.floor(end));
-  if (floorStart >= floorEnd) return null;
-  if (typeof maxLength === "number" && Number.isFinite(maxLength)) {
-    const limit = Math.max(0, Math.floor(maxLength));
-    const clampedStart = Math.min(floorStart, limit);
-    const clampedEnd = Math.min(floorEnd, limit);
-    if (clampedStart >= clampedEnd) return null;
-    return { start: clampedStart, end: clampedEnd };
-  }
-  return { start: floorStart, end: floorEnd };
+  return selectionNormalizeSpan(start, end, maxLength);
 }
 
 /**
@@ -137,13 +127,12 @@ export function resolveReadingSelectionPhase(
     readonly reducedMotion?: boolean;
   },
 ): "visible" | "fading" | "expired" {
-  const durationMs = options?.durationMs ?? READING_SELECTION_DURATION_MS;
-  const fadeMs = options?.fadeMs ?? READING_SELECTION_FADE_MS;
-  if (elapsedMs < 0 || elapsedMs >= durationMs) return "expired";
-  if (!options?.reducedMotion && fadeMs > 0 && elapsedMs >= Math.max(0, durationMs - fadeMs)) {
-    return "fading";
-  }
-  return "visible";
+  return readingSelectionPhase(
+    elapsedMs,
+    options?.durationMs ?? READING_SELECTION_DURATION_MS,
+    options?.fadeMs ?? READING_SELECTION_FADE_MS,
+    Boolean(options?.reducedMotion),
+  );
 }
 
 const READING_MIN_CLAUSE_CHARS = 18;
