@@ -1,3 +1,4 @@
+import { liveDraftEffectiveExpiry } from "@xmatrix/core-mbt";
 import {
   LIVE_BLOCK_DRAFT_TTL_MS,
   liveBlockDraftKey,
@@ -19,7 +20,7 @@ function parseLiveBlockDraftFrame(value: unknown, channelId: string): LiveBlockD
 }
 
 function draftExpiry(draft: LiveBlockDraftRecord): number {
-  return draft.expiresAt ?? (draft.updatedAt + LIVE_BLOCK_DRAFT_TTL_MS);
+  return liveDraftEffectiveExpiry(draft.updatedAt, draft.expiresAt, LIVE_BLOCK_DRAFT_TTL_MS);
 }
 
 /**

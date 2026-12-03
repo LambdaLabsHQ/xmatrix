@@ -1,6 +1,13 @@
 /** Pure functional algebra for per-account, per-channel Composer drafts (`overChannel` guarantees isolation & freezing). */
 
 import {
+  draftClampCursor,
+  draftNormalizeWriteTargetMode,
+  draftPlanMentionInsert,
+  draftPlanSendSplit,
+  draftShouldClearReplyOnRecall,
+} from "@xmatrix/core-mbt";
+import {
   discussionHead, discussionHeadsIn, sameValue,
   type AgentInvocationSelection, type ChannelAttachment, type DiscussionSource,
 } from "@xmatrix/protocol";
@@ -65,13 +72,13 @@ export function normalizeDraft(draft: ComposerDraft): ComposerDraft {
     : undefined;
   return Object.freeze({
     text: draft.text,
-    cursor: Number.isFinite(draft.cursor) ? Math.max(0, Math.min(Math.trunc(draft.cursor), draft.text.length)) : draft.text.length,
+    cursor: draftClampCursor(draft.cursor, draft.text.length),
     ...(invocationDraft ? { invocationDraft } : {}),
     workspaceTarget: draft.workspaceTarget,
     attachments: draft.attachments.length ? Object.freeze(draft.attachments.map(freezeObj)) : EMPTY_ATTACHMENTS,
     pictureAliases: Object.keys(draft.pictureAliases).length ? Object.freeze({ ...draft.pictureAliases }) : EMPTY_ALIASES,
     replyTarget: draft.replyTarget ? freezeObj(draft.replyTarget) : null,
-    writeTargetMode: draft.replyTarget ? (draft.writeTargetMode ?? null) : null,
+    writeTargetMode: draftNormalizeWriteTargetMode(Boolean(draft.replyTarget), draft.writeTargetMode),
     discussionQuote: draft.discussionQuote ? freezeObj(draft.discussionQuote) : null,
     implicitWebQuote: draft.implicitWebQuote ? freezeObj(draft.implicitWebQuote) : null,
   });
@@ -119,10 +126,12 @@ export function insertQuoteIntoDraft(draft: string, cursor: number, quote: strin
 export function insertMentionIntoDraft(draft: string, cursor: number, mention: string): { value: string; cursor: number } {
   const target = mention.trim().replace(/^[@＠]/u, "");
   if (!target) return { value: draft, cursor };
-  const bounded = Math.min(Math.max(cursor, 0), draft.length);
-  const before = draft.slice(0, bounded);
-  const insert = `${before && !/\s$/u.test(before) ? " " : ""}@${target} `;
-  return { value: `${before}${insert}${draft.slice(bounded)}`, cursor: before.length + insert.length };
+  const splitAt = draftClampCursor(cursor, draft.length);
+  const before = draft.slice(0, splitAt);
+  const needsSpace = Boolean(before && !/\s$/u.test(before));
+  const plan = draftPlanMentionInsert({ draftLen: draft.length, cursor, targetLen: target.length, needsLeadingSpace: needsSpace });
+  const insert = `${needsSpace ? " " : ""}@${target} `;
+  return { value: `${before}${insert}${draft.slice(plan.splitAt)}`, cursor: plan.nextCursor };
 }
 
 // --- Pure Draft → Draft endomorphisms ---
@@ -157,7 +166,9 @@ export function resolvePictureRef(draft: ComposerDraft, ref: string): string {
 
 /** Clears `replyTarget` if and only if the recalled/deleted message is the reply target itself. */
 export const reconcileRecalled = (draft: ComposerDraft, messageId: string): ComposerDraft =>
-  draft.replyTarget?.messageId === messageId ? normalizeDraft({ ...draft, replyTarget: null, writeTargetMode: null }) : draft;
+  draftShouldClearReplyOnRecall(Boolean(draft.replyTarget), draft.replyTarget?.messageId === messageId)
+    ? normalizeDraft({ ...draft, replyTarget: null, writeTargetMode: null })
+    : draft;
 
 export function clearAllImplicitWebQuotes(book: DraftBook): DraftBook {
   let next = book;
@@ -169,9 +180,17 @@ export function clearAllImplicitWebQuotes(book: DraftBook): DraftBook {
 
 /** Conservation split on send: partitions `draft` into `{ sent, remaining }` without dropping mid-send edits. */
 export function splitDraftForSend(draft: ComposerDraft, snapshot?: SendCommitSnapshot) {
-  const isPrefix = snapshot?.text !== undefined && draft.text.startsWith(snapshot.text);
-  const remainingText = snapshot?.text === undefined ? "" : isPrefix ? draft.text.slice(snapshot.text.length) : draft.text;
-  const remainingCursor = snapshot?.text === undefined ? 0 : isPrefix ? Math.max(0, draft.cursor - snapshot.text.length) : draft.cursor;
+  const hasSnapshot = snapshot?.text !== undefined;
+  const isPrefix = hasSnapshot && draft.text.startsWith(snapshot.text!);
+  const plan = draftPlanSendSplit({
+    draftLen: draft.text.length,
+    cursor: draft.cursor,
+    hasSnapshot,
+    snapshotLen: snapshot?.text?.length ?? 0,
+    isPrefix,
+  });
+  const remainingText = plan.remainingLen === 0 ? "" : draft.text.slice(plan.remainingOffset, plan.remainingOffset + plan.remainingLen);
+  const remainingCursor = plan.remainingCursor;
   const sentIds = snapshot?.attachmentIds ? new Set(snapshot.attachmentIds) : null;
   const sentAttachments = sentIds ? Object.freeze(draft.attachments.filter((a) => sentIds.has(a.id))) : draft.attachments;
   const remainingAttachments = sentIds ? Object.freeze(draft.attachments.filter((a) => !sentIds.has(a.id))) : EMPTY_ATTACHMENTS;

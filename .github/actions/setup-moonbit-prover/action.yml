@@ -1,0 +1,45 @@
+name: Setup MoonBit and Z3 Prover
+description: Ensure MoonBit CLI (`moon`) and Z3 SMT solver (`z3`) are available on PATH for `moon prove` formal verification.
+runs:
+  using: composite
+  steps:
+    - name: Install or reuse MoonBit CLI and Z3
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.local/bin"
+        export PATH="$HOME/.moon/bin:$HOME/.local/bin:$PATH"
+
+        if ! command -v moon >/dev/null 2>&1; then
+          for attempt in 1 2 3; do
+            if curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to install MoonBit CLI after 3 attempts." >&2
+              exit 1
+            fi
+            sleep "$((attempt * 3))"
+          done
+        fi
+
+        if ! command -v z3 >/dev/null 2>&1; then
+          if command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq z3
+          else
+            Z3_URL="https://github.com/Z3Prover/z3/releases/download/z3-4.13.4/z3-4.13.4-x64-glibc-2.35.zip"
+            TMPD=$(mktemp -d)
+            trap 'rm -rf "$TMPD"' EXIT
+            curl -fsSL "$Z3_URL" -o "$TMPD/z3.zip"
+            python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$TMPD/z3.zip" "$TMPD"
+            Z3_BIN=$(find "$TMPD" -type f -name z3 -path '*/bin/z3' | head -n1)
+            cp "$Z3_BIN" "$HOME/.local/bin/z3"
+            chmod +x "$HOME/.local/bin/z3"
+          fi
+        fi
+
+        echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        moon version
+        z3 --version

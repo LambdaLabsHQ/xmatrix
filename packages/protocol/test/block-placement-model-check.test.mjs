@@ -12,8 +12,8 @@ import {
 } from "../dist/index.js";
 
 /**
- * Executable bounded state-space model checker for xMatrix's unified living-document
- * block ordering protocol (`docs/formal/block-ordering.tla`).
+ * Executable model checker for xMatrix's unified living-document block ordering
+ * protocol (core invariants proved by Z3 in `packages/core-mbt/mbt/block_placement.mbt`).
  *
  * Exhaustively explores reachable 1-level document topologies and multi-step
  * stream -> commit / edit / insert / move / attention-shift transitions against

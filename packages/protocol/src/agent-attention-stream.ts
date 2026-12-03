@@ -12,6 +12,12 @@
  */
 
 import {
+  attentionClassifyLocusDiff,
+  attentionDecideFocus,
+  attentionDecideRest,
+  attentionLeaveKeepsPrev,
+} from "@xmatrix/core-mbt";
+import {
   dedupStream,
   flatMapStream,
   pairwiseStream,
@@ -21,7 +27,6 @@ import {
   type StreamEmit,
 } from "./stream-pipe.js";
 import {
-  isActiveWorkingPresenceVerb,
   type WorkingPresenceActor,
   type WorkingPresenceRecord,
   type WorkingPresenceVerb,
@@ -89,8 +94,6 @@ interface AgentLocusStep {
 
 const INITIAL_STEP: AgentLocusStep = Object.freeze({ locus: null, at: 0 });
 
-const BUSY_VERBS = new Set<string>(["writing", "editing", "tool", "waiting"]);
-
 function sameAttentionContainer(
   a: AttentionContainer | undefined,
   b: AttentionContainer | undefined,
@@ -137,28 +140,6 @@ export function locusToWorkingPresenceRecord(locus: AttentionLocus): WorkingPres
   };
 }
 
-function resolveContinuousSince(
-  prev: AttentionLocus | null,
-  nextContainer: AttentionContainer,
-  nextVerb: WorkingPresenceVerb,
-  explicitSince: number | undefined,
-  at: number,
-): number {
-  if (explicitSince !== undefined) return explicitSince;
-  if (
-    !prev ||
-    !sameAttentionContainer(prev.container, nextContainer) ||
-    !isActiveWorkingPresenceVerb(prev.verb) ||
-    !isActiveWorkingPresenceVerb(nextVerb)
-  ) {
-    return at;
-  }
-  if ((prev.verb === "waiting") !== (nextVerb === "waiting")) {
-    return at;
-  }
-  return prev.since;
-}
-
 function mergeActor(
   incoming: WorkingPresenceActor | undefined,
   previous: WorkingPresenceActor | undefined,
@@ -174,70 +155,76 @@ function mergeActor(
 
 /**
  * Pure fold step computing the single authoritative `AttentionLocus | null` for
- * one Agent Instance from its previous locus and next observation.
+ * one Agent Instance via the Z3-proved `@xmatrix/core-mbt` attention algebra.
  */
 function reduceAgentLocus(
   prev: AttentionLocus | null,
   input: AgentAttentionInput,
 ): AttentionLocus | null {
   if (input.kind === "leave") {
-    if (input.container && prev && !sameAttentionContainer(prev.container, input.container)) {
-      return prev;
-    }
-    return null;
+    const sameContainer = sameAttentionContainer(prev?.container, input.container);
+    return attentionLeaveKeepsPrev(prev !== null, input.container !== undefined, sameContainer) ? prev : null;
   }
 
   if (input.kind === "rest") {
-    if (input.container && prev && !sameAttentionContainer(prev.container, input.container)) {
-      return prev;
-    }
+    const sameInputContainer = sameAttentionContainer(prev?.container, input.container);
     const container = input.container ?? prev?.container;
     const actor = mergeActor(input.actor, prev?.actor);
-    const sameTarget = prev && container ? sameAttentionContainer(prev.container, container) : false;
+    const sameTarget = sameAttentionContainer(prev?.container, container);
     const blockId = input.blockId ?? (sameTarget ? prev?.blockId : undefined);
-    if (!actor || !container || !blockId) return null;
+    const decision = attentionDecideRest({
+      hasPrev: prev !== null,
+      hasInputContainer: input.container !== undefined,
+      sameContainer: sameInputContainer,
+      hasResolvedActor: actor !== undefined,
+      hasResolvedContainer: container !== undefined,
+      hasResolvedBlock: blockId !== undefined,
+    });
+    if (decision === "keep_prev") return prev;
+    if (decision === "clear") return null;
     return {
-      actor,
-      container,
-      blockId,
+      actor: actor!,
+      container: container!,
+      blockId: blockId!,
       verb: "idle",
       since: input.at,
     };
   }
 
   const sameTarget = prev !== null && sameAttentionContainer(prev.container, input.container);
-  if (
-    input.softRead &&
-    input.verb === "reading" &&
-    sameTarget &&
-    prev.blockId === input.blockId &&
-    BUSY_VERBS.has(prev.verb)
-  ) {
-    return prev;
-  }
-
   const actor = mergeActor(input.actor, prev?.actor) ?? input.actor;
   const blockId = input.blockId ?? (sameTarget ? prev.blockId : undefined) ?? input.fallbackBlockId;
-  if (!isActiveWorkingPresenceVerb(input.verb)) {
-    if (!blockId) return null;
+  const decision = attentionDecideFocus({
+    hasPrev: prev !== null,
+    sameContainer: sameTarget,
+    sameBlock: prev !== null && prev.blockId === input.blockId,
+    prevVerb: prev?.verb ?? "idle",
+    prevSince: prev?.since ?? 0,
+    nextVerb: input.verb,
+    softRead: Boolean(input.softRead),
+    hasResolvedBlock: blockId !== undefined,
+    explicitSince: input.explicitSince,
+    at: input.at,
+  });
+  if (decision.action === "keep_prev") return prev;
+  if (decision.action === "clear") return null;
+  if (decision.action === "emit_idle") {
     return {
       actor,
       container: input.container,
-      blockId,
+      blockId: blockId!,
       verb: "idle",
-      since: input.explicitSince ?? input.at,
+      since: decision.since,
     };
   }
-
-  const since = resolveContinuousSince(prev, input.container, input.verb, input.explicitSince, input.at);
   return {
     actor,
     container: input.container,
     ...(blockId ? { blockId } : {}),
     verb: input.verb,
     ...(input.object ? { object: input.object } : {}),
-    ...(input.verb === "waiting" && input.waitingOn ? { waitingOn: input.waitingOn } : {}),
-    since,
+    ...(decision.keepWaitingOn && input.waitingOn ? { waitingOn: input.waitingOn } : {}),
+    since: decision.since,
   };
 }
 
@@ -255,24 +242,29 @@ function diffAgentLocusStep(
   const [prevStep, nextStep] = pair;
   const prev = prevStep.locus;
   const next = nextStep.locus;
-  if (prev === null && next === null) return [];
-  if (prev !== null && next === null) {
+  const diff = attentionClassifyLocusDiff(
+    prev !== null,
+    next !== null,
+    sameAttentionContainer(prev?.container, next?.container),
+  );
+  if (diff === "noop") return [];
+  if (diff === "evict_prev") {
     return [
       {
-        container: prev.container,
-        record: { actor: prev.actor, verb: "idle", since: nextStep.at },
+        container: prev!.container,
+        record: { actor: prev!.actor, verb: "idle", since: nextStep.at },
       },
     ];
   }
-  if (prev !== null && next !== null && !sameAttentionContainer(prev.container, next.container)) {
+  if (diff === "evict_and_focus") {
     return [
       {
-        container: prev.container,
-        record: { actor: prev.actor, verb: "idle", since: nextStep.at },
+        container: prev!.container,
+        record: { actor: prev!.actor, verb: "idle", since: nextStep.at },
       },
       {
-        container: next.container,
-        record: locusToWorkingPresenceRecord(next),
+        container: next!.container,
+        record: locusToWorkingPresenceRecord(next!),
       },
     ];
   }

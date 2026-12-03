@@ -1,3 +1,4 @@
+import { historyShouldRetainWindow } from "@xmatrix/core-mbt";
 import type { ChannelMessage } from "@xmatrix/protocol";
 import { sameValue } from "../../lib/same-value";
 import { compactChannelHistoryWindow, filterHistoryForChannel, mergeChannelHistory, sortChannelHistory } from "./channel-history";
@@ -25,8 +26,14 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
   /** Older windows past the limits leave; the pinned one stays whole. */
   const compact = () => {
     const at = now();
-    const kept = [...windows].filter(([id, window]) => id === pinned ||
-      (window.messages.length > 0 && at - window.cachedAt <= limits.maxAgeMs))
+    const kept = [...windows].filter(([id, window]) =>
+      historyShouldRetainWindow({
+        isPinned: id === pinned,
+        msgCount: window.messages.length,
+        now: at,
+        cachedAt: window.cachedAt,
+        maxAgeMs: limits.maxAgeMs,
+      }))
       .sort(([leftId, left], [rightId, right]) =>
         Number(rightId === pinned) - Number(leftId === pinned) || right.cachedAt - left.cachedAt)
       .slice(0, limits.maxChannels)

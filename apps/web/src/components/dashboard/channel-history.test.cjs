@@ -201,6 +201,8 @@ test("an edited system note replaces the held text live, keeps what accrued, and
     "a note not held is read with its window");
   assert.equal(editedHistoryMessage([{ ...note, recalledAt: "2026-11-24T14:04:00.000Z" }],
     update(3, "2026-11-24T14:03:00.000Z")), undefined, "a recalled message stays recalled");
+  assert.equal(editedHistoryMessage([third], update(4, "not-a-valid-timestamp")), undefined,
+    "a malformed/NaN editedAt never overwrites a valid held edit");
 });
 
 test("a recall is final: a page read before it reached the Hub does not bring the message back", () => {

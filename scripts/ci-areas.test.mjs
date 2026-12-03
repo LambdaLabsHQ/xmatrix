@@ -30,6 +30,8 @@ test("web changes select unit, build, and browser partitions for CI", () => {
 
 test("shared database and protocol source, manifests, and tests run every dependent Node partition", () => {
   for (const file of [
+    "packages/core-mbt/mbt/attention.mbt",
+    "packages/core-mbt/generated/core.js",
     "packages\\protocol\\src\\index.ts",
     "packages/protocol/package.json",
     "packages/protocol/test/agent-mention.test.mjs",

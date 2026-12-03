@@ -342,6 +342,13 @@ const nodeSetupStages = [
 ];
 const nodeTestLanes = [
   {
+    label: "Verify MoonBit core (check, test, Z3 moon prove, zero-drift ESM)",
+    command: process.execPath,
+    args: ["scripts/verify-moonbit.mjs", "--check"],
+    parallelGroup: nodeTestParallelGroup,
+    parallelLane: "moonbit-prove",
+  },
+  {
     label: "Test protocol",
     command: pnpm,
     args: turboArgs(["test"], "@xmatrix/protocol"),

@@ -204,6 +204,8 @@
     "**/coverage/**",
     "**/pnpm-lock.yaml",
     "packages/hub/src/vendor/norn/**",
+    "packages/core-mbt/generated/**",
+    "packages/core-mbt/mbt/_build/**",
     "apps/chrome-extension/snapshot/playwright/**",
     "apps/android/app/src/main/assets/xmatrix-web/**",
     "packages/db/migrations/**",
