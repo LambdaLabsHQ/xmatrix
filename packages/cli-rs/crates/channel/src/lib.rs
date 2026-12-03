@@ -2048,6 +2048,14 @@ pub async fn load_full_channel_history(
     load_channel_history_bounded(hub_url, token, channel_id, None, false).await
 }
 
+/// Bounded tail reads within one Hub page bypass the daemon's full-channel
+/// history cache: the cache always fetches 200 rows and walks the whole channel
+/// on any `contentRevision` change, which turns `--limit 10` into a multi-megabyte
+/// full read on active channels.
+fn should_use_daemon_history_cache(limit: Option<usize>) -> bool {
+    limit.is_none_or(|max_total| max_total > CHANNEL_HISTORY_PAGE_SIZE)
+}
+
 async fn load_channel_history_bounded(
     hub_url: &str,
     token: &str,
@@ -2055,11 +2063,12 @@ async fn load_channel_history_bounded(
     limit: Option<usize>,
     skip_work_activity: bool,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
-    // The machine daemon holds a shared validated history cache; when this
-    // process was spawned with request-broker access, one broker call replaces
-    // the whole walk. Any failure degrades to the direct walk below.
-    if let Some((mut messages, repairs, unreadable)) =
-        daemon_cached_channel_history(channel_id, token).await
+    // The machine daemon holds a shared validated full-history cache; use it
+    // only for unbounded or multi-page reads so small `--limit` reads stay
+    // bounded to a single Hub page. Any failure degrades to the direct walk below.
+    if should_use_daemon_history_cache(limit)
+        && let Some((mut messages, repairs, unreadable)) =
+            daemon_cached_channel_history(channel_id, token).await
     {
         report_repaired_history(hub_url, &repairs, unreadable).await;
         sort_channel_history(&mut messages);
@@ -4188,5 +4197,18 @@ mod tests {
 
         let ids: Vec<&str> = messages.iter().map(|m| m.message_id.as_str()).collect();
         assert_eq!(ids, vec!["m-1", "m-2"]);
+    }
+
+    #[test]
+    fn small_bounded_history_reads_bypass_daemon_full_channel_cache() {
+        assert!(!super::should_use_daemon_history_cache(Some(1)));
+        assert!(!super::should_use_daemon_history_cache(Some(50)));
+        assert!(!super::should_use_daemon_history_cache(Some(
+            super::CHANNEL_HISTORY_PAGE_SIZE
+        )));
+        assert!(super::should_use_daemon_history_cache(Some(
+            super::CHANNEL_HISTORY_PAGE_SIZE + 1
+        )));
+        assert!(super::should_use_daemon_history_cache(None));
     }
 }
