@@ -138,3 +138,20 @@ test("pasting a clipboard image via DataTransfer.items (with empty files) upload
     attachments: [expect.objectContaining({ name: "clipboard-shot.png" })],
   })]);
 });
+
+test("attaching a video in LiveBlockEditor renders an inline WYSIWYG video player preview and sends it", async ({ page }) => {
+  const composer = await openComposer(page);
+  await composer.click();
+  await page.keyboard.type("Demo clip");
+  const input = page.locator('input[type="file"]').first();
+  await input.setInputFiles({ name: "demo.mp4", mimeType: "video/mp4", buffer: Buffer.from("00000018667479706d703432", "hex") });
+  const preview = page.getByTestId("live-block-video-preview");
+  await expect(preview).toBeVisible();
+  await expect(preview.locator("video")).toHaveAttribute("src", /^blob:/u);
+  await expect(preview).toContainText("demo.mp4");
+  await page.getByTestId("live-block-send-button").click();
+  await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
+    body: "Demo clip",
+    attachments: [expect.objectContaining({ name: "demo.mp4", mimeType: "video/mp4" })],
+  })]);
+});

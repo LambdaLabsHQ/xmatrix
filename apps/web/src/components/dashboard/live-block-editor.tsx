@@ -11,7 +11,7 @@ import type {
   SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import { ArrowUp, Paperclip, X } from "lucide-react";
+import { ArrowUp, ImagePlus, Paperclip, X } from "lucide-react";
 import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -29,8 +29,10 @@ import {
   yUndoPlugin,
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
+import { actionClass } from "@/components/ui/action-tone";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useAuth } from "@/lib/auth-context";
+import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
@@ -48,6 +50,8 @@ import {
   createChannelBlockLocalUndoManager,
 } from "./channel-block-yjs-client";
 import { extractTransferFiles } from "./composer-attachment-drop";
+import { ComposerAttachmentPanel } from "./composer-attachment-panel";
+import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { useComposerCompletion } from "./composer-completion";
 import {
   buildMentionSpanDecorations,
@@ -436,6 +440,27 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [uploadingCount, setUploadingCount] = useState(0);
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [attachOwnerId] = useState(() => `live-block-attach:${crypto.randomUUID()}`);
+
+  const pickNativeAttachment = (source: NativeAttachmentPickerSource) => {
+    setAttachMenuOpen(false);
+    openNativeAttachmentPanel({
+      source,
+      multiple: true,
+      origin: { ownerId: attachOwnerId, draftRevision: 0, scope: props.draftId },
+      deliver: (files) => {
+        if (files && files.length > 0) uploadFilesRef.current(Array.from(files));
+      },
+    });
+  };
+  const handleAttachButtonClick = () => {
+    if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
+      setAttachMenuOpen((open) => !open);
+      return;
+    }
+    fileInputRef.current?.click();
+  };
 
   const syncCaretRect = () => {
     const next = readCaretViewportRect(viewRef.current, hostRef.current);
@@ -1555,35 +1580,82 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         entry.face ? createPortal(<MentionChipFace of={entry.face} />, entry.element, entry.key) : null
       ))}
       {attachedFiles.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="live-block-attachments">
+        <div className="mt-2.5 flex flex-wrap items-start gap-2.5" data-testid="live-block-attachments">
           {attachedFiles.map((file) => {
-            const isImage = file.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|avif)$/iu.test(file.name || "");
-            const previewUrl = isImage && typeof file.url === "string" && file.url ? file.url : null;
+            const isVideo = file.kind === "video"
+              || file.mimeType?.startsWith("video/")
+              || /\.(mp4|webm|mov|m4v|ogv|mkv|avi|mpe?g)$/iu.test(file.name || "");
+            const isImage = !isVideo && (
+              file.kind === "image"
+              || file.mimeType?.startsWith("image/")
+              || /\.(png|jpe?g|gif|webp|avif)$/iu.test(file.name || "")
+            );
+            const mediaUrl = typeof file.url === "string" && file.url ? file.url : null;
+            const removeButton = (
+              <button
+                type="button"
+                aria-label={`Remove ${file.name || "attachment"}`}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
+                className={cn(
+                  "inline-flex items-center justify-center rounded-full transition-colors",
+                  (isVideo || isImage) && mediaUrl
+                    ? "absolute right-1.5 top-1.5 z-10 size-6 bg-black/65 text-white hover:bg-black/85"
+                    : "ml-0.5 size-4 hover:bg-foreground/10",
+                )}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            );
+            if (isVideo && mediaUrl) {
+              return (
+                <figure
+                  key={file.id}
+                  data-testid="live-block-video-preview"
+                  className="relative w-full max-w-md overflow-hidden rounded-xl border border-border/60 bg-muted/40"
+                >
+                  {removeButton}
+                  <video
+                    src={mediaUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="block max-h-64 w-full bg-black/90 object-contain"
+                  />
+                  <figcaption className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-muted-foreground">
+                    <span className="min-w-0 flex-1 truncate">{file.name || "video"}</span>
+                  </figcaption>
+                </figure>
+              );
+            }
+            if (isImage && mediaUrl) {
+              return (
+                <figure
+                  key={file.id}
+                  data-testid="live-block-image-preview"
+                  className="relative max-w-[16rem] overflow-hidden rounded-xl border border-border/60 bg-muted/40"
+                >
+                  {removeButton}
+                  {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview for a freshly attached image. */}
+                  <img
+                    src={mediaUrl}
+                    alt={file.name || "image"}
+                    className="block max-h-48 w-full object-cover"
+                  />
+                  <figcaption className="truncate px-2 py-1 text-[11px] text-muted-foreground">
+                    {file.name || "image"}
+                  </figcaption>
+                </figure>
+              );
+            }
             return (
               <span
                 key={file.id}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2 py-1 text-xs text-foreground/85"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
               >
-                {previewUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element -- local object URL preview for a freshly pasted image.
-                  <img
-                    src={previewUrl}
-                    alt={file.name || "image"}
-                    className="size-8 shrink-0 rounded object-cover"
-                  />
-                ) : (
-                  <Paperclip className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-                )}
+                <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="max-w-[14rem] truncate">{file.name || "attachment"}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${file.name || "attachment"}`}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
-                  className="ml-0.5 inline-flex size-4 items-center justify-center rounded hover:bg-foreground/10"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
+                {removeButton}
               </span>
             );
           })}
@@ -1599,35 +1671,55 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           {commitError}
         </div>
       )}
-      {props.mode === "insert" && props.showInlineActions !== false && (
-        <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      {props.showInlineActions !== false && (props.mode === "insert" || Boolean(props.onUploadFile || props.onUploadImage)) && (
+        <div className="relative mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <div className="flex items-center gap-1">
             {(props.onUploadFile || props.onUploadImage) && (
               <button
                 type="button"
                 aria-label="Attach files"
-                title="Attach or paste images & files"
+                aria-expanded={attachMenuOpen ? true : undefined}
+                title="Attach photo, video, or file"
+                data-testid="live-block-attach-button"
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+                onClick={handleAttachButtonClick}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/85 transition-colors hover:bg-muted hover:text-foreground"
               >
-                <Paperclip className="size-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Attach</span>
+                <ImagePlus className="size-4" aria-hidden="true" />
+                <span>Photo / Video</span>
               </button>
             )}
           </div>
-          {(!isEmptyDoc || attachedFiles.length > 0) && (
+          {((props.mode === "insert" && (!isEmptyDoc || attachedFiles.length > 0))
+            || (props.mode === "edit" && attachedFiles.length > 0)) && (
             <button
               type="button"
-              aria-label="Send"
+              aria-label={props.mode === "edit" ? "Save" : "Send"}
               data-testid="live-block-send-button"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => commitNowRef.current()}
-              className="inline-flex items-center gap-1 rounded-full bg-foreground px-2.5 py-0.5 text-[11px] font-medium text-background transition-opacity hover:opacity-90"
+              className={actionClass({ variant: "primary", size: "sm" }, "rounded-full")}
             >
-              <span>⌘↵</span>
-              <ArrowUp className="size-3" aria-hidden="true" />
+              {props.mode === "edit" ? (
+                <span>Save</span>
+              ) : (
+                <>
+                  <span className="hidden sm:inline">⌘↵</span>
+                  <ArrowUp className="size-3.5" aria-hidden="true" />
+                </>
+              )}
             </button>
+          )}
+          {attachMenuOpen && (
+            <div className="absolute left-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-2rem)]">
+              <PaperPopover className="overflow-hidden">
+                <ComposerAttachmentPanel
+                  id={`${attachOwnerId}:menu`}
+                  active={-1}
+                  onSelect={pickNativeAttachment}
+                />
+              </PaperPopover>
+            </div>
           )}
         </div>
       )}
