@@ -15,7 +15,7 @@ import type { Env } from "./types";
 
 const CHANNEL_BLOCK_TICKET_TTL_MS = 60_000;
 const CHANNEL_BLOCK_MAX_CONNECTIONS = 64;
-const CHANNEL_BLOCK_IDLE_COMMIT_MS = 5_000;
+export const CHANNEL_BLOCK_IDLE_COMMIT_MS = 15_000;
 const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
 const STORAGE_STATE_KEY = "channelBlockState";
 
@@ -190,11 +190,21 @@ export class ChannelBlockDoHost {
     return this.session;
   }
 
-  private async scheduleIdleCommit(): Promise<void> {
+  private async scheduleIdleCommit(options?: { readonly reset?: boolean }): Promise<void> {
     const at = Date.now() + CHANNEL_BLOCK_IDLE_COMMIT_MS;
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > at) {
+    if (options?.reset) {
       await this.ctx.storage.setAlarm(at);
+      return;
+    }
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null) {
+      await this.ctx.storage.setAlarm(at);
+    }
+  }
+
+  private async clearIdleCommit(): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) !== null) {
+      await this.ctx.storage.deleteAlarm();
     }
   }
 
@@ -266,7 +276,11 @@ export class ChannelBlockDoHost {
         authorLabel: body.authorLabel || "external",
         ...(typeof body.authorId === "string" && body.authorId ? { authorId: body.authorId } : {}),
       });
-      if (session.hasPendingEdits) await this.scheduleIdleCommit();
+      if (session.hasPendingEdits) {
+        await this.scheduleIdleCommit({ reset: true });
+      } else {
+        await this.clearIdleCommit();
+      }
       return Response.json(outcome);
     }
 
@@ -344,6 +358,7 @@ export class ChannelBlockDoHost {
     this.bind(attachment.channelId, attachment.blockId);
     const session = await this.ready(attachment.principal);
     if (!session) return;
+    const editEpochBefore = session.currentEditEpoch;
     try {
       await session.receive(attachment.connectionId, new Uint8Array(message));
     } catch {
@@ -351,7 +366,9 @@ export class ChannelBlockDoHost {
       return;
     }
     if (session.hasPendingEdits) {
-      await this.scheduleIdleCommit();
+      await this.scheduleIdleCommit({ reset: session.currentEditEpoch !== editEpochBefore });
+    } else {
+      await this.clearIdleCommit();
     }
   }
 
