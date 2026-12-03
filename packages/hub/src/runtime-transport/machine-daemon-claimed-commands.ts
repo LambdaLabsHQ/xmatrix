@@ -151,7 +151,7 @@ function claimedCommand(value: unknown, capabilities: readonly string[]): Machin
   if (type === "machine_codex_voice") {
     const request = parseCodexVoiceRequest(payload);
     if (request.requestId !== requestId ||
-        Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "initialItems", "role", "text", "relayLease"].includes(key))) {
+        Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "initialItems", "role", "text", "afterSeq", "waitMs", "relayLease"].includes(key))) {
       throw new Error("PostgreSQL returned an invalid Codex voice command");
     }
     return { type, ...request };

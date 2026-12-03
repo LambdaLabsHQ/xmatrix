@@ -17,14 +17,23 @@ export const CODEX_VOICE_CLAIM_TTL_MS = 45_000;
 export const CODEX_VOICE_TIMEOUT_MS = 25_000;
 export const CODEX_VOICE_SETTLE_MS = CODEX_VOICE_CLAIM_TTL_MS + CODEX_VOICE_TIMEOUT_MS + 30_000;
 
-export const CODEX_VOICE_ACTIONS = ["start", "append_context", "stop"] as const;
+export const CODEX_VOICE_ACTIONS = ["start", "append_context", "poll_events", "stop"] as const;
 export type CodexVoiceAction = (typeof CODEX_VOICE_ACTIONS)[number];
 
 export const CODEX_VOICE_ROLES = ["user", "developer", "assistant"] as const;
 export type CodexVoiceRole = (typeof CODEX_VOICE_ROLES)[number];
 
-export const CODEX_VOICE_RESULT_STATUSES = ["ready", "sent", "stopped", "failed"] as const;
+export const CODEX_VOICE_RESULT_STATUSES = ["ready", "sent", "events", "stopped", "failed"] as const;
 export type CodexVoiceResultStatus = (typeof CODEX_VOICE_RESULT_STATUSES)[number];
+
+export const CODEX_VOICE_EVENT_KINDS = [
+  "user_done",
+  "assistant_done",
+  "delegation",
+  "error",
+  "closed",
+] as const;
+export type CodexVoiceEventKind = (typeof CODEX_VOICE_EVENT_KINDS)[number];
 
 export const CODEX_VOICE_UNAVAILABLE_REASONS = [
   "no_codex_machine",
@@ -44,6 +53,15 @@ const MAX_INITIAL_ITEM_TEXT_CHARS = 2_048;
 const MAX_CONTEXT_TEXT_CHARS = 4_096;
 const MAX_ID_CHARS = 128;
 const MAX_ERROR_CHARS = 1_024;
+const MAX_POLL_WAIT_MS = 12_000;
+const MAX_EVENTS_PER_POLL = 32;
+
+export interface CodexVoiceEvent {
+  seq: number;
+  kind: CodexVoiceEventKind;
+  text: string;
+  itemId?: string;
+}
 
 export interface CodexVoiceInitialItem {
   role: CodexVoiceRole;
@@ -68,6 +86,14 @@ export interface CodexVoiceAppendContextRequest {
   text: string;
 }
 
+export interface CodexVoicePollEventsRequest {
+  requestId: string;
+  sessionId: string;
+  action: "poll_events";
+  afterSeq: number;
+  waitMs?: number;
+}
+
 export interface CodexVoiceStopRequest {
   requestId: string;
   sessionId: string;
@@ -77,6 +103,7 @@ export interface CodexVoiceStopRequest {
 export type CodexVoiceRequest =
   | CodexVoiceStartRequest
   | CodexVoiceAppendContextRequest
+  | CodexVoicePollEventsRequest
   | CodexVoiceStopRequest;
 
 export interface CodexVoiceResult {
@@ -86,12 +113,14 @@ export interface CodexVoiceResult {
   sdpAnswer?: string;
   threadId?: string;
   realtimeSessionId?: string;
+  events?: CodexVoiceEvent[];
+  nextSeq?: number;
   error?: string;
 }
 
 export interface CodexVoiceActionStatus {
   controlId: string;
-  status: "queued" | "running" | "ready" | "sent" | "stopped" | "failed" | "expired";
+  status: "queued" | "running" | "ready" | "sent" | "events" | "stopped" | "failed" | "expired";
   requestedAt?: string;
   completedAt?: string;
   sessionId?: string;
@@ -99,6 +128,8 @@ export interface CodexVoiceActionStatus {
   sdpAnswer?: string;
   threadId?: string;
   realtimeSessionId?: string;
+  events?: CodexVoiceEvent[];
+  nextSeq?: number;
   error?: string;
 }
 
@@ -141,6 +172,38 @@ function parseInitialItems(value: unknown): CodexVoiceInitialItem[] | undefined 
     return {
       role: parseRole(item.role),
       text: boundedNonEmptyString(item.text, MAX_INITIAL_ITEM_TEXT_CHARS, "initial item text"),
+    };
+  });
+}
+
+function parseNonNegativeInt(value: unknown, max: number, label: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
+    throw new Error(`Invalid Codex voice ${label}`);
+  }
+  return value;
+}
+
+function parseVoiceEvents(value: unknown): CodexVoiceEvent[] {
+  if (!Array.isArray(value) || value.length > MAX_EVENTS_PER_POLL) {
+    throw new Error("Invalid Codex voice events");
+  }
+  return value.map((entry) => {
+    const item = record(entry);
+    if (!item) throw new Error("Invalid Codex voice event");
+    const kind = item.kind;
+    if (typeof kind !== "string" || !(CODEX_VOICE_EVENT_KINDS as readonly string[]).includes(kind)) {
+      throw new Error("Invalid Codex voice event kind");
+    }
+    const seq = parseNonNegativeInt(item.seq, Number.MAX_SAFE_INTEGER, "event seq");
+    const text = boundedNonEmptyString(item.text, MAX_CONTEXT_TEXT_CHARS, "event text");
+    const itemId = item.itemId === undefined
+      ? undefined
+      : boundedNonEmptyString(item.itemId, MAX_ID_CHARS, "event itemId");
+    return {
+      seq,
+      kind: kind as CodexVoiceEventKind,
+      text,
+      ...(itemId !== undefined ? { itemId } : {}),
     };
   });
 }
@@ -189,6 +252,19 @@ export function parseCodexVoiceRequest(value: unknown): CodexVoiceRequest {
       text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "text"),
     };
   }
+  if (action === "poll_events") {
+    const afterSeq = parseNonNegativeInt(input.afterSeq ?? 0, Number.MAX_SAFE_INTEGER, "afterSeq");
+    const waitMs = input.waitMs === undefined
+      ? undefined
+      : parseNonNegativeInt(input.waitMs, MAX_POLL_WAIT_MS, "waitMs");
+    return {
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      action: "poll_events",
+      afterSeq,
+      ...(waitMs !== undefined ? { waitMs } : {}),
+    };
+  }
   if (action === "stop") {
     return {
       requestId: input.requestId,
@@ -227,6 +303,10 @@ export function parseCodexVoiceResult(
   const realtimeSessionId = input.realtimeSessionId === undefined
     ? undefined
     : boundedNonEmptyString(input.realtimeSessionId, MAX_ID_CHARS, "realtimeSessionId");
+  const events = input.events === undefined ? undefined : parseVoiceEvents(input.events);
+  const nextSeq = input.nextSeq === undefined
+    ? undefined
+    : parseNonNegativeInt(input.nextSeq, Number.MAX_SAFE_INTEGER, "nextSeq");
   const error = input.error === undefined
     ? undefined
     : boundedNonEmptyString(input.error, MAX_ERROR_CHARS, "error");
@@ -235,6 +315,9 @@ export function parseCodexVoiceResult(
   }
   if (status === "sent" && action !== "append_context") {
     throw new Error("Sent Codex voice result requires append_context action");
+  }
+  if (status === "events" && (action !== "poll_events" || events === undefined || nextSeq === undefined)) {
+    throw new Error("Events Codex voice result requires poll_events action, events, and nextSeq");
   }
   if (status === "stopped" && action !== "stop") {
     throw new Error("Stopped Codex voice result requires stop action");
@@ -249,6 +332,8 @@ export function parseCodexVoiceResult(
     ...(sdpAnswer !== undefined ? { sdpAnswer } : {}),
     ...(threadId !== undefined ? { threadId } : {}),
     ...(realtimeSessionId !== undefined ? { realtimeSessionId } : {}),
+    ...(events !== undefined ? { events } : {}),
+    ...(nextSeq !== undefined ? { nextSeq } : {}),
     ...(error !== undefined ? { error } : {}),
   };
 }

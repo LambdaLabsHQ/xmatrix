@@ -146,10 +146,12 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       heldDocumentTop: number;
       heldRootTop: number;
     } | null = null;
+    const USER_SCROLL_TAIL_MS = 200;
     let userInputUntil = -1;
     let pointerHeld = false;
+    let touchHeld = false;
 
-    const isUserScrolling = (now: number) => pointerHeld || now < userInputUntil;
+    const isUserScrolling = (now: number) => pointerHeld || touchHeld || now < userInputUntil;
 
     const captureCurrent = () => {
       const captured = captureReadingAnchor(root);
@@ -193,7 +195,10 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (SCROLLING_MOVES_NO_ROWS && isUserScrolling(now)) return;
       const sample = inspectAnchor();
       if (!sample || !state) return;
-      if (isUserScrolling(now) && sample.scrollMoved && !sample.layoutShiftedAbove) {
+      // Pure scroll movement (iOS momentum after finger lift, trackpad glide,
+      // or programmatic voice scrollTo) never shifted layout above the anchor;
+      // follow it instead of snapping scrollTop back.
+      if (sample.scrollMoved && !sample.layoutShiftedAbove) {
         captureCurrent();
         return;
       }
@@ -217,8 +222,13 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (!sample || !state) return;
       if (!sample.scrollMoved && Math.abs(sample.viewportTop - state.viewportTop) < 0.5) return;
       const now = performance.now();
-      if (isUserScrolling(now) && sample.scrollMoved && !sample.layoutShiftedAbove) {
-        userInputUntil = now + 140;
+      if (sample.scrollMoved && !sample.layoutShiftedAbove) {
+        if (isUserScrolling(now)) userInputUntil = now + USER_SCROLL_TAIL_MS;
+        captureCurrent();
+        return;
+      }
+      if (SCROLLING_MOVES_NO_ROWS && sample.scrollMoved && isUserScrolling(now)) {
+        userInputUntil = now + USER_SCROLL_TAIL_MS;
         captureCurrent();
         return;
       }
@@ -228,12 +238,20 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const onUserInput = (event: Event) => {
       if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
       if (event.type === "pointerdown") pointerHeld = true;
-      userInputUntil = performance.now() + 140;
+      if (event.type === "touchstart" || event.type === "touchmove") touchHeld = true;
+      userInputUntil = performance.now() + USER_SCROLL_TAIL_MS;
     };
     const onPointerRelease = () => {
       if (!pointerHeld) return;
       pointerHeld = false;
-      userInputUntil = performance.now() + 140;
+      userInputUntil = performance.now() + USER_SCROLL_TAIL_MS;
+    };
+    const onTouchRelease = (event: Event) => {
+      if (!touchHeld) return;
+      const touches = (event as TouchEvent).touches;
+      if (touches && touches.length > 0) return;
+      touchHeld = false;
+      userInputUntil = performance.now() + USER_SCROLL_TAIL_MS;
     };
 
     const initial = captureCurrent();
@@ -244,6 +262,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const ownerWindow = root.ownerDocument?.defaultView;
     ownerWindow?.addEventListener("pointerup", onPointerRelease, { passive: true });
     ownerWindow?.addEventListener("pointercancel", onPointerRelease, { passive: true });
+    ownerWindow?.addEventListener("touchend", onTouchRelease, { passive: true });
+    ownerWindow?.addEventListener("touchcancel", onTouchRelease, { passive: true });
 
     readingReconcileRef.current = compensate;
     readingReleaseRef.current = () => {
@@ -252,6 +272,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       for (const event of inputEvents) root.removeEventListener(event, onUserInput);
       ownerWindow?.removeEventListener("pointerup", onPointerRelease);
       ownerWindow?.removeEventListener("pointercancel", onPointerRelease);
+      ownerWindow?.removeEventListener("touchend", onTouchRelease);
+      ownerWindow?.removeEventListener("touchcancel", onTouchRelease);
     };
   }, [root]);
 

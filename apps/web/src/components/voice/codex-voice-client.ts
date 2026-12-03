@@ -190,6 +190,9 @@ export class CodexVoiceSession {
   private playbackBlockedNotified = false;
   private pendingUserText = "";
   private pendingAssistantText = "";
+  private sawDataChannelServerEvent = false;
+  private sidebandNextSeq = 0;
+  private readonly seenDelegationIds = new Set<string>();
   private muted = false;
   private closed = false;
   private readonly abortController = new AbortController();
@@ -322,6 +325,7 @@ export class CodexVoiceSession {
       }
 
       this.callbacks.onStateChange(this.muted ? "muted" : "live");
+      void this.runSidebandEventLoop();
     } catch (error) {
       if (this.closed) return;
       const message = userErrorMessage(error, "Couldn't start Codex Voice") ?? "Couldn't start Codex Voice";
@@ -375,6 +379,9 @@ export class CodexVoiceSession {
 
   private handleServerEvent(raw: unknown): void {
     const event = parseVoiceServerEvent(raw);
+    if (event.kind !== "ignore") {
+      this.sawDataChannelServerEvent = true;
+    }
     switch (event.kind) {
       case "user_delta":
         this.pendingUserText += event.text;
@@ -414,7 +421,7 @@ export class CodexVoiceSession {
         return;
       }
       case "delegation":
-        this.callbacks.onDelegation(event.itemId, event.text);
+        this.dispatchDelegation(event.itemId, event.text);
         return;
       case "error":
         if (this.pc && isPeerConnected(this.pc, this.dc)) {
@@ -433,12 +440,102 @@ export class CodexVoiceSession {
     }
   }
 
+  private dispatchDelegation(itemId: string, text: string): void {
+    const key = itemId || `text:${text}`;
+    if (this.seenDelegationIds.has(key)) return;
+    this.seenDelegationIds.add(key);
+    if (this.seenDelegationIds.size > 64) {
+      const oldest = this.seenDelegationIds.values().next().value;
+      if (oldest !== undefined) this.seenDelegationIds.delete(oldest);
+    }
+    this.callbacks.onDelegation(itemId, text);
+  }
+
+  /**
+   * OpenAI's Frameless Bidi v3 WebRTC calls deliver transcripts and client
+   * delegations (`handoff_request`) over `codex app-server`'s sideband
+   * WebSocket rather than the browser's `oai-events` DataChannel. Long-poll
+   * the daemon's bounded event buffer so voice scrolling and subtitles work
+   * reliably across desktop and mobile.
+   */
+  private async runSidebandEventLoop(): Promise<void> {
+    let consecutiveFailures = 0;
+    while (!this.closed && !this.abortController.signal.aborted) {
+      try {
+        const outcome = await runCodexVoiceAction(
+          this.spaceId,
+          this.token,
+          {
+            sessionId: this.sessionId,
+            machineId: this.machineId,
+            action: "poll_events",
+            afterSeq: this.sidebandNextSeq,
+            waitMs: 8_000,
+          },
+          this.abortController.signal,
+        );
+        if (this.closed || this.abortController.signal.aborted) return;
+
+        if (outcome.status === "events") {
+          consecutiveFailures = 0;
+          if (typeof outcome.nextSeq === "number" && outcome.nextSeq > this.sidebandNextSeq) {
+            this.sidebandNextSeq = outcome.nextSeq;
+          }
+          for (const ev of outcome.events ?? []) {
+            if (ev.seq > this.sidebandNextSeq) this.sidebandNextSeq = ev.seq;
+            if (ev.kind === "user_done") {
+              this.callbacks.onTranscript({
+                id: crypto.randomUUID(),
+                role: "user",
+                text: ev.text,
+                at: Date.now(),
+              });
+            } else if (ev.kind === "assistant_done") {
+              this.callbacks.onAssistantText(ev.text);
+            } else if (ev.kind === "delegation") {
+              this.dispatchDelegation(ev.itemId ?? `sideband-${ev.seq}`, ev.text);
+            } else if (ev.kind === "error") {
+              this.callbacks.onTranscript({
+                id: crypto.randomUUID(),
+                role: "system",
+                text: ev.text,
+                at: Date.now(),
+              });
+            } else if (ev.kind === "closed") {
+              return;
+            }
+          }
+          continue;
+        }
+
+        if (outcome.status === "failed") {
+          const msg = (outcome.error ?? "").toLowerCase();
+          // Older daemons do not implement `poll_events`; exit quietly without affecting audio.
+          if (
+            msg.includes("unsupported") ||
+            msg.includes("unknown") ||
+            msg.includes("no longer active") ||
+            msg.includes("closed")
+          ) {
+            return;
+          }
+        }
+        consecutiveFailures += 1;
+      } catch {
+        if (this.closed || this.abortController.signal.aborted) return;
+        consecutiveFailures += 1;
+      }
+      if (consecutiveFailures >= 5) return;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  }
+
   async appendContext(role: CodexVoiceRole, text: string): Promise<void> {
     if (this.closed) return;
     const chunks = chunkVoiceContextUtf8(text, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return;
 
-    if (this.dc && this.dc.readyState === "open") {
+    if (this.sawDataChannelServerEvent && this.dc && this.dc.readyState === "open") {
       try {
         for (const chunk of chunks) {
           this.dc.send(JSON.stringify({
@@ -466,21 +563,25 @@ export class CodexVoiceSession {
   }
 
   sendDelegationResult(delegationItemId: string, text: string): void {
-    if (this.closed || !this.dc || this.dc.readyState !== "open") return;
+    if (this.closed) return;
     const chunks = chunkVoiceContextUtf8(text, CODEX_VOICE_CONTEXT_MAX_BYTES);
     if (chunks.length === 0) return;
-    try {
-      for (const chunk of chunks) {
-        this.dc.send(JSON.stringify({
-          type: "delegation.context.append",
-          delegation_item_id: delegationItemId,
-          channel: "speakable",
-          content: [{ type: "input_text", text: chunk }],
-        }));
+    if (this.sawDataChannelServerEvent && this.dc && this.dc.readyState === "open") {
+      try {
+        for (const chunk of chunks) {
+          this.dc.send(JSON.stringify({
+            type: "delegation.context.append",
+            delegation_item_id: delegationItemId,
+            channel: "speakable",
+            content: [{ type: "input_text", text: chunk }],
+          }));
+        }
+        return;
+      } catch {
+        // Fall through to sideband update below.
       }
-    } catch {
-      // Ignore if data channel closed concurrently.
     }
+    void this.appendContext("developer", chunks.join("\n"));
   }
 
   setMuted(nextMuted: boolean): void {

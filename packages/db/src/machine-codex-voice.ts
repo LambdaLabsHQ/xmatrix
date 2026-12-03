@@ -42,6 +42,8 @@ export async function readCodexVoiceActionStatus(database: AuthorityDatabase, in
         ...(parsed.sdpAnswer !== undefined ? { sdpAnswer: parsed.sdpAnswer } : {}),
         ...(parsed.threadId !== undefined ? { threadId: parsed.threadId } : {}),
         ...(parsed.realtimeSessionId !== undefined ? { realtimeSessionId: parsed.realtimeSessionId } : {}),
+        ...(parsed.events !== undefined ? { events: parsed.events } : {}),
+        ...(parsed.nextSeq !== undefined ? { nextSeq: parsed.nextSeq } : {}),
         ...(parsed.error !== undefined ? { error: parsed.error } : {}),
       };
     },
