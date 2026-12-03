@@ -17,7 +17,7 @@ import {
   hasExactInstanceMention,
   stripCallerWorkTargetMetadata,
   WORK_TARGET_INSTANCE_KEY,
-  WORK_TARGET_NONE,
+  workTargetMetadataValue,
 } from "./runtime-transport/channel-message-frame";
 import { armAppResultRetention } from "./connectors/result-retention";
 import { recordCommandResult } from "./command-result";
@@ -115,25 +115,27 @@ async function broadcastMessageUpdateFrames(
   label: string,
   scope: Parameters<typeof postgresMessageLiveAudience>[2],
   wakeSubscriberInstanceIds?: readonly string[],
-  fallbackWakeOnZeroWork = false,
+  options?: { wakeAllLiveAgents?: boolean; fallbackWakeOnZeroWork?: boolean },
 ): Promise<string[]> {
   if (messages.length === 0) return [];
   try {
     const audience = await postgresMessageLiveAudience(env, channelId, scope);
     const woken = new Set<string>();
+    const wakeAll = options?.wakeAllLiveAgents === true;
     for (const raw of messages) {
       const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
         ...message } = raw;
       const delivery = await deliverChannelMessage(env, {
         ...message,
         deliveryKind: "update",
-        ...(wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
+        ...(wakeAll ? { wakeAllLiveAgents: true } : {}),
+        ...(!wakeAll && wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
           ? { wakeSubscriberInstanceIds }
           : {}),
       }, {
         recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
         instanceOwnerUserIds: audience.instanceOwnerUserIds,
-      }, undefined, { fallbackWakeOnZeroWork });
+      }, undefined, { fallbackWakeOnZeroWork: options?.fallbackWakeOnZeroWork === true });
       for (const id of delivery.wokenInstanceIds) woken.add(id);
     }
     return [...woken];
@@ -198,9 +200,14 @@ function selectIdlestLiveInstance<T extends IdlestInstanceSortable>(live: readon
   return sorted[0] ?? null;
 }
 
-function editAllowsIdlestLiveFallback(edited: Record<string, unknown>): boolean {
+function editWakesAllLiveAgents(
+  edited: Record<string, unknown>,
+  options?: { hasNewInstanceSummon?: boolean },
+): boolean {
   const body = typeof edited.body === "string" ? edited.body : "";
-  return !hasBroadcastMention(body) && !hasExactInstanceMention(body);
+  if (hasBroadcastMention(body)) return true;
+  if (hasExactInstanceMention(body)) return false;
+  return !options?.hasNewInstanceSummon;
 }
 
 /**
@@ -238,9 +245,8 @@ export function addedSummonTexts(previousBody: string, nextBody: string): string
  * 2. Any live Instance explicitly addressed via operational `@mention` in the edited body
  *    (if an offline or unknown `@name:N` is explicitly addressed instead, return `[]` rather than waking another peer);
  * 3. If the edit newly summons a new Instance (`@harness` / `@auto` / launch condition),
- *    return `[]` so the edit launches that new Instance instead of waking an unrelated peer;
- * 4. Else, if the edited block was originally authored by a live Agent, ONLY that Agent's live Instance;
- * 5. Else (Human block, offline/cross-channel Agent block, or any other editable block), wake the single idlest live Instance.
+ *    return `[]` so the edit launches that new Instance instead of waking unrelated peers;
+ * 4. Otherwise (any unmentioned Human edit on any editable block), wake every live Instance in the Channel.
  */
 export function selectEditNotifyInstanceIds(
   edited: Record<string, unknown>,
@@ -266,27 +272,7 @@ export function selectEditNotifyInstanceIds(
   if (options?.hasNewInstanceSummon) {
     return [];
   }
-  const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
-    ? edited.from as Record<string, unknown>
-    : undefined;
-  if (from?.kind === "agent") {
-    const authorInstanceId = typeof from.instanceId === "string" ? from.instanceId.trim() : "";
-    if (authorInstanceId && live.some((record) => record.id === authorInstanceId)) {
-      return [authorInstanceId];
-    }
-    const authorAgentId = typeof from.agentId === "string" ? from.agentId.trim() : "";
-    const authorLabel = typeof from.label === "string" ? from.label.trim() : "";
-    const authorAgentName = typeof from.agentName === "string" ? from.agentName.trim() : "";
-    if (authorAgentId && (authorLabel || authorAgentName)) {
-      const authorMatches = live.filter((record) =>
-        (authorLabel !== "" && record.label === authorLabel) ||
-        (authorAgentName !== "" && record.agentName === authorAgentName),
-      ).map((record) => record.id);
-      if (authorMatches.length === 1) return authorMatches;
-    }
-  }
-  const idlest = selectIdlestLiveInstance(live);
-  return idlest ? [idlest.id] : [];
+  return Array.from(new Set(live.map((record) => record.id)));
 }
 
 async function resolveEditNotifyInstanceIds(
@@ -355,12 +341,13 @@ export async function channelMessageCommand(
         ? addedSummonTexts(prevBody, editedBody)
         : [];
       const hasNewInstanceSummon = newSummons.length > 0 || Boolean(input.notifyAgents === true && actorUserId && input.invocationSelections !== undefined);
-      const wakeTargetIds = input.notifyAgents === true
+      const wakeAllOnEdit = input.notifyAgents === true && editWakesAllLiveAgents(edited, { hasNewInstanceSummon });
+      const wakeTargetIds = input.notifyAgents === true && !wakeAllOnEdit
         ? await resolveEditNotifyInstanceIds(env, channelId, edited, scope, { hasNewInstanceSummon })
         : [];
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [edited], "Message edit", scope, wakeTargetIds,
-        input.notifyAgents === true && !hasNewInstanceSummon && editAllowsIdlestLiveFallback(edited),
+        { wakeAllLiveAgents: wakeAllOnEdit },
       );
       if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
         const hadPriorSummons = summonMentions(prevBody).length > 0;
@@ -799,7 +786,7 @@ const committedWorkTargets = new WeakMap<object, CommittedMessageWorkTarget>();
 function isCommittedWorkTarget(value: unknown): value is CommittedMessageWorkTarget {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  if (record.mode === "none") return record.targetInstanceId === null;
+  if (record.mode === "none" || record.mode === "all_live") return record.targetInstanceId === null;
   return (record.mode === "live" || record.mode === "resting") &&
     typeof record.targetInstanceId === "string" && record.targetInstanceId.length > 0;
 }
@@ -919,7 +906,7 @@ export async function deliverChannelMessage(
   const stampedMetadata = routing.workTarget
     ? {
         ...sanitizedMetadata,
-        [WORK_TARGET_INSTANCE_KEY]: routing.workTarget.targetInstanceId ?? WORK_TARGET_NONE,
+        [WORK_TARGET_INSTANCE_KEY]: workTargetMetadataValue(routing.workTarget),
       }
     : sanitizedMetadata;
   const deliveredPayload = (() => {
@@ -936,7 +923,9 @@ export async function deliverChannelMessage(
     connected: new Map<string, LiveConnectedCandidate>(),
   };
   const isUpdate = payload.deliveryKind === "update";
-  const collectWoken = Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0;
+  const collectWoken =
+    payload.wakeAllLiveAgents === true ||
+    (Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0);
   const allowFallbackWake = isUpdate
     ? options?.fallbackWakeOnZeroWork === true
     : routing.workTarget?.mode === "live";

@@ -406,16 +406,16 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
       { body: "Clarified requirement without mention", from: { kind: "agent", instanceId: "inst-1" } },
       instances,
     ),
-    ["inst-1"],
-    "editing an Agent block with notifyAgents: true wakes only that live Agent author",
+    ["inst-1", "inst-2", "inst-4"],
+    "editing an Agent block with notifyAgents: true and no @mention wakes all live Agents",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
       { body: "Human block tweaked without mention", from: { kind: "user", userId: "user-daniel" } },
       instances,
     ),
-    ["inst-2"],
-    "editing a Human block without @mention wakes the single idlest (longest-idle non-busy) live Agent",
+    ["inst-1", "inst-2", "inst-4"],
+    "editing a Human block without @mention wakes all live Agents",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
@@ -425,8 +425,8 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
         { id: "inst-b2", agentName: "codex", channelInstanceId: "2", label: "codex:2", status: "busy", lastSeenAt: "2026-12-02T21:30:00.000Z" },
       ],
     ),
-    ["inst-b2"],
-    "when every live Agent is busy, falls back to the single least-recently-active busy Agent",
+    ["inst-b1", "inst-b2"],
+    "when every live Agent is busy, wakes every live Agent",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
@@ -437,7 +437,7 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
       ],
     ),
     ["inst-live"],
-    "instances with offlineReason are excluded from idlest fallback",
+    "instances with offlineReason are excluded from live wake list",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
@@ -468,24 +468,24 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
       { body: "Edited offline peer Agent block without mention", from: { kind: "agent", instanceId: "inst-3", agentName: "gemini", label: "gemini:3" } },
       instances,
     ),
-    ["inst-2"],
-    "editing an offline Agent block falls back to the single idlest live Agent",
+    ["inst-1", "inst-2", "inst-4"],
+    "editing an offline Agent block wakes all live Agents",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
       { body: "Blank author metadata", from: { kind: "agent", agentId: "agent:owner-1:unknown", label: "", agentName: "" } },
       instances,
     ),
-    ["inst-2"],
-    "blank label/agentName does not falsely match claude:1 and falls back cleanly to idlest inst-2",
+    ["inst-1", "inst-2", "inst-4"],
+    "blank label/agentName wakes all live Agents cleanly",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
       { body: "Edited non-user block", from: { kind: "system", label: "xMatrix" } },
       instances,
     ),
-    ["inst-2"],
-    "editing a non-user block without explicit @mention falls back to the single idlest live Agent",
+    ["inst-1", "inst-2", "inst-4"],
+    "editing a non-user block without explicit @mention wakes all live Agents",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(

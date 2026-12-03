@@ -58,6 +58,7 @@ import {
   agentChannelMessageRequestsInterrupt,
   agentChannelMessageMaySteer,
   channelMessage,
+  messageAddressesRecipient,
 } from "./channel-message-frame";
 import { isChannelMessageUpdate } from "./channel-update-delivery";
 import {
@@ -476,12 +477,16 @@ export class AgentInstanceRuntimeTransport {
             this.sockets.send(socket, wakeOutbound);
             wokenInstanceIds.push(session.run.instanceId);
             workDeliveredInstanceIds.push(session.run.instanceId);
-            options?.onAttentionDelivery?.({
-              instanceId: session.run.instanceId,
-              ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
-              blockId: message.messageId,
-              source: "work_delivery",
-            });
+            // Decouple diff push / wake from Trace = Attention: only an explicit
+            // operational `@` addressing this Instance pulls its cursor here.
+            if (message.from.kind !== "app" && messageAddressesRecipient(message.body, recipient)) {
+              options?.onAttentionDelivery?.({
+                instanceId: session.run.instanceId,
+                ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
+                blockId: message.messageId,
+                source: "work_delivery",
+              });
+            }
           }
         } catch {
           // Offline clients repair from authoritative history. A mutation never starts a turn.
@@ -525,12 +530,16 @@ export class AgentInstanceRuntimeTransport {
         recordConnectedInstance(session);
         if (deliveryIntent === "work") {
           workDeliveredInstanceIds.push(session.run.instanceId);
-          options?.onAttentionDelivery?.({
-            instanceId: session.run.instanceId,
-            ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
-            blockId: message.messageId,
-            source: "work_delivery",
-          });
+          // Decouple message push / wake from Trace = Attention: only an explicit
+          // operational `@` addressing this Instance pulls its cursor here.
+          if (message.from.kind !== "app" && messageAddressesRecipient(message.body, recipient)) {
+            options?.onAttentionDelivery?.({
+              instanceId: session.run.instanceId,
+              ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
+              blockId: message.messageId,
+              source: "work_delivery",
+            });
+          }
         }
         if (wakeSubscribers?.has(session.run.instanceId)) {
           wokenInstanceIds.push(session.run.instanceId);

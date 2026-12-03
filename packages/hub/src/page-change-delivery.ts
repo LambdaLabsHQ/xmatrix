@@ -246,8 +246,9 @@ export async function deliverPageEditToLinkedAgents(
       if (liveInstances.length === 0) continue;
 
       const wakeIds: string[] = [];
+      let wakeAll = false;
       if (analysis.addedBroadcastMention) {
-        for (const record of liveInstances) wakeIds.push(record.id);
+        wakeAll = true;
       } else if (exactMentionText) {
         for (const record of liveInstances) {
           if (
@@ -259,11 +260,13 @@ export async function deliverPageEditToLinkedAgents(
             wakeIds.push(record.id);
           }
         }
+      } else if (analysis.addedSummons.length === 0) {
+        wakeAll = true;
       }
 
       // Live co-writers already receive 1.5s/4s PageCoWriter turns on their WebSocket;
       // still deliver when an explicit `@name:N` or `@all` targets an instance in this conversation.
-      if (connectedCoWriters.has(conversationId) && wakeIds.length === 0) continue;
+      if (connectedCoWriters.has(conversationId) && !analysis.addedBroadcastMention && wakeIds.length === 0) continue;
 
       const delivery = await deliverChannelMessage(
         env,
@@ -281,7 +284,8 @@ export async function deliverPageEditToLinkedAgents(
           sentAt: input.updatedAt,
           editedAt: input.updatedAt,
           deliveryKind: "update",
-          ...(wakeIds.length > 0 ? { wakeSubscriberInstanceIds: wakeIds } : {}),
+          ...(wakeAll ? { wakeAllLiveAgents: true } : {}),
+          ...(!wakeAll && wakeIds.length > 0 ? { wakeSubscriberInstanceIds: wakeIds } : {}),
         },
         {
           recipientUserIds: [],

@@ -36,11 +36,20 @@ import { parseProductAgentStopCommand } from "../product-agent-intervention";
 import { parseProductHandoffInstanceMentions, parseProductRebornInstanceMentions } from "../product-agent-mention";
 import { parseProductAgentControlCommands } from "../product-agent-model-effort";
 
-/** Hub-stamped metadata key naming the sole Instance that takes an unaddressed
- *  Channel message as work, or {@link WORK_TARGET_NONE} when zero Agents wake.
+/** Hub-stamped metadata key naming the work target for an unaddressed Channel
+ *  message: a single Instance ID, {@link WORK_TARGET_ALL_LIVE} when every live
+ *  Instance wakes, or {@link WORK_TARGET_NONE} when zero Agents wake.
  *  Stripped from untrusted caller metadata and never re-decided on edit. */
 export const WORK_TARGET_INSTANCE_KEY = "xmatrixWorkTargetInstanceId";
+export const WORK_TARGET_ALL_LIVE = "all_live";
 export const WORK_TARGET_NONE = "none";
+
+export function workTargetMetadataValue(
+  workTarget: { mode: string; targetInstanceId: string | null },
+): string {
+  if (workTarget.mode === "all_live") return WORK_TARGET_ALL_LIVE;
+  return workTarget.targetInstanceId ?? WORK_TARGET_NONE;
+}
 
 export function workTargetInstanceIdOf(metadata: unknown): string | undefined {
   const record = protocolRecord(metadata);
@@ -214,6 +223,7 @@ export function agentChannelMessageDeliveryIntent(
   if (!isScheduledAutomation) {
     const workTarget = workTargetInstanceIdOf(metadata);
     if (workTarget === WORK_TARGET_NONE) return "context";
+    if (workTarget === WORK_TARGET_ALL_LIVE) return "work";
     if (workTarget !== undefined) {
       return recipient.instanceId === workTarget ? "work" : "context";
     }
@@ -259,7 +269,7 @@ export function agentChannelMessageMaySteer(
   return !messageAddressesRecipient(message.body, recipient);
 }
 
-function messageAddressesRecipient(body: string, recipient: AgentDeliveryRecipient): boolean {
+export function messageAddressesRecipient(body: string, recipient: AgentDeliveryRecipient): boolean {
   if (addressesInstance(body, addressable(recipient))) return true;
   const names = [recipient.agentName?.trim() ?? "", recipient.agentId?.trim() ?? ""].filter(Boolean);
   const tokens = mentionAddressTokens([...names, ...MENTION_BROADCAST_NAMES]);

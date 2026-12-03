@@ -115,12 +115,12 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       (tx) => resolveMessageWorkTarget(tx, { spaceId: "sp-1", channelId: "ch-1", ...opts }),
     );
 
-    // 1. Human unmentioned: picks idle ch-1:1 (most recently completed turn), excludes stopping/fenced/intent/machine_offline/term/starting.
+    // 1. Human unmentioned: wakes all live instances when any live-eligible instance exists.
     assert.deepEqual(await resolve({ body: "please check this", senderKind: "user" }), {
-      mode: "live", targetInstanceId: "ch-1:1",
+      mode: "all_live", targetInstanceId: null,
     });
 
-    // 2. Mark ch-1:1 busy via active execution (even if status still 'idle'): picks idle ch-1:2 instead.
+    // 2. Mark ch-1:1 busy via active execution: Human unmentioned still wakes all live instances.
     await f.run(`INSERT INTO data.agent_message_executions (
         binding_id, space_id, channel_id, run_id, instance_id, execution_id, revision,
         binding_digest, report_digest, source_message_id, source_entity_version, source_body_hash,
@@ -129,28 +129,28 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       ) VALUES ('b-a-run', 'sp-1', 'ch-1', 'ch-1:1#1', 'ch-1:1', 'e-2', 1, $1, $2, 'm-2', 1, $3, 2, 1, 'running', 100, 3000, NULL, now(), now(), now() + interval '7 days')`,
     [DIGEST_B, DIGEST_C, BODY_HASH]);
     assert.deepEqual(await resolve({ body: "next task", senderKind: "user" }), {
-      mode: "live", targetInstanceId: "ch-1:2",
+      mode: "all_live", targetInstanceId: null,
     });
 
-    // 3. Reply to busy ch-1:1 without @: targets ch-1:1 directly (does NOT divert to idle ch-1:2).
+    // 3. Human reply to busy ch-1:1 without @: wakes all live instances.
     assert.deepEqual(await resolve({ body: "follow up on A", senderKind: "user", replyToMessageId: "msg-a" }), {
-      mode: "live", targetInstanceId: "ch-1:1",
+      mode: "all_live", targetInstanceId: null,
     });
 
-    // 4. Reply to resting ch-1:8 without @: targets resting ch-1:8 (does NOT divert to live idle ch-1:2).
+    // 4. Reply to resting ch-1:8 without @: targets resting ch-1:8 (does NOT divert to live peers).
     assert.deepEqual(await resolve({ body: "resume your draft", senderKind: "user", replyToMessageId: "msg-sleep" }), {
       mode: "resting", targetInstanceId: "ch-1:8",
     });
 
-    // 5. Reply to terminal ch-1:7 without @: Human falls back to idle ch-1:2; Agent gets none.
+    // 5. Reply to terminal ch-1:7 without @: Human wakes all live instances; Agent gets none.
     assert.deepEqual(await resolve({ body: "checking old block", senderKind: "user", replyToMessageId: "msg-term" }), {
-      mode: "live", targetInstanceId: "ch-1:2",
+      mode: "all_live", targetInstanceId: null,
     });
     assert.deepEqual(await resolve({ body: "checking old block", senderKind: "agent", senderInstanceId: "ch-1:2", replyToMessageId: "msg-term" }), {
       mode: "none", targetInstanceId: null,
     });
 
-    // 6. All live busy: picks most recently active busy instance (ch-1:2 updated at 4000 > ch-1:1 at 3000).
+    // 6. All live busy: Human unmentioned still wakes all live instances.
     await f.run("UPDATE data.instances SET status = 'busy' WHERE instance_id = 'ch-1:2'");
     await f.run(`INSERT INTO data.agent_message_executions (
         binding_id, space_id, channel_id, run_id, instance_id, execution_id, revision,
@@ -160,7 +160,7 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       ) VALUES ('b-b-run', 'sp-1', 'ch-1', 'ch-1:2#1', 'ch-1:2', 'e-2', 1, $1, $2, 'm-2', 1, $3, 2, 1, 'running', 100, 4000, NULL, now(), now(), now() + interval '7 days')`,
     [DIGEST_B, DIGEST_C, BODY_HASH]);
     assert.deepEqual(await resolve({ body: "both busy now", senderKind: "user" }), {
-      mode: "live", targetInstanceId: "ch-1:2",
+      mode: "all_live", targetInstanceId: null,
     });
 
     // 7. Only @person mentioned: zero wake (even in a >2,500 member Space).
