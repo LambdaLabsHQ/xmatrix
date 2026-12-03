@@ -120,6 +120,7 @@ export class ChannelBlockSession {
   private committedBody = "";
   private entityVersion = 0;
   private dirty = false;
+  private unnotifiedCommit = false;
   private editEpoch = 0;
   private lastEditor: ChannelBlockSessionPrincipal | undefined;
   private loading: Promise<void> | null = null;
@@ -167,6 +168,7 @@ export class ChannelBlockSession {
           this.committedBody = normalizeBlockBody(persisted.committedBody);
           this.entityVersion = persisted.entityVersion;
           this.dirty = persisted.dirty;
+          this.unnotifiedCommit = false;
           this.lastEditor = persisted.lastEditor;
         } else {
           const head = await this.ports.loadBlock(principal);
@@ -175,6 +177,7 @@ export class ChannelBlockSession {
           this.committedBody = normalized;
           this.entityVersion = head.entityVersion;
           this.dirty = false;
+          this.unnotifiedCommit = false;
           this.lastEditor = undefined;
         }
 
@@ -335,8 +338,8 @@ export class ChannelBlockSession {
 
     if (isWriteUpdate && beforeState) {
       const diff = Y.encodeStateAsUpdate(doc, beforeState);
-      // Yjs empty update is 2 bytes ([0, 0]); only mark dirty when real mutations applied.
-      if (diff.byteLength > 2) {
+      // Yjs empty update is 2 bytes ([0, 0]); only mark dirty when markdown content actually diverged.
+      if (diff.byteLength > 2 && this.fragment && readShardFragment(this.fragment) !== this.committedBody) {
         this.dirty = true;
         this.editEpoch += 1;
         this.lastEditor = client.principal;
@@ -383,7 +386,7 @@ export class ChannelBlockSession {
   } = {}): Promise<ChannelBlockCommitResult | null> {
     if (this.flushing) {
       await this.flushing;
-      if (!this.dirty && options.notifyAgents !== true) return null;
+      if (!this.dirty && !(options.notifyAgents === true && this.unnotifiedCommit)) return null;
     }
     const task = this.performFlush(options);
     this.flushing = task;
@@ -405,7 +408,10 @@ export class ChannelBlockSession {
     const epochBefore = this.editEpoch;
     const body = readShardFragment(this.fragment);
 
-    if (!this.dirty && body === this.committedBody && !notifyAgents) {
+    if (body === this.committedBody && !(notifyAgents && this.unnotifiedCommit)) {
+      if (this.editEpoch === epochBefore) {
+        this.dirty = false;
+      }
       return null;
     }
     if (!editor) return null;
@@ -429,6 +435,7 @@ export class ChannelBlockSession {
       });
       this.committedBody = body;
       this.entityVersion = committed.entityVersion;
+      this.unnotifiedCommit = !notifyAgents;
       if (this.editEpoch === epochBefore) {
         this.dirty = false;
       }
@@ -497,6 +504,7 @@ export class ChannelBlockSession {
     writeShardFragment(this.fragment, nextBody, ORIGIN_EXTERNAL);
     this.committedBody = incomingBody;
     this.entityVersion = input.entityVersion;
+    this.unnotifiedCommit = false;
     this.dirty = nextBody !== incomingBody;
     if (this.clients.size > 0) {
       await this.persistSnapshot();
@@ -578,6 +586,7 @@ export class ChannelBlockSession {
     this.committedBody = "";
     this.entityVersion = 0;
     this.dirty = false;
+    this.unnotifiedCommit = false;
     this.editEpoch = 0;
     this.lastEditor = undefined;
     this.loading = null;
