@@ -1,5 +1,5 @@
 import { launchHarnessParameters, launchRefusal, validateHarnessParameterValues,
-  routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace,
+  routingModelOptionNamed, routingQuotaObservation, routingQuotaVerdict, routingQuotaPace,
   MACHINE_NETWORK_FRESH_MS, machineNetworkObservation,
   type EndpointNetworkObservation, type MachineNetworkObservation, type QuotaRetryModel, type QuotaRetryRegistration,
   type RoutingModelOption } from "@xmatrix/protocol";
@@ -56,8 +56,9 @@ function nativeModelPairs(candidate: RegistrationModelFacts, tags: AutoLaunchTag
   if (tags.effort && !candidate.supportsDefaultModelEffort) return [];
   // The Space's own models, when it sets any, are what a summon naming none runs.
   const set = candidate.catalogModels;
+  const defaultRow = defaultCatalogRow(candidate);
   return (candidate.modelCatalog ?? []).filter(observed => tags.model ? routingModelOptionNamed(observed, tags.model)
-    : set?.length ? set.some(model => routingModelOptionNamed(observed, model)) : !observed.isDefault)
+    : set?.length ? set.some(model => routingModelOptionNamed(observed, model)) : observed !== defaultRow)
     .filter(observed => !tags.effort || observed.efforts.some(effort => effort.value === tags.effort))
     .map(observed => ({ model: observed.model,
       description: [observed.names?.join(" / "), observed.description].filter(Boolean).join(": ") || "Runtime model",
@@ -89,12 +90,24 @@ function selectionFailure(phase: "environment" | "parameter", error: unknown): R
   return new RegistrationAccessError(`registration_${phase}_selection_failed`, 503);
 }
 
+/** The catalog row the runtime starts on when given no model: the row marked
+ * `isDefault`, or when an older/resumed catalog omitted `isDefault`, the row
+ * matching the registration's observed `parameterModel`. */
+function defaultCatalogRow(candidate: RegistrationModelFacts): RoutingModelOption | undefined {
+  const catalog = candidate.modelCatalog ?? [];
+  return catalog.find(observed => observed.isDefault)
+    ?? (candidate.parameterModel
+      ? catalog.find(observed => routingModelOptionNamed(observed, candidate.parameterModel!))
+      : undefined);
+}
+
 /** The catalog row of the model a pair runs, or a summon names: the one the
  * model (through its owner's alias) names; the runtime default's is the row
- * the runtime marks as default. None without a catalog that lists it. */
+ * the runtime marks as default (or its observed `parameterModel` fallback).
+ * None without a catalog that lists it. */
 function catalogRow(candidate: RegistrationModelFacts, option: Pick<ModelPair, "model">): RoutingModelOption | undefined {
+  if (!option.model) return defaultCatalogRow(candidate);
   const catalog = candidate.modelCatalog ?? [];
-  if (!option.model) return catalog.find(observed => observed.isDefault);
   const model = candidate.modelAliases?.[option.model] ?? option.model;
   return catalog.find(observed => routingModelOptionNamed(observed, model));
 }
@@ -131,8 +144,9 @@ export function quotaRecoveryModel(facts: RegistrationModelFacts, now: number, u
   const refused = new Set(usedUp.quotaScopes.map(scope => scope.trim().toLowerCase()));
   // The used-up model, by name or as the runtime's default, and every model
   // its used-up scopes constrain, are out whatever a reading says.
+  const defaultRow = defaultCatalogRow(facts);
   const sameModel = (option: ModelPair, row: RoutingModelOption) => usedUp.model
-    ? routingModelOptionNamed(row, usedUp.model) || option.model === usedUp.model : !option.model || row.isDefault === true;
+    ? routingModelOptionNamed(row, usedUp.model) || option.model === usedUp.model : !option.model || row === defaultRow;
   return options.find(option => {
     const row = catalogRow(facts, option);
     return row !== undefined && !sameModel(option, row) &&
@@ -140,11 +154,41 @@ export function quotaRecoveryModel(facts: RegistrationModelFacts, now: number, u
   })?.model;
 }
 
-/** How fast the environment's account may spend against its provider's pace
+/** How fast the environment's account (or target/default model for a
+ * scoped-only provider) may spend against its provider's pace
  * (`routingQuotaPace`); without a reading, the policy default of on pace. */
-export function environmentQuotaPace(candidate: RegistrationLaunchCandidate, now: number): number {
+export function environmentQuotaPace(
+  candidate: RegistrationLaunchCandidate,
+  now: number,
+  model?: RoutingModelOption,
+  ignoreBillingHolds?: boolean,
+): number {
   const quota = candidate.observations?.quota;
-  return quota && !quota.assumed ? routingQuotaPace(quota, now) : 1;
+  if (!quota) return 1;
+  if (model && quota.usage) {
+    const observation = routingQuotaObservation(quota.usage, now, {
+      model,
+      ...(ignoreBillingHolds ? { ignoreBillingHolds: true } : {}),
+    });
+    if (!observation) return 1;
+    if (!(observation.value > 0)) return 0;
+    if (!quota.assumed && quota.windows?.some(window => !window.scope)) {
+      return routingQuotaPace(quota, now);
+    }
+    return observation.value / 100;
+  }
+  if (!quota.assumed) return routingQuotaPace(quota, now);
+  if (quota.usage) {
+    const row = defaultCatalogRow(candidate);
+    const observation = row
+      ? routingQuotaObservation(quota.usage, now, {
+          model: row,
+          ...(ignoreBillingHolds ? { ignoreBillingHolds: true } : {}),
+        })
+      : undefined;
+    if (observation) return observation.value > 0 ? observation.value / 100 : 0;
+  }
+  return 1;
 }
 
 /**
@@ -155,7 +199,12 @@ export function environmentQuotaPace(candidate: RegistrationLaunchCandidate, now
  * account spending ahead of its reset is short of quota even with a large
  * share left. Undefined without a current machine sample: unknown is not idle.
  */
-export function environmentHeadroom(candidate: RegistrationLaunchCandidate, now = Date.now()): number | undefined {
+export function environmentHeadroom(
+  candidate: RegistrationLaunchCandidate,
+  now = Date.now(),
+  model?: RoutingModelOption,
+  ignoreBillingHolds?: boolean,
+): number | undefined {
   const machine = candidate.observations?.machineResources;
   const cores = machine?.cpuLogicalCount;
   const measured = [
@@ -165,7 +214,7 @@ export function environmentHeadroom(candidate: RegistrationLaunchCandidate, now 
       ? machine.memoryAvailableBytes / machine.memoryTotalBytes : undefined,
   ].filter(value => value !== undefined);
   if (!measured.length) return undefined;
-  return Math.min(...measured, Math.min(1, environmentQuotaPace(candidate, now)));
+  return Math.min(...measured, Math.min(1, environmentQuotaPace(candidate, now, model, ignoreBillingHolds)));
 }
 
 /** The levels Jev scores each harness on, lowest first. A name alone is
@@ -280,7 +329,8 @@ function computeNetworkQualities<T extends RegistrationLaunchCandidate>(
 }
 
 export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: readonly T[],
-  fitOf: (candidate: T) => number, now = Date.now()): PlacedEnvironment<T>[] {
+  fitOf: (candidate: T) => number, now = Date.now(),
+  options?: { modelOf?: (candidate: T) => RoutingModelOption | undefined; ignoreBillingHolds?: boolean }): PlacedEnvironment<T>[] {
   const networks = candidates.map(candidate => machineNetworkObservation(candidate.observations?.machineResources?.network, now));
   const { anyMeasured, scores: networkQualities } = computeNetworkQualities(candidates, networks, now);
   const bandwidth = (network: MachineNetworkObservation | undefined) => {
@@ -293,8 +343,9 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
     if (startupLatencyMs !== undefined) quickest.set(harness, Math.min(quickest.get(harness) ?? Infinity, startupLatencyMs));
   }
   const weighed = candidates.map((candidate, index) => {
-    const fit = fitOf(candidate), headroom = environmentHeadroom(candidate, now);
-    const room = headroom ?? 0, quotaPace = environmentQuotaPace(candidate, now);
+    const targetModel = options?.modelOf?.(candidate);
+    const fit = fitOf(candidate), headroom = environmentHeadroom(candidate, now, targetModel, options?.ignoreBillingHolds);
+    const room = headroom ?? 0, quotaPace = environmentQuotaPace(candidate, now, targetModel, options?.ignoreBillingHolds);
     const network = networks[index], rate = bandwidth(network);
     const networkQuality = networkQualities[index]!;
     const transferQuality = rate !== undefined && highestBandwidth > 0 ? rate / highestBandwidth : 1;
@@ -312,8 +363,12 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
   const tripped = (candidate: T) => candidate.startupFailedAt !== undefined || candidate.unansweredAt !== undefined
     || candidate.machineUnansweredAt !== undefined || candidate.textTaskFailedAt !== undefined
     || candidate.uninstalled === true || candidate.signedOut === true || candidate.accountBillingRefusal === true;
+  // A measured zero quota pace (for example a scoped-only harness whose default
+  // pool is used up while another pool remains open) ranks behind candidates
+  // that still have quota, even when another candidate has no CPU/memory sample.
+  const quotaOut = (item: typeof weighed[number]) => item.quotaPace === 0;
   const dominated = (item: typeof weighed[number]) => weighed.some(other =>
-    tripped(other.candidate) === tripped(item.candidate) && other.fit >= item.fit &&
+    tripped(other.candidate) === tripped(item.candidate) && quotaOut(other) === quotaOut(item) && other.fit >= item.fit &&
     other.room >= item.room && other.quotaPace >= item.quotaPace && other.networkQuality >= item.networkQuality &&
     other.startupQuality >= item.startupQuality &&
     (other.fit > item.fit || other.room > item.room || other.quotaPace > item.quotaPace ||
@@ -321,6 +376,7 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
   const outstanding = (candidate: T) => candidate.observations?.outstandingMachineAllocations ?? 0;
   return weighed.map(item => ({ ...item, frontier: !dominated(item) }))
     .sort((left, right) => Number(tripped(left.candidate)) - Number(tripped(right.candidate)) ||
+      Number(quotaOut(left)) - Number(quotaOut(right)) ||
       Number(right.frontier) - Number(left.frontier) ||
       (right.sides.find((side, at) => side !== left.sides[at]) ?? 0) -
         (left.sides.find((side, at) => side !== right.sides[at]) ?? 0) ||
@@ -351,7 +407,7 @@ export function rankAutomaticTextTaskCandidates<T extends RegistrationLaunchCand
     candidate.uninstalled !== true &&
     candidate.signedOut !== true &&
     candidate.accountBillingRefusal !== true &&
-    !providerQuotaExhausted(candidate, now, undefined, "automatic"),
+    !providerQuotaExhausted(candidate, now, defaultCatalogRow(candidate), "automatic"),
   );
   if (eligible.length <= 1) return eligible;
   const tripped = (candidate: T) => candidate.startupFailedAt !== undefined || candidate.unansweredAt !== undefined
@@ -548,10 +604,12 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     const extraModelQuestions: Array<readonly [string, ReturnType<typeof modelQuestion>]> = [];
     for (const [index, harness] of harnesses.entries()) {
       const harnessCandidates = offering(harness);
-      const lists = unique(harnessCandidates.map(candidate => unique(pairs(candidate), pairKey)),
-        models => JSON.stringify(models.map(pairKey)));
-      if (lists.length === 1 && lists[0]!.length) {
-        const models = withDefault(lists[0]!, harnessCandidates);
+      const lists = unique(
+        harnessCandidates.map(candidate => ({ runsDefault: runsDefault(candidate), models: unique(pairs(candidate), pairKey) })),
+        entry => JSON.stringify([entry.runsDefault, entry.models.map(pairKey)]),
+      );
+      if (lists.length === 1 && lists[0]!.models.length) {
+        const models = withDefault(lists[0]!.models, harnessCandidates);
         const key = harnesses.length === 1 ? "modelEffort" : `modelEffort_${index}`;
         upFrontModelsByHarness.set(harness, { key, models });
         if (harnesses.length > 1 && models.length > 1) {
@@ -611,7 +669,11 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     const placed = eligible.filter(candidate => workspaceReference === undefined ||
       located(candidate).some(item => item.reference === workspaceReference));
     const ranking = jointRanking(placed, candidate => scores[candidate.key.harness]
-      ? scores[candidate.key.harness]!.score / (HARNESS_FIT_LEVELS.length - 1) : 1 / (HARNESS_FIT_LEVELS.length - 1));
+      ? scores[candidate.key.harness]!.score / (HARNESS_FIT_LEVELS.length - 1) : 1 / (HARNESS_FIT_LEVELS.length - 1),
+    now, {
+      modelOf: candidate => tags.model ? catalogRow(candidate, { model: tags.model }) : defaultCatalogRow(candidate),
+      ignoreBillingHolds: quotaSummon === "named",
+    });
     if (!ranking.length) throw new RegistrationAccessError("registration_selection_invalid", 409);
     const best = ranking[0]!.candidate;
     const harness = best.key.harness;

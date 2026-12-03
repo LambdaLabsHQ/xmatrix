@@ -1188,3 +1188,148 @@ test('a scoped billing refusal holds only that scope for unnamed @auto while kee
     automaticHarness: false, candidates: [{ ...apiOnly, observations: providerApiUsed }] }),
     error => error.code === 'registration_quota_exhausted');
 });
+
+test('scoped-only default model uses parameterModel fallback when isDefault is absent and never loses to an exhausted-default machine', async () => {
+  const now = Date.now();
+  const back = new Date(now + 4 * 86_400_000).toISOString();
+  const scopedOnlyObs = (scopedQuotaUsages, extra = {}) => ({
+    evaluatedAt: new Date(now).toISOString(),
+    ...extra,
+    quota: {
+      remainingPercent: 100, assumed: true,
+      usage: { quotaSource: 'provider_api', quotaObservedAt: new Date(now - 30_000).toISOString(), quotaUsages: [],
+        scopedQuotaUsages },
+    },
+  });
+  // Exact production shape: Workstation has 0% Gemini, missing isDefault on all rows,
+  // parameterModel = gemini-4-neon-high, open Claude & GPT rows, and rich CPU/RAM/network telemetry.
+  const workstation = {
+    ...candidates[0],
+    key: { ...candidates[0].key, machineId: 'machine:workstation', harness: 'antigravity' },
+    machineName: 'Workstation',
+    models: [],
+    supportsNativeModel: true,
+    supportsRepoCheckout: true,
+    workspaces: candidates[0].workspaces.map(workspace => ({ ...workspace, machineId: 'machine:workstation' })),
+    parameterModel: 'gemini-4-neon-high',
+    modelCatalog: [
+      { model: 'gemini-4-neon-high', description: '', efforts: [], names: ['Gemini 4 Neon (High)'], quotaScopes: ['Gemini'] },
+      { model: 'gemini-4-neon-low', description: '', efforts: [], names: ['Gemini 4 Neon (Low)'], quotaScopes: ['Gemini'] },
+      { model: 'claude-opus-5-5-high', description: '', efforts: [], names: ['Claude Opus 5.5 (High)'], quotaScopes: ['Claude & GPT'] },
+      { model: 'claude-sonnet-5-5-high', description: '', efforts: [], names: ['Claude Sonnet 5.5 (High)'], quotaScopes: ['Claude & GPT'] },
+    ],
+    observations: scopedOnlyObs(
+      [{ label: '1w', percent: 100, resetAt: back, scope: 'Gemini' }],
+      {
+        machineResources: {
+          observedAt: new Date(now).toISOString(),
+          cpuLogicalCount: 32,
+          cpuUsagePercent: 8,
+          memoryTotalBytes: 100_000_000_000,
+          memoryAvailableBytes: 60_000_000_000,
+          network: {
+            observedAt: new Date(now).toISOString(),
+            attempts: 10,
+            failures: 0,
+            latencyP95Ms: 80,
+          },
+        },
+      },
+    ),
+  };
+  // srv2006562 has 86% Gemini left, no CPU/RAM/network sample (room = 0, unmeasured network).
+  const server = {
+    ...candidates[1],
+    key: { ...candidates[1].key, machineId: 'machine:srv2006562', harness: 'antigravity' },
+    machineName: 'srv2006562',
+    models: [],
+    supportsNativeModel: true,
+    supportsRepoCheckout: true,
+    workspaces: candidates[1].workspaces.map(workspace => ({ ...workspace, machineId: 'machine:srv2006562' })),
+    parameterModel: 'gemini-4-neon',
+    modelCatalog: [
+      { model: 'gemini-4-neon', description: '', efforts: [], names: ['Gemini 4 Neon'], isDefault: true, quotaScopes: ['Gemini'] },
+    ],
+    observations: scopedOnlyObs([
+      { label: '5h', percent: 14.3, resetAt: back, scope: 'Gemini' },
+      { label: '1w', percent: 7.5, resetAt: back, scope: 'Gemini' },
+    ]),
+  };
+
+  // 1. Unnamed @antigravity must route to srv2006562 (86% Gemini), never Workstation (0% Gemini).
+  const chosen = await registrationLaunchChooser(async input => answer(input))({
+    message: '@antigravity what is the status?',
+    tags: { harness: 'antigravity' },
+    automaticHarness: false,
+    managedWorkspace: true,
+    candidates: [workstation, server],
+  });
+  assert.equal(chosen.key.machineId, 'machine:srv2006562');
+  assert.deepEqual([chosen.useRuntimeDefaultModel, chosen.preferredModel], [true, undefined]);
+
+  // 2. Explicitly targeting Workstation must NOT offer runtime default ("", 0% Gemini);
+  //    it must only offer open Claude & GPT models and launch with preferredModel set.
+  const calls = [];
+  const onWorkstation = await registrationLaunchChooser(async input => {
+    calls.push(input);
+    return answer(input, { modelEffort: 'model_0' });
+  })({
+    message: '@antigravity machine:Workstation check this',
+    tags: { harness: 'antigravity', machine: 'Workstation' },
+    automaticHarness: false,
+    managedWorkspace: true,
+    candidates: [workstation, server],
+  });
+  const offered = Object.values(calls[0].questions.modelEffort.criteria).map(value => JSON.parse(value).model);
+  assert.deepEqual(offered, ['claude-opus-5-5-high', 'claude-sonnet-5-5-high']);
+  assert.equal(onWorkstation.key.machineId, 'machine:workstation');
+  assert.deepEqual([onWorkstation.useRuntimeDefaultModel, onWorkstation.preferredModel], [true, 'claude-opus-5-5-high']);
+
+  // 3. Explicitly requesting a Claude & GPT model reaches Workstation without being penalized by Gemini's 0%.
+  const explicitClaude = await registrationLaunchChooser(async input => answer(input))({
+    message: '@antigravity model:claude-opus-5-5-high check this',
+    tags: { harness: 'antigravity', model: 'claude-opus-5-5-high' },
+    automaticHarness: false,
+    managedWorkspace: true,
+    candidates: [workstation, server],
+  });
+  assert.equal(explicitClaude.key.machineId, 'machine:workstation');
+  assert.equal(explicitClaude.preferredModel, 'claude-opus-5-5-high');
+
+  // 4. Even when both machines share identical non-default pairs, upFrontModelsByHarness
+  //    must not drop runtimeDefault when one machine still has default quota.
+  const serverWithClaude = {
+    ...server,
+    modelCatalog: [
+      { model: 'gemini-4-neon', description: '', efforts: [], names: ['Gemini 4 Neon'], isDefault: true, quotaScopes: ['Gemini'] },
+      { model: 'claude-opus-5-5-high', description: '', efforts: [], names: ['Claude Opus 5.5 (High)'], quotaScopes: ['Claude & GPT'] },
+      { model: 'claude-sonnet-5-5-high', description: '', efforts: [], names: ['Claude Sonnet 5.5 (High)'], quotaScopes: ['Claude & GPT'] },
+    ],
+  };
+  const upFrontCalls = [];
+  const chosenWithSamePairs = await registrationLaunchChooser(async input => {
+    upFrontCalls.push(input);
+    return answer(input, { modelEffort: 'model_0' });
+  })({
+    message: '@antigravity check this',
+    tags: { harness: 'antigravity' },
+    automaticHarness: false,
+    managedWorkspace: true,
+    candidates: [workstation, serverWithClaude],
+  });
+  assert.equal(chosenWithSamePairs.key.machineId, 'machine:srv2006562');
+  assert.deepEqual([chosenWithSamePairs.useRuntimeDefaultModel, chosenWithSamePairs.preferredModel], [true, undefined]);
+  const samePairOffered = Object.values(upFrontCalls.at(-1).questions.modelEffort.criteria).map(value => JSON.parse(value).model);
+  assert.equal(samePairOffered[0], '');
+
+  // 5. Automatic text tasks exclude scoped-only candidates whose default model (via parameterModel) is at 0%.
+  const { rankAutomaticTextTaskCandidates } = await import('../src/registration-launch-choice.ts');
+  const textRanked = rankAutomaticTextTaskCandidates([workstation, server], now);
+  assert.deepEqual(textRanked.map(item => item.key.machineId), ['machine:srv2006562']);
+
+  // 6. quotaRecoveryModel skips the parameterModel default when isDefault is absent.
+  assert.equal(
+    quotaRecoveryModel(workstation, now, { model: '', quotaScopes: [] }),
+    'claude-opus-5-5-high',
+  );
+});
