@@ -56,12 +56,12 @@ integration("Phase 3a PostgreSQL container_kind isolation: page blocks never lea
   );
   await pg.client.query(
     `INSERT INTO data.runs (run_id,owner_user_id,channel_id,status,version,metadata_json,created_at,updated_at)
-     VALUES ($1,$2,$3,'running',1,'{}',now(),now())`,
+     VALUES ($1,$2,$3,'exited',1,'{}',now(),now())`,
     [runId, userId, channelId],
   );
   await pg.client.query(
-    `INSERT INTO data.instances (instance_id,run_id,channel_id,channel_instance_id,status,version,presentation_json,created_at,updated_at)
-     VALUES ($1,$2,$3,'1','online',1,'{}',now(),now())`,
+    `INSERT INTO data.instances (instance_id,run_id,channel_id,channel_instance_id,status,rest_state,version,presentation_json,created_at,updated_at)
+     VALUES ($1,$2,$3,'1','offline','sleeping',1,'{}',now(),now())`,
     [instanceId, runId, channelId],
   );
 
@@ -105,7 +105,7 @@ integration("Phase 3a PostgreSQL container_kind isolation: page blocks never lea
   );
 
   // 3. resolveMessageWorkTarget ignores `container_kind = 'page'` rows when resolving reply targets
-  // (an unmentioned Agent message replying to a page block must NOT wake its author).
+  // (an unmentioned Agent message replying to a page block authored by a resting Agent must NOT wake it).
   const workTarget = await db.transaction(
     { requestId: "wt-page", operation: "test.work-target" },
     (tx) =>

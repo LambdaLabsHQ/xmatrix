@@ -81,7 +81,7 @@ test("a visible stop command reaches live Agents only as non-interrupting contex
   assert.equal(frame.interruptRequested, undefined);
 });
 
-test("an unmentioned Agent peer message stays context, while a reply targeting this Instance joins its active turn", () => {
+test("an unmentioned Agent peer message joins live peers' turns identically to a Human message, while xmatrixWorkTargetInstanceId=none stays context", () => {
   const peerSender = {
     kind: "agent",
     identityId: "agent-peer",
@@ -94,22 +94,23 @@ test("an unmentioned Agent peer message stays context, while a reply targeting t
     sequence: 2,
     body: "my independent answer",
     from: peerSender,
+    metadata: { xmatrixWorkTargetInstanceId: "all_live" },
   });
-  assert.deepEqual(unmentioned.delivery, { matched: 1, delivered: 1, interrupted: 0 });
-  assert.equal(unmentioned.frame.deliveryIntent, "context");
-  assert.equal(unmentioned.frame.interruptRequested, undefined);
+  assert.deepEqual(unmentioned.delivery, { matched: 1, delivered: 1, interrupted: 1 });
+  assert.equal(unmentioned.frame.deliveryIntent, undefined);
+  assert.equal(unmentioned.frame.interruptRequested, true);
+  assert.equal(unmentioned.frame.steerAllowed, true);
 
-  const targetedReply = deliverToOne(attachment("online", "running"), {
+  const humanOnly = deliverToOne(attachment("online", "running"), {
     messageId: "peer-message-2",
     sequence: 3,
-    body: "following up on your block",
+    body: "@daniel check this",
     from: peerSender,
-    metadata: { xmatrixWorkTargetInstanceId: "instance-1" },
+    metadata: { xmatrixWorkTargetInstanceId: "none" },
   });
-  assert.deepEqual(targetedReply.delivery, { matched: 1, delivered: 1, interrupted: 1 });
-  assert.equal(targetedReply.frame.deliveryIntent, undefined);
-  assert.equal(targetedReply.frame.interruptRequested, true);
-  assert.equal(targetedReply.frame.steerAllowed, true);
+  assert.deepEqual(humanOnly.delivery, { matched: 1, delivered: 1, interrupted: 0 });
+  assert.equal(humanOnly.frame.deliveryIntent, "context");
+  assert.equal(humanOnly.frame.interruptRequested, undefined);
 });
 
 test("scheduled Automation interrupts only its exact live instance target", () => {
@@ -169,11 +170,13 @@ test("the authoring Instance never receives its own message back, its siblings s
         },
         sentAt: new Date().toISOString(),
       }),
-      { matched: 1, delivered: 1, interrupted: 0 },
+      { matched: 1, delivered: 1, interrupted: 1 },
     );
     assert.equal(author.sent.length, 0);
     assert.equal(sibling.sent.at(-1).message.messageId, `own-${identityId}`);
-    assert.equal(sibling.sent.at(-1).deliveryIntent, "context");
+    assert.equal(sibling.sent.at(-1).deliveryIntent, undefined);
+    assert.equal(sibling.sent.at(-1).interruptRequested, true);
+    assert.equal(sibling.sent.at(-1).steerAllowed, true);
   }
 });
 

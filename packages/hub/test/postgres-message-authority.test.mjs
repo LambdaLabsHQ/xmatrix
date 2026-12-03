@@ -192,6 +192,7 @@ function agentChannelRows(query, { run = provenRunRow(), channelId = "channel-1"
   }
   if (query.name?.startsWith("channel_capability_message_")) return [openChannelRow("channel-1")];
   if (query.name === "message_sender_agent_identity_v3") return [CODEX_SENDER_IDENTITY];
+  if (query.name === "message_work_target_live_candidate_v3") return [];
   return null;
 }
 

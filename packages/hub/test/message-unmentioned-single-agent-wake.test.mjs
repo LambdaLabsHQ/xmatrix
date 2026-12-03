@@ -253,7 +253,7 @@ test("caller-forged xmatrixWorkTargetInstanceId is stripped on append and metada
         sender_identity: { kind: "user", id: "owner-1", email: "d@example.test", displayName: "Daniel", avatarUrl: null, version: 1 },
       }];
     }
-    if (spec.name === "message_work_target_live_candidate_v2") return workTargetRow;
+    if (spec.name === "message_work_target_live_candidate_v3") return workTargetRow;
     if (spec.name === "message_work_target_resting_candidate_v1") return [];
     if (spec.name === "message_sequence_allocate_v1") return [{ allocated_sequence: 6 }];
     if (spec.name === "message_sequence_reservation_insert_v1") {
