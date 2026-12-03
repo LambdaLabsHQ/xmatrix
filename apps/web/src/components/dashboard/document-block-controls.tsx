@@ -34,6 +34,8 @@ export interface InlineBlockCommitInput {
   readonly replyTarget?: TimelineItem | null;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
+  /** Suppresses the optimistic `pending` row while the live insert editor stays mounted for in-place promotion. */
+  readonly silentPending?: boolean;
 }
 
 export type DocumentComposeContextValue = Readonly<{
