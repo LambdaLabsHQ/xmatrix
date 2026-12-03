@@ -253,16 +253,11 @@ test("a GitHub event's connection version bypasses a previously authorized edge 
   t.after(() => github.restore());
   const connection = githubConnection({ version: 1 });
   const env = { ...GITHUB_APP_ENV, HUB_URL: "https://xmatrix-hub.xmatrix.sh" };
-  const [first, concurrent] = await Promise.all([
-    spaceLaunchTargetRepositories(env, connection),
-    spaceLaunchTargetRepositories(env, connection),
-  ]);
-  assert.equal(first.length, 1);
-  assert.deepEqual(concurrent, first);
-  assert.equal(catalogs, 1, "concurrent cold reads for the same Space/version share one GitHub catalog fetch");
+  const targets = await spaceLaunchTargetRepositories(env, connection);
+  assert.equal(targets.length, 1);
   assert.equal([...saved.keys()].every((url) => new URL(url).origin === "https://xmatrix-hub.xmatrix.sh"), true,
     "edge cache keys use the Hub's Cloudflare zone origin rather than a non-zone .internal host");
-  assert.deepEqual(await spaceLaunchTargetRepositories(env, connection), first);
+  assert.deepEqual(await spaceLaunchTargetRepositories(env, connection), targets);
   assert.equal(catalogs, 1, "the same Space's edge answer is shared");
   administers = false;
   assert.deepEqual(await spaceLaunchTargetRepositories(env, { ...connection, version: 2 }), []);

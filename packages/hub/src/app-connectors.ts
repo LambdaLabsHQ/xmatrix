@@ -1138,7 +1138,6 @@ const SPACE_LAUNCH_REPOSITORY_CACHE_SECONDS = 300;
 
 const SPACE_LAUNCH_REPOSITORY_CACHE = "xmatrix-space-launch-repositories";
 const DEFAULT_LAUNCH_REPOSITORY_CACHE_ORIGIN = "https://xmatrix-hub.xmatrix.sh";
-const inFlightLaunchTargetRepositoryReads = new Map<string, Promise<LaunchTargetRepo[]>>();
 
 /**
  * The repos a Space may launch an Agent into: exactly the repositories of that
@@ -1160,31 +1159,17 @@ export async function spaceLaunchTargetRepositories(
   const cacheKey = spaceLaunchRepositoryCacheKey(env, connection);
   const cached = await readCachedLaunchTargetRepositories(cacheKey);
   if (cached) return cached;
-  const dedupeKey = cacheKey?.url;
-  const inFlight = dedupeKey ? inFlightLaunchTargetRepositoryReads.get(dedupeKey) : undefined;
-  if (inFlight) return inFlight;
-  const read = (async () => {
-    const repositories = await fetchGitHubInstallationRepositories(env, connection);
-    const targets = repositories
-      .filter((repository) => !repository.archived)
-      .sort(compareRepositoriesByRecentActivity)
-      .map((repository) => ({
-        value: `${repository.owner}/${repository.name}`,
-        private: repository.private,
-        ...(repository.description ? { description: repository.description } : {}),
-      }));
-    await writeCachedLaunchTargetRepositories(cacheKey, targets);
-    return targets;
-  })();
-  if (!dedupeKey) return read;
-  inFlightLaunchTargetRepositoryReads.set(dedupeKey, read);
-  try {
-    return await read;
-  } finally {
-    if (inFlightLaunchTargetRepositoryReads.get(dedupeKey) === read) {
-      inFlightLaunchTargetRepositoryReads.delete(dedupeKey);
-    }
-  }
+  const repositories = await fetchGitHubInstallationRepositories(env, connection);
+  const targets = repositories
+    .filter((repository) => !repository.archived)
+    .sort(compareRepositoriesByRecentActivity)
+    .map((repository) => ({
+      value: `${repository.owner}/${repository.name}`,
+      private: repository.private,
+      ...(repository.description ? { description: repository.description } : {}),
+    }));
+  await writeCachedLaunchTargetRepositories(cacheKey, targets);
+  return targets;
 }
 
 function launchRepositoryCacheOrigin(env: AppConnectorEnv): string {
