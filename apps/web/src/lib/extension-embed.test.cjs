@@ -71,29 +71,12 @@ test("a signed-out extension answers no token", async (t) => {
   assert.equal(await pending, null);
 });
 
-test("a passage must be bounded text from a web page with a known target", (t) => {
-  const { embed } = load(t, EXTENSION);
-  const passage = { text: "p99 rose to 9 s", label: "Incident 2481", href: "https://status.example.com/i/2481", target: "new" };
-  assert.deepEqual(embed.parseEmbedPassage(passage), passage);
-  assert.equal(embed.parseEmbedPassage({ ...passage, href: "javascript:alert(1)" }), null);
-  assert.equal(embed.parseEmbedPassage({ ...passage, href: "chrome://settings" }), null);
-  assert.equal(embed.parseEmbedPassage({ ...passage, target: "everyone" }), null);
-  assert.equal(embed.parseEmbedPassage({ ...passage, text: "x".repeat(20_001) }), null);
-  assert.equal(embed.parseEmbedPassage({ ...passage, text: " ", label: "" }), null);
-});
-
-test("passages from anyone but the framing extension are ignored", (t) => {
+test("announceEmbedReady notifies only the framing extension parent", (t) => {
   const { win, embed } = load(t, EXTENSION);
-  const seen = [];
-  const stop = embed.subscribeEmbedPassages((passage) => seen.push(passage.text));
-  assert.equal(win.parent.posted.at(-1).message.type, "ready");
-  const data = { protocol: "xmatrix-embed/1", type: "passage", text: "hello", label: "T", href: "https://a.example/", target: "current" };
-  win.dispatch({ source: {}, origin: EXTENSION, data });
-  win.dispatch({ source: win.parent, origin: "https://a.example", data });
-  win.dispatch({ source: win.parent, origin: EXTENSION, data });
-  stop();
-  win.dispatch({ source: win.parent, origin: EXTENSION, data });
-  assert.deepEqual(seen, ["hello"]);
+  embed.announceEmbedReady();
+  const [{ message, origin }] = win.parent.posted;
+  assert.equal(origin, EXTENSION);
+  assert.equal(message.type, "ready");
 });
 
 test("the extension may only open a conversation path of this app", (t) => {

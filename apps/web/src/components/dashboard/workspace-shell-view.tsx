@@ -309,10 +309,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineRecall,
     handleTimelineUndoBlock,
     handleTimelineUnsentAction,
-    handleTimelineReply,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
-    handleTimelineDiscussPassage,
     handleTimelineRebornSender,
     handleTimelineQuestionnaireAnswer,
     handleTimelineOpenInternalAppLink,
@@ -1210,15 +1208,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     readSelectedChannelHasDraftText,
     readSelectedChannelHasDraftText,
   );
-  const readSelectedChannelReplyTarget = useCallback(
-    () => composerDraftAtom.read(selectedChannelKey).replyTarget ?? null,
-    [composerDraftAtom, selectedChannelKey],
-  );
-  const selectedChannelReplyTarget = useSyncExternalStore(
-    subscribeSelectedChannelDraft,
-    readSelectedChannelReplyTarget,
-    readSelectedChannelReplyTarget,
-  );
   const selectedChannelIdRef = useRef(selectedChannelId);
   selectedChannelIdRef.current = selectedChannelId;
   const composingConversationRef = useRef(composingConversation);
@@ -1789,27 +1778,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
-            {selectedChannelReplyTarget && (
-              <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="tail-reply-banner">
-                <span aria-hidden="true">↳</span>
-                <span className="truncate">Replying to {selectedChannelReplyTarget.author}</span>
-                <button
-                  type="button"
-                  aria-label="Cancel reply"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    composerDraftAtom.updateChannel(
-                      channelKey(channelId),
-                      (current) => patchDraft(current, { replyTarget: null, writeTargetMode: undefined }),
-                      { persist: "none" },
-                    );
-                  }}
-                  className="inline-flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              </div>
-            )}
             <LiveBlockEditor
               key={tailDraftKey}
               draftId={tailDraftKey}
@@ -1913,7 +1881,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     inlinePopover,
     liveBlockCompletionContext,
     selectedChannelId,
-    selectedChannelReplyTarget,
     showTailSlot,
     tailDraftKey,
     uploadInlineDocumentImage,
@@ -2205,9 +2172,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onRecall={handleTimelineRecall}
         onUndoBlock={canUseSelectedChannel ? handleTimelineUndoBlock : undefined}
         onUnsentAction={handleTimelineUnsentAction}
-        onReply={handleTimelineReply}
         onOpenThread={handleTimelineOpenThread}
-        onDiscussPassage={handleTimelineDiscussPassage}
         onMentionSender={handleDocumentMentionSender}
         onRebornSender={handleTimelineRebornSender}
         reborningSenderKeys={reborningAgentInstanceIds}

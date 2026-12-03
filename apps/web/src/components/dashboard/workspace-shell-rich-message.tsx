@@ -24,7 +24,6 @@ import {
 import { ConnectorCommandChip, MentionRichText } from "./mention-read-chip";
 import { RICH_MESSAGE_CLASS_NAME, RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { cn } from "@/lib/utils";
-import { citingComponents, remarkDiscussionCitations } from "./discussion-citation";
 import { messageUrlTransform, picturingComponents, recordMessagePictures } from "./inline-pictures";
 import {
   PageCollaborativeCursor,
@@ -41,9 +40,6 @@ import {
 } from "./collaborative-selection";
 
 export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
-
-/** A message's Markdown, with every passage it quotes read as one slip where it was put. */
-const MESSAGE_REMARK_PLUGINS = [...markdownRemarkPlugins, remarkDiscussionCitations];
 
 /** Inline blinking collaborative caret matching Pages' `.ProseMirror-yjs-cursor` (thin bar + top square flag). */
 export function WorkingCursorCaret({ color, className }: { color: string; className?: string }) {
@@ -389,7 +385,7 @@ function renderCachedStableBlock(
 
   const node = renderMarkdown({
     children: blockBody,
-    remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, blockNorn]],
+    remarkPlugins: [...markdownRemarkPlugins, [remarkNornRunBlocks, blockNorn]],
     rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
     urlTransform: messageUrlTransform,
     components: resolvedComponents,
@@ -451,7 +447,7 @@ export function prepareRichMessageContent({
     ? renderedBody.slice(0, invocation.end).replace(/[^\r\n]/g, " ") + renderedBody.slice(invocation.end)
     : renderedBody;
 
-  const baseComponents = citingComponents(picturingComponents(components));
+  const baseComponents = picturingComponents(components);
   const resolvedComponents = collaborativeCursor
     ? ({
         ...baseComponents,
@@ -494,7 +490,7 @@ export function prepareRichMessageContent({
         : [[recordMessagePictures, picturedPlaces]];
       return renderMarkdown({
         children: chunk,
-        remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
+        remarkPlugins: [...markdownRemarkPlugins, [remarkNornRunBlocks, nornRunBlocks]],
         rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
         urlTransform: messageUrlTransform,
         components: resolvedComponents,

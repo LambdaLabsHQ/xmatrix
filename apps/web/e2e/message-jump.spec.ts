@@ -4,22 +4,21 @@ import {
   E2E_USER_SENDER,
   channelHistoryFixture,
   openGeneralChannelWithPagedHistory,
-  requestedHistoryCursors,
 } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
 
-/* The quoted message sits far outside the first history page on purpose. That
-   is the whole failure this covers: a reply preview used to be a bare `#`
-   anchor, so the jump could only ever find a row the virtualizer had already
-   mounted — which the quoted message, tens of rows up, never is. */
+/* The target message sits far outside the first history page on purpose:
+   jumping to an older message via an internal message link must page history
+   until the target row exists and land with the row visible and centred. */
 const MESSAGE_COUNT = 56;
-const HEAD_QUOTED_SEQUENCE = 3;
-/* Deep enough that the seek page puts it in the middle of the loaded window:
-   seeking 30 loads 1..30, which merges with the 47..56 tail. A landing that
-   was clamped to index 0, or that never moved, cannot fake this one. */
-const MID_QUOTED_SEQUENCE = 30;
-const NEWEST_BODY = "The newest message quotes an older one.";
+const HEAD_TARGET_SEQUENCE = 3;
+/* Deep enough that paging puts it in the middle of the loaded window:
+   a landing clamped to index 0, or that never moved, cannot fake this one. */
+const MID_TARGET_SEQUENCE = 30;
+const NEWEST_BODY_PREFIX = "The newest message links to an older one:";
+const CHANNEL_PATH = "/app/personal-sspaceperso/channels/general-cchannelgen";
+const ORIGIN = `http://localhost:${process.env.PLAYWRIGHT_PORT || 4611}`;
 
 type HistoryMessage = {
   messageId: string;
@@ -28,50 +27,34 @@ type HistoryMessage = {
   body: string;
   sentAt: string;
   from: typeof E2E_USER_SENDER;
-  replyToMessageId?: string;
-  replyTo?: {
-    messageId: string;
-    from: typeof E2E_USER_SENDER;
-    bodyPreview: string;
-    sentAt: string;
-    sequence?: number;
-  };
 };
 
 function messageIdFor(sequence: number) {
   return `message-jump-${sequence}`;
 }
 
-function historyFixture(options: {
-  quotedSequence: number;
-  previewCarriesSequence: boolean;
-}): HistoryMessage[] {
+function linkHrefFor(sequence: number) {
+  return `${ORIGIN}${CHANNEL_PATH}#message:${messageIdFor(sequence)}`;
+}
+
+function historyFixture(options: { targetSequence: number }): HistoryMessage[] {
   const messages: HistoryMessage[] = channelHistoryFixture(MESSAGE_COUNT, "message-jump");
-  const quoted = messages[options.quotedSequence - 1];
-  const newest = messages[messages.length - 1];
-  newest.body = NEWEST_BODY;
-  newest.replyToMessageId = quoted.messageId;
-  newest.replyTo = {
-    messageId: quoted.messageId,
-    from: E2E_USER_SENDER,
-    bodyPreview: quoted.body,
-    sentAt: quoted.sentAt,
-    ...(options.previewCarriesSequence ? { sequence: quoted.sequence } : {}),
-  };
+  const newest = messages[messages.length - 1]!;
+  newest.body = `${NEWEST_BODY_PREFIX} [see message ${options.targetSequence}](${linkHrefFor(options.targetSequence)})`;
   return messages;
 }
 
 async function openChannel(page: Page, history: HistoryMessage[]) {
   await openGeneralChannelWithPagedHistory(page, history);
-  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY)).toBeVisible();
+  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY_PREFIX)).toBeVisible();
 }
 
 function messageRow(page: Page, sequence: number) {
   return page.locator(`#message\\:${messageIdFor(sequence)}`);
 }
 
-function replyPreview(page: Page, sequence: number) {
-  return page.locator(`a[href="#message:${messageIdFor(sequence)}"]`);
+function messageLink(page: Page, sequence: number) {
+  return page.locator(`a[href="${linkHrefFor(sequence)}"]`);
 }
 
 async function expectLandedOn(page: Page, sequence: number) {
@@ -114,54 +97,34 @@ async function expectCentred(page: Page, sequence: number) {
   expect(placement.offsetFromCentre).toBeLessThan(placement.containerHeight * 0.3);
 }
 
-test("clicking a quoted message seeks to it by sequence and lands on the row", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: HEAD_QUOTED_SEQUENCE,
-    previewCarriesSequence: true,
-  });
+test("clicking an internal message link pages history and lands on the row", async ({ page }) => {
+  const history = historyFixture({ targetSequence: HEAD_TARGET_SEQUENCE });
   await openChannel(page, history);
 
-  // The quoted message is older than the first page, so it is not rendered yet.
-  await expect(messageRow(page, HEAD_QUOTED_SEQUENCE)).toHaveCount(0);
+  // The target message is older than the first page, so it is not rendered yet.
+  await expect(messageRow(page, HEAD_TARGET_SEQUENCE)).toHaveCount(0);
 
-  await replyPreview(page, HEAD_QUOTED_SEQUENCE).click();
-
-  // beforeSequence is exclusive, so seeking sequence 3 asks for 4.
-  await expect
-    .poll(async () => (await requestedHistoryCursors(page)).includes(HEAD_QUOTED_SEQUENCE + 1))
-    .toBe(true);
-  await expectLandedOn(page, HEAD_QUOTED_SEQUENCE);
+  await messageLink(page, HEAD_TARGET_SEQUENCE).click();
+  await expectLandedOn(page, HEAD_TARGET_SEQUENCE);
 });
 
-test("a quote in the middle of the loaded window is centred, not clamped", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: MID_QUOTED_SEQUENCE,
-    previewCarriesSequence: true,
-  });
+test("a linked message in the middle of the loaded window is centred, not clamped", async ({ page }) => {
+  const history = historyFixture({ targetSequence: MID_TARGET_SEQUENCE });
   await openChannel(page, history);
-  await expect(messageRow(page, MID_QUOTED_SEQUENCE)).toHaveCount(0);
+  await expect(messageRow(page, MID_TARGET_SEQUENCE)).toHaveCount(0);
 
-  await replyPreview(page, MID_QUOTED_SEQUENCE).click();
-  await expectLandedOn(page, MID_QUOTED_SEQUENCE);
-
-  await expectCentred(page, MID_QUOTED_SEQUENCE);
+  await messageLink(page, MID_TARGET_SEQUENCE).click();
+  await expectLandedOn(page, MID_TARGET_SEQUENCE);
+  await expectCentred(page, MID_TARGET_SEQUENCE);
 
   // A landing that never moved would have left the tail on screen.
-  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY)).not.toBeInViewport();
+  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY_PREFIX)).not.toBeInViewport();
   // A landing clamped to index 0 would have put the oldest loaded row on screen.
   await expect(messageRow(page, 1)).not.toBeInViewport();
 });
 
-test("a quote clicked while the conversation is still opening is centred", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: MID_QUOTED_SEQUENCE,
-    previewCarriesSequence: true,
-  });
-  // The conversation opens on a plain tail of its rows while the list lands
-  // behind it. Clicking in the frame the quote first exists is the only way to
-  // be inside that window on every run: the seek page then merges before the
-  // list has landed, and the tail draws the quoted row cut off at its top edge.
-  // That row is not a landing.
+test("a message link clicked while the conversation is still opening is centred", async ({ page }) => {
+  const history = historyFixture({ targetSequence: MID_TARGET_SEQUENCE });
   await page.addInitScript((href) => {
     const observer = new MutationObserver(() => {
       const link = document.querySelector<HTMLAnchorElement>(`a[href="${href}"]`);
@@ -170,31 +133,21 @@ test("a quote clicked while the conversation is still opening is centred", async
       link.click();
     });
     observer.observe(document, { childList: true, subtree: true });
-  }, `#message:${messageIdFor(MID_QUOTED_SEQUENCE)}`);
+  }, linkHrefFor(MID_TARGET_SEQUENCE));
   // Not openChannel: the jump may leave the newest message before it is seen.
   await openGeneralChannelWithPagedHistory(page, history);
 
-  await expectLandedOn(page, MID_QUOTED_SEQUENCE);
-  await expectCentred(page, MID_QUOTED_SEQUENCE);
-  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY)).not.toBeInViewport();
+  await expectLandedOn(page, MID_TARGET_SEQUENCE);
+  await expectCentred(page, MID_TARGET_SEQUENCE);
+  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY_PREFIX)).not.toBeInViewport();
 });
 
-test("clicking the same quote again mid-landing still lands", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: MID_QUOTED_SEQUENCE,
-    previewCarriesSequence: true,
-  });
+test("clicking the same message link again mid-landing still lands", async ({ page }) => {
+  const history = historyFixture({ targetSequence: MID_TARGET_SEQUENCE });
   await openChannel(page, history);
 
-  // A reader who thinks the first click did nothing clicks again. The window
-  // that matters is narrow and unreachable from outside the page: it opens one
-  // frame after the seek page arrives, while the landing is still settling. In
-  // it the second intent carries a new generation but the same URL hash, so
-  // nothing about the hash can wake the effect - only a revision that always
-  // changes can. Arming the second click from the seek response itself is the
-  // only way to be inside that window on every run instead of by luck.
   const clicks = await page.evaluate(async (options) => {
-    const preview = () => document.querySelector<HTMLAnchorElement>(`a[href="${options.href}"]`);
+    const anchor = () => document.querySelector<HTMLAnchorElement>(`a[href="${options.href}"]`);
     const clicked: string[] = [];
     const secondClick = new Promise<void>((resolve) => {
       const originalFetch = window.fetch;
@@ -202,10 +155,10 @@ test("clicking the same quote again mid-landing still lands", async ({ page }) =
         const response = await originalFetch(...args);
         const target = args[0];
         const url = typeof target === "string" ? target : String((target as Request).url);
-        if (!url.includes(options.seekQuery)) return response;
+        if (!url.includes("beforeSequence=")) return response;
         window.fetch = originalFetch;
         requestAnimationFrame(() => {
-          const link = preview();
+          const link = anchor();
           if (link) {
             link.click();
             clicked.push("settling");
@@ -215,54 +168,33 @@ test("clicking the same quote again mid-landing still lands", async ({ page }) =
         return response;
       };
     });
-    preview()?.click();
+    anchor()?.click();
     clicked.push("first");
     await secondClick;
     return clicked;
-  }, {
-    href: `#message:${messageIdFor(MID_QUOTED_SEQUENCE)}`,
-    seekQuery: `beforeSequence=${MID_QUOTED_SEQUENCE + 1}`,
-  });
+  }, { href: linkHrefFor(MID_TARGET_SEQUENCE) });
   expect(clicks).toEqual(["first", "settling"]);
 
-  await expectLandedOn(page, MID_QUOTED_SEQUENCE);
+  await expectLandedOn(page, MID_TARGET_SEQUENCE);
 });
 
-test("a reply preview without a sequence still reaches the quoted message", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: HEAD_QUOTED_SEQUENCE,
-    previewCarriesSequence: false,
-  });
-  await openChannel(page, history);
-  await expect(messageRow(page, HEAD_QUOTED_SEQUENCE)).toHaveCount(0);
-
-  await replyPreview(page, HEAD_QUOTED_SEQUENCE).click();
-
-  // No sequence to seek with: the armed jump pages older history until the
-  // quoted row exists rather than giving up silently.
-  await expectLandedOn(page, HEAD_QUOTED_SEQUENCE);
-});
-
-test("a second click on the same quote jumps again", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: HEAD_QUOTED_SEQUENCE,
-    previewCarriesSequence: true,
-  });
+test("a second click on the same message link jumps again", async ({ page }) => {
+  const history = historyFixture({ targetSequence: HEAD_TARGET_SEQUENCE });
   await openChannel(page, history);
 
-  await replyPreview(page, HEAD_QUOTED_SEQUENCE).click();
-  await expectLandedOn(page, HEAD_QUOTED_SEQUENCE);
+  await messageLink(page, HEAD_TARGET_SEQUENCE).click();
+  await expectLandedOn(page, HEAD_TARGET_SEQUENCE);
 
   // The reader scrolls back down; a landed message is held until they do.
   const timeline = page.locator(".app-message-timeline");
   await timeline.hover();
   for (let step = 0; step < 40; step += 1) await page.mouse.wheel(0, 2_000);
-  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY)).toBeInViewport();
+  await expect(page.locator(".app-message-timeline").getByText(NEWEST_BODY_PREFIX)).toBeInViewport();
 
   // Every click arms its own jump. The URL hash left over from the first jump
   // must never be able to swallow the second one.
-  await replyPreview(page, HEAD_QUOTED_SEQUENCE).click();
-  await expectLandedOn(page, HEAD_QUOTED_SEQUENCE);
+  await messageLink(page, HEAD_TARGET_SEQUENCE).click();
+  await expectLandedOn(page, HEAD_TARGET_SEQUENCE);
 });
 
 /* Rows above a landed message keep changing height after the landing: a
@@ -272,18 +204,15 @@ test("a second click on the same quote jumps again", async ({ page }) => {
    (user recording 2026-11-04). It stays where it landed until something else
    scrolls the timeline. */
 test("a landed message stays put while rows above it grow", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: MID_QUOTED_SEQUENCE,
-    previewCarriesSequence: true,
-  });
+  const history = historyFixture({ targetSequence: MID_TARGET_SEQUENCE });
   await openChannel(page, history);
-  await replyPreview(page, MID_QUOTED_SEQUENCE).click();
-  await expectLandedOn(page, MID_QUOTED_SEQUENCE);
+  await messageLink(page, MID_TARGET_SEQUENCE).click();
+  await expectLandedOn(page, MID_TARGET_SEQUENCE);
 
-  const topOf = () => messageRow(page, MID_QUOTED_SEQUENCE).evaluate((element) => element.getBoundingClientRect().top);
+  const topOf = () => messageRow(page, MID_TARGET_SEQUENCE).evaluate((element) => element.getBoundingClientRect().top);
   const landedTop = await topOf();
   // Two rows above it each grow, one after the other, as late cards do.
-  for (const sequence of [MID_QUOTED_SEQUENCE - 1, MID_QUOTED_SEQUENCE - 2]) {
+  for (const sequence of [MID_TARGET_SEQUENCE - 1, MID_TARGET_SEQUENCE - 2]) {
     await messageRow(page, sequence).evaluate((element) => {
       const grown = document.createElement("div");
       grown.style.height = "320px";
@@ -297,19 +226,16 @@ test("a landed message stays put while rows above it grow", async ({ page }) => 
   const timeline = page.locator(".app-message-timeline");
   await timeline.hover();
   for (let step = 0; step < 40; step += 1) await page.mouse.wheel(0, 2_000);
-  await expect(timeline.getByText(NEWEST_BODY)).toBeInViewport();
+  await expect(timeline.getByText(NEWEST_BODY_PREFIX)).toBeInViewport();
 });
 
 test("scrolling cancels an in-flight message jump so a late seek never pulls the reader back", async ({ page }) => {
-  const history = historyFixture({
-    quotedSequence: MID_QUOTED_SEQUENCE,
-    previewCarriesSequence: true,
-  });
+  const history = historyFixture({ targetSequence: MID_TARGET_SEQUENCE });
   await openChannel(page, history);
 
-  // Hold the seek response until after the reader has scrolled, then let it
+  // Hold the history seek response until after the reader has scrolled, then let it
   // resolve so a stale jump would visibly yank the reader back into history.
-  await page.evaluate((seekQuery) => {
+  await page.evaluate(() => {
     const originalFetch = window.fetch;
     let releaseSeek: (() => void) | null = null;
     let seekSeen = false;
@@ -322,7 +248,7 @@ test("scrolling cancels an in-flight message jump so a late seek never pulls the
     window.fetch = async (...args) => {
       const target = args[0];
       const url = typeof target === "string" ? target : String((target as Request).url);
-      if (!url.includes(seekQuery)) return originalFetch(...args);
+      if (!url.includes("beforeSequence=")) return originalFetch(...args);
       seekSeen = true;
       await new Promise<void>((resolve) => {
         releaseSeek = resolve;
@@ -334,9 +260,9 @@ test("scrolling cancels an in-flight message jump so a late seek never pulls the
         seekDone = true;
       }
     };
-  }, `beforeSequence=${MID_QUOTED_SEQUENCE + 1}`);
+  });
 
-  await replyPreview(page, MID_QUOTED_SEQUENCE).click();
+  await messageLink(page, MID_TARGET_SEQUENCE).click();
   await expect
     .poll(() => page.evaluate(() => (window as unknown as { __jumpCancelProbe: { hasSeenSeek: () => boolean } }).__jumpCancelProbe.hasSeenSeek()))
     .toBe(true);
@@ -354,7 +280,7 @@ test("scrolling cancels an in-flight message jump so a late seek never pulls the
     .toBe(true);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
-  await expect(timeline.getByText(NEWEST_BODY)).toBeInViewport();
-  await expect(messageRow(page, MID_QUOTED_SEQUENCE)).toHaveCount(0);
+  await expect(timeline.getByText(NEWEST_BODY_PREFIX)).toBeInViewport();
+  await expect(messageRow(page, MID_TARGET_SEQUENCE)).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("");
 });

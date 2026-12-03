@@ -951,14 +951,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     }
     if (message?.type === "outboxFailures") return answer(outbox.listFailures());
     if (message?.type === "dismissOutboxFailures") return answer(outbox.clearFailures());
-    if (message?.type === "askQuoteToPanel") {
-      return answer(queuePassage(pagePassage({
-        text: String(message.args?.text ?? ""),
-        title: typeof message.args?.label === "string" ? message.args.label : sender.tab.title,
-        url: typeof message.args?.href === "string" ? message.args.href : sender.tab.url,
-        target: "current",
-      })));
-    }
   }
   const handler = isExtensionPage(sender) ? panelHandlers[message?.type] : undefined;
   if (!handler) return false;

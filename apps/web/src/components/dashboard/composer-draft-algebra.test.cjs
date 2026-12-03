@@ -2,12 +2,11 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { discussionHead, discussionHeadsIn, withoutDiscussionHeads } = require("@xmatrix/protocol");
 const { selectComposerReference, updateComposerInvocationDraft } = require("./composer-invocation-bindings.ts");
 const {
   accountId, aliasPicture, channelKey, commitSent, createDraftBook, decodeDraftBook, editText,
-  emptyDraft, emptyDraftBook, encodeDraftBook, insertHandoff, insertMention, insertQuote,
-  insertQuoteIntoDraft, mergeHydratedDraftBook, normalizeDraft, overChannel, patchDraft,
+  emptyDraft, emptyDraftBook, encodeDraftBook, insertHandoff, insertMention,
+  mergeHydratedDraftBook, normalizeDraft, overChannel, patchDraft,
   persistDraftBook, readChannel, reconcileRecalled, resolvePictureRef, selectReference, splitDraftForSend,
 } = require("./composer-draft-algebra.ts");
 
@@ -90,7 +89,7 @@ test("Codec round-trip, 20-draft retention, oversized skip, account isolation, a
   assert.equal(readChannel(merged, channelKey("c-23")).text, "text 23");
 });
 
-test("Send conservation, recall iff-clearing, quote/mention/handoff preservation, bindings, and picture alias cycles", () => {
+test("Send conservation, recall iff-clearing, mention/handoff preservation, bindings, and picture alias cycles", () => {
   const draft = patchDraft(editText(emptyDraft(), "hello world"), {
     attachments: [{ id: "a1" }, { id: "a2" }],
     replyTarget: { messageId: "m-1" },
@@ -109,23 +108,9 @@ test("Send conservation, recall iff-clearing, quote/mention/handoff preservation
   assert.equal(reconcileRecalled(draft, "m-1").replyTarget, null);
   assert.equal(reconcileRecalled(draft, "m-1").writeTargetMode, null);
 
-  // Quote insertion preserves existing quotes & text across boundary positions and never strands caret inside a quote.
-  const src = { label: "Alice", href: "https://x.example/1" };
-  const head = discussionHead("one", src);
-  for (const raw of ["", "hello", "> typed", `${head}tail`, `${head}\n\ntail`]) {
-    const before = discussionHeadsIn(raw).length;
-    for (const caret of [0, Math.floor(raw.length / 2), raw.length]) {
-      const next = insertQuoteIntoDraft(raw, caret, "new", { label: "N", href: "https://n.example/9" });
-      assert.equal(discussionHeadsIn(next.value).length, before + 1);
-      assert.equal(withoutDiscussionHeads(next.value).replace(/[\s\u200b]+/gu, ""), withoutDiscussionHeads(raw).replace(/[\s\u200b]+/gu, ""));
-      assert.ok(next.cursor === 0 || next.value[next.cursor - 1] === "\n");
-    }
-  }
-
   // Reference bindings stay exact or drop cleanly after edits and insertions.
   const base = selectReference(emptyDraft(), "look at #docs", { start: 8, end: 13, text: "#docs", reference: "channel:docs" });
   for (const out of [
-    insertQuote(patchDraft(base, { cursor: 4 }), "quoted", src),
     insertMention(base, "claude"),
     insertHandoff(base, "Codex:1"),
   ]) {

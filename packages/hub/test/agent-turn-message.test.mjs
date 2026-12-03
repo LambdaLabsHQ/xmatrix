@@ -11,13 +11,12 @@ test("a message reads as the runtime has always written it", () => {
     "xMatrix channel c1 messageId=m1 deliveredAt=2026-10-25T22:00:00.000Z from Ann [user]:hello");
 });
 
-test("a reply names its parent and says when it answers this reader", () => {
+test("replyToMessageId stays in the routing header without injecting a quoted Reply context", () => {
   const reply = { ...base, replyToMessageId: "p1", replyTo: { messageId: "p1", sentAt: AT,
     bodyPreview: " see data:image/png;base64,AAAA ", from: { kind: "agent", label: "claude:2", identityId: "agent-1" } } };
   assert.equal(renderAgentTurnMessage(reply, { agentId: "agent-1" }, AT),
-    "xMatrix channel c1 messageId=m1 replyToMessageId=p1 deliveredAt=2026-10-25T22:00:00.000Z from Ann [user]:\n" +
-    "Reply context: Ann replied to your message [claude:2] messageId=p1 preview=\"see [data URL redacted: 26 chars]\"\nhello");
-  assert.match(renderAgentTurnMessage(reply, { agentId: "someone-else" }, AT), /Ann replied to \[claude:2\]/);
+    "xMatrix channel c1 messageId=m1 replyToMessageId=p1 deliveredAt=2026-10-25T22:00:00.000Z from Ann [user]:hello");
+  assert.ok(!renderAgentTurnMessage(reply, { agentId: "someone-else" }, AT).includes("Reply context:"));
 });
 
 test("attachments, a linked sender and a relayed cross-Channel reply keep their header", () => {

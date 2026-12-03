@@ -5,7 +5,6 @@
     "components/dashboard/agent-work-view.ts": 1,
     "components/dashboard/channel-catalog-refresh.ts": 3,
     "components/dashboard/channel-message-summary.ts": 1,
-    "components/dashboard/cited-passage.ts": 1,
     "components/dashboard/code-highlight.ts": 1,
     "components/dashboard/composer-attachment-picker.ts": 3,
     "components/dashboard/content-skeleton.tsx": 1,
