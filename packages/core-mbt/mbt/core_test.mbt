@@ -288,3 +288,44 @@ test "wave5: live stream state, selection range, launch intent" {
   assert_eq(@core.launch_preview_intent_mode(true, 1, false, false, 0, true, 5, false, false), 0)
   assert_eq(@core.launch_workspace_override_mode(true, true), 2)
 }
+
+///|
+test "scroll_anchor: deviation conservation, vanishing-was fallback, and reading-anchor laws" {
+  // Deferred iOS margin step preserves exact visual position without writing scrollBy.
+  let deferred = @core.scroll_plan_deviation_step_x10(0, -10585, 138390, true)
+  assert_eq(deferred.flushed, false)
+  assert_eq(deferred.next_dev_x10, 10585)
+  assert_eq(deferred.scroll_by_x10, 0)
+
+  // Negative marginTop that would clip row 0 above scrollTop = 0 flushes atomically.
+  let trap = @core.scroll_plan_deviation_step_x10(-2000, 6000, 5000, true)
+  assert_eq(trap.flushed, true)
+  assert_eq(trap.next_dev_x10, 0)
+  assert_eq(trap.scroll_by_x10, 8000)
+
+  // Positive marginTop that would exceed scrollTop flushes atomically instead of opening void.
+  let void_guard = @core.scroll_plan_deviation_step_x10(2000, -6000, 5000, true)
+  assert_eq(void_guard.flushed, true)
+  assert_eq(void_guard.next_dev_x10, 0)
+  assert_eq(void_guard.scroll_by_x10, -8000)
+
+  // Vanishing-was fallback uses sizes.offsetTree instead of dropping to 0.
+  assert_eq(
+    @core.scroll_anchor_offset_delta_x10(true, 35, 128727, false, 0, true, 118142, 0),
+    -10585,
+  )
+  assert_eq(
+    @core.scroll_anchor_offset_delta_x10(true, 0, 0, false, 0, true, 1200, 0),
+    0,
+  )
+
+  // iOS active touch scroll with layout shift refreshes anchor without writing scrollTop.
+  let ios_touch = @core.scroll_plan_reading_compensate_x10(800, 0, 800, true, true, 0)
+  assert_eq(ios_touch.action, 1)
+  assert_eq(ios_touch.correction_x10, 0)
+
+  // Atomic virtualizer flush settles held state in onScroll with zero correction.
+  let atomic_flush = @core.scroll_plan_reading_scroll_event_x10(-3600, -3600, false, 0)
+  assert_eq(atomic_flush.action, 3)
+  assert_eq(atomic_flush.correction_x10, 0)
+}
