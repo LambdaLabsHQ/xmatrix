@@ -5,8 +5,10 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   collectVisibleRowScopes,
   computeExposedHighWater,
+  estimateTimelineRowHeight,
   expandInvocationScope,
   groupBySourceMessageId,
+  hasNonTailRowStructureChange,
   heldScope,
   MAX_VISIBLE_INVOCATION_SCOPE_IDS,
   reactionReactorsSummary,
@@ -68,6 +70,29 @@ test("Law 3: resolveNextFirstItemIndex shifts solely by exact prepended prefix a
     resolveNextFirstItemIndex({ channelId: "ch-1", itemIds: ["m3", "m4"] }, "ch-1", rows(["m1", "m3", "m9"]), 999_998),
     { prependedCount: 0, nextFirstItemIndex: 999_998 },
   );
+
+  // Pure tail append/pop is NOT a non-tail structural change; prepend or mid-list mutation is.
+  assert.equal(hasNonTailRowStructureChange({ channelId: "ch-1", itemIds: ["m1", "m2"] }, "ch-1", rows(["m1", "m2", "m3"])), false);
+  assert.equal(hasNonTailRowStructureChange({ channelId: "ch-1", itemIds: ["m1", "m2", "m3"] }, "ch-1", rows(["m1", "m2"])), false);
+  assert.equal(hasNonTailRowStructureChange({ channelId: "ch-1", itemIds: ["m2", "m3"] }, "ch-1", rows(["m1", "m2", "m3"])), true);
+  assert.equal(hasNonTailRowStructureChange({ channelId: "ch-1", itemIds: ["m1", "m2", "m3"] }, "ch-1", rows(["m1", "m9", "m3"])), true);
+  assert.equal(hasNonTailRowStructureChange({ channelId: "ch-1", itemIds: ["m1", "m2"] }, "ch-2", rows(["m9", "m8"])), false);
+
+  // Compact work rows estimate near 26px while long markdown blocks scale proportionally.
+  const workHeight = estimateTimelineRowHeight({
+    id: "w1",
+    body: "Worked for 24s · 1 action",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: { kind: "work", startedAt: "2026-12-03T00:00:00Z", endedAt: "2026-12-03T00:00:24Z", steps: [] },
+    },
+  });
+  const docHeight = estimateTimelineRowHeight({
+    id: "d1",
+    body: Array.from({ length: 25 }, (_, i) => `- Line ${i + 1}: detailed specification paragraph`).join("\n"),
+  });
+  assert.equal(workHeight, 26);
+  assert.ok(docHeight > 400 && docHeight <= 960, `unexpected docHeight=${docHeight}`);
 });
 
 test("Law 4: computeExposedHighWater tracks max positive finite sequence per channel", () => {

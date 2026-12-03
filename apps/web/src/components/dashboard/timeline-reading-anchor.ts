@@ -266,11 +266,12 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       const layoutShifted = Math.abs(sample.layoutDelta) >= 0.5;
 
       // On iPhone WebKit, never write scrollTop during active touch scrolling
-      // (it stops momentum and paints a blank band). When the scroll itself
-      // moved, follow it so releasing the finger never snaps back to an old anchor.
+      // (it stops momentum and paints a blank band). Refresh the held anchor
+      // whenever either scroll OR layout moved so releasing the finger never
+      // snaps back to a stale pre-gesture position.
       if (SCROLLING_MOVES_NO_ROWS && isUserScrolling(now)) {
         clearVirtuosoEcho();
-        if (scrollMoved) captureCurrent();
+        if (scrollMoved || layoutShifted) captureCurrent();
         return;
       }
 
@@ -335,12 +336,18 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         return;
       }
       // If the reader is actively scrolling while layout shifts above, follow
-      // their scroll without snapping back. Otherwise defer layout compensation
-      // to ResizeObserver so Virtuoso measures all pending above-viewport rows
+      // their scroll without snapping back. If the virtualizer already
+      // compensated the layout shift atomically in the same turn, settle our
+      // held state so a trailing ResizeObserver/MutationObserver tick never
+      // double-compensates. Otherwise defer layout compensation to
+      // ResizeObserver so Virtuoso measures all pending above-viewport rows
       // before any scrollTop adjustment can push them out of overscan unmeasured.
       if (isUserScrolling(now)) {
         clearVirtuosoEcho();
         captureCurrent();
+      } else if (Math.abs(sample.scrollDelta - sample.layoutDelta) <= 2) {
+        clearVirtuosoEcho();
+        settleHeldState(state.rowId);
       }
     };
 
@@ -543,7 +550,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       hold(top, expected);
     };
     root.addEventListener("scroll", onScroll, { passive: true, capture: true });
-    const inputEvents = ["wheel", "touchmove", "keydown", "pointermove"] as const;
+    const inputEvents = ["wheel", "touchstart", "touchmove", "keydown", "pointermove"] as const;
     for (const event of inputEvents) root.addEventListener(event, onInput, { passive: true });
 
     const scheduleSettle = () => {

@@ -268,8 +268,10 @@ import {
   attachmentCopyLabel,
   collectVisibleRowScopes,
   computeExposedHighWater,
+  estimateTimelineRowHeight,
   expandInvocationScope,
   groupBySourceMessageId,
+  hasNonTailRowStructureChange,
   heldScope,
   isStopCommand,
   messageAnchorId,
@@ -1258,10 +1260,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   const { prependedCount, nextFirstItemIndex: nextTimelineFirstItemIndex } = resolveNextFirstItemIndex(
     previousTimelineRef.current, channel?.id, rows, timelineFirstItemIndex,
   );
-  const sameChannelRowCountChanged = previousTimelineRef.current.channelId === channel?.id
-    && previousTimelineRef.current.itemIds.length > 0
-    && rows.length !== previousTimelineRef.current.itemIds.length;
-  if (prependedCount > 0 || (sameChannelRowCountChanged && !opening && !wasNearBottomRef.current)) {
+  const nonTailStructureChanged = hasNonTailRowStructureChange(
+    previousTimelineRef.current, channel?.id, rows,
+  );
+  if (prependedCount > 0 || (nonTailStructureChanged && !opening && !wasNearBottomRef.current)) {
     readingAnchor.snapshot(rows);
   }
   useLayoutEffect(() => {
@@ -2384,6 +2386,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
+  const timelineHeightEstimates = useMemo(
+    () => rows.map((row) => openingMeasure?.rowHeights.get(row.id) ?? estimateTimelineRowHeight(row)),
+    [openingMeasure?.rowHeights, rows],
+  );
   const renderVirtuosoItem = (index: number, message: TimelineItem) => {
     const host = openingHosts.get(message.id);
     if (opening && (host || !settling)) return <div style={{ height: openingRowHeights?.get(message.id) ?? openingFallbackRowHeight }} />;
@@ -2516,6 +2522,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
                     initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+                    heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={240}
                     atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}
