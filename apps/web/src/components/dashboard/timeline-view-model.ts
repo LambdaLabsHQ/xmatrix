@@ -4,6 +4,7 @@ import { useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
+  channelActivityOf,
   lowercaseHex,
   parseAgentStopInvocation,
   type AgentInvocationQueryPage,
@@ -242,6 +243,46 @@ export function resolveNextFirstItemIndex(
     prependedCount,
     nextFirstItemIndex: prependedCount > 0 ? currentFirstItemIndex - prependedCount : currentFirstItemIndex,
   };
+}
+
+/**
+ * Whether row identity changed anywhere before the tail (prepend, mid-document
+ * insert/delete/move, or fold change). Pure tail appends/pops return false so
+ * reading mode stays active without mounting a heavy prepend observer.
+ */
+export function hasNonTailRowStructureChange(
+  previous: { channelId?: string; itemIds: readonly string[] },
+  channelId: string | undefined,
+  rows: readonly Pick<TimelineItem, "id">[],
+): boolean {
+  if (previous.channelId !== channelId || previous.itemIds.length === 0 || rows.length === 0) {
+    return false;
+  }
+  const shared = Math.min(previous.itemIds.length, rows.length);
+  for (let i = 0; i < shared; i += 1) {
+    if (previous.itemIds[i] !== rows[i]?.id) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure per-row height estimate for `react-virtuoso`'s `heightEstimates` seed.
+ * Prevents a tall newest message (e.g. 400px) from inflating 30 compact work
+ * rows (26px) to 12,000px of phantom padding that whipsaws upward scrolling.
+ */
+export function estimateTimelineRowHeight(item: TimelineItem): number {
+  if (item.recalledAt) return 32;
+  const activity = channelActivityOf(item.metadata);
+  if (activity?.kind === "work") return 26;
+  if (item.autoFold || item.connectorCalls?.length) return 38;
+  if (item.githubSlip?.length) return 110 + Math.min(item.githubSlip.length - 1, 4) * 32;
+  const body = item.body ?? "";
+  let lines = 0;
+  for (const rawLine of body.split("\n")) {
+    lines += Math.max(1, Math.ceil(rawLine.length / 46));
+  }
+  const attachmentAllowance = (item.attachments?.length ?? 0) * 160;
+  return Math.min(960, Math.max(44, 28 + lines * 22 + attachmentAllowance));
 }
 
 /** Pure high-water exposure fold across rendered timeline items. */
