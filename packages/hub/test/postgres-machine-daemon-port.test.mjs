@@ -259,6 +259,26 @@ test("a freshly committed sign-in schedules a post-login quota probe without blo
     await quietPort.execute(capable, response);
     assert.deepEqual(skipped, []);
   }
+
+  // A snapshot reporting a local account switch across one or more harnesses schedules fresh probes for each.
+  const snapshotProbed = [];
+  const snapshotKept = [];
+  const snapshotPort = authorityPort({
+    commands: recordingCommands([], () => ({
+      registrationQuotaChanged: true,
+      registrationQuotaProbeHarness: "antigravity",
+      registrationQuotaProbeHarnesses: ["antigravity", "claude"],
+      audit: { at: auditAt },
+    })),
+    harnessSignedIn: async (input) => { snapshotProbed.push(input); },
+    keepAlive: (task) => { snapshotKept.push(task); },
+  });
+  await snapshotPort.execute(capable, { type: "machine_run_snapshot", runs: [] });
+  await Promise.all(snapshotKept);
+  assert.deepEqual(snapshotProbed, [
+    { ownerUserId: "user-1", machineId: "machine-1", harness: "antigravity", readAfter: auditAt },
+    { ownerUserId: "user-1", machineId: "machine-1", harness: "claude", readAfter: auditAt },
+  ]);
 });
 
 test("sleep commands are capability gated and complete through the lease", async () => {

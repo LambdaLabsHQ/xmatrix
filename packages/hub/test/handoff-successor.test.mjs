@@ -262,15 +262,82 @@ test("the source's machine is preferred, and another machine takes over when nob
 test("a successor nobody can start refuses the handoff before the source stops, saying what held it", async () => {
   for (const [tags, site, code, expected] of [
     [{}, {}, "registration_quota_exhausted", "handoff_kept_quota_exhausted"],
-    [{ machine: "Server" }, {}, "registration_quota_exhausted", "handoff_kept_placement"],
+    [{ machine: "Server" }, {}, "registration_quota_exhausted", "handoff_kept_placement_quota_exhausted"],
     [{}, { directory: "/srv/notes" }, "registration_machine_unavailable", "handoff_kept_placement"],
     [{}, {}, "registration_harness_unavailable", "handoff_kept_unavailable"],
   ]) {
+    const recorded = [];
     const f = fixture({ site, harness: "claude", precheck: async () => { throw refused(code); } });
     f.input.tags = tags;
-    await assert.rejects(launchHandoffSuccessor({}, f.input, f.dependencies), error => error.code === expected);
+    await assert.rejects(
+      launchHandoffSuccessor({}, f.input, { ...f.dependencies, recordRejection: async c => { recorded.push(c); } }),
+      error => error.code === expected,
+    );
     assert.deepEqual(f.calls.map(call => call[0]), ["precheck"], "the source keeps running");
+    assert.deepEqual(recorded, [expected], "the exact refusal code is recorded for diagnostics");
   }
+});
+
+test("a handoff refused for exhausted quota triggers fresh quota verification and keeps source running", async () => {
+  const quotaTargets = [{ spaceId: "space-1", ownerUserId: "user-1", machineId: "srv2006562", harness: "antigravity" }];
+  const refusedThrough = "2026-12-03T15:43:40.000Z";
+  for (const [tags, expectedCode] of [
+    [{ machine: "srv2006562" }, "handoff_kept_placement_quota_exhausted"],
+    [{}, "handoff_kept_quota_exhausted"],
+  ]) {
+    const verified = [];
+    const recorded = [];
+    const f = fixture({
+      site: {},
+      harness: "antigravity",
+      precheck: async () => {
+        throw new RegistrationAccessError(
+          "registration_quota_exhausted", 409, undefined, undefined, quotaTargets, refusedThrough,
+        );
+      },
+    });
+    f.input.tags = tags;
+    f.input.selectionIndex = 2;
+    await assert.rejects(
+      launchHandoffSuccessor({}, f.input, {
+        ...f.dependencies,
+        verifyQuotaRefusal: async input => { verified.push(input); },
+        recordRejection: async code => { recorded.push(code); },
+      }),
+      error => error instanceof RegistrationAccessError
+        && error.code === expectedCode
+        && error.quotaRefusedThrough === refusedThrough
+        && error.quotaTargets?.length === 1,
+    );
+    assert.deepEqual(f.calls.map(call => call[0]), ["precheck"], "source is never stopped on quota verification refusal");
+    assert.deepEqual(verified, [{ registrations: quotaTargets, refusedThrough, selectionIndex: 2 }]);
+    assert.deepEqual(recorded, [expectedCode]);
+  }
+
+  // A quota-retry replay does not recursively re-offer verification or duplicate rejection records.
+  const replayVerified = [];
+  const replayRecorded = [];
+  const replay = fixture({
+    site: {},
+    harness: "antigravity",
+    precheck: async () => {
+      throw new RegistrationAccessError(
+        "registration_quota_exhausted", 409, undefined, undefined, quotaTargets, refusedThrough,
+      );
+    },
+  });
+  replay.input.tags = { machine: "srv2006562" };
+  replay.input.quotaRetry = { id: "retry-1", generation: 1 };
+  await assert.rejects(
+    launchHandoffSuccessor({}, replay.input, {
+      ...replay.dependencies,
+      verifyQuotaRefusal: async input => { replayVerified.push(input); },
+      recordRejection: async code => { replayRecorded.push(code); },
+    }),
+    error => error.code === "handoff_kept_placement_quota_exhausted",
+  );
+  assert.deepEqual(replayVerified, []);
+  assert.deepEqual(replayRecorded, []);
 });
 
 test("a replay repeats the conditions its first attempt prepared", async () => {

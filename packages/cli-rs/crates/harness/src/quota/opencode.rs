@@ -360,14 +360,32 @@ pub(crate) fn opencode_go_usage_from_value(value: &Value) -> Option<LlmUsage> {
     super::observed_provider_quotas(quotas)
 }
 
-/// The last answer (`data`, `None` for a failed read) and when it was taken.
+/// The last answer (`key`, `data`, `None` for a failed read) and when it was taken.
 /// Holding the lock across a read makes concurrent readers share one server.
-static OPENCODE_LIMITS: tokio::sync::Mutex<Option<(Instant, Option<Value>)>> =
+static OPENCODE_LIMITS: tokio::sync::Mutex<Option<(Instant, String, Option<Value>)>> =
     tokio::sync::Mutex::const_new(None);
+static OPENCODE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn opencode_limits_cache_key(home: Option<&Path>) -> String {
+    let mut paths: Vec<PathBuf> = opencode_auth_dirs()
+        .into_iter()
+        .map(|dir| dir.join("auth.json"))
+        .collect();
+    if let Some(home) = home {
+        paths.push(
+            home.join(".local")
+                .join("share")
+                .join("opencode")
+                .join("auth.json"),
+        );
+    }
+    cli::credential_state_fingerprint(&paths)
+}
 
 /// Drop cached OpenCode quota readings so a newly signed-in (or signed-out)
 /// account never inherits the previous one.
 pub(crate) async fn invalidate_opencode_quota_cache() {
+    OPENCODE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     super::cache::account_meter_cache(super::cache::AccountMeter::OpenCode).clear();
     *OPENCODE_LIMITS.lock().await = None;
 }
@@ -381,20 +399,35 @@ async fn read_opencode_usage_limits(
         return None;
     }
     let mut cached = OPENCODE_LIMITS.lock().await;
-    if !force
-        && let Some((taken, limits)) = cached.as_ref()
-        && taken.elapsed()
-            < if limits.is_some() {
-                FRESH_TTL
-            } else {
-                ERROR_TTL
+    for attempt in 0..2 {
+        let key = opencode_limits_cache_key(home);
+        if !force
+            && attempt == 0
+            && let Some((taken, cached_key, limits)) = cached.as_ref()
+            && *cached_key == key
+            && taken.elapsed()
+                < if limits.is_some() {
+                    FRESH_TTL
+                } else {
+                    ERROR_TTL
+                }
+        {
+            return limits.clone();
+        }
+        let gen_before = OPENCODE_GENERATION.load(std::sync::atomic::Ordering::Acquire);
+        let limits = ask_opencode_serve(program, home, OPENCODE_USAGE_TIMEOUT).await;
+        let gen_same = OPENCODE_GENERATION.load(std::sync::atomic::Ordering::Acquire) == gen_before;
+        let key_same = opencode_limits_cache_key(home) == key;
+        if !gen_same || !key_same {
+            if gen_same && !key_same && force && attempt == 0 {
+                continue;
             }
-    {
-        return limits.clone();
+            return None;
+        }
+        *cached = Some((Instant::now(), key, limits.clone()));
+        return limits;
     }
-    let limits = ask_opencode_serve(program, home, OPENCODE_USAGE_TIMEOUT).await;
-    *cached = Some((Instant::now(), limits.clone()));
-    limits
+    None
 }
 
 /// The `opencode` a spawn resolves: `PATH`, then the installer's
