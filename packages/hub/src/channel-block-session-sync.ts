@@ -52,6 +52,7 @@ export function syncLiveChannelBlockEdit(
     entityVersion: number;
     body: string;
     authorLabel: string;
+    authorId?: string;
   },
 ): Promise<void> {
   return postChannelBlockInternal(

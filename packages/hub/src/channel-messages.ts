@@ -571,12 +571,18 @@ export async function channelMessageCommand(
           (typeof from?.label === "string" && from.label) ||
           (typeof from?.agentName === "string" && from.agentName) ||
           "external";
+        const authorId =
+          actorUserId ||
+          (typeof editedBy?.userId === "string" && editedBy.userId) ||
+          (typeof from?.userId === "string" && from.userId) ||
+          undefined;
         await syncLiveChannelBlockEdit(env, {
           channelId,
           blockId: edited.messageId,
           entityVersion: edited.entityVersion,
           body: edited.body,
           authorLabel,
+          ...(authorId ? { authorId } : {}),
         });
       }
       if (input.notifyAgents === true) {

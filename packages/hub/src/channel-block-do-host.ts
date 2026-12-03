@@ -241,6 +241,7 @@ export class ChannelBlockDoHost {
         entityVersion?: number;
         body?: string;
         authorLabel?: string;
+        authorId?: string;
       }>().catch(() => null);
       if (
         !body?.channelId ||
@@ -263,6 +264,7 @@ export class ChannelBlockDoHost {
         entityVersion: body.entityVersion,
         body: body.body,
         authorLabel: body.authorLabel || "external",
+        ...(typeof body.authorId === "string" && body.authorId ? { authorId: body.authorId } : {}),
       });
       if (session.hasPendingEdits) await this.scheduleIdleCommit();
       return Response.json(outcome);

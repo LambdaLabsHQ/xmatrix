@@ -694,4 +694,32 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
     }),
     (error) => error instanceof MessageAuthorityError && error.code === "message_version_conflict" && error.status === 409,
   );
+
+  // Sole-author rewrites on the author's own block never emit `[Concurrent edit by ...]`
+  // even when a non-monotonic edit (e.g. voice-dictation correction) arrives with a stale baseBody.
+  const ownRow = await makeStoredBlock({
+    messageId: "msg-own-rewrite",
+    authorKind: "user",
+    authorId: "user-daniel",
+    body: "怎么还会有冲突呢？那正确的东西就是不会有任何处理。",
+    senderSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  });
+  const { db: ownDb } = makeEditDb(ownRow);
+  const corrected = "怎么还会有冲突呢？那正确的东西就是不会有任何冲突";
+  const selfRewrite = await postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      commandId: "cmd-own-rewrite-1",
+      channelId: "ch-1",
+      messageId: ownRow.message_id,
+      baseBody: "怎么还会有冲突呢？",
+      body: corrected,
+      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+      principal: { kind: "user", id: "user-daniel" },
+    },
+    { ...editOpts, database: ownDb },
+  );
+  assert.equal(selfRewrite.editedMessage.body, corrected);
+  assert.equal(selfRewrite.editedMessage.body.includes("Concurrent edit"), false);
 });

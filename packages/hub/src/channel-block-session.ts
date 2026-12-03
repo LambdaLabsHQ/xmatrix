@@ -5,6 +5,7 @@ import {
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
   mergePagePreservingConflicts,
+  mergePageWords,
   parseChannelBlockYjsFlushPayload,
   type ChannelBlockYjsFlushReason,
   type ChannelBlockYjsNotice,
@@ -79,6 +80,7 @@ export interface ChannelBlockExternalEditInput {
   readonly entityVersion: number;
   readonly body: string;
   readonly authorLabel: string;
+  readonly authorId?: string;
 }
 
 export interface ChannelBlockExternalEditOutcome {
@@ -536,14 +538,29 @@ export class ChannelBlockSession {
     let nextBody = incomingBody;
     let hadConflict = false;
     if (hasLocalEdits && localBody !== incomingBody) {
-      const merged = mergePagePreservingConflicts(
-        `${this.committedBody}\n`,
-        `${localBody}\n`,
-        `${incomingBody}\n`,
-        input.authorLabel || "external",
+      const editingClients = Array.from(this.clients.values()).filter((client) => client.canEdit);
+      const isSameSoleEditor = Boolean(
+        input.authorId &&
+        this.lastEditor?.id === input.authorId &&
+        editingClients.every((client) => client.principal.id === input.authorId),
       );
-      nextBody = normalizeBlockBody(merged.text);
-      hadConflict = merged.conflicts > 0;
+      if (isSameSoleEditor) {
+        const wordMerge = mergePageWords(
+          `${this.committedBody}\n`,
+          `${localBody}\n`,
+          `${incomingBody}\n`,
+        );
+        nextBody = wordMerge.ok ? normalizeBlockBody(wordMerge.text) : localBody;
+      } else {
+        const merged = mergePagePreservingConflicts(
+          `${this.committedBody}\n`,
+          `${localBody}\n`,
+          `${incomingBody}\n`,
+          input.authorLabel || "external",
+        );
+        nextBody = normalizeBlockBody(merged.text);
+        hadConflict = merged.conflicts > 0;
+      }
     }
 
     if (nextBody !== localBody) {
