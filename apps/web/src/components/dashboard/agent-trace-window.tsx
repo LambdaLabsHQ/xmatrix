@@ -53,6 +53,7 @@ import {
 import { visibleAgentTraceReplicasForHistoryReads, type AgentTraceReplica } from "./agent-trace-replica";
 import { agentTraceHistoryStatusCopy, type AgentTraceHistoryReadState } from "./agent-trace-on-demand";
 import { AgentInstanceActionButtons, type AgentInstanceControlsProps } from "./agent-instance-controls";
+import { useOwnerHarnessAccount } from "./use-owner-harness-account";
 import { agentWorkCanReborn } from "./agent-work-view";
 import { CenteredDialogShell, DialogButton } from "./centered-dialog-shell";
 import { useRealtimeChannel } from "./realtime-channels";
@@ -110,18 +111,29 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
   onClose: () => void;
 }) {
   const liveChannel = useRealtimeChannel(channel ?? null);
-  const controls = useMemo<AgentInstanceControlsProps | null>(() => {
-    if (!liveChannel || !onStopAgentInstance || !onRebornAgentInstance) return null;
+  const matchedLiveInstance = useMemo(() => {
+    if (!liveChannel) return null;
     const targetIds = new Set(
       [target.instanceId, ...(target.exactInstanceIds ?? [])].filter((id): id is string => Boolean(id)),
     );
     if (targetIds.size === 0) return null;
     const match = channelPresenceInstances(liveChannel.presence).find(
-      (instance) => targetIds.has(instance.id) && isChannelResidentPresence(instance),
+      (instance) => targetIds.has(instance.id),
     );
     if (!match) return null;
     const presence = memberPresence(liveChannel, match.id);
     if (presence.kind !== "agent") return null;
+    return { match, presence };
+  }, [liveChannel, target]);
+  const ownerHarnessAccount = useOwnerHarnessAccount({
+    machineId: matchedLiveInstance?.match.machineId ?? matchedLiveInstance?.presence.registration?.machineId,
+    harness: matchedLiveInstance?.presence.registration?.harness,
+    ownerUserId: matchedLiveInstance?.presence.registration?.ownerUserId,
+  });
+  const controls = useMemo<AgentInstanceControlsProps | null>(() => {
+    if (!matchedLiveInstance || !onStopAgentInstance || !onRebornAgentInstance) return null;
+    const { match, presence } = matchedLiveInstance;
+    if (!isChannelResidentPresence(match)) return null;
     const instance = match as unknown as SerializedAgentInstance;
     const label = instance.label || target.name;
     const agentName = match.agentName || target.name;
@@ -149,7 +161,7 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
       compact: true,
     };
   }, [
-    liveChannel,
+    matchedLiveInstance,
     target,
     stoppingAgentInstanceIds,
     reborningAgentInstanceIds,
@@ -243,6 +255,7 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
   return (
     <AgentInstanceWindowShell
       target={target}
+      account={ownerHarnessAccount}
       busy={false}
       labelledBy="agent-instance-detail-title"
       controls={controls}
@@ -904,6 +917,7 @@ function agentTraceTimelineClass(kind: AgentTraceTimelineItem["kind"]): string {
 
 export function AgentInstanceWindowShell({
   target,
+  account,
   busy,
   labelledBy,
   children,
@@ -914,6 +928,8 @@ export function AgentInstanceWindowShell({
   controls,
 }: {
   target: AgentTraceTarget;
+  /** Signed-in harness account on the viewer's own machine, if known. */
+  account?: string;
   busy: boolean;
   labelledBy: string;
   children: ReactNode;
@@ -925,7 +941,7 @@ export function AgentInstanceWindowShell({
   /** Lifecycle actions (Reborn / Handoff / Stop) for a live resident Instance. */
   controls?: AgentInstanceControlsProps | null;
 }) {
-  const headerContext = [target.activity || target.status || "offline", target.gitBranch].filter(Boolean).join(" | ");
+  const headerContext = [target.activity || target.status || "offline", target.gitBranch, account].filter(Boolean).join(" | ");
 
   return (
     <CenteredDialogShell

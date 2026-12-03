@@ -7,7 +7,7 @@
  */
 
 /** Icon names a client maps once to its own icon set. */
-export type StatusTagIcon = "model" | "effort" | "owner" | "machine" | "repo" | "workspace" | "name" | "fast";
+export type StatusTagIcon = "model" | "effort" | "owner" | "account" | "machine" | "repo" | "workspace" | "name" | "fast";
 
 export interface ParameterTagRule {
   /** Stable tag key; the tag id is `parameter:<key>`. */
@@ -30,6 +30,7 @@ const FIXED_TAG_ICONS: Readonly<Record<string, StatusTagIcon>> = {
   model: "model",
   effort: "effort",
   owner: "owner",
+  account: "account",
   machine: "machine",
   repo: "repo",
   workspace: "workspace",
