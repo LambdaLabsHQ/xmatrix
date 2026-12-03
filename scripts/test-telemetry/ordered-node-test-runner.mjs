@@ -27,6 +27,8 @@ if (separator < 0 || separator === process.argv.length - 1) {
 const concurrency = positiveIntegerFlag("--test-concurrency", { required: true });
 const timeout = positiveIntegerFlag("--test-timeout", { required: true });
 const eventsFile = pathFlag("--events-file");
+const isolationArg = process.argv.slice(2, separator).find((argument) => argument.startsWith("--test-isolation="));
+const isolation = isolationArg === "--test-isolation=none" ? "none" : "process";
 const files = process.argv.slice(separator + 1);
 // Load test dependencies in the isolated workers. The reporter process does
 // not import test sources, so initializing their loaders here is duplicate work.
@@ -36,12 +38,32 @@ const execArgv = process.argv.slice(2, separator)
 const rootDirectory = process.env.XMATRIX_TEST_TELEMETRY_ROOT || process.cwd();
 const events = createWriteStream(eventsFile, { flags: "w", mode: 0o600 });
 const reporter = spec();
-const tests = run({ files, concurrency, timeout, execArgv });
+const tests = isolation === "none"
+  ? run({ files, isolation: "none", concurrency: false, timeout })
+  : run({ files, concurrency, timeout, execArgv });
 let failed = false;
+const inProcessFileStats = isolation === "none"
+  ? new Map(files.map((file) => [path.resolve(rootDirectory, file), { file, durationMs: 0, failures: 0 }]))
+  : null;
 
 tests.on("data", (event) => {
   const sanitized = sanitizeNodeTestEvent(event, rootDirectory);
   if (sanitized) events.write(`${JSON.stringify(sanitized)}\n`);
+  if (isolation === "none") {
+    if (event.type === "test:fail") {
+      failed = true;
+      const resolved = event.data?.file ? path.resolve(rootDirectory, event.data.file) : null;
+      const stat = resolved ? inProcessFileStats?.get(resolved) : null;
+      if (stat) stat.failures += 1;
+    } else if (event.type === "test:pass" && event.data?.nesting === 0) {
+      const resolved = event.data?.file ? path.resolve(rootDirectory, event.data.file) : null;
+      const stat = resolved ? inProcessFileStats?.get(resolved) : null;
+      if (stat && Number.isFinite(event.data?.details?.duration_ms)) {
+        stat.durationMs += event.data.details.duration_ms;
+      }
+    }
+    return;
+  }
   if (
     event.type === "test:complete"
     && event.data?.nesting === 0
@@ -52,6 +74,16 @@ tests.pipe(reporter).pipe(process.stdout, { end: false });
 
 await finished(tests);
 await finished(reporter);
+if (inProcessFileStats) {
+  for (const stat of inProcessFileStats.values()) {
+    events.write(`${JSON.stringify({
+      kind: "file_complete",
+      file: stat.file,
+      durationMs: Math.max(1, Math.round(stat.durationMs)),
+      passed: stat.failures === 0,
+    })}\n`);
+  }
+}
 events.end();
 await finished(events);
 if (failed) process.exitCode = 1;

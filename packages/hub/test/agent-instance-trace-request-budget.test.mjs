@@ -21,26 +21,32 @@ function liveRead(runtime, index) {
 
 test("closed viewers' held live reads do not report a connected host as overloaded", async () => {
   const { runtime, socket } = liveTransport();
+  try {
+    const abandoned = Array.from({ length: AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE },
+      (_, index) => liveRead(runtime, index));
+    void liveRead(runtime, AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE);
 
-  const abandoned = Array.from({ length: AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE },
-    (_, index) => liveRead(runtime, index));
-  void liveRead(runtime, AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE);
-
-  assert.deepEqual(await abandoned[0], {
-    availability: "unavailable", complete: false, events: [], reason: "host_timeout",
-  }, "the oldest held read is answered early");
-  assert.equal(socket.sent.filter((message) => message.type === "trace_history_requested").length,
-    AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE + 1, "the new viewer reached the host");
+    assert.deepEqual(await abandoned[0], {
+      availability: "unavailable", complete: false, events: [], reason: "host_timeout",
+    }, "the oldest held read is answered early");
+    assert.equal(socket.sent.filter((message) => message.type === "trace_history_requested").length,
+      AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE + 1, "the new viewer reached the host");
+  } finally {
+    await runtime.handleClose(socket, 1000, "test done", true);
+  }
 });
 
 test("a full budget of reads that do not wait is still overloaded", async () => {
-  const { runtime } = liveTransport();
-
-  for (let index = 0; index < AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE; index += 1) {
-    void runtime.requestTraceHistory("instance-1", { maxEvents: index + 1 });
+  const { runtime, socket } = liveTransport();
+  try {
+    for (let index = 0; index < AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE; index += 1) {
+      void runtime.requestTraceHistory("instance-1", { maxEvents: index + 1 });
+    }
+    assert.equal((await runtime.requestTraceHistory("instance-1", { maxEvents: 100 })).reason,
+      "host_overloaded");
+  } finally {
+    await runtime.handleClose(socket, 1000, "test done", true);
   }
-  assert.equal((await runtime.requestTraceHistory("instance-1", { maxEvents: 100 })).reason,
-    "host_overloaded");
 });
 
 test("receive-order and legacy readers do not share a coalesced host request", async () => {
