@@ -848,14 +848,73 @@ pub(crate) async fn await_turn_with_event_queue<T>(
     turn: impl Future<Output = T>,
     event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
     pending_events: &mut VecDeque<ConnectionEvent>,
+    on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
+) -> T {
+    await_turn_with_event_queue_and_tick(turn, event_rx, pending_events, None, on_event, async || {})
+        .await
+}
+
+/// Await an active turn while also running a periodic live-sync watchdog tick
+/// on runtimes that genuinely inject mid-turn steers (Antigravity ACP, Claude).
+pub(crate) async fn await_turn_with_live_sync<T, I: ActiveTurnInterrupter>(
+    turn: impl Future<Output = T>,
+    event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending_events: &mut VecDeque<ConnectionEvent>,
+    channel_id: Option<&str>,
+    interrupter: &I,
+    on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
+) -> T {
+    let tick_interval = (channel_id.is_some() && interrupter.supports_live_sync_nudge())
+        .then_some(crate::runtime_live_sync::LIVE_SYNC_CHECK_INTERVAL);
+    await_turn_with_event_queue_and_tick(
+        turn,
+        event_rx,
+        pending_events,
+        tick_interval,
+        on_event,
+        async || {
+            let Some(channel_id) = channel_id else {
+                return;
+            };
+            if !interrupter.supports_live_sync_nudge() || interrupter.has_parked_questions() {
+                return;
+            }
+            if let Some(nudge) = crate::runtime_live_output::take_live_sync_nudge(channel_id) {
+                let _ = interrupter.steer_live_sync_nudge(&nudge).await;
+            }
+        },
+    )
+    .await
+}
+
+async fn await_turn_with_event_queue_and_tick<T>(
+    turn: impl Future<Output = T>,
+    event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending_events: &mut VecDeque<ConnectionEvent>,
+    tick_interval: Option<std::time::Duration>,
     mut on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
+    mut on_tick: impl AsyncFnMut(),
 ) -> T {
     tokio::pin!(turn);
     let mut relay_events_open = true;
+    let mut ticker = tick_interval.map(crate::runtime_live_sync::live_sync_interval);
     loop {
         tokio::select! {
             biased;
             result = &mut turn => return result,
+            _ = async {
+                if let Some(interval) = ticker.as_mut() {
+                    interval.tick().await;
+                }
+            }, if ticker.is_some() => {
+                let tick_work = on_tick();
+                tokio::pin!(tick_work);
+                tokio::select! {
+                    biased;
+                    () = &mut tick_work => {}
+                    result = &mut turn => return result,
+                }
+            }
             event = event_rx.recv(), if relay_events_open => match event {
                 Some(event) => {
                     let (consumed, completed) = {
@@ -924,6 +983,18 @@ pub(crate) fn reassert_busy_on_reconnect(
 pub(crate) trait ActiveTurnInterrupter {
     fn can_steer(&self) -> bool {
         true
+    }
+    fn has_parked_questions(&self) -> bool {
+        false
+    }
+    /// True only when steering genuinely injects into the running turn (not
+    /// queued behind turn completion like Grok ACP), making internal live-sync
+    /// nudges safe to send mid-turn.
+    fn supports_live_sync_nudge(&self) -> bool {
+        false
+    }
+    async fn steer_live_sync_nudge(&self, _text: &str) -> error::Result<bool> {
+        Ok(false)
     }
     async fn answer_question(
         &self,
@@ -1037,6 +1108,9 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
             .await
         {
             Ok(true) => {
+                if let Some(channel_id) = channel_id {
+                    crate::runtime_live_output::note_external_steer(channel_id);
+                }
                 if let Some(relay) = relay {
                     crate::ack_inbound_channel_messages(relay, std::slice::from_ref(&message));
                 }

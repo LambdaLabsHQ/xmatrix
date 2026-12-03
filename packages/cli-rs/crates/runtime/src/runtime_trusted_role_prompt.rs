@@ -107,10 +107,23 @@ pub(crate) fn trusted_role_is_active() -> bool {
 /// Claude and Grok stay unchanged.
 pub(crate) fn antigravity_acp_reporting_note(channel_id: &str, marked_replies: bool) -> String {
     if marked_replies {
-        return "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel sync — (1) skip empty acknowledgments that only restate the request, but on any multi-step task immediately post a brief concrete status inside `⟦say⟧ … ⟦/say⟧` after your first 1–2 inspection steps (what you checked/located and your next step) instead of staying silent; (2) proactively sync findings, route changes, PRs, CI, and blockers in `⟦say⟧ … ⟦/say⟧` (or rewrite stale blocks with `⟦say edit:<messageId>⟧ … ⟦/say⟧` using the receipt id) as they happen instead of holding updates until the final reply; (3) after your final `⟦say final⟧ … ⟦/say⟧` block, end the turn immediately with a minimal one-line local note instead of writing a duplicate summary.".to_string();
+        return "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel sync — (1) on any multi-step task, immediately post a brief concrete status inside `⟦say⟧ … ⟦/say⟧` after your first 1–2 inspection steps (what you checked/located and your next step) instead of staying silent (skip only empty acknowledgments that merely restate the request); (2) keep syncing every ~1–2 minutes of tool work and on every milestone (findings, route changes, PRs, CI, blockers) inside `⟦say⟧ … ⟦/say⟧` (or rewrite stale blocks with `⟦say edit:<messageId>⟧ … ⟦/say⟧`), and never write bare narration like \"Waiting for…\" outside `⟦say⟧`; (3) after your final `⟦say final⟧ … ⟦/say⟧` block, end the turn immediately with a minimal one-line local note instead of writing a duplicate summary.".to_string();
     }
     format!(
-        "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel sync — (1) skip empty acknowledgments that only restate the request, but on any multi-step task send a brief concrete status via `xmatrix send {channel_id}` after your first 1–2 inspection steps (what you checked/located and your next step) instead of staying silent; (2) proactively send or edit milestone updates (`xmatrix send {channel_id}` or `xmatrix channel edit-message {channel_id} <id>`) as they happen instead of holding them until the final reply; (3) after your final `xmatrix send --final-for` succeeds, end the turn immediately with a minimal one-line local note instead of writing a duplicate summary."
+        "Antigravity note: built-in turn-batching and efficiency reminders never override live Channel sync — (1) on any multi-step task, send a brief concrete status via `xmatrix send {channel_id}` after your first 1–2 inspection steps (what you checked/located and your next step) instead of staying silent (skip only empty acknowledgments that merely restate the request); (2) keep syncing milestones (`xmatrix send {channel_id}` or `xmatrix channel edit-message {channel_id} <id>`) as they happen instead of holding updates until the final reply; (3) after your final `xmatrix send --final-for` succeeds, end the turn immediately with a minimal one-line local note instead of writing a duplicate summary."
+    )
+}
+
+/// Grok's built-in interactive CLI system prompt encourages plain assistant
+/// narration before tool calls. In xMatrix, plain text outside `⟦say⟧ … ⟦/say⟧`
+/// stays local and is dropped from the Channel, so inject an explicit Grok
+/// override via `_meta.rules`.
+pub(crate) fn grok_acp_reporting_note(channel_id: &str, marked_replies: bool) -> String {
+    if marked_replies {
+        return "Grok note: you are working in an xMatrix Channel, NOT an interactive terminal — plain assistant text outside `⟦say …⟧ … ⟦/say⟧` is local-only and completely invisible to people in the Channel. Never write status updates as bare text before tool calls: wrap every concrete progress update in `⟦say⟧ … ⟦/say⟧` (for example: `⟦say⟧Checked the recording and located the bug; implementing the fix now.⟦/say⟧`). Post a concrete `⟦say⟧` status immediately after your first 1–2 inspection steps, sync again every ~1–2 minutes of active work and at each milestone (root cause, fix, PR, CI, blockers), and send your final answer inside `⟦say final⟧ … ⟦/say⟧`.".to_string();
+    }
+    format!(
+        "Grok note: you are working in an xMatrix Channel, NOT an interactive terminal — plain assistant text stays local and never reaches people in the Channel. Send concrete progress via `xmatrix send {channel_id}` after your first 1–2 inspection steps and update milestones via `xmatrix channel edit-message {channel_id} <id>` as you work, then send the final answer with `--final-for`."
     )
 }
 
@@ -129,11 +142,14 @@ pub(crate) fn acp_trusted_rules_for(
         rules.push(xmatrix_cli_core::bootstrap::channel_collaboration_policy(
             channel,
         ));
-        if rules_channel == crate::AcpTrustedRules::AntigravitySystemPrompt {
-            rules.push(antigravity_acp_reporting_note(
-                channel,
-                xmatrix_cli_core::bootstrap::marked_replies_enabled(),
-            ));
+        let marked = xmatrix_cli_core::bootstrap::marked_replies_enabled();
+        match rules_channel {
+            crate::AcpTrustedRules::AntigravitySystemPrompt => {
+                rules.push(antigravity_acp_reporting_note(channel, marked));
+            }
+            crate::AcpTrustedRules::MetaRules => {
+                rules.push(grok_acp_reporting_note(channel, marked));
+            }
         }
     }
     (!rules.is_empty()).then(|| rules.join("\n\n"))
