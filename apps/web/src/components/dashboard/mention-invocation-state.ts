@@ -648,6 +648,7 @@ export type InteractionSegment<Target = unknown> =
     outcome?: AgentControlOutcomeRecord; notice?: CommandNotice }
   | { presentationRef: "handoff.v1" | "reborn.v1"; text: string; refused: readonly CommandNotice[];
     agentName: string; ordinal: number; successor?: string }
+  | { presentationRef: "norn-instance.v1"; text: string }
   | { presentationRef: "mention.v1"; text: string; target: Target; token?: string }
   | { presentationRef: "interrupt.v1"; text: string; interrupts: readonly CommandResultInterrupt[] };
 
@@ -667,6 +668,8 @@ export interface InteractionRecords<Target> {
   interrupts?: readonly CommandResultInterrupt[];
   /** Without launch status access, a written handoff stays the prose it was written as. */
   launchStatusUnavailable?: boolean;
+  /** The leading Instance address of a Hub-authored Norn delivery. */
+  nornInstanceAddress?: string;
   /** Read-state mentions in a run of plain text, from the Channel's member index. */
   mentions?: (text: string) => ReadonlyArray<{ kind: "text"; text: string } | InteractionMention<Target>>;
 }
@@ -757,6 +760,8 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
         } }
         : plain(part.text)));
   }
+  if (records.nornInstanceAddress) claim(records.nornInstanceAddress,
+    { presentationRef: "norn-instance.v1", text: records.nornInstanceAddress });
   const rejections = records.rejections ?? [];
   segments = refine(segments, (run, offset) => splitMentionRejections(run,
     rejections.filter(item => !item.code.startsWith("routing_")), start => allowed(start + offset))
