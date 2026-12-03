@@ -1204,6 +1204,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const timelineEditBridgeRef = useRef<{
     focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
     openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+    closeInlineDrafts: () => void;
   } | null>(null);
   const [inlineDraftActive, setInlineDraftActive] = useState(false);
   const timelineLoading =
@@ -1270,12 +1271,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         { persist: "immediate" },
       );
     }
-    flushSync(() => setTailDraftState({
-      channelId: id,
-      initialDirty: Boolean(options?.initialDirty || nextBody.trim().length > 0),
-      ...(options?.initialFiles?.length ? { initialFiles: options.initialFiles } : {}),
-      seed: (tailSeedRef.current += 1),
-    }));
+    flushSync(() => {
+      timelineEditBridgeRef.current?.closeInlineDrafts();
+      setInlineDraftActive(false);
+      setTailDraftState({
+        channelId: id,
+        initialDirty: Boolean(options?.initialDirty || nextBody.trim().length > 0),
+        ...(options?.initialFiles?.length ? { initialFiles: options.initialFiles } : {}),
+        seed: (tailSeedRef.current += 1),
+      });
+    });
     scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
   });
   const dismissTailDraft = useStableCallback((channelId?: string) => {
@@ -1290,8 +1295,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setTailDraftState((current) => (current?.channelId === id ? null : current));
   });
   const focusTailLiveEditor = useStableCallback(() => {
-    const el = timelineScrollRef.current?.querySelector<HTMLElement>('[data-testid="document-tail-slot"] [data-live-block-editor]');
-    el?.focus();
+    const el = timelineScrollRef.current?.querySelector<HTMLElement & {
+      composerField?: { value: string; setSelectionRange: (start: number, end: number) => void };
+    }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
+    if (!el) return;
+    el.focus();
+    const field = el.composerField;
+    if (field) {
+      const end = field.value.length;
+      field.setSelectionRange(end, end);
+    }
   });
   const tailUploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
   const attachFilesToChannelTail = useStableCallback((channelId: string, files: File[]) => {

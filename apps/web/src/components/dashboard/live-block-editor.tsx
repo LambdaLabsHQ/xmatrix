@@ -467,6 +467,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const { user } = useAuth();
   const authUserRef = useRef(user);
   authUserRef.current = user;
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -703,6 +704,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let keepUpTimer: number | null = null;
     let broadcastTimer: number | null = null;
     let keepaliveTimer: number | null = null;
+    let blurCommitTimer: number | null = null;
+    let pointerDownOutside = false;
+    let pendingBlurCommit = false;
     let lastBroadcastAt = 0;
     let crdtSession: ChannelBlockYjsSession | null = null;
     let crdtUnsubscribe: (() => void) | null = null;
@@ -739,7 +743,50 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         window.clearInterval(keepaliveTimer);
         keepaliveTimer = null;
       }
+      if (blurCommitTimer !== null) {
+        window.clearTimeout(blurCommitTimer);
+        blurCommitTimer = null;
+      }
     };
+
+    const isInsideEditorSurface = (node: Node | null): boolean => Boolean(
+      node && (host.contains(node) || wrapRef.current?.contains(node) || menuRef.current?.contains(node) || isInsideCompletionSurface(node)),
+    );
+
+    const scheduleBlurCommit = () => {
+      if (blurCommitTimer !== null) {
+        window.clearTimeout(blurCommitTimer);
+      }
+      blurCommitTimer = window.setTimeout(() => {
+        blurCommitTimer = null;
+        pendingBlurCommit = false;
+        if (dismissed || view.isDestroyed) return;
+        if (isInsideEditorSurface(document.activeElement)) return;
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.setCursor(-1);
+        }
+        setMentionQuery(null);
+        if (uploadingCountRef.current > 0) return;
+        commitIfDirty("blur", true);
+      }, 0);
+    };
+
+    const onWindowPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (isInsideEditorSurface(target)) return;
+      pointerDownOutside = true;
+    };
+    const onWindowPointerEnd = () => {
+      if (!pointerDownOutside) return;
+      pointerDownOutside = false;
+      if (pendingBlurCommit) {
+        scheduleBlurCommit();
+      }
+    };
+    window.addEventListener("pointerdown", onWindowPointerDown, true);
+    window.addEventListener("pointerup", onWindowPointerEnd, true);
+    window.addEventListener("pointercancel", onWindowPointerEnd, true);
+    window.addEventListener("blur", onWindowPointerEnd);
 
     const currentMarkdown = () => editableMarkdownOf(view.state.doc);
     const isAnyCompletionOpen = () => Boolean(
@@ -1390,28 +1437,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         },
         blur: (_view, event) => {
           const nextFocus = (event as FocusEvent).relatedTarget;
-          if (
-            nextFocus instanceof Node &&
-            (host.contains(nextFocus) || menuRef.current?.contains(nextFocus) || isInsideCompletionSurface(nextFocus))
-          ) {
+          if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) {
             return false;
           }
-          window.setTimeout(() => {
-            if (dismissed || view.isDestroyed) return;
-            const activeEl = document.activeElement;
-            if (
-              activeEl &&
-              (host.contains(activeEl) || menuRef.current?.contains(activeEl) || isInsideCompletionSurface(activeEl))
-            ) {
-              return;
-            }
-            if (propsRef.current.completion?.enabled) {
-              completionRef.current.setCursor(-1);
-            }
-            setMentionQuery(null);
-            if (uploadingCountRef.current > 0) return;
-            commitIfDirty("blur", true);
-          }, 0);
+          if (propsRef.current.completion?.enabled) {
+            completionRef.current.setCursor(-1);
+          }
+          setMentionQuery(null);
+          pendingBlurCommit = true;
+          // While a pointer press is in flight outside this editor, defer
+          // closing/shrinking until after pointerup + click so clicking another
+          // block or the tail below never gets eaten by a layout shift.
+          if (!pointerDownOutside) {
+            scheduleBlurCommit();
+          }
           return false;
         },
       },
@@ -1636,7 +1675,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }, LIVE_BLOCK_KEEPALIVE_MS);
 
     return () => {
+      window.removeEventListener("pointerdown", onWindowPointerDown, true);
+      window.removeEventListener("pointerup", onWindowPointerEnd, true);
+      window.removeEventListener("pointercancel", onWindowPointerEnd, true);
+      window.removeEventListener("blur", onWindowPointerEnd);
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
+      if (pendingBlurCommit && !dismissed && uploadingCountRef.current === 0) {
+        pendingBlurCommit = false;
+        commitIfDirty("blur", false);
+      }
       clearTimers();
       crdtUnsubscribe?.();
       crdtUnsubscribe = null;
@@ -1690,6 +1737,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
   return (
     <div
+      ref={wrapRef}
       className={cn("relative", props.className)}
       data-live-block-editor-wrap={props.mode}
       onClick={(event) => event.stopPropagation()}
