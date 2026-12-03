@@ -268,3 +268,16 @@ test("exact Instance reconciliation crosses the authorized catalog boundary, wit
     assert.deepEqual(state.requests, [], "invalid selectors start neither Runtime nor database work");
   }
 });
+
+test("catalog resolve times out a stalled Runtime presence read and omits unknown presence", async () => {
+  resetOpenChannelResolve();
+  let signal;
+  state.runtimeFetch = (request) => {
+    signal = request.signal;
+    return new Promise(() => {});
+  };
+  const payload = await resolveChannelOne();
+  assert.equal(payload.channels[0].id, OPEN_CHANNEL.id);
+  assert.equal(Object.hasOwn(payload.channels[0], "memberPresence"), false);
+  assert.equal(signal.aborted, true);
+});
