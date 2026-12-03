@@ -60,7 +60,7 @@ test("a connector result is drawn on the command it answers", async ({ page }) =
   await page.screenshot({ path: test.info().outputPath("connector-result-on-command.png") });
 });
 
-// A long result folds like a long message: its text fades out above "Show more" instead of running under it.
+// A long connector result still folds: its text fades out above "Show more". Channel prose does not.
 test("a long connector result folds under Show more", async ({ page }) => {
   const frames = Array.from({ length: 60 }, (_, index) => `Generated frame: app:///index.js · line ${68_200 + index} · column 9`);
   await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1,

@@ -79,8 +79,8 @@ test("right-click opens provenance and actions at the pointer without moving tex
   expect(await text.boundingBox()).toEqual(before);
   const menuBox = await menu.boundingBox();
   expect(Math.abs(menuBox!.x - (before!.x + 40))).toBeLessThanOrEqual(2);
-  // Edit and Recall are only for one's own messages.
-  await expect(menu.getByRole("menuitem", { name: "Edit" })).toHaveCount(0);
+  // Co-editing offers Edit on someone else's block. Recall stays one's own.
+  await expect(menu.getByRole("menuitem", { name: "Edit" })).toBeVisible();
   await expect(menu.getByRole("menuitem", { name: /Recall/ })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("block-context-menu.png") });
 
@@ -94,7 +94,8 @@ test("right-click opens provenance and actions at the pointer without moving tex
 
   await text.click({ button: "right" });
   await menu.getByRole("menuitem", { name: "Reply" }).click();
-  await expect(page.getByTestId("composer-reply")).toContainText("Daniel");
+  await expect(page.getByText("Replying to Daniel")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Write under block" })).toBeVisible();
 });
 
 test("a selection keeps the browser's own menu", async ({ page }) => {
@@ -114,21 +115,19 @@ test("one's own message offers Edit, and Recall asks once more in place", async 
   await expect(menu.getByRole("menuitem", { name: "Confirm recall" })).toBeVisible();
   await menu.getByRole("menuitem", { name: "Edit" }).click();
   await expect(menu).toHaveCount(0);
-  await expect(row.locator("textarea")).toBeVisible();
+  await expect(row.locator("[data-live-block-editor='edit']")).toBeVisible();
 });
 
 test.describe("wide touch tablet", () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
-  test("tapping one's own message opens inline actions with Edit and Recall", async ({ page }) => {
+  test("tapping one's own message does not open an action bar; a double tap edits", async ({ page }) => {
     const { continuation: row } = await open(page, OWN);
     await row.locator(".rich-message").tap();
-    const actions = row.getByRole("toolbar", { name: "Message actions" });
-    await expect(actions).toBeVisible();
-    await expect(actions.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
-    await expect(actions.getByRole("button", { name: "Recall", exact: true })).toBeVisible();
-    await actions.getByRole("button", { name: "Edit", exact: true }).tap();
-    await expect(row.locator("textarea")).toBeVisible();
+    await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
+    await expect(row.locator("textarea, [data-live-block-editor='edit']")).toHaveCount(0);
+    await row.locator(".rich-message").dblclick();
+    await expect(row.locator("textarea, [data-live-block-editor='edit']")).toBeVisible();
   });
 });
 

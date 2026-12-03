@@ -18,10 +18,10 @@ const MENU_WIDTH = 272;
 const EDGE = 8;
 
 /** A block's provenance and actions, opened by a right-click (or the context-menu key) on the block.
-    In a channel that is a document nothing about a block appears on hover: a strip of author, time and
-    buttons above every block the pointer crossed reserved a 24px rail on each block and still covered
-    words (user 2026-12-02: 不要有这个 hover 的东西，因为它会非常影响排版). The menu floats at the pointer,
-    so opening it moves no text; touch keeps the inline actions under the tapped block. */
+    In a channel that is a document nothing about a block appears on hover, and a tap does not open a
+    bar of actions under the block (user 2026-12-02: 不要有这个 hover 的东西，因为它会非常影响排版;
+    user 2026-12-03: the tapped Write here / Reply / React / Copy / Edit / Recall bar goes too).
+    The menu floats at the pointer, so opening it moves no text. */
 export const BlockContextMenu = memo(function BlockContextMenu({
   point,
   provenance,

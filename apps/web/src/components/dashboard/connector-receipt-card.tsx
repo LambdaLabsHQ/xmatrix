@@ -40,7 +40,7 @@ export const CONNECTOR_RECEIPT_DETAIL_CLASS =
 export function ConnectorReceiptCard({ entries, collapsed = false, components, privateResult }: {
   entries: readonly ConnectorReceiptEntry[];
   privateResult?: { channelId: string; messageId: string; ownerUserId: string; token: string | null };
-  /** A long receipt folds its results, as a long message folds its text, under the row's "Show more". */
+  /** A long receipt folds its results under the row's "Show more". Channel prose does not. */
   collapsed?: boolean;
   components: Components;
 }) {

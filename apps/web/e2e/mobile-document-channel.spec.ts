@@ -36,7 +36,7 @@ function expectNoShadow(boxShadow: string) {
   }
 }
 
-test("mobile document channel: idle hides run bar, generous margins, working cursor bar/sheet, off-viewport counters, inline provenance & Write Here", async ({ page }, testInfo) => {
+test("mobile document channel: idle hides run bar, generous margins, working cursor bar/sheet, off-viewport counters, and a tap opens nothing", async ({ page }, testInfo) => {
   const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
   // Start both instances idle ("online") so Step 1 verifies the idle zero-pixel Run status bar rule.
   for (const agent of space.agents) {
@@ -62,19 +62,6 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
     routeSocket: (target, onFrame) => routeHumanSocket(target, (frame: HumanSocketFrame, reply, connection) => {
       onFrame(frame, reply, connection);
     }),
-    fixtures: async () => {
-      await fixtureJson(page, "send-under", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`, {
-        message: {
-          messageId: "sent-mobile-under-1",
-          channelId: E2E_CHANNEL.id,
-          sequence: history.length + 1,
-          body: "Follow-up placed directly under section 3",
-          parentMessageId: topOldId,
-          sentAt: new Date().toISOString(),
-          from: { kind: "user", identityId: "user:e2e-user", userId: "e2e-user", email: "e2e@example.test", label: "Daniel" },
-        },
-      }, { method: "POST" });
-    },
   });
 
   // 1. Idle state: top Run status bar is completely hidden (0px) and message rows have generous ~30px side margins.
@@ -131,43 +118,14 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(0);
 
-  // 4. Tapping a block opens inline provenance (author + UTC offset timestamp) and primary "Write here" action.
-  await topOldRow.locator(".rich-message").tap();
-  const inlineToolbar = topOldRow.getByRole("toolbar", { name: "Message actions" });
-  await expect(inlineToolbar).toBeVisible();
-  const provenance = inlineToolbar.getByTestId("mobile-block-provenance");
-  await expect(provenance).toBeVisible();
-  await expect(provenance).toContainText("UTC");
-  await expect(provenance.locator(".identity-avatar, img, svg")).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("mobile-04-inline-provenance.png") });
-
-  // 5. Tapping "Write here" opens borderless WYSIWYG LiveBlockEditor directly under that block (ZERO bottom composer or banner),
-  //    and committing sends `underMessageId` and returns to pure reading paper.
+  // 4. A tap does not open an action bar, provenance, or an insert slot. Insert-under stays on the desktop menu.
   await expect(page.locator(".app-composer")).toHaveCount(0);
-  await inlineToolbar.getByRole("button", { name: "Write here" }).tap();
-  const inlineInsertSlot = topOldRow.locator(`[data-live-insert-slot="${topOldId}"]`);
-  await expect(inlineInsertSlot).toBeVisible();
-  await expect(page.getByTestId("composer-write-under-banner")).toHaveCount(0);
-  const inlineEditor = inlineInsertSlot.locator('[data-live-block-editor="insert"]');
-  await expect(inlineEditor).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("mobile-05-write-here-anchored.png") });
-
-  await inlineEditor.click();
-  await page.keyboard.type("Follow-up placed directly under section 3");
-  await page.keyboard.press("ControlOrMeta+Enter");
-
-  await expect.poll(async () => (await fixtureRequestBodies(page, "send-under")).length).toBe(1);
-  const [sentPayload] = await fixtureRequestBodies(page, "send-under") as Array<{
-    body?: string;
-    underMessageId?: string;
-    replyToMessageId?: string;
-  }>;
-  expect(sentPayload).toMatchObject({
-    body: "Follow-up placed directly under section 3",
-    underMessageId: topOldId,
-  });
-  expect(sentPayload.replyToMessageId).toBeUndefined();
-  await expect(inlineInsertSlot).toHaveCount(0);
+  await topOldRow.locator(".rich-message").tap();
+  await expect(topOldRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
+  await expect(topOldRow.getByTestId("mobile-block-provenance")).toHaveCount(0);
+  await expect(topOldRow.locator(`[data-live-insert-slot="${topOldId}"]`)).toHaveCount(0);
+  await expect(topOldRow.locator("[data-live-block-editor]")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("mobile-04-tap-opens-nothing.png") });
 });
 
 test("mobile 390x844 with 1 pending approval card keeps >=60% readable prose, scrolls summary out of fixed chrome, opens approval sheet, and stays aligned at tail", async ({ page }, testInfo) => {
@@ -323,7 +281,7 @@ test("mobile 390x844 with 1 pending approval card keeps >=60% readable prose, sc
   expect(tailStillVisible).toBe(true);
 });
 
-test("mobile long jump keeps row height stable (0px shift) and adjacent block tap opens actions in <1s", async ({ page }) => {
+test("mobile long jump keeps row height stable (0px shift) and an adjacent tap lands in <1s without an action bar", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const space = workingAgentsSpace(1, "jump", { focusedInstances: 1 });
   const history = channelHistory(48, "mjump", (row) => (
@@ -360,13 +318,13 @@ test("mobile long jump keeps row height stable (0px shift) and adjacent block ta
   const adjacentRow = page.locator(`[id="message:${adjacentBlockId}"]`);
   const tapStart = Date.now();
   await adjacentRow.locator(".rich-message").tap({ timeout: 2_000 });
-  const inlineToolbar = adjacentRow.getByRole("toolbar", { name: "Message actions" });
-  await expect(inlineToolbar).toBeVisible({ timeout: 2_000 });
   const tapElapsedMs = Date.now() - tapStart;
   expect(tapElapsedMs).toBeLessThan(1_000);
+  await expect(adjacentRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
+  await expect(adjacentRow.locator("[data-live-block-editor]")).toHaveCount(0);
 });
 
-test("mobile 390x844 fits all 6 block actions without clipping, uses English away copy, and deduplicates edited indicators", async ({ page }, testInfo) => {
+test("mobile 390x844 keeps one edited badge, English away copy, and no tap action bar", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const space = workingAgentsSpace(1, "mobfix", { focusedInstances: 1 });
   const baseMs = Date.parse("2026-12-02T10:40:00.000Z");
@@ -424,44 +382,15 @@ test("mobile 390x844 fits all 6 block actions without clipping, uses English awa
   await expect(editedRow.getByTestId("block-change-badge")).toHaveText("Edited");
   await expect(editedRow.getByText(/^edited \d/iu)).toHaveCount(0);
 
-  // 3. Tapping own edited block reveals provenance + all 6 buttons (`Write here`, `Reply`, `React`, `Copy`, `Edit`, `Recall`)
-  //    completely visible inside 390px with zero horizontal clipping.
+  // 3. A tap does not reveal provenance or an action bar, and the block stays inside the viewport.
   await editedRow.locator(".rich-message").tap();
-  const toolbar = editedRow.getByRole("toolbar", { name: "Message actions" });
-  await expect(toolbar).toBeVisible();
-  const provenance = toolbar.getByTestId("mobile-block-provenance");
-  await expect(provenance).toBeVisible();
-  await expect(provenance).not.toContainText("edited");
-
-  const actionMetrics = await toolbar.evaluate((bar) => {
-    const barRect = bar.getBoundingClientRect();
-    const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>(".app-mobile-inline-action"));
-    return {
-      barRight: barRect.right,
-      viewportWidth: window.innerWidth,
-      buttons: buttons.map((btn) => {
-        const rect = btn.getBoundingClientRect();
-        const label = btn.querySelector("span");
-        const labelRect = label?.getBoundingClientRect();
-        return {
-          text: label?.textContent?.trim() ?? "",
-          height: rect.height,
-          right: rect.right,
-          clippedRight: rect.right > barRect.right + 0.5 || rect.right > window.innerWidth + 0.5,
-          labelOverflow: label ? label.scrollWidth > label.clientWidth + 1 : false,
-          labelClipped: labelRect ? labelRect.right > rect.right + 0.5 : false,
-        };
-      }),
-    };
-  });
-
-  expect(actionMetrics.buttons.map((b) => b.text)).toEqual(["Write here", "Reply", "React", "Copy", "Edit", "Recall"]);
-  for (const btn of actionMetrics.buttons) {
-    expect(btn.height, `${btn.text} touch target height`).toBeGreaterThanOrEqual(44);
-    expect(btn.clippedRight, `${btn.text} clipped on right`).toBe(false);
-    expect(btn.labelOverflow, `${btn.text} label overflow`).toBe(false);
-    expect(btn.labelClipped, `${btn.text} label clipped`).toBe(false);
-  }
+  await expect(editedRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
+  await expect(editedRow.getByTestId("mobile-block-provenance")).toHaveCount(0);
+  await expect(editedRow.locator("[data-live-block-editor]")).toHaveCount(0);
+  const rowBox = await editedRow.boundingBox();
+  expect(rowBox).not.toBeNull();
+  expect(rowBox!.x).toBeGreaterThanOrEqual(-1);
+  expect(rowBox!.x + rowBox!.width).toBeLessThanOrEqual(390 + 1);
   await page.screenshot({ path: testInfo.outputPath("mobile-390-after-actions-and-single-edited.png") });
 });
 

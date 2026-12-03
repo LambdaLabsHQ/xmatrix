@@ -458,7 +458,7 @@ test("long plain-text rendering preserves literal command examples", async ({ pa
   const body = `${address} inspect\n\n\`\`\`\n${address}\n\`\`\`\n\n${"context ".repeat(8000)}`;
   await installInvocationFixture(page, [codex], body);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Show more", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Show more", exact: true })).toHaveCount(0);
   await expect(page.locator(".message-plain-text")).toBeVisible();
   await expect(page.locator(".app-mention-invocation")).toHaveCount(1);
   await expect(page.locator(".message-plain-text")).toContainText("```");

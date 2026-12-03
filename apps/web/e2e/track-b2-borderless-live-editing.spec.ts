@@ -421,25 +421,26 @@ test.describe("Track B2 desktop borderless live editing", () => {
 test.describe("Track B2 mobile anti-accidental-keyboard guard", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("single tap opens mobile provenance/actions without keyboard; tapping Edit enters borderless inline editor cleanly at 390px", async ({ page }) => {
+  test("single tap opens neither an action bar nor the editor; a double tap enters the borderless editor at 390px", async ({ page }) => {
     const space = workingAgentsSpace(1, "live", { focusedInstances: 1 });
     const history = channelHistory(2, "mob", (row) => (
       row === 1
-        ? "移动端第一段：单点绝不误弹键盘，仍弹出来历与操作条。"
-        : "移动端第二段：点击操作条里的 Edit 或双击才进入无边框编辑。"
+        ? "移动端第一段：单点绝不误弹键盘，也不出操作条。"
+        : "移动端第二段：双击才进入无边框编辑。"
     ));
     const targetId = history[1]!.messageId;
 
     await openWorkingAgentsSpace(page, space, history, "移动端第二段");
     const row = page.locator(`[id="message:${targetId}"]`);
 
-    // Single tap opens mobile actions/provenance, NEVER opens the inline ProseMirror editor.
+    // A single tap opens neither the action bar nor the inline editor.
     await row.locator(".rich-message").click();
-    await expect(row.getByTestId("mobile-block-provenance")).toBeVisible();
+    await expect(row.getByTestId("mobile-block-provenance")).toHaveCount(0);
+    await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
     await expect(row.locator('[data-live-block-editor]')).toHaveCount(0);
 
-    // Tapping Edit in the mobile action bar enters borderless inline editing with zero horizontal overflow.
-    await row.getByRole("button", { name: "Edit" }).click();
+    // A double tap enters borderless inline editing with zero horizontal overflow.
+    await row.locator(".rich-message").dblclick();
     await expect(row.locator('[data-live-block-editor="edit"]')).toBeVisible();
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
