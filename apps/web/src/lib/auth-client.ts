@@ -209,6 +209,22 @@ export async function loadBetterAuthSession(): Promise<{
   };
 }
 
+/** Raises `AuthClientError` when a Better Auth result carries an error. */
+function assertNoAuthError(
+  error: { code?: string; message?: string; status?: number } | null | undefined,
+  fallbackMessage: string,
+): void {
+  if (error) throw new AuthClientError(error.message || fallbackMessage, error.code, error.status);
+}
+
+/** Raises via `throwAuthClientError` when a Better Auth result carries an error. */
+function assertAuthResult(
+  error: { code?: string; message?: string; status?: number } | null | undefined,
+  fallbackMessage: string,
+): void {
+  if (error) throwAuthClientError(error, fallbackMessage, error.status);
+}
+
 /** Raise a Better Auth failure, separating infrastructure failures from rejections. */
 function throwAuthClientError(
   error: { code?: string; message?: string; status?: number },
@@ -287,10 +303,14 @@ async function verifyBetterAuthOtp(email: string, otp: string): Promise<SignInSt
  * reply, so the code is spent: only a session for the requested account can
  * confirm that sign-in. Another tab may have signed into a different account.
  */
-export async function verifyBetterAuthOtpWithRetry(email: string, otp: string): Promise<SignInStep> {
+export async function verifyBetterAuthOtpWithRetry(
+  email: string,
+  otp: string,
+  retryDelaysMs: readonly number[] = [0, 700, 1500],
+): Promise<SignInStep> {
   let unanswered: unknown;
-  for (const waitMs of [0, 700, 1500]) {
-    if (waitMs) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  for (const waitMs of retryDelaysMs) {
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     try {
       return await verifyBetterAuthOtp(email, otp);
     } catch (error) {
@@ -373,7 +393,7 @@ export interface AccountPasskey { id: string; name?: string | null; createdAt?: 
 
 export async function listAccountPasskeys(): Promise<AccountPasskey[]> {
   const response = await authClient.passkey.listUserPasskeys();
-  if (response.error) throwAuthClientError(response.error, "Couldn't read your passkeys");
+  assertAuthResult(response.error, "Couldn't read your passkeys");
   return (response.data ?? []) as AccountPasskey[];
 }
 
@@ -385,14 +405,14 @@ export async function addAccountPasskey(name: string): Promise<void> {
 
 export async function deleteAccountPasskey(id: string): Promise<void> {
   const response = await authClient.passkey.deletePasskey({ id });
-  if (response.error) throwAuthClientError(response.error, "Couldn't remove that passkey");
+  assertAuthResult(response.error, "Couldn't remove that passkey");
 }
 
 export async function verifyBetterAuthPassword(email: string, password: string): Promise<SignInStep> {
   const response = await authClient.signIn.email({ email, password }).catch(() => {
     throw new TransientAuthSessionError();
   });
-  if (response.error) throwAuthClientError(response.error, "Couldn't sign in");
+  assertAuthResult(response.error, "Couldn't sign in");
   return signInStep(response.data);
 }
 
@@ -405,13 +425,13 @@ export async function verifyBetterAuthSecondFactor(
     ? authClient.twoFactor.verifyBackupCode({ code, trustDevice })
     : authClient.twoFactor.verifyTotp({ code, trustDevice })
   ).catch(() => { throw new TransientAuthSessionError(); });
-  if (response.error) throwAuthClientError(response.error, "That code didn't work");
+  assertAuthResult(response.error, "That code didn't work");
 }
 
 /** Whether this account asks for an authenticator code after its first factor. */
 export async function twoFactorEnabled(): Promise<boolean> {
   const response = await authClient.getSession();
-  if (response.error) throw new AuthClientError(response.error.message || "Could not read your account", response.error.code, response.error.status);
+  assertNoAuthError(response.error, "Could not read your account");
   return (response.data?.user as { twoFactorEnabled?: boolean | null } | undefined)?.twoFactorEnabled === true;
 }
 
@@ -428,12 +448,12 @@ export async function startTwoFactorSetup(password?: string): Promise<{ totpURI:
 
 export async function confirmTwoFactorSetup(code: string): Promise<void> {
   const response = await authClient.twoFactor.verifyTotp({ code });
-  if (response.error) throwAuthClientError(response.error, "That code didn't match");
+  assertAuthResult(response.error, "That code didn't match");
 }
 
 export async function turnOffTwoFactor(password?: string): Promise<void> {
   const response = await authClient.twoFactor.disable(password ? { password } : {});
-  if (response.error) throwAuthClientError(response.error, "Couldn't turn off two-step verification");
+  assertAuthResult(response.error, "Couldn't turn off two-step verification");
 }
 
 /** Replaces every backup code; the old ones stop working. */
@@ -447,19 +467,19 @@ export async function requestAccountPassword(email: string): Promise<void> {
   const response = await authClient.requestPasswordReset({
     email, redirectTo: `${window.location.origin}/reset-password`,
   }).catch(() => { throw new TransientAuthSessionError(); });
-  if (response.error) throwAuthClientError(response.error, "Couldn't send password email");
+  assertAuthResult(response.error, "Couldn't send password email");
 }
 
 export async function resetAccountPassword(token: string, newPassword: string): Promise<void> {
   const response = await authClient.resetPassword({ token, newPassword })
     .catch(() => { throw new TransientAuthSessionError(); });
-  if (response.error) throwAuthClientError(response.error, "Couldn't set password");
+  assertAuthResult(response.error, "Couldn't set password");
 }
 
 /** The GitHub account this person linked, by GitHub's user id; null when none. */
 export async function linkedGitHubAccount(): Promise<{ accountId: string } | null> {
   const response = await authClient.listAccounts();
-  if (response.error) throw new AuthClientError(response.error.message || "Could not read linked accounts", response.error.code, response.error.status);
+  assertNoAuthError(response.error, "Could not read linked accounts");
   const account = (response.data ?? []).find((item) => item.providerId === "github");
   return account ? { accountId: account.accountId } : null;
 }
@@ -467,19 +487,17 @@ export async function linkedGitHubAccount(): Promise<{ accountId: string } | nul
 /** Proves which GitHub account is this person's, through GitHub's own sign-in. */
 export async function linkGitHubAccount(callbackURL: string): Promise<void> {
   const response = await authClient.linkSocial({ provider: "github", callbackURL, errorCallbackURL: callbackURL });
-  if (response.error) throw new AuthClientError(response.error.message || "Could not link GitHub", response.error.code, response.error.status);
+  assertNoAuthError(response.error, "Could not link GitHub");
 }
 
 export async function unlinkGitHubAccount(accountId: string): Promise<void> {
   const response = await authClient.unlinkAccount({ providerId: "github", accountId });
-  if (response.error) throw new AuthClientError(response.error.message || "Could not unlink GitHub", response.error.code, response.error.status);
+  assertNoAuthError(response.error, "Could not unlink GitHub");
 }
 
 export async function signOutBetterAuth(): Promise<void> {
   const response = await authClient.signOut();
-  if (response.error) {
-    throw new AuthClientError(response.error.message || "Failed to sign out", response.error.code, response.error.status);
-  }
+  assertNoAuthError(response.error, "Failed to sign out");
 }
 
 /** Parameters the Hub adds to sign an authorization request it hands to this app, not part of the request. */

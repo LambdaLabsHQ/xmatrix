@@ -98,9 +98,16 @@ async function waitFor(predicate, timeoutMs = 1_000) {
   }
 }
 
-async function waitForTraceReads(sync, reads, minimum) {
+async function startTimedSync(t, options, ticks = [250]) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
+  const sync = startSync({ refreshIntervalMs: 250, ...options });
+  t.after(() => sync.cancel());
   await sync.firstDone;
-  await waitFor(() => reads.length >= minimum);
+  for (const deltaMs of ticks) {
+    t.mock.timers.tick(deltaMs);
+    await flushImmediate();
+  }
+  return sync;
 }
 
 test("wire parsing fails closed on false completeness and cross-instance payload claims", () => {
@@ -233,12 +240,11 @@ test("cancelled target ignores a late response even when the fetch implementatio
   assert.equal(completeCalls, 0);
 });
 
-test("open trace sync pulls incremental host history and stops when closed", async () => {
+test("open trace sync pulls incremental host history and stops when closed", async (t) => {
   const calls = [];
   const accepted = [];
-  const sync = startSync({
+  const sync = await startTimedSync(t, {
     instanceIds: ["instance:live"],
-    refreshIntervalMs: 250,
     fetchHistory: async (instanceId, options) => {
       calls.push(options.since || null);
       const next = calls.length === 1
@@ -248,14 +254,13 @@ test("open trace sync pulls incremental host history and stops when closed", asy
     },
     onEvents: recordEventIds(accepted),
   });
-
-  await waitForTraceReads(sync, calls, 2);
   assert.deepEqual(calls.slice(0, 2), [null, "2026-07-20T00:00:00.000Z"]);
   assert.deepEqual(accepted.slice(0, 2), ["event:initial", "event:next"]);
 
   sync.cancel();
   const stoppedAt = calls.length;
-  await sleep(300);
+  t.mock.timers.tick(500);
+  await flushImmediate();
   assert.equal(calls.length, stoppedAt, "closing the detail must stop exact-host sync");
 });
 
@@ -389,11 +394,10 @@ test("load earlier reads the page before the cursor without disturbing live sync
   sync.cancel();
 });
 
-test("a live delta larger than one page follows its cursor instead of leaving a hole", async () => {
+test("a live delta larger than one page follows its cursor instead of leaving a hole", async (t) => {
   const calls = [];
   const accepted = [];
-  const sync = startSync({
-    refreshIntervalMs: 250,
+  await startTimedSync(t, {
     fetchHistory: async (instanceId, options) => {
       calls.push({ since: options.since || null, before: options.before || null });
       if (!options.since) return historyResponse(instanceId, [traceAtSecond(instanceId, "event:0", 0)]);
@@ -407,8 +411,6 @@ test("a live delta larger than one page follows its cursor instead of leaving a 
     },
     onEvents: recordEventIds(accepted),
   });
-  await waitForTraceReads(sync, calls, 3);
-  sync.cancel();
   assert.deepEqual(calls.slice(0, 3), [
     { since: null, before: null },
     { since: "2026-07-20T00:00:00Z", before: null },
@@ -473,18 +475,15 @@ test("authorization failures, ended Runs, and reads with nothing shown are never
   assert.equal(holdAgentTraceReadThroughFailure({ ...shown, phase: "loading" }, failure, 1), null);
 });
 
-test("the head read asks for a short page while deltas keep the full bound", async () => {
+test("the head read asks for a short page while deltas keep the full bound", async (t) => {
   const limits = [];
-  const sync = startSync({
-    refreshIntervalMs: 250,
+  await startTimedSync(t, {
     headLimit: 100,
     fetchHistory: async (instanceId, options) => {
       limits.push({ since: Boolean(options.since), limit: options.limit });
       return Response.json(history(instanceId));
     },
   });
-  await waitForTraceReads(sync, limits, 2);
-  sync.cancel();
   assert.deepEqual(limits.slice(0, 2), [{ since: false, limit: 100 }, { since: true, limit: 500 }]);
   assert.throws(
     () => startBootstrap({ fetchHistory: async () => Response.json({}), headLimit: 501 }),
@@ -506,7 +505,8 @@ test("a live delta long-polls the host and asks again as soon as it answers", as
       return historyResponse(instanceId, [traceAtSecond(instanceId, `event:${step}`, step)]);
     },
   });
-  await waitForTraceReads(sync, reads, 4);
+  await sync.firstDone;
+  await waitFor(() => reads.length >= 4);
   sync.cancel();
   assert.deepEqual(reads[0], { since: null, waitMs: null }, "the head read never waits");
   assert.deepEqual(reads.slice(1, 4).map((read) => read.waitMs), [400, 400, 400]);
@@ -579,7 +579,8 @@ test("a failing live read backs off and a hidden tab asks rarely", () => {
   assert.equal(next(false, { hidden: true }), 15_000);
 });
 
-test("a host that cannot serve its trace is asked again with backoff, not every interval", async () => {
+test("a host that cannot serve its trace is asked again with backoff, not every interval", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000 });
   for (const availability of ["unavailable", "expired"]) {
     let reads = 0;
     const sync = startSync({
@@ -592,17 +593,19 @@ test("a host that cannot serve its trace is asked again with backoff, not every 
     });
     await sync.firstDone;
     // Every 250 ms would be five or six reads; backing off from 500 ms is two.
-    await sleep(1_300);
+    for (let step = 0; step < 13; step += 1) {
+      t.mock.timers.tick(100);
+      await flushImmediate();
+    }
     sync.cancel();
     assert.ok(reads <= 3, `${availability}: ${reads} reads in 1.3 s`);
   }
 });
 
-test("live trace watermark uses the latest instant across offsets and fractional precision", async () => {
+test("live trace watermark uses the latest instant across offsets and fractional precision", async (t) => {
   const reads = [];
   const latest = "2026-10-13T08:00:00.123000003Z";
-  const sync = startSync({
-    refreshIntervalMs: 250,
+  await startTimedSync(t, {
     fetchHistory: async (instanceId, options) => {
       reads.push(options.since);
       return historyResponse(instanceId, options.since ? [] : [
@@ -612,17 +615,14 @@ test("live trace watermark uses the latest instant across offsets and fractional
       ]);
     },
   });
-  await waitForTraceReads(sync, reads, 2);
-  sync.cancel();
   assert.equal(reads[1], latest);
 });
 
-test("live trace reads keep the newest host position while filling a multi-page gap", async () => {
+test("live trace reads keep the newest host position while filling a multi-page gap", async (t) => {
   const reads = [];
   const streamId = "11111111-1111-4111-8111-111111111111";
   const position = (sequence) => `received:${streamId}:${sequence}`;
-  const sync = startSync({
-    refreshIntervalMs: 250,
+  await startTimedSync(t, {
     fetchHistory: async (instanceId, options) => {
       reads.push({ since: options.since, before: options.before });
       const positions = options.before ? [3, 2] : !options.since ? [2, 1] : reads.length === 2 ? [5, 4] : [];
@@ -632,9 +632,7 @@ test("live trace reads keep the newest host position while filling a multi-page 
       }));
       return historyResponse(instanceId, events, reads.length === 2 ? { complete: false, nextCursor: position(4) } : {});
     },
-  });
-  await waitForTraceReads(sync, reads, 4);
-  sync.cancel();
+  }, [250, 250]);
   assert.equal(reads[1].since, position(2));
   assert.equal(reads[2].before, position(4));
   assert.equal(reads[3].since, position(5));

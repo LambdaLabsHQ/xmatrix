@@ -343,6 +343,7 @@ test("a brief storage outage while committing is replayed under the same request
   };
   await commitMessageAttachmentRefs({
     token: "human-token", messageId: "message-1", visibilityScopeId: "channel:closed-1", attachments: [attachment],
+    retryDelayMs: () => 0,
   });
   assert.equal(bodies.length, 2);
   assert.equal(bodies[0], bodies[1], "a replay must carry the same requestId");
@@ -463,12 +464,12 @@ test("a file larger than one request resumes in parts, sends a dropped part agai
   requests = [];
   const file = new Blob([new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])]);
   const progress = [];
-  const pending = prepareMessageAttachmentUpload(uploadInput({ file, onProgress: (value) => progress.push(value) }));
+  const pending = prepareMessageAttachmentUpload(uploadInput({
+    file,
+    onProgress: (value) => progress.push(value),
+    retryDelayMs: () => 0,
+  }));
   const answer = async (index, status) => {
-    // A dropped part is sent again after the shared transient backoff.
-    for (const deadline = Date.now() + 5_000; !requests[index]?.sent && Date.now() < deadline;) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
     const request = await sentRequest(index);
     if (status === 0) return request.onerror();
     request.status = status;
