@@ -31,9 +31,119 @@ const DEFAULT_MAX_HEIGHT = 360;
 const DEFAULT_MARGIN = 12;
 const DEFAULT_GAP = 6;
 
-const WIKI_TRIGGER_RE = /(?:^|[\s([{"'“‘（【《「『])(\[\[[^\]\n]*)$/u;
-const TOKEN_TRIGGER_RE = /(?:^|[\s([{"'“‘（【《「『])([@＠#/][^\s\n]*)$/u;
-const LAUNCH_OPTION_MENTION_RE = /(?:^|[\s([{"'“‘（【《「『])([@＠][^\s\n]+(?:[\t\p{Zs}]+(?:(?:machine|model|effort|repo|pwd|harness|fast|param\.[^\s:]+):(?:"(?:[^"]|"")*"?|[^\s\n]*)|[^\s\n]*))*)[\t\p{Zs}]*$/u;
+const HORIZONTAL_SPACE_CHAR_RE = /^[\t\p{Zs}]$/u;
+const WHITESPACE_CHAR_RE = /^\s$/u;
+const OPENER_CHAR_RE = /^[\s([{"'“‘（【《「『]$/u;
+const LAUNCH_OPTION_KEYS = new Set(["machine", "model", "effort", "repo", "pwd", "harness", "fast"]);
+
+function isTriggerBoundary(text: string, index: number): boolean {
+  return index === 0 || OPENER_CHAR_RE.test(text[index - 1]!);
+}
+
+function isLaunchOptionKey(token: string): boolean {
+  return LAUNCH_OPTION_KEYS.has(token) || (token.startsWith("param.") && token.length > "param.".length);
+}
+
+function findWikiTriggerStart(lineBefore: string): number {
+  let pos = lineBefore.lastIndexOf("]") + 1;
+  while (pos < lineBefore.length) {
+    const idx = lineBefore.indexOf("[[", pos);
+    if (idx === -1) return -1;
+    if (isTriggerBoundary(lineBefore, idx)) return idx;
+    pos = idx + 1;
+  }
+  return -1;
+}
+
+function findTokenTriggerStart(lineBefore: string): number {
+  let wordStart = lineBefore.length;
+  while (wordStart > 0 && !WHITESPACE_CHAR_RE.test(lineBefore[wordStart - 1]!)) {
+    wordStart -= 1;
+  }
+  for (let i = wordStart; i < lineBefore.length; i += 1) {
+    const ch = lineBefore[i]!;
+    if ((ch === "@" || ch === "＠" || ch === "#" || ch === "/") && isTriggerBoundary(lineBefore, i)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Single-pass O(n) scanner for an `@`/`＠` mention followed by horizontal
+ * spaces and launch options (including quoted values like `machine:"My Mac"`).
+ * Avoids regex backtracking on repeated whitespace or unclosed triggers.
+ */
+function findLaunchOptionMentionStart(lineBefore: string): number {
+  const len = lineBefore.length;
+  let activeMentionStart = -1;
+  let i = 0;
+
+  while (i < len) {
+    const ch = lineBefore[i]!;
+    if (WHITESPACE_CHAR_RE.test(ch)) {
+      if (!HORIZONTAL_SPACE_CHAR_RE.test(ch)) {
+        activeMentionStart = -1;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (
+      (ch === "@" || ch === "＠")
+      && isTriggerBoundary(lineBefore, i)
+      && i + 1 < len
+      && !WHITESPACE_CHAR_RE.test(lineBefore[i + 1]!)
+    ) {
+      activeMentionStart = i;
+      i += 2;
+      while (i < len && !WHITESPACE_CHAR_RE.test(lineBefore[i]!)) {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (activeMentionStart === -1) {
+      i += 1;
+      continue;
+    }
+
+    const tokenStart = i;
+    let colon = -1;
+    while (i < len && !WHITESPACE_CHAR_RE.test(lineBefore[i]!)) {
+      if (colon === -1 && lineBefore[i] === ":") {
+        colon = i;
+        break;
+      }
+      i += 1;
+    }
+    if (
+      colon > tokenStart
+      && colon + 1 < len
+      && lineBefore[colon + 1] === '"'
+      && isLaunchOptionKey(lineBefore.slice(tokenStart, colon))
+    ) {
+      i = colon + 2;
+      while (i < len) {
+        if (lineBefore[i] === '"') {
+          if (i + 1 < len && lineBefore[i + 1] === '"') {
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    while (i < len && !WHITESPACE_CHAR_RE.test(lineBefore[i]!)) {
+      i += 1;
+    }
+  }
+
+  return activeMentionStart;
+}
 
 /**
  * Finds the ProseMirror document position of the active completion trigger
@@ -50,13 +160,11 @@ export function findActiveCompletionAnchorPos(doc: DocNode, selectionFrom: numbe
   const lineStartOffset = lastNewline >= 0 ? lastNewline + 1 : 0;
   const lineBefore = textBefore.slice(lineStartOffset);
 
-  const match =
-    WIKI_TRIGGER_RE.exec(lineBefore)
-    ?? TOKEN_TRIGGER_RE.exec(lineBefore)
-    ?? LAUNCH_OPTION_MENTION_RE.exec(lineBefore);
-  if (!match || !match[1]) return clamped;
+  let triggerOffsetInLine = findWikiTriggerStart(lineBefore);
+  if (triggerOffsetInLine < 0) triggerOffsetInLine = findTokenTriggerStart(lineBefore);
+  if (triggerOffsetInLine < 0) triggerOffsetInLine = findLaunchOptionMentionStart(lineBefore);
+  if (triggerOffsetInLine < 0) return clamped;
 
-  const triggerOffsetInLine = lineBefore.length - match[1].length;
   const targetOffsetInParent = lineStartOffset + triggerOffsetInLine;
   return Math.max(blockStart, Math.min(blockStart + targetOffsetInParent, doc.content.size));
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
 import { markdownToPageDoc } from "@xmatrix/protocol/page-document";
 import {
@@ -36,6 +37,48 @@ describe("live-block-completion-position", () => {
       return true;
     });
     assert.equal(findActiveCompletionAnchorPos(doc, endPos), atPos);
+  });
+
+  it("keeps exact @ anchor across trailing spaces and quoted launch option values", () => {
+    const doc = markdownToPageDoc('Run @auto machine:"My ""Lab"" Mac" model:gpt   ');
+    let atPos = -1;
+    let endPos = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text?.includes("@auto")) {
+        atPos = pos + node.text.indexOf("@auto");
+        endPos = pos + node.text.length;
+      }
+      return true;
+    });
+    assert.equal(findActiveCompletionAnchorPos(doc, endPos), atPos);
+  });
+
+  it("stays linear-time on adversarial repeated whitespace and unclosed trigger inputs", () => {
+    const adversarial = [
+      `@!${"\t".repeat(40)}\r`,
+      `@!${"\t".repeat(25_000)}\r`,
+      `@!${"\t".repeat(25_000)}`,
+      `${"[[".repeat(15_000)}]`,
+      `${"(@".repeat(15_000)} `,
+    ];
+    const startedAt = performance.now();
+    for (const line of adversarial) {
+      const fakeDoc = {
+        content: { size: line.length + 2 },
+        resolve: () => ({
+          parent: {
+            isTextblock: true,
+            textBetween: () => line,
+          },
+          parentOffset: line.length,
+          start: () => 1,
+        }),
+      };
+      const anchor = findActiveCompletionAnchorPos(fakeDoc, line.length + 1);
+      assert.ok(anchor >= 1 && anchor <= line.length + 1);
+    }
+    const elapsedMs = performance.now() - startedAt;
+    assert.ok(elapsedMs < 250, `expected linear-time completion anchor scan, took ${elapsedMs.toFixed(1)}ms`);
   });
 
   it("anchors to [[ page trigger and # channel trigger", () => {
