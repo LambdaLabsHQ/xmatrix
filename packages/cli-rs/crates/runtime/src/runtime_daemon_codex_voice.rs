@@ -8,17 +8,17 @@
 //! browser and OpenAI over WebRTC.
 
 use crate::MutexExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use xmatrix_cli_core::machine_daemon_connection::{
-    MachineCodexVoiceInitialItem, MachineCodexVoiceOutcome,
+    MachineCodexVoiceEvent, MachineCodexVoiceInitialItem, MachineCodexVoiceOutcome,
 };
 
 use crate::runtime_daemon_harness_action::registry_preset;
@@ -29,6 +29,11 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
 const MAX_ERROR_CHARS: usize = 1_000;
+const MAX_EVENT_TEXT_CHARS: usize = 4_000;
+const MAX_EVENT_BUFFER_LEN: usize = 64;
+const MAX_EVENTS_PER_POLL: usize = 32;
+const DEFAULT_POLL_WAIT_MS: u64 = 8_000;
+const MAX_POLL_WAIT_MS: u64 = 10_000;
 
 enum SessionControl {
     AppendText {
@@ -41,9 +46,53 @@ enum SessionControl {
     },
 }
 
+#[derive(Default)]
+struct VoiceEventBuffer {
+    next_seq: u64,
+    items: VecDeque<MachineCodexVoiceEvent>,
+    closed: bool,
+}
+
+impl VoiceEventBuffer {
+    fn push(&mut self, kind: &str, text: String, item_id: Option<String>) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.next_seq = self.next_seq.saturating_add(1);
+        let bounded: String = trimmed.chars().take(MAX_EVENT_TEXT_CHARS).collect();
+        self.items.push_back(MachineCodexVoiceEvent {
+            seq: self.next_seq,
+            kind: kind.to_string(),
+            text: bounded,
+            item_id: item_id.and_then(|id| {
+                let t = id.trim();
+                (!t.is_empty()).then(|| t.chars().take(128).collect())
+            }),
+        });
+        while self.items.len() > MAX_EVENT_BUFFER_LEN {
+            self.items.pop_front();
+        }
+    }
+
+    fn take_after(&self, after_seq: u64) -> (Vec<MachineCodexVoiceEvent>, u64, bool) {
+        let batch: Vec<MachineCodexVoiceEvent> = self
+            .items
+            .iter()
+            .filter(|ev| ev.seq > after_seq)
+            .take(MAX_EVENTS_PER_POLL)
+            .cloned()
+            .collect();
+        let next_seq = batch.last().map(|ev| ev.seq).unwrap_or(self.next_seq);
+        (batch, next_seq, self.closed)
+    }
+}
+
 struct ActiveVoiceSession {
     started_at: Instant,
     control: mpsc::Sender<SessionControl>,
+    events: Arc<Mutex<VoiceEventBuffer>>,
+    notify: Arc<Notify>,
 }
 
 static ACTIVE_SESSIONS: LazyLock<Mutex<HashMap<String, ActiveVoiceSession>>> =
@@ -65,7 +114,89 @@ fn failed(session_id: &str, action: &str, message: impl AsRef<str>) -> MachineCo
         sdp_answer: None,
         thread_id: None,
         realtime_session_id: None,
+        events: None,
+        next_seq: None,
         error: Some(bounded_error(message)),
+    }
+}
+
+/// Parses sideband realtime notifications emitted on `codex app-server` stdout
+/// into normalized `(kind, text, item_id)` tuples for the browser client.
+fn parse_app_server_notification(raw: &str) -> Option<(&'static str, String, Option<String>)> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let method = value.get("method").and_then(Value::as_str)?;
+    let params = value.get("params")?;
+    match method {
+        "thread/realtime/itemAdded" => {
+            let item = params.get("item")?.as_object()?;
+            if item.get("type").and_then(Value::as_str) != Some("handoff_request") {
+                return None;
+            }
+            let item_id = item
+                .get("item_id")
+                .or_else(|| item.get("handoff_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let direct = item
+                .get("input_transcript")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let text = direct.or_else(|| {
+                item.get("active_transcript")
+                    .and_then(Value::as_array)
+                    .and_then(|entries| {
+                        entries.iter().rev().find_map(|entry| {
+                            entry
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        })
+                    })
+            })?;
+            Some(("delegation", text, item_id))
+        }
+        "thread/realtime/transcript/done" => {
+            let role = params.get("role").and_then(Value::as_str)?;
+            let text = params
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            match role {
+                "user" => Some(("user_done", text, None)),
+                "assistant" => Some(("assistant_done", text, None)),
+                _ => None,
+            }
+        }
+        "thread/realtime/error" => {
+            let msg = params
+                .get("message")
+                .or_else(|| params.get("error"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Codex realtime error")
+                .to_string();
+            Some(("error", msg, None))
+        }
+        "thread/realtime/closed" => {
+            let reason = params
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("closed")
+                .to_string();
+            Some(("closed", reason, None))
+        }
+        _ => None,
     }
 }
 
@@ -226,12 +357,15 @@ pub(crate) async fn execute(
     initial_items: Option<Vec<MachineCodexVoiceInitialItem>>,
     role: Option<String>,
     text: Option<String>,
+    after_seq: Option<u64>,
+    wait_ms: Option<u64>,
 ) -> MachineCodexVoiceOutcome {
     match action.as_str() {
         "start" => {
             start_session(session_id, sdp_offer, voice, instructions, initial_items).await
         }
         "append_context" => append_context(session_id, role, text).await,
+        "poll_events" => poll_events(session_id, after_seq.unwrap_or(0), wait_ms).await,
         "stop" => stop_session(session_id).await,
         _ => failed(&session_id, &action, "Unsupported Codex voice action"),
     }
@@ -431,16 +565,22 @@ async fn start_session(
         };
 
     let (control_tx, mut control_rx) = mpsc::channel::<SessionControl>(32);
+    let event_buf = Arc::new(Mutex::new(VoiceEventBuffer::default()));
+    let event_notify = Arc::new(Notify::new());
     ACTIVE_SESSIONS.lock_unpoisoned().insert(
         session_id.clone(),
         ActiveVoiceSession {
             started_at: Instant::now(),
             control: control_tx,
+            events: Arc::clone(&event_buf),
+            notify: Arc::clone(&event_notify),
         },
     );
 
     let bg_session_id = session_id.clone();
     let bg_thread_id = thread_id.clone();
+    let bg_events = Arc::clone(&event_buf);
+    let bg_notify = Arc::clone(&event_notify);
     tokio::spawn(async move {
         let _tree = tree;
         let mut next_rpc_id: u64 = 10;
@@ -454,10 +594,19 @@ async fn start_session(
                 line = lines.next_line() => {
                     match line {
                         Ok(Some(raw)) => {
-                            if let Ok(value) = serde_json::from_str::<Value>(&raw)
-                                && value.get("method").and_then(Value::as_str) == Some("thread/realtime/closed")
-                            {
-                                break;
+                            if let Some((kind, text, item_id)) = parse_app_server_notification(&raw) {
+                                let is_closed = kind == "closed";
+                                {
+                                    let mut guard = bg_events.lock_unpoisoned();
+                                    guard.push(kind, text, item_id);
+                                    if is_closed {
+                                        guard.closed = true;
+                                    }
+                                }
+                                bg_notify.notify_waiters();
+                                if is_closed {
+                                    break;
+                                }
                             }
                         }
                         _ => break,
@@ -506,6 +655,14 @@ async fn start_session(
                 }
             }
         }
+        {
+            let mut guard = bg_events.lock_unpoisoned();
+            if !guard.closed {
+                guard.closed = true;
+                guard.push("closed", "closed".to_string(), None);
+            }
+        }
+        bg_notify.notify_waiters();
         ACTIVE_SESSIONS.lock_unpoisoned().remove(&bg_session_id);
         let _ = child.kill().await;
         let _ = child.wait().await;
@@ -519,7 +676,58 @@ async fn start_session(
         sdp_answer: Some(sdp_answer),
         thread_id: Some(thread_id),
         realtime_session_id,
+        events: None,
+        next_seq: None,
         error: None,
+    }
+}
+
+fn events_outcome(
+    session_id: String,
+    batch: Vec<MachineCodexVoiceEvent>,
+    next_seq: u64,
+) -> MachineCodexVoiceOutcome {
+    MachineCodexVoiceOutcome {
+        session_id,
+        action: "poll_events".to_string(),
+        status: "events".to_string(),
+        sdp_answer: None,
+        thread_id: None,
+        realtime_session_id: None,
+        events: Some(batch),
+        next_seq: Some(next_seq),
+        error: None,
+    }
+}
+
+async fn poll_events(
+    session_id: String,
+    after_seq: u64,
+    wait_ms: Option<u64>,
+) -> MachineCodexVoiceOutcome {
+    let target = ACTIVE_SESSIONS
+        .lock_unpoisoned()
+        .get(&session_id)
+        .map(|entry| (Arc::clone(&entry.events), Arc::clone(&entry.notify)));
+    let Some((events, notify)) = target else {
+        return failed(&session_id, "poll_events", "Codex voice session is no longer active");
+    };
+    let wait_duration = Duration::from_millis(wait_ms.unwrap_or(DEFAULT_POLL_WAIT_MS).min(MAX_POLL_WAIT_MS));
+    let deadline = tokio::time::Instant::now() + wait_duration;
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let (batch, next_seq, closed) = events.lock_unpoisoned().take_after(after_seq);
+        if !batch.is_empty() || closed || tokio::time::Instant::now() >= deadline {
+            return events_outcome(session_id, batch, next_seq);
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            let (batch, next_seq, _) = events.lock_unpoisoned().take_after(after_seq);
+            return events_outcome(session_id, batch, next_seq);
+        }
+        let _ = tokio::time::timeout(remaining, notified).await;
     }
 }
 
@@ -561,6 +769,8 @@ async fn append_context(
             sdp_answer: None,
             thread_id: None,
             realtime_session_id: None,
+            events: None,
+            next_seq: None,
             error: None,
         },
         Ok(Ok(Err(err))) => failed(&session_id, "append_context", err),
@@ -571,6 +781,11 @@ async fn append_context(
 async fn stop_session(session_id: String) -> MachineCodexVoiceOutcome {
     let removed = ACTIVE_SESSIONS.lock_unpoisoned().remove(&session_id);
     if let Some(entry) = removed {
+        {
+            let mut guard = entry.events.lock_unpoisoned();
+            guard.closed = true;
+        }
+        entry.notify.notify_waiters();
         let (tx, rx) = oneshot::channel();
         if entry.control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
             let _ = tokio::time::timeout(CONTROL_TIMEOUT, rx).await;
@@ -583,6 +798,8 @@ async fn stop_session(session_id: String) -> MachineCodexVoiceOutcome {
         sdp_answer: None,
         thread_id: None,
         realtime_session_id: None,
+        events: None,
+        next_seq: None,
         error: None,
     }
 }
@@ -610,5 +827,96 @@ mod tests {
         assert_eq!(outcome.status, "failed");
         assert_eq!(outcome.action, "append_context");
         assert!(outcome.error.is_some());
+    }
+
+    #[test]
+    fn parses_app_server_handoff_and_transcript_notifications() {
+        let handoff = serde_json::json!({
+            "method": "thread/realtime/itemAdded",
+            "params": {
+                "threadId": "t-1",
+                "item": {
+                    "type": "handoff_request",
+                    "handoff_id": "del-1",
+                    "item_id": "del-1",
+                    "input_transcript": "帮我往下滑一点"
+                }
+            }
+        })
+        .to_string();
+        assert_eq!(
+            parse_app_server_notification(&handoff),
+            Some(("delegation", "帮我往下滑一点".to_string(), Some("del-1".to_string())))
+        );
+
+        let user_done = serde_json::json!({
+            "method": "thread/realtime/transcript/done",
+            "params": { "threadId": "t-1", "role": "user", "text": "下滑" }
+        })
+        .to_string();
+        assert_eq!(
+            parse_app_server_notification(&user_done),
+            Some(("user_done", "下滑".to_string(), None))
+        );
+
+        let assistant_done = serde_json::json!({
+            "method": "thread/realtime/transcript/done",
+            "params": { "threadId": "t-1", "role": "assistant", "text": "好的 [[scroll:down]]" }
+        })
+        .to_string();
+        assert_eq!(
+            parse_app_server_notification(&assistant_done),
+            Some(("assistant_done", "好的 [[scroll:down]]".to_string(), None))
+        );
+
+        let closed = serde_json::json!({
+            "method": "thread/realtime/closed",
+            "params": { "threadId": "t-1", "reason": "done" }
+        })
+        .to_string();
+        assert_eq!(
+            parse_app_server_notification(&closed),
+            Some(("closed", "done".to_string(), None))
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_events_wakes_immediately_when_sideband_event_arrives() {
+        let sid = "00000000-0000-0000-0000-000000000099".to_string();
+        let (tx, _rx) = mpsc::channel(1);
+        let buf = Arc::new(Mutex::new(VoiceEventBuffer::default()));
+        let notify = Arc::new(Notify::new());
+        ACTIVE_SESSIONS.lock_unpoisoned().insert(
+            sid.clone(),
+            ActiveVoiceSession {
+                started_at: Instant::now(),
+                control: tx,
+                events: Arc::clone(&buf),
+                notify: Arc::clone(&notify),
+            },
+        );
+
+        let buf_writer = Arc::clone(&buf);
+        let notify_writer = Arc::clone(&notify);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            buf_writer
+                .lock_unpoisoned()
+                .push("delegation", "往下滑".to_string(), Some("del-42".to_string()));
+            notify_writer.notify_waiters();
+        });
+
+        let started = Instant::now();
+        let outcome = poll_events(sid.clone(), 0, Some(3_000)).await;
+        ACTIVE_SESSIONS.lock_unpoisoned().remove(&sid);
+
+        assert_eq!(outcome.status, "events");
+        assert_eq!(outcome.next_seq, Some(1));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let evs = outcome.events.expect("events present");
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, "delegation");
+        assert_eq!(evs[0].text, "往下滑");
+        assert_eq!(evs[0].item_id.as_deref(), Some("del-42"));
     }
 }

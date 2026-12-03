@@ -2614,6 +2614,8 @@ async fn run_daemon_connection(
                                     initial_items,
                                     role,
                                     text,
+                                    after_seq,
+                                    wait_ms,
                                     relay_lease,
                                 } => {
                                     let result = crate::runtime_daemon_codex_voice::execute(
@@ -2625,6 +2627,8 @@ async fn run_daemon_connection(
                                         initial_items,
                                         role,
                                         text,
+                                        after_seq,
+                                        wait_ms,
                                     )
                                     .await;
                                     Some(MachineDaemonReport::MachineCodexVoiceResult {

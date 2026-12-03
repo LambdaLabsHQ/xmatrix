@@ -584,6 +584,10 @@ pub enum MachineDaemonCommand {
         #[serde(default)]
         text: Option<String>,
         #[serde(default)]
+        after_seq: Option<u64>,
+        #[serde(default)]
+        wait_ms: Option<u64>,
+        #[serde(default)]
         relay_lease: Option<MachineDaemonCommandLease>,
     },
     /// The owner lists or reclaims the git worktrees on this Machine. Paths
@@ -619,8 +623,19 @@ pub struct MachineCodexVoiceInitialItem {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineCodexVoiceEvent {
+    pub seq: u64,
+    pub kind: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub item_id: Option<String>,
+}
+
 /// The protocol's `CodexVoiceResult`: `ready` with WebRTC SDP answer,
-/// `sent` for sideband context appends, `stopped` for cleanup, or `failed`.
+/// `sent` for sideband context appends, `events` for sideband realtime events,
+/// `stopped` for cleanup, or `failed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineCodexVoiceOutcome {
@@ -633,6 +648,10 @@ pub struct MachineCodexVoiceOutcome {
     pub thread_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub realtime_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub events: Option<Vec<MachineCodexVoiceEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub next_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
 }
