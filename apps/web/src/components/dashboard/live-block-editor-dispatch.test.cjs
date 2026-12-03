@@ -8,7 +8,12 @@ const { setMeta, yCursorPluginKey, ySyncPlugin, ySyncPluginKey } = require("y-pr
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const {
   applyLiveBlockTransaction,
+  editableMarkdownOf,
   isDeferrableImeDecorationTransaction,
+  isIncompleteLiveTrigger,
+  mapMarkdownOffsetToPlain,
+  mapPlainOffsetToMarkdown,
+  proseMirrorPosOfMarkdownOffset,
 } = require("./live-block-editor-helpers.ts");
 
 function editor() {
@@ -82,4 +87,67 @@ test("remote reading/cursor awareness transactions defer during active IME compo
   const selectionTr = view.state.tr.setSelection(Selection.atEnd(view.state.doc));
   assert.equal(isDeferrableImeDecorationTransaction(selectionTr, true), false);
   doc.destroy();
+});
+
+test("syntax-aware markdown/plain offset mapping stays accurate across links, images, code fences, tasks, and ordered lists", () => {
+  const cases = [
+    {
+      md: "See [docs](https://example.com/hello) hello world",
+      anchor: "hello world",
+    },
+    {
+      md: "Before ![photo](attachment:1) after",
+      anchor: "after",
+    },
+    {
+      md: "```typescript\nconst type = 1;\n```\n\nnext line",
+      anchor: "const type",
+    },
+    {
+      md: "```typescript\nconst type = 1;\n```\n\nnext line",
+      anchor: "next line",
+    },
+    {
+      md: "- [x] fix x-ray\n- [ ] second",
+      anchor: "x-ray",
+    },
+    {
+      md: "1. 100 items\n2. 200 items",
+      anchor: "100 items",
+    },
+    {
+      md: "Use `[a](b)` here",
+      anchor: "here",
+    },
+  ];
+  for (const { md, anchor } of cases) {
+    const doc = markdownToPageDoc(md);
+    const canonical = editableMarkdownOf(doc);
+    const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
+    const expectedMdIdx = canonical.lastIndexOf(anchor);
+    const expectedPlainIdx = plain.lastIndexOf(anchor);
+    assert.ok(expectedMdIdx >= 0, `anchor "${anchor}" missing from canonical markdown`);
+    assert.ok(expectedPlainIdx >= 0, `anchor "${anchor}" missing from plain text`);
+    assert.equal(
+      mapPlainOffsetToMarkdown(canonical, plain, expectedPlainIdx),
+      expectedMdIdx,
+      `plain->md mismatch for "${anchor}" in ${JSON.stringify(canonical)}`,
+    );
+    assert.equal(
+      mapMarkdownOffsetToPlain(canonical, plain, expectedMdIdx),
+      expectedPlainIdx,
+      `md->plain mismatch for "${anchor}" in ${JSON.stringify(canonical)}`,
+    );
+    const pmPos = proseMirrorPosOfMarkdownOffset(doc, expectedMdIdx, canonical);
+    assert.equal(doc.textBetween(pmPos, doc.content.size, "\n\n", "\n").startsWith(anchor), true);
+  }
+});
+
+test("isIncompleteLiveTrigger guards bare mention, page, channel, and slash triggers including CJK fullwidth", () => {
+  for (const trigger of ["@", "hello @", "＠", "[[", "see [[", "【【", "#", "看看＃", "/", "line 1\n/"]) {
+    assert.equal(isIncompleteLiveTrigger(trigger), true, `expected trigger for ${JSON.stringify(trigger)}`);
+  }
+  for (const ready of ["", "hello", "# Heading", "word#fragment", "a/b", "hello world"]) {
+    assert.equal(isIncompleteLiveTrigger(ready), false, `expected ready for ${JSON.stringify(ready)}`);
+  }
 });
