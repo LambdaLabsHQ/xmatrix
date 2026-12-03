@@ -17,6 +17,59 @@ type ClientFrame = HumanSocketFrame & {
   presence?: { blockId?: string; verb?: string };
 };
 
+test("an offscreen agent remains clickable when another starts writing during the press", async ({ page }) => {
+  const space = workingAgentsSpace(3, "reorder", { focusedInstances: 3 });
+  const history = channelHistory(40, "reorder-target", (row) => `Section ${row}: ${"Detailed status. ".repeat(20)}`);
+  const send = await openWorkingAgentsSpace(page, space, history, "Section 40:");
+  const now = Date.now();
+  const update = (index: number, verb: string) => {
+    const instance = space.agents[index]!.instances[0]!;
+    send({ type: "working_presence", channelId: E2E_CHANNEL.id, record: {
+      actor: { kind: "agent", id: instance.id, name: instance.label },
+      blockId: history[2 + index * 4]!.messageId, verb, since: now - index * 1000,
+    } });
+  };
+  update(0, "thinking"); update(1, "thinking"); update(2, "thinking");
+  const rail = page.getByTestId("working-cursor-edge-above");
+  const pill = rail.locator(`[data-offscreen-actor="agent:${space.agents[0]!.instances[0]!.id}"]`);
+  await expect(rail).toHaveAttribute("data-offscreen-actors", "3");
+  await expect(pill).toBeVisible();
+  const targetId = history[2]!.messageId;
+  const targetInView = () => page.evaluate((id) => {
+    const element = document.getElementById(`message:${id}`);
+    const root = element?.closest(".app-message-timeline");
+    if (!element || !root) return false;
+    const target = element.getBoundingClientRect();
+    const viewport = root.getBoundingClientRect();
+    return target.bottom > viewport.top && target.top < viewport.bottom;
+  }, targetId);
+  await expect.poll(targetInView).toBe(false);
+  const rect = await pill.boundingBox();
+  expect(rect).not.toBeNull();
+  await page.mouse.move(rect!.x + rect!.width / 2, rect!.y + rect!.height / 2);
+  await page.mouse.down();
+  update(1, "writing");
+  await expect.poll(async () => {
+    if (await targetInView()) return true;
+    const x = await page.evaluate((actorKey) => {
+      const element = [...document.querySelectorAll<HTMLElement>("[data-offscreen-actor]")]
+        .find((candidate) => candidate.dataset.offscreenActor === actorKey);
+      return element?.getBoundingClientRect().x ?? null;
+    }, `agent:${space.agents[0]!.instances[0]!.id}`);
+    return x !== null && x !== rect!.x;
+  }).toBe(true);
+  await page.mouse.up();
+  await expect.poll(targetInView).toBe(true);
+
+  const scrollRoot = page.locator(".app-message-timeline");
+  await scrollRoot.hover();
+  for (let step = 0; step < 15; step += 1) await page.mouse.wheel(0, 2000);
+  await expect(pill).toBeVisible();
+  await pill.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(targetInView).toBe(true);
+});
+
 test("working cursor shows off-viewport edit counter, jumps to old block on click with thin side line, and highlights waitingOn viewer", async ({ page }, testInfo) => {
   const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
   const editorInstanceId = space.agents[0]!.instances[0]!.id;
@@ -130,6 +183,13 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).click();
   const targetRow = page.locator(`[id="message:${targetOldId}"]`);
   await expect(targetRow).toBeVisible();
+  await expect.poll(async () => targetRow.evaluate((row) => {
+    const scrollRoot = row.closest(".app-message-timeline");
+    if (!scrollRoot) return false;
+    const target = row.getBoundingClientRect();
+    const viewport = scrollRoot.getBoundingClientRect();
+    return target.bottom > viewport.top && target.top < viewport.bottom;
+  })).toBe(true);
   await expect(targetRow).toHaveAttribute("data-working-cursor-active", "true");
   // Active block uses ONLY the inline Pages `.ProseMirror-yjs-cursor` square-flag caret (zero left vertical bar, zero block-top tag, zero avatars).
   await expect(targetRow.locator("[data-working-cursor-line]")).toHaveCount(0);
@@ -1232,6 +1292,13 @@ test("off-viewport folded live work pill reuses in-document LiveAgentCursorStatu
   await agentPill.click();
   const hostRow = page.locator(`[id="message:${hostMessageId}"]`);
   await expect(hostRow).toBeVisible();
+  await expect.poll(async () => hostRow.evaluate((row) => {
+    const scrollRoot = row.closest(".app-message-timeline");
+    if (!scrollRoot) return false;
+    const target = row.getBoundingClientRect();
+    const viewport = scrollRoot.getBoundingClientRect();
+    return target.bottom > viewport.top && target.top < viewport.bottom;
+  })).toBe(true);
   const inlineFlag = hostRow.locator('[data-working-cursor-flag="true"]');
   await expect(inlineFlag).toBeVisible();
   await expect(inlineFlag).toContainText(inst.label);

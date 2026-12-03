@@ -188,6 +188,7 @@ function OffscreenEdgeActorPill({
   anchorX?: number;
   onJump: (blockId: string, sequence?: number) => void;
 }) {
+  const mousePressHandled = useRef(false);
   const Icon = direction === "above" ? ChevronUp : ChevronDown;
   const solidBg = item.waitingOnViewer ? "#b45309" : item.color;
   const fullLabel = item.action ? `${item.name} · ${item.action}` : item.name;
@@ -212,7 +213,18 @@ function OffscreenEdgeActorPill({
       data-waiting-on-viewer={item.waitingOnViewer ? "true" : undefined}
       data-offscreen-anchor-x={anchorX !== undefined ? String(Math.round(anchorX)) : undefined}
       style={style}
-      onClick={() => onJump(item.blockId, item.sequence)}
+      onPointerDown={(event) => {
+        // Live activity can reorder the rail between mouse press and release.
+        // Touch keeps click semantics so a scroll gesture never triggers a jump.
+        mousePressHandled.current = event.pointerType === "mouse" && event.button === 0
+          && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+        if (mousePressHandled.current) onJump(item.blockId, item.sequence);
+      }}
+      onClick={(event) => {
+        const handledMousePress = mousePressHandled.current && event.detail !== 0;
+        mousePressHandled.current = false;
+        if (!handledMousePress) onJump(item.blockId, item.sequence);
+      }}
       aria-label={item.ariaLabel ?? `${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
       title={`${fullLabel}（点击跳转）`}
       className="group/edge-pill inline-flex max-w-full shrink-0 cursor-pointer items-center py-0.5 text-left focus-visible:outline-none"
