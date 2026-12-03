@@ -118,6 +118,28 @@ integration("launch survives a hostname change with stale Workspace metadata and
     assert.equal(recoveredCommit.reused, true);
     const replay = await launches.prepare(request); assert.equal(replay.reused, true);
     assert.equal(recoveredCommit.launchId, replay.launchId);
+    // XMATRIX-HUB-FG: a second command for the same source claim refuses as a
+    // domain 409, including a later edit revision that reuses selection_index
+    // under the existing unique index — never an unhandled PostgreSQL 23505.
+    await assert.rejects(() => launches.prepare({
+      ...request, commandId: "registration-launch-anyway:message:other",
+    }), error => error instanceof RegistrationAccessError && error.code === "registration_launch_changed" && error.status === 409);
+    const editedBody = `${body}\n\nedited`;
+    const editedHash = await digestCanonicalCloneCborV1(editedBody);
+    await sql(`UPDATE data.messages SET body_hash=$1,entity_version=2,invocation_input_version=2,edited_at=now(),
+      agent_invocation_targets_json=$2 WHERE message_id='message'`,
+      [editedHash, { entityVersion: 2, bodyHash: editedHash, launch: true, selections: {
+        schemaVersion: 1, sourceRevision: 2, sourceBodyHash: editedHash,
+        selections: [{ start: 0, end: 6, text: "@codex", target: { kind: "registration", key } }] } }]);
+    await assert.rejects(() => launches.prepare({
+      ...request, commandId: "registration-launch:message:v2:0", body: editedBody,
+    }), error => error instanceof RegistrationAccessError && error.code === "registration_launch_changed" && error.status === 409);
+    // Restore the original message revision so later recovery/idempotency checks
+    // still read the staged launch against source revision 1.
+    await sql(`UPDATE data.messages SET body_hash=$1,entity_version=1,invocation_input_version=1,edited_at=NULL,
+      agent_invocation_targets_json=$2 WHERE message_id='message'`,
+      [bodyHash, { launch: true, selections: { schemaVersion: 1, sourceRevision: 1, sourceBodyHash: bodyHash,
+        selections: [{ start: 0, end: 6, text: "@codex", target: { kind: "registration", key } }] } }]);
     // A stored request written before removal must still recover the same Run
     // after its redundant field and canonical idempotency digest are migrated.
     const originalIntent = (await sql("SELECT * FROM data.registration_launch_intents WHERE command_id='launch'")).rows[0];
