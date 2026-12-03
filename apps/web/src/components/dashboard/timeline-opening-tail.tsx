@@ -194,13 +194,43 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     let landed = false;
     let settled = false;
     let userInteracted = false;
+    let pointerActive = false;
+    let pendingFinish = false;
     let settleBy = 0;
     let quietFrame = 0;
+    let finishTimer: number | null = null;
     const finish = () => {
       if (settled) return;
+      if (pointerActive) {
+        pendingFinish = true;
+        cancelAnimationFrame(quietFrame);
+        return;
+      }
       settled = true;
+      pendingFinish = false;
       cancelAnimationFrame(quietFrame);
+      if (finishTimer !== null) {
+        window.clearTimeout(finishTimer);
+        finishTimer = null;
+      }
       onSettled();
+    };
+    const onPointerDown = () => {
+      pointerActive = true;
+      if (finishTimer !== null) {
+        window.clearTimeout(finishTimer);
+        finishTimer = null;
+      }
+    };
+    const onPointerEnd = () => {
+      if (!pointerActive) return;
+      pointerActive = false;
+      if (pendingFinish && !settled) {
+        finishTimer = window.setTimeout(() => {
+          finishTimer = null;
+          if (!settled) finish();
+        }, 0);
+      }
     };
     const onUserScrollGesture = () => {
       userInteracted = true;
@@ -247,6 +277,10 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     scrollRoot.addEventListener("scroll", awaitQuietFrame, { passive: true });
     scrollRoot.addEventListener("wheel", onUserScrollGesture, { passive: true });
     scrollRoot.addEventListener("touchmove", onUserScrollGesture, { passive: true });
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerEnd, true);
+    window.addEventListener("pointercancel", onPointerEnd, true);
+    window.addEventListener("blur", onPointerEnd);
 
     // The list hides its rows until it has landed on the last one.
     let hidden = list.style.visibility === "hidden";
@@ -288,9 +322,17 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     return () => {
       settled = true;
       cancelAnimationFrame(quietFrame);
+      if (finishTimer !== null) {
+        window.clearTimeout(finishTimer);
+        finishTimer = null;
+      }
       scrollRoot.removeEventListener("scroll", awaitQuietFrame);
       scrollRoot.removeEventListener("wheel", onUserScrollGesture);
       scrollRoot.removeEventListener("touchmove", onUserScrollGesture);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerEnd, true);
+      window.removeEventListener("pointercancel", onPointerEnd, true);
+      window.removeEventListener("blur", onPointerEnd);
       landing.disconnect();
       sizes.disconnect();
       resize.disconnect();

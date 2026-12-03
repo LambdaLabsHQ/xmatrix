@@ -106,7 +106,6 @@ import {
 } from "./document-block-controls";
 import {
   hasNonEmptyDocumentSelection,
-  isCoarsePointerDevice,
   isInlineEditBypassTarget,
 } from "./live-block-editor-helpers";
 import {
@@ -522,6 +521,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   timelineEditBridgeRef?: React.MutableRefObject<{
     focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
     openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+    closeInlineDrafts: () => void;
   } | null>;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
@@ -2432,6 +2432,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => {
         openLiveEditBlock(blockId, caret, initialBodyOverride);
       },
+      closeInlineDrafts: () => {
+        setActiveLiveEdit(null);
+        setActiveLiveInsert(null);
+      },
       focusLastCoEditable: (caret: LiveBlockCaretTarget) => {
         for (let i = rows.length - 1; i >= 0; i -= 1) {
           const candidate = rows[i]!;
@@ -2462,8 +2466,42 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [openLiveEditBlock, rows, timelineEditBridgeRef]);
 
   const showDesktopTailTrigger = Boolean(desktopDocumentFlow && !effectiveTailSlot && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
+  const showDesktopTailRefocusSpacer = Boolean(desktopDocumentFlow && effectiveTailSlot && !activeLiveInsert && onOpenTailDraft && channel && isJoined);
   const showUnjoinedTailNotice = Boolean(desktopDocumentFlow && channel && !isJoined);
   const quietTailCueVisibleOnAll = compactLayout || inPageMargin;
+  const openOrFocusTailDraft = useStableCallback(() => {
+    if (!desktopDocumentFlow || !onOpenTailDraft || !channel || !isJoined) return;
+    if (hasNonEmptyDocumentSelection()) return;
+    if (effectiveTailSlot) {
+      const editor = timelineScrollRoot?.querySelector<HTMLElement & {
+        composerField?: { focus: () => void; value: string; setSelectionRange: (start: number, end: number) => void };
+      }>('[data-testid="document-tail-slot"] [data-live-block-editor]');
+      if (editor) {
+        editor.focus();
+        const field = editor.composerField;
+        if (field) {
+          const end = field.value.length;
+          field.setSelectionRange(end, end);
+        }
+        return;
+      }
+    }
+    stableOnOpenTailDraft();
+  });
+  const handleTimelineCanvasClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!desktopDocumentFlow || !onOpenTailDraft || !channel || !isJoined) return;
+    if (event.button !== 0 || hasNonEmptyDocumentSelection()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (
+      target.closest(
+        ".app-message-row, [data-live-block-editor-wrap], [data-testid='document-tail-trigger'], [data-testid='message-selection-menu'], [data-testid='block-context-menu'], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']",
+      )
+    ) {
+      return;
+    }
+    openOrFocusTailDraft();
+  };
   const tailTriggerElement = useMemo(() => (
     showDesktopTailTrigger ? (
       <div
@@ -2472,13 +2510,12 @@ export const MessageTimeline = memo(function MessageTimeline({
         tabIndex={0}
         aria-label="Write in document"
         onClick={() => {
-          if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
-          stableOnOpenTailDraft();
+          openOrFocusTailDraft();
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            stableOnOpenTailDraft();
+            openOrFocusTailDraft();
           }
         }}
         className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text outline-none")}
@@ -2534,8 +2571,14 @@ export const MessageTimeline = memo(function MessageTimeline({
           )}
         </div>
       </div>
+    ) : showDesktopTailRefocusSpacer ? (
+      <div
+        aria-hidden="true"
+        onClick={() => openOrFocusTailDraft()}
+        className={cn(DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME, "cursor-text")}
+      />
     ) : null
-  ), [compactLayout, inPageMargin, onAttachTailFiles, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailTrigger, stableOnAttachTailFiles, stableOnOpenTailDraft]);
+  ), [compactLayout, inPageMargin, onAttachTailFiles, openOrFocusTailDraft, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailRefocusSpacer, showDesktopTailTrigger, stableOnAttachTailFiles]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingComplete
@@ -2630,11 +2673,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               <div
                 ref={setTimelineScrollRoot}
                 data-document-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
-                onClick={showDesktopTailTrigger ? (event) => {
-                  if (event.target !== event.currentTarget) return;
-                  if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
-                  stableOnOpenTailDraft();
-                } : undefined}
+                onClick={handleTimelineCanvasClick}
                 onTouchStart={handleTimelineScrollGesture}
                 onTouchMove={handleTimelineScrollStart}
                 onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
@@ -2693,10 +2732,12 @@ export const MessageTimeline = memo(function MessageTimeline({
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
                     header={timelineHeader}
                     footer={
-                      tailDraftHost || showDesktopTailTrigger ? (
+                      tailDraftHost || showDesktopTailTrigger || showDesktopTailRefocusSpacer ? (
                         <>
                           {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
-                          {showDesktopTailTrigger ? <div aria-hidden="true" className={DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME} /> : null}
+                          {(showDesktopTailTrigger || showDesktopTailRefocusSpacer) ? (
+                            <div aria-hidden="true" className={DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME} />
+                          ) : null}
                         </>
                       ) : undefined
                     }
@@ -3669,16 +3710,7 @@ const MessageRow = memo(function MessageRow({
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
-    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (compactLayout || !hasHover || isCoarsePointerDevice()) return;
     if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) return;
-    onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
-  };
-  const handleProseDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!canCoEditBlock || editing || !message.messageId) return;
-    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (!compactLayout && hasHover && !isCoarsePointerDevice()) return;
-    if (isInlineEditBypassTarget(event.target)) return;
     onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
   };
 
@@ -4192,11 +4224,10 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <div
             onClick={handleProseClick}
-            onDoubleClick={handleProseDoubleClick}
             data-coeditable-block={canCoEditBlock ? "true" : undefined}
             className={cn(
               "relative",
-              canCoEditBlock && !compactLayout && "[@media(hover:hover)]:cursor-text",
+              canCoEditBlock && "[@media(hover:hover)]:cursor-text",
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >

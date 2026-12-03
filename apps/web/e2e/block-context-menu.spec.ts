@@ -121,13 +121,11 @@ test("one's own message offers Edit, and Recall asks once more in place", async 
 test.describe("wide touch tablet", () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
-  test("tapping one's own message does not open an action bar; a double tap edits", async ({ page }) => {
+  test("tapping one's own message enters borderless edit in one tap without opening an action bar", async ({ page }) => {
     const { continuation: row } = await open(page, OWN);
     await row.locator(".rich-message").tap();
     await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
-    await expect(row.locator("textarea, [data-live-block-editor='edit']")).toHaveCount(0);
-    await row.locator(".rich-message").dblclick();
-    await expect(row.locator("textarea, [data-live-block-editor='edit']")).toBeVisible();
+    await expect(row.locator("[data-live-block-editor='edit']")).toBeVisible();
   });
 });
 

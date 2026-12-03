@@ -36,7 +36,7 @@ function expectNoShadow(boxShadow: string) {
   }
 }
 
-test("mobile document channel: idle hides run bar, generous margins, working cursor bar/sheet, off-viewport counters, and a tap opens nothing", async ({ page }, testInfo) => {
+test("mobile document channel: idle hides run bar, generous margins, working cursor bar/sheet, off-viewport counters, and a single tap edits without an action bar", async ({ page }, testInfo) => {
   const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
   // Start both instances idle ("online") so Step 1 verifies the idle zero-pixel Run status bar rule.
   for (const agent of space.agents) {
@@ -118,14 +118,14 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(0);
 
-  // 4. A tap does not open an action bar, provenance, or an insert slot. Insert-under stays on the desktop menu.
+  // 4. A single tap enters borderless inline edit directly without an action bar, provenance, or insert slot.
   await expect(page.locator(".app-composer")).toHaveCount(0);
   await topOldRow.locator(".rich-message").tap();
   await expect(topOldRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
   await expect(topOldRow.getByTestId("mobile-block-provenance")).toHaveCount(0);
   await expect(topOldRow.locator(`[data-live-insert-slot="${topOldId}"]`)).toHaveCount(0);
-  await expect(topOldRow.locator("[data-live-block-editor]")).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("mobile-04-tap-opens-nothing.png") });
+  await expect(topOldRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mobile-04-tap-edits-inline.png") });
 });
 
 test("mobile 390x844 with 1 pending approval card keeps >=60% readable prose, scrolls summary out of fixed chrome, opens approval sheet, and stays aligned at tail", async ({ page }, testInfo) => {
@@ -321,7 +321,7 @@ test("mobile long jump keeps row height stable (0px shift) and an adjacent tap l
   const tapElapsedMs = Date.now() - tapStart;
   expect(tapElapsedMs).toBeLessThan(1_000);
   await expect(adjacentRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
-  await expect(adjacentRow.locator("[data-live-block-editor]")).toHaveCount(0);
+  await expect(adjacentRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
 });
 
 test("mobile 390x844 keeps one edited badge, English away copy, and no tap action bar", async ({ page }, testInfo) => {
@@ -382,11 +382,11 @@ test("mobile 390x844 keeps one edited badge, English away copy, and no tap actio
   await expect(editedRow.getByTestId("block-change-badge")).toHaveText("Edited");
   await expect(editedRow.getByText(/^edited \d/iu)).toHaveCount(0);
 
-  // 3. A tap does not reveal provenance or an action bar, and the block stays inside the viewport.
+  // 3. A single tap enters borderless inline edit without an action bar or provenance, staying inside the viewport.
   await editedRow.locator(".rich-message").tap();
   await expect(editedRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
   await expect(editedRow.getByTestId("mobile-block-provenance")).toHaveCount(0);
-  await expect(editedRow.locator("[data-live-block-editor]")).toHaveCount(0);
+  await expect(editedRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
   const rowBox = await editedRow.boundingBox();
   expect(rowBox).not.toBeNull();
   expect(rowBox!.x).toBeGreaterThanOrEqual(-1);

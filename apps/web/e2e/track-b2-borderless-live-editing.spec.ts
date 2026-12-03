@@ -416,31 +416,68 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(editMetrics.th).toEqual(viewMetrics.th);
     expect(editMetrics.td).toEqual(viewMetrics.td);
   });
+  test("single click switches directly from an open block editor to another block below and reopens the tail input below the last line", async ({ page }) => {
+    const space = workingAgentsSpace(1, "live", { focusedInstances: 1 });
+    const rawHistory = channelHistory(2, "switch", (row) => (
+      row === 1
+        ? "第一段内容，用来验证切换编辑块时单次点击生效。"
+        : "第二段内容，位于第一段下方。"
+    ));
+    const firstId = rawHistory[0]!.messageId;
+    const secondId = rawHistory[1]!.messageId;
+
+    await openWorkingAgentsSpace(page, space, rawHistory, "第二段内容");
+
+    const firstRow = page.locator(`[id="message:${firstId}"]`);
+    const secondRow = page.locator(`[id="message:${secondId}"]`);
+
+    // 1. Open block 1 in edit mode (mounts its Photo / Video toolbar row).
+    await firstRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+
+    // 2. Single-click block 2 below it (simulating a realistic mouse hold >0ms between mousedown and mouseup).
+    await secondRow.locator(".rich-message").click({ position: { x: 40, y: 12 }, delay: 60 });
+    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+
+    // 3. Single-click the tail area below the last block while the last block is still in edit mode:
+    //    closes the block edit and opens the tail input box in one click.
+    const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
+    await tailTrigger.click({ delay: 60 });
+    const tailEditor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]');
+    await expect(tailEditor).toBeVisible();
+    await expect(tailEditor).toBeFocused();
+    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+
+    // 4. After closing the tail input box via Escape, clicking open space below the last line reopens it in one click.
+    await page.keyboard.press("Escape");
+    await expect(tailEditor).toHaveCount(0);
+    await expect(tailTrigger).toBeVisible();
+    await tailTrigger.click({ position: { x: 40, y: 40 } });
+    await expect(tailEditor).toBeVisible();
+    await expect(tailEditor).toBeFocused();
+  });
 });
 
-test.describe("Track B2 mobile anti-accidental-keyboard guard", () => {
+test.describe("Track B2 mobile single-tap borderless editing", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("single tap opens neither an action bar nor the editor; a double tap enters the borderless editor at 390px", async ({ page }) => {
+  test("single tap enters the borderless editor directly at 390px without an action bar or horizontal overflow", async ({ page }) => {
     const space = workingAgentsSpace(1, "live", { focusedInstances: 1 });
     const history = channelHistory(2, "mob", (row) => (
       row === 1
-        ? "移动端第一段：单点绝不误弹键盘，也不出操作条。"
-        : "移动端第二段：双击才进入无边框编辑。"
+        ? "移动端第一段：单点直接编辑，不出操作条。"
+        : "移动端第二段：单点进入无边框编辑。"
     ));
     const targetId = history[1]!.messageId;
 
     await openWorkingAgentsSpace(page, space, history, "移动端第二段");
     const row = page.locator(`[id="message:${targetId}"]`);
 
-    // A single tap opens neither the action bar nor the inline editor.
+    // A single tap enters borderless inline editing with no action bar and zero horizontal overflow.
     await row.locator(".rich-message").click();
     await expect(row.getByTestId("mobile-block-provenance")).toHaveCount(0);
     await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
-    await expect(row.locator('[data-live-block-editor]')).toHaveCount(0);
-
-    // A double tap enters borderless inline editing with zero horizontal overflow.
-    await row.locator(".rich-message").dblclick();
     await expect(row.locator('[data-live-block-editor="edit"]')).toBeVisible();
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
