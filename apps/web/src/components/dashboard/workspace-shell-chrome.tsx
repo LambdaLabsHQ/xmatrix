@@ -1462,7 +1462,7 @@ export const ChannelHeader = memo(function ChannelHeader({
             )}
             <span
               onClick={canRenameChannel ? startRename : undefined}
-              className={cn("truncate", canRenameChannel && "cursor-text rounded px-0.5 hover:bg-muted/60")}
+              className={cn("truncate", canRenameChannel && "cursor-text rounded-sm px-0.5 hover:bg-muted/60")}
             >
               {displayedHeading}
             </span>

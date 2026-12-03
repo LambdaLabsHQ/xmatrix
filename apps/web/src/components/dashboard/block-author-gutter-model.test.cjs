@@ -45,30 +45,31 @@ test("blockAuthorsOfItems extracts deduplicated ordered contributors across fold
   assert.deepEqual(authors.map((a) => a.name), ["Daniel", "claude:7"]);
 });
 
+function danielMessage(overrides = {}) {
+  return {
+    author: "Daniel",
+    face: DANIEL.face,
+    senderKind: "user",
+    senderId: "u-daniel",
+    sentAt: "2026-12-02T14:50:00Z",
+    ...overrides,
+  };
+}
+
 test("blockAuthorsOfItems includes co-editors from editedBy and deduplicates same-author edits", () => {
   const coEdited = model.blockAuthorsOfItems([
-    {
-      author: "Daniel",
-      face: DANIEL.face,
-      senderKind: "user",
-      senderId: "u-daniel",
-      sentAt: "2026-12-02T14:50:00Z",
+    danielMessage({
       editedAt: "2026-12-02T14:55:00Z",
       editedBy: { kind: "agent", label: "claude:7", instanceId: "inst-1", registration: { harness: "claude" } },
-    },
+    }),
   ]);
   assert.deepEqual(coEdited.map((a) => a.name), ["Daniel", "claude:7"]);
 
   const selfEdited = model.blockAuthorsOfItems([
-    {
-      author: "Daniel",
-      face: DANIEL.face,
-      senderKind: "user",
-      senderId: "u-daniel",
-      sentAt: "2026-12-02T14:50:00Z",
+    danielMessage({
       editedAt: "2026-12-02T14:55:00Z",
       editedBy: { kind: "user", label: "Daniel", userId: "u-daniel" },
-    },
+    }),
   ]);
   assert.deepEqual(selfEdited.map((a) => a.name), ["Daniel"]);
 });

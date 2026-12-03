@@ -541,7 +541,7 @@ const RailAgentRow = memo(function RailAgentRow({
         event.stopPropagation();
         toggleDetails();
       }}
-      className="inline-flex size-9 md:size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+      className="inline-flex size-[36px] md:size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
     >
       <MoreHorizontal className="size-3.5" aria-hidden="true" />
     </button>
