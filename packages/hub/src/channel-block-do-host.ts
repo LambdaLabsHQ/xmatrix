@@ -360,7 +360,7 @@ export class ChannelBlockDoHost {
       return;
     }
     if (session.hasPendingEdits) {
-      await session.flush({ notifyAgents: false, reason: "pause" });
+      await session.flush({ notifyAgents: true, reason: "pause" });
     }
     if (this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0) {
       await session.destroy();
