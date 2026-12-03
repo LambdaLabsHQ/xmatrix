@@ -93,7 +93,7 @@ export class RuntimeAuthorityOperationError extends Error {
         ENDED_AGENT_RUN_REASONS.has(authorityReason)) ? console.warn : console.error)(
       "xMatrix runtime authority rejection", { ...this.failure, authorityCode, operation, status,
         ...(authorityReason ? { authorityReason } : {}), ...(commandType ? { commandType } : {}),
-        ...leaseTimingDiagnostic(value) });
+        ...leaseTimingDiagnostic(value), ...quotaSkewDiagnostic(value) });
   }
 }
 
@@ -105,6 +105,14 @@ function leaseTimingDiagnostic(value: Record<string, unknown>): Record<string, n
     const ms = timing[key], max = key === "leaseWindowMs" ? 60_000 : 86_400_000;
     return typeof ms === "number" && Number.isInteger(ms) && ms >= 0 && ms <= max ? [[key, ms]] : [];
   }));
+}
+
+/** Bounded forward clock skew in seconds (capped at 7d) when a quota probe still exceeds tolerance. */
+function quotaSkewDiagnostic(value: Record<string, unknown>): Record<string, number> {
+  if (value.code !== "machine_command_result_mismatch") return {};
+  const sec = value.futureSkewSec;
+  return typeof sec === "number" && Number.isInteger(sec) && sec >= 0 && sec <= 604_800
+    ? { futureSkewSec: sec } : {};
 }
 
 /**
@@ -128,9 +136,9 @@ const rejections = new WeakMap<object, RuntimeAuthorityOperationError>();
 
 function authorityRejection(error: object): RuntimeAuthorityOperationError | undefined {
   if (error instanceof ControlError) {
-    const { reason, commandType, leaseTiming } = error as ControlError & {
-      reason?: unknown; commandType?: unknown; leaseTiming?: unknown };
-    const body = { code: error.code, retryable: error.retryable, reason, commandType, leaseTiming };
+    const { reason, commandType, leaseTiming, futureSkewSec } = error as ControlError & {
+      reason?: unknown; commandType?: unknown; leaseTiming?: unknown; futureSkewSec?: unknown };
+    const body = { code: error.code, retryable: error.retryable, reason, commandType, leaseTiming, futureSkewSec };
     return Object.hasOwn(APPROVAL_MESSAGES, error.code)
       ? new RuntimeApprovalOperationError(error.name, error.status, body)
       : new RuntimeAuthorityOperationError(error.name, error.status, body);
