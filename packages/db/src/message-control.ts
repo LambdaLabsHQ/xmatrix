@@ -44,6 +44,7 @@ import {
 import type { BlockActorRef, BlockRevisionRecord } from "./block-store.js";
 import {
   allocateBlockPosition,
+  bumpChannelContentRevision,
   effectiveMessagePosition,
   finalizeMoveCommit,
   lockChannelMoves,
@@ -807,7 +808,7 @@ async function finalizeMutation(
     result: Record<string, unknown>;
     now: string;
   },
-): Promise<void> {
+): Promise<number | undefined> {
   await normalizeMessageCreateEvent(transaction, input);
   await transaction.query({
     name: "message_mutation_ledger_v1",
@@ -818,14 +819,12 @@ async function finalizeMutation(
       input.mutationKind, JSON.stringify(input.mutation), input.principal.kind,
       input.principal.id, input.now], maxRows: 0,
   });
-  await transaction.query({
-    name: "message_mutation_content_revision_v1",
-    text: `INSERT INTO data.channel_content_counters
-      (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,1,$3)
-      ON CONFLICT (space_id, channel_id) DO UPDATE SET
-        content_revision = data.channel_content_counters.content_revision + 1,
-        updated_at = EXCLUDED.updated_at`,
-    values: [input.spaceId, input.channelId, input.now], maxRows: 0,
+  const contentRevision = await bumpChannelContentRevision(transaction, {
+    name: "message_mutation_content_revision_v2",
+    spaceId: input.spaceId,
+    channelId: input.channelId,
+    delta: 1,
+    now: input.now,
   });
   await writeOutbox(transaction, {
     name: "message_mutation_outbox_v1",
@@ -838,16 +837,18 @@ async function finalizeMutation(
     payload: input.result,
     at: input.now,
   });
+  const storedResult = contentRevision !== undefined ? { ...input.result, contentRevision } : input.result;
   await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
     spaceId: input.spaceId,
     commandId: input.commandId,
     commandKind: input.commandKind,
     requestDigest: input.requestDigest,
-    result: input.result,
+    result: storedResult,
     commitSequence: null,
     at: input.now,
     ttlMs: IDEMPOTENCY_TTL_MS,
   });
+  return contentRevision;
 }
 
 /** The empty-body hash every delete tombstone records. */
@@ -2687,11 +2688,11 @@ export class PostgresMessageRepository {
         messageId, channelId, sequence: Number(candidate.timeline_sequence), entityVersion,
         editedAt: now, committedAt: now, bodyHash, senderSnapshotDigest, recordDigest,
       };
-      await finalizeMutation(transaction, {
+      const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-edit", requestDigest,
         entityVersion, mutationKind: "edit", mutation: { recordDigest }, principal, result, now,
       });
-      return result;
+      return contentRevision !== undefined ? { ...result, contentRevision } : result;
     });
   }
 
@@ -3063,11 +3064,11 @@ export class PostgresMessageRepository {
         committedAt: now,
         ...(input.kind === "recall" ? { recalledAt: now } : { deletedAt: now }),
       };
-      await finalizeMutation(transaction, {
+      const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind, requestDigest, entityVersion,
         mutationKind: input.kind, mutation: { redacted: true }, principal, result, now,
       });
-      return result;
+      return contentRevision !== undefined ? { ...result, contentRevision } : result;
     });
   }
 
@@ -3284,13 +3285,13 @@ export class PostgresMessageRepository {
         senderSnapshotDigest,
         recordDigest,
       };
-      await finalizeMutation(transaction, {
+      const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-undo", requestDigest,
         entityVersion, mutationKind: "edit",
         mutation: { restoredFromRevision: input.targetRevisionNumber, recordDigest },
         principal, result, now,
       });
-      return result;
+      return contentRevision !== undefined ? { ...result, contentRevision } : result;
     });
   }
 

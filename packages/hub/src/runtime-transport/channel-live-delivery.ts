@@ -107,14 +107,23 @@ export function parseHumanChannelLiveDelivery(value: unknown): HumanChannelLiveD
       }).slice(0, 1_000)
     : [];
   if (recipientUserIds.length === 0) return undefined;
+  const rawAuthority = plainObject(input.contentAuthority);
+  const contentAuthority =
+    rawAuthority &&
+    rawAuthority.protocolVersion === 1 &&
+    typeof rawAuthority.contentRevision === "number" &&
+    Number.isSafeInteger(rawAuthority.contentRevision) &&
+    rawAuthority.contentRevision >= 0
+      ? { protocolVersion: 1, contentRevision: rawAuthority.contentRevision }
+      : undefined;
   return {
     ...core,
+    ...(contentAuthority ? { contentAuthority } : {}),
     recipientUserIds,
     recipientNotifications,
     ...(typeof input.clientMessageId === "string" && input.clientMessageId.trim()
       ? { clientMessageId: input.clientMessageId.trim().slice(0, 200) }
       : {}),
-
   };
 }
 

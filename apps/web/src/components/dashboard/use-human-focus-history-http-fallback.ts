@@ -28,6 +28,7 @@ export type HumanFocusHistoryHttpFallback = {
     hasMore: boolean;
     receivedMessages: ChannelMessage[];
     rawMessageCount: number;
+    historyHeadSequence?: number;
   }): boolean;
 };
 
@@ -101,18 +102,21 @@ export function useHumanFocusHistoryHttpFallback(input: Input): HumanFocusHistor
       recover(channelId, error);
       return true;
     },
-    recoverFromSocketPage({ channelId, hasMore, receivedMessages, rawMessageCount }) {
+    recoverFromSocketPage({ channelId, hasMore, receivedMessages, rawMessageCount, historyHeadSequence }) {
       if (!isFocused(channelId)) return false;
       const highestSequence = receivedMessages.reduce((highest, entry) =>
         typeof entry.sequence === "number" && Number.isSafeInteger(entry.sequence)
           ? Math.max(highest, entry.sequence)
           : highest,
       0);
+      const observedHead = typeof historyHeadSequence === "number" && Number.isSafeInteger(historyHeadSequence) && historyHeadSequence >= 0
+        ? Math.max(highestSequence, historyHeadSequence)
+        : highestSequence;
       const channel = inputRef.current.channelsRef.current.find((item) => item.id === channelId);
       const incomplete =
         receivedMessages.length !== rawMessageCount ||
         (hasMore && receivedMessages.length < INITIAL_HISTORY_LIMIT) ||
-        (channel?.historyHeadSequence !== undefined && highestSequence < channel.historyHeadSequence);
+        (channel?.historyHeadSequence !== undefined && observedHead < channel.historyHeadSequence);
       if (!incomplete) return false;
       recover(channelId, "The live Channel history page was incomplete; retrying over HTTP.");
       return true;

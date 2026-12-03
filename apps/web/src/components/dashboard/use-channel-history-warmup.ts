@@ -43,6 +43,8 @@ export function useChannelHistoryWarmup(input: {
   historyTailContiguous: (channelId: string) => boolean;
   /** Starts a read; what it returns marks the Channel's window as read then, if the socket held meanwhile. */
   beginHistoryTailRead: () => (channelId: string) => void;
+  /** Optional write-through hook so warmed windows also persist to durable tail cache. */
+  onWarmed?: (channelId: string) => void;
 }): void {
   const {
     token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
@@ -51,6 +53,7 @@ export function useChannelHistoryWarmup(input: {
   const socketLive = useStableCallback(input.socketLive);
   const historyTailContiguous = useStableCallback(input.historyTailContiguous);
   const beginHistoryTailRead = useStableCallback(input.beginHistoryTailRead);
+  const onWarmed = useStableCallback((channelId: string) => input.onWarmed?.(channelId));
   const queueRef = useRef<{
     token: string;
     controller: AbortController;
@@ -117,6 +120,9 @@ export function useChannelHistoryWarmup(input: {
               signal,
             });
             attempt.read = true;
+            if (typeof page.historyHeadSequence === "number" && Number.isSafeInteger(page.historyHeadSequence)) {
+              attempt.head = Math.max(attempt.head, page.historyHeadSequence);
+            }
             void prefetchChannelPrivateConnectorResults(queryClient, {
               userId, token: queue.token, channelId, messages: page.messages, signal,
             });
@@ -129,6 +135,7 @@ export function useChannelHistoryWarmup(input: {
             // Live messages merged into the held window during the read stay.
             historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore);
             markRead(channelId);
+            onWarmed(channelId);
           } catch {
             // Speculative: a failed warm-up leaves the ordinary open path unchanged.
           }
@@ -145,6 +152,6 @@ export function useChannelHistoryWarmup(input: {
         void readLane();
       }
     }, HISTORY_WARMUP_DELAY_MS);
-  }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, queryClient, ready, selectedChannelId,
+  }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, onWarmed, queryClient, ready, selectedChannelId,
     selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
 }
