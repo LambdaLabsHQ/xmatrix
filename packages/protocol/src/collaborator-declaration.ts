@@ -1,6 +1,5 @@
 import {
   isChannelResidentInstance,
-  type SerializedAgent,
   type SerializedAgentInstance,
 } from "./authority-foundation.js";
 import type { ChannelMemberPresence } from "./authority-runtime.js";
@@ -486,25 +485,6 @@ function buildMachineNameMap(machines?: readonly CollaboratorMachineInfo[]): Map
     if (id && name) map.set(id, name);
   }
   return map;
-}
-
-/** Projects live/resting Channel Agent Instances from `SerializedAgent[]`. */
-export function collaboratorFactsFromAgents(
-  agents: readonly SerializedAgent[] | undefined,
-  machines?: readonly CollaboratorMachineInfo[],
-): CollaboratorFact[] {
-  if (!agents?.length) return [];
-  const machineNames = buildMachineNameMap(machines);
-  const facts: CollaboratorFact[] = [];
-  for (const agent of agents) {
-    for (const instance of agent.instances ?? []) {
-      if (!isChannelResidentInstance(instance)) continue;
-      const ordinal = parsePositiveOrdinal(instance.channelInstanceId);
-      if (ordinal === undefined) continue;
-      facts.push(factFromInstance(agent.name || agent.id || "agent", instance, ordinal, machineNames));
-    }
-  }
-  return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
 }
 
 /** Projects live/resting Channel Agent Instances from wire `memberPresence` map (Hub). */

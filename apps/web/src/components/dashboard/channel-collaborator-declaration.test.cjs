@@ -1,14 +1,7 @@
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
+const test = require("node:test");
 const path = require("node:path");
-const { installTypeScriptRequire } = require("./typescript-require.cjs");
-
-installTypeScriptRequire({
-  alias: {
-    "@/": path.resolve(__dirname, "../.."),
-  },
-});
-
+require("./typescript-require.cjs").installTypeScriptRequire({ alias: { "@/": path.resolve(__dirname, "../..") } });
 const { collaboratorDraftPreview } = require("./channel-collaborator-declaration.tsx");
 
 test("collaboratorDraftPreview surfaces atomic diff summaries and fails closed on syntax/slot errors", () => {

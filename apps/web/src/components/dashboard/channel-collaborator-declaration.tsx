@@ -19,6 +19,7 @@ import {
 import { Loader2, Plus, Square } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
+import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 
 export interface CollaboratorDraftPreview {
@@ -50,9 +51,9 @@ export function collaboratorDraftPreview(
 }
 
 function statusDotClass(fact: CollaboratorFact): string {
-  if (fact.working) return "bg-emerald-500 animate-pulse";
-  if (fact.status === "online" || fact.status === "idle") return "bg-emerald-500/80";
-  if (fact.rest === "waking") return "bg-amber-500 animate-pulse";
+  if (fact.working) return "bg-foreground animate-pulse";
+  if (fact.status === "online" || fact.status === "idle") return "bg-foreground/70";
+  if (fact.rest === "waking") return "bg-[var(--m-ink-attention,var(--accent))] animate-pulse";
   return "bg-muted-foreground/45";
 }
 
@@ -173,7 +174,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
       setEditing(false);
       setSubmitError(null);
     } catch (error: unknown) {
-      setSubmitError(error instanceof Error ? error.message : "Could not reconcile collaborators");
+      setSubmitError(userErrorMessage(error, "Could not reconcile collaborators"));
     } finally {
       setReconciling(false);
     }
@@ -198,7 +199,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
         setSubmitError((await errorFromResponse(response)).message);
       }
     } catch (error: unknown) {
-      setSubmitError(error instanceof Error ? error.message : "Could not interrupt instance");
+      setSubmitError(userErrorMessage(error, "Could not interrupt instance"));
     } finally {
       setInterruptingId((prev) => (prev === fact.instanceId ? null : prev));
     }

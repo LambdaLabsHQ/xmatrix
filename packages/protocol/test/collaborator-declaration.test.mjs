@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  collaboratorFactsFromAgents,
+  collaboratorFactsFromPresence,
   describeCollaboratorAction,
   diffCollaboratorDeclarations,
   formatCollaboratorDeclaration,
@@ -126,13 +126,13 @@ test("diffCollaboratorDeclarations produces atomic spawn, reconfigure, handoff, 
   assert.match(unknown.errors[0].message, /Unknown instance slot @antigravity:99/u);
 });
 
-test("collaboratorFactsFromAgents projects resident instances with effective pending model/effort and route helpers", () => {
-  const facts = collaboratorFactsFromAgents(
-    [
-      {
-        id: "ag",
-        name: "antigravity",
-        status: "online",
+test("collaboratorFactsFromPresence projects resident instances with effective pending model/effort and route helpers", () => {
+  const facts = collaboratorFactsFromPresence(
+    {
+      "agent:ag": {
+        kind: "agent",
+        label: "antigravity",
+        lastSeenAt: "2026-12-03T00:00:00Z",
         instances: [
           {
             id: "ch:2",
@@ -168,7 +168,7 @@ test("collaboratorFactsFromAgents projects resident instances with effective pen
           },
         ],
       },
-    ],
+    },
     [{ id: "machine:m-1", name: "WorkBox" }, { id: "machine:m-2", name: "LapBox" }],
   );
 
