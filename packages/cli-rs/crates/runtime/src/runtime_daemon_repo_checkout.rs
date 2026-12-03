@@ -13,17 +13,104 @@ struct DaemonRepoCheckoutPayload {
     repository: String,
 }
 
-/// One checkout at a time on this machine: two requests of one session for
-/// one repository must not both find it unbound and lease twice.
-fn repo_checkout_gate() -> &'static AsyncMutex<()> {
-    static GATE: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::new();
-    GATE.get_or_init(|| AsyncMutex::new(()))
+const REPO_CHECKOUT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+const REPO_CHECKOUT_SERVER_TIMEOUT: Duration = Duration::from_secs(240);
+const REPO_CHECKOUT_SLOW_LOG_THRESHOLD: Duration = Duration::from_secs(5);
+
+type SessionRepoCheckoutGates =
+    Mutex<HashMap<(String, String), std::sync::Weak<AsyncMutex<()>>>>;
+
+/// One checkout at a time per `(session_key, canonical_repo)`: two concurrent
+/// requests of one session for one repository must not both find it unbound and
+/// lease twice, while unrelated repositories or sessions proceed concurrently.
+fn session_repo_checkout_gate(session_key: &str, canonical_repo: &str) -> Arc<AsyncMutex<()>> {
+    static GATES: std::sync::OnceLock<SessionRepoCheckoutGates> = std::sync::OnceLock::new();
+    let registry = GATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut gates = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let key = (session_key.to_string(), canonical_repo.to_string());
+    if let Some(gate) = gates.get(&key).and_then(std::sync::Weak::upgrade) {
+        return gate;
+    }
+    let gate = Arc::new(AsyncMutex::new(()));
+    gates.insert(key, Arc::downgrade(&gate));
+    gate
+}
+
+fn set_checkout_stage(stage: &Mutex<&'static str>, next: &'static str) {
+    *stage
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+}
+
+fn current_checkout_stage(stage: &Mutex<&'static str>) -> &'static str {
+    *stage
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 async fn serve_repo_checkout(
     broker: &DaemonRequestBroker,
     context: &DaemonRequestAgentContext,
     payload: DaemonRepoCheckoutPayload,
+) -> error::Result<String> {
+    let started = Instant::now();
+    let stage = Arc::new(Mutex::new("validating checkout request"));
+    let repo_label = payload.repository.trim().to_string();
+    let run_label = context.run_id.as_deref().unwrap_or("unknown");
+    let result = tokio::time::timeout(
+        REPO_CHECKOUT_SERVER_TIMEOUT,
+        serve_repo_checkout_inner(broker, context, payload, &stage),
+    )
+    .await;
+    match result {
+        Ok(Ok(body)) => {
+            let elapsed = started.elapsed();
+            if elapsed >= REPO_CHECKOUT_SLOW_LOG_THRESHOLD {
+                eprintln!(
+                    "{} repo checkout {repo_label} for run {run_label} completed in {:.1}s",
+                    "○".cyan().bold(),
+                    elapsed.as_secs_f64()
+                );
+            }
+            Ok(body)
+        }
+        Ok(Err(error)) => {
+            let failed_stage = current_checkout_stage(&stage);
+            append_daemon_registry_audit(&format!(
+                "repo_checkout_failed run={run_label} repo={repo_label} stage={failed_stage:?} elapsed_ms={} error={error}",
+                started.elapsed().as_millis()
+            ));
+            eprintln!(
+                "{} repo checkout {repo_label} for run {run_label} failed during {failed_stage} ({:.1}s): {error}",
+                "⚠".yellow().bold(),
+                started.elapsed().as_secs_f64()
+            );
+            Err(error)
+        }
+        Err(_) => {
+            let stuck_stage = current_checkout_stage(&stage);
+            let message = format!(
+                "{repo_label} checkout timed out after {}s during {stuck_stage}",
+                REPO_CHECKOUT_SERVER_TIMEOUT.as_secs()
+            );
+            append_daemon_registry_audit(&format!(
+                "repo_checkout_timeout run={run_label} repo={repo_label} stage={stuck_stage:?} timeout_secs={}",
+                REPO_CHECKOUT_SERVER_TIMEOUT.as_secs()
+            ));
+            eprintln!("{} {message} (run {run_label})", "⚠".yellow().bold());
+            Err(CliError::Launch(message))
+        }
+    }
+}
+
+async fn serve_repo_checkout_inner(
+    broker: &DaemonRequestBroker,
+    context: &DaemonRequestAgentContext,
+    payload: DaemonRepoCheckoutPayload,
+    stage: &Mutex<&'static str>,
 ) -> error::Result<String> {
     let (Some(run_id), Some(execution_key)) =
         (context.run_id.as_deref(), context.execution_key.as_deref())
@@ -32,6 +119,7 @@ async fn serve_repo_checkout(
             "only an Agent Run started by this machine's daemon can check out a repository".into(),
         ));
     };
+    set_checkout_stage(stage, "reading daemon run registry");
     let (instance_id, session_key) = broker
         .run_registry
         .lock()
@@ -59,6 +147,7 @@ async fn serve_repo_checkout(
     .map_err(|error| CliError::Launch(format!("repo pool layout unavailable ({error})")))?;
     // The same grant a `repo:` launch's fetch uses: the Space's connector, or
     // for a repository that is not on GitHub, the machine's own Git login.
+    set_checkout_stage(stage, "authorizing Space GitHub repository token");
     let scoped_capability = match (
         broker.git_credentials.as_ref(),
         broker.relay.as_ref(),
@@ -72,7 +161,18 @@ async fn serve_repo_checkout(
                 execution_key: execution_key.to_string(),
                 repository: github.clone(),
             };
-            mint_repository_token(hub_url, relay, &grant).await.map_err(|error| {
+            tokio::time::timeout(
+                REPO_CHECKOUT_TOKEN_TIMEOUT,
+                mint_repository_token(hub_url, relay, &grant),
+            )
+            .await
+            .map_err(|_| {
+                CliError::Launch(format!(
+                    "timed out after {}s authorizing {github} with this Space's GitHub connector",
+                    REPO_CHECKOUT_TOKEN_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|error| {
                 CliError::Launch(format!(
                     "this Space's GitHub connector could not authorize {github} ({error})"
                 ))
@@ -87,11 +187,15 @@ async fn serve_repo_checkout(
         run_id: run_id.to_string(),
         execution_key: execution_key.to_string(),
     };
-    let _gate = repo_checkout_gate().lock().await;
+    set_checkout_stage(stage, "waiting for session repository checkout lock");
+    let gate = session_repo_checkout_gate(&request.session_key, canonical.as_str());
+    let _gate = gate.lock().await;
     let checkout = git_credential::with_scoped_capability(scoped_capability, async {
+        set_checkout_stage(stage, "preparing base repository");
         let base_repo = run_worktree::prepare_repo_pool_base(repository)
             .await
             .map_err(|error| CliError::Launch(format!("{repository} could not be fetched ({error})")))?;
+        set_checkout_stage(stage, "checking out repo pool slot");
         repo_pool::checkout_for_session_at(&layout, &base_repo, canonical.as_str(), &request)
             .await
             .map_err(|error| CliError::Launch(format!("{repository} could not be checked out ({error})")))
@@ -103,6 +207,7 @@ async fn serve_repo_checkout(
         checkout.outcome,
         repo_pool::CheckoutOutcome::Created | repo_pool::CheckoutOutcome::Reused
     ) {
+        set_checkout_stage(stage, "restoring inherited handoff bundle");
         match restore_inherited_handoff_into_worktree(
             &request.session_key,
             canonical.as_str(),
