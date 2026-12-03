@@ -2,6 +2,7 @@ import { parseMarkdown } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 import type { Node as DocNode } from "prosemirror-model";
 import type { EditorView, NodeView } from "prosemirror-view";
+import { codeLanguageLabel } from "./code-highlight";
 
 export interface LiveBlockResolvedImage {
   readonly url?: string;
@@ -134,6 +135,45 @@ export function liveBlockImageView(
   getResolver: () => LiveBlockImageResolver,
 ): (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView {
   return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver);
+}
+
+class LiveBlockCodeBlockNodeView implements NodeView {
+  dom: HTMLPreElement;
+  contentDOM: HTMLElement;
+  private node: DocNode;
+
+  constructor(node: DocNode) {
+    this.node = node;
+    this.dom = document.createElement("pre");
+    this.contentDOM = document.createElement("code");
+    this.dom.append(this.contentDOM);
+    this.syncLanguage(node);
+  }
+
+  private syncLanguage(node: DocNode): void {
+    const language = typeof node.attrs.language === "string" ? node.attrs.language.trim() : "";
+    if (language) {
+      this.dom.dataset.language = language;
+      this.dom.dataset.languageLabel = codeLanguageLabel(language).name;
+    } else {
+      delete this.dom.dataset.language;
+      delete this.dom.dataset.languageLabel;
+    }
+  }
+
+  update(node: DocNode): boolean {
+    if (node.type !== this.node.type) return false;
+    const prevLang = this.node.attrs.language;
+    this.node = node;
+    if (prevLang !== node.attrs.language) {
+      this.syncLanguage(node);
+    }
+    return true;
+  }
+}
+
+export function liveBlockCodeBlockView(): (node: DocNode) => NodeView {
+  return (node) => new LiveBlockCodeBlockNodeView(node);
 }
 
 /**
