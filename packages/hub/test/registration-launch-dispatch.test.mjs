@@ -36,9 +36,9 @@ test('composite dispatch persists sanitized rejection through current source and
     if (query.name === 'channel_space_directory_resolve_v2') return [{ channel_id: 'channel', space_id: 'space', shard_id: 'shard', placement_epoch: 1, entity_version: 1 }];
     if (query.name === 'space_placement_resolve_v1') return [{ space_id: 'space', shard_id: 'shard', placement_epoch: 1, state: 'active', target_shard_id: null, plan_class: 'single' }];
     if (query.name === 'channel_capability_runtime_new_work_v3') return allowed ? [{ channel_id: 'channel', space_id: 'space', mode: 'open', archived_at: null, space_role: 'member' }] : [];
-    if (query.name === 'runtime_initial_message_source_v6') return [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 12 }];
+    if (query.name === 'runtime_initial_message_source_v7') return [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 12 }];
     if (query.name === 'routing_command_lock_v1' || query.name === 'runtime_replay_read_v1') return [];
-    if (query.name === 'runtime_replay_write_v1') { writes.push(JSON.parse(query.values[5])); return []; }
+    if (query.name === 'runtime_replay_upsert_v1') { writes.push(JSON.parse(query.values[5])); return []; }
     throw new Error(`unexpected ${query.name}`);
   } }) };
   const input = { database, directory: database, commandId: 'dispatch', actorUserId: 'caller', channelId: 'channel', sourceMessageId: 'message', body };
@@ -244,4 +244,23 @@ test('message launch dispatch bounds long command ids within databaseRequestCont
   assert.match(seen[1], /^registration-launch:sha256:[0-9a-f]{64}$/u);
   assert.equal(seen[1], seen[2], 'idempotent for the same long messageId');
   assert.notEqual(seen[1], seen[3], 'distinct long messageIds with shared prefix do not collide');
+});
+
+test('edited message launch dispatch versions commandId per sourceRevision and forwards allowedSummonTexts', async () => {
+  const seen = [];
+  const launch = async input => {
+    seen.push({ commandId: input.commandId, allowedSummonTexts: input.allowedSummonTexts });
+    return { selectionCount: 1, prepared: [], rejected: [] };
+  };
+  await dispatchRegistrationLaunchesAfterMessage({
+    env: {}, channelId: 'channel', messageId: 'msg-edit', body: '@cursor', actorUserId: 'caller', sourceRevision: 1,
+  }, { launch, refreshQuota: async () => undefined });
+  await dispatchRegistrationLaunchesAfterMessage({
+    env: {}, channelId: 'channel', messageId: 'msg-edit', body: '@cursor\n\n@cursor', actorUserId: 'caller',
+    sourceRevision: 2, allowedSummonTexts: ['@cursor'],
+  }, { launch, refreshQuota: async () => undefined });
+  assert.deepEqual(seen, [
+    { commandId: 'registration-launch:msg-edit', allowedSummonTexts: undefined },
+    { commandId: 'registration-launch:msg-edit:v2', allowedSummonTexts: ['@cursor'] },
+  ]);
 });
