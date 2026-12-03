@@ -497,17 +497,26 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         if (input.instanceId !== undefined) identities[1] = text(input.instanceId, 200);
       }
       const { body: _body, handoffContext: _context, handoffPackage: _package, ...persistedRequest } = input;
-      const created = await tx.query({ name: "registration_launch_stage_v2", text: `INSERT INTO data.registration_launch_intents
-        (actor_user_id,command_id,request_digest,space_id,owner_user_id,machine_id,harness,channel_id,source_message_id,
-         selection_index,source_body_hash,source_revision,run_id,instance_id,launch_id,execution_key,control_id,
-         authorization_digest,grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,
-         resources_json,configuration_json,display_name,state,launch_request_json)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb,$25,'preparing',$26::jsonb) RETURNING *`,
-      values: [input.actorUserId,input.commandId,requestDigest,...registrationKeyValues(key),input.channelId,input.sourceMessageId ?? null,
-        input.selectionIndex,bodyHash,source?.sourceRevision ?? null,...identities,authorizationDigest,
-        decision.fence.grantRevision,decision.fence.grantExecutionRevision,decision.fence.policyRevision,decision.fence.policyExecutionRevision,
-        JSON.stringify(resources),JSON.stringify(configuration),rows[0].display_name,JSON.stringify(persistedRequest)], maxRows: 1 });
-      return created[0]!;
+      try {
+        const created = await tx.query({ name: "registration_launch_stage_v2", text: `INSERT INTO data.registration_launch_intents
+          (actor_user_id,command_id,request_digest,space_id,owner_user_id,machine_id,harness,channel_id,source_message_id,
+           selection_index,source_body_hash,source_revision,run_id,instance_id,launch_id,execution_key,control_id,
+           authorization_digest,grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,
+           resources_json,configuration_json,display_name,state,launch_request_json)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb,$25,'preparing',$26::jsonb) RETURNING *`,
+        values: [input.actorUserId,input.commandId,requestDigest,...registrationKeyValues(key),input.channelId,input.sourceMessageId ?? null,
+          input.selectionIndex,bodyHash,source?.sourceRevision ?? null,...identities,authorizationDigest,
+          decision.fence.grantRevision,decision.fence.grantExecutionRevision,decision.fence.policyRevision,decision.fence.policyExecutionRevision,
+          JSON.stringify(resources),JSON.stringify(configuration),rows[0].display_name,JSON.stringify(persistedRequest)], maxRows: 1 });
+        return created[0]!;
+      } catch (error) {
+        // A lost race against the revision-scoped unique claim is a domain
+        // conflict, not a Hub fault (XMATRIX-HUB-FG).
+        if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "23505") {
+          throw new RegistrationAccessError("registration_launch_changed", 409);
+        }
+        throw error;
+      }
     });
     if (intent.state === "committed") return this.result(intent, true);
     // This call is outside the Space transaction, including when the directory
@@ -615,6 +624,14 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     await assertQuotaRetryAdmission(tx, { channelId: input.channelId, actorUserId: input.actorUserId, admission: input.quotaRetry,
       sourceMessageId: input.sourceMessageId, selectionIndex: input.selectionIndex });
     if (!input.quotaRetry) {
+      // Serialize against the revision-scoped unique claim so two different
+      // command ids cannot both pass the check and then race on INSERT
+      // (XMATRIX-HUB-FG).
+      await tx.query({ name: "registration_launch_source_lock_v1", text: `SELECT pg_advisory_xact_lock(
+        hashtextextended(jsonb_build_array('registration-launch-source',$1::text,$2::text,$3::int,$4::text)::text,0))`,
+        values: [input.channelId, input.sourceMessageId, input.selectionIndex,
+          source?.sourceRevision === undefined || source?.sourceRevision === null ? "" : String(source.sourceRevision)],
+        maxRows: 1 });
       // Recovery reads happen before routing, outside this transaction. If a
       // different command admitted this same publication while routing ran,
       // do not cancel its quota choice or allocate another attempt.

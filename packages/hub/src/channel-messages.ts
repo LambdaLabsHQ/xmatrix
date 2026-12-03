@@ -533,7 +533,11 @@ export async function channelMessageCommand(
         }
       }
       const launchRejections: MessageLaunchRejection[] = [];
-      if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
+      // Only newly added summon texts may stage a launch. `invocationSelections`
+      // alone still wakes peers via hasNewInstanceSummon, but re-dispatching every
+      // selection at the new entityVersion would create duplicate Runs once the
+      // source unique key is revision-scoped (XMATRIX-HUB-FG).
+      if (newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
         const dispatched = await dispatchRegistrationLaunchesAfterMessage({
@@ -543,7 +547,7 @@ export async function channelMessageCommand(
           body: editedBody,
           actorUserId,
           sourceRevision: entityVersion,
-          ...(newSummons.length > 0 ? { allowedSummonTexts: newSummons } : {}),
+          allowedSummonTexts: newSummons,
         }).catch((error: unknown) => {
           captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
             channelId,
