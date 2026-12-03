@@ -24,6 +24,22 @@ pub fn block_resolve_one_level_parent(Bool, Bool) -> OneLevelPlacementPlan
 
 pub fn block_resolve_reply_intent(Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
+
+pub fn compat_compare_core(Int64, Int64, Int64, Int64, Int64, Int64) -> Int32
+
+pub fn compat_compare_prerelease_presence(Bool, Bool) -> Int32
+
+pub fn cursor_clamp_anchor_x(Int32, Int32, Int32) -> Int32
+
+pub fn cursor_ink_span_bounds(Int32, Int32, Int32) -> InkSpan
+
+pub fn cursor_is_offscreen_notable(Int32, Bool) -> Bool
+
+pub fn cursor_offscreen_priority(Bool, Int32, Bool) -> Int32
+
+pub fn cursor_viewport_bucket(Int32, Int32, Int32, Int32) -> Int32
+
 pub fn draft_clamp_cursor(Int32, Int32) -> Int32
 
 pub fn draft_normalize_write_target_mode(Bool, Int32) -> Int32
@@ -58,6 +74,14 @@ pub fn position_clamp_max_len(Int32, Int32) -> Int32
 
 pub fn position_mid_digit(Int32, Int32) -> Int32
 
+pub fn pr_is_terminal_status(Int32) -> Bool
+
+pub fn pr_review_badge_kind(Int32, Int32) -> Int32
+
+pub fn pr_review_next_state(Int32, Int32) -> Int32
+
+pub fn pr_status_rank(Int32) -> Int32
+
 pub fn quota_can_reconcile_handoff_retry(Bool, Int64, Int64, Bool, Int64, Int64, Int32) -> Bool
 
 pub fn quota_classify_handoff_precheck(Bool, Bool, Bool) -> HandoffPrecheckDecision
@@ -67,6 +91,16 @@ pub fn quota_daemon_cache_hit(Bool, Bool, Bool, Bool) -> Bool
 pub fn quota_daemon_probe_commit(Bool, Bool, Bool, Int32) -> Int32
 
 pub fn quota_detect_harness_account_delta(Bool, Bool, Bool, Int32, Int32, Bool, Bool) -> HarnessAccountDelta
+
+pub fn routing_clamp_observed_ms(Int64, Int64, Int64) -> ClampedObservedTime
+
+pub fn routing_quota_verdict_state(Bool, Int64, Int64, Int32) -> Int32
+
+pub fn routing_resolve_headroom_bp(Int32, Bool, Int32, Bool, Int32, Bool, Int32) -> Int32
+
+pub fn routing_window_expiry(Int64, Int64, Bool, Bool, Int64, Int32, Int64, Int64) -> QuotaWindowExpiry
+
+pub fn scroll_bounded_layout_correction_x10(Int32, Int32) -> Int32
 
 pub fn tail_begin_read_mark(Bool, Int64) -> Int64
 
@@ -83,6 +117,11 @@ pub(all) struct AttentionFocusDecision {
   action : Int32
   since : Int64
   keep_waiting_on : Bool
+}
+
+pub(all) struct ClampedObservedTime {
+  valid : Bool
+  observed_ms : Int64
 }
 
 pub(all) struct DraftMentionInsertPlan {
@@ -113,9 +152,19 @@ pub(all) struct HistoryCompactionPlan {
   next_has_older : Bool
 }
 
+pub(all) struct InkSpan {
+  span_start : Int32
+  span_end : Int32
+}
+
 pub(all) struct OneLevelPlacementPlan {
   resolved_parent_kind : Int32
   subtree_parent_kind : Int32
+}
+
+pub(all) struct QuotaWindowExpiry {
+  counts : Bool
+  expires_ms : Int64
 }
 
 // Type aliases

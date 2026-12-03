@@ -1,3 +1,8 @@
+import {
+  compatAdmitClient,
+  compatCompareCore,
+  compatComparePrereleasePresence,
+} from "@xmatrix/core-mbt";
 import policyJson from "./client-compatibility-policy.json" with { type: "json" };
 
 export const CLIENT_COMPATIBILITY_PATH = "/api/client-compatibility";
@@ -77,12 +82,10 @@ export function compareClientVersions(left: string, right: string): number | und
   const a = parseClientVersion(left);
   const b = parseClientVersion(right);
   if (!a || !b) return undefined;
-  for (let index = 0; index < a.core.length; index += 1) {
-    if (a.core[index]! < b.core[index]!) return -1;
-    if (a.core[index]! > b.core[index]!) return 1;
-  }
+  const coreCmp = compatCompareCore(a.core, b.core);
+  if (coreCmp !== 0) return coreCmp;
   if (a.prerelease.length === 0 || b.prerelease.length === 0) {
-    return a.prerelease.length === b.prerelease.length ? 0 : a.prerelease.length === 0 ? 1 : -1;
+    return compatComparePrereleasePresence(a.prerelease.length > 0, b.prerelease.length > 0);
   }
   const count = Math.max(a.prerelease.length, b.prerelease.length);
   for (let index = 0; index < count; index += 1) {
@@ -122,22 +125,21 @@ export function parseClientCompatibilityIdentity(value: unknown): ClientCompatib
 
 export function evaluateClientCompatibility(value: unknown): ClientCompatibilityDecision {
   const identity = parseClientCompatibilityIdentity(value);
-  if (!identity) return incompatibleDecision(value, "identity_invalid");
-  if (identity.protocolVersion !== CLIENT_COMPATIBILITY_POLICY.protocolVersion) {
-    return incompatibleDecision(identity, "protocol_unsupported");
-  }
-  const minimumVersion = CLIENT_COMPATIBILITY_POLICY.minimumVersions[identity.component];
-  const comparison = compareClientVersions(identity.version, minimumVersion);
-  if (comparison === undefined || comparison < 0) {
-    return incompatibleDecision(identity, "version_too_old");
-  }
+  const minimumVersion = identity ? CLIENT_COMPATIBILITY_POLICY.minimumVersions[identity.component] : null;
+  const cmp = identity && minimumVersion ? compareClientVersions(identity.version, minimumVersion) : undefined;
+  const reason = compatAdmitClient(
+    Boolean(identity),
+    Boolean(identity && identity.protocolVersion === CLIENT_COMPATIBILITY_POLICY.protocolVersion),
+    cmp,
+  );
+  if (reason !== "compatible") return incompatibleDecision(identity ?? value, reason);
   return {
     compatible: true,
     code: "compatible",
     reason: "compatible",
-    component: identity.component,
-    currentVersion: identity.version,
-    minimumVersion,
+    component: identity!.component,
+    currentVersion: identity!.version,
+    minimumVersion: minimumVersion!,
     protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
     retryable: false,
     upgradeUrl: CLIENT_COMPATIBILITY_POLICY.upgradeUrl,
