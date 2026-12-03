@@ -202,13 +202,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.pa
 /* An image or video pasted into the page (page-media.ts). */
 .page-document .page-media { position: relative; display: inline-block; max-width: 100%; vertical-align: bottom; border-radius: 6px; }
 .page-document .page-media > img, .page-document .page-media > video { display: block; max-width: 100%; max-height: 80vh; border-radius: 6px; }
-.page-document .page-media[data-state="loading"] { min-width: 8em; min-height: 5em; background: var(--muted); }
-.page-document .page-media[data-uploading] {
-  min-width: min(16rem, 100%);
-  min-height: 9rem;
-  background: var(--muted);
-  overflow: hidden;
-}
+.page-document .page-media:is([data-state="loading"], [data-uploading]) { min-width: min(16rem, 100%); min-height: 9rem; background: var(--muted); }
 .page-document .page-media[data-state="missing"] > * { display: none; }
 .page-document .page-media[data-state="missing"]::before {
   content: "Not available";
