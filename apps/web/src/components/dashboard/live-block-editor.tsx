@@ -92,14 +92,18 @@ import {
   isDeferrableImeDecorationTransaction,
   isIncompleteLiveTrigger,
   isLiveBlockCodeSelection,
+  isLiveBlockImeInputEvent,
+  isLiveBlockImeKeyEvent,
   LIVE_BLOCK_AUTOCOMMIT_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
   LIVE_BLOCK_CRDT_SYNC_WAIT_MS,
+  LIVE_BLOCK_IME_SETTLE_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
   markdownCursorOffsetsOf,
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
+  shouldDeferLiveBlockCommit,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
 import { MENTION_CHIP_CLASS, MentionChipFace } from "./mention-chip-face";
@@ -816,6 +820,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let hasReceivedPostCommitSync = false;
     let hasUserDocChange = Boolean(propsRef.current.initialDirty);
     let composing = false;
+    let compositionSettling = false;
+    let compositionSettleTimer: number | null = null;
+    let imeKeyGraceTimer: number | null = null;
+    let deferredCommitAfterIme: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let dismissed = false;
     let committing = false;
     let queuedCommit: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
@@ -875,6 +883,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         window.clearTimeout(blurCommitTimer);
         blurCommitTimer = null;
       }
+      if (compositionSettleTimer !== null) {
+        window.clearTimeout(compositionSettleTimer);
+        compositionSettleTimer = null;
+      }
+      if (imeKeyGraceTimer !== null) {
+        window.clearTimeout(imeKeyGraceTimer);
+        imeKeyGraceTimer = null;
+      }
     };
 
     const isInsideEditorSurface = (node: Node | null): boolean => Boolean(
@@ -917,6 +933,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     window.addEventListener("blur", onWindowPointerEnd);
 
     const currentMarkdown = () => editableMarkdownOf(view.state.doc);
+    const isImeBusy = (): boolean => shouldDeferLiveBlockCommit({
+      composing,
+      viewComposing: !view.isDestroyed && view.composing,
+      settling: compositionSettling,
+    });
     const isAnyCompletionOpen = () => Boolean(
       (propsRef.current.completion?.enabled && (completionRef.current.isCompletionOpen || completionRef.current.isCompletionLoading))
       || mentionOpenRef.current,
@@ -978,6 +999,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean): boolean => {
       if (dismissed || uploadingCountRef.current > 0) return false;
+      // Never flush uncommitted IME pinyin/pre-edit text to PostgreSQL or wake Agents.
+      // Auto-commit pause/keepup ticks are simply skipped (re-scheduled after compositionend);
+      // explicit blur/shortcut/navigate commits defer until ProseMirror finishes settling.
+      if (isImeBusy()) {
+        if (reason !== "pause" && reason !== "keepup") {
+          deferredCommitAfterIme = {
+            reason,
+            closeAfter: closeAfter || Boolean(deferredCommitAfterIme?.closeAfter),
+          };
+        }
+        return false;
+      }
       if (committing) {
         queuedCommit = {
           reason,
@@ -1181,7 +1214,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             if (typeof committedId === "string" && committedId && !view.isDestroyed && propsRef.current.onPromotedToBlock) {
               // Never unmount & remount the editor while the user is mid-IME composition;
               // finish the handoff cleanly right after compositionend.
-              if (composing || view.composing) {
+              if (isImeBusy()) {
                 pendingPromotion = { blockId: committedId, committedBody: body };
                 return;
               }
@@ -1208,8 +1241,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const canAutoCommitNow = (): boolean => (
       !dismissed &&
       !committing &&
-      !composing &&
-      !view.composing &&
+      !isImeBusy() &&
+      imeKeyGraceTimer === null &&
       !isAnyCompletionOpen() &&
       uploadingCountRef.current === 0 &&
       !isIncompleteLiveTrigger(currentMarkdown())
@@ -1330,12 +1363,85 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       uploadHandle.current = uploadFiles;
     }
 
+    const enterImeComposition = () => {
+      composing = true;
+      compositionSettling = false;
+      composingRef.current = true;
+      if (compositionSettleTimer !== null) {
+        window.clearTimeout(compositionSettleTimer);
+        compositionSettleTimer = null;
+      }
+      if (imeKeyGraceTimer !== null) {
+        window.clearTimeout(imeKeyGraceTimer);
+        imeKeyGraceTimer = null;
+      }
+      if (propsRef.current.completion?.enabled) {
+        completionRef.current.dismissLaunchContinuation();
+      }
+      if (autoCommitTimer !== null) {
+        window.clearTimeout(autoCommitTimer);
+        autoCommitTimer = null;
+      }
+      if (crdtAttachTimer !== null) {
+        window.clearTimeout(crdtAttachTimer);
+        crdtAttachTimer = null;
+      }
+      if (broadcastTimer !== null) {
+        window.clearTimeout(broadcastTimer);
+        broadcastTimer = null;
+      }
+    };
+
+    const scheduleCompositionSettle = (attempt = 0) => {
+      composing = false;
+      compositionSettling = true;
+      composingRef.current = true;
+      if (compositionSettleTimer !== null) {
+        window.clearTimeout(compositionSettleTimer);
+      }
+      compositionSettleTimer = window.setTimeout(() => {
+        compositionSettleTimer = null;
+        if (dismissed || view.isDestroyed || composing) return;
+        if (view.composing && attempt < 5) {
+          scheduleCompositionSettle(attempt + 1);
+          return;
+        }
+        compositionSettling = false;
+        composingRef.current = false;
+        if (pendingPromotion && propsRef.current.onPromotedToBlock) {
+          const { blockId, committedBody } = pendingPromotion;
+          completePromotion(blockId, committedBody);
+          return;
+        }
+        if (deferredCommitAfterIme) {
+          const deferred = deferredCommitAfterIme;
+          deferredCommitAfterIme = null;
+          const committed = commitIfDirty(deferred.reason, deferred.closeAfter);
+          if (committed && deferred.closeAfter) return;
+        }
+        if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+          scheduleCrdtAttach();
+        }
+        if (pendingAwarenessRefresh && crdtAttached) {
+          pendingAwarenessRefresh = false;
+          view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+        }
+        if (propsRef.current.completion?.enabled) {
+          decorationInputsRef.current = latestDecorationInputsRef.current;
+          view.setProps({});
+        }
+        updateMentionMenu();
+        emitDraft(true);
+        scheduleAutoCommit();
+      }, LIVE_BLOCK_IME_SETTLE_MS);
+    };
+
     const updateMentionMenu = () => {
       const { selection, doc } = view.state;
       if (propsRef.current.completion?.enabled) {
         // Pause completion churn while IME composes so intermediate pinyin
         // letters never flash the `@` dropdown; `compositionend` syncs once settled.
-        if (composing || view.composing) return;
+        if (isImeBusy()) return;
         if (!selection.empty || isLiveBlockCodeSelection(view.state)) {
           completionRef.current.setCursor(-1);
           return;
@@ -1344,7 +1450,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         syncCaretRectRef.current();
         return;
       }
-      if (!selection.empty || composing || view.composing) {
+      if (!selection.empty || isImeBusy()) {
         setMentionQuery(null);
         return;
       }
@@ -1367,6 +1473,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const handleMentionEnter = (): boolean => {
+      if (isImeBusy()) return false;
       if (mentionOpenRef.current) {
         const picked = filteredMentionsRef.current[mentionIndexRef.current];
         if (picked) {
@@ -1377,10 +1484,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return false;
     };
 
-    const handleSplitEnter = (): boolean =>
-      chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(view.state, view.dispatch, view);
+    const handleSplitEnter = (): boolean => {
+      if (isImeBusy()) return false;
+      return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(view.state, view.dispatch, view);
+    };
 
     const handleBackspace = (): boolean => {
+      if (isImeBusy()) return false;
       const { state } = view;
       const { selection, doc } = state;
       if (!selection.empty) return false;
@@ -1398,6 +1508,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const handleVerticalNav = (direction: "up" | "down"): boolean => {
+      if (isImeBusy()) return false;
       if (mentionOpenRef.current) {
         const count = filteredMentionsRef.current.length;
         if (count > 0) {
@@ -1487,10 +1598,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         "Shift-Mod-8": setBlockKind("bullet"),
         "Shift-Mod-9": setBlockKind("task"),
         "Mod-Enter": () => {
+          if (isImeBusy()) return false;
           commitIfDirty("shortcut", true);
           return true;
         },
         Escape: () => {
+          if (isImeBusy()) return false;
           if (propsRef.current.completion?.enabled && completionRef.current.isCompletionOpen) {
             completionRef.current.dismissCompletion();
             scheduleAutoCommit();
@@ -1514,6 +1627,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return true;
         },
         Tab: () => {
+          if (isImeBusy()) return false;
           if (mentionOpenRef.current) {
             const picked = filteredMentionsRef.current[mentionIndexRef.current];
             if (picked) {
@@ -1655,7 +1769,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema))
         : editableMarkdownOf(view.state.doc);
       const decision = decideCrdtAttach({
-        composing: composing || view.composing,
+        composing: isImeBusy(),
         committing,
         lastUserInputAt,
         now: Date.now(),
@@ -1723,6 +1837,33 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       },
       decorations: mentionDecorations,
       handleKeyDown: (_view, event) => {
+        if (isLiveBlockImeKeyEvent(event)) {
+          if (event.isComposing) {
+            enterImeComposition();
+          } else {
+            // Bare `Process` / keyCode 229 before `compositionstart` (or Windows IME toggle):
+            // pause pending auto-commit briefly without permanently latching `composing`.
+            if (autoCommitTimer !== null) {
+              window.clearTimeout(autoCommitTimer);
+              autoCommitTimer = null;
+            }
+            if (crdtAttachTimer !== null) {
+              window.clearTimeout(crdtAttachTimer);
+              crdtAttachTimer = null;
+            }
+            if (imeKeyGraceTimer !== null) {
+              window.clearTimeout(imeKeyGraceTimer);
+            }
+            imeKeyGraceTimer = window.setTimeout(() => {
+              imeKeyGraceTimer = null;
+              if (!dismissed && !view.isDestroyed && !isImeBusy()) {
+                scheduleAutoCommit();
+              }
+            }, LIVE_BLOCK_IME_SETTLE_MS);
+          }
+          return false;
+        }
+        if (isImeBusy()) return false;
         if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
         return completionRef.current.handleCompletionKeyDown(keyEvent(event));
       },
@@ -1754,47 +1895,31 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         return true;
       },
       handleDOMEvents: {
-        compositionstart: () => {
-          composing = true;
-          composingRef.current = true;
-          if (propsRef.current.completion?.enabled) {
-            completionRef.current.dismissLaunchContinuation();
-          }
-          if (autoCommitTimer !== null) {
-            window.clearTimeout(autoCommitTimer);
-            autoCommitTimer = null;
-          }
-          if (crdtAttachTimer !== null) {
-            window.clearTimeout(crdtAttachTimer);
-            crdtAttachTimer = null;
+        beforeinput: (_view, event) => {
+          if (isLiveBlockImeInputEvent(event as InputEvent)) {
+            enterImeComposition();
           }
           return false;
         },
+        input: (_view, event) => {
+          const input = event as InputEvent;
+          if (isLiveBlockImeInputEvent(input)) {
+            enterImeComposition();
+          } else if (composing && !view.composing) {
+            scheduleCompositionSettle();
+          }
+          return false;
+        },
+        compositionstart: () => {
+          enterImeComposition();
+          return false;
+        },
+        compositionupdate: () => {
+          enterImeComposition();
+          return false;
+        },
         compositionend: () => {
-          composing = false;
-          composingRef.current = false;
-          window.setTimeout(() => {
-            if (dismissed || view.isDestroyed || composing || view.composing) return;
-            if (pendingPromotion && propsRef.current.onPromotedToBlock) {
-              const { blockId, committedBody } = pendingPromotion;
-              completePromotion(blockId, committedBody);
-              return;
-            }
-            if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
-              scheduleCrdtAttach();
-            }
-            if (pendingAwarenessRefresh && crdtAttached) {
-              pendingAwarenessRefresh = false;
-              view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
-            }
-            if (propsRef.current.completion?.enabled) {
-              decorationInputsRef.current = latestDecorationInputsRef.current;
-              view.setProps({});
-            }
-            updateMentionMenu();
-            emitDraft(true);
-            scheduleAutoCommit();
-          }, 40);
+          scheduleCompositionSettle();
           return false;
         },
         blur: (_view, event) => {
@@ -1817,8 +1942,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         },
       },
       dispatchTransaction(transaction: Transaction) {
+        const imeBusy = isImeBusy();
         if (
-          isDeferrableImeDecorationTransaction(transaction, composing || view.composing)
+          isDeferrableImeDecorationTransaction(transaction, imeBusy)
           && (transaction.getMeta(yCursorPluginKey) || transaction.getMeta(referencesKey))
         ) {
           if (transaction.getMeta(yCursorPluginKey)) pendingAwarenessRefresh = true;
@@ -1879,13 +2005,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           propsRef.current.onBodyChange?.(nextMd);
           updateMentionMenu();
-          emitDraft(true);
-          scheduleAutoCommit();
+          if (!isImeBusy()) {
+            emitDraft(true);
+            scheduleAutoCommit();
+          }
         } else if (transaction.selectionSet) {
           if (!transaction.getMeta("liveBlockInit") && !transaction.getMeta("liveBlockSync")) {
             updateMentionMenu();
           }
-          emitDraft(true);
+          if (!isImeBusy()) {
+            emitDraft(true);
+          }
         }
       },
     });
@@ -2083,7 +2213,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }
     emitDraft(true, true);
     keepaliveTimer = window.setInterval(() => {
-      if (!dismissed && !view.isDestroyed) emitDraft(true, true);
+      if (!dismissed && !view.isDestroyed && !isImeBusy()) emitDraft(true, true);
     }, LIVE_BLOCK_KEEPALIVE_MS);
 
     return () => {
@@ -2095,12 +2225,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (
         pendingBlurCommit
         && !dismissed
+        && !isImeBusy()
         && uploadingCountRef.current === 0
         && (propsRef.current.shouldCommitOnUnmount?.() ?? true)
       ) {
         pendingBlurCommit = false;
         commitIfDirty("blur", false);
       }
+      deferredCommitAfterIme = null;
       queuedCommit = null;
       clearTimers();
       crdtUnsubscribe?.();
