@@ -75,13 +75,17 @@ test("the Web uploads a file's bytes straight, with its checksum, and only into 
     .headers.get("access-control-allow-origin"), null);
 });
 
-test("private connector result single and batch direct reads answer app origins only with matching methods", async () => {
+function makeDirectCorsPreflight() {
   const app = new Hono();
   registerDirectReadCors(app);
-  const preflight = (path, method, origin = "https://xmatrix.sh") => app.request(path, {
+  return (path, method, origin = "https://xmatrix.sh") => app.request(path, {
     method: "OPTIONS",
     headers: { origin, "access-control-request-method": method },
   }, env);
+}
+
+test("private connector result single and batch direct reads answer app origins only with matching methods", async () => {
+  const preflight = makeDirectCorsPreflight();
   const single = await preflight("/api/channels/ch-1/messages/msg-1/connector-result", "GET", "https://beta.xmatrix.sh");
   assert.equal(single.status, 204);
   assert.equal(single.headers.get("access-control-allow-origin"), "https://beta.xmatrix.sh");
@@ -94,5 +98,20 @@ test("private connector result single and batch direct reads answer app origins 
   assert.equal((await preflight("/api/channels/ch-1/connector-results/query", "GET")).headers.get("access-control-allow-origin"), null);
   for (const origin of strangers) {
     assert.equal((await preflight("/api/channels/ch-1/connector-results/query", "POST", origin)).headers.get("access-control-allow-origin"), null, origin);
+  }
+});
+
+test("channel block Yjs ticket direct POST answers app origins only", async () => {
+  const preflight = makeDirectCorsPreflight();
+  for (const origin of ["https://xmatrix.sh", "https://beta.xmatrix.sh"]) {
+    const res = await preflight("/api/channels/ch-1/blocks/blk-1/yjs", "POST", origin);
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("access-control-allow-origin"), origin);
+    assert.equal(res.headers.get("access-control-allow-methods"), "POST");
+    assert.equal(res.headers.get("access-control-allow-credentials"), null);
+  }
+  assert.equal((await preflight("/api/channels/ch-1/blocks/blk-1/yjs", "GET")).headers.get("access-control-allow-origin"), null);
+  for (const origin of strangers) {
+    assert.equal((await preflight("/api/channels/ch-1/blocks/blk-1/yjs", "POST", origin)).headers.get("access-control-allow-origin"), null, origin);
   }
 });

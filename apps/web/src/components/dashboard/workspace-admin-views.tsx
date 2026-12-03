@@ -666,7 +666,7 @@ export async function updateChannelMessage(
   channelId: string,
   messageId: string,
   body: string,
-  options?: { notifyAgents?: boolean; invocationSelections?: unknown },
+  options?: { notifyAgents?: boolean; baseBody?: string; invocationSelections?: unknown },
 ): Promise<ChannelMessage> {
   const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message(channelId, messageId), {
     method: "PATCH",
@@ -676,6 +676,7 @@ export async function updateChannelMessage(
     },
     body: JSON.stringify({
       body,
+      ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
       ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
       ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
     }),

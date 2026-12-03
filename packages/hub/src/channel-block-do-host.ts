@@ -88,14 +88,16 @@ export class ChannelBlockDoHost {
           entityVersion: snapshot.entityVersion,
         };
       },
-      commitBlock: async ({ principal, body, notifyAgents }) => {
+      commitBlock: async ({ principal, body, baseBody, notifyAgents, invocationSelections }) => {
         const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
           commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`,
           messageId: blockId,
           channelId,
           body,
+          ...(baseBody !== undefined ? { baseBody } : {}),
           ...(principal.actorSnapshot ? { actorSnapshot: principal.actorSnapshot } : {}),
           ...(notifyAgents ? { notifyAgents: true } : {}),
+          ...(notifyAgents && invocationSelections !== undefined ? { invocationSelections } : {}),
           skipYjsSync: true,
           principal: { kind: "user", id: principal.id },
         });
@@ -106,6 +108,7 @@ export class ChannelBlockDoHost {
         return {
           entityVersion: Number(receipt.entityVersion ?? 0),
           editedAt: typeof receipt.editedAt === "string" ? receipt.editedAt : new Date().toISOString(),
+          ...(typeof receipt.body === "string" ? { body: receipt.body } : {}),
           ...(receipt.editedBy && typeof receipt.editedBy === "object"
             ? { editedBy: receipt.editedBy as Record<string, unknown> }
             : {}),

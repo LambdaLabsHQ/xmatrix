@@ -600,7 +600,7 @@ export async function channelMessageCommand(
         });
       }
       if (input.notifyAgents === true) {
-        const editReceipt = { ...receipt, wokenInstanceIds };
+        const editReceipt = { ...receipt, body: editedBody, wokenInstanceIds };
         if (actorUserId && typeof edited.messageId === "string") {
           committedEditPostCommits.set(editReceipt, {
             channelId,
@@ -615,6 +615,7 @@ export async function channelMessageCommand(
         }
         return editReceipt;
       }
+      return { ...receipt, body: editedBody };
     }
     if (family === "delete-message" || family === "recall-message") {
       if (!tombstoneMessage || typeof tombstoneMessage !== "object" || Array.isArray(tombstoneMessage)) {

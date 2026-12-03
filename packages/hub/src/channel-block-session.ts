@@ -62,6 +62,7 @@ export interface ChannelBlockLoadedHead {
 export interface ChannelBlockCommitResult {
   readonly entityVersion: number;
   readonly editedAt: string;
+  readonly body?: string;
   readonly editedBy?: Record<string, unknown>;
   readonly wokenInstanceIds?: readonly string[];
 }
@@ -94,8 +95,10 @@ export interface ChannelBlockSessionPorts {
   commitBlock(input: {
     principal: ChannelBlockSessionPrincipal;
     body: string;
+    baseBody?: string;
     notifyAgents: boolean;
     reason?: ChannelBlockYjsFlushReason;
+    invocationSelections?: unknown;
   }): Promise<ChannelBlockCommitResult>;
   persist?(state: ChannelBlockPersistedState): Promise<void>;
   clearPersisted?(): Promise<void>;
@@ -304,6 +307,9 @@ export class ChannelBlockSession {
         principal: client.principal,
         notifyAgents: payload.notifyAgents,
         reason: payload.reason,
+        ...(payload.invocationSelections !== undefined
+          ? { invocationSelections: payload.invocationSelections }
+          : {}),
       }).then(() => undefined);
     }
   }
@@ -383,10 +389,17 @@ export class ChannelBlockSession {
     principal?: ChannelBlockSessionPrincipal;
     notifyAgents?: boolean;
     reason?: ChannelBlockYjsFlushReason;
+    invocationSelections?: unknown;
   } = {}): Promise<ChannelBlockCommitResult | null> {
     if (this.flushing) {
       await this.flushing;
-      if (!this.dirty && !(options.notifyAgents === true && this.unnotifiedCommit)) return null;
+      if (
+        !this.dirty &&
+        !(options.notifyAgents === true && this.unnotifiedCommit) &&
+        options.invocationSelections === undefined
+      ) {
+        return null;
+      }
     }
     const task = this.performFlush(options);
     this.flushing = task;
@@ -401,6 +414,7 @@ export class ChannelBlockSession {
     principal?: ChannelBlockSessionPrincipal;
     notifyAgents?: boolean;
     reason?: ChannelBlockYjsFlushReason;
+    invocationSelections?: unknown;
   }): Promise<ChannelBlockCommitResult | null> {
     if (!this.doc || !this.fragment) return null;
     const editor = options.principal ?? this.lastEditor;
@@ -408,7 +422,11 @@ export class ChannelBlockSession {
     const epochBefore = this.editEpoch;
     const body = readShardFragment(this.fragment);
 
-    if (body === this.committedBody && !(notifyAgents && this.unnotifiedCommit)) {
+    if (
+      body === this.committedBody &&
+      !(notifyAgents && this.unnotifiedCommit) &&
+      options.invocationSelections === undefined
+    ) {
       if (this.editEpoch === epochBefore) {
         this.dirty = false;
       }
@@ -430,15 +448,36 @@ export class ChannelBlockSession {
       const committed = await this.ports.commitBlock({
         principal: editor,
         body,
+        baseBody: this.committedBody,
         notifyAgents,
         ...(options.reason ? { reason: options.reason } : {}),
+        ...(options.invocationSelections !== undefined
+          ? { invocationSelections: options.invocationSelections }
+          : {}),
       });
-      this.committedBody = body;
-      this.entityVersion = committed.entityVersion;
-      this.unnotifiedCommit = !notifyAgents;
-      if (this.editEpoch === epochBefore) {
+      const persistedBody = typeof committed.body === "string"
+        ? normalizeBlockBody(committed.body)
+        : body;
+      if (persistedBody !== body) {
+        const latestLocal = readShardFragment(this.fragment);
+        let reconciled = persistedBody;
+        if (this.editEpoch !== epochBefore && latestLocal !== body && latestLocal !== persistedBody) {
+          const merged = mergePagePreservingConflicts(
+            `${body}\n`,
+            `${persistedBody}\n`,
+            `${latestLocal}\n`,
+            editor.label || "collaborator",
+          );
+          reconciled = normalizeBlockBody(merged.text);
+        }
+        writeShardFragment(this.fragment, reconciled, ORIGIN_EXTERNAL);
+        this.dirty = reconciled !== persistedBody;
+      } else if (this.editEpoch === epochBefore) {
         this.dirty = false;
       }
+      this.committedBody = persistedBody;
+      this.entityVersion = committed.entityVersion;
+      this.unnotifiedCommit = !notifyAgents;
       if (this.clients.size > 0) {
         await this.persistSnapshot();
       }
@@ -447,7 +486,7 @@ export class ChannelBlockSession {
           type: "committed",
           blockId: this.ports.blockId,
           entityVersion: committed.entityVersion,
-          body,
+          body: persistedBody,
           editedAt: committed.editedAt,
           ...(committed.editedBy ? { editedBy: committed.editedBy } : {}),
           ...(committed.wokenInstanceIds?.length

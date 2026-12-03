@@ -37,6 +37,7 @@ const VALID_FLUSH_REASONS = new Set<ChannelBlockYjsFlushReason>([
 export interface ChannelBlockYjsFlushPayload {
   readonly notifyAgents: boolean;
   readonly reason?: ChannelBlockYjsFlushReason;
+  readonly invocationSelections?: unknown;
 }
 
 export interface ChannelBlockYjsTicketResponse {
@@ -97,8 +98,17 @@ export function parseChannelBlockYjsFlushPayload(value: unknown): ChannelBlockYj
     }
     reason = raw.reason as ChannelBlockYjsFlushReason;
   }
+  if (
+    raw.invocationSelections !== undefined &&
+    (typeof raw.invocationSelections !== "object" ||
+      raw.invocationSelections === null ||
+      Array.isArray(raw.invocationSelections))
+  ) {
+    return undefined;
+  }
   return {
     notifyAgents: raw.notifyAgents === true,
     ...(reason ? { reason } : {}),
+    ...(raw.invocationSelections !== undefined ? { invocationSelections: raw.invocationSelections } : {}),
   };
 }

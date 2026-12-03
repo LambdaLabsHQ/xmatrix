@@ -2045,7 +2045,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             const trimmedCurrent = currentBody.trim();
             const merged = trimmedCurrent ? `${prev.body.trimEnd()}\n${currentBody}` : prev.body;
             if (trimmedCurrent) {
-              stableOnEdit(prev, merged, { notifyAgents: true });
+              void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
             }
             stableOnRecall(message);
             openLiveEditBlock(prev.messageId, { kind: "end" }, merged);
@@ -4217,6 +4217,7 @@ const MessageRow = memo(function MessageRow({
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
                 const hasEditSelections = Boolean(meta.selections?.length);
+                let pending: void | Promise<void> = undefined;
                 if (meta.crdtFlushed) {
                   if (trimmed) setCrdtCommittedBody({ base: message.body, body: trimmed });
                 } else if (
@@ -4226,8 +4227,9 @@ const MessageRow = memo(function MessageRow({
                     || hasEditSelections
                   )
                 ) {
-                  onEdit(message, trimmed, {
+                  pending = onEdit(message, trimmed, {
                     notifyAgents: meta.notifyAgents,
+                    ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
                   });
@@ -4235,6 +4237,7 @@ const MessageRow = memo(function MessageRow({
                 if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate") {
                   onCancelLiveEdit?.(message.messageId);
                 }
+                return pending;
               }}
               onCancel={cancelEdit}
               onMergeWithPrevious={onMergeBlockWithPrevious}

@@ -32,6 +32,7 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT"; path: RegEx
   { method: "POST", path: /^\/api\/channels\/[^/]+\/page-edits\/query$/u },
   // A ticket names no more than the bearer's own access, and lapses unused within a minute.
   { method: "POST", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/live$/u },
+  { method: "POST", path: /^\/api\/channels\/[^/]+\/blocks\/[^/]+\/yjs$/u },
   // The bytes of an upload its intent admitted, into that intent's own scope.
   { method: "PUT", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/scope\/[^/]+$/u },
 ];
