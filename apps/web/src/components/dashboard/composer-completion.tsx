@@ -33,8 +33,11 @@ import {
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import {
+  captureDismissedCompletion,
   composerCompletionHandlesKeyDown,
+  isCompletionDismissed,
   scheduleTextareaSelection,
+  type DismissedCompletion,
 } from "@/components/dashboard/composer-caret";
 import type { ComposerField, ComposerKeyEvent } from "@/components/dashboard/composer-editor";
 import {
@@ -49,7 +52,7 @@ import { SlashCommandPanel } from "@/components/dashboard/slash-command-panel";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
-import { autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, handoffSuccessorConditionCandidates, summonAtCompletion, summonConditionCandidates, summonStartCandidates } from "./auto-launch-completion";
+import { HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, handoffSuccessorConditionCandidates, summonAtCompletion, summonConditionCandidates, summonStartCandidates } from "./auto-launch-completion";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
@@ -256,12 +259,12 @@ export function useComposerCompletion({
     expanded: emptyExpandedKinds,
   }));
   const [afterLaunchPick, setAfterLaunchPick] = useState<{ body: string; cursor: number } | null>(null);
-  const boundarySummon = /\s$/u.test(draft.slice(0, cursor))
+  const boundarySummon = cursor > 0 && HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
     ? summonAtCompletion(draft.slice(0, cursor), cursor) : undefined;
   const continuingLaunch = Boolean(boundarySummon) ||
     afterLaunchPick?.body === draft && afterLaunchPick.cursor === cursor;
   const emptyMentionDynamicValues = useMemo<MentionDynamicCompletionValues>(() => ({}), []);
-  const [dismissedCompletionDraft, setDismissedCompletionDraft] = useState<string | null>(null);
+  const [dismissedCompletion, setDismissedCompletion] = useState<DismissedCompletion | null>(null);
   const fieldCompletion = findLaunchFieldCompletion(draft, cursor);
   // The Space's registrations are every Agent this composer can start: summon,
   // launch conditions and handoff successors all read this one catalog.
@@ -449,14 +452,6 @@ export function useComposerCompletion({
       }
     : mentionDynamicQuery.isFetching ? { status: "loading" } : undefined;
   const activeMention = mentionCompletion.active;
-  // Escape is presentation state, not launch state. A dismissed draft stays
-  // closed until the human edits it or explicitly moves the caret again.
-  const completionDismissed = dismissedCompletionDraft === draft;
-  useEffect(() => {
-    if (dismissedCompletionDraft !== null && dismissedCompletionDraft !== draft) {
-      setDismissedCompletionDraft(null);
-    }
-  }, [dismissedCompletionDraft, draft]);
   /* Slash-first completion is resolved from the same draft and caret. It only
      claims a draft that starts with `/`, so `@instance /model` still belongs to
      the mention stage below — but `/model @cl` opens an `@` the mention parser
@@ -481,6 +476,36 @@ export function useComposerCompletion({
     [activeMention, cursor, draft, slashActive],
   );
   const activeReferenceSection = activeReference?.kind === "page" ? activeReference.section : null;
+  const typingSummon = !fieldCompletion && Boolean(registrationMentionCompletion.active);
+  const dismissalContext = useMemo(
+    () => ({
+      slashStart: slashCompletion.active?.start ?? null,
+      referenceStart: activeReference?.start ?? null,
+      mentionStart: activeMention?.start ?? null,
+      summonContinuation:
+        bodySummon && !typingSummon && (continuingLaunch || Boolean(fieldCompletion))
+          ? { start: bodySummon.start, text: bodySummon.text }
+          : null,
+    }),
+    [
+      activeMention?.start,
+      activeReference?.start,
+      bodySummon,
+      continuingLaunch,
+      fieldCompletion,
+      slashCompletion.active?.start,
+      typingSummon,
+    ],
+  );
+  // Escape is presentation state, not launch state. A dismissed trigger or
+  // summon continuation stays closed until the human leaves it or starts a
+  // fresh trigger, so typing prose after `@agent ` never re-pops the panel.
+  const completionDismissed = isCompletionDismissed(dismissedCompletion, dismissalContext);
+  useEffect(() => {
+    if (dismissedCompletion !== null && !completionDismissed) {
+      setDismissedCompletion(null);
+    }
+  }, [completionDismissed, dismissedCompletion]);
 
   const completionQueryKey = `${activeMention?.query ?? ""}\0${activeMention?.start ?? ""}\0${channel?.id ?? ""}\0${slashCompletion.active?.query ?? ""}\0${slashCompletion.active?.stage ?? ""}\0${activeReference?.kind ?? ""}\0${activeReference?.start ?? ""}\0${activeReference?.query ?? ""}\0${activeReferenceSection ?? ""}`;
   const defaultSel = (): CompletionSelection => ({ key: completionQueryKey, index: 0, launchNav: false, expanded: emptyExpandedKinds });
@@ -672,7 +697,10 @@ export function useComposerCompletion({
   ]);
 
   function syncCursor(field: ComposerField) {
-    setCursor(field.selectionStart || 0);
+    const start = field.selectionStart || 0;
+    const end = field.selectionEnd ?? start;
+    // A non-collapsed text selection (dragging or Cmd+A over `@name`) never opens completion.
+    setCursor(start === end ? start : -1);
   }
 
   function focusAndSelect(expectedValue: string, nextCursor: number) {
@@ -687,7 +715,7 @@ export function useComposerCompletion({
     write();
     setAfterLaunchPick({ body: value, cursor: nextCursor });
     updateSelection(() => ({ launchNav: false }));
-    setDismissedCompletionDraft(null);
+    setDismissedCompletion(null);
     setCursor(nextCursor);
     focusAndSelect(value, nextCursor);
   }
@@ -707,7 +735,7 @@ export function useComposerCompletion({
       pickedLaunch(next.value, nextCursor, () => onDraftChange(next.value));
       return;
     }
-    setDismissedCompletionDraft(null);
+    setDismissedCompletion(null);
     if (candidate.invocationTarget && activeMention && onInvocationSelect) {
       const text = `@${candidate.mention || candidate.name}`;
       onInvocationSelect(next.value, { start: activeMention.start, end: activeMention.start + text.length,
@@ -743,6 +771,7 @@ export function useComposerCompletion({
   }
 
   function applySlashDraft(next: { value: string; cursor: number }) {
+    setDismissedCompletion(null);
     onDraftChange(next.value);
     setCursor(next.cursor);
     focusAndSelect(next.value, next.cursor);
@@ -780,7 +809,7 @@ export function useComposerCompletion({
     if (!activeReference) return;
     const pageTitle = candidate.kind === "page" && candidate.blockId ? sectionDocument.data?.title : undefined;
     const { text, token: reference } = referenceInsertion(candidate, pageTitle);
-    setDismissedCompletionDraft(null);
+    setDismissedCompletion(null);
     if (onReferenceSelect) {
       const next = completeReference(draft, activeReference, text);
       onReferenceSelect(next.value, { start: next.start, end: next.end, text, reference });
@@ -796,12 +825,14 @@ export function useComposerCompletion({
   }
 
   function dismissCompletion() {
-    setDismissedCompletionDraft(draft);
-    setCursor(-1);
+    setAfterLaunchPick(null);
+    const captured = captureDismissedCompletion(dismissalContext);
+    setDismissedCompletion(captured);
+    if (!captured) setCursor(-1);
   }
 
   function reopenCompletion() {
-    setDismissedCompletionDraft(null);
+    setDismissedCompletion(null);
   }
 
   function handleCompletionKeyDown(event: ComposerKeyEvent): boolean {
@@ -817,15 +848,15 @@ export function useComposerCompletion({
     if (isImeKeyDown(event.nativeEvent)) {
       return false;
     }
-    if (!open) return false;
     /* Escape closes whatever is open, with or without something to pick — a
        stage the human cannot leave is worse than one that offers nothing. The
        draft is left exactly as typed; only the panel goes away. */
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && isCompletionOpen) {
       event.preventDefault();
       dismissCompletion();
       return true;
     }
+    if (!open) return false;
     if (continuingLaunch && !launchNavigation) {
       if (event.key === "ArrowDown") {
         event.preventDefault();

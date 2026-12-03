@@ -25,7 +25,7 @@ describe("live-block-completion-position", () => {
   });
 
   it("keeps anchoring to @agent when typing launch options like model:gpt on the same line", () => {
-    const doc = markdownToPageDoc("Run check @codex model:gpt");
+    const doc = markdownToPageDoc("Run check @codex repo:owner/xmatrix model:gpt");
     let atPos = -1;
     let endPos = -1;
     doc.descendants((node, pos) => {

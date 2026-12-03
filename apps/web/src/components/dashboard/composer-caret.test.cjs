@@ -4,10 +4,12 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   EMPTY_COMPOSER_PASTE_SENTINEL,
+  captureDismissedCompletion,
   composerCompletionHandlesKeyDown,
   composerDraftCursor,
   composerPointerFocusSelection,
   emptyPasteAnchorSelection,
+  isCompletionDismissed,
   isComposerImeBeforeInput,
   scheduleTextareaSelection,
   stripEmptyPasteSentinel,
@@ -158,4 +160,51 @@ test("the completion list never takes a keystroke away from an input method", ()
 test("the completion list only takes keystrokes while it has something to offer", () => {
   assert.equal(composerCompletionHandlesKeyDown({ open: false, optionCount: 3 }), false);
   assert.equal(composerCompletionHandlesKeyDown({ open: true, optionCount: 0 }), false);
+});
+
+test("scoped completion dismissal stays closed while typing prose after a summon and clears on a fresh trigger or changed summon", () => {
+  const summonCtx = {
+    slashStart: null,
+    referenceStart: null,
+    mentionStart: 13,
+    summonContinuation: { start: 0, text: "@antigravity" },
+  };
+  const dismissed = captureDismissedCompletion(summonCtx);
+  assert.deepEqual(dismissed, { kind: "summon", start: 0, text: "@antigravity" });
+
+  // Typing prose words (`m`, `model`, `Washington`) right after `@antigravity ` stays dismissed.
+  assert.equal(isCompletionDismissed(dismissed, { ...summonCtx, mentionStart: 14 }), true);
+
+  // Starting a fresh `@` mention on the same line clears dismissal so the new `@` opens.
+  assert.equal(
+    isCompletionDismissed(dismissed, { slashStart: null, referenceStart: null, mentionStart: 14, summonContinuation: null }),
+    false,
+  );
+
+  // Replacing the summon at the same start offset (different text) opens again.
+  assert.equal(
+    isCompletionDismissed(dismissed, {
+      slashStart: null,
+      referenceStart: null,
+      mentionStart: 6,
+      summonContinuation: { start: 0, text: "@auto" },
+    }),
+    false,
+  );
+
+  // Dismissing a bare `@query` stays dismissed while continuing that token, and opens on a later `@`.
+  const mentionDismissed = captureDismissedCompletion({
+    slashStart: null,
+    referenceStart: null,
+    mentionStart: 0,
+    summonContinuation: null,
+  });
+  assert.equal(
+    isCompletionDismissed(mentionDismissed, { slashStart: null, referenceStart: null, mentionStart: 0, summonContinuation: null }),
+    true,
+  );
+  assert.equal(
+    isCompletionDismissed(mentionDismissed, { slashStart: null, referenceStart: null, mentionStart: 8, summonContinuation: null }),
+    false,
+  );
 });

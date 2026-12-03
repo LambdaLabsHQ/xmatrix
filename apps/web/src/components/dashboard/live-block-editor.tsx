@@ -82,6 +82,7 @@ import {
   editableMarkdownOf,
   filterMentionCandidates,
   isIncompleteLiveTrigger,
+  isLiveBlockCodeSelection,
   LIVE_BLOCK_AUTOCOMMIT_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
@@ -1028,12 +1029,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }
 
     const updateMentionMenu = () => {
+      const { selection, doc } = view.state;
       if (propsRef.current.completion?.enabled) {
+        // Pause completion churn while IME composes so intermediate pinyin
+        // letters never flash the `@` dropdown; `compositionend` syncs once settled.
+        if (composing || view.composing) return;
+        if (!selection.empty || isLiveBlockCodeSelection(view.state)) {
+          completionRef.current.setCursor(-1);
+          return;
+        }
         if (fieldRef.current) completionRef.current.syncCursor(fieldRef.current);
         syncCaretRectRef.current();
         return;
       }
-      const { selection, doc } = view.state;
       if (!selection.empty || composing || view.composing) {
         setMentionQuery(null);
         return;
@@ -1292,7 +1300,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const pmEnd = preSyncOffsets.selectionStart === preSyncOffsets.selectionEnd
         ? pmStart
         : proseMirrorPosOfMarkdownOffset(view.state.doc, preSyncOffsets.selectionEnd, activeMd);
-      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pmStart, pmEnd)));
+      view.dispatch(
+        view.state.tr
+          .setSelection(TextSelection.create(view.state.doc, pmStart, pmEnd))
+          .setMeta("liveBlockSync", true),
+      );
       if (hadFocus && !view.hasFocus()) {
         view.focus();
       }
@@ -1393,6 +1405,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             ) {
               return;
             }
+            if (propsRef.current.completion?.enabled) {
+              completionRef.current.setCursor(-1);
+            }
+            setMentionQuery(null);
             if (uploadingCountRef.current > 0) return;
             commitIfDirty("blur", true);
           }, 0);
@@ -1430,7 +1446,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           emitDraft(true);
           scheduleAutoCommit();
         } else if (transaction.selectionSet) {
-          updateMentionMenu();
+          if (!transaction.getMeta("liveBlockInit") && !transaction.getMeta("liveBlockSync")) {
+            updateMentionMenu();
+          }
           emitDraft(true);
         }
       },
@@ -1511,7 +1529,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const initialSelection = resolveInitialSelection(view, propsRef.current.initialCaret);
-    view.dispatch(view.state.tr.setSelection(initialSelection));
+    view.dispatch(view.state.tr.setSelection(initialSelection).setMeta("liveBlockInit", true));
     let focusRaf = 0;
     if (propsRef.current.autoFocus !== false) {
       view.focus();
@@ -1527,7 +1545,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
     }
     if (propsRef.current.completion?.enabled) {
-      completionRef.current.syncCursor(fieldAdapter);
+      // Opening an existing block in edit mode (including post-pause promotion
+      // from insert -> edit) must never spontaneously pop open `@` completion.
+      if (propsRef.current.mode === "insert") {
+        completionRef.current.syncCursor(fieldAdapter);
+      } else {
+        completionRef.current.setCursor(-1);
+      }
     }
     if (propsRef.current.initialFiles?.length) {
       uploadFiles(propsRef.current.initialFiles);

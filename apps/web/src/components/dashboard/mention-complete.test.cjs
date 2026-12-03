@@ -950,3 +950,16 @@ test("a conversation's targets are checked once while they stay the same, and an
   assert.equal(widened.registry.resolve("claude", "launch").status, "resolved");
   assert.equal(first.registry.resolve("claude", "launch").status, "unknown");
 });
+
+test("findActiveMention matches full-width ＠ and opening brackets, stops before CJK punctuation, and never crosses newlines for commands", () => {
+  assert.deepEqual(findActiveMention("＠ant", 4), { start: 0, end: 4, tokenEnd: 4, query: "ant" });
+  assert.deepEqual(findActiveMention("(@cod", 5), { start: 1, end: 5, tokenEnd: 5, query: "cod" });
+  assert.deepEqual(findActiveMention("[@cod", 5), { start: 1, end: 5, tokenEnd: 5, query: "cod" });
+  assert.deepEqual(
+    completeMention("@ant，帮我看看", 4, { id: "a1", name: "antigravity", kind: "agent", status: "offline", mention: "antigravity" }),
+    { value: "@antigravity ，帮我看看", cursor: 13 },
+  );
+  // Agent `/command` completion stays on the same line as `@instance`.
+  assert.equal(findActiveMention("@codex:1\n/model", 15), null);
+  assert.equal(findActiveMention("@codex:1 /model", 15)?.query, "codex:1 /model");
+});

@@ -366,15 +366,15 @@ function activeTextblockSnapshot(state: EditorState): {
   readonly start: number;
   readonly end: number;
 } | null {
-  const { $from, $to } = state.selection;
+  if (!state.selection.empty) return null;
+  const { $from } = state.selection;
   if (!$from.parent.isTextblock || $from.parent.type.spec.code) return null;
   if (state.storedMarks?.some((mark) => mark.type === pageSchema.marks.code)
     || $from.marks().some((mark) => mark.type === pageSchema.marks.code)) return null;
   const blockStart = $from.start();
   const text = $from.parent.textBetween(0, $from.parent.content.size, undefined, "\uFFFC");
   const start = $from.parentOffset;
-  const end = $to.parent === $from.parent ? $to.parentOffset : start;
-  return { blockStart, text, start, end };
+  return { blockStart, text, start, end: start };
 }
 
 export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, sections, follow, writeOn,
@@ -868,8 +868,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
         setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
-        if (pageFieldRef.current && blockSnap) {
-          pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+        if (pageFieldRef.current) {
+          if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+          else pageComposerCompletionRef.current.setCursor(-1);
         }
         // Metadata-only transactions do not move the selection menu. Document and selection changes
         // still render it, even when its controls match, to update its position.
