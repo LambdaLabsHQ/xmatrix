@@ -199,10 +199,6 @@ function selectIdlestLiveInstance<T extends IdlestInstanceSortable>(live: readon
 }
 
 function editAllowsIdlestLiveFallback(edited: Record<string, unknown>): boolean {
-  const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
-    ? edited.from as Record<string, unknown>
-    : undefined;
-  if (from?.kind !== "user") return false;
   const body = typeof edited.body === "string" ? edited.body : "";
   return !hasBroadcastMention(body) && !hasExactInstanceMention(body);
 }
@@ -243,8 +239,8 @@ export function addedSummonTexts(previousBody: string, nextBody: string): string
  *    (if an offline or unknown `@name:N` is explicitly addressed instead, return `[]` rather than waking another peer);
  * 3. If the edit newly summons a new Instance (`@harness` / `@auto` / launch condition),
  *    return `[]` so the edit launches that new Instance instead of waking an unrelated peer;
- * 4. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
- * 5. Else, if the edited block was authored by a Human, wake the single idlest live Instance.
+ * 4. Else, if the edited block was originally authored by a live Agent, ONLY that Agent's live Instance;
+ * 5. Else (Human block, offline/cross-channel Agent block, or any other editable block), wake the single idlest live Instance.
  */
 export function selectEditNotifyInstanceIds(
   edited: Record<string, unknown>,
@@ -288,13 +284,9 @@ export function selectEditNotifyInstanceIds(
       ).map((record) => record.id);
       if (authorMatches.length === 1) return authorMatches;
     }
-    return [];
   }
-  if (from?.kind === "user") {
-    const idlest = selectIdlestLiveInstance(live);
-    return idlest ? [idlest.id] : [];
-  }
-  return [];
+  const idlest = selectIdlestLiveInstance(live);
+  return idlest ? [idlest.id] : [];
 }
 
 async function resolveEditNotifyInstanceIds(
