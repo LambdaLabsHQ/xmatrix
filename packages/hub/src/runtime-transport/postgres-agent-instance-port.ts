@@ -1125,10 +1125,12 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         };
       }
     }
+    const runtimeState = session.presentation?.runtimeState;
     const inferredAfterMessageId = activity.kind === "work"
       && explicitAfterMessageId === undefined
       && explicitUnderMessageId === undefined
-      ? session.presentation?.runtimeState?.activeMessageId
+      && (runtimeState?.activeChannelId === undefined || runtimeState.activeChannelId === message.channelId)
+      ? runtimeState?.activeMessageId
       : undefined;
     const effectiveAfterMessageId = explicitAfterMessageId ?? inferredAfterMessageId;
     const baseAppendInput = {
