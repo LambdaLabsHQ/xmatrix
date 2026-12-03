@@ -69,7 +69,7 @@ fn combined_inbound_prompt_preserves_reply_and_attachment_context() {
     let prompt = combined_inbound_channel_prompt(parts);
 
     assert!(prompt.contains("messageId=m1 replyToMessageId=reply-1"));
-    assert!(prompt.contains("replied to your message"));
+    assert!(!prompt.contains("Reply context:"));
     assert!(prompt.contains("- image one.png at /tmp/one.png"));
     assert!(prompt.contains("messageId=m2"));
     assert!(prompt.contains("- image two.png at /tmp/two.png"));

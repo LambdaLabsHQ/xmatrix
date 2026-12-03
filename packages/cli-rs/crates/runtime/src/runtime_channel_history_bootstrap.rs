@@ -615,13 +615,7 @@ mod tests {
             "{turn}"
         );
         assert!(turn.contains(" from xMatrix [system]:"), "{turn}");
-        assert!(
-            turn.contains(
-                "Reply context: xMatrix replied to [Wei] messageId=m1 \
-                 preview=\"Is this safe? Does it cost anything?\""
-            ),
-            "{turn}"
-        );
+        assert!(!turn.contains("Reply context:"), "{turn}");
         assert!(turn.ends_with("@codex launch:force"), "{turn}");
         assert_eq!(render_started_for(None, None, "hello"), "hello");
         assert_eq!(
