@@ -19,6 +19,49 @@ export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_500;
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 60;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
 export const LIVE_BLOCK_CRDT_ATTACH_QUIET_MS = 350;
+export const LIVE_BLOCK_CRDT_SYNC_WAIT_MS = 2_000;
+
+export type CrdtAttachDecision =
+  | { readonly action: "defer"; readonly reason: "composing" | "committing" | "awaiting_http_sync" }
+  | { readonly action: "defer"; readonly reason: "quiet_window"; readonly waitMs: number }
+  | { readonly action: "attach" };
+
+export interface CrdtAttachCheckInput {
+  readonly composing: boolean;
+  readonly committing: boolean;
+  readonly lastUserInputAt: number;
+  readonly now: number;
+  readonly quietMs: number;
+  readonly hasLocalHttpCommit: boolean;
+  readonly preHttpCommitServerBody: string;
+  readonly lastConfirmedServerBody: string;
+  readonly syncedMd: string;
+  readonly hasReceivedPostCommitSync: boolean;
+}
+
+/**
+ * Decides whether a newly synced per-block `Y.Doc` is safe to attach to the live
+ * ProseMirror editor. Deferring during active IME composition, in-flight HTTP
+ * commits, or while the `Y.Doc` still holds a pre-PATCH baseline prevents
+ * clobbering uncommitted/just-committed text or racing a stale `baseBody`.
+ */
+export function decideCrdtAttach(input: CrdtAttachCheckInput): CrdtAttachDecision {
+  if (input.composing) return { action: "defer", reason: "composing" };
+  if (input.committing) return { action: "defer", reason: "committing" };
+  if (
+    input.hasLocalHttpCommit
+    && !input.hasReceivedPostCommitSync
+    && input.lastConfirmedServerBody !== input.preHttpCommitServerBody
+    && input.syncedMd === input.preHttpCommitServerBody
+  ) {
+    return { action: "defer", reason: "awaiting_http_sync" };
+  }
+  const sinceInput = input.now - input.lastUserInputAt;
+  if (input.lastUserInputAt > 0 && sinceInput < input.quietMs) {
+    return { action: "defer", reason: "quiet_window", waitMs: input.quietMs - sinceInput + 16 };
+  }
+  return { action: "attach" };
+}
 
 /**
  * Returns true when a ProseMirror transaction only updates non-content
