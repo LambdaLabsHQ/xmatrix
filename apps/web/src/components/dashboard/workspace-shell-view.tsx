@@ -129,7 +129,13 @@ import {
 import { SpaceFirstTaskCard } from "./space-first-task-card";
 import { ListCreate, type CreateAction } from "./list-create";
 import { NewConversation } from "./new-conversation";
-import { DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME } from "./row-frames";
+import {
+  DESKTOP_DETAILS_DRAWER_CLASS_NAME,
+  DOCUMENT_COLUMN_CLASS_NAME,
+  MESSAGE_COLUMN_CLASS_NAME,
+  MESSAGE_ROW_CLASS_NAME,
+  MESSAGE_ROW_HEADED_CLASS_NAME,
+} from "./row-frames";
 import { SPACE_BILLING_SECTION } from "./space-billing";
 import { SpaceAllowanceNotice, useSpaceAllowance } from "./space-allowance-notice";
 import { startConversation } from "./start-conversation";
@@ -1715,6 +1721,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
+  const promoteNewConversationFirstBlock = useStableCallback((_channelId: string, blockId: string) => {
+    requestAnimationFrame(() => {
+      timelineEditBridgeRef.current?.openBlockEdit(blockId, { kind: "end" });
+    });
+  });
   const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
   const showTailSlot = Boolean(unifiedDocumentTail && unifiedTailDraftOpen);
   const activeTailDraft = selectedChannel && tailDraftState?.channelId === selectedChannel.id ? tailDraftState : null;
@@ -1739,12 +1750,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const channelId = selectedChannelId;
     const initialDraft = composerDraftAtom.read(channelKey(channelId));
     return (
-      <div className="pt-2 pb-4">
+      <div className="pb-3">
         <div
           data-testid="document-tail-slot"
           className={cn(
             !companion && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-            companion ? "px-4" : MESSAGE_ROW_CLASS_NAME,
+            companion ? "px-4 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME),
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
@@ -1938,6 +1949,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       error={newConversationError}
       onCreate={companion ? createCompanionConversation : createConversationFromComposer}
       onSend={sendNewConversationMessage}
+      onPromoteFirstBlock={promoteNewConversationFirstBlock}
       onCancel={() => setComposingConversation(false)}
       onOpenAppsForSpace={openAppsForSpace}
       onEditHarnessProfile={openHarnessProfile}
@@ -1945,6 +1957,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       companion={Boolean(companion)}
     />
   );
+  const mainNewConversationSurface = !companion ? (
+    <div
+      className={cn(
+        "flex min-h-0 min-w-0 flex-1 overflow-hidden",
+        desktopDetailsOpen && "app-has-details-rail",
+      )}
+    >
+      {newConversationSurface}
+      {desktopDetailsOpen && (
+        <aside
+          aria-hidden="true"
+          data-details-drawer="new-conversation-placeholder"
+          className={cn(DESKTOP_DETAILS_DRAWER_CLASS_NAME, "xl:flex")}
+        />
+      )}
+    </div>
+  ) : newConversationSurface;
 
   const handleInlineApprovalInSidePanel = inlinePopover && selectedChannel
     ? (messageId?: string) => {
@@ -2358,7 +2387,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             updateControl={railUpdateControl}
           />
         )}
-        {!companion && !(view === "messages" && selectedChannel && !composingConversation) && <GlobalSearchBar
+        {!companion && !(view === "messages" && (selectedChannel || composingConversation)) && <GlobalSearchBar
           searching={searchSurfaceActive}
           onOpenSearch={openWorkspaceSearch}
         />}
@@ -2534,7 +2563,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ) : composingConversation && view === "messages" && !mobileDockPager ? (
             // A new conversation replaces the one that is open; closing it brings that one back.
             // Only in Messages: another rail destination shows its own view, not the draft.
-            newConversationSurface
+            mainNewConversationSurface
           ) : (view === "messages" && selectedChannel) || mobileDockPager ? (
             // The conversation stays at a fixed position, so a viewport change
             // keeps it mounted instead of rebuilding it.
@@ -2578,7 +2607,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   </AnimationActivityScope>
                 </div>
               )}
-              {view === "messages" && composingConversation && newConversationSurface}
+              {view === "messages" && composingConversation && mainNewConversationSurface}
               {/* The conversation surface stays mounted while no channel is
                   open, as it was before the panes: the Space setup card lives
                   here even when the surface is hidden on a phone. */}

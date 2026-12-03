@@ -99,9 +99,13 @@ export function TimelineHeightProbe({ deeper = 5 }: { deeper?: number }) {
 /** A row that is not a message yet: a person's being sent, or an Agent's reply still being written (`word`). */
 export function MessageSendingMark({ label = false, word = "Sending" }: { label?: boolean; word?: string }) {
   return (
-    <span role="status" aria-label={word} className="app-message-sending inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground animate-[app-message-sending-in_160ms_ease-out_700ms_backwards]">
-      <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
-      {label && word}
+    <span
+      role="status"
+      aria-label={word}
+      className="app-message-sending inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium leading-none tracking-[0.01em] text-muted-foreground/70 select-none animate-[app-message-sending-in_160ms_ease-out_700ms_backwards]"
+    >
+      <AnimatedIcon icon={Loader2} className="size-2.5 animate-spin opacity-75" aria-hidden="true" />
+      {label && <span>{word}</span>}
     </span>
   );
 }

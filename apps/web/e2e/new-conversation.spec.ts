@@ -23,14 +23,29 @@ test("a new conversation completes the Space's repos after a summon", async ({ p
 
 test("a new conversation opens as borderless WYSIWYG paper with zero bottom input box", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  const created = { ...E2E_CHANNEL, name: "hello" };
+  await fixtureConversationCreate(page, created);
+  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    { message: { messageId: "m-hello" } }, { method: "POST", delayMs: 2_000 });
   const composer = await startNewConversation(page);
   await expect(composer.locator(".app-composer")).toHaveCount(0);
   await expect(composer.getByRole("button", { name: "Start conversation" })).toHaveCount(0);
+  await expect(composer.locator(".app-panel-header")).toBeVisible();
   const editor = composer.getByLabel("What should happen");
   await expect(editor).toBeFocused();
   await expect(composer).toContainText("Write to start, or @agent…");
+  const newEditorBox = (await editor.boundingBox())!;
   await page.keyboard.type("hello");
   await expect(composer).not.toContainText("Write to start, or @agent…");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(composer).toBeHidden();
+  const createdProse = page.locator(".app-message-timeline .rich-message").filter({ hasText: "hello" }).first();
+  await expect(createdProse).toBeVisible();
+  const createdProseBox = (await createdProse.boundingBox())!;
+  // New conversation aligns horizontally and vertically with the created channel column.
+  expect(Math.abs(newEditorBox.x - createdProseBox.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(newEditorBox.width - createdProseBox.width)).toBeLessThanOrEqual(2);
+  expect(Math.abs(newEditorBox.y - createdProseBox.y)).toBeLessThanOrEqual(4);
 });
 
 test("+ and Ctrl+N open an empty conversation, and its first message creates it, named from what it asks", async ({ page }) => {

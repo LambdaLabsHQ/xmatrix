@@ -24,8 +24,8 @@ import type { ActiveMention, MentionCandidate } from "./mention-complete";
 
 const HORIZONTAL_SPACE_RE = /[\t\p{Zs}]/u;
 const NON_HORIZONTAL_SPACE_RE = /[^\t\p{Zs}]/u;
-/** Matches a single-line horizontal space before the caret, matching protocol `CONDITION_BREAK`. */
-export const HORIZONTAL_SPACE_END_RE = /[\t\p{Zs}]$/u;
+/** Matches exactly one trailing horizontal space (never two+ spaces, which signal moving on to prose). */
+export const SINGLE_HORIZONTAL_SPACE_END_RE = /(?:^|[^\t\p{Zs}])[\t\p{Zs}]$/u;
 
 /** Field text is completion syntax only inside an unfinished summon on the same line, never across a newline or in ordinary prose. */
 export function findLaunchFieldCompletion(body: string, cursor: number): ActiveMention | null {
