@@ -1664,15 +1664,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     void discussMessagePassage(message, quote);
   });
 
-  /** A passage of a message, as a quote in its own conversation's composer, carried by the next message sent there. */
-  const handleTimelineQuotePassage = useStableCallback((message: TimelineItem, quote: string) => {
-    const sourceId = message.channelId ?? s.selectedChannelIdRef.current;
-    const source = s.channelsRef.current.find((channel) => channel.id === sourceId);
-    if (!source || !message.messageId) return;
-    quoteIntoComposer(source.id, messagePassageQuote(source, message, message.messageId, quote));
-    composerDraftAtom.focusChannel(channelKey(source.id));
-  });
-
   /**
    * A passage of the web page the person is reading, handed over by the
    * extension's side panel (lib/extension-embed.ts). It is quoted in the open
@@ -3366,7 +3357,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
     handleTimelineDiscussPassage,
-    handleTimelineQuotePassage,
     desktopFrameClass,
     handleTimelineMentionSender,
     handleTimelineComposeMention,

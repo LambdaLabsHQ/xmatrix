@@ -1,8 +1,8 @@
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, installWorkspaceStubs } from "./workspace-fixtures";
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { fixtureJson } from "./in-page-api-fixtures";
-import { draftValue, expectDraft } from "./composer-draft";
+import { expectDraft } from "./composer-draft";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -26,26 +26,6 @@ async function openGeneral(page: Page) {
 
 const composerOf = (page: Page) => page.locator('[data-live-block-editor="insert"]').first();
 
-/** Selects a message's text from `start` to its end, until the selection menu shows. */
-async function selectFrom(text: Locator, start: string) {
-  await expect(async () => {
-    await text.evaluate((body, from) => {
-      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const at = node.textContent!.indexOf(from);
-        if (at < 0) continue;
-        const range = document.createRange();
-        range.setStart(node, at);
-        range.setEnd(node, node.textContent!.length);
-        document.getSelection()!.removeAllRanges();
-        document.getSelection()!.addRange(range);
-        return;
-      }
-    }, start);
-    await expect(text.page().getByTestId("message-selection-menu")).toBeVisible({ timeout: 1000 });
-  }).toPass();
-}
-
 // The composer leaves the screen for New conversation and comes back in the same conversation. It opened on the
 // text the conversation was entered with, hiding what was typed since; the next key then saved over it.
 test("a draft is still in its composer after New conversation is opened and left", async ({ page }) => {
@@ -68,19 +48,6 @@ test("a draft is still in its composer after New conversation is opened and left
   await page.locator(`[data-channel-row-id="${other.id}"]`).click();
   await expect(page).toHaveURL(new RegExp(`--${other.id}$`, "u"));
   await expectDraft(composerOf(page), /^​?$/u);
-});
-
-// A line the person wrote as a quotation is theirs: the passage quoted under it is a block of its own.
-test("a quoted passage does not take in a quoted line written above it", async ({ page }) => {
-  await openGeneral(page);
-  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
-  await composerOf(page).click();
-  await page.keyboard.type("> my own note");
-  await selectFrom(page.locator("[data-message-body='m-passage']"), "The relay");
-  await page.getByTestId("message-selection-menu").getByRole("button", { name: "Quote", exact: true }).click();
-
-  await expect(composerOf(page).locator("blockquote")).toHaveCount(2);
-  expect(await draftValue(composerOf(page))).toMatch(/^> my own note\n\n> The relay stalls when the queue fills\.\n/u);
 });
 
 // Recalling a message moves the revision every conversation's history is read at, and the reply being written

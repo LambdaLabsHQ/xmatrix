@@ -4,7 +4,7 @@ import { Fragment, useCallback, useRef, useState, type ReactNode, type RefObject
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
-import { AlertTriangle, ArrowRight, FileText, Hash, MessageSquare, Quote } from "lucide-react";
+import { AlertTriangle, ArrowRight, FileText, Hash, MessageSquare } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
@@ -40,11 +40,9 @@ import type { TimelineItem } from "./workspace-shell-message-model";
 import { formatFileSize, GoalStatusBadge, goalStatusBadgeLabel, MachineRunFailureNotice, StatusChipBadge } from "./workspace-shell-recovered";
 import { messageMarkdownComponents } from "./workspace-shell-rich-message";
 
-export function MessagePassageActions({ rootRef, onAction, quote, discuss }: {
+export function MessagePassageActions({ rootRef, onDiscuss }: {
   rootRef: RefObject<HTMLDivElement | null>;
-  onAction: (action: "quote" | "discuss", messageId: string, quote: string) => void;
-  quote: boolean;
-  discuss: boolean;
+  onDiscuss: (messageId: string, quote: string) => void;
 }) {
   const [passage, setPassage] = useState<MessagePassageSelection | null>(null);
   const shown = passage !== null;
@@ -66,18 +64,18 @@ export function MessagePassageActions({ rootRef, onAction, quote, discuss }: {
 
   if (!passage || typeof document === "undefined") return null;
   const below = passage.rect.top < 56 || window.matchMedia("(pointer: coarse)").matches;
-  const act = (action: "quote" | "discuss") => {
+  const discuss = () => {
     clearSelectionWithin(rootRef.current);
-    onAction(action, passage.messageId, passage.quote);
+    onDiscuss(passage.messageId, passage.quote);
   };
-  const cls = "flex items-center gap-1.5 whitespace-nowrap px-3 text-sm [&_svg]:size-4";
   return createPortal(
     <div className={cn("fixed z-50", !below && "-translate-y-full")}
       style={{ left: Math.max(8, Math.min(passage.rect.left, window.innerWidth - 300)), top: below ? passage.rect.bottom + 6 : passage.rect.top - 6 }}>
       <PaperPopover role="toolbar" aria-label="Selection" data-testid="message-selection-menu" className="flex items-center">
-        {quote && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => act("quote")} className={cls}><Quote /> Quote</button>}
-        {quote && discuss && <span aria-hidden="true" className="app-paper-popover-divider self-stretch w-px bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]" />}
-        {discuss && <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => act("discuss")} className={cls}><MessageSquare /> Discuss in new channel</button>}
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={discuss}
+          className="flex items-center gap-1.5 whitespace-nowrap px-3 text-sm [&_svg]:size-4">
+          <MessageSquare /> Discuss in new channel
+        </button>
       </PaperPopover>
     </div>,
     document.body,
