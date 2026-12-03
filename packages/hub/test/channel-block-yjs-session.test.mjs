@@ -669,7 +669,7 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
   const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
   await h.join(daniel);
   try {
-    const full = "当前 web/hub 加载异常慢 @antigravity machine:srv2006562";
+    const full = "当前 web/hub 加载异常慢 @antigravity machine:dev-box";
     const typed = daniel.mutate((doc, frag) => {
       const target = markdownToPageDoc(full);
       updateYFragment(doc, frag, target, { mapping: new Map(), isOMark: new Map() });
@@ -701,7 +701,7 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
   const daniel2 = makeYjsPeer("c-daniel-2", { id: "u-daniel", label: "Daniel" });
   await h2.join(daniel2);
   try {
-    const full = "当前 web/hub 加载异常慢 @antigravity machine:srv2006562";
+    const full = "当前 web/hub 加载异常慢 @antigravity machine:dev-box";
     const typed = daniel2.mutate((doc, frag) => {
       const target = markdownToPageDoc(full);
       updateYFragment(doc, frag, target, { mapping: new Map(), isOMark: new Map() });

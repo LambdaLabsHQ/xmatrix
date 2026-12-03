@@ -190,7 +190,7 @@ test("a word merge keeps what one side only added beside the other side's change
 test("monotonic continuations converge cleanly without emitting Concurrent edit blocks", () => {
   const base = "当前\n";
   const mid = "当前 web/hub\n";
-  const full = "当前 web/hub 加载异常慢 @antigravity machine:srv2006562\n";
+  const full = "当前 web/hub 加载异常慢 @antigravity machine:dev-box\n";
   // Exact regression: continued typing arriving with stale baseBody converges cleanly in both orders.
   assert.deepEqual(mergePageWords(base, mid, full), { ok: true, text: full });
   assert.deepEqual(mergePageWords(base, full, mid), { ok: true, text: full });

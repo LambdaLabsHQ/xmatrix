@@ -676,7 +676,7 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
 
   // Monotonic continuation arriving with a stale baseBody converges cleanly without a blockquote conflict marker.
   await runEdit({ commandId: "cmd-continuation-seed-3", body: "当前 web/hub" });
-  const fullBody = "当前 web/hub 加载异常慢 @antigravity machine:srv2006562";
+  const fullBody = "当前 web/hub 加载异常慢 @antigravity machine:dev-box";
   const continued = await runEdit({
     commandId: "cmd-continuation-merge-4",
     baseBody: "当前",
