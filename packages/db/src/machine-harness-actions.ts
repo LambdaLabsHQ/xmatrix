@@ -1,5 +1,6 @@
-import { HARNESS_ACTION_SETTLE_MS, MACHINE_HARNESS_RELEASE_CAPABILITY, parseHarnessActionRequest, parseHarnessActionResult,
-  parseHarnessInventory, type HarnessActionResult, type HarnessActionStatus } from "@xmatrix/protocol";
+import { detectHarnessInventoryAccountChanges, HARNESS_ACTION_SETTLE_MS, MACHINE_HARNESS_RELEASE_CAPABILITY,
+  parseHarnessActionRequest, parseHarnessActionResult, parseHarnessInventory,
+  type HarnessActionResult, type HarnessActionStatus, type HarnessInventory } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { clearRegistrationQuotaForAccountChange, clearUngrantedRegistrationQuota, ungrantedHarnesses } from "./agent-registration-quota-probe.js";
@@ -16,57 +17,81 @@ const ERROR_MAX = 256;
  */
 export async function recordHarnessActionInventory(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string; hostId: string; result: HarnessActionResult; at: string;
-}): Promise<{ quotaCleared: number; quotaProbeHarness?: string }> {
+}): Promise<{ quotaCleared: number; quotaProbeHarness?: string; quotaProbeHarnesses?: string[] }> {
   const { ownerUserId, machineId, result } = input;
   const signedIn = result.status === "succeeded"
     && result.action === "login_finish"
     && result.login?.state === "signed_in";
   const accountChanged = signedIn || (result.status === "succeeded" && result.action === "logout");
-  let quotaCleared = accountChanged
-    ? await clearRegistrationQuotaForAccountChange(tx, { ownerUserId, machineId, harnesses: [result.presetId] })
+  const folded = await foldHarnessActionInventory(tx, input);
+  const detected = folded?.next
+    ? detectHarnessInventoryAccountChanges(folded.previous, folded.next)
+    : { accountChangedHarnesses: [], probeHarnesses: [] };
+  const changedHarnesses = [...new Set([
+    ...(accountChanged ? [result.presetId] : []),
+    ...detected.accountChangedHarnesses,
+  ])];
+  const probeHarnesses = [...new Set([
+    ...(signedIn ? [result.presetId] : []),
+    ...detected.probeHarnesses,
+  ])];
+  let quotaCleared = changedHarnesses.length
+    ? await clearRegistrationQuotaForAccountChange(tx, { ownerUserId, machineId, harnesses: changedHarnesses })
     : 0;
   // A harness whose owner revoked (or never gave) the grant to read its
   // sign-in keeps no reading taken under one.
   quotaCleared += await clearUngrantedRegistrationQuota(tx, { ownerUserId, machineId,
     harnesses: ungrantedHarnesses(result.inventory?.items ?? (result.item ? [result.item] : [])) });
-  await foldHarnessActionInventory(tx, input);
-  return { quotaCleared, ...(signedIn ? { quotaProbeHarness: result.presetId } : {}) };
+  return {
+    quotaCleared,
+    ...(probeHarnesses[0] ? { quotaProbeHarness: probeHarnesses[0] } : {}),
+    ...(probeHarnesses.length > 1 ? { quotaProbeHarnesses: probeHarnesses } : {}),
+  };
 }
 
 async function foldHarnessActionInventory(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string; result: HarnessActionResult; at: string;
-}): Promise<void> {
+}): Promise<{ previous?: HarnessInventory; next?: HarnessInventory } | undefined> {
   const { ownerUserId, machineId, result } = input;
   if (result.inventory) {
+    const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_inventory_lock_v1", text: `SELECT
+      metadata_json->'harnesses' AS harnesses FROM data.machine_daemons
+      WHERE owner_user_id=$1 AND machine_id=$2 FOR UPDATE`,
+    values: [ownerUserId, machineId], maxRows: 1 });
+    const previous = parseHarnessInventory(rows[0]?.harnesses);
+    if (previous && Date.parse(previous.capturedAt) >= Date.parse(result.inventory.capturedAt)) {
+      return undefined;
+    }
     await tx.query({ name: "machine_harness_action_inventory_v2", text: `UPDATE data.machine_daemons
       SET metadata_json=jsonb_set(metadata_json,'{harnesses}',$3::jsonb)
       WHERE owner_user_id=$1 AND machine_id=$2
         AND (metadata_json->'harnesses'->>'capturedAt' IS NULL
           OR (metadata_json->'harnesses'->>'capturedAt')::timestamptz<$4::timestamptz)`,
     values: [ownerUserId, machineId, JSON.stringify(result.inventory), result.inventory.capturedAt], maxRows: 0 });
-    return;
+    return { previous, next: result.inventory };
   }
   // The item was probed when its action finished: that, not the inventory's
   // capture, is how old its sign-in answer is.
   const observedAt = new Date(input.at).toISOString();
   const item = result.item && { ...result.item, observedAt };
-  if (!item) return;
+  if (!item) return undefined;
   const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_item_lock_v2", text: `SELECT
     metadata_json->'harnesses' AS harnesses FROM data.machine_daemons
     WHERE owner_user_id=$1 AND machine_id=$2 FOR UPDATE`,
   values: [ownerUserId, machineId], maxRows: 1 });
   const current = parseHarnessInventory(rows[0]?.harnesses);
   // Without a full observation there is nothing an item can stand beside yet.
-  if (!current) return;
+  if (!current) return undefined;
   const items = current.items.some(entry => entry.id === item.id)
     ? current.items.map(entry => entry.id === item.id ? item : entry)
     : [...current.items, item];
   const next = parseHarnessInventory({ ...current, items });
-  if (!next) return;
+  if (!next) return undefined;
   await tx.query({ name: "machine_harness_action_item_v2", text: `UPDATE data.machine_daemons
     SET metadata_json=jsonb_set(metadata_json,'{harnesses}',$3::jsonb)
     WHERE owner_user_id=$1 AND machine_id=$2`,
   values: [ownerUserId, machineId, JSON.stringify(next)], maxRows: 0 });
+  return { previous: current, next };
 }
 
 /**

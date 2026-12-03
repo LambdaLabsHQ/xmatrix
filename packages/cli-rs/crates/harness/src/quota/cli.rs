@@ -224,6 +224,42 @@ pub(crate) fn login_cache_key(
     parts.join("\u{0}")
 }
 
+/// Stat-only metadata fingerprint of local credential files (`mtime`, `len`,
+/// and on Unix `dev`/`ino`/`ctime`). Never opens a file or reads a secret byte,
+/// so it is safe beside FIFOs and preserves the zero-credential-read contract
+/// while ensuring a local sign-in switch invalidates cached quota immediately.
+pub(crate) fn credential_state_fingerprint(paths: &[PathBuf]) -> String {
+    let mut hasher = Sha256::new();
+    for path in paths {
+        hasher.update(path.to_string_lossy().as_bytes());
+        hasher.update(b"\0");
+        match std::fs::metadata(path) {
+            Ok(meta) => {
+                hasher.update(b"present\0");
+                hasher.update(meta.len().to_le_bytes());
+                if let Ok(modified) = meta.modified()
+                    && let Ok(dur) = modified.duration_since(SystemTime::UNIX_EPOCH)
+                {
+                    hasher.update(dur.as_secs().to_le_bytes());
+                    hasher.update(dur.subsec_nanos().to_le_bytes());
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    hasher.update(meta.dev().to_le_bytes());
+                    hasher.update(meta.ino().to_le_bytes());
+                    hasher.update(meta.ctime().to_le_bytes());
+                    hasher.update(meta.ctime_nsec().to_le_bytes());
+                }
+            }
+            Err(_) => {
+                hasher.update(b"missing\0");
+            }
+        }
+    }
+    format!("cred#{}", lowercase_hex(&hasher.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +300,30 @@ mod tests {
             &|_| None,
         );
         assert_ne!(key, without);
+    }
+
+    #[test]
+    fn credential_state_fingerprint_tracks_metadata_changes_without_opening() {
+        let dir = crate::quota::TestTempDir::new("cli", "cred-fp");
+        let file = dir.join("token");
+        let missing = credential_state_fingerprint(std::slice::from_ref(&file));
+        std::fs::write(&file, "acct-a").unwrap();
+        let first = credential_state_fingerprint(std::slice::from_ref(&file));
+        assert_ne!(missing, first);
+        std::fs::write(&file, "acct-b-longer").unwrap();
+        let second = credential_state_fingerprint(std::slice::from_ref(&file));
+        assert_ne!(first, second);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credential_state_fingerprint_never_opens_fifo() {
+        let dir = crate::quota::TestTempDir::new("cli", "cred-fifo");
+        let fifo = dir.join("token");
+        let fifo_for_task = fifo.clone();
+        let fp = crate::quota::read_beside_fifos(std::slice::from_ref(&fifo), async move {
+            credential_state_fingerprint(&[fifo_for_task])
+        });
+        assert!(fp.starts_with("cred#"));
     }
 }

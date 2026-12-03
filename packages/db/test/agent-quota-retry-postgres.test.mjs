@@ -88,6 +88,49 @@ integration("quota recovery is explicit, source-bound, replayable and fenced wit
         .verify_until, null, "a continuation is never verified on its own");
       assert.equal(await repository.wake("continuation"), 0);
     });
+    await t.test("a handoff refused on stale quota verifies within 60s and auto-cancels if a successor already launched", async () => {
+      await f.run(`INSERT INTO data.channels(channel_id,space_id,name,name_key,mode,search_rank_sequence,version,created_at,updated_at)
+        VALUES('handoff-verify','space','handoff-verify','handoff-verify','open','handoff-verify',1,now(),now())`);
+      await f.run(`INSERT INTO data.messages(space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+        message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,body_hash)
+        VALUES('space','handoff-verify','handoff-verify',1,1,'user','owner','xmatrix.message.text','hash','inline','ref',now(),now(),now(),'handoff-verify',$1)`,
+      [await digestCanonicalCloneCborV1("@antigravity:1:handoff:@antigravity machine:srv2006562")]);
+      await f.run(`INSERT INTO data.runs(run_id,owner_user_id,channel_id,status,version,created_at,updated_at)
+        VALUES('handoff-verify:1#1','owner','handoff-verify','running',1,now(),now())`);
+      await f.run(`INSERT INTO data.instances(instance_id,run_id,channel_id,channel_instance_id,status,version,created_at,updated_at)
+        VALUES('handoff-verify:1','handoff-verify:1#1','handoff-verify',1,'busy',1,now(),now())`);
+      const refusedThrough = new Date(Date.now() - 30_000).toISOString();
+      const id = await repository.offer({
+        channelId: "handoff-verify",
+        actorUserId: "owner",
+        sourceMessageId: "handoff-verify",
+        sourceMention: "@antigravity:1:handoff:@antigravity machine:srv2006562",
+        selectionIndex: 0,
+        registrations: [{ ...key, harness: "antigravity" }],
+        handoff: { instanceId: "handoff-verify:1", runId: "handoff-verify:1#1" },
+        refusedThrough,
+        verifyForMs: 60_000,
+      });
+      assert.deepEqual(await repository.due("handoff-verify"), [], "verifying handoff waits for fresh reading wake");
+      assert.equal(await repository.wake("handoff-verify"), 1, "fresh reading wakes verifying handoff");
+      const [row] = await repository.due("handoff-verify");
+      assert.equal(row.retry_id, id);
+      assert.equal(row.kind, "handoff");
+      assert.equal(row.source_instance_id, "handoff-verify:1");
+      assert.equal(row.source_run_id, "handoff-verify:1#1");
+      const { admission: permit } = await repository.dispatch({ channelId: "handoff-verify", row });
+      const newer = new Date().toISOString();
+      await repository.settle("handoff-verify", row, "waiting", null, "handoff_kept_placement_quota_exhausted", newer);
+      const after = (await f.client.query("SELECT state,generation FROM data.agent_quota_retries WHERE retry_id=$1", [id])).rows[0];
+      assert.equal(after.state, "offered", "unready verifying handoff returns to offered without starting a permanent wait");
+      assert.equal(Number(after.generation), permit.generation + 1);
+      // If a successor Run already started for the source instance, the pending handoff retry cancels instead of double-handing-off.
+      await f.run(`INSERT INTO data.runs(run_id,owner_user_id,channel_id,status,version,metadata_json,created_at,updated_at)
+        VALUES('handoff-verify:2#1','owner','handoff-verify','running',1,'{"handoffSourceInstanceId":"handoff-verify:1"}'::jsonb,now()+interval '1 second',now()+interval '1 second')`);
+      assert.equal(await repository.wake("handoff-verify"), 1);
+      assert.deepEqual(await repository.due("handoff-verify"), [], "existing successor fences late handoff replay");
+      assert.equal((await read("handoff-verify", id)).state, "cancelled");
+    });
     await t.test("a continuation keeps the model it first dispatched on through a redelivery", async () => {
       const id = await source("resume-model"); await choose("resume-model", id);
       const [row] = await repository.due("resume-model");

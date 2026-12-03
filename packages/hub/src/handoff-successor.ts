@@ -1,11 +1,20 @@
-import { HANDOFF_BRANCH_PREFIX, sha256Hex, type AutoLaunchTags } from "@xmatrix/protocol";
+import {
+  classifyHandoffPrecheckRefusal,
+  HANDOFF_BRANCH_PREFIX,
+  sha256Hex,
+  type AgentQuotaRetryAdmission,
+  type AutoLaunchTags,
+  type QuotaRetryRegistration,
+} from "@xmatrix/protocol";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
 import { dispatchRegistrationInput, precheckRegistrationInput } from "./registration-launch-dispatch";
-import { RegistrationAccessError } from "@xmatrix/db";
+import { PostgresRuntimeRepository, RegistrationAccessError } from "@xmatrix/db";
 import type { Env } from "./types";
 import { offerUsageLimitRecovery } from "./agent-quota-retry";
 import { isUsageLimitHandoffMessage } from "./runtime-transport/agent-usage-limit-handoff";
 import { registerHandoffPipeTicket } from "./handoff-p2p-pipe";
+import { QUOTA_VERIFY_WINDOW_MS, quotaRetryRepository, waitAfterQuotaRefusal } from "./quota-waits";
+import { runtimePlacement } from "./runtime";
 
 /** Bound the source stop wait to the Worker's background lifetime. A pending
  * stop refuses the handoff; its exact command remains safe to retry. */
@@ -41,6 +50,10 @@ export interface HandoffSuccessor {
    * travels between machines, so it is only a preference: the successor
    * starts there when one can, and anywhere else otherwise. */
   preferredMachine?: string;
+  /** Zero-based index of this handoff mention within its source message. */
+  selectionIndex?: number;
+  /** Admission proving this handoff is an authorized quota-retry replay. */
+  quotaRetry?: AgentQuotaRetryAdmission;
 }
 
 type Dependencies = {
@@ -48,6 +61,12 @@ type Dependencies = {
   precheck?: typeof precheckRegistrationInput;
   recover?: typeof offerUsageLimitRecovery;
   intervention?: typeof createProductAgentInterventionAuthorityPort;
+  verifyQuotaRefusal?: (input: {
+    registrations: QuotaRetryRegistration[];
+    refusedThrough: string;
+    selectionIndex: number;
+  }) => Promise<void>;
+  recordRejection?: (code: string) => Promise<void>;
 };
 
 /** One branch per source Run. Its stop is one idempotent command per Run, so
@@ -186,11 +205,69 @@ async function successorConditions(env: Env, input: HandoffSuccessor, body: stri
     return preparedConditions ?? authored;
   } catch (error) {
     if (!(error instanceof RegistrationAccessError) || !NO_SUCCESSOR_CODES.has(error.code)) throw error;
-    if (isUsageLimitHandoffMessage(input.sourceMessageId)) return authored;
-    // Say what held it, rather than that nothing exists anywhere.
-    const code = authored.machine || authored.pwd ? "handoff_kept_placement"
-      : error.code === "registration_quota_exhausted" ? "handoff_kept_quota_exhausted" : "handoff_kept_unavailable";
-    throw Object.assign(new Error("No successor can take over; the source keeps running"), { code, cause: error.code });
+    const decision = classifyHandoffPrecheckRefusal({
+      refusalCode: error.code,
+      hasExplicitPlacement: Boolean(authored.machine || authored.pwd),
+      isUsageLimitHandoff: isUsageLimitHandoffMessage(input.sourceMessageId),
+    });
+    if (decision.action === "proceed_stop_then_offer") return authored;
+
+    const refusedThrough = error.quotaRefusedThrough ?? new Date().toISOString();
+    if (decision.verifyQuota && !input.quotaRetry && error.quotaTargets?.length) {
+      const verify = dependencies.verifyQuotaRefusal ?? (async ({ registrations, refusedThrough: fence, selectionIndex }) => {
+        const { repository } = await quotaRetryRepository(env, input.channelId);
+        await repository.offer({
+          channelId: input.channelId,
+          actorUserId: input.actorUserId,
+          sourceMessageId: input.sourceMessageId,
+          sourceMention: input.sourceMention ?? input.sourceAddress,
+          selectionIndex,
+          registrations,
+          handoff: { instanceId: input.sourceInstanceId, runId: input.sourceRunId },
+          refusedThrough: fence,
+          verifyForMs: QUOTA_VERIFY_WINDOW_MS,
+        });
+        await waitAfterQuotaRefusal(env, {
+          channelId: input.channelId,
+          registrations,
+          refusedThrough: fence,
+          verify: true,
+        });
+      });
+      await verify({
+        registrations: error.quotaTargets,
+        refusedThrough,
+        selectionIndex: input.selectionIndex ?? 0,
+      }).catch((verifyError: unknown) => console.warn("Handoff quota verification setup failed", {
+        error: verifyError instanceof Error ? verifyError.message : String(verifyError),
+      }));
+    }
+
+    if (!input.quotaRetry) {
+      const recordRejection = dependencies.recordRejection ?? (async (code: string) => {
+        const { database } = runtimePlacement(env);
+        await new PostgresRuntimeRepository(database).recordRoutingRejections({
+          channelId: input.channelId,
+          sourceMessageId: input.sourceMessageId,
+          actorUserId: input.actorUserId,
+          rejected: [{ sourceMention: input.sourceMention ?? input.sourceAddress, code }],
+        });
+      });
+      await recordRejection(decision.code).catch((recordError: unknown) => console.warn("Handoff rejection diagnostic record failed", {
+        error: recordError instanceof Error ? recordError.message : String(recordError),
+      }));
+    }
+
+    const refusal = new RegistrationAccessError(
+      decision.code,
+      409,
+      error.tooOld,
+      error.offline,
+      error.quotaTargets,
+      error.quotaRefusedThrough,
+      error.quotaResetsAt,
+    );
+    throw Object.assign(refusal, { cause: error.code });
   }
 }
 

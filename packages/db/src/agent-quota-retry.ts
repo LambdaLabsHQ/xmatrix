@@ -22,7 +22,7 @@ export interface QuotaRetryWork extends QueryResultRow {
   source_mention: string;
   source_sequence: string;
   selection_index: number;
-  kind: "launch" | "continuation";
+  kind: "launch" | "continuation" | "handoff";
   source_instance_id: string | null;
   source_run_id: string | null;
   registrations_json: QuotaRetryRegistration[];
@@ -49,13 +49,14 @@ const CURRENT_SQL = `EXISTS (SELECT 1 FROM data.messages m WHERE m.space_id=q.sp
   AND COALESCE(m.invocation_input_version,m.entity_version)=q.source_input_version AND m.body_hash=q.source_body_hash
   AND m.deleted_at IS NULL AND m.recalled_at IS NULL)
   AND (q.kind='launch' OR (EXISTS (SELECT 1 FROM data.instances i JOIN data.runs r ON r.run_id=i.run_id
-    WHERE i.instance_id=q.source_instance_id AND i.channel_id=q.channel_id AND r.owner_user_id=q.actor_user_id
-      AND (r.run_id=q.source_run_id OR EXISTS (SELECT 1 FROM data.agent_reborn_intents own
+    WHERE i.instance_id=q.source_instance_id AND i.channel_id=q.channel_id
+      AND (q.kind='handoff' OR r.owner_user_id=q.actor_user_id)
+      AND (r.run_id=q.source_run_id OR (q.kind='continuation' AND EXISTS (SELECT 1 FROM data.agent_reborn_intents own
         WHERE own.channel_id=q.channel_id AND own.source_run_id=q.source_run_id AND own.successor_run_id=r.run_id
           AND own.run_input_json->'quotaRetry'->>'id'=q.retry_id
-          AND (own.run_input_json->'quotaRetry'->>'generation')::integer=q.generation)))
-    AND NOT EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.channel_id=q.channel_id
-      AND l.trigger_id=q.source_message_id)
+          AND (own.run_input_json->'quotaRetry'->>'generation')::integer=q.generation))))
+    AND (q.kind='handoff' OR NOT EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.channel_id=q.channel_id
+      AND l.trigger_id=q.source_message_id))
     AND NOT EXISTS (SELECT 1 FROM data.runs successor WHERE successor.channel_id=q.channel_id
       AND successor.metadata_json->>'handoffSourceInstanceId'=q.source_instance_id AND successor.created_at>=q.created_at)
     AND NOT EXISTS (SELECT 1 FROM data.messages newer WHERE newer.space_id=q.space_id AND newer.channel_id=q.channel_id
@@ -98,9 +99,9 @@ export async function assertQuotaRetryAdmission(
   });
   if (!rows.length) throw new RegistrationAccessError("quota_retry_cancelled", 409);
 }
-/** An original summon whose refusal is still being checked: it is processed
- * like a waiting retry without its author choosing to wait. */
-const VERIFYING_SQL = `(q.state='offered' AND q.kind='launch' AND q.verify_until>clock_timestamp())`;
+/** An original summon or handoff whose refusal is still being checked: it is
+ * processed like a waiting retry without its author choosing to wait. */
+const VERIFYING_SQL = `(q.state='offered' AND q.kind IN ('launch','handoff') AND q.verify_until>clock_timestamp())`;
 /** A retry a reading may start: one waiting for quota, or one still verifying. */
 const WAKEABLE_SQL = `q.expires_at>clock_timestamp() AND (q.state='waiting' OR ${VERIFYING_SQL})`;
 export class PostgresQuotaRetryRepository {
@@ -144,10 +145,14 @@ export class PostgresQuotaRetryRepository {
       instanceId: string;
       runId: string;
     };
+    handoff?: {
+      instanceId: string;
+      runId: string;
+    };
     /** The reading that refused: only a newer one can start the retry. */
     refusedThrough?: string;
-    /** An original summon is checked this long: a reading that clears it
-     * within the window starts it without its author choosing to wait. */
+    /** An original summon or handoff is checked this long: a reading that
+     * clears it within the window starts it without its author choosing to wait. */
     verifyForMs?: number;
   }): Promise<string> {
     if (
@@ -178,7 +183,8 @@ export class PostgresQuotaRetryRepository {
         }))
       )
         throw new RegistrationAccessError("invocation_source_unavailable", 409);
-      const kind = input.continuation ? "continuation" : "launch";
+      const kind = input.continuation ? "continuation" : input.handoff ? "handoff" : "launch";
+      const sourceRef = input.continuation ?? input.handoff;
       const id = await digestCanonicalCloneCborV1([
         this.placement.spaceId,
         input.channelId,
@@ -188,13 +194,13 @@ export class PostgresQuotaRetryRepository {
         kind,
       ]);
       await tx.query({
-        name: "quota_retry_offer_v1",
+        name: "quota_retry_offer_v2",
         text: `INSERT INTO data.agent_quota_retries
         (space_id,channel_id,retry_id,actor_user_id,source_message_id,source_input_version,source_body_hash,source_sequence,
          source_mention,selection_index,kind,source_instance_id,source_run_id,registrations_json,expires_at,
          refused_through,verify_until)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,clock_timestamp()+interval '35 days',
-          $15::timestamptz,CASE WHEN $11='launch' AND $16::integer>0
+          $15::timestamptz,CASE WHEN $11 IN ('launch','handoff') AND $16::integer>0
             THEN clock_timestamp()+make_interval(secs=>$16::integer/1000.0) END)
         ON CONFLICT (channel_id,retry_id) DO NOTHING`,
         values: [
@@ -209,8 +215,8 @@ export class PostgresQuotaRetryRepository {
           input.sourceMention,
           input.selectionIndex,
           kind,
-          input.continuation?.instanceId ?? null,
-          input.continuation?.runId ?? null,
+          sourceRef?.instanceId ?? null,
+          sourceRef?.runId ?? null,
           JSON.stringify(input.registrations),
           input.refusedThrough && Number.isFinite(Date.parse(input.refusedThrough))
             ? new Date(input.refusedThrough).toISOString() : null,
@@ -408,7 +414,7 @@ export class PostgresQuotaRetryRepository {
         refused_through=CASE WHEN $8::timestamptz IS NULL THEN refused_through
           ELSE GREATEST(COALESCE(refused_through,$8::timestamptz),$8::timestamptz) END
         WHERE channel_id=$1 AND retry_id=$2 AND generation=$3
-          AND (state IN ('waiting','dispatching') OR (state='offered' AND kind='launch' AND verify_until IS NOT NULL))`,
+          AND (state IN ('waiting','dispatching') OR (state='offered' AND kind IN ('launch','handoff') AND verify_until IS NOT NULL))`,
           values: [
             channelId,
             row.retry_id,
