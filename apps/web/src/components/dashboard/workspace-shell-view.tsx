@@ -1683,141 +1683,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [searchChannelId, searchChannelLabel],
   );
 
-  if (loading || !user) {
-    return (
-      <StartupShell
-        channels={cachedCatalogChannels}
-        view={routeInfo.view}
-        desktopFrameClass={desktopFrameClass}
-        showMobileTabDock={!isIOSNativeShell}
-      />
-    );
-  }
-
-  // A phone has no room beside its list, so the setup takes the list's place
-  // when a machine reports agents to turn on, or when a Space with no agent has
-  // no conversation either and the list would only say "No conversations yet".
-  const showMobileAgentSetup = isMobileViewport && showSpaceAgentSetup && (
-    (installedFleet.ready && installedFleet.candidates.length > 0) ||
-    (spaceAgentSetup.kind === "no-local-machine" && spaceChannelCount === 0));
-  const renderSpaceAgentSetup = () => (
-        <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
-          <SpaceAgentSetupCard
-            state={spaceAgentSetup}
-            spaceId={currentSpaceId ?? null}
-            token={token ?? undefined}
-            userId={user?.id}
-            hostLabel={desktopContext?.hostname || desktopContext?.hostName || desktopContext?.hostId || "this machine"}
-            busy={bringingLocal ? "enabling" : localActionBusy}
-            error={installedFleet.error ?? localActionError}
-            fleet={installedFleet}
-            onManageMachines={() => changeAppView("machines")}
-            onBringAll={() => installedFleet.candidates.length > 0 ? void installedFleet.enableAll() :
-              void enableLocalHarnesses(agentPresetDiscoveries.filter((candidate) => candidate.runtimeAvailable).map((candidate) => candidate.presetId))}
-            onStartDaemon={() => void startDesktopDaemon()}
-            onRefresh={() => void refreshAgentPresetDiscoveries()}
-            // Re-reads the registrations, not the local runtime discovery:
-            // the failure this retries is the registration read.
-            onRetryAgents={() => void registrationCatalog.refetch()}
-            onBindAgent={(candidate) => void enableLocalHarnesses([candidate.presetId])}
-            daemonStatus={desktopDaemonStatus}
-            onReportDaemonFailure={desktopContext && token
-              ? (failure) => reportDesktopDaemonFailure(token, failure, desktopContext, { explicit: true })
-              : undefined}
-          />
-        </div>
-  );
-
-  const mobileChannelListPane = (
-    /* The outer slab clips the fixed edge lighting. The texture lives
-       on the full-height content wrapper inside the scroll viewport,
-       so browser-native scrolling moves content and material with the
-       exact same compositor transform. Both dock panes share the chat-pane
-       material class, so each also carries a class that says which one it
-       is — otherwise "the channel list" and "Follow-ups" are the same
-       selector now that both stay mounted. */
-    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden">
-      {showMobileAgentSetup ? renderSpaceAgentSetup() : <MobileChannelChatList
-            currentSpaceId={currentSpaceId}
-            catalogPaging={currentSpaceCatalog}
-            fallbackChannels={cachedCatalogChannels}
-            pinState={channelPinState}
-            selectedChannelId={selectedChannelId}
-            readCounts={channelReadCounts}
-            mentionClearedAt={channelMentionClearedAt}
-            readCountsBaselineReady={channelReadCountsBaselineReady}
-            events={events}
-            canCreateChannel={canCreateChannel}
-            onTogglePinned={(channelId) => toggleChannelPinned(channelId)}
-            onMarkDone={(channelId) => void markChannelResponded(channelId)}
-            onCopyChannelLink={(channel) => copyChannelLink(channel)}
-            pendingChannelId={pendingChannelNavigationId}
-            onSelect={(channelId, messageId) => requestChannelNavigation(channelId, messageId)}
-          />}
-    </div>
-  );
-  const pendingCrossSpaceReads = canUseSelectedChannel ? pendingCrossSpaceReadRequests : [];
-  const channelHasPendingApprovals = pendingCrossSpaceReads.length > 0 || pendingConnectorActions.length > 0;
-  const newConversationSurface = (
-    <NewConversation
-      key={newConversationDraft}
-      initialDraft={newConversationDraft}
-      space={currentSpace}
-      token={token ?? null}
-      workspaces={projects}
-      localContext={localMentionContext}
-      // As an opened conversation: a phone raises the keyboard when the field is tapped.
-      autoFocus={!isMobileViewport}
-      error={newConversationError}
-      onCreate={companion ? createCompanionConversation : createConversationFromComposer}
-      onSend={sendNewConversationMessage}
-      onCancel={() => setComposingConversation(false)}
-      onOpenAppsForSpace={openAppsForSpace}
-      onEditHarnessProfile={openHarnessProfile}
-      allowance={composerAllowance}
-      companion={Boolean(companion)}
-    />
-  );
-
-  const handleInlineApprovalInSidePanel = inlinePopover && selectedChannel
-    ? (messageId?: string) => {
-      openEmbedSidePanel({ spaceId: selectedChannel.spaceId, channelId: selectedChannel.id, messageId });
-    }
-    : undefined;
-  const handleDockedApprovalInSidePanel = handleInlineApprovalInSidePanel
-    ? () => handleInlineApprovalInSidePanel()
-    : undefined;
-
-  const workspaceSearchDrawer = (
-    <WorkspaceSearchDialog
-      open={workspaceSearchOpen}
-      keepMounted={searchSurfaceActive}
-      onExited={handleSearchExited}
-      initialFilters={searchHereFilters}
-      currentChannel={searchCurrentChannel}
-      spaceId={currentSpaceId}
-      // Match the channel-list surface: when live catalog is still empty the
-      // durable presentation cache is what the user can already see and type.
-      channels={channels}
-      spaces={spaces}
-      agents={agents}
-      realtimeAgents={model.realtimeAgents}
-      projects={projects}
-      machineDaemons={machineDaemons}
-      pages={pageTree.data ?? NO_PAGES}
-      searchMessages={messageSearch}
-      searchPages={searchPages}
-      searchRerank={searchRerank}
-      catalogPaging={currentSpaceCatalog}
-      onSelectChannel={selectSearchChannel}
-      onSelectMessage={selectSearchMessage}
-      onSelectPage={selectSearchPage}
-      onSelectMember={selectSearchMember}
-      onChangeView={changeSearchView}
-      onCancel={cancelSearch}
-    />
-  );
-
   const handleOpenSelectedTailDraft = useStableCallback(() => {
     if (selectedChannel?.id) openTailDraft({ channelId: selectedChannel.id });
   });
@@ -1954,6 +1819,141 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
   const pageMarginTailSlot = useMemo(() => renderMemoizedTailSlot(true), [renderMemoizedTailSlot]);
+
+  if (loading || !user) {
+    return (
+      <StartupShell
+        channels={cachedCatalogChannels}
+        view={routeInfo.view}
+        desktopFrameClass={desktopFrameClass}
+        showMobileTabDock={!isIOSNativeShell}
+      />
+    );
+  }
+
+  // A phone has no room beside its list, so the setup takes the list's place
+  // when a machine reports agents to turn on, or when a Space with no agent has
+  // no conversation either and the list would only say "No conversations yet".
+  const showMobileAgentSetup = isMobileViewport && showSpaceAgentSetup && (
+    (installedFleet.ready && installedFleet.candidates.length > 0) ||
+    (spaceAgentSetup.kind === "no-local-machine" && spaceChannelCount === 0));
+  const renderSpaceAgentSetup = () => (
+        <div className="app-tool-paper app-tool-detail app-below-band min-h-0 flex-1 overflow-y-auto">
+          <SpaceAgentSetupCard
+            state={spaceAgentSetup}
+            spaceId={currentSpaceId ?? null}
+            token={token ?? undefined}
+            userId={user?.id}
+            hostLabel={desktopContext?.hostname || desktopContext?.hostName || desktopContext?.hostId || "this machine"}
+            busy={bringingLocal ? "enabling" : localActionBusy}
+            error={installedFleet.error ?? localActionError}
+            fleet={installedFleet}
+            onManageMachines={() => changeAppView("machines")}
+            onBringAll={() => installedFleet.candidates.length > 0 ? void installedFleet.enableAll() :
+              void enableLocalHarnesses(agentPresetDiscoveries.filter((candidate) => candidate.runtimeAvailable).map((candidate) => candidate.presetId))}
+            onStartDaemon={() => void startDesktopDaemon()}
+            onRefresh={() => void refreshAgentPresetDiscoveries()}
+            // Re-reads the registrations, not the local runtime discovery:
+            // the failure this retries is the registration read.
+            onRetryAgents={() => void registrationCatalog.refetch()}
+            onBindAgent={(candidate) => void enableLocalHarnesses([candidate.presetId])}
+            daemonStatus={desktopDaemonStatus}
+            onReportDaemonFailure={desktopContext && token
+              ? (failure) => reportDesktopDaemonFailure(token, failure, desktopContext, { explicit: true })
+              : undefined}
+          />
+        </div>
+  );
+
+  const mobileChannelListPane = (
+    /* The outer slab clips the fixed edge lighting. The texture lives
+       on the full-height content wrapper inside the scroll viewport,
+       so browser-native scrolling moves content and material with the
+       exact same compositor transform. Both dock panes share the chat-pane
+       material class, so each also carries a class that says which one it
+       is — otherwise "the channel list" and "Follow-ups" are the same
+       selector now that both stay mounted. */
+    <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden">
+      {showMobileAgentSetup ? renderSpaceAgentSetup() : <MobileChannelChatList
+            currentSpaceId={currentSpaceId}
+            catalogPaging={currentSpaceCatalog}
+            fallbackChannels={cachedCatalogChannels}
+            pinState={channelPinState}
+            selectedChannelId={selectedChannelId}
+            readCounts={channelReadCounts}
+            mentionClearedAt={channelMentionClearedAt}
+            readCountsBaselineReady={channelReadCountsBaselineReady}
+            events={events}
+            canCreateChannel={canCreateChannel}
+            onTogglePinned={(channelId) => toggleChannelPinned(channelId)}
+            onMarkDone={(channelId) => void markChannelResponded(channelId)}
+            onCopyChannelLink={(channel) => copyChannelLink(channel)}
+            pendingChannelId={pendingChannelNavigationId}
+            onSelect={(channelId, messageId) => requestChannelNavigation(channelId, messageId)}
+          />}
+    </div>
+  );
+  const pendingCrossSpaceReads = canUseSelectedChannel ? pendingCrossSpaceReadRequests : [];
+  const channelHasPendingApprovals = pendingCrossSpaceReads.length > 0 || pendingConnectorActions.length > 0;
+  const newConversationSurface = (
+    <NewConversation
+      key={newConversationDraft}
+      initialDraft={newConversationDraft}
+      space={currentSpace}
+      token={token ?? null}
+      workspaces={projects}
+      localContext={localMentionContext}
+      // As an opened conversation: a phone raises the keyboard when the field is tapped.
+      autoFocus={!isMobileViewport}
+      error={newConversationError}
+      onCreate={companion ? createCompanionConversation : createConversationFromComposer}
+      onSend={sendNewConversationMessage}
+      onCancel={() => setComposingConversation(false)}
+      onOpenAppsForSpace={openAppsForSpace}
+      onEditHarnessProfile={openHarnessProfile}
+      allowance={composerAllowance}
+      companion={Boolean(companion)}
+    />
+  );
+
+  const handleInlineApprovalInSidePanel = inlinePopover && selectedChannel
+    ? (messageId?: string) => {
+      openEmbedSidePanel({ spaceId: selectedChannel.spaceId, channelId: selectedChannel.id, messageId });
+    }
+    : undefined;
+  const handleDockedApprovalInSidePanel = handleInlineApprovalInSidePanel
+    ? () => handleInlineApprovalInSidePanel()
+    : undefined;
+
+  const workspaceSearchDrawer = (
+    <WorkspaceSearchDialog
+      open={workspaceSearchOpen}
+      keepMounted={searchSurfaceActive}
+      onExited={handleSearchExited}
+      initialFilters={searchHereFilters}
+      currentChannel={searchCurrentChannel}
+      spaceId={currentSpaceId}
+      // Match the channel-list surface: when live catalog is still empty the
+      // durable presentation cache is what the user can already see and type.
+      channels={channels}
+      spaces={spaces}
+      agents={agents}
+      realtimeAgents={model.realtimeAgents}
+      projects={projects}
+      machineDaemons={machineDaemons}
+      pages={pageTree.data ?? NO_PAGES}
+      searchMessages={messageSearch}
+      searchPages={searchPages}
+      searchRerank={searchRerank}
+      catalogPaging={currentSpaceCatalog}
+      onSelectChannel={selectSearchChannel}
+      onSelectMessage={selectSearchMessage}
+      onSelectPage={selectSearchPage}
+      onSelectMember={selectSearchMember}
+      onChangeView={changeSearchView}
+      onCancel={cancelSearch}
+    />
+  );
 
   // One conversation surface, shown as the Conversations view or docked beside
   // the page it is about (pages-live-document.md §4.4).
