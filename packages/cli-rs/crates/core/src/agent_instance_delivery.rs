@@ -48,6 +48,12 @@ pub(crate) fn registered_author_from(agent: &SerializedAgent) -> Option<Register
     })
 }
 
+/// Who caused a channel delivery: the latest collaborative editor when the
+/// message was edited in place, otherwise its original author.
+fn effective_delivery_actor(message: &ChannelMessage) -> &crate::protocol::MessageSender {
+    message.edited_by.as_ref().unwrap_or(&message.from)
+}
+
 /// The hub fans every committed channel message back to all live sockets on
 /// the channel, including the sender's own, and flags any delivery to a busy
 /// instance with `interrupt_requested`. Without this shared filter an agent
@@ -61,6 +67,11 @@ pub(crate) fn registered_author_from(agent: &SerializedAgent) -> Option<Register
 /// separate participants that must hear each other; matching the profile id
 /// alone silently dropped every message they sent one another, which is how two
 /// of them spent an afternoon writing the same change twice.
+///
+/// Collaborative in-place edits preserve the original `from` author and record
+/// the editor in `edited_by`. A human or peer editing this Instance's own block
+/// must wake this Instance rather than be dropped as an echo, while this
+/// Instance editing someone else's block still counts as its own echo.
 fn live_channel_delivery_is_own_echo(
     server_msg: &AgentInstanceServerMessage,
     registered_author: Option<&RegisteredAuthor>,
@@ -71,13 +82,15 @@ fn live_channel_delivery_is_own_echo(
     matches!(
         server_msg,
         AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-            if message.from.kind == "agent"
-                && message
-                    .from
-                    .identity_id
-                    .as_deref()
-                    .is_some_and(|identity| sender_identity_is(identity, &author.identity_id))
-                && message.from.instance_id.as_deref() == Some(author.instance_id.as_str())
+            if {
+                let actor = effective_delivery_actor(message);
+                actor.kind == "agent"
+                    && actor
+                        .identity_id
+                        .as_deref()
+                        .is_some_and(|identity| sender_identity_is(identity, &author.identity_id))
+                    && actor.instance_id.as_deref() == Some(author.instance_id.as_str())
+            }
     )
 }
 
@@ -152,12 +165,17 @@ fn delivery_is_spawn_summon_echo(
     let Some(initial_message_id) = initial_message_id else {
         return false;
     };
-    let message = match server_msg {
-        AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-        | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => message,
-        _ => return false,
-    };
-    message.message_id == initial_message_id
+    match server_msg {
+        // A live in-place edit of the summoning message after spawn is new work,
+        // not an echo of the original summon prompt.
+        AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => {
+            message.message_id == initial_message_id && message.edited_at.is_none()
+        }
+        AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => {
+            message.message_id == initial_message_id
+        }
+        _ => false,
+    }
 }
 
 /// Orientation the hub is serving rather than work it is assigning.
@@ -247,9 +265,9 @@ fn context_is_new_to_this_run<'a>(
         AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => (message, false),
         _ => return None,
     };
-    let own = registered_author.is_some_and(|author| {
-        message.from.instance_id.as_deref() == Some(author.instance_id.as_str())
-    });
+    let actor = effective_delivery_actor(message);
+    let own = registered_author
+        .is_some_and(|author| actor.instance_id.as_deref() == Some(author.instance_id.as_str()));
     let new = match (message.sequence, waterline) {
         (Some(sequence), Some(waterline)) => sequence > waterline,
         _ => live,
@@ -556,6 +574,77 @@ pub(crate) mod tests {
         assert!(!live_channel_delivery_is_own_echo(&own, None));
     }
 
+    #[test]
+    fn collaborative_edit_of_own_block_by_human_or_peer_is_not_own_echo() {
+        let me = registered_author("chan-1:4", "chan-1:4");
+        let mut human_edited =
+            live_channel_message_from_instance("agent", Some("agent:chan-1:4"), Some("chan-1:4"));
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
+            &mut human_edited
+        {
+            message.entity_version = Some(2);
+            message.edited_at = Some("2026-12-03T14:36:17Z".into());
+            message.edited_by = Some(MessageSender {
+                identity_id: Some("user:daniel".into()),
+                kind: "user".into(),
+                label: "Daniel".into(),
+                user_id: "daniel".into(),
+                email: "daniel@example.com".into(),
+                agent_name: None,
+                instance_id: None,
+                ..message.from.clone()
+            });
+        }
+        assert!(!live_channel_delivery_is_own_echo(&human_edited, Some(&me)));
+        assert!(!delivery_is_acknowledged_and_dropped(
+            &human_edited,
+            Some(&me),
+            None
+        ));
+
+        let mut peer_edited =
+            live_channel_message_from_instance("agent", Some("agent:chan-1:4"), Some("chan-1:4"));
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut peer_edited
+        {
+            message.entity_version = Some(3);
+            message.edited_at = Some("2026-12-03T14:37:00Z".into());
+            message.edited_by = Some(MessageSender {
+                identity_id: Some("agent:chan-1:2".into()),
+                kind: "agent".into(),
+                label: "antigravity:2".into(),
+                user_id: String::new(),
+                email: String::new(),
+                agent_name: Some("antigravity".into()),
+                instance_id: Some("chan-1:2".into()),
+                ..message.from.clone()
+            });
+        }
+        assert!(!live_channel_delivery_is_own_echo(&peer_edited, Some(&me)));
+
+        // Conversely, this instance editing a human's block is still its own echo.
+        let mut own_edit_of_human = live_channel_message_from("user", Some("user:daniel"));
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
+            &mut own_edit_of_human
+        {
+            message.entity_version = Some(2);
+            message.edited_at = Some("2026-12-03T14:38:00Z".into());
+            message.edited_by = Some(MessageSender {
+                identity_id: Some("agent:chan-1:4".into()),
+                kind: "agent".into(),
+                label: "antigravity:4".into(),
+                user_id: String::new(),
+                email: String::new(),
+                agent_name: Some("antigravity".into()),
+                instance_id: Some("chan-1:4".into()),
+                ..message.from.clone()
+            });
+        }
+        assert!(live_channel_delivery_is_own_echo(
+            &own_edit_of_human,
+            Some(&me)
+        ));
+    }
+
     /// Production, 2026-09-30: `claude:6` replied to its own link in a thread
     /// and the relay into its birth Channel came back to it, first live
     /// (interrupting its turn), then as catch-up after a restart. Its
@@ -689,6 +778,18 @@ pub(crate) mod tests {
         assert!(!delivery_is_spawn_summon_echo(&follow_up, Some("msg-1")));
         // Interactive runs carry no spawn message and filter nothing.
         assert!(!delivery_is_spawn_summon_echo(&summon, None));
+        // A live post-spawn edit to the summoning message is new work, not an echo.
+        let mut edited_summon = live_channel_message_from("user", Some("user:1"));
+        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
+            &mut edited_summon
+        {
+            message.entity_version = Some(2);
+            message.edited_at = Some("2026-12-03T14:36:17Z".into());
+        }
+        assert!(!delivery_is_spawn_summon_echo(
+            &edited_summon,
+            Some("msg-1")
+        ));
     }
 
     /// The frame the guard has to catch. A summon commits before the instance

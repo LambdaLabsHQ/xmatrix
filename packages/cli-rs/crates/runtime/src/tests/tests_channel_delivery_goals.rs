@@ -292,6 +292,36 @@ fn hub_verdict_decides_whether_catch_up_interrupts() {
 }
 
 #[test]
+fn human_collaborative_edit_of_own_block_reaches_active_turn() {
+    let mut edited_own = agent_channel_message(
+        "m5",
+        "chan-a",
+        "agent:self",
+        "my block with @antigravity:4 inline note",
+    );
+    edited_own.entity_version = Some(2);
+    edited_own.edited_at = Some("2026-12-03T14:36:17Z".into());
+    edited_own.edited_by = Some(test_sender("daniel"));
+    assert!(event_requests_active_turn_interrupt(
+        &channel_live_event(edited_own, Some(true), None),
+        Some("chan-a"),
+        Some("agent:self")
+    ));
+
+    let mut own_edit_of_human = test_channel_message("m6", "chan-a", "edited by self");
+    own_edit_of_human.entity_version = Some(2);
+    own_edit_of_human.edited_at = Some("2026-12-03T14:37:00Z".into());
+    own_edit_of_human.edited_by = Some(
+        agent_channel_message("m6", "chan-a", "agent:self", "edited by self").from,
+    );
+    assert!(!event_requests_active_turn_interrupt(
+        &channel_live_event(own_edit_of_human, Some(true), None),
+        Some("chan-a"),
+        Some("agent:self")
+    ));
+}
+
+#[test]
 fn bound_runtime_rejects_foreign_channel_delivery() {
     assert!(runtime_accepts_channel_delivery(Some("chan-a"), "chan-a"));
     assert!(!runtime_accepts_channel_delivery(Some("chan-a"), "chan-b"));
