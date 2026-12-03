@@ -214,8 +214,6 @@ test("a Hub that accepts activity says so when an Instance connects", async () =
 });
 
 test("work activity anchors to explicit afterMessageId or inferred activeMessageId and falls back cleanly if inferred target is gone", async () => {
-  const { RuntimeAuthorityOperationError } = await import(
-    "../src/runtime-transport/runtime-operation-failure.ts");
   const { commands, port, session } = harness();
   session.presentation = { model: "claude-opus-5-5", runtimeState: { activeMessageId: "trigger-block-9" } };
   await port.execute(session, {
@@ -240,23 +238,44 @@ test("work activity anchors to explicit afterMessageId or inferred activeMessage
     activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
   }), (error) => error.failure?.code === "invalid_channel_activity");
 
-  // If inferred activeMessageId is unavailable, fall back cleanly to tail append without failing.
-  let attempts = 0;
-  const fallback = harness({
-    respond: (_family, input) => {
-      attempts += 1;
-      if (input.afterMessageId === "deleted-anchor") {
-        throw new RuntimeAuthorityOperationError("append-message", 400, { code: "invalid_position_target" });
-      }
-      return { sequence: 8 };
-    },
-  });
-  fallback.session.presentation = { runtimeState: { activeMessageId: "deleted-anchor" } };
-  const reply = await fallback.port.execute(fallback.session, {
-    type: "channel_activity", requestId: "r-fallback", channelId: "channel",
+  // If inferred activeMessageId belongs to another channel, do not attempt a cross-channel anchor.
+  const crossChannel = harness();
+  crossChannel.session.presentation = {
+    runtimeState: { activeChannelId: "other-channel", activeMessageId: "other-channel-block" },
+  };
+  await crossChannel.port.execute(crossChannel.session, {
+    type: "channel_activity", requestId: "r-cross-channel", channelId: "channel",
     activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
   });
-  assert.equal(reply.type, "channel_message_dispatched");
+  assert.equal(crossChannel.commands.length, 1);
+  assert.equal(crossChannel.commands[0].input.afterMessageId, undefined);
+  assert.equal(crossChannel.commands[0].input.residual.afterMessageId, undefined);
+
+  // XMATRIX-HUB-FF: when an inferred activeMessageId is unavailable in this Channel,
+  // appendActivity falls back cleanly to tail append without reporting a Hub error.
+  const { MessageAuthorityError } = await import("@xmatrix/db");
+  const { messageCall } = await import("../src/runtime-transport/runtime-messages.ts");
+  let attempts = 0;
+  const fallback = harness({
+    respond: (_family, input) => messageCall("append-message", async () => {
+      attempts += 1;
+      if (input.afterMessageId === "deleted-anchor") {
+        throw new MessageAuthorityError("invalid_position_target", 400, "Position target is unavailable");
+      }
+      return { sequence: 8 };
+    }),
+  });
+  fallback.session.presentation = { runtimeState: { activeChannelId: "channel", activeMessageId: "deleted-anchor" } };
+  const logged = await capturingConsole(async () => {
+    const reply = await fallback.port.execute(fallback.session, {
+      type: "channel_activity", requestId: "r-fallback", channelId: "channel",
+      activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
+    });
+    assert.equal(reply.type, "channel_message_dispatched");
+  });
   assert.equal(attempts, 2);
   assert.equal(fallback.commands.at(-1).input.afterMessageId, undefined);
+  assert.equal(logged.error.length, 0, "the work activity appended cleanly at the tail; nothing failed");
+  assert.deepEqual(logged.warn.map(([msg, detail]) => [msg, detail.authorityCode, detail.status]),
+    [["xMatrix runtime authority rejection", "invalid_position_target", 400]]);
 });
