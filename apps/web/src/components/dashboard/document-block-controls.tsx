@@ -1,6 +1,7 @@
 "use client";
 
-import { createContext, memo } from "react";
+import { createContext, memo, useCallback, useEffect, useRef, useState } from "react";
+import { liveInsertCommitStart } from "@xmatrix/core-mbt";
 import type {
   AgentInvocationQueryPage,
   AgentInvocationSelection,
@@ -35,6 +36,8 @@ export interface InlineBlockCommitInput {
   readonly replyTarget?: TimelineItem | null;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
+  /** Caller-allocated client id so single-owner insert suppression tracks the same row through WS/HTTP arrival. */
+  readonly clientMessageId?: string;
   /** Suppresses the optimistic `pending` row while the live insert editor stays mounted for in-place promotion. */
   readonly silentPending?: boolean;
 }
@@ -47,6 +50,94 @@ export type DocumentComposeContextValue = Readonly<{
 }>;
 
 export const DocumentComposeContext = createContext<DocumentComposeContextValue | null>(null);
+
+/** Allocates a caller-known `clientMessageId` so live-insert suppression tracks the same row across WS/HTTP arrival. */
+function allocateLiveInsertClientId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `live-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** True when a timeline row belongs to a live insert editor that still owns the visual copy. */
+export function isTimelineItemSuppressedByLiveInsert(
+  item: Pick<TimelineItem, "id" | "messageId">,
+  suppressedA?: ReadonlySet<string>,
+  suppressedB?: ReadonlySet<string>,
+): boolean {
+  if ((!suppressedA || suppressedA.size === 0) && (!suppressedB || suppressedB.size === 0)) {
+    return false;
+  }
+  const clientId = item.id.startsWith("client:") ? item.id.slice(7) : undefined;
+  return Boolean(
+    (clientId && (suppressedA?.has(clientId) || suppressedB?.has(clientId)))
+    || (item.messageId && (suppressedA?.has(item.messageId) || suppressedB?.has(item.messageId))),
+  );
+}
+
+/**
+ * Single-owner live-insert commit coordinator backed by Z3-proved `liveInsertCommitStart`.
+ * Guarantees explicit commits dismiss synchronously BEFORE `await` while seamless
+ * promotions suppress the matching timeline row until atomic handoff / cancel / error.
+ */
+export function useLiveInsertCommitOwner(resetKey: string | undefined) {
+  const [suppressedIds, setSuppressedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const activeClientIdRef = useRef<string | null>(null);
+
+  const add = useCallback((clientId: string) => {
+    setSuppressedIds((current) => {
+      if (current.has(clientId)) return current;
+      const next = new Set(current);
+      next.add(clientId);
+      return next;
+    });
+  }, []);
+
+  const release = useCallback((clientId?: string | null) => {
+    const target = clientId === undefined ? activeClientIdRef.current : clientId;
+    if (!target) return;
+    if (activeClientIdRef.current === target) activeClientIdRef.current = null;
+    setSuppressedIds((current) => {
+      if (!current.has(target)) return current;
+      const next = new Set(current);
+      next.delete(target);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    activeClientIdRef.current = null;
+    setSuppressedIds((current) => (current.size > 0 ? new Set() : current));
+  }, [resetKey]);
+
+  const runCommit = useCallback(async (
+    seamlessPromote: boolean,
+    dismissEditorNow: () => void,
+    send: (options: { clientMessageId?: string; silentPending: boolean }) => Promise<string | null | void>,
+  ): Promise<string | null> => {
+    const plan = liveInsertCommitStart(seamlessPromote);
+    let clientMessageId: string | undefined;
+    if (plan.dismissEditorNow) {
+      dismissEditorNow();
+    } else if (plan.suppressTimelineRow) {
+      clientMessageId = allocateLiveInsertClientId();
+      activeClientIdRef.current = clientMessageId;
+      add(clientMessageId);
+    }
+    try {
+      const committedId = (await send({
+        ...(clientMessageId ? { clientMessageId } : {}),
+        silentPending: plan.silentPending,
+      })) ?? null;
+      if (!committedId && clientMessageId) release(clientMessageId);
+      return committedId;
+    } catch (error) {
+      if (clientMessageId) release(clientMessageId);
+      throw error;
+    }
+  }, [add, release]);
+
+  return { suppressedIds, release, runCommit };
+}
 
 const GOAL_ACTION_LABEL: Record<GoalSubcommand, string> = {
   set: "Goal set",

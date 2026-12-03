@@ -207,6 +207,23 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.launch_pareto_dominates(true, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2), false)
   assert_eq(@core.launch_pareto_dominates(true, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2), true)
   assert_eq(@core.launch_tier_compare(false, false, true, false, false, false), -1)
+
+  let explicit = @core.live_insert_commit_start(false)
+  assert_eq(explicit.phase, 2)
+  assert_eq(explicit.dismiss_editor_now, true)
+  assert_eq(explicit.suppress_timeline_row, false)
+  assert_eq(@core.live_insert_rendered_copies(explicit.phase, true), 1)
+  let seamless = @core.live_insert_commit_start(true)
+  assert_eq(seamless.phase, 1)
+  assert_eq(seamless.dismiss_editor_now, false)
+  assert_eq(seamless.suppress_timeline_row, true)
+  assert_eq(@core.live_insert_rendered_copies(seamless.phase, true), 1)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, true), 1)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, false), 2)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, false), 3)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, true), 3)
+  assert_eq(@core.live_insert_accepts_body_change(true), false)
+  assert_eq(@core.live_insert_window_keydown_eligible(false, false, true), false)
 }
 
 ///|

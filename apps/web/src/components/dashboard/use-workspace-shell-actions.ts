@@ -2664,6 +2664,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         { persist: "immediate" },
       );
     }
+    const deliveryOptions = fromComposer && (composerSnapshot?.silentPending || composerSnapshot?.clientMessageId)
+      ? {
+          ...(composerSnapshot.clientMessageId ? { clientMessageId: composerSnapshot.clientMessageId } : {}),
+          ...(composerSnapshot.silentPending ? { silentPending: true } : {}),
+        }
+      : undefined;
     return await deliverOutgoingMessage(channel, {
       body, invocationSelections,
       ...(fromComposer && composerSnapshot?.launch === false ? { launch: false } : {}),
@@ -2671,7 +2677,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ...(afterMessageId ? { afterMessageId } : {}),
       ...(underMessageId ? { underMessageId } : {}),
       attachments, uploads, replyToMessageId, replyTo, appMentions,
-    }, fromComposer ? rawComposerBody : undefined, fromComposer && composerSnapshot?.silentPending ? { silentPending: true } : undefined);
+    }, fromComposer ? rawComposerBody : undefined, deliveryOptions);
   }
 
   /** Shows the message as pending in its channel at once, then appends it. */
