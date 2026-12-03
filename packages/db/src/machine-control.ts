@@ -5,6 +5,7 @@ import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import {
   ACTIVE_RUN_STATUS_SQL, agentPresetById, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
   parseHarnessInventory, parseHarnessActionRequest, parseHarnessActionResult, parseRoutingQuotaProbeRequest, parseRoutingQuotaProbeResponse,
+  QuotaProbeValidationError,
   MACHINE_WORKTREE_ACTION_CAPABILITY, parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
   MACHINE_TEXT_TASK_CAPABILITY, parseTextTaskRequest, parseTextTaskResult, TEXT_TASK_CLAIM_TTL_MS,
   MACHINE_SLEEP_CAPABILITY, MACHINE_LOG_EXCERPT_CAPABILITY, parseLogExcerptRequest, parseLogExcerptResult,
@@ -478,11 +479,12 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
   if (parsed) {
     try {
       parsed.parse(issued, payload);
-      if (Object.keys(payload).some(key => !parsed.keys.includes(key))) {
-        throw new Error(`Unexpected ${commandType} result field`);
-      }
-    } catch {
-      throw mismatch(parsed.message, commandType);
+    } catch (error) {
+      const check = error instanceof QuotaProbeValidationError ? `${commandType}.${error.reason}` : commandType;
+      throw mismatch(parsed.message, check);
+    }
+    if (Object.keys(payload).some(key => !parsed.keys.includes(key))) {
+      throw mismatch(parsed.message, commandType === "quota_probe" ? "quota_probe.envelope" : commandType);
     }
   }
   if (commandType === "sleep" && (typeof payload.slept !== "boolean" ||

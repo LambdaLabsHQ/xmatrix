@@ -79,30 +79,51 @@ test("Quota probe issuance requires a capable exact daemon epoch and a short exp
     payload: { ...input.payload, token: "must-not-be-accepted" } }), error => error.code === "invalid_quota_probe");
 });
 
-test("Quota completion cannot substitute a target, configuration or connection on replay", async () => {
+test("Quota completion identifies the refused check without recording an invalid result", async () => {
   const target = { targetId: "registration:codex", configurationDigest: "a".repeat(64) };
   const probe = { requestId: "probe-1", connectionEpoch: 1, targets: [target] };
   const payload = { type: "machine_quota_probe_result", requestId: "probe-1", probe: {
     requestId: "probe-1", connectionEpoch: 1,
     results: [{ ...target, status: "unavailable", reason: "provider_unavailable" }],
   } };
-  const db = database(query => query.name.startsWith("machine_control_daemon_lock_") ? [daemon]
+  const lease = { leaseOwner: "owner-1", leaseGeneration: 1, entityVersion: 2, daemonEpoch: 1 };
+  const makeDatabase = status => database(query => query.name.startsWith("machine_control_daemon_lock_") ? [daemon]
     : query.name === "machine_control_lease_lock_v4" ? [{ command_type: "quota_probe",
-      status: "completed", payload_json: { type: "machine_quota_probe", requestId: "probe-1", probe },
+      status, lease_owner: lease.leaseOwner, lease_generation: lease.leaseGeneration, version: lease.entityVersion,
+      lease_live: true, payload_json: { type: "machine_quota_probe", requestId: "probe-1", probe },
       result_json: payload }] : []);
-  const repository = new PostgresMachineControlRepository(db);
   const input = { commandId: "complete-probe", action: "complete", controlId: "probe-1",
     ownerUserId: "user-1", ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1",
     daemonId: "daemon-1", connectionEpoch: 1, eventType: "machine_quota_probe_result", payload,
-    principal: machinePrincipal() };
-  assert.equal((await repository.command(input)).reused, true);
-  for (const patch of [{ targetId: "registration:other" }, { configurationDigest: "b".repeat(64) }]) {
-    await assert.rejects(repository.command({ ...input, payload: { ...payload,
-      probe: { ...payload.probe, results: [{ ...payload.probe.results[0], ...patch }] } } }),
-    error => error.code === "machine_command_result_mismatch");
+    relayLease: lease, principal: machinePrincipal() };
+  const withResult = result => ({ ...payload, probe: { ...payload.probe, results: [result] } });
+  const unavailable = payload.probe.results[0];
+  const observed = { ...target, status: "observed", quotaSource: "provider_api",
+    quotaObservedAt: "2999-01-01T00:00:00Z", quotaUsages: [{ percent: 70 }] };
+  const cases = [
+    ["target_id", withResult({ ...unavailable, targetId: "registration:other" })],
+    ["configuration_digest", withResult({ ...unavailable, configurationDigest: "b".repeat(64) })],
+    ["connection_epoch", { ...payload, probe: { ...payload.probe, connectionEpoch: 2 } }],
+    ["observation_in_future", withResult(observed)],
+    ["observation_time", withResult({ ...observed, quotaObservedAt: "private-field-value" })],
+    ["window_percent", withResult({ ...observed, quotaObservedAt: "2026-01-01T00:00:00Z",
+      quotaUsages: [{ percent: 101 }] })],
+    ["envelope", { ...payload, privateField: "private-field-value" }],
+  ];
+  for (const [phase, status] of [["complete", "leased"], ["replay", "completed"]]) {
+    const db = makeDatabase(status);
+    const repository = new PostgresMachineControlRepository(db);
+    for (const [reason, invalid] of cases) {
+      await assert.rejects(repository.command({ ...input, payload: invalid }), {
+        code: "machine_command_result_mismatch", status: 409,
+        reason: `${phase}.quota_probe.${reason}`, commandType: "quota_probe",
+        message: "Quota result differs from the issued probe",
+      });
+    }
+    assert.equal(db.calls.some(call => call.name === "machine_control_complete_v1" ||
+      call.name === "registration_quota_observe_insert_v1"), false);
+    if (phase === "replay") assert.equal((await repository.command(input)).reused, true);
   }
-  await assert.rejects(repository.command({ ...input, payload: { ...payload,
-    probe: { ...payload.probe, connectionEpoch: 2 } } }), error => error.code === "machine_command_result_mismatch");
 });
 
 test("Quota completion records each reading in its registration's pool without anyone waiting for it", async () => {
