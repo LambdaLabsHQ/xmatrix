@@ -10,7 +10,7 @@
 //! watchers are told a local reply was given up, and the Agent hears why as
 //! its conversation's next turn, the way it hears what did not reach a page.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -68,6 +68,12 @@ static FINAL_REFERENCE: LazyLock<Mutex<Option<(String, String)>>> = LazyLock::ne
 /// non-final progress `⟦say⟧` segments append in place instead of creating
 /// separate messages.
 static PROGRESS_BLOCKS: LazyLock<Mutex<HashMap<String, ProgressBlock>>> =
+    LazyLock::new(Default::default);
+
+/// Bounded memory of execution references that already received a turn-end
+/// unmarked-reply recovery notice so a silent turn can never loop.
+const MAX_RECOVERED_UNMARKED_EXECUTIONS: usize = 64;
+static RECOVERED_UNMARKED_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(Default::default);
 
 /// The Run's execution changed. `reference`: the Channel it answers, and its id.
@@ -403,6 +409,32 @@ pub(crate) fn ended(
             ReplyEnd::Unclosed => {}
         }
     }
+}
+
+/// Remind the Agent at most once per execution reference if a multi-step turn
+/// completed with only unmarked local text and zero `⟦say⟧` output.
+pub(crate) fn maybe_notify_unmarked_turn(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    channel_id: &str,
+) {
+    let Some(execution_id) = final_reference(channel_id) else {
+        return;
+    };
+    {
+        let mut recovered = locked(&RECOVERED_UNMARKED_EXECUTIONS);
+        if recovered.iter().any(|id| id == &execution_id) {
+            return;
+        }
+        if recovered.len() >= MAX_RECOVERED_UNMARKED_EXECUTIONS {
+            recovered.pop_front();
+        }
+        recovered.push_back(execution_id);
+    }
+    notify(
+        relay,
+        channel_id,
+        "[Reply] Your turn completed after multi-step tool work with only unmarked local text and no `⟦say⟧` block, so nothing reached people in the Channel. Plain text outside `⟦say …⟧ … ⟦/say⟧` is invisible here. Send your concrete status or result now inside `⟦say final⟧ … ⟦/say⟧` (if you intentionally stayed silent, do nothing).".into(),
+    );
 }
 
 /// Wait until the replies marked so far were sent or refused, so that what
@@ -1191,6 +1223,50 @@ mod tests {
         assert_eq!(ops[2].0, "PATCH");
         assert!(ops[2].1.ends_with(&format!("/messages/{second_id}")));
         assert_eq!(ops[2].2["body"], format!("{seg2}\n\nthird segment"));
+        set_final_reference(None);
+    }
+
+    #[tokio::test]
+    async fn unmarked_turn_recovery_notifies_at_most_once_per_execution() {
+        let _guard = TEST_FINAL_REF_LOCK.lock().await;
+        let channel = "77777777-7777-4777-8777-777777777777";
+        let exec_id = "55555555-5555-4555-8555-555555555555";
+        let mut client = AgentInstanceConnectionClient::new(
+            "ws://127.0.0.1:1/ws/agent-instances".into(),
+            "test-token".into(),
+            "grok".into(),
+            "acp".into(),
+            None,
+        );
+        let mut events = client.event_rx.take().expect("event receiver");
+        let relay = Arc::new(client);
+        locked(&RECOVERED_UNMARKED_EXECUTIONS).clear();
+        set_final_reference(Some((channel.into(), exec_id.into())));
+
+        maybe_notify_unmarked_turn(&relay, channel);
+        let first = events
+            .try_recv()
+            .expect("first unmarked-turn recovery notice must be delivered");
+        match first {
+            xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
+                xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome {
+                    channel_id,
+                    prompt,
+                },
+            ) => {
+                assert_eq!(channel_id, channel);
+                assert!(prompt.contains("[Reply]"));
+                assert!(prompt.contains("⟦say final⟧"));
+            }
+            other => panic!("expected PageCoWrite::Outcome, got {other:?}"),
+        }
+
+        // Calling again for the same execution reference must not loop.
+        maybe_notify_unmarked_turn(&relay, channel);
+        assert!(
+            events.try_recv().is_err(),
+            "recovery notice must fire at most once per execution reference"
+        );
         set_final_reference(None);
     }
 }

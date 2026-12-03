@@ -519,6 +519,19 @@ impl ClaudeStreamInterrupter {
 }
 
 impl crate::ActiveTurnInterrupter for ClaudeStreamInterrupter {
+    fn has_parked_questions(&self) -> bool {
+        self.controls.questions.any()
+    }
+    fn supports_live_sync_nudge(&self) -> bool {
+        true
+    }
+    async fn steer_live_sync_nudge(&self, text: &str) -> error::Result<bool> {
+        Self::steer_active_turn_blocks(
+            self,
+            vec![serde_json::json!({ "type": "text", "text": text })],
+        )
+        .await
+    }
     async fn answer_question(&self, reply: &QuestionnaireReply) -> bool {
         Self::answer_question(self, reply).await
     }

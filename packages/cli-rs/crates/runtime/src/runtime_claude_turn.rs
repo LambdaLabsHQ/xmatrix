@@ -17,7 +17,7 @@ use crate::runtime_claude_stream_session::ClaudeStreamSession;
 use crate::runtime_claude_stream_session::ClaudeTurnStatus;
 use crate::{
     GoalCommand, ImageBlockShape, LocalImageFiles, PresencePatch, agent_instance_connection,
-    await_turn_with_event_queue, clean_run_effort, clean_run_model, config, error,
+    await_turn_with_live_sync, clean_run_effort, clean_run_model, config, error,
     handle_active_turn_event, materialize_local_image_files, merge_llm_usage,
     prompt_content_blocks, protocol, resume_session_path, send_llm_trace_with_source,
     send_presence, trace_attachment_summaries,
@@ -158,7 +158,13 @@ pub(crate) async fn run_claude_stream_turn(
         let active_effort = active_presentation.current_effort;
         crate::runtime_turn_timing::record_prompt_sent();
         let turn = session.submit_turn(&prompt, content_blocks, &channel_id);
-        await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
+        await_turn_with_live_sync(
+            turn,
+            event_rx,
+            pending_events,
+            Some(channel_id.as_str()),
+            &interrupter,
+            async |event, pending| {
             handle_active_turn_event(
                 event,
                 &interrupter,

@@ -234,6 +234,7 @@ impl AcpSession {
             write: self.write.clone(),
             questions: self.questions.clone(),
             steered_prompts: self.steered_prompts.clone(),
+            injects_mid_turn_steer: self.config.injects_mid_turn_steer,
             shared_goal: self.shared_goal.clone(),
             goal_turn_input: self.config.goal_turn_input,
             session_id: self.session_id.clone().ok_or_else(|| {

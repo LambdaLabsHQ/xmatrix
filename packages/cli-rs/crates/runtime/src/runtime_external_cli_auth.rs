@@ -2690,7 +2690,13 @@ async fn submit_acp_turn_interruptible(
         Some(runtime_state),
     );
     let harness_label = format!("{display_name} ACP");
-    let result = await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
+    let result = await_turn_with_live_sync(
+        turn,
+        event_rx,
+        pending_events,
+        trace_channel_id,
+        &interrupter,
+        async |event, pending| {
         let relay = trace_relay.map(|relay| relay.as_ref());
         // Self-queued `xmatrix goal` commands join the active turn immediately
         // when the ACP agent accepts mid-turn prompts and advertises `/goal`,
@@ -2888,6 +2894,9 @@ struct AcpInterrupter {
     /// Shared tracker for mid-turn `session/prompt` steers across all ACP
     /// sessions; automatically disables itself if this session rejects one.
     steered_prompts: AcpSteeredPrompts,
+    /// True only for ACP vendors verified to inject concurrent `session/prompt`
+    /// mid-turn (Antigravity), not vendors that queue until turn end (Grok).
+    injects_mid_turn_steer: bool,
     shared_goal: AcpSharedGoalState,
     goal_turn_input: Option<AcpGoalTurnInputHook>,
 }
@@ -2976,6 +2985,19 @@ impl AcpInterrupter {
 impl ActiveTurnInterrupter for AcpInterrupter {
     fn can_steer(&self) -> bool {
         self.steered_prompts.can_steer()
+    }
+
+    fn has_parked_questions(&self) -> bool {
+        self.questions.any()
+    }
+
+    fn supports_live_sync_nudge(&self) -> bool {
+        self.injects_mid_turn_steer && self.can_steer()
+    }
+
+    async fn steer_live_sync_nudge(&self, text: &str) -> error::Result<bool> {
+        self.steer_with_fallback(vec![acp_text_block(text)], None, None, None)
+            .await
     }
 
     /// Answer the elicitation `reply` is for. False when none is parked (the
@@ -3143,6 +3165,11 @@ struct AcpVendorConfig {
     /// demand via `read_file`, so skipping eager inlining avoids media bloat
     /// across long resumed sessions and duplicate image ingestion.
     pub(crate) inline_prompt_images: bool,
+    /// Whether this ACP vendor genuinely injects concurrent `session/prompt`
+    /// into an active turn (Antigravity), rather than queuing it behind turn
+    /// completion (Grok). Only true-injection vendors receive automatic
+    /// mid-turn live-sync nudges.
+    pub(crate) injects_mid_turn_steer: bool,
     /// A URL of the vendor's sign-in service. When a credential retry hangs,
     /// a machine that cannot reach it is offline, not waiting for a sign-in.
     service_probe_url: Option<&'static str>,
@@ -3196,6 +3223,7 @@ impl AcpVendorConfig {
             supports_background_tasks: false,
             uses_antigravity_transcript: false,
             inline_prompt_images: true,
+            injects_mid_turn_steer: false,
             service_probe_url: None,
         }
     }
@@ -3247,6 +3275,7 @@ impl AcpVendorConfig {
             supports_background_tasks: stem == "antigravity",
             uses_antigravity_transcript: stem == "antigravity",
             inline_prompt_images: stem != "antigravity",
+            injects_mid_turn_steer: stem == "antigravity",
             // Google accounts refresh their tokens here.
             service_probe_url: matches!(stem.as_str(), "antigravity" | "gemini")
                 .then_some("https://oauth2.googleapis.com/"),
