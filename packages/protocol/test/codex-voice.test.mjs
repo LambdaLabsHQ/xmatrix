@@ -37,6 +37,21 @@ test("codex voice request parser validates start, append_context, and stop paylo
   });
   assert.equal(append.action, "append_context");
 
+  const poll = parseCodexVoiceRequest({
+    requestId,
+    sessionId,
+    action: "poll_events",
+    afterSeq: 3,
+    waitMs: 8_000,
+  });
+  assert.deepEqual(poll, {
+    requestId,
+    sessionId,
+    action: "poll_events",
+    afterSeq: 3,
+    waitMs: 8_000,
+  });
+
   const stop = parseCodexVoiceRequest({ requestId, sessionId, action: "stop" });
   assert.deepEqual(stop, { requestId, sessionId, action: "stop" });
 
@@ -46,6 +61,8 @@ test("codex voice request parser validates start, append_context, and stop paylo
     { requestId, sessionId, action: "start", sdpOffer: "   " },
     { requestId, sessionId, action: "start", sdpOffer: "x".repeat(70_000) },
     { requestId, sessionId, action: "append_context", role: "system", text: "hi" },
+    { requestId, sessionId, action: "poll_events", afterSeq: -1 },
+    { requestId, sessionId, action: "poll_events", afterSeq: 0, waitMs: 30_000 },
     { requestId, sessionId, action: "unknown" },
   ]) {
     assert.throws(() => parseCodexVoiceRequest(invalid));
@@ -66,6 +83,23 @@ test("codex voice result parser enforces action, status, and session binding", (
   assert.equal(ready.status, "ready");
   assert.equal(ready.sdpAnswer, "v=0\r\n");
 
+  const polled = parseCodexVoiceResult(
+    {
+      sessionId,
+      action: "poll_events",
+      status: "events",
+      nextSeq: 2,
+      events: [
+        { seq: 1, kind: "user_done", text: "往下滑" },
+        { seq: 2, kind: "delegation", text: "[[scroll:down]]", itemId: "del-1" },
+      ],
+    },
+    { sessionId, action: "poll_events" },
+  );
+  assert.equal(polled.status, "events");
+  assert.equal(polled.nextSeq, 2);
+  assert.equal(polled.events?.length, 2);
+
   assert.equal(
     parseCodexVoiceResult(
       { sessionId, action: "stop", status: "stopped" },
@@ -77,6 +111,7 @@ test("codex voice result parser enforces action, status, and session binding", (
   for (const invalid of [
     { sessionId, action: "start", status: "ready" },
     { sessionId, action: "stop", status: "ready", sdpAnswer: "v=0" },
+    { sessionId, action: "poll_events", status: "events" },
     { sessionId, action: "start", status: "failed" },
     { sessionId: "00000000-0000-4000-8000-000000000099", action: "start", status: "ready", sdpAnswer: "v=0" },
   ]) {

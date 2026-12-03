@@ -279,14 +279,20 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
           }
         },
         onAssistantText(text) {
-          void handleDirectives(text, false);
+          if (Date.now() - lastViewportActionAtRef.current > 1_500) {
+            void handleDirectives(text, false);
+          }
           const clean = stripVoiceDirectives(text);
           if (clean) {
             appendTranscript({ id: crypto.randomUUID(), role: "assistant", text: clean, at: Date.now() });
           }
         },
         onDelegation(itemId, text) {
-          void handleDirectives(text, true).then(() => {
+          const runDelegation =
+            Date.now() - lastViewportActionAtRef.current > 1_500
+              ? handleDirectives(text, true)
+              : Promise.resolve(false);
+          void runDelegation.then(() => {
             setTimeout(() => {
               const snap = captureViewportSnapshot(
                 containerRef.current.containerKind,
@@ -298,7 +304,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
                 : "Handled in current xMatrix view.";
               if (snap) lastContextDigestRef.current = formatViewportContext(snap);
               session.sendDelegationResult(itemId, reply);
-            }, 250);
+            }, 350);
           });
         },
       },
