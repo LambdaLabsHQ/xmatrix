@@ -4,6 +4,7 @@
 // Which failures are transient is not decided here: it is the one client rule
 // in api-client.ts (isTransientFailure), shared with every Query.
 
+import { retryBackoffMs, retryResponseShouldRetry } from "@xmatrix/core-mbt";
 import { XMatrixApiError, errorFromResponse, isTransientFailure } from "../../lib/query/api-client";
 
 export const WORKSPACE_FETCH_MAX_ATTEMPTS = 3;
@@ -39,7 +40,9 @@ export async function workspaceResponseIsTransient(response: WorkspaceFetchLike)
 }
 
 export function workspaceFetchRetryDelayMs(attempt: number): number {
-  return WORKSPACE_FETCH_RETRY_DELAYS_MS[attempt - 1] ?? 1800;
+  return attempt >= 1 && attempt <= WORKSPACE_FETCH_RETRY_DELAYS_MS.length
+    ? WORKSPACE_FETCH_RETRY_DELAYS_MS[attempt - 1]!
+    : retryBackoffMs(Math.max(1, attempt));
 }
 
 export interface WorkspaceFetchLike {
@@ -125,12 +128,9 @@ export async function runWorkspaceFetchWithRetry<T extends WorkspaceFetchLike>(
     if (signal?.aborted) throw signal.reason;
     try {
       const result = await attemptFetch();
-      if (
-        result.ok ||
-        workspaceResponseDefersRetry(result) ||
-        attempt >= maxAttempts ||
-        !(await workspaceResponseIsTransient(result))
-      ) {
+      const defers = workspaceResponseDefersRetry(result);
+      const transient = !result.ok && !defers && attempt < maxAttempts ? await workspaceResponseIsTransient(result) : false;
+      if (!retryResponseShouldRetry(result.ok, defers, attempt, maxAttempts, transient)) {
         return result;
       }
     } catch (error) {

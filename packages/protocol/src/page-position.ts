@@ -1,3 +1,5 @@
+import { pagePosMidpoint } from "@xmatrix/core-mbt";
+
 /** A sibling order key that will not fit between its neighbours, or whose neighbours are reversed. */
 export class PagePositionError extends Error {
   readonly code: "invalid_page_position" | "page_position_exhausted";
@@ -23,7 +25,8 @@ export function pagePositionBetween(before: string | null, after: string | null)
   for (let i = 0; ; i++) {
     const a = i < lo.length ? digits.indexOf(lo[i]!) : 0;
     const b = hi && i < hi.length ? digits.indexOf(hi[i]!) : digits.length;
-    if (b - a > 1) return result + digits[Math.floor((a + b) / 2)]!;
+    const mid = pagePosMidpoint(a, b);
+    if (mid >= 0) return result + digits[mid]!;
     result += digits[a]!;
     if (result.length >= 99) throw new PagePositionError("page_position_exhausted", "no position is left between these siblings");
   }

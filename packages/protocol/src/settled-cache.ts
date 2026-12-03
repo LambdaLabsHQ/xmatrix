@@ -1,3 +1,5 @@
+import { cacheEntryAlive, cacheEvictCount } from "@xmatrix/core-mbt";
+
 /**
  * Values this isolate keeps for later requests: bounded, least recently used
  * first out, each until its own expiry.
@@ -26,7 +28,7 @@ export class SettledCache<K, V> {
     const entry = this.#entries.get(key);
     if (!entry) return undefined;
     this.#entries.delete(key);
-    if (entry.expiresAt <= now) return undefined;
+    if (!cacheEntryAlive(entry.expiresAt, now)) return undefined;
     this.#entries.set(key, entry);
     return entry.value;
   }
@@ -35,9 +37,11 @@ export class SettledCache<K, V> {
   set(key: K, value: V, expiresAt: number): void {
     this.#entries.delete(key);
     this.#entries.set(key, { value, expiresAt });
+    let toEvict = cacheEvictCount(this.#entries.size, this.maxEntries);
     for (const oldest of this.#entries.keys()) {
-      if (this.#entries.size <= this.maxEntries) break;
+      if (toEvict <= 0) break;
       this.#entries.delete(oldest);
+      toEvict -= 1;
     }
   }
 

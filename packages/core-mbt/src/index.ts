@@ -3,7 +3,7 @@ import type * as MoonBit from "../generated/moonbit.d.ts";
 
 const i64 = (v: number): MoonBit.Int64 => BigInt(Math.trunc(v)) as MoonBit.Int64;
 const bi64 = (v: bigint): MoonBit.Int64 => v as MoonBit.Int64;
-const num = (v: bigint): number => Number(v);
+const num = (v: bigint): number => Number(BigInt.asIntN(64, v));
 const int = (v: number): number => Math.trunc(v);
 const nat = (v: number): number => Math.max(0, Math.trunc(v));
 
@@ -558,7 +558,82 @@ export const launchTierCompare = (
   b: { readonly tripped: boolean; readonly quotaOut: boolean; readonly frontier: boolean },
 ): number => mbt.launch_tier_compare(a.tripped, a.quotaOut, a.frontier, b.tripped, b.quotaOut, b.frontier);
 
-// --- 18. Single-owner live insert & promotion lifecycle algebra ---
+// --- 18. Image viewer gesture, zoom, swipe & dismiss algebra ---
+
+const milli = (x: number) => i64(Math.round((Number.isFinite(x) ? x : 0) * 1000));
+
+export const ivMaxZoom = (naturalScale: number): number => num(mbt.iv_max_zoom_milli(milli(naturalScale))) / 1000;
+export const ivDoubleTapScale = (currentScale: number, naturalScale: number): number =>
+  num(mbt.iv_double_tap_scale_milli(milli(currentScale), milli(naturalScale))) / 1000;
+export const ivSwipeDirection = (offset: number, velocity: number, pageWidth: number, projectedOffset: number): -1 | 0 | 1 => {
+  const pos = Number.isFinite(pageWidth) && pageWidth > 0;
+  const shown = pos ? Math.round(offset / pageWidth) : 0;
+  const proj = pos ? Math.round(projectedOffset / pageWidth) : 0;
+  return mbt.iv_swipe_direction(pos, int(shown), int(proj), milli(velocity)) as -1 | 0 | 1;
+};
+export const ivShouldDismiss = (offset: number, projected: number, viewportHeight: number): boolean =>
+  Number.isFinite(viewportHeight) && viewportHeight > 0 &&
+  mbt.iv_should_dismiss(milli(offset), milli(projected), milli(viewportHeight));
+export const ivBurstVelocity = (delta: number): number => mbt.iv_burst_velocity_milli(milli(delta)) / 1000;
+
+// --- 19. SettledCache TTL & LRU eviction ---
+
+export const cacheEntryAlive = (expiresAtMs: number, nowMs: number): boolean =>
+  Number.isFinite(expiresAtMs) && Number.isFinite(nowMs) && mbt.cache_entry_alive(i64(expiresAtMs), i64(nowMs));
+export const cacheEvictCount = (currentSize: number, maxEntries: number): number =>
+  mbt.cache_evict_count(nat(currentSize), Math.max(1, int(maxEntries)));
+
+// --- 20. Channel Activity & Working Presence live-frame algebra ---
+
+const PROVENANCE_CODE: Record<string, number> = { activity: 1, system_fact: 2 };
+const FRAME_STATE_CODE: Record<string, number> = { idle: 0, thinking: 1, writing: 2, tool: 3 };
+const DERIVED_VERBS = ["idle", "thinking", "writing", "editing", "tool"] as const;
+const ANCHOR_SLOTS = ["none", "explicit", "edit", "reply_writing", "anchor", "reply", "work", "reply_to"] as const;
+
+export const activityIsAgentContext = (provenance: unknown): boolean =>
+  typeof provenance === "string" && mbt.activity_is_agent_context(PROVENANCE_CODE[provenance] ?? 0);
+export const activityWorkDiffAdmits = (
+  stepDiffLen: number, priorTotalDiff: number, maxStepDiff: number, maxTotalDiff: number,
+): boolean => mbt.activity_work_diff_admits(nat(stepDiffLen), nat(priorTotalDiff), Math.max(1, int(maxStepDiff)), Math.max(1, int(maxTotalDiff)));
+export const workingPresenceDerivedVerb = (
+  state: string, hasEditId: boolean, hasAnchorId: boolean, hasReplyId: boolean,
+): (typeof DERIVED_VERBS)[number] =>
+  DERIVED_VERBS[mbt.working_presence_derived_verb(FRAME_STATE_CODE[state] ?? 0, hasEditId, hasAnchorId, hasReplyId)] ?? "idle";
+export const workingPresenceBlockAnchorSlot = (i: {
+  readonly hasExplicit: boolean;
+  readonly hasEdit: boolean;
+  readonly isWriting: boolean;
+  readonly hasReply: boolean;
+  readonly hasAnchor: boolean;
+  readonly hasWork: boolean;
+  readonly hasReplyTo: boolean;
+}): (typeof ANCHOR_SLOTS)[number] =>
+  ANCHOR_SLOTS[mbt.working_presence_block_anchor_slot(
+    i.hasExplicit, i.hasEdit, i.isWriting, i.hasReply, i.hasAnchor, i.hasWork, i.hasReplyTo,
+  )] ?? "none";
+
+// --- 21. Page Doc Diff alignment & word-share invariants ---
+
+export const pageDiffAlignBudgetOk = (removedLen: number, addedLen: number): boolean =>
+  mbt.page_diff_align_budget_ok(nat(removedLen), nat(addedLen));
+export const pageDiffBlockWordsOk = (aLen: number, bLen: number): boolean =>
+  mbt.page_diff_block_words_ok(nat(aLen), nat(bLen));
+export const pageDiffWordShareMeetsHalf = (sharedCount: number, minLen: number): boolean =>
+  mbt.page_diff_word_share_meets_half(nat(sharedCount), nat(minLen));
+export const pageDiffShouldBridgeKept = (keptInk: number, beforeMaxInk: number, afterMaxInk: number): boolean =>
+  mbt.page_diff_should_bridge_kept(nat(keptInk), nat(beforeMaxInk), nat(afterMaxInk));
+
+// --- 22. Base62 page-position midpoint & interactive fetch retry policy ---
+
+export const pagePosMidpoint = (a: number, b: number): number =>
+  mbt.page_pos_midpoint(Math.max(0, Math.min(62, int(a))), Math.max(0, Math.min(62, int(b))));
+export const retryBackoffMs = (attempt: number): number =>
+  mbt.retry_backoff_ms(Math.max(1, int(attempt)));
+export const retryResponseShouldRetry = (
+  ok: boolean, defersRetry: boolean, attempt: number, maxAttempts: number, isTransient: boolean,
+): boolean => mbt.retry_response_should_retry(ok, defersRetry, Math.max(1, int(attempt)), Math.max(1, int(maxAttempts)), isTransient);
+
+// --- 23. Single-owner live insert & promotion lifecycle algebra ---
 
 const INSERT_RESOLVED_ACTIONS = ["noop", "defer_ime", "promote", "dismiss"] as const;
 
