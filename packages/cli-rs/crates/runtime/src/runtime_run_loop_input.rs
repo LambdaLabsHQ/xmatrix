@@ -844,6 +844,7 @@ pub(crate) fn active_turn_interrupt_request(
 /// access to `pending_events` so busy control switches and standalone turn
 /// interrupts can record turn-boundary work without interrupting or losing
 /// queued messages.
+#[cfg(test)]
 pub(crate) async fn await_turn_with_event_queue<T>(
     turn: impl Future<Output = T>,
     event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,

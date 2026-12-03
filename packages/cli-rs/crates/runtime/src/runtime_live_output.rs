@@ -407,6 +407,7 @@ impl Reporter {
     }
 
     /// The turn is over, however it ended.
+    #[cfg(test)]
     pub(crate) fn turn_ended(&mut self) -> Vec<ReplyEnd> {
         self.turn_ended_with_summary().0
     }

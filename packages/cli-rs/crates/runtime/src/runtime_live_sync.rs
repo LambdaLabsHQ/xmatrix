@@ -262,7 +262,7 @@ mod tests {
         let t0 = Instant::now();
         watchdog.on_turn_started(t0);
         watchdog.on_local_text(
-            "The recording shows five antigravity instances on srv2018194; I will inspect the channel and fix duplicate summons.",
+            "The recording shows five agent instances on worker-host; I will inspect the channel and fix duplicate summons.",
         );
         // Bare text alone (e.g. a silent skip at turn end) does not trigger mid-turn.
         assert!(watchdog.take_nudge(t0 + Duration::from_secs(5), false, true).is_none());
