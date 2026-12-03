@@ -1,5 +1,8 @@
 import {
   AGENT_QUOTA_RETRY_NOTICE_KIND,
+  agentPresetForLauncher,
+  isAutoHandoffSuccessor,
+  parseHandoffInstanceMentions,
   routingQuotaVerdict,
   type QuotaRetryModel,
   type QuotaRetryRegistration,
@@ -17,9 +20,11 @@ import {
 import { runtimeRepository, jevEvaluator } from "./runtime";
 import { quotaRetryRepository, waitAfterQuotaRefusal } from "./quota-waits";
 import {
+  createProductAgentMentionAuthorityPort,
   dispatchProductAgentSystemNotice,
   productAgentSystemNoticeId,
 } from "./product-agent-mention-authority-adapter";
+import { buildHandoffSuccessorFromMention } from "./product-agent-mention";
 import { postgresProductMessage } from "./postgres-message-authority";
 import { executeRegistrationLaunchDispatch, prepareRegistrationReborn, readContinuationModelFacts } from "./registration-launch-dispatch";
 import { quotaRecoveryModel } from "./registration-launch-choice";
@@ -248,6 +253,71 @@ async function retryLaunch(
   }
   await wakeAgentLaunchCoordinator(env, channelId, ["launch"]);
 }
+async function retryHandoff(
+  env: Env,
+  channelId: string,
+  row: QuotaRetryWork,
+  admission: {
+    id: string;
+    generation: number;
+  },
+  database: AuthorityDatabase,
+) {
+  const { placement } = await quotaRetryRepository(env, channelId, database);
+  const message = await quotaSourceMessage({
+    database,
+    spaceId: placement.spaceId,
+    channelId,
+    actorUserId: row.actor_user_id,
+    messageId: row.source_message_id,
+    sequence: Number(row.source_sequence),
+  });
+  if (!message || typeof message.body !== "string") {
+    throw new RegistrationAccessError("invocation_source_unavailable", 409);
+  }
+  const mentions = parseHandoffInstanceMentions(message.body);
+  const mention = mentions[row.selection_index];
+  if (!mention || mention.error || message.body.slice(mention.start, mention.end) !== row.source_mention) {
+    throw new RegistrationAccessError("invocation_source_unavailable", 409);
+  }
+  const port = createProductAgentMentionAuthorityPort({
+    env,
+    actorUserId: row.actor_user_id,
+    sourceMessageId: row.source_message_id,
+  });
+  const resolveSource = port.getHandoffTarget?.bind(port) ?? port.getRebornTarget.bind(port);
+  const target = await resolveSource({
+    channelId,
+    agentName: mention.sourceAgentName,
+    channelInstanceId: mention.channelInstanceId,
+  });
+  if (
+    !target ||
+    target.channelId !== channelId ||
+    target.channelInstanceId !== mention.channelInstanceId ||
+    target.instanceId !== row.source_instance_id ||
+    target.runId !== row.source_run_id
+  ) {
+    throw new RegistrationAccessError("quota_retry_cancelled", 409);
+  }
+  const auto = mention.conditionFirst ? !mention.tags.harness : isAutoHandoffSuccessor(mention.successorName);
+  const harness = mention.tags.harness ?? (auto ? undefined : agentPresetForLauncher(mention.successorName)?.id);
+  if (!port.handOff || (!auto && !harness)) {
+    throw new RegistrationAccessError("registration_handoff_failed", 409);
+  }
+  const handoff = await buildHandoffSuccessorFromMention({
+    channelId,
+    messageId: row.source_message_id,
+    actorUserId: row.actor_user_id,
+    body: message.body,
+    mentions,
+    mention,
+    selectionIndex: row.selection_index,
+    target,
+    ...(harness ? { harness } : {}),
+  });
+  await port.handOff({ ...handoff, quotaRetry: admission });
+}
 export async function reconcileQuotaRetries(env: Env, database: AuthorityDatabase, channelId: string): Promise<void> {
   const { repository, directory } = await quotaRetryRepository(env, channelId, database);
   for (const row of await repository.due(channelId)) {
@@ -298,6 +368,7 @@ export async function reconcileQuotaRetries(env: Env, database: AuthorityDatabas
       const { admission, resumeModel: switchTo } = await repository.dispatch({ channelId, row,
         ...(chosen !== undefined ? { resumeModel: chosen } : {}) });
       if (row.kind === "launch") await retryLaunch(env, channelId, row, admission, database);
+      else if (row.kind === "handoff") await retryHandoff(env, channelId, row, admission, database);
       else {
         const body = switchTo === undefined
           ? "Provider quota is available. Resuming the interrupted task from its existing session."
@@ -326,12 +397,15 @@ export async function reconcileQuotaRetries(env: Env, database: AuthorityDatabas
       await repository.settle(channelId, row, "dispatched");
     } catch (error) {
       if (!(error instanceof ControlError) || error.status >= 500) throw error;
-      const waits = error.code === "registration_quota_exhausted" || error.code === "registration_daemon_offline";
+      const quotaExhaustedCode = error.code === "registration_quota_exhausted"
+        || error.code === "handoff_kept_quota_exhausted"
+        || error.code === "handoff_kept_placement_quota_exhausted";
+      const waits = quotaExhaustedCode || error.code === "registration_daemon_offline";
       // Refused again: it waits for news it has not seen. For used-up quota
       // that is a reading newer than the one the launch just rested on (a
       // model's own pool may be used up while the account's is not); for an
       // offline daemon, a reading taken after it reconnects.
-      const refusedThrough = error instanceof RegistrationAccessError && error.code === "registration_quota_exhausted"
+      const refusedThrough = error instanceof RegistrationAccessError && quotaExhaustedCode
         ? error.quotaRefusedThrough ?? new Date().toISOString() : new Date().toISOString();
       await repository.settle(
         channelId,

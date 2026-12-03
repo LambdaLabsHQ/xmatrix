@@ -3,7 +3,7 @@ import { hostnameMetadata } from "./hostname-metadata.js";
 import type { QueryResultRow } from "pg";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import {
-  ACTIVE_RUN_STATUS_SQL, agentPresetById, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
+  ACTIVE_RUN_STATUS_SQL, agentPresetById, detectHarnessInventoryAccountChanges, harnessActionAvailable, HARNESS_ACTION_CLAIM_TTL_MS, HARNESS_LOGIN_ACTIONS, HARNESS_QUOTA_ACCESS_ACTIONS, MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY, legacyMachineDaemonId, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_RELEASE_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY, machineResourceObservation,
   parseHarnessInventory, parseHarnessActionRequest, parseHarnessActionResult, parseRoutingQuotaProbeRequest, parseRoutingQuotaProbeResponse,
   QuotaProbeValidationError,
   MACHINE_WORKTREE_ACTION_CAPABILITY, parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
@@ -21,7 +21,7 @@ import {
   type ChannelCapabilityFailure,
 } from "./channel-capability-policy.js";
 import { ensureMachineName, requireMachineName } from "./machine-names.js";
-import { clearUngrantedRegistrationQuota, recordRegistrationQuotaProbeResult, ungrantedHarnesses } from "./agent-registration-quota-probe.js";
+import { clearRegistrationQuotaForAccountChange, clearUngrantedRegistrationQuota, recordRegistrationQuotaProbeResult, ungrantedHarnesses } from "./agent-registration-quota-probe.js";
 import { recordHarnessActionInventory } from "./machine-harness-actions.js";
 import { recordMachineCliUpdateStatus } from "./machine-cli-release.js";
 import { recordMachineRunTerminalReport, type MachineRunTerminalEvent } from "./machine-run-terminal-reports.js";
@@ -742,6 +742,9 @@ export class PostgresMachineControlRepository {
         : undefined;
       if (action === "retry") await this.retry(tx, input, ownerUserId, machineId,
         connectionEpoch!);
+      const previousHarnesses = parseHarnessInventory(
+        (current?.metadata_json as Record<string, unknown> | undefined)?.harnesses,
+      );
       current = await this.commitDaemon(tx, { action, current, daemonId, ownerUserId, ownerEmail,
         machineId, hostId, input, at });
       if (action === "enroll") await tx.query({ name: "machine_control_enrollment_audit_v1", text: `INSERT INTO
@@ -753,7 +756,23 @@ export class PostgresMachineControlRepository {
       let runLifecycleChannelIds: string[] = [];
       // Pools whose last reading went with a grant or account change this command reported.
       let quotaCleared = completion?.quotaCleared ?? 0;
-      const quotaProbeHarness = completion?.quotaProbeHarness;
+      const quotaProbeHarnesses: string[] = [
+        ...(completion?.quotaProbeHarnesses ?? (completion?.quotaProbeHarness ? [completion.quotaProbeHarness] : [])),
+      ];
+      if (action === "connect") {
+        const connectHarnesses = parseHarnessInventory(
+          (current.metadata_json as Record<string, unknown> | undefined)?.harnesses,
+        );
+        if (connectHarnesses && (!previousHarnesses || Date.parse(connectHarnesses.capturedAt) > Date.parse(previousHarnesses.capturedAt))) {
+          const changed = detectHarnessInventoryAccountChanges(previousHarnesses, connectHarnesses);
+          if (changed.accountChangedHarnesses.length) {
+            quotaCleared += await clearRegistrationQuotaForAccountChange(tx, {
+              ownerUserId, machineId, harnesses: changed.accountChangedHarnesses,
+            });
+          }
+          quotaProbeHarnesses.push(...changed.probeHarnesses);
+        }
+      }
       if (typeof payload.runId === "string" && payload.runId.trim()) {
         const routes = await tx.query<QueryResultRow>({ name: "machine_control_run_route_read_v2", text: `SELECT
           channel_id FROM data.machine_run_routes WHERE run_id=$1 AND owner_user_id=$2
@@ -788,13 +807,25 @@ export class PostgresMachineControlRepository {
           : parseHarnessInventory(payload.harnessInventory);
         if (harnesses) quotaCleared += await clearUngrantedRegistrationQuota(tx, { ownerUserId, machineId,
           harnesses: ungrantedHarnesses(harnesses.items) });
-        if (harnesses) await tx.query({ name: "machine_harness_inventory_observation_v1", text: `UPDATE
-          data.machine_daemons SET metadata_json=jsonb_set(metadata_json,'{harnesses}',$3::jsonb)
-          WHERE daemon_id=$1 AND connection_epoch=$2 AND status='online'
-            AND capabilities_json ? 'machine_harness_inventory_v1'
-            AND (metadata_json->'harnesses'->>'capturedAt' IS NULL
-              OR (metadata_json->'harnesses'->>'capturedAt')::timestamptz<$4::timestamptz)`,
-          values: [daemonId, connectionEpoch, JSON.stringify(harnesses), harnesses.capturedAt], maxRows: 0 });
+        if (harnesses) {
+          const updatedHarnesses = await tx.query({ name: "machine_harness_inventory_observation_v2", text: `UPDATE
+            data.machine_daemons SET metadata_json=jsonb_set(metadata_json,'{harnesses}',$3::jsonb)
+            WHERE daemon_id=$1 AND connection_epoch=$2 AND status='online'
+              AND capabilities_json ? 'machine_harness_inventory_v1'
+              AND (metadata_json->'harnesses'->>'capturedAt' IS NULL
+                OR (metadata_json->'harnesses'->>'capturedAt')::timestamptz<$4::timestamptz)
+            RETURNING 1 AS updated`,
+            values: [daemonId, connectionEpoch, JSON.stringify(harnesses), harnesses.capturedAt], maxRows: 1 });
+          if (updatedHarnesses.length) {
+            const changed = detectHarnessInventoryAccountChanges(previousHarnesses, harnesses);
+            if (changed.accountChangedHarnesses.length) {
+              quotaCleared += await clearRegistrationQuotaForAccountChange(tx, {
+                ownerUserId, machineId, harnesses: changed.accountChangedHarnesses,
+              });
+            }
+            quotaProbeHarnesses.push(...changed.probeHarnesses);
+          }
+        }
 
         // What the daemon's own CLI update is doing, ordered by when the Hub heard it (one clock
         // with the Hub-recorded request it follows). An invalid report is dropped like an invalid inventory.
@@ -832,6 +863,7 @@ export class PostgresMachineControlRepository {
         payload, ...(completion?.stopPurpose === "reborn-predecessor"
           ? { stopPurpose: "reborn-predecessor" as const } : {}),
       });
+      const uniqueProbeHarnesses = [...new Set(quotaProbeHarnesses)];
       const value = { commandId, action, reused: completion?.reused === true, daemon: daemon(current),
         connectionEpoch: Number(current.connection_epoch),
         audit: { commandId, action, eventType: input.eventType ?? input.commandType, at,
@@ -842,7 +874,8 @@ export class PostgresMachineControlRepository {
         ...(runLifecycleChannelIds.length ? { runLifecycleChannelIds } : {}),
         ...(terminalEvent ? { runTerminalReportRecorded: true } : {}),
         ...(quotaCleared ? { registrationQuotaChanged: true } : {}),
-        ...(quotaProbeHarness ? { registrationQuotaProbeHarness: quotaProbeHarness } : {}),
+        ...(uniqueProbeHarnesses[0] ? { registrationQuotaProbeHarness: uniqueProbeHarnesses[0] } : {}),
+        ...(uniqueProbeHarnesses.length > 1 ? { registrationQuotaProbeHarnesses: uniqueProbeHarnesses } : {}),
         ...(completion?.stopPurpose
           ? { runLifecycleStopPurpose: completion.stopPurpose }
           : {}) };
@@ -1860,6 +1893,7 @@ export class PostgresMachineControlRepository {
     }
     return { reused: false, quotaCleared: harnessInventory?.quotaCleared ?? 0,
       ...(harnessInventory?.quotaProbeHarness ? { quotaProbeHarness: harnessInventory.quotaProbeHarness } : {}),
+      ...(harnessInventory?.quotaProbeHarnesses ? { quotaProbeHarnesses: harnessInventory.quotaProbeHarnesses } : {}),
       ...completionFacts(String(exact.command.command_type), issued, payload) };
   }
 

@@ -75,20 +75,29 @@ export const HANDOFF_REFUSALS = {
   // Refused before the source stopped: no successor could be started, so the source keeps working.
   handoff_kept_quota_exhausted: {
     en: { title: "{successor} couldn't take over {source}: out of quota",
-      explanation: "Every {successor} that could take over has used up its provider quota. {source} keeps running; nothing was stopped or started.",
+      explanation: "Every {successor} that could take over currently reads as out of provider quota. {source} keeps running while xMatrix verifies fresh quota and will hand off automatically if headroom is confirmed within a minute.",
       steps: ["Hand it to another Agent: send {other}. xMatrix picks one that still has quota.",
         "Or wait until {successor}'s quota resets, then send the same handoff again."] },
     zh: { title: "{successor} 额度用完了，没能接手 {source}",
-      explanation: "所有能接手的 {successor} 都用完了服务商额度。{source} 继续运行，什么都没停、什么都没启动。",
+      explanation: "所有能接手的 {successor} 当前读数均显示服务商额度已用完。{source} 会继续运行；xMatrix 正在实时复核额度，若 1 分钟内确认有余量将自动完成交接。",
       steps: ["换一个 Agent 接手：发送 {other}，xMatrix 会挑一个还有额度的。", "或者等 {successor} 的额度重置后，再发一次同样的交接。"] },
+  },
+  handoff_kept_placement_quota_exhausted: {
+    en: { title: "{successor} couldn't take over {source} on that machine: out of quota",
+      explanation: "This handoff is pinned to one machine (by machine: or {source}'s registered directory), and {successor} there currently reads as out of provider quota. {source} keeps running while xMatrix verifies fresh quota and will hand off automatically if headroom is confirmed within a minute.",
+      steps: ["Name another machine: add machine:<name> after {successor}. A registered directory stays on its machine.",
+        "Or hand it to another Agent: send {other}."] },
+    zh: { title: "{successor} 在那台电脑上额度用完了，没能接手 {source}",
+      explanation: "这次交接被限定在一台电脑上（交接里写了 machine:，或者 {source} 用的是注册目录），而那里的 {successor} 当前读数显示服务商额度已用完。{source} 会继续运行；xMatrix 正在实时复核额度，若 1 分钟内确认有余量将自动完成交接。",
+      steps: ["换一台电脑：在 {successor} 后面写 machine:<名字>。注册目录只能留在它所在的电脑上。", "或者换一个 Agent 接手：发送 {other}。"] },
   },
   handoff_kept_placement: {
     en: { title: "{successor} can't take over {source} on that machine",
-      explanation: "This handoff is held to one machine, by its machine: condition or by {source}'s registered directory, and no {successor} there can start now (out of quota, offline or not installed). {source} keeps running; nothing was stopped or started.",
+      explanation: "This handoff is held to one machine, by its machine: condition or by {source}'s registered directory, and no {successor} there can start now (offline, unavailable, or not installed). {source} keeps running; nothing was stopped or started.",
       steps: ["Name another machine: add machine:<name> after {successor}. A registered directory stays on its machine.",
         "Or hand it to another Agent: send {other}."] },
     zh: { title: "{successor} 没法在那台电脑上接手 {source}",
-      explanation: "这次交接被限定在一台电脑上（交接里写了 machine:，或者 {source} 用的是注册目录），而那里的 {successor} 现在启动不了（额度用完、离线或没装）。{source} 继续运行，什么都没停、什么都没启动。",
+      explanation: "这次交接被限定在一台电脑上（交接里写了 machine:，或者 {source} 用的是注册目录），而那里的 {successor} 现在启动不了（离线、不可用或没装）。{source} 继续运行，什么都没停、什么都没启动。",
       steps: ["换一台电脑：在 {successor} 后面写 machine:<名字>。注册目录只能留在它所在的电脑上。", "或者换一个 Agent 接手：发送 {other}。"] },
   },
   handoff_kept_unavailable: {

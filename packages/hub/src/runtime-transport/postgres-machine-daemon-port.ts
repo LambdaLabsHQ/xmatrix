@@ -192,6 +192,16 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       : undefined;
     // The connect is committed; waking its Channels must not delay or fail it.
     this.machineOnline(principal);
+    if (result.registrationQuotaChanged === true) {
+      const notified = this.dependencies.quotaChanged?.({
+        ownerUserId: principal.ownerUserId,
+        machineId: principal.machineId,
+      })?.catch((error: unknown) => console.warn("Connect quota change notify failed", {
+        errorCode: error instanceof Error ? error.name : "unknown",
+      }));
+      if (notified) this.dependencies.keepAlive?.(notified);
+    }
+    this.probeChangedHarnesses(principal, result);
     return {
       principal,
       connected: {
@@ -212,11 +222,33 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (woken) this.dependencies.keepAlive?.(woken);
   }
 
-  /** A harness finished signing in: read its new account's quota now. Neither delays nor fails the completion. */
+  /** A harness finished signing in or changed account: read its new account's quota now. Neither delays nor fails the completion. */
   private probeSignedInHarness(input: { ownerUserId: string; machineId: string; harness: string; readAfter: string }) {
     const probed = this.dependencies.harnessSignedIn?.(input)?.catch((error: unknown) => console.warn(
       "Post-sign-in quota probe could not be issued", { errorCode: error instanceof Error ? error.name : "unknown" }));
     if (probed) this.dependencies.keepAlive?.(probed);
+  }
+
+  private probeChangedHarnesses(
+    route: { ownerUserId: string; machineId: string },
+    result: Record<string, unknown>,
+  ) {
+    const harnesses = Array.isArray(result.registrationQuotaProbeHarnesses)
+      ? result.registrationQuotaProbeHarnesses.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : (() => {
+        const single = optionalString(result.registrationQuotaProbeHarness);
+        return single ? [single] : [];
+      })();
+    if (!harnesses.length) return;
+    const readAfter = optionalString(recordOrUndefined(result.audit)?.at) ?? new Date().toISOString();
+    for (const harness of new Set(harnesses)) {
+      this.probeSignedInHarness({
+        ownerUserId: route.ownerUserId,
+        machineId: route.machineId,
+        harness,
+        readAfter,
+      });
+    }
   }
 
   async refresh(token: string): Promise<MachineDaemonAuthorityPrincipal> {
@@ -334,16 +366,11 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (message.type === "machine_quota_probe_result" || result.registrationQuotaChanged === true) {
       await this.dependencies.quotaChanged?.({ ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId });
     }
-    const quotaProbeHarness = message.type === "machine_harness_action_result" && result.reused !== true
-      ? optionalString(result.registrationQuotaProbeHarness)
-      : undefined;
-    if (quotaProbeHarness) {
-      this.probeSignedInHarness({
-        ownerUserId: session.principal.ownerUserId,
-        machineId: session.principal.machineId,
-        harness: quotaProbeHarness,
-        readAfter: optionalString(recordOrUndefined(result.audit)?.at) ?? new Date().toISOString(),
-      });
+    if (
+      (message.type === "machine_harness_action_result" || message.type === "machine_run_snapshot")
+      && result.reused !== true
+    ) {
+      this.probeChangedHarnesses(session.principal, result);
     }
     if (message.type === "machine_text_task_result") {
       const key = machineLeaseKey(session, message.requestId);

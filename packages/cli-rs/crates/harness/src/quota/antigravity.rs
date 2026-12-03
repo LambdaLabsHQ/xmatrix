@@ -120,12 +120,34 @@ fn debug_report(detail: &str) {
     }
 }
 
+fn antigravity_credential_paths(
+    mode: AgyEnvMode,
+    env: &(dyn Fn(&str) -> Option<String> + Sync),
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if mode == AgyEnvMode::Process
+        && let Some(app_data) = env("ANTIGRAVITY_APP_DATA_DIR")
+            .map(|raw| raw.trim().to_string())
+            .filter(|value| !value.is_empty())
+    {
+        paths.push(PathBuf::from(app_data).join("antigravity-oauth-token"));
+    } else if let Some(home) = home {
+        paths.push(
+            home.join(".gemini")
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token"),
+        );
+    }
+    paths
+}
+
 fn cache_key_for_mode(
     mode: AgyEnvMode,
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     home: Option<&Path>,
 ) -> String {
-    match mode {
+    let base = match mode {
         AgyEnvMode::DefaultLogin => cli::login_cache_key("default", home, &[], &[], env),
         AgyEnvMode::Process => cli::login_cache_key(
             "process",
@@ -134,7 +156,9 @@ fn cache_key_for_mode(
             &["ANTIGRAVITY_APP_DATA_DIR"],
             env,
         ),
-    }
+    };
+    let cred_fp = cli::credential_state_fingerprint(&antigravity_credential_paths(mode, env, home));
+    format!("{base}\u{0}{cred_fp}")
 }
 
 fn process_env_lookup(key: &str) -> Option<String> {
@@ -191,41 +215,59 @@ async fn read_antigravity_quota_with_program(
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     home: Option<&Path>,
 ) -> Option<LlmUsage> {
-    let key = cache_key_for_mode(mode, env, home);
-    if let Some(cached) = store.cache.hit_unless_forced(&key, force) {
-        return cached;
+    for attempt in 0..2 {
+        let key = cache_key_for_mode(mode, env, home);
+        if let Some(cached) = store.cache.hit_unless_forced(&key, force || attempt > 0) {
+            return cached;
+        }
+        let switched = std::sync::atomic::AtomicBool::new(false);
+        let result = store
+            .cache
+            .single_flight(&key, || async {
+                let gen_before = store.generation.load(Ordering::Acquire);
+                if !agy_supports_print_usage(program, home).await {
+                    if store.generation.load(Ordering::Acquire) == gen_before
+                        && cache_key_for_mode(mode, env, home) == key
+                    {
+                        store.cache.store(&key, None);
+                    }
+                    return None;
+                }
+                let Some(payload) = run_agy_usage_command(program, mode, home, timeout).await
+                else {
+                    let gen_same = store.generation.load(Ordering::Acquire) == gen_before;
+                    let key_same = cache_key_for_mode(mode, env, home) == key;
+                    if gen_same && key_same {
+                        store.cache.store(&key, None);
+                    } else if gen_same && !key_same {
+                        switched.store(true, Ordering::Release);
+                    }
+                    return None;
+                };
+                // Discard the reading if the cache was invalidated or the local
+                // credential / override environment changed while `agy` was running.
+                let gen_same = store.generation.load(Ordering::Acquire) == gen_before;
+                let key_same = cache_key_for_mode(mode, env, home) == key;
+                if !gen_same || !key_same {
+                    if gen_same && !key_same {
+                        switched.store(true, Ordering::Release);
+                    }
+                    return None;
+                }
+                let mut usage = antigravity_cli_usage_from_value(&payload);
+                if let Some(usage) = usage.as_mut() {
+                    usage.quota_observed_at = super::observed_now();
+                }
+                store.cache.store(&key, usage.clone());
+                usage
+            })
+            .await;
+        if switched.load(Ordering::Acquire) && force && attempt == 0 {
+            continue;
+        }
+        return result;
     }
-    store
-        .cache
-        .single_flight(&key, || async {
-            let gen_before = store.generation.load(Ordering::Acquire);
-            if !agy_supports_print_usage(program, home).await {
-                if store.generation.load(Ordering::Acquire) == gen_before {
-                    store.cache.store(&key, None);
-                }
-                return None;
-            }
-            let Some(payload) = run_agy_usage_command(program, mode, home, timeout).await else {
-                if store.generation.load(Ordering::Acquire) == gen_before {
-                    store.cache.store(&key, None);
-                }
-                return None;
-            };
-            // Discard the reading if the cache was invalidated or the process
-            // override environment changed while `agy` was running.
-            if store.generation.load(Ordering::Acquire) != gen_before
-                || cache_key_for_mode(mode, env, home) != key
-            {
-                return None;
-            }
-            let mut usage = antigravity_cli_usage_from_value(&payload);
-            if let Some(usage) = usage.as_mut() {
-                usage.quota_observed_at = super::observed_now();
-            }
-            store.cache.store(&key, usage.clone());
-            usage
-        })
-        .await
+    None
 }
 
 fn configure_agy_command(program: &Path, home: Option<&Path>) -> tokio::process::Command {
@@ -1126,7 +1168,186 @@ printf '%s\n' '{}'
                 result.is_none(),
                 "reading from before account switch must be discarded"
             );
+        }
 
+        #[tokio::test]
+        async fn local_oauth_token_change_invalidates_cache_and_retries_midflight_fresh_probe() {
+            let store =
+                AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
+            let dir = unique_temp_dir("local-token-switch");
+            let token_path = dir
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token");
+            std::fs::create_dir_all(token_path.parent().unwrap()).unwrap();
+            std::fs::write(&token_path, "token-acct-a").unwrap();
+
+            let count_path = dir.join("count");
+            let mut value_a = sample_cli_usage_payload();
+            value_a["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] =
+                serde_json::json!(0.0);
+            value_a["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] =
+                serde_json::json!(0.0);
+            let payload_a = value_a.to_string();
+            let mut value_b = sample_cli_usage_payload();
+            value_b["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] =
+                serde_json::json!(0.98);
+            value_b["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] =
+                serde_json::json!(0.98);
+            let payload_b = value_b.to_string();
+            let script = format!(
+                r#"
+if [ "$1" = "--version" ]; then
+  echo "1.5.14"
+  exit 0
+fi
+n=$(cat "{count}" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "{count}"
+if [ "$n" -eq 1 ]; then
+  printf '%s\n' '{payload_a}'
+else
+  printf '%s\n' '{payload_b}'
+fi
+"#,
+                count = count_path.display(),
+                payload_a = payload_a,
+                payload_b = payload_b
+            );
+            let program = write_fake_agy(&dir, &script);
+            let empty = |_: &str| None;
+
+            // 1. Initial read caches 0% (100% used) for acct A.
+            let first = read_antigravity_quota_with_program(
+                &store,
+                &program,
+                AgyEnvMode::DefaultLogin,
+                false,
+                Duration::from_secs(4),
+                &empty,
+                Some(&dir),
+            )
+            .await
+            .expect("initial reading");
+            assert_eq!(
+                first.scoped_quota_usages.as_ref().unwrap()[0].percent,
+                Some(100.0)
+            );
+
+            // 2. Local account switch modifies antigravity-oauth-token WITHOUT calling invalidate().
+            std::fs::write(&token_path, "token-acct-b-longer").unwrap();
+
+            // 3. Even a NON-forced read misses the old cache and fetches acct B (2% used / 98% left).
+            let second = read_antigravity_quota_with_program(
+                &store,
+                &program,
+                AgyEnvMode::DefaultLogin,
+                false,
+                Duration::from_secs(4),
+                &empty,
+                Some(&dir),
+            )
+            .await
+            .expect("post-switch reading");
+            assert!(
+                (second.scoped_quota_usages.as_ref().unwrap()[0].percent.unwrap() - 2.0).abs()
+                    < 1e-9
+            );
+            assert_eq!(std::fs::read_to_string(&count_path).unwrap().trim(), "2");
+
+            // 4. Mid-flight local switch during a force=true probe retries once and returns new account's reading.
+            let mid_dir = unique_temp_dir("midflight-local-switch");
+            let mid_token = mid_dir
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token");
+            std::fs::create_dir_all(mid_token.parent().unwrap()).unwrap();
+            std::fs::write(&mid_token, "token-old").unwrap();
+            let mid_count = mid_dir.join("count");
+            let mid_script = format!(
+                r#"
+if [ "$1" = "--version" ]; then
+  echo "1.5.14"
+  exit 0
+fi
+n=$(cat "{count}" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "{count}"
+if [ "$n" -eq 1 ]; then
+  sleep 0.25
+  printf '%s\n' '{payload_a}'
+else
+  printf '%s\n' '{payload_b}'
+fi
+"#,
+                count = mid_count.display(),
+                payload_a = payload_a,
+                payload_b = payload_b
+            );
+            let mid_program = write_fake_agy(&mid_dir, &mid_script);
+            let probe_fut = read_antigravity_quota_with_program(
+                &store,
+                &mid_program,
+                AgyEnvMode::DefaultLogin,
+                true,
+                Duration::from_secs(4),
+                &empty,
+                Some(&mid_dir),
+            );
+            let switch_fut = async {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                std::fs::write(&mid_token, "token-new-switched").unwrap();
+            };
+            let (mid_result, ()) = tokio::join!(probe_fut, switch_fut);
+            let mid_usage = mid_result.expect("forced probe retries once after mid-flight local switch");
+            assert!(
+                (mid_usage.scoped_quota_usages.as_ref().unwrap()[0].percent.unwrap() - 2.0).abs()
+                    < 1e-9
+            );
+            assert_eq!(std::fs::read_to_string(&mid_count).unwrap().trim(), "2");
+        }
+
+        #[test]
+        fn antigravity_quota_never_opens_oauth_token_fifo() {
+            let dir = unique_temp_dir("oauth-fifo");
+            let token_fifo = dir
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token");
+            let payload = sample_cli_usage_payload().to_string();
+            let script = format!(
+                r#"
+if [ "$1" = "--version" ]; then
+  echo "1.5.14"
+  exit 0
+fi
+printf '%s\n' '{}'
+"#,
+                payload
+            );
+            let program = write_fake_agy(&dir, &script);
+            let dir_for_task = dir.to_path_buf();
+            let usage = crate::quota::read_beside_fifos(
+                std::slice::from_ref(&token_fifo),
+                async move {
+                    let store = AntigravityQuotaStore::new(
+                        Duration::from_secs(180),
+                        Duration::from_secs(60),
+                    );
+                    let empty = |_: &str| None;
+                    read_antigravity_quota_with_program(
+                        &store,
+                        &program,
+                        AgyEnvMode::DefaultLogin,
+                        false,
+                        Duration::from_secs(4),
+                        &empty,
+                        Some(&dir_for_task),
+                    )
+                    .await
+                },
+            );
+            assert!(usage.is_some());
         }
     }
 

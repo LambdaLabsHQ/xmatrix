@@ -298,6 +298,44 @@ async function orchestrateProductAgentRebornMentions(
   return { considered: mentions.length, spawned, notices: notices.map((notice) => notice.text) };
 }
 
+/** Build the exact HandoffSuccessor request from a parsed mention and resolved source target. */
+export async function buildHandoffSuccessorFromMention(input: {
+  channelId: string;
+  messageId: string;
+  actorUserId: string;
+  body: string;
+  mentions: readonly ProductHandoffInstanceMention[];
+  mention: ProductHandoffInstanceMention;
+  selectionIndex: number;
+  target: ProductRebornTarget;
+  harness?: string;
+}): Promise<HandoffSuccessor> {
+  const { mention, target } = input;
+  const address = `@${mention.sourceAgentName}:${mention.channelInstanceId}`;
+  // A manual placement is reauthorized through ordinary launch admission.
+  const repository = metadataString(target.metadata, "remoteRepo") ?? metadataString(target.metadata, "checkoutRepo");
+  const directory = !repository && !metadataString(target.metadata, "managedWorkspaceKey")
+    ? target.workspace?.canonicalCwd : undefined;
+  return {
+    commandId: `handoff-elsewhere:${await sha256Hex(`${input.messageId}:${target.instanceId}`)}`.slice(0, 200),
+    actorUserId: input.actorUserId,
+    channelId: input.channelId,
+    sourceMessageId: input.messageId,
+    sourceRunId: target.runId,
+    sourceInstanceId: target.instanceId,
+    sourceAddress: address,
+    ...(repository ? { repository } : directory ? { directory } : {}),
+    ...(input.harness ? { harness: input.harness } : {}),
+    ...(Object.keys(mention.tags).length ? { tags: { ...mention.tags } } : {}),
+    // The source's explicit machine is where the successor starts when it
+    // can; the work travels, so another machine takes it otherwise.
+    ...(target.launchMachineId ? { preferredMachine: target.launchMachineId } : {}),
+    request: promptWithoutProductHandoffMentions(input.body, input.mentions),
+    sourceMention: input.body.slice(mention.start, mention.end),
+    ...(input.selectionIndex ? { selectionIndex: input.selectionIndex } : {}),
+  };
+}
+
 async function orchestrateProductAgentHandoffMentions(
   input: ProductAgentMentionOrchestrationInput,
   mentions: readonly ProductHandoffInstanceMention[],
@@ -308,7 +346,8 @@ async function orchestrateProductAgentHandoffMentions(
   const refuse = (address: string, successor: string, code: string) =>
     refusal(address, lifecycleRefusalText("handoff", code, { source: address, successor }), code);
   let spawned = 0;
-  for (const mention of mentions) {
+  for (let selectionIndex = 0; selectionIndex < mentions.length; selectionIndex++) {
+    const mention = mentions[selectionIndex]!;
     const address = `@${mention.sourceAgentName}:${mention.channelInstanceId}`;
     const successorLabel = mention.conditionFirst
       ? input.body.slice(mention.successorStart, mention.end)
@@ -339,23 +378,18 @@ async function orchestrateProductAgentHandoffMentions(
       notices.push(refuse(address, successorLabel, "registration_handoff_failed"));
       continue;
     }
-    // A manual placement is reauthorized through ordinary launch admission.
-    const repository = metadataString(target.metadata, "remoteRepo") ?? metadataString(target.metadata, "checkoutRepo");
-    const directory = !repository && !metadataString(target.metadata, "managedWorkspaceKey")
-      ? target.workspace?.canonicalCwd : undefined;
     try {
-      await input.port.handOff({
-        commandId: `handoff-elsewhere:${await sha256Hex(`${input.messageId}:${target.instanceId}`)}`.slice(0, 200),
-        actorUserId: input.actorUserId, channelId: input.channelId, sourceMessageId: input.messageId,
-        sourceRunId: target.runId, sourceInstanceId: target.instanceId, sourceAddress: address,
-        ...(repository ? { repository } : directory ? { directory } : {}), ...(harness ? { harness } : {}),
-        ...(Object.keys(mention.tags).length ? { tags: { ...mention.tags } } : {}),
-        // The source's explicit machine is where the successor starts when it
-        // can; the work travels, so another machine takes it otherwise.
-        ...(target.launchMachineId ? { preferredMachine: target.launchMachineId } : {}),
-        request: promptWithoutProductHandoffMentions(input.body, mentions),
-        sourceMention: input.body.slice(mention.start, mention.end),
-      });
+      await input.port.handOff(await buildHandoffSuccessorFromMention({
+        channelId: input.channelId,
+        messageId: input.messageId,
+        actorUserId: input.actorUserId,
+        body: input.body,
+        mentions,
+        mention,
+        selectionIndex,
+        target,
+        ...(harness ? { harness } : {}),
+      }));
       spawned++;
     } catch (error) {
       const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
