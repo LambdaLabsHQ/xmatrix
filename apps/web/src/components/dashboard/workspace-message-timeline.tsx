@@ -522,7 +522,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   onFocusTailComposer?: () => void;
   timelineEditBridgeRef?: React.MutableRefObject<{
     focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
-    openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+    openBlockEdit: (
+      blockId: string,
+      caret: LiveBlockCaretTarget,
+      initialBodyOverride?: string,
+      initialBaselineBody?: string,
+    ) => void;
     closeInlineDrafts: () => void;
   } | null>;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
@@ -717,6 +722,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     blockId: string;
     caret?: LiveBlockCaretTarget;
     initialBodyOverride?: string;
+    initialBaselineBody?: string;
     seed: number;
   } | null>(null);
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
@@ -728,6 +734,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     draftId: string;
     seed: number;
   } | null>(null);
+  const inlineEditingActiveRef = useRef(false);
+  inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert);
   const inlineSeedRef = useRef(0);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
   useEffect(() => {
@@ -744,12 +752,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     blockId: string,
     caret?: LiveBlockCaretTarget,
     initialBodyOverride?: string,
+    initialBaselineBody?: string,
   ) => {
     setActiveLiveInsert(null);
     setActiveLiveEdit({
       blockId,
       caret,
       ...(initialBodyOverride !== undefined ? { initialBodyOverride } : {}),
+      ...(initialBaselineBody !== undefined ? { initialBaselineBody } : {}),
       seed: (inlineSeedRef.current += 1),
     });
   });
@@ -2033,6 +2043,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           liveEditActive={Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId)}
           liveEditCaret={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.caret : undefined}
           liveEditInitialBody={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.initialBodyOverride : undefined}
+          liveEditBaselineBody={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.initialBaselineBody : undefined}
           liveEditSeed={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.seed : 0}
           liveEditCrdtConfig={message.messageId && activeLiveEdit?.blockId === message.messageId ? liveEditCrdtConfig : undefined}
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
@@ -2143,6 +2154,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                       blockId,
                       { kind: "offset", offset: handoff.caretOffset },
                       handoff.unsyncedBody,
+                      handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
                     );
                   }
                 }}
@@ -2296,6 +2308,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       document.activeElement instanceof Element &&
       document.activeElement.closest('[data-testid="document-tail-slot"]'),
     );
+    if (inlineEditingActiveRef.current) {
+      return;
+    }
     if (!wasNearBottomRef.current && !tailFocused) {
       return;
     }
@@ -2439,8 +2454,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
     timelineEditBridgeRef.current = {
-      openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => {
-        openLiveEditBlock(blockId, caret, initialBodyOverride);
+      openBlockEdit: (
+        blockId: string,
+        caret: LiveBlockCaretTarget,
+        initialBodyOverride?: string,
+        initialBaselineBody?: string,
+      ) => {
+        openLiveEditBlock(blockId, caret, initialBodyOverride, initialBaselineBody);
       },
       closeInlineDrafts: () => {
         setActiveLiveEdit(null);
@@ -2951,6 +2971,7 @@ const MessageRow = memo(function MessageRow({
   liveEditActive = false,
   liveEditCaret,
   liveEditInitialBody,
+  liveEditBaselineBody,
   liveEditSeed = 0,
   liveEditCrdtConfig,
   remoteEditDraft,
@@ -3029,6 +3050,7 @@ const MessageRow = memo(function MessageRow({
   liveEditActive?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
+  liveEditBaselineBody?: string;
   liveEditSeed?: number;
   liveEditCrdtConfig?: LiveBlockCrdtSessionConfig;
   remoteEditDraft?: {
@@ -3727,7 +3749,17 @@ const MessageRow = memo(function MessageRow({
     && message.senderKind !== "app"
     && message.messageId,
   );
-  const editing = Boolean(liveEditActive && canCoEditBlock);
+  // Once a block is already open in edit mode, never forcibly unmount the editor
+  // because an Agent attached liveWork/activity or an outbound pending flag flickered.
+  const editing = Boolean(
+    liveEditActive
+    && isJoined
+    && !inPageMargin
+    && !recalled
+    && !hasCardBody
+    && !message.isEvent
+    && message.messageId,
+  );
   const canEditMessage = canCoEditBlock;
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -4198,6 +4230,8 @@ const MessageRow = memo(function MessageRow({
               mode="edit"
               blockId={message.messageId}
               initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? message.body}
+              initialBaselineBody={liveEditBaselineBody}
+              initialDirty={Boolean(liveEditInitialBody)}
               initialCaret={liveEditCaret}
               completion={composeContext?.completion}
               crdtSession={liveEditCrdtConfig

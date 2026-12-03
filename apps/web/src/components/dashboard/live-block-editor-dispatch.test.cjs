@@ -1,11 +1,15 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
+const { Selection } = require("prosemirror-state");
 const { EditorState } = require("prosemirror-state");
 const Y = require("yjs");
 const { setMeta, yCursorPluginKey, ySyncPlugin, ySyncPluginKey } = require("y-prosemirror");
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
-const { applyLiveBlockTransaction } = require("./live-block-editor-helpers.ts");
+const {
+  applyLiveBlockTransaction,
+  isDeferrableImeDecorationTransaction,
+} = require("./live-block-editor-helpers.ts");
 
 function editor() {
   const doc = new Y.Doc();
@@ -63,5 +67,19 @@ test("a cursor update queued before unmount does not update a destroyed live blo
   await flushTimers();
   assert.equal(view.dispatches, 1, "y-prosemirror still delivers the queued transaction");
   assert.equal(view.updates, 0);
+  doc.destroy();
+});
+
+test("remote reading/cursor awareness transactions defer during active IME composition without blocking real edits", () => {
+  const { doc, view } = editor();
+  const awarenessTr = view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true });
+  assert.equal(isDeferrableImeDecorationTransaction(awarenessTr, true), true);
+  assert.equal(isDeferrableImeDecorationTransaction(awarenessTr, false), false);
+
+  const editTr = view.state.tr.insertText("世界");
+  assert.equal(isDeferrableImeDecorationTransaction(editTr, true), false);
+
+  const selectionTr = view.state.tr.setSelection(Selection.atEnd(view.state.doc));
+  assert.equal(isDeferrableImeDecorationTransaction(selectionTr, true), false);
   doc.destroy();
 });

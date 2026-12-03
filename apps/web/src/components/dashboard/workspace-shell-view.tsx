@@ -1203,7 +1203,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
   const timelineEditBridgeRef = useRef<{
     focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
-    openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+    openBlockEdit: (
+      blockId: string,
+      caret: LiveBlockCaretTarget,
+      initialBodyOverride?: string,
+      initialBaselineBody?: string,
+    ) => void;
     closeInlineDrafts: () => void;
   } | null>(null);
   const [inlineDraftActive, setInlineDraftActive] = useState(false);
@@ -1802,6 +1807,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     blockId,
                     { kind: "offset", offset: handoff.caretOffset },
                     handoff.unsyncedBody,
+                    handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
                   );
                 }
               }}
