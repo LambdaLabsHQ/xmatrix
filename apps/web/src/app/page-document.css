@@ -165,8 +165,8 @@
 .page-document ol { list-style: decimal; padding-left: 1.5em; }
 .page-document li + li { margin-top: 4px; }
 .page-document li > :is(ul, ol) { margin-top: 4px; }
-.page-document li.page-task { list-style: none; margin-left: -1.5em; display: flex; gap: 0.5em; align-items: flex-start; }
-.page-document li.page-task > input {
+:is(.page-document, .app-live-block-editor) li.page-task { list-style: none; margin-left: -1.5em; display: flex; gap: 0.5em; align-items: flex-start; }
+:is(.page-document, .app-live-block-editor) li.page-task > input {
   appearance: none;
   flex: none;
   margin-top: 0.3em;
@@ -178,25 +178,25 @@
   cursor: pointer;
 }
 /* A done task is ticked in ink and its words step back; they stay legible, with their chips, rather than struck. */
-.page-document li.page-task > input:checked {
+:is(.page-document, .app-live-block-editor) li.page-task > input:checked {
   border-color: var(--foreground);
   background-color: var(--foreground);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 /* The app's field and background resets reach every input with !important (globals.css); a task's box outranks
    them so it keeps its own paper box and ink tick. */
-html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.page-task.page-task.page-task.page-task > input {
+html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input {
   border-color: color-mix(in oklch, var(--foreground) 38%, transparent) !important;
   background-color: transparent !important;
   background-image: none !important;
 }
-html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.page-task.page-task.page-task.page-task > input:checked {
+html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, .app-live-block-editor.app-live-block-editor) li.page-task.page-task.page-task.page-task > input:checked {
   border-color: var(--foreground) !important;
   background-color: var(--foreground) !important;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
 }
-.page-document li.page-task > div { flex: 1; min-width: 0; }
-.page-document li.page-task[data-checked="true"] > div { color: var(--muted-foreground); }
+:is(.page-document, .app-live-block-editor) li.page-task > div { flex: 1; min-width: 0; }
+:is(.page-document, .app-live-block-editor) li.page-task[data-checked="true"] > div { color: var(--muted-foreground); }
 .page-document hr { border: none; border-top: 1px solid var(--border); margin: 1.5em 0; }
 .page-document img { max-width: 100%; border-radius: 6px; }
 /* An image or video pasted into the page (page-media.ts). */
@@ -253,7 +253,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.pa
 .page-document .page-table-scroll { max-width: 100%; overflow-x: auto; }
 .page-document .page-table-scroll > table { display: table; width: 100%; overflow: visible; }
 .page-document .page-table-scroll > table > :is(thead, tbody) { display: revert; }
-.page-document .selectedCell { background: color-mix(in oklab, var(--primary) 12%, transparent); }
+:is(.page-document, .app-live-block-editor) .selectedCell { background: color-mix(in oklab, var(--primary) 12%, transparent); }
 /* Typora markers: the line's own type, muted, so a heading's # is the heading's size. */
 .page-document .page-md-syntax {
   color: var(--muted-foreground);
@@ -688,7 +688,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .ProseMirror-yjs-cursor::after { content: ""; position: absolute; top: 0; bottom: 0; left: -5px; width: 10px; }
 
 /* A `page:<id>` or `channel:<id>` drawn as a chip: the id it stands for shows only where the caret is. */
-.page-document .page-reference-source { display: none; }
+:is(.page-document, .app-live-block-editor) .page-reference-source { display: none; }
 
 /* An `@` that called a live Instance: one chip, its face with whether it is free, its name, and the conversation it
    was called in, quieter than the name. */

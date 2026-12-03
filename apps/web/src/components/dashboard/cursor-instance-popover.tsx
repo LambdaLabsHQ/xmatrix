@@ -13,9 +13,11 @@ import { LIVE_DOING, LiveWorkControlsContext, workElapsed } from "./live-work-ma
 import { useRealtimeChannel } from "./realtime-channels";
 import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
+import { useOwnerHarnessAccount } from "./use-owner-harness-account";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { mergePersistedAndLiveSteps, workTallyLine } from "./work-activity-summary";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
+import { memberPresence } from "./workspace-shell-presence";
 
 export interface CursorInstanceDetails {
   readonly instanceId: string;
@@ -68,6 +70,13 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   const liveInstance = channelPresenceInstances(liveChannel?.presence).find(
     (inst) => inst.id === details.instanceId,
   );
+  const livePresence = liveChannel && liveInstance ? memberPresence(liveChannel, liveInstance.id) : undefined;
+  const registration = livePresence?.kind === "agent" ? livePresence.registration : undefined;
+  const account = useOwnerHarnessAccount({
+    machineId: liveInstance?.machineId ?? registration?.machineId,
+    harness: registration?.harness,
+    ownerUserId: registration?.ownerUserId,
+  });
   const rawProgress = useInstanceLiveProgress(details.instanceId);
   const movedOn = Boolean(
     details.persistedWork &&
@@ -141,7 +150,7 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
   const effort = liveInstance?.effort || details.effort;
   const gitBranch = liveInstance?.gitBranch || details.gitBranch;
   const goal = liveInstance?.goal?.objective || details.goal;
-  const metaPills = [machine, model, effort, gitBranch].filter(
+  const metaPills = [machine, account, model, effort, gitBranch].filter(
     (entry): entry is string => Boolean(entry && entry.trim()),
   );
   const canStop = Boolean(controls && details.instanceId);

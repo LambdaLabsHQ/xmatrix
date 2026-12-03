@@ -160,6 +160,7 @@ pub struct LoginStart {
 }
 
 /// Exit status 0 means signed in, unless `signed_in_regex` must also match.
+/// Capture group 1 of `account_regex` extracts the signed-in account label.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginStatus {
@@ -167,6 +168,8 @@ pub struct LoginStatus {
     pub args: Vec<String>,
     #[serde(default)]
     pub signed_in_regex: Option<String>,
+    #[serde(default)]
+    pub account_regex: Option<String>,
 }
 
 /// The harness's own official sign-in, driven by the daemon without a

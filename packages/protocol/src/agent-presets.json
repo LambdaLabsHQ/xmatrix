@@ -134,7 +134,8 @@
         "status": {
           "command": "claude",
           "args": ["auth", "status", "--json"],
-          "signedInRegex": "\"loggedIn\"\\s*:\\s*true"
+          "signedInRegex": "\"loggedIn\"\\s*:\\s*true",
+          "accountRegex": "\"email\"\\s*:\\s*\"([^\"]+)\""
         },
         "logout": {
           "command": "claude",
@@ -373,7 +374,8 @@
         "status": {
           "command": "cursor-agent",
           "args": ["status"],
-          "signedInRegex": "(?i)logged in"
+          "signedInRegex": "(?i)logged in",
+          "accountRegex": "(?i)logged in as\\s+(\\S+)"
         },
         "logout": {
           "command": "cursor-agent",
@@ -970,7 +972,8 @@
         "status": {
           "command": "kiro-cli",
           "args": ["whoami"],
-          "signedInRegex": "Logged in with"
+          "signedInRegex": "Logged in with",
+          "accountRegex": "(?i)(?:email|user|logged in with [^:\\n]+:)\\s*([^\\s,]+@[^\\s,]+)"
         },
         "logout": {
           "command": "kiro-cli",
@@ -1052,7 +1055,8 @@
         "status": {
           "command": "hermes",
           "args": ["auth", "status", "openai-codex"],
-          "signedInRegex": "(?m)^openai-codex: logged in"
+          "signedInRegex": "(?m)^openai-codex: logged in",
+          "accountRegex": "(?i)(?:email|account)[:\\s]+([^\\s,]+@[^\\s,]+)"
         },
         "logout": {
           "command": "hermes",
@@ -1193,7 +1197,8 @@
         "status": {
           "command": "qodercli",
           "args": ["status", "-o", "json"],
-          "signedInRegex": "\"logged_in\"\\s*:\\s*true"
+          "signedInRegex": "\"logged_in\"\\s*:\\s*true",
+          "accountRegex": "\"(?:email|username|account)\"\\s*:\\s*\"([^\"]+)\""
         }
       },
       "autoUpdate": {
@@ -1803,7 +1808,8 @@
         "urlRegex": "(https://jcode\\.sh/account\\?flow=\\S+)",
         "status": {
           "command": "jcode",
-          "args": ["account", "status"]
+          "args": ["account", "status"],
+          "accountRegex": "(?i)(?:email|account|logged in as)[:\\s]+([^\\s,]+@[^\\s,]+)"
         }
       },
       "autoUpdate": {

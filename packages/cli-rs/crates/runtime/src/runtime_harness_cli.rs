@@ -341,8 +341,8 @@ fn print_harness_inventory(inventory: &serde_json::Value, json: bool) -> error::
             .unwrap_or("unknown")
     );
     println!(
-        "{:<12} {:<18} {:<18} {:<10} PROBE",
-        "HARNESS", "INSTALLED VERSION", "LATEST", "AUTO"
+        "{:<12} {:<18} {:<18} {:<10} {:<10} ACCOUNT",
+        "HARNESS", "INSTALLED VERSION", "LATEST", "AUTO", "PROBE"
     );
     for item in items {
         let text = |key| item.get(key).and_then(|v| v.as_str()).unwrap_or("unknown");
@@ -351,13 +351,18 @@ fn print_harness_inventory(inventory: &serde_json::Value, json: bool) -> error::
         } else {
             text("version")
         };
+        let account = item
+            .get("loginAccount")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-");
         println!(
-            "{:<12} {:<18} {:<18} {:<10} {}",
+            "{:<12} {:<18} {:<18} {:<10} {:<10} {}",
             text("id"),
             version,
             text("latestVersion"),
             text("autoUpdate"),
-            text("probeStatus")
+            text("probeStatus"),
+            account
         );
     }
     Ok(())

@@ -20,6 +20,8 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { AgentIdentityLabels } from "./agent-identity-labels";
+import { ownerHarnessLoginAccount } from "./harness-login-account";
+import { useOwnerMachineDaemons } from "./use-owner-harness-account";
 import { agentInstancePendingModelSummary } from "./agent-instance-tag-edits";
 import { agentWorkAnchorMessageId } from "./agent-rail-helpers";
 import { AgentRuntimeNotice } from "./agent-runtime-notice";
@@ -134,6 +136,15 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   });
   const now = useNow(undefined, needsTick);
 
+  const hasOwnAgent = useMemo(
+    () => Boolean(currentUserId && agentItems.some((item) => {
+      const presence = memberPresence(channel, item.member);
+      return presence.kind === "agent" && presence.registration?.ownerUserId === currentUserId;
+    })),
+    [agentItems, channel, currentUserId],
+  );
+  const ownerDaemons = useOwnerMachineDaemons(hasOwnAgent, token, currentUserId);
+
   if (agentItems.length === 0 && pendingLaunches.length === 0) return null;
 
   return (
@@ -152,6 +163,9 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
           const owner = space?.members.find((member) => member.userId === registration?.ownerUserId);
           const ownerLabel = owner?.name || owner?.email || registration?.ownerUserId;
           const machineId = instance.machineId ?? registration?.machineId;
+          const accountLabel = registration?.ownerUserId === currentUserId
+            ? ownerHarnessLoginAccount(ownerDaemons.data, machineId, registration?.harness, currentUserId)
+            : undefined;
           const machineTarget = machineId ? { machineId, ownerUserId: registration?.ownerUserId } : undefined;
           const machineLabel = registrationMachineName(
             registrations,
@@ -217,6 +231,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               now={now}
               usageLimit={usageLimit}
               ownerLabel={ownerLabel}
+              accountLabel={accountLabel}
               machineLabel={machineLabel}
               machineBusy={machineBusy}
               machineTarget={machineTarget}
@@ -298,6 +313,7 @@ const RailAgentRow = memo(function RailAgentRow({
   now,
   usageLimit,
   ownerLabel,
+  accountLabel,
   machineLabel,
   machineBusy,
   machineTarget,
@@ -334,6 +350,7 @@ const RailAgentRow = memo(function RailAgentRow({
   now: number;
   usageLimit?: UsageLimitSummary;
   ownerLabel?: string;
+  accountLabel?: string;
   machineLabel: string;
   machineBusy?: ReturnType<typeof registrationMachineBusy>;
   machineTarget?: { machineId: string; ownerUserId?: string };
@@ -684,6 +701,7 @@ const RailAgentRow = memo(function RailAgentRow({
 
           <AgentIdentityLabels
             owner={ownerLabel}
+            account={accountLabel}
             machine={machineLabel}
             machineBusy={machineBusy}
             machineTarget={machineTarget}

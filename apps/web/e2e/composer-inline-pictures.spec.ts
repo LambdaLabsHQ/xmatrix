@@ -37,11 +37,15 @@ test("attaching pictures inserts inline references and sends attachments cleanly
   await page.keyboard.type("Before ");
   const input = page.locator('input[type="file"]').first();
   await input.setInputFiles([png("red.png", RED), png("blue.png", BLUE)]);
-  await expect(page.getByTestId("live-block-attachments")).toContainText("red.png");
-  await expect(page.getByTestId("live-block-attachments")).toContainText("blue.png");
+  await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(2);
+  await expect(composer.locator('img[alt="red.png"]')).toHaveAttribute("src", /^blob:/u);
+  await expect(composer.locator('img[alt="blue.png"]')).toHaveAttribute("src", /^blob:/u);
+  // True WYSIWYG: raw markdown image syntax must never leak into the visible prose, and images must not duplicate below.
+  await expect(composer).not.toContainText("attachment:");
+  await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await composer.press("ControlOrMeta+Enter");
   await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
-    body: expect.stringContaining("![red.png](attachment:"),
+    body: expect.stringContaining("![red.png](attachment:1)"),
     attachments: [expect.objectContaining({ name: "red.png" }), expect.objectContaining({ name: "blue.png" })],
   })]);
 });
@@ -138,11 +142,13 @@ test("pasting a clipboard image via DataTransfer.items (with empty files) upload
     Object.defineProperty(event, "clipboardData", { value: clipboardData });
     el.dispatchEvent(event);
   }, RED);
-  await expect(page.getByTestId("live-block-attachments")).toContainText("clipboard-shot.png");
-  await expect(page.getByTestId("live-block-attachments").locator("img")).toHaveCount(1);
+  await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(1);
+  await expect(composer.locator('img[alt="clipboard-shot.png"]')).toHaveAttribute("src", /^blob:/u);
+  await expect(composer).not.toContainText("attachment:");
+  await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await expect(page.getByTestId("live-block-send-button")).toHaveCount(0);
   await expect.poll(() => fixtureRequestBodies(page, "picture-send"), { timeout: 5_000 }).toEqual([expect.objectContaining({
-    body: expect.stringContaining("![clipboard-shot.png](attachment:"),
+    body: expect.stringContaining("![clipboard-shot.png](attachment:1)"),
     attachments: [expect.objectContaining({ name: "clipboard-shot.png" })],
   })]);
 });

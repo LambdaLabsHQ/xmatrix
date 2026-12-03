@@ -36,9 +36,11 @@ export type FleetMatrixCell = (
   | { kind: "agent"; state: ToolState; label: string; detail: string; working: number;
     /** A name the Space gave it, where that is not its program's. */
     name?: string;
+    /** The harness's signed-in account on the reader's own machine. */
+    account?: string;
     usage: readonly { key: string; label: string; percent: number; detail?: string }[] }
   /** Installed on the reader's own machine and not in this Space. */
-  | { kind: "off" }
+  | { kind: "off"; account?: string }
   /** Not installed on the reader's own machine. */
   | { kind: "absent" }
   /** Its machine cannot run it. */
@@ -105,6 +107,10 @@ export function FleetCellAgentReadout({ cell }: { cell: Extract<FleetMatrixCell,
         <ToolStateDot state={cell.state === "offline" ? "running" : cell.state} />
         <span className="min-w-0 truncate">{cell.label}</span>
       </span>
+      {cell.account && (
+        <span data-testid="fleet-cell-account" className="block w-full truncate text-[11px] leading-tight text-muted-foreground"
+          title={cell.account}>{cell.account}</span>
+      )}
       {meter.length > 0 && <MachineLoadGlanceBars glance={meter} testId="agent-usage-glance" fullWidth
         label={cell.usage.map((reading) => reading.detail).join(", ")} />}
     </>
@@ -336,17 +342,21 @@ function FleetMatrixCellView({ cell, harness, machine, id, selected, onSelect }:
   if (cell.kind === "off") {
     return (
       <button {...edits} data-testid="fleet-cell" data-state="off"
-        title={`${harness} is installed on ${machine} and off in this Space. Choose the cell to turn it on.`}
-        aria-label={`${harness} on ${machine}: off in this Space`}
+        title={`${harness} is installed on ${machine}${cell.account ? ` (${cell.account})` : ""} and off in this Space. Choose the cell to turn it on.`}
+        aria-label={`${harness} on ${machine}: off in this Space${cell.account ? `, ${cell.account}` : ""}`}
         className={cn(CELL, "text-muted-foreground/65 hover:bg-foreground/5 hover:text-foreground", selected && CHOSEN)}>
         <span className="flex items-center gap-1.5 text-[12.5px] leading-snug"><span className="size-2 shrink-0 rounded-full border border-current" aria-hidden="true" />Off</span>
+        {cell.account && (
+          <span data-testid="fleet-cell-account" className="block w-full truncate text-[11px] leading-tight text-muted-foreground/80"
+            title={cell.account}>{cell.account}</span>
+        )}
       </button>
     );
   }
   return (
     <button {...edits} data-testid="agent-row" data-state={cell.state}
-      title={`${cell.name ?? harness} on ${machine}: ${cell.detail}`}
-      aria-label={`${cell.name ?? harness} on ${machine}: ${cell.detail}`}
+      title={`${cell.name ?? harness} on ${machine}: ${cell.detail}${cell.account ? ` · ${cell.account}` : ""}`}
+      aria-label={`${cell.name ?? harness} on ${machine}: ${cell.detail}${cell.account ? `, ${cell.account}` : ""}`}
       className={cn(CELL, "hover:bg-foreground/5", selected && CHOSEN)}>
       {cell.name && <span className="block w-full truncate text-xs text-muted-foreground">{cell.name}</span>}
       <FleetCellAgentReadout cell={cell} />

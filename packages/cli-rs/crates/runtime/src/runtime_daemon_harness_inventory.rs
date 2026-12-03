@@ -36,6 +36,9 @@ pub(crate) struct InventoryItem {
     pub(crate) auto_update: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) login: Option<&'static str>,
+    /// The signed-in account label (e.g. email), visible only to this machine's owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) login_account: Option<String>,
     /// The harness's own words for why it cannot take work, when it said so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) login_detail: Option<String>,
@@ -212,12 +215,18 @@ pub(crate) async fn probe(preset: &AgentPreset, policy: &HarnessPolicy) -> Inven
         "unknown"
     });
     if item.installed {
-        item.login = crate::runtime_daemon_harness_login::inventory_state(preset).await;
+        let (login, login_account) =
+            crate::runtime_daemon_harness_login::inventory_login(preset).await;
+        item.login = login;
+        item.login_account = login_account;
         if item.login.is_none()
             && let Some((state, detail)) = readiness(&preset.id)
         {
             item.login = Some(state);
             item.login_detail = detail;
+            if state == "signed_out" {
+                item.login_account = None;
+            }
         }
     }
     item
@@ -321,6 +330,7 @@ async fn probe_launcher_release(preset: &AgentPreset) -> InventoryItem {
         latest_version: None,
         auto_update: None,
         login: None,
+        login_account: None,
         login_detail: None,
         quota_access: None,
         quota_sign_in: None,
