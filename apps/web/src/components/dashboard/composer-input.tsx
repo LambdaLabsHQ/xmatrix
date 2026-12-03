@@ -29,8 +29,6 @@ export type ComposerInputAuthorityProps = ComposerContextFields & {
   draftKey?: string;
   /** Picked channel and page references in the draft, highlighted as the chips they send as. */
   referenceRanges?: ReadonlyArray<{ start: number; end: number; text: string }>;
-  /** Whether a quote in the draft is of a message in this conversation (composer-blocks.ts). */
-  quoteIsHere?: (href: string) => boolean;
   /** A picture of the draft as the composer draws its attachment (composer-blocks.ts). */
   renderPicture?: (ref: string) => ReactNode;
   onSend: () => void;
@@ -117,7 +115,6 @@ function ComposerInputSurface({
   onInvocationSelect,
   onReferenceSelect,
   referenceRanges,
-  quoteIsHere,
   renderPicture,
   channel,
   space,
@@ -465,7 +462,6 @@ function ComposerInputSurface({
             )}
             mentionIndex={mentionIndex} busyInstances={busyInstances} currentUserIdentityId={user ? `user:${user.id}` : undefined}
             references={referenceRanges}
-            quoteIsHere={quoteIsHere}
             renderPicture={renderPicture}
             hint={stripEmptyPasteSentinel(fieldValue ?? draft).length === 0 ? placeholder : undefined}
             rotatingHint={stripEmptyPasteSentinel(fieldValue ?? draft).length === 0 && !placeholder ? rotatingHint : undefined} />

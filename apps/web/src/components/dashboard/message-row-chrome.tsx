@@ -1,22 +1,18 @@
 "use client";
 
-import { Fragment, useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { Fragment, useCallback, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
-import { AlertTriangle, ArrowRight, FileText, Hash, MessageSquare } from "lucide-react";
+import { AlertTriangle, ArrowRight, FileText, Hash } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
-import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
-import { clearSelectionWithin } from "@/lib/clear-selection-within";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AgentIdentityLabels } from "./agent-identity-labels";
 import { formatMessageClockTime, formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { ContentSkeleton } from "./content-skeleton";
-import { InlineRowPreview } from "./inline-row-preview";
 import { messageMachineIdentity, registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { messageLinkOriginLabel, messageLinkOriginTitle, type MessageLinkOrigin } from "./message-link-origin";
 import {
@@ -30,7 +26,6 @@ import {
   RICH_MESSAGE_PARAGRAPH_CLASS_NAME,
   TIMELINE_TOP_PADDING_CLASS_NAME,
 } from "./row-frames";
-import { foldedDiscussionBody, selectedMessagePassage, type MessagePassageSelection } from "./selection-discussion";
 import { StartupFailureProblem } from "./startup-failure-problem";
 import { BranchBadge, tagClass } from "./status-tag";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE } from "./timeline-send-rise";
@@ -39,48 +34,6 @@ import { attachmentSource, loadAttachmentBlob } from "./workspace-shell-helpers"
 import type { TimelineItem } from "./workspace-shell-message-model";
 import { formatFileSize, GoalStatusBadge, goalStatusBadgeLabel, MachineRunFailureNotice, StatusChipBadge } from "./workspace-shell-recovered";
 import { messageMarkdownComponents } from "./workspace-shell-rich-message";
-
-export function MessagePassageActions({ rootRef, onDiscuss }: {
-  rootRef: RefObject<HTMLDivElement | null>;
-  onDiscuss: (messageId: string, quote: string) => void;
-}) {
-  const [passage, setPassage] = useState<MessagePassageSelection | null>(null);
-  const shown = passage !== null;
-  useScopedEffect("visit", "message-passage-actions", (scope) => {
-    let frame = 0;
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const root = rootRef.current;
-        setPassage(root ? selectedMessagePassage(document.getSelection(), root) : null);
-      });
-    };
-    scope.defer(() => cancelAnimationFrame(frame));
-    scope.listen(document, "selectionchange", update);
-    if (!shown) return;
-    scope.listen(window, "scroll", update, { capture: true, passive: true });
-    scope.listen(window, "resize", update);
-  }, [rootRef, shown]);
-
-  if (!passage || typeof document === "undefined") return null;
-  const below = passage.rect.top < 56 || window.matchMedia("(pointer: coarse)").matches;
-  const discuss = () => {
-    clearSelectionWithin(rootRef.current);
-    onDiscuss(passage.messageId, passage.quote);
-  };
-  return createPortal(
-    <div className={cn("fixed z-50", !below && "-translate-y-full")}
-      style={{ left: Math.max(8, Math.min(passage.rect.left, window.innerWidth - 300)), top: below ? passage.rect.bottom + 6 : passage.rect.top - 6 }}>
-      <PaperPopover role="toolbar" aria-label="Selection" data-testid="message-selection-menu" className="flex items-center">
-        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={discuss}
-          className="flex items-center gap-1.5 whitespace-nowrap px-3 text-sm [&_svg]:size-4">
-          <MessageSquare /> Discuss in new channel
-        </button>
-      </PaperPopover>
-    </div>,
-    document.body,
-  );
-}
 
 export function TimelineHeightProbe({ deeper = 5 }: { deeper?: number }) {
   const probe = { [TIMELINE_HEIGHT_PROBE_ATTRIBUTE]: "" };
@@ -268,20 +221,6 @@ export function MarkdownAttachmentViewer({ attachment }: { attachment: ChannelAt
         )}
       </div>
     </div>
-  );
-}
-
-export function ReplyPreview({ reply, onJump }: { reply: TimelineItem["replyTo"] & object; onJump: (messageId: string, sequence?: number) => void }) {
-  return (
-    <a href={`#message:${encodeURIComponent(reply.messageId)}`} className="message-citation message-reply-citation relative mt-0.5 mb-2.5 block w-fit max-w-[min(36rem,100%)] rounded-[10px] bg-[var(--app-quote-tint)] py-2.5 pr-3.5 pb-[9px] pl-[50px] text-[14px] leading-5 text-foreground no-underline transition-colors duration-120 ease-out hover:bg-[color-mix(in_oklch,var(--app-quote-wood)_50%,var(--app-panel-paper,oklch(0.976_0.005_85)))]"
-      onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        onJump(reply.messageId, reply.sequence);
-      }}>
-      <span className="message-citation-text line-clamp-2 [overflow-wrap:anywhere]"><InlineRowPreview text={foldedDiscussionBody(reply.body) || "Attachment"} /></span>
-      <span className="message-citation-source mt-0.5 block truncate text-[12.5px] leading-[18px] text-muted-foreground">{reply.author}</span>
-    </a>
   );
 }
 

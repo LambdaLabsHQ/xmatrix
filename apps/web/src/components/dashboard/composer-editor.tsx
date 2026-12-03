@@ -90,14 +90,11 @@ export interface ComposerEditorProps {
   onPointerUp?: (event: PointerEvent, field: ComposerField) => void;
   onClick?: (field: ComposerField) => void;
   onPaste?: (event: ClipboardEvent, field: ComposerField) => void;
-  /** Whether a quote's link leads to a message of this conversation, which a quote of needs not name. */
-  quoteIsHere?: (href: string) => boolean;
   /** A picture of the draft as the composer draws its attachment: preview, upload, quality and removal. */
   renderPicture?: (ref: string) => ReactNode;
 }
 
 const NO_SPANS: readonly ComposerMentionSpan[] = [];
-const NEVER_HERE = () => false;
 const UNDO_GROUP_MS = 600;
 /** After compositionend, ProseMirror reads the composed text in on a short timer of its own. */
 const COMPOSITION_SETTLE_MS = 50;
@@ -159,8 +156,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
             "Mod-y": () => restore(history.redo(snapshot())),
             "Shift-Enter": splitBlock,
           }),
-          // Before the base keymap, so Backspace and Delete beside a quote take it whole.
-          composerBlocks(() => propsRef.current.quoteIsHere ?? NEVER_HERE, {
+          // Before the base keymap, so Backspace and Delete beside a picture row take the adjacent picture.
+          composerBlocks({
             add: (element, picture) => portals.add({ key: `picture\u0000${picture}\u0000${Math.random()}`, element, picture }),
             remove: (element) => portals.remove(element),
           }),
@@ -335,7 +332,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     drawnRef.current = propsRef.current;
     view.setProps({});
   }, [props.disabled, props.ariaLabel, props.className, props.mentionIndex, props.busyInstances, props.currentUserIdentityId,
-    props.references, props.quoteIsHere]);
+    props.references]);
 
   return <div ref={hostRef} className="composer-field-host relative min-w-0 flex-1">
     {portalEntries.map((entry) => createPortal(entry.face ? <MentionChipFace of={entry.face} />

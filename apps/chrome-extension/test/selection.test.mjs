@@ -318,16 +318,15 @@ test("shows the right-edge dock tab when the side panel closes on a page with an
   assert.equal(harness.frame().style.right, "0px");
   assert.equal(harness.frame().style.visibility, "visible");
 
-  // Side panel opens -> hides dock visually, waits for panel-release before releasing warm App, and switches selections to quote mode.
+  // Side panel opens -> hides dock visually, waits for panel-release before releasing warm App, and ignores text selections (no quote pill).
   harness.sendExtensionMessage({ type: "panel-state", open: true, hasThread: true });
   assert.equal(harness.frame().style.visibility, "hidden");
   harness.sendExtensionMessage({ type: "panel-release" });
   assert.equal(harness.lastPosted().xmatrixAsk, "release");
 
   await harness.select("quoted passage", { top: 200, bottom: 224, left: 160, width: 180, height: 24 });
-  const prepared = harness.lastPosted();
-  assert.equal(prepared.xmatrixAsk, "prepared");
-  assert.equal(prepared.mode, "quote");
+  assert.equal(harness.lastPosted().xmatrixAsk, "release");
+  assert.equal(harness.frame().style.visibility, "hidden");
 });
 
 test("mounts directly into right-edge dock when page already has a thread and panel is closed", async () => {

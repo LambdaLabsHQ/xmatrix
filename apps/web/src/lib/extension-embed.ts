@@ -133,46 +133,6 @@ export function subscribeEmbedSignOut(parent: string, onSignedOut: () => void): 
   return () => window.removeEventListener("message", onMessage);
 }
 
-/** What the person picked on the page they are reading, and where it goes. */
-export type EmbedPassage = {
-  /** The selected text; empty when they picked the whole page. */
-  text: string;
-  /** The page's title. */
-  label: string;
-  /** The page's address; only http(s). */
-  href: string;
-  /** Quote it in the open conversation, or start a new conversation with it. */
-  target: "current" | "new";
-  /** Whether to move keyboard focus into the composer (false when auto-popped on page text selection). */
-  focus?: boolean;
-  /** Selection on the page IS the quote (#2004): keep the composer clean and prepend the quote on send. */
-  implicit?: boolean;
-};
-
-/** Validates a passage message: bounded strings, a web address, a known target. */
-export function parseEmbedPassage(data: Record<string, unknown>): EmbedPassage | null {
-  const { text, label, href, target, focus, implicit } = data;
-  if (typeof text !== "string" || typeof label !== "string" || typeof href !== "string") return null;
-  if (target !== "current" && target !== "new") return null;
-  if (text.length > MAX_PASSAGE_CHARS || label.length > MAX_LABEL_CHARS || href.length > MAX_HREF_CHARS) return null;
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  if (!text.trim() && !label.trim()) return null;
-  return {
-    text,
-    label,
-    href: url.toString(),
-    target,
-    ...(focus === false ? { focus: false } : {}),
-    ...(implicit === true ? { implicit: true } : {}),
-  };
-}
-
 /** The framing extension's messages of one type, while the app is open in its side panel. */
 function subscribeParent(type: string, onData: (data: Record<string, unknown>) => void): () => void {
   const parent = extensionEmbedParent();
@@ -185,21 +145,10 @@ function subscribeParent(type: string, onData: (data: Record<string, unknown>) =
   return () => window.removeEventListener("message", onMessage);
 }
 
-/** Passages the extension hands over, while the app is open in its side panel. */
-export function subscribeEmbedPassages(onPassage: (passage: EmbedPassage) => void): () => void {
-  const stop = subscribeParent("passage", (data) => {
-    const passage = parseEmbedPassage(data);
-    if (passage) onPassage(passage);
-  });
-  // The extension waits for this before it sends a passage picked while the app was loading.
+/** Tells the framing extension that the embedded app is mounted and ready for commands. */
+export function announceEmbedReady(): void {
   const parent = extensionEmbedParent();
   if (parent) postToParent(parent, { type: "ready" });
-  return stop;
-}
-
-/** Clears a pending implicit page-selection quote when the inline card minimizes or selection clears. */
-export function subscribeEmbedClearPassage(onClear: () => void): () => void {
-  return subscribeParent("clear-passage", () => onClear());
 }
 
 /** A first message handed straight from the floating ask capsule to the embedded App for 0ms optimistic creation. */

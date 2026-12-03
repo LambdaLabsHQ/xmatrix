@@ -2,7 +2,7 @@ import { browserPageOf, crossChannelReplyRelay, type ChannelAttachment, type Cha
 
 /**
  * A Channel message as an Agent Instance reads it in a turn: the header naming its Channel, id,
- * parent, delivery time and sender, the message it replies to, then its body and attachments. The
+ * placement, delivery time and sender, then its body and attachments. The
  * Hub renders it for each recipient and sends it beside the message (`prompt` on a delivery frame),
  * so its wording changes with a Hub deploy. A runtime that read the attachments onto its machine
  * lists where they are after it; one that predates `prompt` renders the message itself.
@@ -32,7 +32,7 @@ export function browserPageLine(metadata: unknown): string | undefined {
   return `Viewing in Chrome: ${title} <${page.href}> (\`xmatrix browse\` reads this page from their browser)`;
 }
 
-export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTurnReader, deliveredAt: string): string {
+export function renderAgentTurnMessage(message: ChannelMessage, _reader: AgentTurnReader, deliveredAt: string): string {
   let body = redactDataUrls(message.body.trim());
   if (message.attachments?.length) {
     if (body) body += "\n\n";
@@ -55,17 +55,9 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
       (relayed.sourceMessageId
         ? ` (answer there in Channel ${relayed.sourceChannelId}, replying to messageId=${relayed.sourceMessageId})` : "")
     : message.from.originChannelId?.trim() ? ` via Channel ${message.from.originChannelId.trim()}` : "";
-  const reply = message.replyTo;
-  const toReader = reply?.from.kind === "agent" && (
-    (reader.agentId !== undefined && reply.from.identityId === reader.agentId) ||
-    (reader.instanceId !== undefined && reply.from.instanceId === reader.instanceId));
-  const replyContext = reply
-    ? `\nReply context: ${message.from.label} ${toReader ? "replied to your message" : "replied to"} ` +
-      `[${reply.from.label}] messageId=${reply.messageId} preview="${redactDataUrls(reply.bodyPreview.trim())}"\n`
-    : "";
   const editedByTag = message.editedAt && message.editedBy
     ? ` editedBy=${message.editedBy.label} [${message.editedBy.kind}]`
     : "";
   return `xMatrix channel ${message.channelId} ${ids} deliveredAt=${deliveredAt} from ${message.from.label} ` +
-    `[${relayed?.replierKind ?? message.from.kind}]${editedByTag}${where}:${replyContext}${body.trim()}`;
+    `[${relayed?.replierKind ?? message.from.kind}]${editedByTag}${where}:${body.trim()}`;
 }

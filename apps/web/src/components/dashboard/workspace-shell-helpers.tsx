@@ -689,7 +689,6 @@ export type MessageRowProps = {
     options?: { targetRevision?: number; expectedEntityVersion?: number },
   ) => Promise<void>;
   onUnsentAction: (message: TimelineItem, action: UnsentMessageAction) => void;
-  onReply: (message: TimelineItem) => void;
   onOpenThread: (message: TimelineItem) => void;
   onMentionSender: (message: TimelineItem) => void;
   onRebornSender: (message: TimelineItem) => void;
@@ -697,7 +696,6 @@ export type MessageRowProps = {
   onQuestionnaireAnswer: (message: TimelineItem, answer: QuestionnaireAnswer) => Promise<boolean>;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
   onOpenInternalAppLink: (href: string) => boolean;
-  onJumpToMessage: (messageId: string, sequence?: number) => void;
 };
 
 export function canMentionMessageSender(message: TimelineItem): boolean {

@@ -2,7 +2,7 @@
 
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, Pencil, Plus, Reply, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Copy, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -28,7 +28,6 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   copied,
   onClose,
   onCopy,
-  onReply,
   onWriteAtBlock,
   onRerunCommand,
   onReact,
@@ -40,7 +39,6 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   copied: boolean;
   onClose: () => void;
   onCopy: () => void;
-  onReply: () => void;
   onWriteAtBlock?: () => void;
   onRerunCommand?: () => void;
   onReact: (emoji: string) => void;
@@ -117,9 +115,6 @@ export const BlockContextMenu = memo(function BlockContextMenu({
             <RotateCcw /> Modify and re-run
           </button>
         )}
-        <button type="button" role="menuitem" className={ITEM_CLASS_NAME} onClick={run(onReply)}>
-          <Reply /> Reply
-        </button>
         <button type="button" role="menuitem" className={ITEM_CLASS_NAME} onClick={run(onCopy)}>
           {copied ? <Check /> : <Copy />} {copied ? "Copied" : "Copy"}
         </button>

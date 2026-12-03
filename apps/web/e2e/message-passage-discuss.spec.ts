@@ -1,28 +1,10 @@
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
+import { fixtureJson } from "./in-page-api-fixtures";
 import { draftValue, expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
-
-/**
- * Selects a message's text from the first occurrence of `start` to the end of
- * that text node, until the selection menu shows: a row the list re-renders
- * while it settles drops a selection made in it.
- */
-async function selectFrom(text: Locator, start: string) {
-  await expect(async () => {
-    await selectOnce(text, start);
-    await expect(text.page().getByTestId("message-selection-menu")).toBeVisible({ timeout: 1000 });
-  }).toPass();
-}
-
-/** The composer's text with the box around it, for a screenshot. */
-async function around(element: Locator) {
-  const box = (await element.boundingBox())!;
-  return { x: box.x - 48, y: box.y - 16, width: box.width + 120, height: box.height + 32 };
-}
 
 async function selectOnce(text: Locator, start: string) {
   await text.evaluate((body, start) => {
@@ -40,116 +22,94 @@ async function selectOnce(text: Locator, start: string) {
   }, start);
 }
 
-// A message shows each passage it quotes as its own slip where it was put, in order among what was written.
-test("a message quoting several passages shows each as a slip in place", async ({ page }) => {
-  const href = "https://xmatrix.sh/app/s/channels/c#message:m1";
-  const message = { messageId: "m-quoting", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER,
-    body: `先看这句：\n> 第一段引文\n\n— [claude:1 in #other](${href})\n\n中间的话\n> 第二段引文\n\n— [codex in #other](${href})\n\n最后的话` };
-  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
-  const body = page.locator("[data-message-body='m-quoting']");
-  await expect(body.locator(".message-citation")).toHaveCount(2);
-  const order = await body.locator(".rich-message > *").allInnerTexts();
-  expect(order.map((value) => value.trim().split("\n")[0])).toEqual(["先看这句：", "第一段引文", "中间的话", "第二段引文", "最后的话"]);
-  await expect(body).not.toContainText("—");
-  await body.screenshot({ path: test.info().outputPath("message-quotes.png") });
-});
-
-// Selecting a passage of a message starts a conversation about it, as a selected passage of a page does.
-test("selecting a passage of a message starts a conversation holding it, linked to the same pages", async ({ page }) => {
-  const message = { messageId: "m-relay", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER,
-    body: "The relay stalls when the queue fills. Retries back off too slowly." };
-  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
-  await fixtureChannelCreate(page, "conversation-create", { ...E2E_CHANNEL, name: "“Retries back off too slowly.”" });
-  await fixtureJson(page, "source-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=channel-general$/u, {
-    links: [{ linkId: "l1", conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "status", source: "edit",
-      createdAt: E2E_NOW, lastSeenAt: E2E_NOW, anchor: null, resolvedAt: null }] });
-  await fixtureJson(page, "link-create", /\/api\/xmatrix\/spaces\/[^/]+\/page-links$/u, { link: {} }, { method: "POST" });
-
-  const text = page.locator("[data-message-body='m-relay']");
-  await expect(text).toContainText("Retries back off");
-  // Virtuoso keeps a row hidden briefly after it measures it; hidden text selects as nothing.
-  await expect(text).toBeVisible();
-  // Select the second sentence of the message.
-  await selectFrom(text, "Retries");
-  const menu = page.getByTestId("message-selection-menu");
-  await expect(menu.getByRole("button", { name: "Quote" })).toHaveCount(0);
-  await expect(menu.getByRole("button", { name: "Discuss in new channel" })).toBeVisible();
-  await page.screenshot({ path: test.info().outputPath("message-selection-menu.png") });
-  await menu.getByRole("button", { name: "Discuss in new channel" }).click();
-
-  await expect.poll(() => fixtureRequestBodies(page, "conversation-create")).toEqual([expect.objectContaining({
-    spaceId: E2E_SPACE.id, name: "“Retries back off too slowly.”", mode: "open",
-    // Named by the passage only until its first message says something (#870).
-    metadata: { createdBy: "web", fromChannelId: E2E_CHANNEL.id, fromMessageId: "m-relay", autoName: true },
-  })]);
-  const createdId = new RegExp(`^${CREATED_CHANNEL_ID}$`, "u");
-  await expect.poll(() => fixtureRequestBodies(page, "link-create")).toEqual([
-    { conversationId: expect.stringMatching(createdId), pageId: "p-relay", blockId: "status", source: "manual" }]);
-  await expect(page).toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
-  const composer = page.locator('[data-live-block-editor="insert"]').first();
-  // Its draft opens holding the passage as its first block, to write after.
-  await expectDraft(composer, /^> Retries back off too slowly\.\n\n— \[E2E Tester in #general\]\([^)]+#message:m-relay\)\n\n$/u);
-  await expect(composer.locator("blockquote")).toContainText("Retries back off too slowly.");
-  await expect(composer).toContainText("E2E Tester in #general");
-  await page.screenshot({ path: test.info().outputPath("composer-quote-elsewhere.png"),
-    clip: await around(composer) });
-  await expect(composer).toBeFocused();
-  await expect(menu).toBeHidden();
-  await page.screenshot({ path: test.info().outputPath("message-passage-conversation.png") });
-});
-
-test("a selection across two messages offers nothing", async ({ page }) => {
-  const messages = ["First message here.", "Second message here."].map((body, index) => ({
-    messageId: `m-${index}`, channelId: E2E_CHANNEL.id, sequence: index + 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body }));
+// Live doc replaces quoting/citations everywhere in channel timelines:
+// selecting text never opens a quote/discuss menu, historical citation markdown renders as plain Markdown,
+// and messages carrying replyTo metadata (AI replies, connector receipts, human replies) never render yellow quote cards.
+test("channel messages never show selection menus, citation slips, or reply quote cards", async ({ page }) => {
+  const href = `https://xmatrix.sh/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}#message:m-orig`;
+  const messages = [
+    {
+      messageId: "m-orig",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body: "The relay stalls when the queue fills. Retries back off too slowly.",
+    },
+    {
+      messageId: "m-reply-ai",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      sentAt: E2E_NOW,
+      from: {
+        kind: "agent",
+        label: "codex:1",
+        name: "codex:1",
+        identityId: "agent:codex",
+        agentId: "codex",
+        userId: "e2e-user",
+        email: "",
+        instanceId: "inst-1",
+      },
+      body: "Fixed directly in place.",
+      replyToMessageId: "m-orig",
+      replyTo: {
+        messageId: "m-orig",
+        from: E2E_USER_SENDER,
+        bodyPreview: "The relay stalls when the queue fills.",
+        sentAt: E2E_NOW,
+        sequence: 1,
+      },
+    },
+    {
+      messageId: "m-connector-receipt",
+      channelId: E2E_CHANNEL.id,
+      sequence: 3,
+      sentAt: E2E_NOW,
+      from: {
+        kind: "app",
+        label: "Gmail",
+        name: "Gmail",
+        identityId: "app:gmail",
+        userId: "e2e-user",
+        email: "",
+        avatarUrl: "/app-connectors/gmail.svg",
+      },
+      body: "Gmail read: completed.",
+      metadata: { xmatrixProvenance: "system_fact" },
+      replyToMessageId: "m-orig",
+      replyTo: {
+        messageId: "m-orig",
+        from: E2E_USER_SENDER,
+        bodyPreview: "The relay stalls when the queue fills.",
+        sentAt: E2E_NOW,
+        sequence: 1,
+      },
+    },
+    {
+      messageId: "m-legacy-markdown-quote",
+      channelId: E2E_CHANNEL.id,
+      sequence: 4,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body: `> 历史引文内容\n\n— [claude:1 in #general](${href})\n\n后续正文。`,
+    },
+  ];
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, messages);
-  await expect(page.locator("[data-message-body='m-1']")).toContainText("Second");
-  await expect(page.locator("[data-message-body='m-1']")).toBeVisible();
-  await page.evaluate(() => {
-    const range = document.createRange();
-    range.setStart(document.querySelector("[data-message-body='m-0']")!, 0);
-    range.setEnd(document.querySelector("[data-message-body='m-1']")!, 1);
-    document.getSelection()!.removeAllRanges();
-    document.getSelection()!.addRange(range);
-  });
+
+  const origBody = page.locator("[data-message-body='m-orig']");
+  await expect(origBody).toBeVisible();
+  await selectOnce(origBody, "Retries");
   await page.waitForTimeout(200);
   await expect(page.getByTestId("message-selection-menu")).toHaveCount(0);
-});
 
-// A passage quoted from another conversation shows as one paper slip: the words, then where they came from, which links back.
-test("a passage quoted from elsewhere shows as one slip with its source inside it", async ({ page }) => {
-  const message = { messageId: "m-quoted", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER,
-    body: "> 我们的成本几乎都花在\"在线\"上\n\n— [claude:1 in #xMatrix 免费与付费模式重新设计](https://xmatrix.sh/app/s/channels/c#message:m1)\n\n那就先把在线成本拆开看。" };
-  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
-  const body = page.locator("[data-message-body='m-quoted']");
-  const citation = body.locator(".message-citation");
-  await expect(citation.locator("blockquote")).toHaveText("我们的成本几乎都花在\"在线\"上");
-  await expect(citation.getByRole("link", { name: "claude:1 in #xMatrix 免费与付费模式重新设计" }))
-    .toHaveAttribute("href", "https://xmatrix.sh/app/s/channels/c#message:m1");
-  await expect(body).not.toContainText("—");
-  await expect(body).toContainText("那就先把在线成本拆开看。");
-  await body.screenshot({ path: test.info().outputPath("message-citation-elsewhere.png") });
-});
-
-// A passage quoted from this conversation is its own reference: the slip alone opens its message with the words marked.
-test("a passage quoted from this conversation opens its message with the words marked", async ({ page }) => {
-  const original = { messageId: "m-cost", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER,
-    body: "先说结论。我们的成本几乎都花在\"在线\"上，存储和流量都很便宜。" };
-  // Written on another host than the one reading it, as a quote made on xmatrix.sh is read on beta or the desktop app.
-  const quoting = { messageId: "m-quoted", channelId: E2E_CHANNEL.id, sequence: 2, sentAt: E2E_NOW, from: E2E_USER_SENDER,
-    body: `> 我们的成本几乎都花在"在线"上\n\n— [E2E Tester in #general](https://xmatrix.sh/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}#message:m-cost)\n\n那就先把在线成本拆开看。` };
-  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [original, quoting]);
-  const body = page.locator("[data-message-body='m-quoted']");
-  const citation = body.getByRole("button", { name: "我们的成本几乎都花在\"在线\"上" });
-  await expect(citation).toBeVisible();
-  await expect(body).not.toContainText("#general");
-  await expect(body).not.toContainText("E2E Tester");
-  await body.screenshot({ path: test.info().outputPath("message-citation-here.png") });
-  await citation.click();
-  await expect(page.locator(".message-jump-highlight [data-message-body='m-cost']")).toBeVisible();
-  await expect.poll(() => page.evaluate(() => CSS.highlights.get("cited-passage")?.values().next().value?.toString()))
-    .toBe("我们的成本几乎都花在\"在线\"上");
-  await page.mouse.move(0, 0);
-  await page.locator(".message-jump-highlight").screenshot({ path: test.info().outputPath("message-citation-landed.png") });
+  // Neither AI replies, connector receipts, nor legacy quote-shaped Markdown render yellow citation cards.
+  await expect(page.locator(".message-reply-citation")).toHaveCount(0);
+  await expect(page.locator(".message-citation")).toHaveCount(0);
+  await expect(page.locator("[data-message-body='m-reply-ai']")).toContainText("Fixed directly in place.");
+  await expect(page.locator("#message\\:m-connector-receipt")).toContainText("Gmail");
+  await expect(page.locator("[data-message-body='m-legacy-markdown-quote'] blockquote")).toContainText("历史引文内容");
+  await expect(page.locator("[data-message-body='m-legacy-markdown-quote']")).toContainText("后续正文。");
 });
 
 // A dismissed draft in one channel must never replay into another channel when the composer remounts
@@ -211,33 +171,24 @@ test("a dismissed draft never replays across channels after composer remount or 
   await expectDraft(page.locator('[data-live-block-editor="insert"]').first(), /^\u200B?$/u);
 });
 
-test("Chinese IME composition commits cleanly right after Discuss in new channel", async ({ page }) => {
+test("Chinese IME composition commits cleanly in the live document editor", async ({ page }) => {
   const message = {
     messageId: "m-ime",
     channelId: E2E_CHANNEL.id,
     sequence: 1,
     sentAt: E2E_NOW,
     from: E2E_USER_SENDER,
-    body: "The relay stalls when the queue fills. Retries back off too slowly.",
+    body: "The relay stalls when the queue fills.",
   };
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
-  await fixtureChannelCreate(page, "conversation-create", { ...E2E_CHANNEL, name: "“Retries back off too slowly.”" });
-  await fixtureJson(page, "source-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?conversationId=channel-general$/u, { links: [] });
-  await fixtureJson(page, "link-create", /\/api\/xmatrix\/spaces\/[^/]+\/page-links$/u, { link: {} }, { method: "POST" });
 
-  const text = page.locator("[data-message-body='m-ime']");
-  await expect(text).toBeVisible();
+  await expect(page.locator("[data-message-body='m-ime']")).toBeVisible();
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
+  const editor = page.locator('[data-live-block-editor="insert"]').first();
+  await editor.click();
+  await expect(editor).toBeFocused();
+
   const cdp = await page.context().newCDPSession(page);
-  await expect(async () => {
-    await selectOnce(text, "Retries");
-    await page.getByTestId("message-selection-menu").getByRole("button", { name: "Discuss in new channel", exact: true }).click({ timeout: 1000 });
-  }).toPass();
-
-  await expect(page).toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
-  const discussComposer = page.locator('[data-live-block-editor="insert"]').first();
-  await expect(discussComposer.locator("blockquote")).toHaveCount(1);
-  await expect(discussComposer).toBeFocused();
-
   await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
   await cdp.send("Input.dispatchKeyEvent", {
     type: "rawKeyDown",
@@ -249,6 +200,5 @@ test("Chinese IME composition commits cleanly right after Discuss in new channel
   await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
   await cdp.send("Input.insertText", { text: "你好" });
 
-  await expect(discussComposer.locator("blockquote")).toHaveCount(1);
-  await expect.poll(() => draftValue(discussComposer)).toMatch(/\n\n你好$/u);
+  await expect.poll(() => draftValue(editor)).toMatch(/你好$/u);
 });

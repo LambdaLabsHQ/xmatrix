@@ -91,7 +91,6 @@ import { BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
-import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passageRange, takeOpenedPassage } from "./cited-passage";
 import { PendingLaunchDecisionLine } from "./composer-launch-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
@@ -169,13 +168,11 @@ import {
   EmptyConversation,
   LinkOriginTag,
   MarkdownAttachmentViewer,
-  MessagePassageActions,
   MessageReactions,
   MessageTimelineSkeleton,
   MessageTimestamp,
   NamedAgentIdentityLabels,
   NamedMachineRunFailureNotice,
-  ReplyPreview,
   RetaggedHeaderTags,
   TimelineHeightProbe,
 } from "./message-row-chrome";
@@ -412,10 +409,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   onRecall,
   onUndoBlock,
   onUnsentAction,
-  onReply,
   writeTargetMessageId,
   onOpenThread,
-  onDiscussPassage,
   onMentionSender,
   onRebornSender,
   reborningSenderKeys,
@@ -463,10 +458,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   onComposeMention?: (mention: string) => void;
   onOpenHumanProfile: (userId: string) => void;
   currentUserIdentityId: string;
-  onDiscussPassage?: (message: TimelineItem, quote: string) => void;
   writeTargetMessageId?: string | null;
   reborningSenderKeys: ReadonlySet<string>;
   onOpenPage: PageReferenceScope["onOpenPage"];
+  onJumpToMessage: (messageId: string, sequence?: number) => void;
   onMessageExposed: (channelId: string, sequence: number) => void;
   highlightMessageId?: string;
   threadRootMessage?: TimelineItem;
@@ -492,8 +487,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   } | null>;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
-  "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
-  "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink" | "onJumpToMessage"
+  "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
+  "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink"
 >) {
   const channel = useChannelForComposer(catalogChannel);
   const [visibleInvocationScope, setVisibleInvocationScope] = useState<{ channelId: string; ids: string[] } | null>(null);
@@ -688,7 +683,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
     anchorBlockId: string;
     placement: DocumentInlinePlacement;
-    replyTarget?: TimelineItem | null;
     initialBody?: string;
     showPlacementToggle?: boolean;
     draftId: string;
@@ -729,7 +723,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openLiveInsert = useStableCallback((options: {
     anchorBlockId: string;
     placement: DocumentInlinePlacement;
-    replyTarget?: TimelineItem | null;
     initialBody?: string;
     showPlacementToggle?: boolean;
   }) => {
@@ -739,7 +732,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveLiveInsert({
       anchorBlockId: options.anchorBlockId,
       placement: options.placement,
-      ...(options.replyTarget !== undefined ? { replyTarget: options.replyTarget } : {}),
       ...(options.initialBody !== undefined ? { initialBody: options.initialBody } : {}),
       ...(options.showPlacementToggle ? { showPlacementToggle: true } : {}),
       draftId: `insert:${channel.id}:${options.placement}:${options.anchorBlockId}:${seed}`,
@@ -748,7 +740,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
   const closeLiveInsert = useStableCallback(() => setActiveLiveInsert(null));
   const commitActiveInsert = useStableCallback(async (
-    insert: { placement: DocumentInlinePlacement; replyTarget?: TimelineItem | null },
+    insert: { placement: DocumentInlinePlacement },
     anchorId: string,
     body: string,
     meta: LiveBlockCommitMeta,
@@ -756,7 +748,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     (await composeContext?.commitInlineBlock?.({
       body,
       ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
-      ...(insert.replyTarget ? { replyTarget: insert.replyTarget } : {}),
       selections: meta.selections,
       attachments: meta.attachments,
       ...(meta.reason === "pause" || meta.reason === "keepup" ? { silentPending: true } : {}),
@@ -791,13 +782,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (onUndoBlock) await onUndoBlock(message, options);
   });
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
-  const stableOnReply = useStableCallback((message: TimelineItem) => {
-    if (desktopDocumentFlow && isJoined && message.messageId) {
-      openLiveInsert({ anchorBlockId: message.messageId, placement: "under", replyTarget: message });
-      return;
-    }
-    onReply(message);
-  });
   const stableOnOpenThread = useStableCallback(onOpenThread);
   const stableOnMentionSender = useStableCallback(onMentionSender);
   const stableOnRebornSender = useStableCallback(onRebornSender);
@@ -811,21 +795,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnScrollGesture = useStableCallback(onScrollGesture);
   const stableOnNearTop = useStableCallback(onNearTop);
   const stableOnJumpCanLand = useStableCallback(() => onJumpCanLand?.());
-
-  const citingConversation = useMemo(
-    () => (channel ? { channel, openMessage: (messageId: string) => stableOnJumpToMessage(messageId) } : null),
-    [channel, stableOnJumpToMessage],
-  );
-
-  useScopedEffect("visit", "timeline-passage-highlight", (scope) => {
-    if (!highlightMessageId || typeof Highlight === "undefined") return;
-    const quote = takeOpenedPassage(highlightMessageId);
-    const body = quote ? timelineScrollRef.current?.querySelector(`[${MESSAGE_BODY_ATTRIBUTE}="${CSS.escape(highlightMessageId)}"]`) : null;
-    const range = body && quote ? passageRange(body, quote) : null;
-    if (!range) return;
-    CSS.highlights.set(PASSAGE_HIGHLIGHT, new Highlight(range));
-    scope.defer(() => { CSS.highlights.delete(PASSAGE_HIGHLIGHT); });
-  }, [highlightMessageId, timelineScrollRef]);
 
   const timelineVirtuosoRef = useRef<VirtuosoHandle | null>(null);
   const [timelineScrollRoot, setTimelineScrollRootElement] = useState<HTMLDivElement | null>(null);
@@ -1013,7 +982,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     effectiveWorkingCursors,
   } = useMemo(() => {
     const baseRows = buildConversationRows(
-      timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
+      timeline.filter((m) => {
+        const repliedId = m.replyToMessageId ?? m.replyTo?.messageId;
+        return !(onboardingStageOf(m.metadata) === "connect-agents" && repliedId && asksByMessage.has(repliedId));
+      }),
     );
     const foldedRows = inPageMargin
       ? baseRows
@@ -1188,7 +1160,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     jumpScrollTargetRef.current = null;
     jumpStartRef.current = null;
     arrivalsRef.current = { at: new Map() };
-    clearOpenedPassage();
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
   }, [channel?.id, readingAnchor]);
@@ -1353,16 +1324,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     currentUserIdentityId, token, mediaStore, isJoined,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
     onUndoBlock: onUndoBlock ? stableOnUndoBlock : undefined,
-    onUnsentAction: stableOnUnsentAction, onReply: stableOnReply, onOpenThread: stableOnOpenThread,
+    onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
     onMentionSender: stableOnMentionSender, onRebornSender: stableOnRebornSender,
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
     onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
-    onJumpToMessage: stableOnJumpToMessage,
   }), [
     retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
-    stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnReply, stableOnOpenThread,
+    stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
-    stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
+    stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
   ]);
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
@@ -1807,14 +1777,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             )}
           >
             <div className={MESSAGE_COLUMN_CLASS_NAME}>
-              {activeLiveInsert.replyTarget && (
-                <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span aria-hidden="true">↳</span>
-                  <span className="truncate">
-                    Replying to {activeLiveInsert.replyTarget.author}
-                  </span>
-                </div>
-              )}
               {activeLiveInsert.showPlacementToggle && (
                 <div className="mb-1 flex items-center gap-1 text-[11px] text-muted-foreground" role="group" aria-label="Block placement">
                   <button
@@ -2440,7 +2402,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     <PageReferenceScopeProvider scope={pageReferenceScope}>
       <AnsweredQuestionnairesProvider timeline={timeline}>
         <MentionReadChannelScopeProvider scope={mentionReadScope}>
-          <CitingConversationContext.Provider value={citingConversation}>
             <CursorMotionScopeProvider scopeKey={channel?.id ?? null}>
             <div
               data-timeline-frame
@@ -2562,13 +2523,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                     components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
                   />
                 )}
-                {onDiscussPassage && (
-                  <MessagePassageActions rootRef={timelineScrollRef}
-                    onDiscuss={(messageId, quote) => {
-                      const message = timeline.find((i) => i.messageId === messageId);
-                      if (message) onDiscussPassage(message, quote);
-                    }} />
-                )}
               </div>
               {!inPageMargin && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
                 <nav
@@ -2618,7 +2572,6 @@ export const MessageTimeline = memo(function MessageTimeline({
               )}
             </div>
             </CursorMotionScopeProvider>
-          </CitingConversationContext.Provider>
         </MentionReadChannelScopeProvider>
       </AnsweredQuestionnairesProvider>
     </PageReferenceScopeProvider>
@@ -2754,7 +2707,6 @@ const MessageRow = memo(function MessageRow({
   onRecall,
   onUndoBlock,
   onUnsentAction,
-  onReply,
   onOpenThread,
   onMentionSender,
   onRebornSender,
@@ -2763,7 +2715,6 @@ const MessageRow = memo(function MessageRow({
   onOpenAgentTrace,
   onOpenHumanProfile,
   onOpenInternalAppLink,
-  onJumpToMessage,
 }: {
   message: TimelineItem;
   agentLaunches: readonly SerializedAgentLaunch[];
@@ -3934,7 +3885,7 @@ const MessageRow = memo(function MessageRow({
       {contextMenu && !recalled && !isOutboundPending && !workActivity && (
         <BlockContextMenu point={contextMenu} copied={copied} onClose={closeContextMenu}
           provenance={blockMeta}
-          onCopy={() => void copyMessage()} onReply={() => onReply(message)}
+          onCopy={() => void copyMessage()}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
@@ -3962,7 +3913,6 @@ const MessageRow = memo(function MessageRow({
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
           <div className="relative" {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}>
-            {message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
             <LiveBlockEditor
               key={`${message.messageId}:${liveEditSeed}`}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
@@ -4039,7 +3989,6 @@ const MessageRow = memo(function MessageRow({
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >
-            {message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
             {presentedBody}
             {!recalled && !editing && !isOutboundPending && goalCommand && (
               <GoalCommandReceiptBar

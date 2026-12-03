@@ -8,15 +8,14 @@ import {
   draftShouldClearReplyOnRecall,
 } from "@xmatrix/core-mbt";
 import {
-  discussionHead, discussionHeadsIn, sameValue,
-  type AgentInvocationSelection, type ChannelAttachment, type DiscussionSource,
+  sameValue,
+  type AgentInvocationSelection, type ChannelAttachment,
 } from "@xmatrix/protocol";
 import { insertHandoffIntoDraft } from "./auto-launch-completion";
 import {
   selectComposerInvocation, selectComposerReference, updateComposerInvocationDraft,
   type ComposerInvocationBinding, type ComposerInvocationDraft, type ComposerReferenceBinding,
 } from "./composer-invocation-bindings";
-import { putBlockInDraft } from "./inline-attachments";
 import type { DiscussionQuote } from "./selection-discussion";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -41,7 +40,6 @@ export type ComposerDraft = {
   readonly replyTarget: TimelineItem | null;
   readonly writeTargetMode: "reply" | "under" | null;
   readonly discussionQuote: Readonly<DiscussionQuote> | null;
-  readonly implicitWebQuote: Readonly<DiscussionQuote> | null;
 };
 
 export type DraftBook = { readonly accountId: AccountId | null; readonly drafts: ReadonlyMap<ChannelKey, ComposerDraft> };
@@ -51,13 +49,13 @@ const EMPTY_ATTACHMENTS: readonly ChannelAttachment[] = Object.freeze([]);
 const EMPTY_ALIASES: Readonly<Record<string, string>> = Object.freeze({});
 const EMPTY_DRAFT: ComposerDraft = Object.freeze({
   text: "", cursor: 0, workspaceTarget: null, attachments: EMPTY_ATTACHMENTS,
-  pictureAliases: EMPTY_ALIASES, replyTarget: null, writeTargetMode: null, discussionQuote: null, implicitWebQuote: null,
+  pictureAliases: EMPTY_ALIASES, replyTarget: null, writeTargetMode: null, discussionQuote: null,
 });
 
 export const emptyDraft = (): ComposerDraft => EMPTY_DRAFT;
 export const isDraftEmpty = (d: ComposerDraft): boolean =>
   !d.text.length && d.workspaceTarget === null && !d.attachments.length && !Object.keys(d.pictureAliases).length &&
-  d.replyTarget === null && d.writeTargetMode === null && d.discussionQuote === null && d.implicitWebQuote === null;
+  d.replyTarget === null && d.writeTargetMode === null && d.discussionQuote === null;
 
 const copyObj = <T>(v: T): T => (v && typeof v === "object" ? ({ ...(v as Record<string, unknown>) } as T) : v);
 const freezeObj = <T>(v: T): T => (v && typeof v === "object" && !Object.isFrozen(v) ? Object.freeze(copyObj(v)) : v);
@@ -80,7 +78,6 @@ export function normalizeDraft(draft: ComposerDraft): ComposerDraft {
     replyTarget: draft.replyTarget ? freezeObj(draft.replyTarget) : null,
     writeTargetMode: draftNormalizeWriteTargetMode(Boolean(draft.replyTarget), draft.writeTargetMode),
     discussionQuote: draft.discussionQuote ? freezeObj(draft.discussionQuote) : null,
-    implicitWebQuote: draft.implicitWebQuote ? freezeObj(draft.implicitWebQuote) : null,
   });
 }
 
@@ -90,7 +87,6 @@ const detachDraft = (d: ComposerDraft): ComposerDraft => ({
   replyTarget: d.replyTarget ? copyObj(d.replyTarget) : null,
   writeTargetMode: d.replyTarget ? (d.writeTargetMode ?? null) : null,
   discussionQuote: d.discussionQuote ? { ...d.discussionQuote } : null,
-  implicitWebQuote: d.implicitWebQuote ? { ...d.implicitWebQuote } : null,
 });
 
 export const emptyDraftBook = (account: AccountId | null = null): DraftBook =>
@@ -117,12 +113,6 @@ export const hasAnyDraftAttachments = (book: DraftBook): boolean =>
 
 // --- Pure text-block insertion primitives ---
 
-export function insertQuoteIntoDraft(draft: string, cursor: number, quote: string, source: DiscussionSource): { value: string; cursor: number } {
-  let caret = Math.max(0, Math.min(cursor, draft.length));
-  for (const head of discussionHeadsIn(draft)) if (caret >= head.start && caret < head.end) caret = head.end;
-  return putBlockInDraft(draft, caret, discussionHead(quote, source).split("\n").slice(0, -1), (lineAbove) => /^(?:>|— \[)/u.test(lineAbove));
-}
-
 export function insertMentionIntoDraft(draft: string, cursor: number, mention: string): { value: string; cursor: number } {
   const target = mention.trim().replace(/^[@＠]/u, "");
   if (!target) return { value: draft, cursor };
@@ -147,8 +137,6 @@ export const applyHistoryEntry = (draft: ComposerDraft, body: string, bindings: 
 
 const applyInserted = (draft: ComposerDraft, next: { value: string; cursor: number }): ComposerDraft =>
   normalizeDraft({ ...draft, text: next.value, cursor: next.cursor, workspaceTarget: null });
-export const insertQuote = (draft: ComposerDraft, quote: string, source: DiscussionSource): ComposerDraft =>
-  applyInserted(draft, insertQuoteIntoDraft(draft.text, draft.cursor, quote, source));
 export const insertMention = (draft: ComposerDraft, mention: string): ComposerDraft =>
   applyInserted(draft, insertMentionIntoDraft(draft.text, draft.cursor, mention));
 export const insertHandoff = (draft: ComposerDraft, source: string): ComposerDraft =>
@@ -170,14 +158,6 @@ export const reconcileRecalled = (draft: ComposerDraft, messageId: string): Comp
     ? normalizeDraft({ ...draft, replyTarget: null, writeTargetMode: null })
     : draft;
 
-export function clearAllImplicitWebQuotes(book: DraftBook): DraftBook {
-  let next = book;
-  for (const [key, draft] of book.drafts) {
-    if (draft.implicitWebQuote !== null) next = overChannel(next, key, (d) => patchDraft(d, { implicitWebQuote: null }));
-  }
-  return next;
-}
-
 /** Conservation split on send: partitions `draft` into `{ sent, remaining }` without dropping mid-send edits. */
 export function splitDraftForSend(draft: ComposerDraft, snapshot?: SendCommitSnapshot) {
   const hasSnapshot = snapshot?.text !== undefined;
@@ -196,7 +176,7 @@ export function splitDraftForSend(draft: ComposerDraft, snapshot?: SendCommitSna
   const remainingAttachments = sentIds ? Object.freeze(draft.attachments.filter((a) => !sentIds.has(a.id))) : EMPTY_ATTACHMENTS;
   const sent = Object.freeze({
     text: snapshot?.text ?? draft.text, attachments: sentAttachments, workspaceTarget: draft.workspaceTarget,
-    replyTarget: draft.replyTarget, discussionQuote: draft.discussionQuote, implicitWebQuote: draft.implicitWebQuote,
+    replyTarget: draft.replyTarget, discussionQuote: draft.discussionQuote,
   });
   const remaining = !remainingText.length && !remainingAttachments.length ? EMPTY_DRAFT : normalizeDraft({
     ...EMPTY_DRAFT, text: remainingText, cursor: remainingCursor, invocationDraft: draft.invocationDraft,

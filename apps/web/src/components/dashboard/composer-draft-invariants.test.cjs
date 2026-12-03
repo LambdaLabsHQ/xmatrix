@@ -2,8 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { discussionHead, discussionHeadsIn, withoutDiscussionHeads } = require("@xmatrix/protocol");
-const { insertQuoteIntoDraft } = require("./composer-blocks.ts");
+const { discussionHead, discussionHeadsIn } = require("@xmatrix/protocol");
 const { selectComposerReference, updateComposerInvocationDraft } = require("./composer-invocation-bindings.ts");
 const {
   accountId,
@@ -24,47 +23,6 @@ const {
    small world rather than by example, so a change that breaks one names the shortest draft that shows it. */
 
 const head = (quote, label, href) => discussionHead(quote, { label, href });
-const headKey = (found) => `${found.quote}\u0000${found.label}\u0000${found.href}`;
-const written = (draft) => withoutDiscussionHeads(draft).replace(/[\s​]+/gu, "");
-
-function everyDraft() {
-  const parts = ["hello", "hello\n", "\n", "x\ny", "> typed", "​", head("one", "A", "https://a.example/1"),
-    head("two\nlines", "B", "https://b.example/2")];
-  const drafts = new Set([""]);
-  for (const a of parts) {
-    drafts.add(a);
-    for (const b of parts) {
-      drafts.add(a + b);
-      for (const c of parts) drafts.add(a + b + c);
-    }
-  }
-  // A quote at the very end of a draft, with no line after its source.
-  const ending = Array.from(drafts).filter((draft) => draft.endsWith(")\n\n"));
-  for (const draft of ending) drafts.add(draft.slice(0, -2)).add(draft.slice(0, -1));
-  return [...drafts];
-}
-
-test("a quote put anywhere in a draft keeps every quote and every word the draft held", () => {
-  let cases = 0;
-  for (const draft of everyDraft()) {
-    const before = discussionHeadsIn(draft).map(headKey);
-    for (let cursor = 0; cursor <= draft.length; cursor += 1) {
-      cases += 1;
-      const next = insertQuoteIntoDraft(draft, cursor, "new", { label: "N", href: "https://n.example/9" });
-      const after = discussionHeadsIn(next.value).map(headKey);
-      const where = `draft ${JSON.stringify(draft)} caret ${cursor} gave ${JSON.stringify(next.value)}`;
-      assert.deepEqual([...after].sort(), [...before, headKey({ quote: "new", label: "N", href: "https://n.example/9" })].sort(),
-        `quotes changed: ${where}`);
-      assert.equal(written(next.value), written(draft), `words changed: ${where}`);
-      assert.ok(next.cursor >= 0 && next.cursor <= next.value.length, `caret out of the draft: ${where}`);
-      // The caret is at the start of a line, and never part way into a quote (it may stand before the next one).
-      assert.ok(next.cursor === 0 || next.value[next.cursor - 1] === "\n", `caret mid-line: ${where}`);
-      assert.ok(!discussionHeadsIn(next.value).some((found) => next.cursor > found.start && next.cursor < found.end - 1),
-        `caret left among a quote's lines: ${where}`);
-    }
-  }
-  assert.ok(cases > 15_000);
-});
 
 test("a quote's head reads back as the passage, the label and the link it was made from", () => {
   const quotes = ["a", "a b", " a", "a\nb", "a\n\nb", "> a", "a\n", "\na", "— [x](y)", "a\r\nb", ">", "a\n>\nb"];

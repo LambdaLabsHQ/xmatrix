@@ -170,8 +170,8 @@ fn format_incoming_channel_message_delivered_at(
         reply_to_message_id,
         after_message_id,
         parent_message_id,
-        reply_to,
-        reply_to_current_agent,
+        reply_to: _reply_to,
+        reply_to_current_agent: _reply_to_current_agent,
         from,
         metadata,
         body,
@@ -220,26 +220,9 @@ fn format_incoming_channel_message_delivered_at(
     let delivery_context = delivered_at
         .map(|value| format!(" deliveredAt={value}"))
         .unwrap_or_default();
-    let reply_context = reply_to
-        .map(|reply| {
-            let relation = if reply_to_current_agent {
-                "replied to your message"
-            } else {
-                "replied to"
-            };
-            format!(
-                "\nReply context: {} {} [{}] messageId={} preview=\"{}\"\n",
-                from.label,
-                relation,
-                reply.from.label,
-                reply.message_id,
-                redact_data_urls(reply.body_preview.trim())
-            )
-        })
-        .unwrap_or_default();
 
     format!(
-        "xMatrix channel {}{}{} from {} [{}]{}:{}{}",
+        "xMatrix channel {}{}{} from {} [{}]{}:{}",
         channel_label,
         message_context,
         delivery_context,
@@ -252,7 +235,6 @@ fn format_incoming_channel_message_delivered_at(
             .as_ref()
             .map(protocol::CrossChannelReplySource::header_context)
             .unwrap_or_else(|| linked_sender_context(from)),
-        reply_context,
         rendered_body.trim(),
     )
 }

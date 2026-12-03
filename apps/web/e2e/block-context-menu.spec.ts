@@ -93,8 +93,9 @@ test("right-click opens provenance and actions at the pointer without moving tex
   await expect(menu).toHaveCount(0);
 
   await text.click({ button: "right" });
-  await menu.getByRole("menuitem", { name: "Reply" }).click();
-  await expect(page.getByText("Replying to Daniel")).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Reply" })).toHaveCount(0);
+  await menu.getByRole("menuitem", { name: "Write here" }).click();
+  await expect(page.getByText("Replying to Daniel")).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Write under block" })).toBeVisible();
 });
 

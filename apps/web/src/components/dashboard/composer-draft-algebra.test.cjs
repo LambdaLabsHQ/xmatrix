@@ -2,7 +2,6 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { discussionHeadsIn, withoutDiscussionHeads } = require("@xmatrix/protocol");
 const {
   accountId,
   aliasPicture,
@@ -16,7 +15,6 @@ const {
   encodeDraftBook,
   insertHandoff,
   insertMention,
-  insertQuote,
   mergeHydratedDraftBook,
   normalizeDraft,
   overChannel,
@@ -204,22 +202,13 @@ test("Law 4: splitDraftForSend / commitSent conserves every typed character and 
   assert.equal(remaining.text, "totally rewritten");
 });
 
-test("Law 5 & Law 7: insertQuote / insertMention / insertHandoff preserve content and keep all bindings consistent", () => {
-  const source = { label: "Alice in #general", href: "https://x.example/1" };
+test("Law 5 & Law 7: insertMention / insertHandoff preserve content and keep all bindings consistent", () => {
   const base = selectReference(emptyDraft(), "look at #docs", {
     start: 8,
     end: 13,
     text: "#docs",
     reference: "channel:docs",
   });
-
-  const quoted = insertQuote(patchDraft(base, { cursor: 4 }), "quoted passage", source);
-  assert.equal(discussionHeadsIn(quoted.text).length, 1);
-  assert.equal(withoutDiscussionHeads(quoted.text).replace(/\s+/gu, ""), "lookat#docs");
-  assert.equal(quoted.workspaceTarget, null);
-  for (const b of quoted.invocationDraft?.bindings ?? []) {
-    assert.equal(quoted.text.slice(b.start, b.end), b.text);
-  }
 
   const mentioned = insertMention(patchDraft(base, { cursor: base.text.length }), "claude");
   assert.equal(mentioned.text, "look at #docs @claude ");
@@ -260,7 +249,6 @@ test("Law 8: createDraftBook constructs an account's DraftBook exclusively from 
   let bookA = emptyDraftBook(acctA);
   bookA = overChannel(bookA, channelKey("c-1"), (d) =>
     patchDraft(editText(d, "secret A"), {
-      implicitWebQuote: { text: "q", label: "L", href: "https://a.example", anchored: false },
       discussionQuote: { text: "dq", label: "DL", href: "https://a.example/d", anchored: false },
     }),
   );
@@ -271,7 +259,6 @@ test("Law 8: createDraftBook constructs an account's DraftBook exclusively from 
   assert.equal(bookB.drafts.size, 0);
   assert.equal(readChannel(bookB, channelKey("c-1")).text, "");
   assert.equal(readChannel(bookB, channelKey("c-1")).discussionQuote, null);
-  assert.equal(readChannel(bookB, channelKey("c-1")).implicitWebQuote, null);
 
   const restoredA = createDraftBook(acctA, storage);
   assert.equal(readChannel(restoredA, channelKey("c-1")).text, "secret A");
