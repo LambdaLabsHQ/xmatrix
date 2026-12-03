@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, History as HistoryIcon, Plus, SquareArrowOutUpRight } from "lucide-react";
 import type { ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { cn } from "@/lib/utils";
 import { channelTitle } from "./channel-links";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
@@ -141,6 +142,15 @@ export function CompanionHeader({
       </div>
 
       <div className="relative flex shrink-0 items-center gap-0.5">
+        {showConversationTitle && channel && (
+          <CodexVoiceControl
+            variant="compact"
+            spaceId={channel.spaceId}
+            containerKind="channel"
+            containerId={channel.id}
+            containerTitle={title}
+          />
+        )}
         {companion.recent.length > 0 && (
           <button
             type="button"

@@ -73,12 +73,34 @@ export class PostgresHumanPort implements HumanSocketBackend {
     if (typeof result.hasMore !== "boolean") {
       throw new Error("PostgreSQL returned invalid channel history coverage");
     }
+    const rawContentAuthority = result.contentAuthority;
+    const contentAuthority =
+      rawContentAuthority &&
+      typeof rawContentAuthority === "object" &&
+      !Array.isArray(rawContentAuthority) &&
+      (rawContentAuthority as { protocolVersion?: unknown }).protocolVersion === 1 &&
+      typeof (rawContentAuthority as { contentRevision?: unknown }).contentRevision === "number" &&
+      Number.isSafeInteger((rawContentAuthority as { contentRevision: number }).contentRevision) &&
+      (rawContentAuthority as { contentRevision: number }).contentRevision >= 0
+        ? {
+            protocolVersion: 1,
+            contentRevision: (rawContentAuthority as { contentRevision: number }).contentRevision,
+          }
+        : undefined;
+    const historyHeadSequence =
+      typeof result.historyHeadSequence === "number" &&
+      Number.isSafeInteger(result.historyHeadSequence) &&
+      result.historyHeadSequence >= 0
+        ? result.historyHeadSequence
+        : undefined;
     return {
       type: "channel_history",
       requestId: message.requestId,
       channelId: message.channelId,
       messages,
       hasMore: result.hasMore,
+      ...(contentAuthority ? { contentAuthority } : {}),
+      ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
     };
   }
 

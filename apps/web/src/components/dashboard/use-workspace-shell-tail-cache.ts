@@ -494,20 +494,24 @@ export function useWorkspaceShellTailCache(deps: {
     return () => window.clearTimeout(timer);
   }, [channels, hasAuthoritativeCatalog]);
 
-  // Admission: every fresh Hub catalog re-judges both directions — loaded
-  // candidates may open, and previously admitted channels still made of disk
-  // bytes must close (and durably purge) when the catalog's content watermark
-  // moves past what the cached window had applied.
+  // Admission: every authenticated channel row re-judges both directions — loaded
+  // candidates may open as soon as their channel arrives (including a resolved
+  // direct-route channel before the full catalog loads), and previously admitted
+  // channels still made of disk bytes must close (and durably purge) when the
+  // catalog's content watermark moves past what the cached window had applied.
+  // Candidates for channels absent from the current `channels` array (other
+  // Spaces or later catalog pages) are kept intact rather than deleted.
   useEffect(() => {
     const store = productTailCacheStoreRef.current;
     const userId = productTailCacheUserIdRef.current;
-    if (!store || !userId || channels.length === 0 || !hasAuthoritativeCatalog) return;
+    if (!store || !userId || channels.length === 0) return;
     for (const [channelId, stamp] of Array.from(productTailCacheHydratedStampsRef.current)) {
       const channel = channels.find((candidate) => candidate.id === channelId);
       const revision = channel ? channelCatalogContentRevision(channel) : undefined;
       if (
-        !channel ||
-        (revision !== undefined && revision !== stamp.appliedContentRevision)
+        channel &&
+        revision !== undefined &&
+        revision !== stamp.appliedContentRevision
       ) {
         clearChannelHistory(channelId);
       }
@@ -515,11 +519,7 @@ export function useWorkspaceShellTailCache(deps: {
     let hydrated = false;
     for (const [channelId, entry] of Array.from(productTailCacheCandidatesRef.current)) {
       const channel = channels.find((candidate) => candidate.id === channelId);
-      if (!channel) {
-        productTailCacheCandidatesRef.current.delete(channelId);
-        void store.delete(channelId);
-        continue;
-      }
+      if (!channel) continue;
       const admission = decideProductTailCacheAdmission(
         entry,
         {
@@ -589,7 +589,6 @@ export function useWorkspaceShellTailCache(deps: {
     channels,
     channelsRef,
     clearChannelHistory,
-    hasAuthoritativeCatalog,
     historyBook,
     historyChannelIdRef,
     productTailCacheAdmissionInput,

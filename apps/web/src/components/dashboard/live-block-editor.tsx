@@ -67,6 +67,13 @@ import {
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
 import {
+  buildCaretPopoverStyle,
+  computeCaretPopoverPosition,
+  readCaretViewportRect,
+  subscribeViewportReposition,
+  type CaretRect,
+} from "./live-block-completion-position";
+import {
   applyLiveBlockTransaction,
   detectActiveMentionQuery,
   editableMarkdownOf,
@@ -439,10 +446,51 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [draftText, setDraftText] = useState(() => props.initialBody);
   const [mentionQuery, setMentionQuery] = useState<ActiveMentionQuery | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [caretRect, setCaretRect] = useState<CaretRect | null>(null);
   const [attachedFiles, setAttachedFiles] = useState<ChannelAttachment[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
+
+  const syncCaretRect = () => {
+    const next = readCaretViewportRect(viewRef.current, hostRef.current);
+    setCaretRect((prev) => {
+      if (!next && !prev) return prev;
+      if (
+        next &&
+        prev &&
+        Math.abs(next.left - prev.left) < 0.5 &&
+        Math.abs(next.top - prev.top) < 0.5 &&
+        Math.abs(next.bottom - prev.bottom) < 0.5
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  };
+  const syncCaretRectRef = useRef(syncCaretRect);
+  syncCaretRectRef.current = syncCaretRect;
+
+  const caretPopoverPos = useMemo(
+    () => (
+      caretRect && typeof window !== "undefined"
+        ? computeCaretPopoverPosition(caretRect, { width: window.innerWidth, height: window.innerHeight })
+        : null
+    ),
+    [caretRect],
+  );
+  const fallbackMentionPopoverPos = useMemo(
+    () => (
+      caretRect && typeof window !== "undefined"
+        ? computeCaretPopoverPosition(
+            caretRect,
+            { width: window.innerWidth, height: window.innerHeight },
+            { preferredWidth: 256, maxHeight: 224 },
+          )
+        : null
+    ),
+    [caretRect],
+  );
 
   const mentionOpenRef = useRef(false);
   const mentionQueryRef = useRef<ActiveMentionQuery | null>(null);
@@ -527,7 +575,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     },
     onEditHarnessProfile: props.completion?.onEditHarnessProfile,
     fieldRef,
-    panelPlacement: "below",
+    panelPlacement: caretPopoverPos?.placement ?? "below",
   });
   const completionRef = useRef(completion);
   completionRef.current = completion;
@@ -545,6 +593,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   mentionOpenRef.current = Boolean(!completionEnabled && mentionQuery && filteredMentions.length > 0);
   mentionQueryRef.current = mentionQuery;
   mentionIndexRef.current = mentionIndex;
+  const anyCompletionPopoverOpen = Boolean(
+    (completionEnabled && completion.isCompletionOpen) ||
+    (!completionEnabled && mentionQuery && filteredMentions.length > 0),
+  );
+
+  useLayoutEffect(() => {
+    if (!anyCompletionPopoverOpen) return;
+    syncCaretRectRef.current();
+    return subscribeViewportReposition(() => syncCaretRectRef.current());
+  }, [anyCompletionPopoverOpen, draftText]);
 
   const applyMentionRef = useRef<(candidate: InlineMentionCandidate) => void>(() => {});
 
@@ -853,6 +911,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const updateMentionMenu = () => {
       if (propsRef.current.completion?.enabled) {
         if (fieldRef.current) completionRef.current.syncCursor(fieldRef.current);
+        syncCaretRectRef.current();
         return;
       }
       const { selection, doc } = view.state;
@@ -862,7 +921,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       const found = detectActiveMentionQuery(doc, selection.from);
       setMentionQuery(found);
-      if (found) setMentionIndex(0);
+      if (found) {
+        setMentionIndex(0);
+        syncCaretRectRef.current();
+      }
     };
 
     const restoreSnapshot = (snap: DocSnapshot | undefined): boolean => {
@@ -1562,52 +1624,72 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           {commitError}
         </div>
       )}
-      {completionEnabled && completion.isCompletionOpen && (
-        <div
-          ref={menuRef}
-          className="absolute left-0 top-full z-40 mt-1.5 w-full max-w-[30rem]"
-          data-testid="live-block-mention-menu"
-          data-live-block-completion-popover="true"
-        >
-          <PaperPopover className="overflow-hidden">
-            {completion.renderOverlays()}
-          </PaperPopover>
-        </div>
-      )}
-      {!completionEnabled && mentionQuery && filteredMentions.length > 0 && (
-        <div ref={menuRef} className="absolute left-0 top-full z-40 mt-1 w-64" data-testid="live-block-mention-menu">
-          <PaperPopover className="max-h-56 overflow-y-auto p-1">
-            {filteredMentions.map((candidate, index) => (
-              <button
-                key={`${candidate.kind}:${candidate.id}`}
-                type="button"
-                data-mention-candidate={candidate.token}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  applyMentionRef.current(candidate);
-                }}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                  index === mentionIndex ? "bg-muted text-foreground" : "text-foreground/85 hover:bg-muted/60",
-                )}
-              >
-                <Face
-                  of={candidate.face}
-                  size="xs"
-                  shape="circle"
-                  showKindBadge={false}
-                  glass={false}
-                  className="size-5! shrink-0 rounded-full"
-                />
-                <span className="truncate font-medium">@{candidate.label}</span>
-                {candidate.detail && (
-                  <span className="ml-auto truncate text-[11px] text-muted-foreground">{candidate.detail}</span>
-                )}
-              </button>
-            ))}
-          </PaperPopover>
-        </div>
-      )}
+      {completionEnabled && completion.isCompletionOpen && (() => {
+        const popover = (
+          <div
+            ref={menuRef}
+            className={caretPopoverPos ? "z-50" : "absolute left-0 top-full z-40 mt-1.5 w-[min(22rem,100%)]"}
+            style={caretPopoverPos ? buildCaretPopoverStyle(caretPopoverPos) : undefined}
+            data-testid="live-block-mention-menu"
+            data-live-block-completion-popover="true"
+            data-completion-placement={caretPopoverPos?.placement ?? "below"}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <PaperPopover className="overflow-hidden">
+              {completion.renderOverlays()}
+            </PaperPopover>
+          </div>
+        );
+        return caretPopoverPos && typeof document !== "undefined"
+          ? createPortal(popover, document.body)
+          : popover;
+      })()}
+      {!completionEnabled && mentionQuery && filteredMentions.length > 0 && (() => {
+        const popover = (
+          <div
+            ref={menuRef}
+            className={fallbackMentionPopoverPos ? "z-50" : "absolute left-0 top-full z-40 mt-1 w-64"}
+            style={fallbackMentionPopoverPos ? buildCaretPopoverStyle(fallbackMentionPopoverPos) : undefined}
+            data-testid="live-block-mention-menu"
+            data-completion-placement={fallbackMentionPopoverPos?.placement ?? "below"}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <PaperPopover className="max-h-56 overflow-y-auto p-1">
+              {filteredMentions.map((candidate, index) => (
+                <button
+                  key={`${candidate.kind}:${candidate.id}`}
+                  type="button"
+                  data-mention-candidate={candidate.token}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    applyMentionRef.current(candidate);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                    index === mentionIndex ? "bg-muted text-foreground" : "text-foreground/85 hover:bg-muted/60",
+                  )}
+                >
+                  <Face
+                    of={candidate.face}
+                    size="xs"
+                    shape="circle"
+                    showKindBadge={false}
+                    glass={false}
+                    className="size-5! shrink-0 rounded-full"
+                  />
+                  <span className="truncate font-medium">@{candidate.label}</span>
+                  {candidate.detail && (
+                    <span className="ml-auto truncate text-[11px] text-muted-foreground">{candidate.detail}</span>
+                  )}
+                </button>
+              ))}
+            </PaperPopover>
+          </div>
+        );
+        return fallbackMentionPopoverPos && typeof document !== "undefined"
+          ? createPortal(popover, document.body)
+          : popover;
+      })()}
     </div>
   );
 }

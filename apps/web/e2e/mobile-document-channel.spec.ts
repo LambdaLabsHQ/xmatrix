@@ -464,3 +464,113 @@ test("mobile 390x844 fits all 6 block actions without clipping, uses English awa
   }
   await page.screenshot({ path: testInfo.outputPath("mobile-390-after-actions-and-single-edited.png") });
 });
+
+test("mobile live voice entry: visible in mobile channel and page top bar with viewport-clamped popover", async ({ page }) => {
+  const space = workingAgentsSpace(1, "online", { focusedInstances: 1 });
+  const history = channelHistory(4, "voice", (row) => `Voice test block ${row}`);
+  const samplePage = {
+    pageId: "p-voice-mobile",
+    parentPageId: null,
+    title: "Mobile Voice Spec",
+    position: "a0",
+    accessMode: "open",
+    headRevision: 1,
+    agentSuggestOnly: false,
+    canEdit: true,
+    updatedAt: "2026-12-03T00:00:00.000Z",
+  };
+
+  await openWorkingAgentsSpace(page, space, history, "Voice test block 4", {
+    fixtures: async () => {
+      await fixtureJson(
+        page,
+        "codex-voice-status-unavailable",
+        /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/status$/u,
+        {
+          available: false,
+          reason: "no_online_machine",
+          message: "No online machine with Codex signed in.",
+        },
+      );
+      await fixtureJson(page, "mobile-voice-page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, {
+        pages: [samplePage],
+      });
+      await fixtureJson(page, "mobile-voice-page-live", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-mobile\/live$/u, {
+        protocol: "xmatrix-page-v2.ticket",
+        socketPath: "/ws/pages/space-personal/p-voice-mobile",
+        canEdit: true,
+        headRevision: 1,
+      });
+      await fixtureJson(
+        page,
+        "mobile-voice-page-doc",
+        /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-mobile$/u,
+        {
+          page: {
+            ...samplePage,
+            body: "# Mobile Voice Spec\n\nLive voice works from the mobile top bar.\n",
+            revisionInfo: { revision: 1, kind: "edit", authors: [], conversationIds: [], createdAt: samplePage.updatedAt },
+          },
+        },
+      );
+      await fixtureJson(page, "mobile-voice-page-awareness", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-mobile\/awareness(?:\?.*)?$/u, {
+        pageId: samplePage.pageId,
+        headRevision: 1,
+        blocks: [],
+      });
+      await fixtureJson(page, "mobile-voice-page-read", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-voice-mobile\/read$/u, {
+        revision: 1,
+      });
+    },
+  });
+
+  // 1. Mobile channel top bar mounts exactly one Codex Voice button (no hidden duplicate in ChannelHeader).
+  const channelVoiceButtons = page.getByTestId("codex-voice-button");
+  await expect(channelVoiceButtons).toHaveCount(1);
+  const channelVoiceButton = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
+  await expect(channelVoiceButton).toBeVisible();
+
+  // Tapping while unavailable opens a portaled dialog clamped inside the 390px viewport with normal button sizing.
+  await channelVoiceButton.tap();
+  const unavailableDialog = page.getByTestId("codex-voice-unavailable");
+  await expect(unavailableDialog).toBeVisible();
+  await expect(unavailableDialog).toContainText("No online machine with Codex signed in.");
+
+  const dialogMetrics = await unavailableDialog.evaluate((dialog) => {
+    const rect = dialog.getBoundingClientRect();
+    const closeBtn = Array.from(dialog.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === "Close");
+    const closeRect = closeBtn?.getBoundingClientRect();
+    return {
+      inTopbar: Boolean(dialog.closest(".app-topbar")),
+      left: rect.left,
+      right: rect.right,
+      viewportWidth: window.innerWidth,
+      closeWidth: closeRect?.width ?? 0,
+    };
+  });
+  expect(dialogMetrics.inTopbar).toBe(false);
+  expect(dialogMetrics.left).toBeGreaterThanOrEqual(8);
+  expect(dialogMetrics.right).toBeLessThanOrEqual(dialogMetrics.viewportWidth - 8);
+  expect(dialogMetrics.closeWidth).toBeGreaterThan(40);
+
+  await unavailableDialog.getByRole("button", { name: "Close" }).tap();
+  await expect(unavailableDialog).toHaveCount(0);
+
+  // 2. When a Codex machine is available, tapping mobile Pages shows a single voice button pinned in the top bar.
+  await fixtureJson(
+    page,
+    "codex-voice-status-available",
+    /\/api\/xmatrix\/spaces\/[^/]+\/voice\/codex\/status$/u,
+    {
+      available: true,
+      machineId: "machine-studio",
+      machineName: "Mac Studio",
+    },
+  );
+  await page.goto(`/app/personal-sspaceperso/pages?page=${samplePage.pageId}`);
+  await expect(page.getByTestId("pages-view")).toBeVisible();
+  await expect(page.getByTestId("codex-voice-button")).toHaveCount(1);
+  const pageVoiceButton = page.locator(".app-mobile-channel-detail-bar [data-testid='codex-voice-button']");
+  await expect(pageVoiceButton).toBeVisible();
+  await expect(pageVoiceButton).toHaveAttribute("aria-label", "Start live Codex Voice (Mac Studio)");
+});
