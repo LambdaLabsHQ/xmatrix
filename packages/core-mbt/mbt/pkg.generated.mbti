@@ -24,6 +24,14 @@ pub fn block_resolve_one_level_parent(Bool, Bool) -> OneLevelPlacementPlan
 
 pub fn block_resolve_reply_intent(Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn block_session_external_edit_plan(Bool, Int64, Int64, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn block_session_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn block_session_post_commit_dirty(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn block_session_should_refill_after_wait(Bool, Bool, Bool, Bool) -> Bool
+
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
 pub fn compat_compare_core(Int64, Int64, Int64, Int64, Int64, Int64) -> Int32
@@ -50,6 +58,28 @@ pub fn draft_plan_send_split(Int32, Int32, Bool, Int32, Bool) -> DraftSendSplitP
 
 pub fn draft_should_clear_reply_on_recall(Bool, Bool) -> Bool
 
+pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
+
+pub fn gh_pr_ci_should_alert(Bool, Bool) -> Bool
+
+pub fn gh_pr_effective_pending_count(Int32, Int32) -> Int32
+
+pub fn gh_pr_effective_review_state(Int32, Int32, Int32, Int32) -> Int32
+
+pub fn gh_pr_is_settled(Int32) -> Bool
+
+pub fn gh_pr_next_state_ci_running(Int32) -> Int32
+
+pub fn gh_pr_next_state_ci_settled(Int32, Bool) -> Int32
+
+pub fn gh_pr_next_state_closed(Int32, Bool) -> Int32
+
+pub fn gh_workflow_group_state(Int32, Int32, Int32, Int32) -> Int32
+
+pub fn gh_workflow_is_terminal(Int32, Bool) -> Bool
+
+pub fn gh_workflow_should_alert(Bool, Bool) -> Bool
+
 pub fn history_can_apply_edit(Bool, Bool, Int64, Bool, Int64) -> Bool
 
 pub fn history_merge_recall_winner(Bool, Bool) -> Int32
@@ -57,6 +87,12 @@ pub fn history_merge_recall_winner(Bool, Bool) -> Int32
 pub fn history_plan_compaction(Int32, Bool, Int32, Bool) -> HistoryCompactionPlan
 
 pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
+
+pub fn launch_network_freshness_ppm(Int64, Int64, Int64) -> Int64
+
+pub fn launch_pareto_dominates(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Bool
+
+pub fn launch_tier_compare(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn live_draft_effective_expiry(Int64, Bool, Int64, Int64) -> Int64
 
@@ -67,6 +103,10 @@ pub fn live_draft_valid_anchors(Bool, Bool, Bool, Bool) -> Bool
 pub fn live_draft_valid_offsets(Int32, Int32, Bool, Int32, Bool, Int32) -> Bool
 
 pub fn live_draft_valid_timestamps(Bool, Int64, Bool, Int64, Bool, Int64) -> Bool
+
+pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
+
+pub fn mention_read_state(Bool, Int32, Bool, Bool, Bool, Int64, Int64) -> Int32
 
 pub fn position_base62_rank(Int32) -> Int32
 
@@ -82,6 +122,12 @@ pub fn pr_review_next_state(Int32, Int32) -> Int32
 
 pub fn pr_status_rank(Int32) -> Int32
 
+pub fn presence_keep_earlier_ts(Bool, Int64, Bool, Int64) -> Bool
+
+pub fn presence_keep_later_ts(Bool, Int64, Bool, Int64) -> Bool
+
+pub fn presence_report_applies(Bool, Bool, Int64, Bool, Int64) -> Bool
+
 pub fn quota_can_reconcile_handoff_retry(Bool, Int64, Int64, Bool, Int64, Int64, Int32) -> Bool
 
 pub fn quota_classify_handoff_precheck(Bool, Bool, Bool) -> HandoffPrecheckDecision
@@ -92,6 +138,14 @@ pub fn quota_daemon_probe_commit(Bool, Bool, Bool, Int32) -> Int32
 
 pub fn quota_detect_harness_account_delta(Bool, Bool, Bool, Int32, Int32, Bool, Bool) -> HarnessAccountDelta
 
+pub fn quota_future_skew_sec(Int64, Int64) -> Int64
+
+pub fn quota_merge_used_percent(Int32, Int32, Bool) -> Int32
+
+pub fn quota_refusal_attribution_mode(Bool, Int32, Int32, Bool, Int32) -> Int32
+
+pub fn quota_reset_matches(Int64, Int64) -> Bool
+
 pub fn routing_clamp_observed_ms(Int64, Int64, Int64) -> ClampedObservedTime
 
 pub fn routing_quota_verdict_state(Bool, Int64, Int64, Int32) -> Int32
@@ -99,6 +153,8 @@ pub fn routing_quota_verdict_state(Bool, Int64, Int64, Int32) -> Int32
 pub fn routing_resolve_headroom_bp(Int32, Bool, Int32, Bool, Int32, Bool, Int32) -> Int32
 
 pub fn routing_window_expiry(Int64, Int64, Bool, Bool, Int64, Int32, Int64, Int64) -> QuotaWindowExpiry
+
+pub fn run_transition_valid(Int32, Int32) -> Bool
 
 pub fn scroll_bounded_layout_correction_x10(Int32, Int32) -> Int32
 

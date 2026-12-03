@@ -1,3 +1,9 @@
+import {
+  quotaFutureSkewSec,
+  quotaMergeUsedPercent,
+  quotaRefusalAttributionMode,
+  quotaResetMatches,
+} from "@xmatrix/core-mbt";
 import { utf8ByteLength } from "./hex.js";
 import { clampRoutingQuotaObservedTime, ROUTING_QUOTA_MAX_AGE_MS, routingQuotaObservation, routingQuotaResetTime,
   routingScopedQuotaExpiry, type RoutingObservation } from "./agent-routing.js";
@@ -64,10 +70,6 @@ export interface RoutingQuotaWindow {
 export const ROUTING_QUOTA_MAX_WINDOWS = 8;
 /** The longest scope a scoped window may name, in UTF-8 bytes. */
 export const ROUTING_QUOTA_MAX_SCOPE_BYTES = 64;
-/** How far apart a refusal's reset and a window's reset may lie and still
- * name the same window: the provider states whole seconds in one place and
- * the instant it computed in another. */
-export const ROUTING_QUOTA_RESET_MATCH_MS = 2_000;
 /** `account`: a usage limit used up an account window. */
 export const ACCOUNT_QUOTA_SCOPE = "account";
 /** The refusal could not be attributed to one window. */
@@ -227,9 +229,9 @@ export function attributeRoutingQuotaRefusal(
   scope?: string,
 ): RoutingQuotaRefusalAttribution | undefined {
   const wantedScope = scope?.trim() || undefined;
-  if (!Number.isFinite(resetsAt) || wantedScope === UNRESOLVED_QUOTA_SCOPE) return undefined;
+  if (!Number.isFinite(resetsAt)) return undefined;
   const resetsWithRefusal = (window: RoutingQuotaWindow) =>
-    window.resetAt !== undefined && Math.abs(Date.parse(window.resetAt) - resetsAt) <= ROUTING_QUOTA_RESET_MATCH_MS;
+    window.resetAt !== undefined && quotaResetMatches(Date.parse(window.resetAt), resetsAt);
   const scopeMatches = (entryScope: string) =>
     wantedScope === undefined || (wantedScope === ACCOUNT_QUOTA_SCOPE
       ? entryScope === ACCOUNT_QUOTA_SCOPE
@@ -243,22 +245,20 @@ export function attributeRoutingQuotaRefusal(
         && scopeMatches(window.scope) && resetsWithRefusal(window))
       .map(window => ({ scope: window.scope!, window })),
   ];
-  if (!candidates.length) return undefined;
   const usedUp = candidates.filter(candidate => candidate.window.usedPercent >= 100);
-  let matched: { scope: string; window: RoutingQuotaWindow } | undefined;
-  if (candidates.length === 1) {
-    matched = candidates[0];
-  } else if (usedUp.length === 1) {
-    matched = usedUp[0];
-  } else {
-    const accountUsedUp = usedUp.find(candidate => candidate.scope === ACCOUNT_QUOTA_SCOPE);
-    if (accountUsedUp) {
-      matched = accountUsedUp;
-    } else if (usedUp.length > 1) {
-      const scopes = new Set(usedUp.map(candidate => candidate.scope.toLowerCase()));
-      if (scopes.size === 1) matched = usedUp[0];
-    }
-  }
+  const accountUsedUp = usedUp.find(candidate => candidate.scope === ACCOUNT_QUOTA_SCOPE);
+  const mode = quotaRefusalAttributionMode({
+    wantedUnresolved: wantedScope === UNRESOLVED_QUOTA_SCOPE,
+    candidateCount: candidates.length,
+    usedUpCount: usedUp.length,
+    hasAccountUsedUp: Boolean(accountUsedUp),
+    distinctUsedUpScopes: new Set(usedUp.map(candidate => candidate.scope.toLowerCase())).size,
+  });
+  const matched =
+    mode === "sole_candidate" ? candidates[0] :
+    mode === "sole_used_up" || mode === "uniform_scope_used_up" ? usedUp[0] :
+    mode === "account_used_up" ? accountUsedUp :
+    undefined;
   if (!matched) return undefined;
   const soleWindow = candidates.length === 1 ? matched.window : undefined;
   const mark = (windows: readonly RoutingQuotaWindow[]) =>
@@ -299,10 +299,7 @@ export function mergeRoutingQuotaWindows(
       if ((previous.label ?? undefined) !== (window.label ?? undefined)) continue;
       if ((previous.scope ?? undefined) !== (window.scope ?? undefined)) continue;
       const previousReset = previous.resetAt ? Date.parse(previous.resetAt) : NaN;
-      if (!Number.isFinite(previousReset)) continue;
-      if (Math.abs(previousReset - incomingReset) <= ROUTING_QUOTA_RESET_MATCH_MS && previous.usedPercent > keptUsed) {
-        keptUsed = previous.usedPercent;
-      }
+      keptUsed = quotaMergeUsedPercent(keptUsed, previous.usedPercent, quotaResetMatches(previousReset, incomingReset));
     }
     return keptUsed > window.usedPercent ? { ...window, usedPercent: keptUsed } : window;
   });
@@ -480,13 +477,10 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
     const parsedObserved = Date.parse(rawQuotaObservedAt);
     const observed = clampRoutingQuotaObservedTime(parsedObserved, now);
     if (observed === undefined) {
-      const futureSkewSec = Number.isFinite(parsedObserved) && parsedObserved > now
-        ? Math.min(604_800, Math.max(0, Math.ceil((parsedObserved - now) / 1_000)))
-        : undefined;
       throw new QuotaProbeValidationError(
         Number.isFinite(parsedObserved) ? "observation_in_future" : "observation_time",
         "Invalid quota probe observation time",
-        futureSkewSec,
+        quotaFutureSkewSec(parsedObserved, now),
       );
     }
     const quotaObservedAt = observed < parsedObserved ? new Date(observed).toISOString() : rawQuotaObservedAt;

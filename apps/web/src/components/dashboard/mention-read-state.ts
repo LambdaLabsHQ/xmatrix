@@ -1,3 +1,4 @@
+import { memberReadCursorAdvance, mentionReadState } from "@xmatrix/core-mbt";
 import { channelPresenceInstances } from "@xmatrix/protocol";
 /**
  * Mention read state, resolved where the `@` is written.
@@ -171,19 +172,17 @@ export function mentionReadResolution(input: {
   memberReadSequences?: Record<string, number>;
   serverStatuses?: readonly ChannelMentionReadStatus[];
 }): MentionReadResolution {
-  // A phrase the index could not resolve owns no cursor. Reporting `unread` for
-  // it would print a member's read state onto a subject that may not exist.
-  if (input.target.unresolved) return { state: "unknown" };
   const server = input.serverStatuses?.find(
     (status) => mentionStatusSubjectId(status) === input.target.subjectId,
   );
-  if (server && server.status !== "unknown") {
-    return { state: server.status, ...(server.readAt ? { readAt: server.readAt } : {}) };
-  }
-  if (!input.messageSequence || !input.memberReadSequences) return { state: "unknown" };
-  const readSequence = input.memberReadSequences[input.target.subjectId];
-  if (readSequence === undefined) return { state: "unread" };
-  return { state: readSequence >= input.messageSequence ? "read" : "unread" };
+  const state = mentionReadState({
+    unresolved: Boolean(input.target.unresolved),
+    serverState: server?.status,
+    messageSequence: input.messageSequence,
+    hasMemberMap: Boolean(input.memberReadSequences),
+    memberSequence: input.memberReadSequences?.[input.target.subjectId],
+  });
+  return { state, ...(server && server.status !== "unknown" && !input.target.unresolved && server.readAt ? { readAt: server.readAt } : {}) };
 }
 
 /**
@@ -223,10 +222,11 @@ export function withMemberReadSequence(
 ): ChannelSnapshot {
   if (!subjectId || !Number.isSafeInteger(readSequence) || readSequence <= 0) return channel;
   const current = channel.memberReadSequences?.[subjectId];
-  if (current !== undefined && current >= readSequence) return channel;
+  const next = memberReadCursorAdvance(current, readSequence);
+  if (current !== undefined && next === current) return channel;
   return {
     ...channel,
-    memberReadSequences: { ...channel.memberReadSequences, [subjectId]: readSequence },
+    memberReadSequences: { ...channel.memberReadSequences, [subjectId]: next },
   };
 }
 

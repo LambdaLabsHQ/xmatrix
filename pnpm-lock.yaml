@@ -379,6 +379,9 @@ importers:
       '@xmatrix/billing':
         specifier: workspace:*
         version: link:../billing
+      '@xmatrix/core-mbt':
+        specifier: workspace:*
+        version: link:../core-mbt
       '@xmatrix/db':
         specifier: workspace:*
         version: link:../db

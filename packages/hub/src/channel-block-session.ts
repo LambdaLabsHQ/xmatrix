@@ -1,4 +1,10 @@
 import {
+  blockSessionExternalEditPlan,
+  blockSessionFlushAction,
+  blockSessionPostCommitDirty,
+  blockSessionShouldRefillAfterWait,
+} from "@xmatrix/core-mbt";
+import {
   CHANNEL_BLOCK_YJS_FRAGMENT,
   CHANNEL_BLOCK_YJS_MSG_AWARENESS,
   CHANNEL_BLOCK_YJS_MSG_FLUSH,
@@ -399,11 +405,9 @@ export class ChannelBlockSession {
   } = {}): Promise<ChannelBlockCommitResult | null> {
     if (this.flushing) {
       await this.flushing;
-      if (
-        !this.dirty &&
-        !(options.notifyAgents === true && this.unnotifiedCommit) &&
-        options.invocationSelections === undefined
-      ) {
+      if (!blockSessionShouldRefillAfterWait(
+        this.dirty, options.notifyAgents === true, this.unnotifiedCommit, options.invocationSelections !== undefined,
+      )) {
         return null;
       }
     }
@@ -428,18 +432,21 @@ export class ChannelBlockSession {
     const epochBefore = this.editEpoch;
     const body = readShardFragment(this.fragment);
 
-    if (
-      body === this.committedBody &&
-      !(notifyAgents && this.unnotifiedCommit) &&
-      options.invocationSelections === undefined
-    ) {
-      if (this.editEpoch === epochBefore) {
-        this.dirty = false;
-      }
+    const action = blockSessionFlushAction({
+      bodyEqCommitted: body === this.committedBody,
+      notifyAgents,
+      unnotifiedCommit: this.unnotifiedCommit,
+      hasSelections: options.invocationSelections !== undefined,
+      hasEditor: Boolean(editor),
+      bodyBlank: body.trim().length === 0,
+      epochUnchanged: this.editEpoch === epochBefore,
+    });
+    if (action === "skip_clear_dirty") {
+      this.dirty = false;
       return null;
     }
-    if (!editor) return null;
-    if (body.trim().length === 0) {
+    if (action === "skip_keep_dirty") return null;
+    if (action === "reject_empty") {
       this.ports.broadcast(
         encodeChannelBlockNotice({
           type: "error",
@@ -449,6 +456,7 @@ export class ChannelBlockSession {
       );
       return null;
     }
+    if (!editor) return null;
 
     try {
       const committed = await this.ports.commitBlock({
@@ -465,9 +473,10 @@ export class ChannelBlockSession {
       const persistedBody = typeof committed.body === "string"
         ? normalizeBlockBody(committed.body)
         : body;
-      if (persistedBody !== body) {
+      const persistedEqBody = persistedBody === body;
+      let reconciled = persistedBody;
+      if (!persistedEqBody) {
         const latestLocal = readShardFragment(this.fragment);
-        let reconciled = persistedBody;
         if (this.editEpoch !== epochBefore && latestLocal !== body && latestLocal !== persistedBody) {
           const merged = mergePagePreservingConflicts(
             `${body}\n`,
@@ -480,10 +489,10 @@ export class ChannelBlockSession {
         if (reconciled !== latestLocal) {
           writeShardFragment(this.fragment, reconciled, ORIGIN_EXTERNAL);
         }
-        this.dirty = reconciled !== persistedBody;
-      } else if (this.editEpoch === epochBefore) {
-        this.dirty = false;
       }
+      this.dirty = blockSessionPostCommitDirty(
+        persistedEqBody, reconciled === persistedBody, this.editEpoch === epochBefore, this.dirty,
+      );
       this.committedBody = persistedBody;
       this.entityVersion = committed.entityVersion;
       this.unnotifiedCommit = !notifyAgents;
@@ -528,47 +537,42 @@ export class ChannelBlockSession {
     while (this.flushing) {
       await this.flushing.catch(() => null);
     }
-    if (!this.doc || !this.fragment) {
-      return { applied: false, reason: "session_inactive" };
-    }
-    if (input.entityVersion <= this.entityVersion) {
-      return { applied: false, reason: "stale_version" };
-    }
-
-    const incomingBody = normalizeBlockBody(input.body);
-    const localBody = readShardFragment(this.fragment);
-    const hasLocalEdits = this.dirty && localBody !== this.committedBody;
+    const sessionActive = Boolean(this.doc && this.fragment);
+    const incomingBody = sessionActive ? normalizeBlockBody(input.body) : "";
+    const localBody = this.fragment ? readShardFragment(this.fragment) : "";
+    const editingClients = Array.from(this.clients.values()).filter((client) => client.canEdit);
+    const isSameSoleEditor = Boolean(
+      input.authorId &&
+      this.lastEditor?.id === input.authorId &&
+      editingClients.every((client) => client.principal.id === input.authorId),
+    );
+    const plan = blockSessionExternalEditPlan({
+      sessionActive,
+      incomingVersion: input.entityVersion,
+      currentVersion: this.entityVersion,
+      dirty: this.dirty,
+      localEqCommitted: localBody === this.committedBody,
+      localEqIncoming: localBody === incomingBody,
+      isSameSoleEditor,
+    });
+    if (plan === "ignore_inactive") return { applied: false, reason: "session_inactive" };
+    if (plan === "ignore_stale") return { applied: false, reason: "stale_version" };
 
     let nextBody = incomingBody;
     let hadConflict = false;
-    if (hasLocalEdits && localBody !== incomingBody) {
-      const editingClients = Array.from(this.clients.values()).filter((client) => client.canEdit);
-      const isSameSoleEditor = Boolean(
-        input.authorId &&
-        this.lastEditor?.id === input.authorId &&
-        editingClients.every((client) => client.principal.id === input.authorId),
+    if (plan === "sole_author_word_merge") {
+      const wordMerge = mergePageWords(`${this.committedBody}\n`, `${localBody}\n`, `${incomingBody}\n`);
+      nextBody = wordMerge.ok ? normalizeBlockBody(wordMerge.text) : localBody;
+    } else if (plan === "conflict_merge") {
+      const merged = mergePagePreservingConflicts(
+        `${this.committedBody}\n`, `${localBody}\n`, `${incomingBody}\n`, input.authorLabel || "external",
       );
-      if (isSameSoleEditor) {
-        const wordMerge = mergePageWords(
-          `${this.committedBody}\n`,
-          `${localBody}\n`,
-          `${incomingBody}\n`,
-        );
-        nextBody = wordMerge.ok ? normalizeBlockBody(wordMerge.text) : localBody;
-      } else {
-        const merged = mergePagePreservingConflicts(
-          `${this.committedBody}\n`,
-          `${localBody}\n`,
-          `${incomingBody}\n`,
-          input.authorLabel || "external",
-        );
-        nextBody = normalizeBlockBody(merged.text);
-        hadConflict = merged.conflicts > 0;
-      }
+      nextBody = normalizeBlockBody(merged.text);
+      hadConflict = merged.conflicts > 0;
     }
 
     if (nextBody !== localBody) {
-      writeShardFragment(this.fragment, nextBody, ORIGIN_EXTERNAL);
+      writeShardFragment(this.fragment!, nextBody, ORIGIN_EXTERNAL);
     }
     this.committedBody = incomingBody;
     this.entityVersion = input.entityVersion;

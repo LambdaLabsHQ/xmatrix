@@ -59,6 +59,32 @@ export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
 export function block_resolve_one_level_parent(is_under: MoonBit.Bool,
                                                target_has_parent: MoonBit.Bool): any;
 
+export function block_session_external_edit_plan(session_active: MoonBit.Bool,
+                                                 incoming_version: MoonBit.Int64,
+                                                 current_version: MoonBit.Int64,
+                                                 dirty: MoonBit.Bool,
+                                                 local_eq_committed: MoonBit.Bool,
+                                                 local_eq_incoming: MoonBit.Bool,
+                                                 is_same_sole_editor: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_post_commit_dirty(persisted_eq_body: MoonBit.Bool,
+                                                reconciled_eq_persisted: MoonBit.Bool,
+                                                epoch_unchanged: MoonBit.Bool,
+                                                prior_dirty: MoonBit.Bool): MoonBit.Bool;
+
+export function block_session_flush_action(body_eq_committed: MoonBit.Bool,
+                                           notify_agents: MoonBit.Bool,
+                                           unnotified_commit: MoonBit.Bool,
+                                           has_selections: MoonBit.Bool,
+                                           has_editor: MoonBit.Bool,
+                                           body_blank: MoonBit.Bool,
+                                           epoch_unchanged: MoonBit.Bool): MoonBit.Int;
+
+export function block_session_should_refill_after_wait(dirty: MoonBit.Bool,
+                                                       notify_agents: MoonBit.Bool,
+                                                       unnotified_commit: MoonBit.Bool,
+                                                       has_selections: MoonBit.Bool): MoonBit.Bool;
+
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
                                     version_cmp_valid: MoonBit.Bool,
@@ -114,6 +140,41 @@ export function draft_plan_send_split(draft_len: MoonBit.Int,
 export function draft_clamp_cursor(cursor: MoonBit.Int,
                                    text_len: MoonBit.Int): MoonBit.Int;
 
+export function gh_workflow_is_terminal(status: MoonBit.Int,
+                                        same_key: MoonBit.Bool): MoonBit.Bool;
+
+export function gh_workflow_should_alert(is_failed: MoonBit.Bool,
+                                         same_key: MoonBit.Bool): MoonBit.Bool;
+
+export function gh_workflow_group_state(active_count: MoonBit.Int,
+                                        running_count: MoonBit.Int,
+                                        failed_count: MoonBit.Int,
+                                        passed_count: MoonBit.Int): MoonBit.Int;
+
+export function gh_pr_effective_review_state(pr_state: MoonBit.Int,
+                                             prior_review: MoonBit.Int,
+                                             pending_count: MoonBit.Int,
+                                             explicit_review: MoonBit.Int): MoonBit.Int;
+
+export function gh_pr_effective_pending_count(pr_state: MoonBit.Int,
+                                              raw_pending: MoonBit.Int): MoonBit.Int;
+
+export function gh_pr_ci_is_terminal(failed: MoonBit.Bool,
+                                     same_sha: MoonBit.Bool): MoonBit.Bool;
+
+export function gh_pr_ci_should_alert(failed: MoonBit.Bool,
+                                      same_sha: MoonBit.Bool): MoonBit.Bool;
+
+export function gh_pr_next_state_closed(prior: MoonBit.Int,
+                                        merged: MoonBit.Bool): MoonBit.Int;
+
+export function gh_pr_next_state_ci_settled(prior: MoonBit.Int,
+                                            failed: MoonBit.Bool): MoonBit.Int;
+
+export function gh_pr_next_state_ci_running(prior: MoonBit.Int): MoonBit.Int;
+
+export function gh_pr_is_settled(state: MoonBit.Int): MoonBit.Bool;
+
 export function history_merge_recall_winner(held_recalled: MoonBit.Bool,
                                             incoming_recalled: MoonBit.Bool): MoonBit.Int;
 
@@ -133,6 +194,29 @@ export function history_plan_compaction(total_len: MoonBit.Int,
                                         has_older: MoonBit.Bool,
                                         max_messages: MoonBit.Int,
                                         is_pinned: MoonBit.Bool): any;
+
+export function launch_tier_compare(a_tripped: MoonBit.Bool,
+                                    a_quota_out: MoonBit.Bool,
+                                    a_frontier: MoonBit.Bool,
+                                    b_tripped: MoonBit.Bool,
+                                    b_quota_out: MoonBit.Bool,
+                                    b_frontier: MoonBit.Bool): MoonBit.Int;
+
+export function launch_pareto_dominates(same_tier: MoonBit.Bool,
+                                        a0: MoonBit.Int,
+                                        a1: MoonBit.Int,
+                                        a2: MoonBit.Int,
+                                        a3: MoonBit.Int,
+                                        a4: MoonBit.Int,
+                                        b0: MoonBit.Int,
+                                        b1: MoonBit.Int,
+                                        b2: MoonBit.Int,
+                                        b3: MoonBit.Int,
+                                        b4: MoonBit.Int): MoonBit.Bool;
+
+export function launch_network_freshness_ppm(age_ms: MoonBit.Int64,
+                                             fresh_ms: MoonBit.Int64,
+                                             decay_span_ms: MoonBit.Int64): MoonBit.Int64;
 
 export function live_draft_is_expired(now: MoonBit.Int64,
                                       updated_at: MoonBit.Int64,
@@ -182,6 +266,37 @@ export function pr_review_badge_kind(review_state: MoonBit.Int,
 export function pr_review_next_state(prev_state: MoonBit.Int,
                                      verdict_code: MoonBit.Int): MoonBit.Int;
 
+export function member_read_cursor_advance(has_prior: MoonBit.Bool,
+                                           prior_seq: MoonBit.Int64,
+                                           incoming_seq: MoonBit.Int64): MoonBit.Int64;
+
+export function mention_read_state(unresolved: MoonBit.Bool,
+                                   server_state: MoonBit.Int,
+                                   has_msg_seq: MoonBit.Bool,
+                                   has_member_map: MoonBit.Bool,
+                                   has_member_seq: MoonBit.Bool,
+                                   member_seq: MoonBit.Int64,
+                                   msg_seq: MoonBit.Int64): MoonBit.Int;
+
+export function run_transition_valid(from_status: MoonBit.Int,
+                                     to_status: MoonBit.Int): MoonBit.Bool;
+
+export function presence_keep_later_ts(current_valid: MoonBit.Bool,
+                                       current_ms: MoonBit.Int64,
+                                       update_valid: MoonBit.Bool,
+                                       update_ms: MoonBit.Int64): MoonBit.Bool;
+
+export function presence_keep_earlier_ts(current_valid: MoonBit.Bool,
+                                         current_ms: MoonBit.Int64,
+                                         update_valid: MoonBit.Bool,
+                                         update_ms: MoonBit.Int64): MoonBit.Bool;
+
+export function presence_report_applies(update_offline_no_rest: MoonBit.Bool,
+                                        current_last_seen_valid: MoonBit.Bool,
+                                        current_last_seen_ms: MoonBit.Int64,
+                                        update_last_seen_valid: MoonBit.Bool,
+                                        update_last_seen_ms: MoonBit.Int64): MoonBit.Bool;
+
 export function quota_can_reconcile_handoff_retry(is_verifying: MoonBit.Bool,
                                                   now: MoonBit.Int64,
                                                   verify_until: MoonBit.Int64,
@@ -211,6 +326,22 @@ export function quota_detect_harness_account_delta(prev_has_acct: MoonBit.Bool,
 export function quota_classify_handoff_precheck(is_usage_limit: MoonBit.Bool,
                                                 is_quota_exhausted: MoonBit.Bool,
                                                 has_explicit_placement: MoonBit.Bool): any;
+
+export function quota_future_skew_sec(observed_ms: MoonBit.Int64,
+                                      now_ms: MoonBit.Int64): MoonBit.Int64;
+
+export function quota_refusal_attribution_mode(wanted_unresolved: MoonBit.Bool,
+                                               candidate_count: MoonBit.Int,
+                                               used_up_count: MoonBit.Int,
+                                               has_account_used_up: MoonBit.Bool,
+                                               distinct_used_up_scopes: MoonBit.Int): MoonBit.Int;
+
+export function quota_merge_used_percent(incoming_used: MoonBit.Int,
+                                         stored_used: MoonBit.Int,
+                                         same_window: MoonBit.Bool): MoonBit.Int;
+
+export function quota_reset_matches(window_reset_ms: MoonBit.Int64,
+                                    refusal_reset_ms: MoonBit.Int64): MoonBit.Bool;
 
 export function routing_quota_verdict_state(has_obs: MoonBit.Bool,
                                             expires_ms: MoonBit.Int64,

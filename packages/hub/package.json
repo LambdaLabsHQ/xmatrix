@@ -23,6 +23,7 @@
     "@better-auth/oauth-provider": "1.6.33",
     "@better-auth/passkey": "1.6.33",
     "@xmatrix/billing": "workspace:*",
+    "@xmatrix/core-mbt": "workspace:*",
     "@xmatrix/db": "workspace:*",
     "@xmatrix/decision-model": "workspace:*",
     "@xmatrix/protocol": "workspace:*",

@@ -169,3 +169,42 @@ test "live_block_draft and message_position bounds" {
   assert_eq(@core.scroll_bounded_layout_correction_x10(50, 20), 20)
   assert_eq(@core.scroll_bounded_layout_correction_x10(-50, 20), 0)
 }
+
+///|
+test "wave3: github fact, block session, quota probe, presence merge, launch ranking" {
+  assert_eq(@core.gh_pr_is_settled(4), true)
+  assert_eq(@core.gh_pr_next_state_ci_running(6), 6)
+  assert_eq(@core.gh_pr_next_state_ci_settled(1, true), 2)
+  assert_eq(@core.gh_pr_next_state_closed(6, false), 6)
+  assert_eq(@core.gh_pr_ci_should_alert(true, false), true)
+  assert_eq(@core.gh_pr_ci_should_alert(true, true), false)
+  assert_eq(@core.gh_pr_effective_pending_count(4, 5), 0)
+  assert_eq(@core.gh_pr_effective_review_state(1, 1, 2, 2), 3)
+  assert_eq(@core.gh_workflow_group_state(2, 0, 1, 1), 2)
+  assert_eq(@core.gh_workflow_is_terminal(2, true), false)
+
+  assert_eq(@core.block_session_flush_action(true, false, false, false, true, false, true), 1)
+  assert_eq(@core.block_session_flush_action(false, true, false, false, true, true, true), 2)
+  assert_eq(@core.block_session_external_edit_plan(true, 2L, 1L, true, false, false, true), 3)
+  assert_eq(@core.block_session_external_edit_plan(true, 1L, 1L, true, false, false, false), 1)
+
+  assert_eq(@core.quota_reset_matches(10000L, 11500L), true)
+  assert_eq(@core.quota_merge_used_percent(40, 100, true), 100)
+  assert_eq(@core.quota_refusal_attribution_mode(false, 2, 2, true, 2), 3)
+  assert_eq(@core.quota_future_skew_sec(5001L, 4000L), 2L)
+
+  assert_eq(@core.presence_keep_earlier_ts(true, 1000L, false, 0L), true)
+  assert_eq(@core.presence_keep_later_ts(true, 1000L, false, 0L), true)
+  assert_eq(@core.run_transition_valid(0, 6), false)
+  assert_eq(@core.run_transition_valid(1, 6), true)
+  assert_eq(@core.run_transition_valid(3, 1), false)
+  assert_eq(@core.mention_read_state(true, 2, true, true, true, 10L, 5L), 0)
+  assert_eq(@core.mention_read_state(false, 0, true, true, true, 10L, 5L), 2)
+  assert_eq(@core.member_read_cursor_advance(true, 10L, 4L), 10L)
+
+  assert_eq(@core.launch_network_freshness_ppm(100L, 1000L, 5000L), 1000000L)
+  assert_eq(@core.launch_network_freshness_ppm(9000L, 1000L, 5000L), 500000L)
+  assert_eq(@core.launch_pareto_dominates(true, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2), false)
+  assert_eq(@core.launch_pareto_dominates(true, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2), true)
+  assert_eq(@core.launch_tier_compare(false, false, true, false, false, false), -1)
+}
