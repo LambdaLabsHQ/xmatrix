@@ -1491,5 +1491,76 @@ integration("launch survives a hostname change with stale Workspace metadata and
     assert.deepEqual({ rest: awaiting.rest, offlineReason: awaiting.offlineReason },
       { rest: "interrupted", offlineReason: "machine_offline" });
 
+    // 2026-12-03: editing an existing Channel block (v2+, edited_at IS NOT NULL)
+    // to add new summons must commit cleanly for both the original author and a
+    // collaborative editor, deduplicate earlier occurrences across repeated edits,
+    // and still fail closed if a newer edit lands mid-flight.
+    await sql(`UPDATE data.machine_daemons SET status='online';
+      UPDATE data.runs SET status='completed';
+      UPDATE data.registration_execution_allocations SET state='released',released_at=COALESCE(released_at,now()),release_reason=COALESCE(release_reason,'process_terminal') WHERE state<>'released'`);
+    const chooseEdited = async ({ candidates }) => ({
+      key: candidates.find(c => c.key.harness === "codex").key,
+      model: "",
+      useRuntimeDefaultModel: true,
+    });
+    const editedV2Body = "@antigravity:2:reborn\n\n@codex check daemon";
+    const editedV2Hash = await digestCanonicalCloneCborV1(editedV2Body);
+    await sql(`INSERT INTO data.messages VALUES ('space','channel','edited-block','user','caller',$1,2,2,50,$2,now(),NULL,NULL)`,
+      [editedV2Hash, { entityVersion: 2, bodyHash: editedV2Hash, targets: [], launch: true, editorUserId: "caller" }]);
+    const editedV2Launch = await launches.dispatchFromMessage({
+      commandId: "registration-launch:edited-block:v2", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "edited-block", body: editedV2Body,
+    }, chooseEdited);
+    assert.deepEqual(editedV2Launch.rejected, []);
+    assert.equal(editedV2Launch.prepared.length, 1);
+
+    // Second edit (v3) adds another @codex: allowedSummonTexts launches only the
+    // newly added occurrence without colliding with v2's selection_index or re-launching v2.
+    const editedV3Body = `${editedV2Body}\n\n@codex`;
+    const editedV3Hash = await digestCanonicalCloneCborV1(editedV3Body);
+    await sql(`UPDATE data.messages SET body_hash=$1,entity_version=3,invocation_input_version=3,edited_at=now(),
+      agent_invocation_targets_json=$2 WHERE message_id='edited-block'`,
+      [editedV3Hash, { entityVersion: 3, bodyHash: editedV3Hash, targets: [], launch: true, editorUserId: "caller" }]);
+    const editedV3Launch = await launches.dispatchFromMessage({
+      commandId: "registration-launch:edited-block:v3", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "edited-block", body: editedV3Body,
+      allowedSummonTexts: ["@codex"],
+    }, chooseEdited);
+    assert.equal(editedV3Launch.prepared.length, 1);
+    assert.deepEqual(editedV3Launch.rejected, []);
+    assert.notEqual(editedV3Launch.prepared[0].launchId, editedV2Launch.prepared[0].launchId);
+
+    // Collaborative edit: caller edits another author's block to add @codex.
+    const collabBody = "Original prose\n\n@codex inspect";
+    const collabHash = await digestCanonicalCloneCborV1(collabBody);
+    await sql(`INSERT INTO data.messages VALUES ('space','channel','collab-edited','user','other-author',$1,2,2,51,$2,now(),NULL,NULL)`,
+      [collabHash, { entityVersion: 2, bodyHash: collabHash, targets: [], launch: true, editorUserId: "caller" }]);
+    const collabLaunch = await launches.dispatchFromMessage({
+      commandId: "registration-launch:collab-edited:v2", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "collab-edited", body: collabBody,
+    }, chooseEdited);
+    assert.equal(collabLaunch.prepared.length, 1);
+    assert.deepEqual(collabLaunch.rejected, []);
+
+    // Mid-flight edit during commit on an already-edited block still fails closed.
+    const racingBody = "@codex race check";
+    const racingHash = await digestCanonicalCloneCborV1(racingBody);
+    await sql(`INSERT INTO data.messages VALUES ('space','channel','edited-race','user','caller',$1,2,2,52,$2,now(),NULL,NULL)`,
+      [racingHash, { entityVersion: 2, bodyHash: racingHash, targets: [], launch: true, editorUserId: "caller" }]);
+    afterCommit = async context => {
+      if (context.operation === "registration.execution.reserve") {
+        afterCommit = undefined;
+        await sql(`UPDATE data.messages SET invocation_input_version=3,entity_version=3 WHERE message_id='edited-race'`);
+      }
+    };
+    const racingLaunch = await launches.dispatchFromMessage({
+      commandId: "registration-launch:edited-race:v2", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "edited-race", body: racingBody,
+    }, chooseEdited);
+    assert.deepEqual(racingLaunch.prepared, []);
+    assert.equal(racingLaunch.rejected[0]?.code, "registration_launch_changed");
+    const racingIntent = (await sql(`SELECT state FROM data.registration_launch_intents WHERE command_id='registration-launch:edited-race:v2:0'`)).rows[0];
+    assert.equal(racingIntent?.state, "aborted");
+
   } finally { await setup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await setup.end(); }
 });

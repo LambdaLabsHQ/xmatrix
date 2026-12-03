@@ -618,10 +618,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       // Recovery reads happen before routing, outside this transaction. If a
       // different command admitted this same publication while routing ran,
       // do not cancel its quota choice or allocate another attempt.
-      const existing = await tx.query({ name: "registration_launch_source_claim_v1", text: `SELECT 1
+      const existing = await tx.query({ name: "registration_launch_source_claim_v2", text: `SELECT 1
         FROM data.registration_launch_intents WHERE channel_id=$1 AND source_message_id=$2 AND selection_index=$3
-          AND actor_user_id=$4 AND command_id<>$5 AND state<>'aborted' LIMIT 1`,
-      values:[input.channelId,input.sourceMessageId,input.selectionIndex,input.actorUserId,input.commandId],maxRows:1 });
+          AND actor_user_id=$4 AND command_id<>$5 AND source_revision IS NOT DISTINCT FROM $6 AND state<>'aborted' LIMIT 1`,
+      values:[input.channelId,input.sourceMessageId,input.selectionIndex,input.actorUserId,input.commandId,source?.sourceRevision ?? null],maxRows:1 });
       if (existing.length) throw new RegistrationAccessError("registration_launch_changed",409);
       await tx.query({ name: "quota_retry_superseded_by_launch_v1", text: `UPDATE data.agent_quota_retries
       SET state='cancelled',next_check_at=NULL,updated_at=clock_timestamp()
@@ -804,8 +804,12 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         runtimeModel: allocation.runtimeModel, resources };
       const at = new Date().toISOString(), configuration = parseSpaceAgentConfiguration(row.configuration_json);
       const initialMessageId = input.sourceMessageId ?? input.initialMessageId;
+      const expectedInputVersion = input.sourceMessageId !== undefined && row.source_revision !== null && row.source_revision !== undefined
+        ? Number(row.source_revision) : undefined;
       const messageSource = initialMessageId === undefined ? undefined : await initialMessageSource(tx, {
-        spaceId: input.key.spaceId, channelId: input.channelId, messageId: initialMessageId, actorUserId: input.actorUserId });
+        spaceId: input.key.spaceId, channelId: input.channelId, messageId: initialMessageId, actorUserId: input.actorUserId,
+        ...(expectedInputVersion !== undefined ? { expectedInputVersion, expectedBodyHash: String(row.source_body_hash) } : {}),
+      });
       if (input.sourceMessageId !== undefined && (!messageSource || messageSource.bodyHash !== row.source_body_hash)) {
         throw new RegistrationAccessError("registration_source_changed", 409);
       }
@@ -896,16 +900,16 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
         channelId: input.channelId, messageId: input.sourceMessageId, actorUserId: input.actorUserId, body: input.body });
       if (!source?.selections[input.selectionIndex]) throw new RegistrationAccessError("registration_invocation_target_mismatch", 403);
-      const rows = await tx.query({ name: "registration_launch_recover_v2", text: `SELECT * FROM (
+      const rows = await tx.query({ name: "registration_launch_recover_v3", text: `SELECT * FROM (
         SELECT command_id,launch_request_json,source_body_hash,source_revision,channel_id,source_message_id,selection_index,state
           FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2
         UNION ALL
         SELECT command_id,launch_request_json,source_body_hash,source_revision,channel_id,source_message_id,selection_index,state
           FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$3 AND source_message_id=$4
-            AND selection_index=$5 AND state<>'aborted' AND command_id<>$2
+            AND selection_index=$5 AND source_revision=$6 AND state<>'aborted' AND command_id<>$2
             AND launch_request_json->'quotaRetry'->>'id' IS NOT NULL
         ) attempt ORDER BY (state='aborted'),(command_id=$2) DESC LIMIT 1`,
-      values: [input.actorUserId,input.commandId,input.channelId,input.sourceMessageId,input.selectionIndex], maxRows: 1 });
+      values: [input.actorUserId,input.commandId,input.channelId,input.sourceMessageId,input.selectionIndex,source.sourceRevision], maxRows: 1 });
       if (rows[0] && Number(rows[0].source_revision) !== source.sourceRevision) {
         throw new RegistrationAccessError("registration_source_changed", 409);
       }
@@ -933,6 +937,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   async dispatchFromMessage(input: {
     quotaRetry?: AgentQuotaRetryAdmission;
     onlySelectionIndex?: number;
+    /** Newly added summon texts from an edit: skips earlier occurrences of each
+     * summon text that already existed before the edit so only the newly added
+     * summons launch. */
+    allowedSummonTexts?: readonly string[];
     commandId: string; actorUserId: string; channelId: string; sourceMessageId: string; body: string;
     /** "Start" on a mention its send did not launch: only that summon is
      * prepared, as if its send had asked to launch. */
@@ -985,7 +993,32 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         ...(error instanceof RegistrationAccessError && error.quotaRefusedThrough
           ? { quotaRefusedThrough: error.quotaRefusedThrough } : {}) });
     };
+    const skipLeadingCounts = new Map<string, number>();
+    if (input.allowedSummonTexts !== undefined) {
+      const allowedCounts = new Map<string, number>();
+      for (const text of input.allowedSummonTexts) {
+        const key = text.trim().toLowerCase();
+        if (key) allowedCounts.set(key, (allowedCounts.get(key) ?? 0) + 1);
+      }
+      const selectedCounts = new Map<string, number>();
+      for (const selection of source.selections) {
+        const key = summonText(selection).trim().toLowerCase();
+        if (key) selectedCounts.set(key, (selectedCounts.get(key) ?? 0) + 1);
+      }
+      for (const [key, count] of selectedCounts) {
+        const excess = count - (allowedCounts.get(key) ?? 0);
+        if (excess > 0) skipLeadingCounts.set(key, excess);
+      }
+    }
     for (const [selectionIndex, selection] of source.selections.entries()) {
+      if (input.allowedSummonTexts !== undefined) {
+        const key = summonText(selection).trim().toLowerCase();
+        const skip = skipLeadingCounts.get(key) ?? 0;
+        if (skip > 0) {
+          skipLeadingCounts.set(key, skip - 1);
+          continue;
+        }
+      }
       if (input.onlySelectionIndex !== undefined && input.onlySelectionIndex !== selectionIndex) continue;
       if (input.forceMention !== undefined && summonText(selection) !== input.forceMention) continue;
       try {
@@ -1903,15 +1936,24 @@ async function fenceInvalidPreparations(database: AuthorityDatabase, channelId: 
             policyRevision: Number(row.policy_revision), policyExecutionRevision: Number(row.policy_execution_revision) } });
         if (row.source_message_id !== null) {
           // The same authorship rule as the launch reader: an Agent Run's own
-          // summon stays valid, not only a Human's.
-          const source = await tx.query({ name: "registration_launch_recheck_source_v2", text: `SELECT author_kind,author_id FROM data.messages
+          // summon or a collaborative Human editor's summon stays valid.
+          const source = await tx.query({ name: "registration_launch_recheck_source_v3", text: `SELECT author_kind,author_id,
+              body_hash,COALESCE(invocation_input_version,entity_version) AS input_version,agent_invocation_targets_json
+            FROM data.messages
             WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
               AND body_hash=$4 AND COALESCE(invocation_input_version,entity_version)=$5
               AND deleted_at IS NULL AND recalled_at IS NULL FOR SHARE`,
           values: [key.spaceId,row.channel_id,row.source_message_id,row.source_body_hash,row.source_revision], maxRows: 1 });
-          invalid = !source[0] || !await messageAuthoredForActor(tx, { spaceId: key.spaceId, channelId: String(row.channel_id),
+          const editedByActor = Boolean(
+            source[0]?.agent_invocation_targets_json &&
+            typeof source[0].agent_invocation_targets_json === "object" &&
+            source[0].agent_invocation_targets_json.editorUserId === String(row.actor_user_id) &&
+            source[0].agent_invocation_targets_json.bodyHash === source[0].body_hash &&
+            Number(source[0].agent_invocation_targets_json.entityVersion) === Number(source[0].input_version),
+          );
+          invalid = !source[0] || (!editedByActor && !await messageAuthoredForActor(tx, { spaceId: key.spaceId, channelId: String(row.channel_id),
             messageId: String(row.source_message_id), authorKind: source[0].author_kind,
-            authorId: source[0].author_id, actorUserId: String(row.actor_user_id) });
+            authorId: source[0].author_id, actorUserId: String(row.actor_user_id) }));
         }
       } catch (error) {
         if (!(error instanceof RegistrationAccessError) || error.status >= 500) throw error;
