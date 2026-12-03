@@ -38,11 +38,12 @@ const SUPERSEDED_CONNECTION_CODE = "machine_daemon_stale_epoch";
 // and the other static reasons). The 409 is that fence; the Hub has not failed.
 const STALE_COMMAND_LEASE_CODE = "machine_command_stale_lease";
 // The caller named something that is gone: a Channel deleted (or never
-// readable) before a Human focused it (XMATRIX-HUB-8R), or a reply target
+// readable) before a Human focused it (XMATRIX-HUB-8R), a reply target
 // recalled before a notice answered it, which the notice then says at the top
-// level (XMATRIX-HUB-D4). The client is answered with the code; the Hub has
-// not failed.
-const ORDINARY_GONE_CODES = new Set(["channel_not_found", "invalid_reply_target"]);
+// level (XMATRIX-HUB-D4), or a position anchor unavailable in this Channel,
+// which work activity then appends at the tail (XMATRIX-HUB-FF). The client is
+// answered with the code; the Hub has not failed.
+const ORDINARY_GONE_CODES = new Set(["channel_not_found", "invalid_reply_target", "invalid_position_target"]);
 // An Agent Run that already ended (stopped, deleted, handed off, or cancelled)
 // cannot commit an in-flight socket write. The 403 is that lifecycle fence,
 // not a Hub fault (XMATRIX-HUB-F0); unexpected proof or scope mismatches keep
