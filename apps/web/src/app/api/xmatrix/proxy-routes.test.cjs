@@ -48,8 +48,22 @@ for (const flag of ["includeCounts=false", "countsOnly=true"]) {
     assert.equal(url.searchParams.get("spaceId"), "space-1");
     assert.equal(forwarded.method, "GET");
     assert.equal(forwarded.authorization, "Bearer test-token");
+    assert.equal(forwarded.streamResponse, true);
   });
 }
+
+test("large catalog and registration proxy reads stream through instead of buffering", async () => {
+  const calls = [];
+  const route = loadRoute((input) => { calls.push(input); return new Response("{}"); });
+  await call(route, "POST", "/api/xmatrix/channels/resolve", {
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ spaceId: "space-1", channelIds: ["ch-1"] }),
+  });
+  await call(route, "GET", "/api/xmatrix/spaces/space-1/agent-registrations");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].streamResponse, true);
+  assert.equal(calls[1].streamResponse, true);
+});
 
 test("catalog proxy keeps default behavior, pagination, and the query allowlist", async () => {
   let forwarded;

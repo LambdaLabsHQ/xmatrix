@@ -16,7 +16,7 @@ import { githubRepositoryIsPublic } from "./github-subscription-domain";
 import type { Env } from "./types";
 import { base64UrlEncodeValue } from "./relay-v2-primitives";
 
-export type AppConnectorEnv = Pick<Env, "GITHUB_API_BASE_URL" | "GITHUB_APP_ID" | "GITHUB_APP_PRIVATE_KEY">;
+export type AppConnectorEnv = Pick<Env, "GITHUB_API_BASE_URL" | "GITHUB_APP_ID" | "GITHUB_APP_PRIVATE_KEY" | "HUB_URL">;
 
 export interface AppConnectorConnectionView {
   id: string;
@@ -1134,9 +1134,10 @@ export async function resolveAppConnectorCompletionOptions(
  * This TTL bounds edge reuse on a fresh read; signed GitHub changes advance
  * the connection version in the key. The mint rechecks permission independently.
  */
-const SPACE_LAUNCH_REPOSITORY_CACHE_SECONDS = 60;
+const SPACE_LAUNCH_REPOSITORY_CACHE_SECONDS = 300;
 
 const SPACE_LAUNCH_REPOSITORY_CACHE = "xmatrix-space-launch-repositories";
+const DEFAULT_LAUNCH_REPOSITORY_CACHE_ORIGIN = "https://xmatrix-hub.xmatrix.sh";
 
 /**
  * The repos a Space may launch an Agent into: exactly the repositories of that
@@ -1155,7 +1156,7 @@ export async function spaceLaunchTargetRepositories(
   if (connection.providerId !== "github") {
     throw new Error("github_connection_required");
   }
-  const cacheKey = spaceLaunchRepositoryCacheKey(connection);
+  const cacheKey = spaceLaunchRepositoryCacheKey(env, connection);
   const cached = await readCachedLaunchTargetRepositories(cacheKey);
   if (cached) return cached;
   const repositories = await fetchGitHubInstallationRepositories(env, connection);
@@ -1171,15 +1172,33 @@ export async function spaceLaunchTargetRepositories(
   return targets;
 }
 
-function spaceLaunchRepositoryCacheKey(connection: AppConnectorConnectionView): Request | undefined {
+function launchRepositoryCacheOrigin(env: AppConnectorEnv): string {
+  const raw = env.HUB_URL?.trim();
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.origin;
+    } catch {
+      // Fall through to the production Hub zone origin.
+    }
+  }
+  return DEFAULT_LAUNCH_REPOSITORY_CACHE_ORIGIN;
+}
+
+function spaceLaunchRepositoryCacheKey(
+  env: AppConnectorEnv,
+  connection: AppConnectorConnectionView,
+): Request | undefined {
   const installationIds = githubConnectionInstallationIds(connection);
   if (installationIds.length === 0) return undefined;
   // The connection id is `<spaceId>:<providerId>`, so one Space's answer can
   // never be read as another's; who linked each installation is part of the
-  // answer, so confirming or replacing a link is visible at once.
+  // answer, so confirming or replacing a link is visible at once. Use the
+  // Hub's own Cloudflare zone origin: non-zone `.internal` URLs 504 in the
+  // Workers Cache API.
   const linkers = (connection.githubLinks ?? []).map((link) => `${link.installationId}=${link.githubUserId}`).sort();
   return new Request(
-    `https://launch-targets.xmatrix.internal/${encodeURIComponent(connection.id)}` +
+    `${launchRepositoryCacheOrigin(env)}/__internal/launch-target-repositories/${encodeURIComponent(connection.id)}` +
       `/${encodeURIComponent(installationIds.join(","))}/${encodeURIComponent(linkers.join(","))}/${connection.version ?? 0}`
   );
 }
@@ -2256,57 +2275,59 @@ async function fetchGitHubInstallationRepositories(
   if (installationIds.length === 0) {
     throw new Error("github_installation_missing");
   }
+  const results = await Promise.allSettled(installationIds.map(async (installationId) => {
+    const auth = await githubInstallationAuthForId(env, installationId);
+    const listed = new Map<string, GitHubInstallationRepository>();
+    for (let page = 1; page <= GITHUB_CONNECTOR_REPOSITORY_PAGE_LIMIT; page += 1) {
+      const payload = githubObject(
+        await fetchGitHubJson(
+          env,
+          `/installation/repositories?per_page=${GITHUB_CONNECTOR_REPOSITORY_PAGE_SIZE}&page=${page}`,
+          auth.token
+        )
+      );
+      const pageRepositories = Array.isArray(payload.repositories) ? payload.repositories : [];
+      for (const item of pageRepositories) {
+        const repository = githubObject(item);
+        const owner = githubString(githubObject(repository.owner).login)?.trim().slice(0, 160);
+        const name = githubString(repository.name)?.trim().slice(0, 160);
+        if (!owner || !name) continue;
+        const fullName = githubString(repository.full_name)?.trim().slice(0, 321) || `${owner}/${name}`;
+        const id = String(githubNumber(repository.id) ?? fullName.toLowerCase());
+        const activityAtMs = githubRepositoryActivityMs(repository);
+        listed.set(id, {
+          id,
+          owner,
+          ...(githubObject(repository.owner).type === "User" &&
+            Number.isSafeInteger(githubNumber(githubObject(repository.owner).id)) &&
+            Number(githubObject(repository.owner).id) > 0
+            ? { ownerUserId: Number(githubObject(repository.owner).id) } : {}),
+          name,
+          private: githubBoolean(repository.private) === true,
+          archived: githubBoolean(repository.archived) === true,
+          description: githubString(repository.description)?.trim().slice(0, 500),
+          activityAtMs,
+        });
+      }
+      if (pageRepositories.length < GITHUB_CONNECTOR_REPOSITORY_PAGE_SIZE) break;
+    }
+    // Offered only where the administrator who linked it administers now.
+    return githubDelegatedRepositories(env, connection, installationId, [...listed.values()], auth.token);
+  }));
   const repositories = new Map<string, GitHubInstallationRepository>();
   let lastError: unknown;
   let succeeded = 0;
-  for (const installationId of installationIds) {
-    try {
-      const auth = await githubInstallationAuthForId(env, installationId);
-      const listed = new Map<string, GitHubInstallationRepository>();
-      for (let page = 1; page <= GITHUB_CONNECTOR_REPOSITORY_PAGE_LIMIT; page += 1) {
-        const payload = githubObject(
-          await fetchGitHubJson(
-            env,
-            `/installation/repositories?per_page=${GITHUB_CONNECTOR_REPOSITORY_PAGE_SIZE}&page=${page}`,
-            auth.token
-          )
-        );
-        const pageRepositories = Array.isArray(payload.repositories) ? payload.repositories : [];
-        for (const item of pageRepositories) {
-          const repository = githubObject(item);
-          const owner = githubString(githubObject(repository.owner).login)?.trim().slice(0, 160);
-          const name = githubString(repository.name)?.trim().slice(0, 160);
-          if (!owner || !name) continue;
-          const fullName = githubString(repository.full_name)?.trim().slice(0, 321) || `${owner}/${name}`;
-          const id = String(githubNumber(repository.id) ?? fullName.toLowerCase());
-          const activityAtMs = githubRepositoryActivityMs(repository);
-          listed.set(id, {
-            id,
-            owner,
-            ...(githubObject(repository.owner).type === "User" &&
-              Number.isSafeInteger(githubNumber(githubObject(repository.owner).id)) &&
-              Number(githubObject(repository.owner).id) > 0
-              ? { ownerUserId: Number(githubObject(repository.owner).id) } : {}),
-            name,
-            private: githubBoolean(repository.private) === true,
-            archived: githubBoolean(repository.archived) === true,
-            description: githubString(repository.description)?.trim().slice(0, 500),
-            activityAtMs,
-          });
-        }
-        if (pageRepositories.length < GITHUB_CONNECTOR_REPOSITORY_PAGE_SIZE) break;
-      }
-      // Offered only where the administrator who linked it administers now.
-      for (const repository of await githubDelegatedRepositories(env, connection, installationId, [...listed.values()],
-        auth.token)) {
-        const existing = repositories.get(repository.id);
-        if (!existing || existing.activityAtMs < repository.activityAtMs) repositories.set(repository.id, repository);
-      }
-      succeeded += 1;
-    } catch (error) {
+  for (const result of results) {
+    if (result.status === "rejected") {
       // Keep other orgs visible when one installation is temporarily broken.
-      lastError = error;
+      lastError = result.reason;
+      continue;
     }
+    for (const repository of result.value) {
+      const existing = repositories.get(repository.id);
+      if (!existing || existing.activityAtMs < repository.activityAtMs) repositories.set(repository.id, repository);
+    }
+    succeeded += 1;
   }
   if (succeeded === 0) {
     if (lastError instanceof Error) throw lastError;
