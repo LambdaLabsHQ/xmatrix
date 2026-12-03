@@ -18,14 +18,14 @@ import { channelCapabilityPredicate } from "./channel-capability-policy.js";
  * - `bypass`: the message operationally mentions a Channel/Space Agent by its
  *   bare name (e.g. `@claude`), so existing mention/launch behavior stays intact.
  * - `all_live`: deliver `work` to every live Agent Instance in the Channel
- *   (used for unmentioned Human messages whenever at least one live Instance
- *   exists), without waking resting instances.
- * - `live`: deliver `work` only to `targetInstanceId` (used for unmentioned
- *   Agent replies targeting another live Agent); peers receive `context`.
+ *   (excluding the sending Instance itself, used equally for unmentioned Human
+ *   and Agent messages whenever at least one other live Instance exists),
+ *   without waking resting instances.
+ * - `live`: deliver `work` only to `targetInstanceId`; peers receive `context`.
  * - `resting`: no live target was chosen (or a reply targets a resting Agent);
  *   wake only `targetInstanceId` and keep live peers as `context`.
- * - `none`: wake no Agent at all (`@person`-only, unmentioned Agent message
- *   without an eligible Agent reply, or no eligible candidates).
+ * - `none`: wake no Agent at all (`@person`-only, solo Agent with no other live
+ *   peer, or no eligible candidates).
  */
 export type ResolvedMessageWorkTarget =
   | { mode: "bypass" }
@@ -94,6 +94,7 @@ const LIVE_WORK_TARGET_CANDIDATE_SQL = `WITH live_candidates AS (
     WHERE e.run_id = i.run_id
   ) exec_stats ON TRUE
  WHERE i.channel_id = $1
+   AND ($2::text IS NULL OR i.instance_id <> $2)
    AND (${LIVE_ELIGIBLE_SQL})
 )
 SELECT instance_id
@@ -299,10 +300,7 @@ export async function resolveMessageWorkTarget(
         maxRows: 1,
       }))[0];
       if (target?.is_live_eligible === true) {
-        if (input.senderKind === "user") {
-          return { mode: "all_live", targetInstanceId: null };
-        }
-        return { mode: "live", targetInstanceId: String(target.instance_id) };
+        return { mode: "all_live", targetInstanceId: null };
       }
       if (target?.is_resting_eligible === true) {
         return { mode: "resting", targetInstanceId: String(target.instance_id) };
@@ -310,21 +308,28 @@ export async function resolveMessageWorkTarget(
     }
   }
 
-  // Unmentioned Agent messages never wake peer Agents unless Priority 1 matched.
-  if (input.senderKind === "agent") {
-    return { mode: "none", targetInstanceId: null };
-  }
-
-  // Priority 2 (Human sender): if any live Instance exists in this Channel,
-  // wake every live Instance (`all_live`) rather than gating to a single peer.
+  // Priority 2 (Human and Agent senders equally): if any live peer Instance
+  // exists in this Channel (excluding self for Agent senders), wake every live
+  // peer (`all_live`) rather than gating by sender kind.
+  const excludedInstanceId = input.senderKind === "agent"
+    ? (typeof input.senderInstanceId === "string" && input.senderInstanceId.trim()
+      ? input.senderInstanceId.trim()
+      : null)
+    : null;
   const live = (await transaction.query<CandidateRow>({
-    name: "message_work_target_live_candidate_v2",
+    name: "message_work_target_live_candidate_v3",
     text: LIVE_WORK_TARGET_CANDIDATE_SQL,
-    values: [input.channelId],
+    values: [input.channelId, excludedInstanceId],
     maxRows: 1,
   }))[0];
   if (live?.instance_id) {
     return { mode: "all_live", targetInstanceId: null };
+  }
+
+  // Solo Agent posts with no live peer do not wake sleeping/resting Instances
+  // unless Priority 1 explicitly replied to a resting peer.
+  if (input.senderKind === "agent") {
+    return { mode: "none", targetInstanceId: null };
   }
 
   // Priority 4 (Human sender, no live Instance): pick at most one resting Instance.

@@ -174,7 +174,16 @@ export async function deliverPageEditToLinkedAgents(
     revision: number;
     previousBody: string;
     nextBody: string;
-    principal: { kind: "user"; id: string; label: string };
+    principal:
+      | { kind: "user"; id: string; label: string }
+      | {
+          kind: "agent";
+          id: string;
+          label: string;
+          runProof?: { runId: string; instanceId: string; executionKey: string };
+          ownerUserId?: string;
+          conversationId?: string;
+        };
     connectedCoWriterConversationIds?: readonly string[];
     updatedAt: string;
   },
@@ -195,11 +204,23 @@ export async function deliverPageEditToLinkedAgents(
   }
 
   const repo = pageRepository(env);
-  const actorPrincipal: PagePrincipal = {
-    kind: "user",
-    id: input.principal.id,
-    label: input.principal.label,
-  };
+  const editorInstanceId = input.principal.kind === "agent"
+    ? input.principal.runProof?.instanceId?.trim() || undefined
+    : undefined;
+  const actorPrincipal: PagePrincipal = input.principal.kind === "agent" && input.principal.runProof
+    ? {
+        kind: "agent",
+        id: input.principal.id,
+        label: input.principal.label,
+        runProof: input.principal.runProof,
+      }
+    : {
+        kind: "user",
+        id: input.principal.kind === "agent" && input.principal.ownerUserId
+          ? input.principal.ownerUserId
+          : input.principal.id,
+        label: input.principal.label,
+      };
   let listed: Awaited<ReturnType<PostgresPageRepository["links"]>>;
   try {
     listed = await repo.links({
@@ -241,7 +262,10 @@ export async function deliverPageEditToLinkedAgents(
       ]);
       if (!presence || !audience || audience.instanceOwnerUserIds.length === 0) continue;
       const liveInstances = presence.instanceRecords.filter(
-        (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
+        (record) =>
+          record.status !== "offline" &&
+          !(typeof record.offlineReason === "string" && record.offlineReason.trim()) &&
+          (!editorInstanceId || record.id !== editorInstanceId),
       );
       if (liveInstances.length === 0) continue;
 
@@ -276,11 +300,19 @@ export async function deliverPageEditToLinkedAgents(
           sequence: Math.max(1, input.revision),
           entityVersion: Math.max(2, input.revision),
           body: updateBody,
-          from: {
-            kind: "user",
-            userId: input.principal.id,
-            label: input.principal.label,
-          },
+          from: input.principal.kind === "agent"
+            ? {
+                kind: "agent",
+                agentId: input.principal.id,
+                identityId: input.principal.id,
+                ...(editorInstanceId ? { instanceId: editorInstanceId } : {}),
+                label: input.principal.label,
+              }
+            : {
+                kind: "user",
+                userId: input.principal.id,
+                label: input.principal.label,
+              },
           sentAt: input.updatedAt,
           editedAt: input.updatedAt,
           deliveryKind: "update",
@@ -302,7 +334,7 @@ export async function deliverPageEditToLinkedAgents(
   }).catch(() => undefined);
 
   const dispatchedSummons: string[] = [];
-  if (analysis.addedSummons.length > 0) {
+  if (input.principal.kind === "user" && analysis.addedSummons.length > 0) {
     const nowMs = Date.now();
     const recentBodies: string[] = [];
     for (const conversationId of activeConversationIds.slice(0, 4)) {
