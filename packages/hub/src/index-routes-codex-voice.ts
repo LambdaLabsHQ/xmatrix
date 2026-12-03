@@ -1,14 +1,18 @@
 import type { Hono } from "hono";
 import { readCodexVoiceActionStatus } from "@xmatrix/db";
 import {
+  HUB_ROUTES,
   isCodexVoiceRequestId,
   MACHINE_CODEX_VOICE_CAPABILITY,
+  parseCodexVoicePreference,
   parseCodexVoiceRequest,
   parseHarnessInventory,
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
+  type CodexVoicePreference,
   type SerializedMachineDaemon,
 } from "@xmatrix/protocol";
+import { readCodexVoicePreference, writeCodexVoicePreference } from "./codex-voice-preference";
 import { requireAuth } from "./index-shared";
 import {
   isMachineField,
@@ -26,14 +30,18 @@ import { listSpaces } from "./spaces";
 import type { Env } from "./types";
 
 const HUMAN_ONLY = "Codex voice requires a signed-in Space member";
+const ACCOUNT_NOT_FOUND = "Account not found";
 const SPACE_FORBIDDEN = "You do not have access to this Space";
 const NOT_FOUND = "Codex voice action not found";
 const MAX_ACTION_BODY_BYTES = 96_000;
+const MAX_PREFERENCE_BODY_BYTES = 4_096;
 
 export interface CodexVoicePort extends MachineActionDelivery {
   authenticate: typeof requireAuth;
   isSpaceMember(env: Env, userId: string, spaceId: string): Promise<boolean>;
   status(env: Env, ownerUserId: string, controlId: string): Promise<CodexVoiceActionStatus | { status: "missing" }>;
+  readPreference(env: Env, userId: string): Promise<CodexVoicePreference | null>;
+  writePreference(env: Env, userId: string, voice: string | null): Promise<boolean>;
 }
 
 const CODEX_VOICE_PORT: CodexVoicePort = {
@@ -48,6 +56,8 @@ const CODEX_VOICE_PORT: CodexVoicePort = {
     ownerUserId,
     controlId,
   }),
+  readPreference: readCodexVoicePreference,
+  writePreference: writeCodexVoicePreference,
 };
 
 interface DaemonWithVoiceFields extends SerializedMachineDaemon {
@@ -190,6 +200,30 @@ export function registerCodexVoiceRoutes(
   dependencies: Partial<CodexVoicePort> = {},
 ): void {
   const port = { ...CODEX_VOICE_PORT, ...dependencies };
+
+  app.get(HUB_ROUTES.me_codex_voice, (c) => privateRouteResponse(c, async () => {
+    const user = await signedInHuman(port.authenticate, c.req.raw, c.env);
+    if (!user) return refuse(HUMAN_ONLY, 403);
+    const preference = await port.readPreference(c.env, user.id);
+    if (!preference) return refuse(ACCOUNT_NOT_FOUND, 404);
+    return Response.json(preference, { headers: NO_STORE });
+  }));
+
+  app.put(HUB_ROUTES.me_codex_voice, (c) => privateRouteResponse(c, async () => {
+    const user = await signedInHuman(port.authenticate, c.req.raw, c.env);
+    if (!user) return refuse(HUMAN_ONLY, 403);
+    const body = await readActionBody(c.req.raw, MAX_PREFERENCE_BODY_BYTES, "Codex voice preference");
+    if (body instanceof Response) return body;
+    let parsed: CodexVoicePreference;
+    try {
+      parsed = parseCodexVoicePreference(body);
+    } catch (error) {
+      return refuse(error instanceof Error ? error.message : "Invalid Codex voice preference", 400);
+    }
+    const updated = await port.writePreference(c.env, user.id, parsed.voice);
+    if (!updated) return refuse(ACCOUNT_NOT_FOUND, 404);
+    return Response.json(parsed, { headers: NO_STORE });
+  }));
 
   app.get("/api/spaces/:spaceId/voice/codex/status", (c) => privateRouteResponse(c, async () => {
     const member = await authorizeSpaceMember(c.req.raw, c.env, c.req.param("spaceId") ?? "", port);

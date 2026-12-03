@@ -4,7 +4,9 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
   CODEX_VOICE_CONTEXT_MAX_BYTES,
+  buildCodexVoiceOptions,
   chunkVoiceContextUtf8,
+  formatCodexVoiceLabel,
   parseVoiceServerEvent,
 } = require("./codex-voice-protocol.ts");
 
@@ -67,5 +69,43 @@ test("parses Frameless Bidi v3 and Realtime transcript, delegation, and error ev
   assert.deepEqual(
     parseVoiceServerEvent(JSON.stringify({ type: "error", error: { message: "Context append text must not exceed 500 bytes" } })),
     { kind: "error", message: "Context append text must not exceed 500 bytes" },
+  );
+});
+
+test("formats voice labels and builds Settings options without inventing unavailable voices", () => {
+  assert.equal(formatCodexVoiceLabel("cove"), "Cove");
+  assert.equal(formatCodexVoiceLabel("soft_warm"), "Soft warm");
+
+  assert.deepEqual(
+    buildCodexVoiceOptions({
+      voices: ["juniper", "cove"],
+      defaultVoice: "cove",
+      preferredVoice: null,
+    }),
+    [
+      { value: "", label: "Default (Cove)" },
+      { value: "juniper", label: "Juniper" },
+      { value: "cove", label: "Cove", hint: "Default" },
+    ],
+  );
+
+  // When the daemon catalog is unavailable, keep only Default and the saved choice so it can be cleared.
+  assert.deepEqual(
+    buildCodexVoiceOptions({
+      voices: null,
+      preferredVoice: "ember",
+    }),
+    [
+      { value: "", label: "Default" },
+      { value: "ember", label: "Ember", hint: "Saved" },
+    ],
+  );
+
+  assert.deepEqual(
+    buildCodexVoiceOptions({
+      voices: [],
+      preferredVoice: null,
+    }),
+    [{ value: "", label: "Default" }],
   );
 });

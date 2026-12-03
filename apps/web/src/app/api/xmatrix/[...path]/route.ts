@@ -86,6 +86,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["status", G, HUB_ROUTES.status],
   ["me", G, HUB_ROUTES.me],
   ["me/diagnostics", { GET: { target: picked(HUB_ROUTES.me_diagnostics, ["build"]) }, PUT: true }, HUB_ROUTES.me_diagnostics],
+  ["me/codex-voice", { GET: true, PUT: true }, HUB_ROUTES.me_codex_voice],
   ["me/profile", { PATCH: true }, HUB_ROUTES.me_profile],
   ["me/sessions", G, HUB_ROUTES.me_sessions],
   ["me/sessions/revoke", P, HUB_ROUTES.me_session_revoke],

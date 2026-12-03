@@ -4,7 +4,8 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Mic, MicOff, PhoneOff, Radio, ChevronUp, ChevronDown } from "lucide-react";
 import type { CodexVoiceAvailability } from "@xmatrix/protocol";
-import { useAuthToken } from "@/lib/auth-context";
+import { useAuth, useAuthToken } from "@/lib/auth-context";
+import { useCodexVoicePreference } from "@/components/dashboard/codex-voice-setting";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -15,6 +16,7 @@ import {
   sendVoiceMessageToChannel,
   type VoiceTranscriptEntry,
 } from "./codex-voice-client";
+import { formatCodexVoiceLabel } from "./codex-voice-protocol";
 import { MICROPHONE_LEVEL_STEPS } from "./microphone-level";
 import {
   buildVoiceSystemInstructions,
@@ -51,6 +53,9 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
   variant?: VoiceControlVariant;
 }) {
   const token = useAuthToken();
+  const { user } = useAuth();
+  const voicePreferenceQuery = useCodexVoicePreference(user?.id ?? null, token);
+  const preferredVoice = voicePreferenceQuery.data?.voice ?? null;
   const [availability, setAvailability] = useState<CodexVoiceAvailability | null>(null);
   const [uiState, setUiState] = useState<VoiceUiState>("idle");
   const [detail, setDetail] = useState<string | null>(null);
@@ -234,7 +239,9 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
 
     await stopVoice();
     setTranscripts([]);
-    setDetail(`Connecting via ${current.machineName}…`);
+    const selectedVoice = preferredVoice;
+    const voiceSuffix = selectedVoice ? ` · ${formatCodexVoiceLabel(selectedVoice)}` : "";
+    setDetail(`Connecting via ${current.machineName}${voiceSuffix}…`);
     viewportRef.current = createViewportController(containerKind);
 
     const snapshot = captureViewportSnapshot(containerKind, containerId, containerTitle);
@@ -253,7 +260,14 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
             return;
           }
           setUiState(next);
-          setDetail(message ?? (next === "live" ? `Live · ${current.machineName}` : next === "muted" ? `Muted · ${current.machineName}` : null));
+          setDetail(
+            message ??
+              (next === "live"
+                ? `Live · ${current.machineName}${voiceSuffix}`
+                : next === "muted"
+                  ? `Muted · ${current.machineName}${voiceSuffix}`
+                  : null),
+          );
         },
         onMicrophoneLevel: setMicrophoneLevel,
         onTranscript(entry) {
@@ -310,8 +324,8 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
       },
     });
     sessionRef.current = session;
-    await session.start({ instructions });
-  }, [appendTranscript, availability, containerId, containerKind, containerTitle, executeDirectives, handleDirectives, refreshAvailability, spaceId, stopVoice, token]);
+    await session.start({ instructions, ...(selectedVoice ? { voice: selectedVoice } : {}) });
+  }, [appendTranscript, availability, containerId, containerKind, containerTitle, executeDirectives, handleDirectives, preferredVoice, refreshAvailability, spaceId, stopVoice, token]);
 
   if (!token || !spaceId) return null;
 

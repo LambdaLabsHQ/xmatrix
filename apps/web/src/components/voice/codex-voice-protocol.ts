@@ -8,6 +8,58 @@
 export const CODEX_VOICE_CONTEXT_MAX_BYTES = 480;
 const DEFAULT_MAX_CONTEXT_CHUNKS = 4;
 
+export interface CodexVoiceOption {
+  value: string;
+  label: string;
+  hint?: string;
+}
+
+/** Human-readable display label for a Codex realtime voice identifier. */
+export function formatCodexVoiceLabel(voice: string): string {
+  const parts = voice.trim().split(/[_-]+/u).filter(Boolean);
+  if (parts.length === 0) return voice;
+  return parts
+    .map((part, index) => (index === 0 ? `${part[0].toUpperCase()}${part.slice(1)}` : part))
+    .join(" ");
+}
+
+/**
+ * Builds the Settings selector options from the native Codex voice catalog and
+ * the user's currently saved preference. Never invents voices: when `voices` is
+ * unavailable or empty, only Default (and any existing saved choice so it can
+ * be seen or cleared) is offered.
+ */
+export function buildCodexVoiceOptions(input: {
+  voices: readonly string[] | null;
+  defaultVoice?: string;
+  preferredVoice: string | null;
+}): CodexVoiceOption[] {
+  const options: CodexVoiceOption[] = [
+    {
+      value: "",
+      label: input.defaultVoice ? `Default (${formatCodexVoiceLabel(input.defaultVoice)})` : "Default",
+    },
+  ];
+  const seen = new Set<string>();
+  for (const voice of input.voices ?? []) {
+    if (!voice || seen.has(voice)) continue;
+    seen.add(voice);
+    options.push({
+      value: voice,
+      label: formatCodexVoiceLabel(voice),
+      ...(voice === input.defaultVoice ? { hint: "Default" } : {}),
+    });
+  }
+  if (input.preferredVoice && !seen.has(input.preferredVoice)) {
+    options.push({
+      value: input.preferredVoice,
+      label: formatCodexVoiceLabel(input.preferredVoice),
+      hint: "Saved",
+    });
+  }
+  return options;
+}
+
 const utf8Encoder = new TextEncoder();
 
 export type ParsedVoiceServerEvent =

@@ -17,13 +17,13 @@ export const CODEX_VOICE_CLAIM_TTL_MS = 45_000;
 export const CODEX_VOICE_TIMEOUT_MS = 25_000;
 export const CODEX_VOICE_SETTLE_MS = CODEX_VOICE_CLAIM_TTL_MS + CODEX_VOICE_TIMEOUT_MS + 30_000;
 
-export const CODEX_VOICE_ACTIONS = ["start", "append_context", "poll_events", "stop"] as const;
+export const CODEX_VOICE_ACTIONS = ["start", "append_context", "poll_events", "list_voices", "stop"] as const;
 export type CodexVoiceAction = (typeof CODEX_VOICE_ACTIONS)[number];
 
 export const CODEX_VOICE_ROLES = ["user", "developer", "assistant"] as const;
 export type CodexVoiceRole = (typeof CODEX_VOICE_ROLES)[number];
 
-export const CODEX_VOICE_RESULT_STATUSES = ["ready", "sent", "events", "stopped", "failed"] as const;
+export const CODEX_VOICE_RESULT_STATUSES = ["ready", "sent", "events", "voices", "stopped", "failed"] as const;
 export type CodexVoiceResultStatus = (typeof CODEX_VOICE_RESULT_STATUSES)[number];
 
 export const CODEX_VOICE_EVENT_KINDS = [
@@ -55,6 +55,11 @@ const MAX_ID_CHARS = 128;
 const MAX_ERROR_CHARS = 1_024;
 const MAX_POLL_WAIT_MS = 12_000;
 const MAX_EVENTS_PER_POLL = 32;
+const MAX_VOICE_CATALOG_ENTRIES = 64;
+
+export interface CodexVoicePreference {
+  voice: string | null;
+}
 
 export interface CodexVoiceEvent {
   seq: number;
@@ -94,6 +99,12 @@ export interface CodexVoicePollEventsRequest {
   waitMs?: number;
 }
 
+export interface CodexVoiceListVoicesRequest {
+  requestId: string;
+  sessionId: string;
+  action: "list_voices";
+}
+
 export interface CodexVoiceStopRequest {
   requestId: string;
   sessionId: string;
@@ -104,33 +115,33 @@ export type CodexVoiceRequest =
   | CodexVoiceStartRequest
   | CodexVoiceAppendContextRequest
   | CodexVoicePollEventsRequest
+  | CodexVoiceListVoicesRequest
   | CodexVoiceStopRequest;
 
-export interface CodexVoiceResult {
-  sessionId: string;
-  action: CodexVoiceAction;
-  status: CodexVoiceResultStatus;
+interface CodexVoiceOutcomeFields {
   sdpAnswer?: string;
   threadId?: string;
   realtimeSessionId?: string;
   events?: CodexVoiceEvent[];
   nextSeq?: number;
+  voices?: string[];
+  defaultVoice?: string;
   error?: string;
 }
 
-export interface CodexVoiceActionStatus {
+export interface CodexVoiceResult extends CodexVoiceOutcomeFields {
+  sessionId: string;
+  action: CodexVoiceAction;
+  status: CodexVoiceResultStatus;
+}
+
+export interface CodexVoiceActionStatus extends CodexVoiceOutcomeFields {
   controlId: string;
-  status: "queued" | "running" | "ready" | "sent" | "events" | "stopped" | "failed" | "expired";
+  status: "queued" | "running" | "ready" | "sent" | "events" | "voices" | "stopped" | "failed" | "expired";
   requestedAt?: string;
   completedAt?: string;
   sessionId?: string;
   action?: CodexVoiceAction;
-  sdpAnswer?: string;
-  threadId?: string;
-  realtimeSessionId?: string;
-  events?: CodexVoiceEvent[];
-  nextSeq?: number;
-  error?: string;
 }
 
 export type CodexVoiceAvailability =
@@ -208,6 +219,44 @@ function parseVoiceEvents(value: unknown): CodexVoiceEvent[] {
   });
 }
 
+function parseVoiceName(value: unknown, label = "voice name"): string {
+  if (typeof value !== "string" || !VOICE_NAME.test(value)) {
+    throw new Error(`Invalid Codex ${label}`);
+  }
+  return value;
+}
+
+function parseVoiceCatalog(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > MAX_VOICE_CATALOG_ENTRIES) {
+    throw new Error("Invalid Codex voice catalog");
+  }
+  const seen = new Set<string>();
+  const voices: string[] = [];
+  for (const entry of value) {
+    const voice = parseVoiceName(entry);
+    if (!seen.has(voice)) {
+      seen.add(voice);
+      voices.push(voice);
+    }
+  }
+  return voices;
+}
+
+export function isCodexVoiceName(value: unknown): value is string {
+  return typeof value === "string" && VOICE_NAME.test(value);
+}
+
+export function parseCodexVoicePreference(value: unknown): CodexVoicePreference {
+  const input = record(value);
+  if (!input || !("voice" in input)) {
+    throw new Error("Invalid Codex voice preference");
+  }
+  if (input.voice === null) {
+    return { voice: null };
+  }
+  return { voice: parseVoiceName(input.voice) };
+}
+
 export function isCodexVoiceRequestId(value: unknown): value is string {
   return typeof value === "string" && VOICE_REQUEST_ID.test(value);
 }
@@ -265,6 +314,13 @@ export function parseCodexVoiceRequest(value: unknown): CodexVoiceRequest {
       ...(waitMs !== undefined ? { waitMs } : {}),
     };
   }
+  if (action === "list_voices") {
+    return {
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      action: "list_voices",
+    };
+  }
   if (action === "stop") {
     return {
       requestId: input.requestId,
@@ -307,6 +363,10 @@ export function parseCodexVoiceResult(
   const nextSeq = input.nextSeq === undefined
     ? undefined
     : parseNonNegativeInt(input.nextSeq, Number.MAX_SAFE_INTEGER, "nextSeq");
+  const voices = input.voices === undefined ? undefined : parseVoiceCatalog(input.voices);
+  const defaultVoice = input.defaultVoice === undefined
+    ? undefined
+    : parseVoiceName(input.defaultVoice, "defaultVoice");
   const error = input.error === undefined
     ? undefined
     : boundedNonEmptyString(input.error, MAX_ERROR_CHARS, "error");
@@ -318,6 +378,9 @@ export function parseCodexVoiceResult(
   }
   if (status === "events" && (action !== "poll_events" || events === undefined || nextSeq === undefined)) {
     throw new Error("Events Codex voice result requires poll_events action, events, and nextSeq");
+  }
+  if (status === "voices" && (action !== "list_voices" || voices === undefined)) {
+    throw new Error("Voices Codex voice result requires list_voices action and voices");
   }
   if (status === "stopped" && action !== "stop") {
     throw new Error("Stopped Codex voice result requires stop action");
@@ -334,6 +397,8 @@ export function parseCodexVoiceResult(
     ...(realtimeSessionId !== undefined ? { realtimeSessionId } : {}),
     ...(events !== undefined ? { events } : {}),
     ...(nextSeq !== undefined ? { nextSeq } : {}),
+    ...(voices !== undefined ? { voices } : {}),
+    ...(defaultVoice !== undefined ? { defaultVoice } : {}),
     ...(error !== undefined ? { error } : {}),
   };
 }
