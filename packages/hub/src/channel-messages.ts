@@ -3,6 +3,7 @@ import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
   messagePublicationEvidence,
+  parseMessageInteraction,
   selectionLaunchConditions,
   summonMentions,
   type CommandResultInterrupt,
@@ -10,6 +11,8 @@ import {
 import {
   dispatchRegistrationLaunchAnyway,
   dispatchRegistrationLaunchesAfterMessage,
+  wakeRestingInstances,
+  type MessageLaunchRejection,
 } from "./registration-launch-dispatch";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
@@ -175,6 +178,7 @@ type EditNotifyInstanceCandidate = IdlestInstanceSortable & {
   agentName: string;
   channelInstanceId: string;
   label: string;
+  rest?: string;
   offlineReason?: string;
   registrationPresentation?: { displayName?: string };
 };
@@ -183,6 +187,12 @@ function editNotifyTimestampMs(value?: string): number {
   if (typeof value !== "string" || !value) return Number.POSITIVE_INFINITY;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+function editNotifyTimestampMsDesc(value?: string): number {
+  if (typeof value !== "string" || !value) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
 function compareEditNotifyInstanceId(a: string, b: string): number {
@@ -290,15 +300,151 @@ export function selectEditNotifyInstanceIds(
   return Array.from(new Set(live.map((record) => record.id)));
 }
 
-async function resolveEditNotifyInstanceIds(
+export type EditRestingWakePlan =
+  | { mode: "none" }
+  | { mode: "all" }
+  | { mode: "targets"; instanceIds: string[]; wakeAllTargets: boolean };
+
+export interface CommittedEditPostCommit {
+  channelId: string;
+  messageId: string;
+  entityVersion: number;
+  previousBody: string;
+  body: string;
+  actorUserId: string;
+  editedAt: string;
+  launchRejections: MessageLaunchRejection[];
+}
+
+const committedEditPostCommits = new WeakMap<object, CommittedEditPostCommit>();
+
+export function committedEditPostCommit(receipt: Record<string, unknown>): CommittedEditPostCommit | undefined {
+  return committedEditPostCommits.get(receipt);
+}
+
+/**
+ * Decides which resting (sleeping/interrupted) Agent Instances should wake on a
+ * Human's explicit pause-to-commit edit (`notifyAgents: true`), mirroring the
+ * `send-message` resting-wake rules:
+ * 1. Operational `@all` broadcast wakes all resting Instances;
+ * 2. Explicit `@name:N` addressing resting Instance(s) wakes those exact targets;
+ * 3. Explicit `@name:N` addressing a live or unknown Instance wakes no resting peer;
+ * 4. Newly introduced `@harness`/`@auto` summons launch instead of waking resting peers;
+ * 5. When any live Instance is already in the Channel, unmentioned edits wake live peers only;
+ * 6. Otherwise (no live Instances in the Channel), return resting candidates ordered newest-first
+ *    so at most one available resting Instance wakes (falling through only on quota exhaustion).
+ */
+export function selectEditRestingWakePlan(
+  edited: Record<string, unknown>,
+  instanceRecords: readonly EditNotifyInstanceCandidate[],
+  options?: { hasNewInstanceSummon?: boolean },
+): EditRestingWakePlan {
+  const body = typeof edited.body === "string" ? edited.body : "";
+  const interaction = parseMessageInteraction(body);
+  if (
+    interaction.refused ||
+    interaction.stop ||
+    interaction.interrupt ||
+    interaction.blockRevision ||
+    interaction.controls.length > 0 ||
+    interaction.reborn.length > 0 ||
+    interaction.handoff.length > 0
+  ) {
+    return { mode: "none" };
+  }
+  const live = instanceRecords.filter(
+    (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
+  );
+  const resting = instanceRecords.filter(
+    (record) => record.status === "offline" && (record.rest === "sleeping" || record.rest === "interrupted"),
+  );
+  if (hasBroadcastMention(body)) {
+    return resting.length > 0 || instanceRecords.length === 0 ? { mode: "all" } : { mode: "none" };
+  }
+  const matchesBody = (record: EditNotifyInstanceCandidate) =>
+    addressesInstance(body, {
+      names: [record.agentName, record.registrationPresentation?.displayName],
+      ordinal: record.channelInstanceId,
+    });
+  const mentionedResting = Array.from(new Set(resting.filter(matchesBody).map((record) => record.id)));
+  if (mentionedResting.length > 0) {
+    return { mode: "targets", instanceIds: mentionedResting, wakeAllTargets: true };
+  }
+  if (hasExactInstanceMention(body) || live.some(matchesBody)) {
+    return { mode: "none" };
+  }
+  if (options?.hasNewInstanceSummon || live.length > 0 || resting.length === 0) {
+    return { mode: "none" };
+  }
+  const orderedResting = [...resting].sort((a, b) => {
+    const seenDiff = editNotifyTimestampMsDesc(b.lastSeenAt) - editNotifyTimestampMsDesc(a.lastSeenAt);
+    if (seenDiff !== 0) return seenDiff;
+    const ordinalDiff = compareEditNotifyInstanceId(b.channelInstanceId ?? "", a.channelInstanceId ?? "");
+    if (ordinalDiff !== 0) return ordinalDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return {
+    mode: "targets",
+    instanceIds: Array.from(new Set(orderedResting.map((record) => record.id))),
+    wakeAllTargets: false,
+  };
+}
+
+async function wakeEditRestingInstances(
+  env: Env,
+  input: {
+    channelId: string;
+    messageId: string;
+    entityVersion: number;
+    body: string;
+    plan: EditRestingWakePlan;
+  },
+): Promise<string[]> {
+  if (input.plan.mode === "none") return [];
+  const wakeKey = `${input.messageId}:v${input.entityVersion}`;
+  const woken: string[] = [];
+  const runWake = async (targetInstanceId?: string) => {
+    const res = await wakeRestingInstances(env, {
+      commandId: (targetInstanceId ? `edit-resting-wake:${wakeKey}:${targetInstanceId}` : `edit-resting-wake:${wakeKey}`).slice(0, 200),
+      channelId: input.channelId,
+      sourceMessageId: input.messageId,
+      ...(targetInstanceId ? { targetInstanceId } : {}),
+      prompt: input.body,
+      wakeKey,
+    }).catch((error: unknown) => {
+      console.warn("Edit message resting wake failed", {
+        channelId: input.channelId,
+        messageId: input.messageId,
+        ...(targetInstanceId ? { targetInstanceId } : {}),
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    });
+    for (const entry of res?.woken ?? []) woken.push(entry.instanceId);
+    return res;
+  };
+  if (input.plan.mode === "all") {
+    await runWake();
+    return woken;
+  }
+  for (const targetInstanceId of input.plan.instanceIds) {
+    const res = await runWake(targetInstanceId);
+    if (!input.plan.wakeAllTargets) {
+      if ((res?.woken?.length ?? 0) > 0) break;
+      const onlyQuotaExhausted = (res?.refused?.length ?? 0) > 0
+        && res!.refused.every((item) => item.code === "registration_quota_exhausted");
+      if (!onlyQuotaExhausted) break;
+    }
+  }
+  return woken;
+}
+
+async function resolveEditPresence(
   env: Env,
   channelId: string,
-  edited: Record<string, unknown>,
   scope: Parameters<typeof postgresMessageLiveAgentPresence>[2],
-  options?: { hasNewInstanceSummon?: boolean },
-): Promise<string[]> {
-  const presence = await postgresMessageLiveAgentPresence(env, channelId, scope).catch(() => undefined);
-  return presence ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, options) : [];
+) {
+  return postgresMessageLiveAgentPresence(env, channelId, scope).catch(() => undefined);
 }
 
 async function maybeFanoutEditedChannelBlock(
@@ -357,17 +503,40 @@ export async function channelMessageCommand(
         : [];
       const hasNewInstanceSummon = newSummons.length > 0 || Boolean(input.notifyAgents === true && actorUserId && input.invocationSelections !== undefined);
       const wakeAllOnEdit = input.notifyAgents === true && editWakesAllLiveAgents(edited, { hasNewInstanceSummon });
-      const wakeTargetIds = input.notifyAgents === true && !wakeAllOnEdit
-        ? await resolveEditNotifyInstanceIds(env, channelId, edited, scope, { hasNewInstanceSummon })
+      let presence = input.notifyAgents === true && !wakeAllOnEdit
+        ? await resolveEditPresence(env, channelId, scope)
+        : undefined;
+      const wakeTargetIds = input.notifyAgents === true && !wakeAllOnEdit && presence
+        ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, { hasNewInstanceSummon })
         : [];
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [edited], "Message edit", scope, wakeTargetIds,
         { wakeAllLiveAgents: wakeAllOnEdit, contentAuthority: contentAuthorityFromReceipt(receipt) },
       );
+      if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
+        if (!presence && (wokenInstanceIds.length === 0 || hasBroadcastMention(editedBody))) {
+          presence = await resolveEditPresence(env, channelId, scope);
+        }
+        const restingPlan = presence
+          ? selectEditRestingWakePlan(edited, presence.instanceRecords, { hasNewInstanceSummon })
+          : { mode: "none" as const };
+        const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
+        const restingWokenIds = await wakeEditRestingInstances(env, {
+          channelId,
+          messageId: edited.messageId,
+          entityVersion,
+          body: editedBody,
+          plan: restingPlan,
+        });
+        for (const id of restingWokenIds) {
+          if (!wokenInstanceIds.includes(id)) wokenInstanceIds.push(id);
+        }
+      }
+      const launchRejections: MessageLaunchRejection[] = [];
       if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
         const hadPriorSummons = summonMentions(prevBody).length > 0;
         if (!hadPriorSummons) {
-          await dispatchRegistrationLaunchesAfterMessage({
+          const dispatched = await dispatchRegistrationLaunchesAfterMessage({
             env,
             channelId,
             messageId: edited.messageId,
@@ -379,10 +548,12 @@ export async function channelMessageCommand(
               messageId: edited.messageId,
               error: error instanceof Error ? error.message : String(error),
             });
+            return undefined;
           });
+          if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
         } else {
           for (const sourceMention of newSummons) {
-            await dispatchRegistrationLaunchAnyway({
+            const dispatched = await dispatchRegistrationLaunchAnyway({
               env,
               channelId,
               messageId: edited.messageId,
@@ -396,7 +567,9 @@ export async function channelMessageCommand(
                 sourceMention,
                 error: error instanceof Error ? error.message : String(error),
               });
+              return undefined;
             });
+            if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
           }
         }
       }
@@ -427,7 +600,20 @@ export async function channelMessageCommand(
         });
       }
       if (input.notifyAgents === true) {
-        return { ...receipt, wokenInstanceIds };
+        const editReceipt = { ...receipt, wokenInstanceIds };
+        if (actorUserId && typeof edited.messageId === "string") {
+          committedEditPostCommits.set(editReceipt, {
+            channelId,
+            messageId: edited.messageId,
+            entityVersion: typeof edited.entityVersion === "number" ? edited.entityVersion : 1,
+            previousBody: prevBody,
+            body: editedBody,
+            actorUserId,
+            editedAt: typeof edited.editedAt === "string" ? edited.editedAt : new Date().toISOString(),
+            launchRejections,
+          });
+        }
+        return editReceipt;
       }
     }
     if (family === "delete-message" || family === "recall-message") {
