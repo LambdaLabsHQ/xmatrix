@@ -59,13 +59,13 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
 
   await page.screenshot({ path: test.info().outputPath("mobile-message-rhythm.png") });
 
-  // A tap does not open an action bar, provenance, or the editor.
+  // A single tap enters borderless inline editing directly without an action bar, provenance, or menu.
   await first.locator(".rich-message").tap();
   await expect(first.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
   await expect(first.getByTestId("mobile-block-provenance")).toHaveCount(0);
-  await expect(first.locator("[data-live-block-editor]")).toHaveCount(0);
+  await expect(first.locator('[data-live-block-editor="edit"]')).toBeVisible();
   await expect(page.getByRole("menu")).toHaveCount(0);
   await rows.nth(1).locator(".rich-message").tap();
   await expect(rows.nth(1).getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
-  await expect(rows.nth(1).locator("[data-live-block-editor]")).toHaveCount(0);
+  await expect(rows.nth(1).locator('[data-live-block-editor="edit"]')).toBeVisible();
 });
