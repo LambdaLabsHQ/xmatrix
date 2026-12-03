@@ -1464,6 +1464,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
       ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
       ...(input.replyTarget !== undefined ? { replyTarget: input.replyTarget } : {}),
+      ...(input.silentPending ? { silentPending: true } : {}),
     })) ?? null;
   }, [selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
   const uploadInlineDocumentImage = useCallback(async (file: File): Promise<ChannelAttachment | null> => {
@@ -1763,12 +1764,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onUploadFile={uploadInlineDocumentImage}
               onUploadImage={uploadInlineDocumentImage}
               onCommit={async (body, meta) => {
+                const seamlessPromote = meta.reason === "pause" || meta.reason === "keepup";
                 const committedId = await commitInlineDocumentBlock({
                   body,
                   selections: meta.selections,
                   attachments: meta.attachments,
+                  ...(seamlessPromote ? { silentPending: true } : {}),
                 });
-                if (meta.reason !== "pause" && meta.reason !== "keepup") {
+                if (!seamlessPromote) {
                   dismissTailDraft(channelId);
                 }
                 return committedId;

@@ -751,7 +751,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const hasContent = md.trim().length > 0 || attachments.length > 0;
       const allowUnchangedShortcut = reason === "shortcut"
         && (propsRef.current.allowUnchangedShortcutCommit ?? propsRef.current.mode === "insert");
-      const changed = (hasUserDocChange && md !== baselineMarkdown)
+      const changed = (hasUserDocChange && md.trim() !== baselineMarkdown.trim())
         || (Boolean(propsRef.current.initialDirty) && hasUserDocChange)
         || allowUnchangedShortcut
         || attachments.length > 0;

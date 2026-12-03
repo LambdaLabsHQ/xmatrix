@@ -55,6 +55,8 @@ export type ComposerSendSnapshot = {
   afterMessageId?: string;
   /** Structural parent block id when written under a specific block (`under:<messageId>`). */
   underMessageId?: string;
+  /** Suppresses rendering a duplicate optimistic `pending` row while the live insert editor stays visible until promotion. */
+  silentPending?: boolean;
 };
 
 /** Channel attachment with optional in-flight Relay V2 upload binding. */
