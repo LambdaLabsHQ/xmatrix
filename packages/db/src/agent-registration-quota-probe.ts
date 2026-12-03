@@ -756,9 +756,9 @@ export async function recordRegistrationQuotaProbeResult(tx: DatabaseTransaction
  * error, not from reading its sign-in; any windows read beside such a hold go.
  * Answers how many pools it changed, so their readers can be told.
  */
-export async function clearUngrantedRegistrationQuota(tx: DatabaseTransaction, input: {
+async function forEachLockedHarnessQuotaPool(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string; harnesses: readonly string[];
-}): Promise<number> {
+}, apply: (quotaPoolId: string) => Promise<number>): Promise<number> {
   if (!input.harnesses.length) return 0;
   const pools = await tx.query<QueryResultRow>({ name: "registration_quota_ungranted_pools_v1", text: `SELECT DISTINCT
       ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id FROM control.agent_registration_environments e
@@ -767,7 +767,14 @@ export async function clearUngrantedRegistrationQuota(tx: DatabaseTransaction, i
   const keys = pools.map(row => ({ ownerUserId: input.ownerUserId, quotaPoolId: String(row.quota_pool_id) }));
   await lockRegistrationQuotaPools(tx, keys);
   let cleared = 0;
-  for (const { quotaPoolId } of keys) {
+  for (const { quotaPoolId } of keys) cleared += await apply(quotaPoolId);
+  return cleared;
+}
+
+export async function clearUngrantedRegistrationQuota(tx: DatabaseTransaction, input: {
+  ownerUserId: string; machineId: string; harnesses: readonly string[];
+}): Promise<number> {
+  return forEachLockedHarnessQuotaPool(tx, input, async (quotaPoolId) => {
     const removed = await tx.query<QueryResultRow>({ name: "registration_quota_ungranted_delete_v1", text: `DELETE
       FROM control.registration_quota_observations WHERE owner_user_id=$1 AND quota_pool_id=$2 AND source='provider'
         AND NOT COALESCE(account_json ? 'billingRefusalScopes',FALSE) RETURNING 1 AS removed`,
@@ -790,9 +797,25 @@ export async function clearUngrantedRegistrationQuota(tx: DatabaseTransaction, i
         AND (windows_json IS NOT NULL OR scoped_windows_json IS NOT NULL)
       RETURNING 1 AS stripped`,
     values: [input.ownerUserId, quotaPoolId], maxRows: 1 });
-    cleared += removed.length + kept.length + stripped.length;
-  }
-  return cleared;
+    return removed.length + kept.length + stripped.length;
+  });
+}
+
+/**
+ * Drop every stored quota observation (provider windows and prior daemon
+ * rate-limit/billing holds) for harnesses whose account on this machine was
+ * just signed in again or signed out, so the new account never inherits the
+ * previous account's readings or exhaustion holds.
+ */
+export async function clearRegistrationQuotaForAccountChange(tx: DatabaseTransaction, input: {
+  ownerUserId: string; machineId: string; harnesses: readonly string[];
+}): Promise<number> {
+  return forEachLockedHarnessQuotaPool(tx, input, async (quotaPoolId) => {
+    const removed = await tx.query<QueryResultRow>({ name: "registration_quota_account_change_delete_v1", text: `DELETE
+      FROM control.registration_quota_observations WHERE owner_user_id=$1 AND quota_pool_id=$2 RETURNING 1 AS removed`,
+    values: [input.ownerUserId, quotaPoolId], maxRows: 1 });
+    return removed.length;
+  });
 }
 
 /** The harnesses of an inventory (or one re-probed item) whose owner has no

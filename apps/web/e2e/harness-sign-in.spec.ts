@@ -11,7 +11,7 @@ const daemon = {
   id: "daemon-sign-in", userId: "e2e-user", email: "e2e@xmatrix.test", name: "Studio",
   machineId: MACHINE, machineName: "Studio", hostId: "host-studio", hostName: "Studio", status: "online",
   connectedAt: E2E_NOW, lastSeenAt: new Date().toISOString(), daemonVersion: "0.16.900",
-  metadata: { platform: "linux", capabilities: ["machine_harness_action_v1", "machine_harness_login_v1", "machine_harness_login_start_cancel_v1"],
+  metadata: { platform: "linux", capabilities: ["machine_harness_action_v1", "machine_harness_login_v1", "machine_harness_login_start_cancel_v1", "machine_harness_logout_v1"],
     harnesses: { schemaVersion: 1, capturedAt: E2E_NOW, items: [
       { id: "codex", installed: true, probeStatus: "ok", version: "0.159.2", login: "signed_out" },
       { id: "claude", installed: true, probeStatus: "ok", version: "2.1.292", login: "signed_in" },
@@ -27,10 +27,12 @@ function registration(harness: string, displayName: string) {
   };
 }
 
-async function openAgent(page: Parameters<typeof installWorkspaceStubs>[0], name: string, canCancelStart = true) {
+async function openAgent(page: Parameters<typeof installWorkspaceStubs>[0], name: string, canCancelStart = true, canLogout = true) {
   const registrations = [registration("codex", "codex-studio"), registration("claude", "claude-studio")];
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], machineDaemons: [{ ...daemon, metadata: { ...daemon.metadata,
-    capabilities: daemon.metadata.capabilities.filter((capability) => canCancelStart || capability !== "machine_harness_login_start_cancel_v1") } }] });
+    capabilities: daemon.metadata.capabilities.filter((capability) =>
+      (canCancelStart || capability !== "machine_harness_login_start_cancel_v1") &&
+      (canLogout || capability !== "machine_harness_logout_v1")) } }] });
   await fixtureJson(page, "sign-in-catalog", /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?quota=refresh)?$/, {
     registrations,
     capabilities: ["claude", "codex"].map((harness) => ({ harness, models: [],
@@ -148,4 +150,29 @@ test("an older daemon keeps status recovery but does not offer unsupported start
   await expect(section.getByRole("button", { name: "Starting sign-in…" })).toHaveCount(0);
   await expect(section.getByRole("button", { name: "Check status again" })).toBeEnabled();
   expect(await fixtureRequestBodies(page, "sign-in-issue")).toHaveLength(1);
+});
+
+test("a signed-in harness offers confirmed sign-out and settles signed out", async ({ page }) => {
+  const section = await openAgent(page, "claude-studio");
+  await expect(section).toContainText("Signed in");
+  await fixtureJson(page, "sign-out-status", `**/api/xmatrix/machine-daemons/harness-actions/${encodeURIComponent(START)}`, {
+    controlId: START, presetId: "claude", action: "logout", status: "succeeded",
+    result: { presetId: "claude", action: "logout", status: "succeeded", exitCode: 0,
+      item: { id: "claude", installed: true, probeStatus: "ok", version: "2.1.292", login: "signed_out" } } });
+  await section.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(section).toContainText("Clears Claude Code's stored sign-in on Studio");
+  await section.getByRole("button", { name: "Confirm sign out", exact: true }).click();
+  await expect(section).toContainText("Signed out.");
+  expect(await fixtureRequestBodies(page, "sign-in-issue")).toEqual([
+    { machineId: MACHINE, hostId: "host-studio", presetId: "claude", action: "logout" },
+  ]);
+});
+
+test("an older daemon without logout support disables sign-out with an update hint, and a signed-out harness hides it", async ({ page }) => {
+  const signedOut = await openAgent(page, "codex-studio");
+  await expect(signedOut.getByRole("button", { name: "Sign out", exact: true })).toHaveCount(0);
+
+  const section = await openAgent(page, "claude-studio", true, false);
+  await expect(section.getByRole("button", { name: "Sign out", exact: true })).toBeDisabled();
+  await expect(section).toContainText("Update this machine's xMatrix daemon to sign out from here.");
 });

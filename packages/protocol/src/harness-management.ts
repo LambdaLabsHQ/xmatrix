@@ -50,6 +50,8 @@ export interface HarnessLogin {
   /** Exit status 0 means signed in, unless `signedInRegex` must also match its output.
    * Capture group 1 of `accountRegex` extracts the signed-in account label (e.g. email). */
   status?: HarnessCommand & { signedInRegex?: string; accountRegex?: string };
+  /** Official non-interactive sign-out command. Absent means no verified CLI sign-out. */
+  logout?: HarnessCommand;
   notes?: string;
 }
 
@@ -197,6 +199,8 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
  * `login_start` runs the preset's official sign-in and answers with its URL and
  * code; `login_finish` hands it the code the owner pasted (for `url_paste_code`)
  * and waits for it to finish; `login_cancel` ends it.
+ * `logout` runs the preset's official non-interactive sign-out command (`login.logout`)
+ * and re-probes its sign-in state.
  * `check` asks the one preset's program, now, whether it is installed and
  * signed in, and answers with what it says (`item`): a page that shows a
  * sign-in asks when it is looked at, since only the program knows.
@@ -205,7 +209,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
  * no official quota interface (`management.quotaRead`).
  */
 export const HARNESS_ACTIONS = ["install", "update", "uninstall", "auto_update_on", "auto_update_off", "refresh", "release",
-  "login_start", "login_finish", "login_cancel", "check", "quota_access_on", "quota_access_off"] as const;
+  "login_start", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off"] as const;
 export type HarnessAction = typeof HARNESS_ACTIONS[number];
 export const MACHINE_HARNESS_ACTION_CAPABILITY = "machine_harness_action_v1";
 /** Cursor updates must bind the vendor launcher, never an unrelated `agent` on PATH. */
@@ -218,6 +222,8 @@ export const MACHINE_HARNESS_RELEASE_CAPABILITY = "machine_harness_release_v1";
 export const MACHINE_HARNESS_LOGIN_CAPABILITY = "machine_harness_login_v1";
 /** The daemon registers a starting login before its prompt can be cancelled. */
 export const MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY = "machine_harness_login_start_cancel_v1";
+/** A daemon without it cannot parse a `logout` command, so none is issued or leased to it. */
+export const MACHINE_HARNESS_LOGOUT_CAPABILITY = "machine_harness_logout_v1";
 /** A daemon without it cannot parse a `check` command, so none is issued or leased to it. */
 export const MACHINE_HARNESS_CHECK_CAPABILITY = "machine_harness_check_v1";
 /** A daemon without it cannot parse a `quota_access_*` command, so none is issued or leased to it. */
@@ -382,6 +388,8 @@ export function harnessActionAvailable(management: HarnessManagement | undefined
     case "login_finish":
     case "login_cancel":
       return management.login !== undefined;
+    case "logout":
+      return management.login?.logout !== undefined;
     case "quota_access_on":
     case "quota_access_off":
       return management.quotaRead === "sign_in_grant";

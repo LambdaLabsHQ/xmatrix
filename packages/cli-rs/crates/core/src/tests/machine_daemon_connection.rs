@@ -751,6 +751,7 @@ fn harness_action_reverse_delivery_is_not_silently_dropped() {
         HarnessAction::LoginStart,
         HarnessAction::LoginFinish,
         HarnessAction::LoginCancel,
+        HarnessAction::Logout,
         HarnessAction::Check,
         HarnessAction::QuotaAccessOn,
         HarnessAction::QuotaAccessOff,

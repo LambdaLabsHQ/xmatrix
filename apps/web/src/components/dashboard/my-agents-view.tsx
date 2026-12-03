@@ -266,7 +266,8 @@ export function AgentPaper({
       )}
       {usage.length === 0 && token && <HarnessQuotaAccess target={registration} token={token} userId={currentUserId}
         onChanged={() => void onRefetch()} />}
-      {token && <HarnessSignInSection registration={registration} token={token} userId={currentUserId} />}
+      {token && <HarnessSignInSection registration={registration} token={token} userId={currentUserId}
+        onSignedIn={() => void onRefetch()} onSignedOut={() => void onRefetch()} />}
       {token && <HarnessSetUpSection registration={registration} token={token} userId={currentUserId} copy={copy} />}
       {registration.access && (
         <ToolDetailSection title={registration.access.mode === "full" ? "Full access on its machine" : "Asks before it acts on its machine"}>

@@ -154,7 +154,7 @@ test("recent actions are read for one of the caller's Machines, newest per prese
   assert.deepEqual(await readRecentHarnessActions(database, { requestId: "r", ownerUserId: "owner", machineId: "machine:a" }), []);
   assert.deepEqual(queries[0].values.slice(0, 2), ["owner", "machine:a"]);
   assert.equal(queries[0].values[2].includes("release"), false, "Hub's own release notices are not the owner's actions");
-  assert.equal(queries[0].values[2].some(action => action.startsWith("login")), false);
+  assert.equal(queries[0].values[2].some(action => action.startsWith("login") || action === "logout"), false);
   assert.match(queries[0].text, /DISTINCT ON \(payload_json->>'presetId'\)/u);
 });
 
@@ -165,7 +165,7 @@ test("only login_finish carries the code the owner pasted", async () => {
   const issued = owner.calls.find(call => call.name === "issue").input;
   assert.deepEqual({ ...issued.payload, requestId: "x" },
     { type: "machine_harness_action", requestId: "x", presetId: "claude", action: "login_finish", code: "pasted#code" });
-  for (const body of [{ action: "login_start", code: "abc" }, { action: "update", code: "abc" },
+  for (const body of [{ action: "login_start", code: "abc" }, { action: "logout", code: "abc" }, { action: "update", code: "abc" },
     { action: "login_finish", code: "a\nb" }, { action: "login_finish", code: "" }, { action: "login_finish", code: 7 }]) {
     assert.equal((await owner.post({ machineId: "machine:a", presetId: "claude", ...body })).status, 400, JSON.stringify(body));
   }
