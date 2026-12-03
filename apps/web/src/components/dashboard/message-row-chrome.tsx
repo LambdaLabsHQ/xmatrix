@@ -4,9 +4,8 @@ import { Fragment, useCallback, useRef, useState, type ReactNode, type RefObject
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
-import { AlertTriangle, ArrowRight, FileText, Hash, Loader2, MessageSquare, Quote } from "lucide-react";
+import { AlertTriangle, ArrowRight, FileText, Hash, MessageSquare, Quote } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
-import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
@@ -93,20 +92,6 @@ export function TimelineHeightProbe({ deeper = 5 }: { deeper?: number }) {
     </span>
   ) : (
     <span className="block h-full" {...probe}>{deeper > 0 && <TimelineHeightProbe deeper={deeper - 1} />}</span>
-  );
-}
-
-/** A row that is not a message yet: a person's being sent, or an Agent's reply still being written (`word`). */
-export function MessageSendingMark({ label = false, word = "Sending" }: { label?: boolean; word?: string }) {
-  return (
-    <span
-      role="status"
-      aria-label={word}
-      className="app-message-sending inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-medium leading-none tracking-[0.01em] text-muted-foreground/70 select-none animate-[app-message-sending-in_160ms_ease-out_700ms_backwards]"
-    >
-      <AnimatedIcon icon={Loader2} className="size-2.5 animate-spin opacity-75" aria-hidden="true" />
-      {label && <span>{word}</span>}
-    </span>
   );
 }
 

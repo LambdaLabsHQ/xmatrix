@@ -171,7 +171,6 @@ import {
   MarkdownAttachmentViewer,
   MessagePassageActions,
   MessageReactions,
-  MessageSendingMark,
   MessageTimelineSkeleton,
   MessageTimestamp,
   NamedAgentIdentityLabels,
@@ -4196,7 +4195,7 @@ const MessageRow = memo(function MessageRow({
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
       )}
-      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !isOutboundPending && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
+      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
         <BlockAuthorGutter
           authors={blockAuthorsOfItems([message])}
           timestamp={message.sentAt}
@@ -4206,16 +4205,6 @@ const MessageRow = memo(function MessageRow({
             message.continuation ? "top-[6px]" : "top-[16px]",
           )}
         />
-      )}
-      {message.sendStatus === "pending" && (
-        <div
-          className={cn(
-            "pointer-events-none absolute right-[var(--mobile-content-inset,1.75rem)] md:right-[var(--app-doc-inset,1.25rem)] @[540px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.5rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
-            message.continuation ? "top-[8px]" : "top-[18px]",
-          )}
-        >
-          <MessageSendingMark label />
-        </div>
       )}
       <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
