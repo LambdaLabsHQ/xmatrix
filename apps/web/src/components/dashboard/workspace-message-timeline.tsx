@@ -1478,7 +1478,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   useLayoutEffect(() => {
     previousTimelineRef.current = { channelId: channel?.id, itemIds: rows.map((m) => m.id) };
     readingAnchor.apply(rows);
-    readingAnchor.reconcile();
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
   }, [channel?.id, nextTimelineFirstItemIndex, readingAnchor, rows, timelineFirstItemIndex]);
 
@@ -2280,20 +2279,23 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnFocusTailComposer = useStableCallback(() => {
     if (effectiveTailSlot) onFocusTailComposer?.();
   });
-  const prevTailFollowRowCountRef = useRef<{ channelId: string | null; count: number }>({
+  const prevTailFollowRowCountRef = useRef<{ channelId: string | null; count: number; lastRowId?: string }>({
     channelId: channel?.id ?? null,
     count: rows.length,
+    lastRowId: newestRowId,
   });
   useLayoutEffect(() => {
     const channelId = channel?.id ?? null;
     const prev = prevTailFollowRowCountRef.current;
-    prevTailFollowRowCountRef.current = { channelId, count: rows.length };
+    prevTailFollowRowCountRef.current = { channelId, count: rows.length, lastRowId: newestRowId };
     if (
       !timelineScrollRoot ||
       opening ||
       settling ||
       prev.channelId !== channelId ||
       rows.length <= prev.count ||
+      !newestRowId ||
+      newestRowId === prev.lastRowId ||
       !effectiveTailSlot
     ) {
       return;
@@ -2332,7 +2334,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       window.clearTimeout(timer);
       window.clearTimeout(timer2);
     };
-  }, [channel?.id, effectiveTailSlot, messagesEndRef, opening, readingAnchor, rows.length, settling, timelineScrollRef, timelineScrollRoot]);
+  }, [channel?.id, effectiveTailSlot, messagesEndRef, newestRowId, opening, readingAnchor, rows.length, settling, timelineScrollRef, timelineScrollRoot]);
 
   const jumpToTailDraft = useStableCallback(() => {
     readingAnchor.setReadingMode(false);
@@ -2656,7 +2658,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onTouchMove={handleTimelineScrollStart}
                 onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
                 onScroll={(event) => {
-                  readingAnchor.reconcile();
                   const scrollTop = event.currentTarget.scrollTop;
                   const nearBottom = isTimelineNearBottom(event.currentTarget);
                   wasNearBottomRef.current = nearBottom;

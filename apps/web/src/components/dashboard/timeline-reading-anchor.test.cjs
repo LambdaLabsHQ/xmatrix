@@ -70,6 +70,7 @@ function loadScrollRest(userAgent) {
 function timeline({ userAgent = DESKTOP } = {}) {
   const clock = testClock();
   let contentTop = 100;
+  let rootTop = 0;
   const observers = [];
   const microtasks = [];
   const flushInput = () => { while (microtasks.length) microtasks.shift()(); };
@@ -78,14 +79,19 @@ function timeline({ userAgent = DESKTOP } = {}) {
     observe() {}
     disconnect() { this.connected = false; }
   }
-  const content = { getBoundingClientRect: () => ({ top: contentTop - root.scrollTop, bottom: contentTop + 100 - root.scrollTop }) };
+  const content = {
+    getBoundingClientRect: () => ({
+      top: rootTop + contentTop - root.scrollTop,
+      bottom: rootTop + contentTop + 100 - root.scrollTop,
+    }),
+  };
   const row = { id: "message:reader", lastElementChild: content, children: [], hasAttribute: () => false };
   const { root, listeners } = listenedRoot({
     scrollTop: 0,
     children: [row],
     ownerDocument: { getElementById: (id) => id === row.id ? row : null },
     contains: (element) => element === row,
-    getBoundingClientRect: () => ({ top: 0 }),
+    getBoundingClientRect: () => ({ top: rootTop, bottom: rootTop + 600 }),
     querySelectorAll: () => [row],
   });
   const exports = {};
@@ -125,8 +131,10 @@ function timeline({ userAgent = DESKTOP } = {}) {
     },
     /** A row above grows; the next resize puts the reader's row back. */
     growAbove(delta) { contentTop += delta; },
+    shiftRootTop(delta) { rootTop += delta; },
     compensate(delta) { contentTop += delta; root.scrollTop += delta; },
-    textTop: () => content.getBoundingClientRect().top,
+    textTop: () => content.getBoundingClientRect().top - rootTop,
+    scrollTop: () => root.scrollTop,
     advance: clock.advance,
     active: () => observers.some((observer) => observer.connected) || listeners.size > 0,
     pendingTimers: clock.pending,
@@ -359,4 +367,111 @@ test("continuous reading mode never writes scrollTop during active iPhone touch 
   view.growAbove(50);
   view.resize();
   assert.equal(view.textTop(), 80);
+});
+
+test("continuous reading mode never snaps back downward scroll when layout shifts above in the same frame", () => {
+  const view = timeline();
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Reader scrolls down 80px while an unloaded/measured row above shifts by +10px.
+  view.growAbove(10);
+  view.scrollBy(80, { input: true });
+  assert.equal(view.scrollTop(), 80);
+  assert.equal(view.textTop(), 30);
+
+  // Reader keeps scrolling down while above layout shrinks by -15px.
+  view.growAbove(-15);
+  view.scrollBy(80, { input: true });
+  assert.equal(view.scrollTop(), 160);
+  assert.equal(view.textTop(), -65);
+});
+
+test("continuous reading mode follows momentum scroll and scrollbar drag without fighting back", () => {
+  const view = timeline();
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Scrollbar drag or momentum scroll after the 140ms input window expires (no wheel/touch event).
+  view.advance(300);
+  view.scrollBy(60);
+  assert.equal(view.scrollTop(), 60);
+  assert.equal(view.textTop(), 40);
+
+  view.advance(600);
+  view.scrollBy(60);
+  assert.equal(view.scrollTop(), 120);
+  assert.equal(view.textTop(), -20);
+});
+
+test("continuous reading mode does not fight downward scroll when top slot shifts container top", () => {
+  const view = timeline();
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // A top slot banner mounts above the scroll container (+36px) while reader scrolls down.
+  view.shiftRootTop(36);
+  view.scrollBy(80, { input: true });
+  view.resize();
+  assert.equal(view.scrollTop(), 80);
+  assert.equal(view.textTop(), 20);
+});
+
+test("continuous reading mode does not double-compensate when virtualizer already shifted scrollTop", () => {
+  const view = timeline();
+  view.anchor.setReadingMode(true);
+  assert.equal(view.textTop(), 100);
+
+  // Virtualizer runs before stabilizer.
+  view.compensate(120);
+  view.resize();
+  assert.equal(view.scrollTop(), 120);
+  assert.equal(view.textTop(), 100);
+
+  // Stabilizer runs before virtualizer, then virtualizer echoes scrollBy(+90) in the same frame.
+  view.growAbove(90);
+  view.resize();
+  assert.equal(view.scrollTop(), 210);
+  assert.equal(view.textTop(), 100);
+  view.scrollBy(90);
+  assert.equal(view.scrollTop(), 210);
+  assert.equal(view.textTop(), 100);
+});
+
+test("handover from prepend anchor into reading mode never snaps back active downward scroll", () => {
+  for (const userAgent of [DESKTOP, IPHONE]) {
+    const view = timeline({ userAgent });
+    view.anchor.setReadingMode(true);
+    view.start();
+    view.resize();
+    // Reader scrolls down on iOS (which releases apply() into reading mode) or after settle on desktop.
+    view.scrollBy(60, { input: true });
+    if (userAgent === DESKTOP) view.advance(1_000);
+    // Continued momentum scroll down without a fresh input event.
+    view.scrollBy(80);
+    assert.equal(view.scrollTop(), 140, userAgent);
+    assert.equal(view.textTop(), -40, userAgent);
+  }
+});
+
+test("iPhone continuous reading mode follows continued downward scroll after layout growth without snapping back", () => {
+  const view = timeline({ userAgent: IPHONE });
+  view.anchor.setReadingMode(true);
+  view.growAbove(80);
+  view.scrollBy(120, { input: true });
+  // After touch window settles, layout check must not pull back to pre-scroll position.
+  view.advance(250);
+  view.resize();
+  assert.equal(view.scrollTop(), 120);
+  assert.equal(view.textTop(), 60);
+});
+
+test("on iOS prepend anchor releases without writing scrollTop when resize arrives before scroll event", () => {
+  const view = timeline({ userAgent: IPHONE });
+  view.start();
+  view.resize();
+  view.scrollBy(-6, { emit: false });
+  view.resize();
+  assert.equal(view.scrollTop(), -6);
+  assert.equal(view.active(), false);
 });
