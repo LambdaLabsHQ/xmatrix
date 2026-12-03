@@ -2558,7 +2558,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           <span
             className={cn(
               "block min-w-0 flex-1 text-[15px] leading-[1.68] text-muted-foreground/45 select-none",
-              !quietTailCueVisibleOnAll && "hidden [@media(hover:none)]:block",
+              !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:block",
             )}
           >
             Write, or @agent…
@@ -2589,7 +2589,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 }}
                 className={cn(
                   "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground",
-                  !quietTailCueVisibleOnAll && "hidden [@media(hover:none)]:inline-flex",
+                  !quietTailCueVisibleOnAll && "md:hidden [@media(hover:none)]:inline-flex",
                 )}
               >
                 <ImagePlus className="size-4" aria-hidden="true" />
@@ -4216,7 +4216,7 @@ const MessageRow = memo(function MessageRow({
           timestamp={message.sentAt}
           meta={message.editedAt ? `Edited ${formatMessageTimestamp(message.editedAt)}` : undefined}
           className={cn(
-            "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.5rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
+            "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.25rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
             message.continuation ? "top-[6px]" : "top-[16px]",
           )}
         />

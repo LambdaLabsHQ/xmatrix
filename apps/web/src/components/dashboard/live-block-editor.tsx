@@ -392,7 +392,7 @@ function isInsideCompletionSurface(node: Node | null): boolean {
   if (!(node instanceof Element)) return false;
   return Boolean(
     node.closest(
-      ".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [data-live-block-completion-popover], [data-testid='live-block-mention-menu'], [data-testid='message-selection-menu'], [role='listbox'], [role='menu']",
+      ".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [data-live-block-completion-popover], [data-testid='live-block-mention-menu'], [data-testid='message-selection-menu'], [data-details-drawer], [data-rail-agent-popover], [aria-label='Channel details'], [role='listbox'], [role='menu']",
     ),
   );
 }

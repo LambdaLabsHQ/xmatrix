@@ -138,10 +138,10 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
           className={cn(
             "app-block-author-time shrink-0 whitespace-nowrap text-right leading-none tabular-nums text-muted-foreground/75",
             layout === "stacked"
-              ? "text-[9px]"
+              ? "text-[8.5px] tracking-[-0.03em]"
               : layout === "inline"
                 ? "text-[10.5px]"
-                : "text-[9px] @[850px]/doc-surface:text-[9.5px] @[960px]/doc-surface:text-[10.5px]",
+                : "max-w-[36px] truncate text-[8.5px] tracking-[-0.03em] @[850px]/doc-surface:max-w-none @[850px]/doc-surface:text-[9.5px] @[850px]/doc-surface:tracking-normal @[960px]/doc-surface:text-[10.5px]",
           )}
         >
           {timeText}

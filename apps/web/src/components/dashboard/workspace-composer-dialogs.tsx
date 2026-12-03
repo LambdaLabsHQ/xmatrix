@@ -2130,6 +2130,10 @@ export const ChannelDetails = memo(function ChannelDetails({
   onRunChannelCommand,
   onPrefillCommand,
   onManageApps,
+  onRenameChannel,
+  renamingChannel = false,
+  onVisibilityChange,
+  updatingVisibility = false,
   onDeleteChannel,
   onOpenSearch,
   wideOnly = false,
@@ -2159,6 +2163,10 @@ export const ChannelDetails = memo(function ChannelDetails({
    */
   onRunChannelCommand?: (body: string) => void;
   onManageApps: () => void;
+  onRenameChannel?: (name: string) => void;
+  renamingChannel?: boolean;
+  onVisibilityChange?: (mode: "open" | "closed") => void;
+  updatingVisibility?: boolean;
   onDeleteChannel?: () => void;
   onOpenSearch?: () => void;
   wideOnly?: boolean;
@@ -2172,10 +2180,15 @@ export const ChannelDetails = memo(function ChannelDetails({
   const machineCatalog = useAgentRegistrationCatalog(space?.id ?? "", token ?? "", Boolean(space?.id && token));
   const [aboutSummaryBusy, setAboutSummaryBusy] = useState(false);
   const [aboutSummaryError, setAboutSummaryError] = useState<string | null>(null);
+  const [mobileEditingName, setMobileEditingName] = useState(false);
+  const [mobileDraftName, setMobileDraftName] = useState("");
+  const [mobileConfirmPrivate, setMobileConfirmPrivate] = useState(false);
   const channelId = channel?.id;
   const channelSpaceId = channel?.spaceId;
   useEffect(() => {
     setAboutSummaryError(null);
+    setMobileEditingName(false);
+    setMobileConfirmPrivate(false);
   }, [channelId]);
 
   const closeOverlayOnPhoneOnly = useCallback(() => {
@@ -2447,6 +2460,110 @@ export const ChannelDetails = memo(function ChannelDetails({
             />
           )}
 
+          {/* Mobile channel settings: inline rename & visibility (hidden in desktop rail where ChannelHeader owns them). */}
+          {!runsOnlyOverlay && mobileOverlayOpen && (onRenameChannel || onVisibilityChange) && (
+            <div className="space-y-3 border-t border-border/50 pt-3 md:hidden" data-testid="mobile-channel-settings">
+              {onRenameChannel && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Channel name
+                  </span>
+                  {mobileEditingName ? (
+                    <form
+                      className="flex items-center gap-1.5"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const nextName = mobileDraftName.trim();
+                        if (nextName && nextName !== channelTitle(channel)) {
+                          onRenameChannel(nextName);
+                        }
+                        setMobileEditingName(false);
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        aria-label="Channel name"
+                        value={mobileDraftName}
+                        disabled={renamingChannel}
+                        onChange={(event) => setMobileDraftName(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (isImeKeyDown(event.nativeEvent)) return;
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            setMobileEditingName(false);
+                          }
+                        }}
+                        className="h-10 min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 text-sm font-medium outline-none focus:border-primary"
+                      />
+                      <button
+                        type="submit"
+                        disabled={renamingChannel || !mobileDraftName.trim()}
+                        className="inline-flex h-10 shrink-0 items-center rounded-lg bg-foreground px-3 text-xs font-semibold text-background disabled:opacity-50"
+                      >
+                        Save
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileDraftName(channelTitle(channel));
+                        setMobileEditingName(true);
+                      }}
+                      className="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg bg-foreground/[0.04] px-3 py-2 text-left text-sm font-medium text-foreground active:bg-foreground/[0.08]"
+                    >
+                      <span className="truncate">#{channelTitle(channel)}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">Rename</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {onVisibilityChange && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm text-foreground">
+                    {channel.mode === "closed" ? "Private channel" : "Open channel"}
+                  </span>
+                  {channel.mode === "open" && mobileConfirmPrivate ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={updatingVisibility}
+                        onClick={() => {
+                          setMobileConfirmPrivate(false);
+                          onVisibilityChange("closed");
+                        }}
+                        className="inline-flex min-h-9 items-center rounded-lg bg-foreground px-3 text-xs font-semibold text-background disabled:opacity-50"
+                      >
+                        Confirm private
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMobileConfirmPrivate(false)}
+                        className="inline-flex min-h-9 items-center rounded-lg px-2.5 text-xs text-muted-foreground hover:bg-muted"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={updatingVisibility}
+                      onClick={() => {
+                        if (channel.mode === "open") {
+                          setMobileConfirmPrivate(true);
+                          return;
+                        }
+                        onVisibilityChange("open");
+                      }}
+                      className="inline-flex min-h-9 items-center rounded-lg bg-foreground/[0.06] px-3 text-xs font-medium text-foreground disabled:opacity-50"
+                    >
+                      {channel.mode === "closed" ? "Make open" : "Make private"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {/* The desktop title carries delete; the phone has no title icons. */}
           {!runsOnlyOverlay && onDeleteChannel && mobileOverlayOpen && <button type="button" onClick={onDeleteChannel}
             className="text-sm font-medium text-destructive hover:underline">Delete Channel…</button>}
