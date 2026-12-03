@@ -36,7 +36,6 @@
     "lib/client-defect-report.ts": 1,
     "lib/connectivity/connectivity.ts": 2,
     "lib/desktop-daemon-failure-report.ts": 3,
-    "lib/diagnostics-preference.ts": 7,
     "lib/docs/guide.ts": 1,
     "lib/extension-embed.ts": 7,
     "lib/google-doc-picker.ts": 1,
