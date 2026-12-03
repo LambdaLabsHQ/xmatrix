@@ -465,11 +465,27 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
+      { body: "Edited offline peer Agent block without mention", from: { kind: "agent", instanceId: "inst-3", agentName: "gemini", label: "gemini:3" } },
+      instances,
+    ),
+    ["inst-2"],
+    "editing an offline Agent block falls back to the single idlest live Agent",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
       { body: "Blank author metadata", from: { kind: "agent", agentId: "agent:owner-1:unknown", label: "", agentName: "" } },
       instances,
     ),
-    [],
-    "empty label/agentName never match a live instance by accident",
+    ["inst-2"],
+    "blank label/agentName does not falsely match claude:1 and falls back cleanly to idlest inst-2",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Edited non-user block", from: { kind: "system", label: "xMatrix" } },
+      instances,
+    ),
+    ["inst-2"],
+    "editing a non-user block without explicit @mention falls back to the single idlest live Agent",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
