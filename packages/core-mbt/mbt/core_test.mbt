@@ -208,3 +208,42 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.launch_pareto_dominates(true, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2), true)
   assert_eq(@core.launch_tier_compare(false, false, true, false, false, false), -1)
 }
+
+///|
+test "wave4: image viewer, cache admission, activity presence, page diff algebra" {
+  assert_eq(@core.iv_max_zoom_milli(3000L), 8000L)
+  assert_eq(@core.iv_max_zoom_milli(12000L), 12000L)
+  assert_eq(@core.iv_double_tap_scale_milli(2000L, 3000L), 1000L)
+  assert_eq(@core.iv_double_tap_scale_milli(1000L, 12000L), 4000L)
+  assert_eq(@core.iv_swipe_direction(true, 0, 0, -1500L), 1)
+  assert_eq(@core.iv_should_dismiss(220000L, -100000L, 800000L), false)
+  assert_eq(@core.iv_should_dismiss(220000L, 220000L, 800000L), true)
+  assert_eq(@core.iv_burst_velocity_milli(5000L), 0)
+  assert_eq(@core.iv_burst_velocity_milli(-120000L), -8000)
+
+  assert_eq(@core.cache_entry_alive(100L, 100L), false)
+  assert_eq(@core.cache_entry_alive(101L, 100L), true)
+  assert_eq(@core.cache_evict_count(5, 3), 2)
+
+  assert_eq(@core.activity_is_agent_context(0), false)
+  assert_eq(@core.activity_is_agent_context(1), true)
+  assert_eq(@core.activity_work_diff_admits(4000, 20000, 4000, 24000), true)
+  assert_eq(@core.activity_work_diff_admits(4001, 0, 4000, 24000), false)
+  assert_eq(@core.working_presence_derived_verb(2, true, false, true), 3)
+  assert_eq(@core.working_presence_block_anchor_slot(false, false, true, true, true, true, true), 3)
+
+  assert_eq(@core.page_diff_align_budget_ok(50, 50), true)
+  assert_eq(@core.page_diff_align_budget_ok(51, 50), false)
+  assert_eq(@core.page_diff_block_words_ok(3000, 3000), true)
+  assert_eq(@core.page_diff_word_share_meets_half(1, 2), true)
+  assert_eq(@core.page_diff_should_bridge_kept(3, 5, 4), true)
+
+  assert_eq(@core.page_pos_midpoint(0, 62), 31)
+  assert_eq(@core.page_pos_midpoint(10, 11), -1)
+  assert_eq(@core.retry_backoff_ms(1), 400)
+  assert_eq(@core.retry_backoff_ms(2), 1200)
+  assert_eq(@core.retry_backoff_ms(5), 1800)
+  assert_eq(@core.retry_response_should_retry(false, false, 1, 3, true), true)
+  assert_eq(@core.retry_response_should_retry(false, true, 1, 3, true), false)
+  assert_eq(@core.retry_response_should_retry(false, false, 3, 3, true), false)
+}
