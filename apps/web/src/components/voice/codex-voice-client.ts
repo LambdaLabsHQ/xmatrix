@@ -1,8 +1,10 @@
-import type {
-  CodexVoiceActionStatus,
-  CodexVoiceAvailability,
-  CodexVoiceInitialItem,
-  CodexVoiceRole,
+import {
+  WEB_PROXY_ROUTES,
+  type CodexVoiceActionStatus,
+  type CodexVoiceAvailability,
+  type CodexVoiceInitialItem,
+  type CodexVoicePreference,
+  type CodexVoiceRole,
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -43,6 +45,34 @@ export interface VoiceClientCallbacks {
   onDelegation(itemId: string, transcript: string): void;
 }
 
+export interface CodexVoiceCatalog {
+  voices: string[];
+  defaultVoice?: string;
+}
+
+export async function fetchCodexVoicePreference(
+  token: string,
+  signal?: AbortSignal,
+): Promise<CodexVoicePreference> {
+  return xmatrixApiRequest<CodexVoicePreference>({
+    url: WEB_PROXY_ROUTES.me_codex_voice,
+    token,
+    signal,
+  });
+}
+
+export async function saveCodexVoicePreference(
+  token: string,
+  voice: string | null,
+): Promise<CodexVoicePreference> {
+  return xmatrixApiRequest<CodexVoicePreference>({
+    url: WEB_PROXY_ROUTES.me_codex_voice,
+    method: "PUT",
+    token,
+    body: { voice },
+  });
+}
+
 export async function fetchCodexVoiceStatus(
   spaceId: string,
   token: string,
@@ -53,6 +83,40 @@ export async function fetchCodexVoiceStatus(
     token,
     signal,
   });
+}
+
+export async function fetchCodexVoiceCatalog(
+  spaceId: string,
+  token: string,
+  machineId: string,
+  machineName?: string,
+  signal?: AbortSignal,
+): Promise<CodexVoiceCatalog> {
+  const outcome = await runCodexVoiceAction(
+    spaceId,
+    token,
+    {
+      sessionId: crypto.randomUUID(),
+      machineId,
+      action: "list_voices",
+    },
+    signal,
+  );
+  if (outcome.status === "voices") {
+    return {
+      voices: outcome.voices ?? [],
+      ...(outcome.defaultVoice ? { defaultVoice: outcome.defaultVoice } : {}),
+    };
+  }
+  const rawError = outcome.error ?? "";
+  if (rawError.toLowerCase().includes("unsupported")) {
+    throw new Error(
+      machineName
+        ? `Update xMatrix CLI on ${machineName} to list available Codex voices.`
+        : "Update xMatrix CLI on your Codex machine to list available voices.",
+    );
+  }
+  throw new Error(rawError || "Couldn't load available Codex voices");
 }
 
 async function runCodexVoiceAction(

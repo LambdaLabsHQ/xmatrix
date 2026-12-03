@@ -164,6 +164,9 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     /** This account's diagnostics consent: its signup regime, its explicit choice, and this request's regime. */
   
     me_diagnostics: `${api}/me/diagnostics` as const,
+    /** This account's preselected Codex live voice name (or null for Codex's default voice). */
+
+    me_codex_voice: `${api}/me/codex-voice` as const,
     /** Where a new account came from, recorded once (signup-source.ts). */
   
     me_signup_source: `${api}/me/signup-source` as const,

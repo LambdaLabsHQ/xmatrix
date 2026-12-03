@@ -59,6 +59,7 @@ import {
   Loader2,
   LogOut,
   Mail,
+  Mic,
   Pencil,
   Plus,
   PlusCircle,
@@ -74,6 +75,7 @@ import {
   Bell,
 } from "lucide-react";
 import { BrowserPushSetting, browserPushSummary } from "./browser-push-setting";
+import { CodexVoiceSetting, codexVoiceSummary, useCodexVoicePreference } from "./codex-voice-setting";
 import { DiagnosticsSetting } from "./diagnostics-setting";
 import { QuotaAccessSettings } from "./harness-quota-access";
 import { browserPushState, type BrowserPushState } from "@/lib/push-subscription";
@@ -241,6 +243,7 @@ export function SettingsView({
     }),
   });
   const spaceBillingQuery = useSpaceBilling(user.id, space?.id ?? null);
+  const voicePreferenceQuery = useCodexVoicePreference(user.id, token);
   const secretCatalogEntries = secretQuery.data?.secrets ?? [];
   const canManageSecrets = secretQuery.data?.canManage === true;
   const secretCatalogLoaded = secretQuery.isFetched;
@@ -582,6 +585,12 @@ export function SettingsView({
       key: "notifications", label: "Notifications", icon: Bell, summary: browserPushSummary(pushState), content: (
         <div className="app-settings-section min-w-0">
           <BrowserPushSetting token={token} state={pushState} onState={setPushState} />
+        </div>
+      ) }] : []),
+    ...(token ? [{
+      key: "voice", label: "Voice", icon: Mic, summary: codexVoiceSummary(voicePreferenceQuery.data?.voice), content: (
+        <div className="app-settings-section min-w-0">
+          <CodexVoiceSetting userId={user.id} token={token} spaceId={space?.id ?? null} />
         </div>
       ) }] : []),
     { key: "desktop", label: "Desktop app", icon: Monitor, summary: desktopAvailable ? "Connected" : "Browser", content: (

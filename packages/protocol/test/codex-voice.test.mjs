@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  isCodexVoiceName,
   isCodexVoiceRequestId,
   isCodexVoiceSessionId,
+  parseCodexVoicePreference,
   parseCodexVoiceRequest,
   parseCodexVoiceResult,
 } from "../dist/index.js";
@@ -52,8 +54,19 @@ test("codex voice request parser validates start, append_context, and stop paylo
     waitMs: 8_000,
   });
 
+  const listVoices = parseCodexVoiceRequest({ requestId, sessionId, action: "list_voices" });
+  assert.deepEqual(listVoices, { requestId, sessionId, action: "list_voices" });
+
   const stop = parseCodexVoiceRequest({ requestId, sessionId, action: "stop" });
   assert.deepEqual(stop, { requestId, sessionId, action: "stop" });
+
+  assert.equal(isCodexVoiceName("cove"), true);
+  assert.equal(isCodexVoiceName("BadVoice"), false);
+  assert.deepEqual(parseCodexVoicePreference({ voice: "juniper" }), { voice: "juniper" });
+  assert.deepEqual(parseCodexVoicePreference({ voice: null }), { voice: null });
+  for (const invalidPref of [{}, { voice: "" }, { voice: "Cove" }, { voice: 123 }]) {
+    assert.throws(() => parseCodexVoicePreference(invalidPref));
+  }
 
   for (const invalid of [
     { requestId: "bad", sessionId, action: "stop" },
@@ -100,6 +113,24 @@ test("codex voice result parser enforces action, status, and session binding", (
   assert.equal(polled.nextSeq, 2);
   assert.equal(polled.events?.length, 2);
 
+  const catalog = parseCodexVoiceResult(
+    {
+      sessionId,
+      action: "list_voices",
+      status: "voices",
+      voices: ["juniper", "cove", "cove"],
+      defaultVoice: "cove",
+    },
+    { sessionId, action: "list_voices" },
+  );
+  assert.deepEqual(catalog, {
+    sessionId,
+    action: "list_voices",
+    status: "voices",
+    voices: ["juniper", "cove"],
+    defaultVoice: "cove",
+  });
+
   assert.equal(
     parseCodexVoiceResult(
       { sessionId, action: "stop", status: "stopped" },
@@ -112,6 +143,8 @@ test("codex voice result parser enforces action, status, and session binding", (
     { sessionId, action: "start", status: "ready" },
     { sessionId, action: "stop", status: "ready", sdpAnswer: "v=0" },
     { sessionId, action: "poll_events", status: "events" },
+    { sessionId, action: "list_voices", status: "voices" },
+    { sessionId, action: "list_voices", status: "voices", voices: ["BadVoice"] },
     { sessionId, action: "start", status: "failed" },
     { sessionId: "00000000-0000-4000-8000-000000000099", action: "start", status: "ready", sdpAnswer: "v=0" },
   ]) {
