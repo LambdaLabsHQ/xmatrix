@@ -41,6 +41,43 @@ export function useCodexVoicePreference(userId: string | null | undefined, token
   });
 }
 
+/** Reads the native voice list from the caller's online Codex machine. */
+export function useCodexVoiceCatalog(input: {
+  userId: string | null | undefined;
+  token: string | null | undefined;
+  spaceId: string | null | undefined;
+  machineId: string | null | undefined;
+  machineName?: string;
+  enabled?: boolean;
+}) {
+  return useQuery({
+    queryKey: xmatrixQueryKeys.domain({ userId: input.userId ?? "" }, "codex-voice-catalog", [
+      input.spaceId ?? "",
+      input.machineId ?? "",
+    ]),
+    queryFn: ({ signal }) =>
+      fetchCodexVoiceCatalog(input.spaceId!, input.token!, input.machineId!, input.machineName, signal),
+    enabled: Boolean(input.enabled !== false && input.userId && input.token && input.spaceId && input.machineId),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/** Saves the signed-in account's preselected Codex live voice and updates cached queries. */
+export function useSaveCodexVoicePreference(userId: string | null | undefined, token: string | null | undefined) {
+  const queryClient = useQueryClient();
+  const preferenceKey = codexVoicePreferenceQueryKey(userId ?? "");
+  return useMutation({
+    mutationKey: [...preferenceKey, "write"],
+    mutationFn: (voice: string | null) => saveCodexVoicePreference(token!, voice),
+    onSuccess: (saved: CodexVoicePreference) => {
+      if (userId) {
+        queryClient.setQueryData<CodexVoicePreference>(preferenceKey, saved);
+      }
+    },
+  });
+}
+
 /** Settings → Voice: inspect Codex Voice readiness and preselect the voice for new calls. */
 export function CodexVoiceSetting({
   userId,
@@ -51,8 +88,6 @@ export function CodexVoiceSetting({
   token: string | null;
   spaceId: string | null;
 }) {
-  const queryClient = useQueryClient();
-  const preferenceKey = codexVoicePreferenceQueryKey(userId);
   const preferenceQuery = useCodexVoicePreference(userId, token);
 
   const statusQuery = useQuery({
@@ -66,22 +101,15 @@ export function CodexVoiceSetting({
   const availableMachineId = availability?.available ? availability.machineId : null;
   const availableMachineName = availability?.available ? availability.machineName : undefined;
 
-  const catalogQuery = useQuery({
-    queryKey: xmatrixQueryKeys.domain({ userId }, "codex-voice-catalog", [spaceId ?? "", availableMachineId ?? ""]),
-    queryFn: ({ signal }) =>
-      fetchCodexVoiceCatalog(spaceId!, token!, availableMachineId!, availableMachineName, signal),
-    enabled: Boolean(token && spaceId && availableMachineId),
-    staleTime: 5 * 60_000,
-    retry: false,
+  const catalogQuery = useCodexVoiceCatalog({
+    userId,
+    token,
+    spaceId,
+    machineId: availableMachineId,
+    machineName: availableMachineName,
   });
 
-  const saveMutation = useMutation({
-    mutationKey: [...preferenceKey, "write"],
-    mutationFn: (voice: string | null) => saveCodexVoicePreference(token!, voice),
-    onSuccess: (saved: CodexVoicePreference) => {
-      queryClient.setQueryData<CodexVoicePreference>(preferenceKey, saved);
-    },
-  });
+  const saveMutation = useSaveCodexVoicePreference(userId, token);
 
   const preferredVoice = preferenceQuery.data?.voice ?? null;
   const voices = catalogQuery.data?.voices ?? null;

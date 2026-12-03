@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: first-time voice picker for Codex Voice
+
+The first time a signed-in user starts Codex Voice without a saved voice preference, a picker dialog opens with their online Codex machine's natively reported voices and default voice preselected. Confirming saves the choice to the account (`PUT /api/me/codex-voice`) and starts the call immediately; later calls skip the dialog and use the saved voice (still editable anytime in Settings → Voice). If the machine's voice list is unavailable (for example, an older CLI), the dialog fails open so the user can start with Codex's default voice.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: preselected voice setting for Codex Voice
 
 Settings now includes a **Voice** section where signed-in users can preselect their Codex Voice from the voices reported natively by their online Codex machine (`thread/realtime/listVoices`). The choice is stored on the account (`GET/PUT /api/me/codex-voice`, expand-only migration `0294_expand_codex_voice_preference.sql`), syncs across Web, Desktop, and Mobile, and is passed automatically when starting a new Codex Voice call.

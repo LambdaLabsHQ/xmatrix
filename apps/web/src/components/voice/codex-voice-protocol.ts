@@ -60,6 +60,34 @@ export function buildCodexVoiceOptions(input: {
   return options;
 }
 
+/**
+ * Picks the preselected voice inside the first-run voice dialog from the
+ * machine's native catalog: Codex's reported default first, otherwise the
+ * first reported voice, or null when no catalog is available.
+ */
+export function resolveInitialVoiceSelection(input: {
+  voices: readonly string[] | null;
+  defaultVoice?: string;
+}): string | null {
+  const voices = input.voices ?? [];
+  if (input.defaultVoice && (voices.length === 0 || voices.includes(input.defaultVoice))) {
+    return input.defaultVoice;
+  }
+  return voices[0] ?? null;
+}
+
+/**
+ * Opens the first-run voice picker only when the account's preference has been
+ * read and no voice has been chosen yet. A failed or unavailable preference
+ * read fails open so starting a voice call is never blocked.
+ */
+export function shouldPromptForFirstVoice(input: {
+  preferenceLoaded: boolean;
+  preferredVoice: string | null;
+}): boolean {
+  return input.preferenceLoaded && input.preferredVoice === null;
+}
+
 const utf8Encoder = new TextEncoder();
 
 export type ParsedVoiceServerEvent =
