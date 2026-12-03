@@ -80,6 +80,11 @@
       "includeEntryExports": true,
     },
     "packages/protocol": {
+      "entry": [
+        "package.json",
+        // The shared-worker runner selects test files dynamically.
+        "test/*.test.mjs",
+      ],
       "includeEntryExports": true,
     },
     "packages/hub": {
