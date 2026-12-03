@@ -132,8 +132,8 @@ test("pasting a clipboard image via DataTransfer.items (with empty files) upload
   }, RED);
   await expect(page.getByTestId("live-block-attachments")).toContainText("clipboard-shot.png");
   await expect(page.getByTestId("live-block-attachments").locator("img")).toHaveCount(1);
-  await page.getByTestId("live-block-send-button").click();
-  await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
+  await expect(page.getByTestId("live-block-send-button")).toHaveCount(0);
+  await expect.poll(() => fixtureRequestBodies(page, "picture-send"), { timeout: 5_000 }).toEqual([expect.objectContaining({
     body: expect.stringContaining("![clipboard-shot.png](attachment:"),
     attachments: [expect.objectContaining({ name: "clipboard-shot.png" })],
   })]);

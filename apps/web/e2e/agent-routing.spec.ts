@@ -85,12 +85,6 @@ async function sendSelectedDraft(page: import("@playwright/test").Page, draft: i
   return (await fixtureRequestBodies(page, "routing-source"))[0];
 }
 
-async function expectSelectedMachineSent(page: import("@playwright/test").Page,
-  draft: import("@playwright/test").Locator, key: { spaceId: string; ownerUserId: string; machineId: string; harness: string }) {
-  const request = await sendSelectedDraft(page, draft);
-  expect(request.invocationSelections.selections[0].target).toEqual({ kind: "registration", key });
-}
-
 test("composer sends one capability selection bound to its final message text", async ({ page }) => {
   const { draft } = await canonicalComposer(page);
   await draft.fill("@cod");
@@ -198,14 +192,13 @@ test.describe("what an agent is good at, in Chinese", () => {
   });
 });
 
-test("restored channel drafts keep an explicit machine selection", async ({ page }) => {
+test("real-time WYSIWYG auto-commit preserves an explicit machine selection without manual send", async ({ page }) => {
   const { draft, locations } = await canonicalComposer(page);
   await selectMacBook(page, draft);
   await draft.fill("@codex task");
   await draft.press("Escape");
-  await page.getByRole("button", { name: /random/i }).first().click();
-  await draft.fill("Unrelated draft");
-  await page.getByRole("button", { name: /general/i }).first().click();
-  await expectDraft(draft, "@codex task");
-  await expectSelectedMachineSent(page, draft, locations[1].key);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "routing-source")).length, { timeout: 5_000 }).toBe(1);
+  const request = (await fixtureRequestBodies(page, "routing-source"))[0];
+  expect(request.body).toBe("@codex task");
+  expect(request.invocationSelections.selections[0].target).toEqual({ kind: "registration", key: locations[1].key });
 });

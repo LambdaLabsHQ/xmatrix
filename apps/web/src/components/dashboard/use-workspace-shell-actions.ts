@@ -2852,7 +2852,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         { persist: "immediate" },
       );
     }
-    await deliverOutgoingMessage(channel, {
+    return await deliverOutgoingMessage(channel, {
       body, invocationSelections,
       ...(fromComposer && composerSnapshot?.launch === false ? { launch: false } : {}),
       ...(pendingLaunch ? { pendingLaunch } : {}),
