@@ -237,6 +237,19 @@ export function iv_double_tap_scale_milli(current_scale_milli: MoonBit.Int64,
 
 export function iv_max_zoom_milli(natural_scale_milli: MoonBit.Int64): MoonBit.Int64;
 
+export function launch_workspace_override_mode(has_repo_override: MoonBit.Bool,
+                                               has_pwd_override: MoonBit.Bool): MoonBit.Int;
+
+export function launch_preview_intent_mode(blocked_syntax: MoonBit.Bool,
+                                           launch_count: MoonBit.Int,
+                                           summon_has_error: MoonBit.Bool,
+                                           summon_incomplete_no_history: MoonBit.Bool,
+                                           mention_count: MoonBit.Int,
+                                           starts_or_empty: MoonBit.Bool,
+                                           trimmed_len: MoonBit.Int,
+                                           has_trailing_mention: MoonBit.Bool,
+                                           has_plain_at: MoonBit.Bool): MoonBit.Int;
+
 export function launch_tier_compare(a_tripped: MoonBit.Bool,
                                     a_quota_out: MoonBit.Bool,
                                     a_frontier: MoonBit.Bool,
@@ -312,6 +325,26 @@ export function live_insert_rendered_copies(phase: MoonBit.Int,
 export function live_insert_suppresses_timeline_row(phase: MoonBit.Int): MoonBit.Bool;
 
 export function live_insert_shows_editor(phase: MoonBit.Int): MoonBit.Bool;
+
+export function live_stream_step_slice_start(total_len: MoonBit.Int,
+                                             max_steps: MoonBit.Int): MoonBit.Int;
+
+export function live_stream_is_new_stretch(has_named: MoonBit.Bool,
+                                           same_as_current: MoonBit.Bool,
+                                           same_as_ended: MoonBit.Bool): MoonBit.Bool;
+
+export function live_stream_is_clipped(has_gap: MoonBit.Bool,
+                                       same_segment: MoonBit.Bool,
+                                       prev_clipped: MoonBit.Bool): MoonBit.Bool;
+
+export function live_stream_has_seq_gap(has_held: MoonBit.Bool,
+                                        prev_seq: MoonBit.Int64,
+                                        next_seq: MoonBit.Int64): MoonBit.Bool;
+
+export function live_stream_frame_action(reply_abandoned: MoonBit.Bool,
+                                         has_held: MoonBit.Bool,
+                                         held_other_reply: MoonBit.Bool,
+                                         is_idle_no_reply: MoonBit.Bool): MoonBit.Int;
 
 export function position_mid_digit(a: MoonBit.Int,
                                    b: MoonBit.Int): MoonBit.Int;
@@ -486,6 +519,16 @@ export function scroll_plan_deviation_step_x10(prev_dev_x10: MoonBit.Int,
 
 export function scroll_bounded_layout_correction_x10(doc_top_delta_x10: MoonBit.Int,
                                                      relative_drift_x10: MoonBit.Int): MoonBit.Int;
+
+export function reading_selection_phase(elapsed_ms: MoonBit.Int64,
+                                        duration_ms: MoonBit.Int64,
+                                        fade_ms: MoonBit.Int64,
+                                        reduced_motion: MoonBit.Bool): MoonBit.Int;
+
+export function selection_normalize_span(raw_start: MoonBit.Int,
+                                         raw_end: MoonBit.Int,
+                                         has_max: MoonBit.Bool,
+                                         max_len: MoonBit.Int): any;
 
 export function tail_is_contiguous(live: MoonBit.Bool,
                                    claimed_epoch: MoonBit.Int64,

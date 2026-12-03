@@ -683,7 +683,62 @@ export const retryResponseShouldRetry = (
   ok: boolean, defersRetry: boolean, attempt: number, maxAttempts: number, isTransient: boolean,
 ): boolean => mbt.retry_response_should_retry(ok, defersRetry, Math.max(1, int(attempt)), Math.max(1, int(maxAttempts)), isTransient);
 
-// --- 23. Single-owner live insert & promotion lifecycle algebra ---
+// --- 23. Instance live stream state, selection range & launch intent ---
+
+const LIVE_STREAM_ACTIONS = ["noop", "clear_held", "update_seq_only", "settle_and_clear", "apply_active"] as const;
+const READING_PHASES = ["expired", "visible", "fading"] as const;
+const LAUNCH_INTENTS = ["none", "explicit_summon", "new_conversation"] as const;
+const WORKSPACE_OVERRIDES = ["keep_written", "use_repo_clear_pwd", "use_pwd_clear_repo"] as const;
+
+export const liveStreamFrameAction = (
+  replyAbandoned: boolean, hasHeld: boolean, heldOtherReply: boolean, isIdleNoReply: boolean,
+): (typeof LIVE_STREAM_ACTIONS)[number] =>
+  LIVE_STREAM_ACTIONS[mbt.live_stream_frame_action(replyAbandoned, hasHeld, heldOtherReply, isIdleNoReply)] ?? "noop";
+export const liveStreamHasSeqGap = (hasHeld: boolean, prevSeq: number, nextSeq: number): boolean =>
+  mbt.live_stream_has_seq_gap(hasHeld, i64(Math.max(0, prevSeq)), i64(Math.max(0, nextSeq)));
+export const liveStreamIsClipped = (hasGap: boolean, sameSegment: boolean, prevClipped: boolean): boolean =>
+  mbt.live_stream_is_clipped(hasGap, sameSegment, prevClipped);
+export const liveStreamIsNewStretch = (hasNamed: boolean, sameAsCurrent: boolean, sameAsEnded: boolean): boolean =>
+  mbt.live_stream_is_new_stretch(hasNamed, sameAsCurrent, sameAsEnded);
+export const liveStreamStepSliceStart = (totalLen: number, maxSteps: number): number =>
+  mbt.live_stream_step_slice_start(nat(totalLen), Math.max(1, int(maxSteps)));
+
+export function selectionNormalizeSpan(
+  start: number | undefined, end: number | undefined, maxLength?: number,
+): { readonly start: number; readonly end: number } | null {
+  if (typeof start !== "number" || typeof end !== "number" || !Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const hasMax = typeof maxLength === "number" && Number.isFinite(maxLength);
+  const raw = mbt.selection_normalize_span(Math.floor(start), Math.floor(end), hasMax, hasMax ? nat(Math.floor(maxLength!)) : 0) as {
+    valid: boolean; span_start: number; span_end: number;
+  };
+  return raw.valid ? { start: raw.span_start, end: raw.span_end } : null;
+}
+
+export const readingSelectionPhase = (
+  elapsedMs: number, durationMs: number, fadeMs: number, reducedMotion: boolean,
+): (typeof READING_PHASES)[number] =>
+  READING_PHASES[mbt.reading_selection_phase(i64(elapsedMs), i64(Math.max(0, durationMs)), i64(Math.max(0, fadeMs)), reducedMotion)] ?? "expired";
+
+export const launchPreviewIntentMode = (i: {
+  readonly blockedSyntax: boolean;
+  readonly launchCount: number;
+  readonly summonHasError: boolean;
+  readonly summonIncompleteNoHistory: boolean;
+  readonly mentionCount: number;
+  readonly startsOrEmpty: boolean;
+  readonly trimmedLen: number;
+  readonly hasTrailingMention: boolean;
+  readonly hasPlainAt: boolean;
+}): (typeof LAUNCH_INTENTS)[number] =>
+  LAUNCH_INTENTS[mbt.launch_preview_intent_mode(
+    i.blockedSyntax, nat(i.launchCount), i.summonHasError, i.summonIncompleteNoHistory,
+    nat(i.mentionCount), i.startsOrEmpty, nat(i.trimmedLen), i.hasTrailingMention, i.hasPlainAt,
+  )] ?? "none";
+
+export const launchWorkspaceOverrideMode = (hasRepoOverride: boolean, hasPwdOverride: boolean): (typeof WORKSPACE_OVERRIDES)[number] =>
+  WORKSPACE_OVERRIDES[mbt.launch_workspace_override_mode(hasRepoOverride, hasPwdOverride)] ?? "keep_written";
+
+// --- 24. Single-owner live insert & promotion lifecycle algebra ---
 
 const INSERT_RESOLVED_ACTIONS = ["noop", "defer_ime", "promote", "dismiss"] as const;
 

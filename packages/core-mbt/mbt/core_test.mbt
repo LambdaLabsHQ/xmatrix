@@ -266,6 +266,30 @@ test "wave4: image viewer, cache admission, activity presence, page diff algebra
 }
 
 ///|
+test "wave5: live stream state, selection range, launch intent" {
+  assert_eq(@core.live_stream_frame_action(true, true, true, false), 2)
+  assert_eq(@core.live_stream_frame_action(false, true, false, true), 3)
+  assert_eq(@core.live_stream_has_seq_gap(true, 5L, 7L), true)
+  assert_eq(@core.live_stream_is_clipped(false, true, true), true)
+  assert_eq(@core.live_stream_is_new_stretch(true, false, true), false)
+  assert_eq(@core.live_stream_step_slice_start(60, 50), 10)
+
+  let sp = @core.selection_normalize_span(3, 12, true, 10)
+  assert_eq(sp.valid, true)
+  assert_eq(sp.span_start, 3)
+  assert_eq(sp.span_end, 10)
+  assert_eq(@core.selection_normalize_span(5, 5, false, 0).valid, false)
+  assert_eq(@core.reading_selection_phase(5500L, 6000L, 650L, false), 2)
+  assert_eq(@core.reading_selection_phase(5500L, 6000L, 650L, true), 1)
+  assert_eq(@core.reading_selection_phase(6000L, 6000L, 650L, false), 0)
+
+  assert_eq(@core.launch_preview_intent_mode(false, 1, false, false, 0, false, 10, false, false), 1)
+  assert_eq(@core.launch_preview_intent_mode(false, 0, false, false, 0, true, 5, false, false), 2)
+  assert_eq(@core.launch_preview_intent_mode(true, 1, false, false, 0, true, 5, false, false), 0)
+  assert_eq(@core.launch_workspace_override_mode(true, true), 2)
+}
+
+///|
 test "scroll_anchor: deviation conservation, vanishing-was fallback, and reading-anchor laws" {
   // Deferred iOS margin step preserves exact visual position without writing scrollBy.
   let deferred = @core.scroll_plan_deviation_step_x10(0, -10585, 138390, true)

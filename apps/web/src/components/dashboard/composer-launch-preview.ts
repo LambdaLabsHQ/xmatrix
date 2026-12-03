@@ -1,3 +1,4 @@
+import { launchPreviewIntentMode, launchWorkspaceOverrideMode } from "@xmatrix/core-mbt";
 import {
   agentPresetForLauncher,
   formatAutoLaunchMention,
@@ -85,8 +86,6 @@ export interface ComposerLaunchOptions {
   workspaces: ComposerLaunchWorkspaceOption[];
 }
 
-const MIN_PROSE_CHARS = 2;
-
 function hasIncompleteTrailingMention(draft: string): boolean {
   return /(?:^|\s)[@＠][^\s]*$/u.test(draft);
 }
@@ -107,20 +106,21 @@ export function resolveComposerLaunchIntent(input: {
   const draft = input.draft;
   const trimmed = draft.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/") || parseConnectorInvocation(draft) || hasRetiredAgentLaunchMention(draft)) {
-    return null;
-  }
-  const plan = parseMessageInteraction(draft);
-  if (plan.refused || plan.stop || plan.controls.length > 0 || plan.reborn.length > 0 || plan.handoff.length > 0) {
-    return null;
-  }
-  if (plan.launches.length === 1) {
-    const summon = plan.launches[0]!;
-    if (summon.error) return null;
-    // Start immediately once the summon token is completed by a trailing space
-    // or followed by prose (or in an existing conversation with history).
-    const endedAtEnd = summon.end === draft.length && !/\s$/u.test(draft);
-    if (endedAtEnd && !input.hasChannelHistory) return null;
+  const quickBlocked = trimmed.startsWith("/") || Boolean(parseConnectorInvocation(draft)) || hasRetiredAgentLaunchMention(draft);
+  const plan = quickBlocked ? null : parseMessageInteraction(draft);
+  const summon = plan?.launches.length === 1 ? plan.launches[0] : undefined;
+  const mode = launchPreviewIntentMode({
+    blockedSyntax: quickBlocked || Boolean(plan && (plan.refused || plan.stop || plan.controls.length > 0 || plan.reborn.length > 0 || plan.handoff.length > 0)),
+    launchCount: plan?.launches.length ?? 0,
+    summonHasError: Boolean(summon?.error),
+    summonIncompleteNoHistory: Boolean(summon && summon.end === draft.length && !/\s$/u.test(draft) && !input.hasChannelHistory),
+    mentionCount: plan?.mentions.length ?? 0,
+    startsOrEmpty: Boolean(input.startsConversation || input.isEmptyAutoConversation),
+    trimmedLen: trimmed.length,
+    hasTrailingMention: hasIncompleteTrailingMention(draft),
+    hasPlainAt: /(?:^|\s)[@＠]\S/u.test(draft),
+  });
+  if (mode === "explicit_summon" && summon) {
     return {
       mode: "explicit-summon",
       body: draft,
@@ -129,17 +129,10 @@ export function resolveComposerLaunchIntent(input: {
       summonSpan: { start: summon.start, end: summon.end, text: summon.text },
     };
   }
-  if (plan.launches.length > 1 || plan.mentions.length > 0) return null;
-  if (!input.startsConversation && !input.isEmptyAutoConversation) return null;
-  if (trimmed.length < MIN_PROSE_CHARS || hasIncompleteTrailingMention(draft)) return null;
-  // Plain `@` anywhere in the draft (e.g. mentioning a human) keeps manual handling.
-  if (/(?:^|\s)[@＠]\S/u.test(draft)) return null;
-  return {
-    mode: "new-conversation",
-    body: draft,
-    askToStart: true,
-    writtenTags: {},
-  };
+  if (mode === "new_conversation") {
+    return { mode: "new-conversation", body: draft, askToStart: true, writtenTags: {} };
+  }
+  return null;
 }
 
 export function hasManualLaunchOverride(overrides: ComposerLaunchOverrides): boolean {
@@ -167,11 +160,11 @@ export function effectivePreviewTags(
     else delete tags.model;
   }
   if (overrides.effort !== undefined) tags.effort = overrides.effort;
-  if (overrides.repo !== undefined) {
+  const wsMode = launchWorkspaceOverrideMode(overrides.repo !== undefined, overrides.pwd !== undefined);
+  if (wsMode === "use_repo_clear_pwd") {
     tags.repo = overrides.repo;
     delete tags.pwd;
-  }
-  if (overrides.pwd !== undefined) {
+  } else if (wsMode === "use_pwd_clear_repo") {
     tags.pwd = overrides.pwd;
     delete tags.repo;
   }

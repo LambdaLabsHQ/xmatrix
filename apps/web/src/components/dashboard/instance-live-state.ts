@@ -1,4 +1,11 @@
 import {
+  liveStreamFrameAction,
+  liveStreamHasSeqGap,
+  liveStreamIsClipped,
+  liveStreamIsNewStretch,
+  liveStreamStepSliceStart,
+} from "@xmatrix/core-mbt";
+import {
   LIVE_OUTPUT_APPEND_MAX_CHARS,
   LIVE_OUTPUT_STATES,
   LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS,
@@ -177,37 +184,38 @@ function withoutReply(settling: readonly SettlingReply[], replyMessageId: string
 /** The state after one frame. `now` is this reader's clock in ms. */
 export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstanceLiveMessage, now: number): InstanceLiveState {
   const held = state.instances.get(frame.instanceId);
-
+  const abandoned = frame.replyAbandoned ? (frame.replyMessageId ?? held?.replyMessageId) : undefined;
+  const action = liveStreamFrameAction(
+    Boolean(frame.replyAbandoned),
+    Boolean(held),
+    Boolean(held?.replyMessageId && held.replyMessageId !== abandoned),
+    frame.state === "idle" && !frame.replyMessageId,
+  );
   if (frame.replyAbandoned) {
-    // No message will come: the reply's row goes, wherever it is held. A
-    // frame that names no reply gives up the one its Instance is writing.
-    const abandoned = frame.replyMessageId ?? held?.replyMessageId;
     const settling = withoutReply(state.settling, abandoned);
-    if (!held) return settling === state.settling ? state : { instances: state.instances, settling };
-    if (held.replyMessageId && held.replyMessageId !== abandoned) {
-      // An earlier reply was refused after its Instance had moved on.
-      return withInstance(state, frame.instanceId, { ...held, seq: frame.seq }, settling);
-    }
+    if (action === "noop") return settling === state.settling ? state : { instances: state.instances, settling };
+    if (action === "update_seq_only") return withInstance(state, frame.instanceId, { ...held!, seq: frame.seq }, settling);
     return withInstance(state, frame.instanceId, undefined, settling);
   }
-
-  if (frame.state === "idle" && !frame.replyMessageId) {
-    if (!held) return state;
+  if (action === "noop") return state;
+  if (action === "settle_and_clear") {
     return withInstance(state, frame.instanceId, undefined, settled(state.settling, held, now));
   }
 
   const sameSegment = held?.segmentId === frame.segmentId;
   // `seq` counts frames on the Instance's connection: any other step means frames were missed.
-  const gap = held !== undefined && frame.seq !== held.seq + 1;
+  const gap = liveStreamHasSeqGap(Boolean(held), held?.seq ?? 0, frame.seq);
   const sameReply = held?.replyMessageId !== undefined && held.replyMessageId === frame.replyMessageId;
   // A reply left behind without being given up is on its way as a message.
   const settling = sameReply ? state.settling : settled(state.settling, held, now);
-  const text = ((sameSegment && !gap ? held.text : "") + (frame.append ?? "")).slice(0, LIVE_TEXT_MAX_CHARS);
-  const clipped = gap || (sameSegment && held.clipped === true);
+  const text = ((sameSegment && !gap ? held!.text : "") + (frame.append ?? "")).slice(0, LIVE_TEXT_MAX_CHARS);
+  const clipped = liveStreamIsClipped(gap, sameSegment, held?.clipped === true);
   // A stretch of work runs until the Instance goes idle; a reply it writes on the way does not end it.
   const named = (frame as { workMessageId?: string }).workMessageId || undefined;
   // A runtime that names each stretch's message begins a new stretch with a new name.
-  const newStretch = named !== undefined && named !== held?.workMessageId && named !== held?.workEnded;
+  const newStretch = liveStreamIsNewStretch(
+    named !== undefined, named === held?.workMessageId, named === held?.workEnded,
+  );
   const workSince = held && !newStretch ? held.workSince : now;
   const toolDetail = (frame as { toolDetail?: string }).toolDetail?.trim().slice(0, LIVE_TOOL_DETAIL_MAX_CHARS);
   const rawToolDiff = (frame as { toolDiff?: string }).toolDiff;
@@ -230,13 +238,16 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
     && ((toolDetail && last.detail !== toolDetail) || (toolDiff && last.diff !== toolDiff))
     ? { ...last, ...(toolDetail ? { detail: toolDetail } : {}), ...(toolDiff ? { diff: toolDiff } : {}) }
     : undefined;
-  const steps = toolBegins
+  const nextSteps = toolBegins
     ? [...before, {
         tool: frame.toolName || "tool",
         ...(toolDetail ? { detail: toolDetail } : {}),
         ...(toolDiff ? { diff: toolDiff } : {}),
         at: now,
-      }].slice(-LIVE_WORK_STEPS_MAX)
+      }]
+    : undefined;
+  const steps = nextSteps
+    ? nextSteps.slice(liveStreamStepSliceStart(nextSteps.length, LIVE_WORK_STEPS_MAX))
     : enrichedLast
       ? [...before.slice(0, -1), enrichedLast]
       : before;
