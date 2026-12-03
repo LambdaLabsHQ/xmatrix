@@ -126,8 +126,8 @@ const ROUTES: readonly RouteSpec[] = [
     },
     POST: { requestHeaders: [CHANNEL_CREATE_KEY_HEADER] },
   }, HUB_ROUTES.channels],
-  ["channels/page", G, picked(HUB_ROUTES.channel_catalog_page, ["spaceId", "view", "filter", "scopeChannelId", "query", "cursor", "includeCounts", "countsOnly"])],
-  ["channels/resolve", P, HUB_ROUTES.channel_catalog_resolve],
+  ["channels/page", { GET: { streamResponse: true } }, picked(HUB_ROUTES.channel_catalog_page, ["spaceId", "view", "filter", "scopeChannelId", "query", "cursor", "includeCounts", "countsOnly"])],
+  ["channels/resolve", { POST: { streamResponse: true } }, HUB_ROUTES.channel_catalog_resolve],
   ["channels/:channelId", PaD, (p) => HUB_ROUTES.channel(p.channelId)],
   ["channels/:channelId/agent-launches/query", P, (p) => HUB_ROUTES.channel_agent_launches(p.channelId)],
   ["channels/:channelId/agent-routing/plan", P, (p) => `/api/channels/${encodeURIComponent(p.channelId)}/agent-routing/plan`],
@@ -245,7 +245,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["spaces", GP, HUB_ROUTES.spaces],
   ["spaces/:spaceId", { GET: true, PATCH: true, DELETE: true }, (p) => HUB_ROUTES.space(p.spaceId)],
   ["spaces/:spaceId/admission-policy", { GET: true, PUT: true, DELETE: true }, (p) => HUB_ROUTES.space_admission_policy(p.spaceId)],
-  ["spaces/:spaceId/agent-registrations", G, (p, url) =>
+  ["spaces/:spaceId/agent-registrations", { GET: { streamResponse: true } }, (p, url) =>
     `${HUB_ROUTES.space_agent_registrations(p.spaceId)}${url.searchParams.get("quota") === "refresh" ? "?quota=refresh" : ""}`],
   ["spaces/:spaceId/agent-registrations/commands", P, (p) => HUB_ROUTES.space_agent_registration_command(p.spaceId)],
   ["spaces/:spaceId/agent-registrations/query", P, (p) => HUB_ROUTES.space_agent_registration_query(p.spaceId)],

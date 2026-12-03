@@ -64,10 +64,20 @@ export default {
 // OpenNext's cloudflare-node wrapper always yields a plain ReadableStream, so
 // workerd strips Content-Length and sends chunked transfer encoding. Piping a
 // known uncompressed length through FixedLengthStream preserves Content-Length
-// so browsers show total file size and progress on downloads.
+// on download/range streams so browsers show total file size and progress,
+// while leaving ordinary JSON/HTML responses untouched (and aborting on client
+// disconnect so ctx.waitUntil never stalls for 30s on canceled requests).
 function withFixedContentLength(request, response, ctx) {
   const FixedLength = globalThis.FixedLengthStream;
   if (request.method === "HEAD" || !response.body || typeof FixedLength !== "function") {
+    return response;
+  }
+  const isDownloadOrRange = Boolean(
+    response.headers.get("content-disposition")?.trim() ||
+    response.headers.get("content-range") ||
+    response.headers.get("accept-ranges")?.trim().toLowerCase() === "bytes"
+  );
+  if (!isDownloadOrRange) {
     return response;
   }
   const encoding = response.headers.get("content-encoding");
@@ -82,8 +92,14 @@ function withFixedContentLength(request, response, ctx) {
   if (!Number.isSafeInteger(length)) {
     return response;
   }
+  if (request.signal?.aborted) {
+    void response.body.cancel().catch(() => {});
+    return response;
+  }
   const fixed = new FixedLength(length);
-  const piped = response.body.pipeTo(fixed.writable).catch(() => {});
+  const piped = response.body
+    .pipeTo(fixed.writable, request.signal ? { signal: request.signal } : undefined)
+    .catch(() => {});
   if (typeof ctx?.waitUntil === "function") ctx.waitUntil(piped);
   return new Response(fixed.readable, response);
 }
