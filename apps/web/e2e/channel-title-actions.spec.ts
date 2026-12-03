@@ -32,14 +32,22 @@ test.describe("desktop", () => {
     await expect(header.getByRole("button", { name: "Copy channel link" })).toBeVisible();
     await expect(header.getByRole("button", { name: /Move #general/u })).toHaveCount(0);
 
-    page.once("dialog", (dialog) => {
-      expect(dialog.message()).toContain("private");
-      void dialog.accept();
-    });
+    // In-place confirmation works without blocking window.confirm (required for iOS WKWebView).
+    await page.evaluate(() => { window.confirm = () => false; });
     await header.getByRole("button", { name: "Make #general private" }).click();
+    await expect(header.getByTestId("channel-visibility-confirm")).toBeVisible();
+    await header.getByRole("button", { name: "Confirm private" }).click();
     await expect.poll(() => fixtureRequestBodies(page, "visibility-patch")).toEqual([{ mode: "closed" }]);
     await expect(header.getByRole("button", { name: "Make #general public" })).toBeVisible();
     await expect(header.getByText("Private", { exact: true })).toHaveCount(0);
+
+    // Clicking the channel title itself opens in-place rename with a Lock glyph on a private channel.
+    await header.getByText("general", { exact: true }).click();
+    const nameInput = header.getByRole("textbox", { name: "Channel name" });
+    await expect(nameInput).toBeVisible();
+    await expect(nameInput).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(nameInput).toHaveCount(0);
   });
 
   test("members who cannot change visibility still read it from the glyph", async ({ page }) => {

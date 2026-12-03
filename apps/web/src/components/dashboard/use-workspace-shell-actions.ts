@@ -2132,14 +2132,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     mode: ChannelCreateMode
   ) {
     if (!s.token || s.updatingChannelVisibilityId || channel.mode === mode) return;
-    if (
-      mode === "closed" &&
-      !window.confirm(
-        `Make #${channelTitle(channel)} private? Space members without explicit channel access will lose access immediately.`
-      )
-    ) {
-      return;
-    }
 
     setUpdatingChannelVisibilityId(channel.id);
     try {

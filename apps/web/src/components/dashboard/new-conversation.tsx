@@ -13,9 +13,16 @@ import { cn } from "@/lib/utils";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
+import type { ComposerField } from "./composer-editor";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { Face } from "./face";
-import { LiveBlockEditor, type LiveBlockCommitMeta, type LiveBlockCompletionContext } from "./live-block-editor";
+import { sentPictures } from "./inline-attachments";
+import {
+  LiveBlockEditor,
+  type LiveBlockCommitMeta,
+  type LiveBlockCompletionContext,
+  type LiveBlockPromotionHandoff,
+} from "./live-block-editor";
 import type { MentionLocalContext } from "./mention-complete";
 import {
   CHANNEL_HEADER_BAR_CLASS_NAME,
@@ -32,9 +39,9 @@ import { uploadDocumentAttachment, type DocumentAttachmentUploadOptions } from "
 
 /**
  * A new conversation is a blank WYSIWYG paper document with no boxed input bar.
- * Writing on the paper creates it on first commit (⌘/Ctrl+Enter, double-Enter,
- * or the inline send control), Jev routes that first block as usual, and xMatrix
- * names and summarises the conversation from what it is about.
+ * Writing on the paper creates it on first commit (pause auto-commit or ⌘/Ctrl+Enter),
+ * Jev routes that first block as usual, and xMatrix names and summarises the
+ * conversation from what it is about.
  */
 export function NewConversation({
   space, token, workspaces, localContext, autoFocus, onCreate, onSend, onPromoteFirstBlock, onCancel, onOpenAppsForSpace,
@@ -53,7 +60,7 @@ export function NewConversation({
   autoFocus: boolean;
   onCreate: (body: string, mode: "open" | "closed") => Promise<ChannelSnapshot>;
   onSend: (channel: ChannelSnapshot, snapshot: ComposerSendSnapshot) => Promise<string | null | void>;
-  onPromoteFirstBlock?: (channelId: string, blockId: string) => void;
+  onPromoteFirstBlock?: (channelId: string, blockId: string, handoff?: LiveBlockPromotionHandoff) => void;
   onCancel: () => void;
   onOpenAppsForSpace: (spaceId: string) => void;
   onEditHarnessProfile?: (harness: string) => void;
@@ -65,8 +72,10 @@ export function NewConversation({
   const [mode, setMode] = useState<"open" | "closed">("open");
   const [sending, setSending] = useState(false);
   const [draftBody, setDraftBody] = useState(initialDraft);
-  const [seedState, setSeedState] = useState<{ seq: number; body: string }>({ seq: 0, body: initialDraft });
+  const [hasAttachments, setHasAttachments] = useState(false);
+  const editorWrapRef = useRef<HTMLDivElement | null>(null);
   const uploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
+  const lastCreatedChannelIdRef = useRef<string | null>(null);
   // Created once, by the first send or closed-channel file upload, so a retry
   // after a failed send never creates a second conversation.
   const created = useRef<Promise<ChannelSnapshot> | null>(null);
@@ -125,6 +134,7 @@ export function NewConversation({
     options?: DocumentAttachmentUploadOptions,
   ): Promise<ChannelAttachment | null> => {
     if (!token || !space) return null;
+    setHasAttachments(true);
     return await uploadDocumentAttachment(spaceVisibilityScope(space.id), token, file, options);
   }, [space, token]);
 
@@ -157,7 +167,14 @@ export function NewConversation({
   const seedStarter = useCallback((tokenText: string) => {
     const next = `${tokenText} `;
     setDraftBody(next);
-    setSeedState((prev) => ({ seq: prev.seq + 1, body: next }));
+    const el = editorWrapRef.current?.querySelector<HTMLElement & { composerField?: ComposerField }>(
+      "[data-live-block-editor]",
+    );
+    if (el?.composerField) {
+      el.composerField.value = next;
+      el.composerField.setSelectionRange(next.length, next.length);
+      el.composerField.focus();
+    }
   }, []);
 
   const commitDraft = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
@@ -167,30 +184,39 @@ export function NewConversation({
     setSending(true);
     try {
       const ch = await conversation(trimmed || attachments[0]?.name || "New conversation");
-      const invocationSelections = meta.selections?.length && space
-        ? await invocationSelectionsEnvelope(body, meta.selections, space.id)
+      lastCreatedChannelIdRef.current = ch.id;
+      const normalized = attachments.length > 0 && body.includes("](attachment:")
+        ? sentPictures(
+            { body, selections: meta.selections ? [...meta.selections] : [] },
+            (ref) => {
+              const at = attachments.findIndex((item) => item.id === ref);
+              return at < 0 ? undefined : at + 1;
+            },
+          )
+        : { body, selections: meta.selections ? [...meta.selections] : [] };
+      const invocationSelections = normalized.selections.length && space
+        ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, space.id)
         : undefined;
       const committedId = await onSend(ch, {
-        body,
-        rawText: body,
+        body: normalized.body,
+        rawText: normalized.body,
         channelId: ch.id,
         attachments,
         ...(invocationSelections ? { invocationSelections } : {}),
       });
-      if ((meta.reason === "pause" || meta.reason === "keepup") && typeof committedId === "string" && committedId) {
-        onPromoteFirstBlock?.(ch.id, committedId);
-      }
       return committedId ?? null;
     } finally {
       setSending(false);
     }
-  }, [conversation, onPromoteFirstBlock, onSend, space]);
+  }, [conversation, onSend, space]);
 
   const modeLabel = mode === "closed"
     ? "Closed: only people you add can see it"
     : "Open: everyone in the Space can see it";
   const ModeIcon = mode === "closed" ? Lock : LockOpen;
-  const isDraftEmpty = draftBody.trim().length === 0;
+  const isDraftEmpty = draftBody.trim().length === 0 && !hasAttachments;
+  const isApplePlatform = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/iu.test(navigator.platform || navigator.userAgent);
+  const pasteHint = isApplePlatform ? "⌘V to paste images" : "Ctrl+V to paste images";
 
   return (
     <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card" data-testid="new-conversation">
@@ -266,17 +292,33 @@ export function NewConversation({
               </div>
             )}
             <div className={cn(companion ? "px-4 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME))}>
-              <div className={MESSAGE_COLUMN_CLASS_NAME}>
+              <div ref={editorWrapRef} className={MESSAGE_COLUMN_CLASS_NAME}>
+                {!companion && (
+                  <div className="mb-2 flex items-center md:hidden">
+                    <button
+                      type="button"
+                      aria-label={modeLabel}
+                      disabled={locked || sending}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => setMode(mode === "closed" ? "open" : "closed")}
+                      data-testid="mobile-new-conversation-visibility"
+                      className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-muted/60 px-3 py-1 text-xs font-medium text-foreground/85 transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      {mode === "closed" ? <Lock className="size-3.5" aria-hidden="true" /> : <Hash className="size-3.5" aria-hidden="true" />}
+                      <span>{mode === "closed" ? "Private" : "Open"}</span>
+                    </button>
+                  </div>
+                )}
                 {error && <p className="mb-3 text-sm font-medium text-destructive">{error}</p>}
                 <LiveBlockEditor
-                  key={`new-conversation:${seedState.seq}`}
-                  draftId={`new-conversation:${seedState.seq}`}
+                  key="new-conversation"
+                  draftId="new-conversation"
                   mode="insert"
                   ariaLabel="What should happen"
                   placeholder="Write to start, or @agent…"
                   autoFocus={autoFocus}
-                  initialBody={seedState.body}
-                  initialCaret={seedState.body ? { kind: "end" } : { kind: "start" }}
+                  initialBody={initialDraft}
+                  initialCaret={initialDraft ? { kind: "end" } : { kind: "start" }}
                   initialDirty={false}
                   uploadHandleRef={uploadHandleRef}
                   completion={completionContext}
@@ -284,6 +326,10 @@ export function NewConversation({
                   onUploadFile={uploadFile}
                   onUploadImage={uploadFile}
                   onCommit={commitDraft}
+                  onPromotedToBlock={(blockId, handoff) => {
+                    const chId = lastCreatedChannelIdRef.current;
+                    if (chId) onPromoteFirstBlock?.(chId, blockId, handoff);
+                  }}
                   onCancel={onCancel}
                 />
                 {!companion && isDraftEmpty && (
@@ -317,7 +363,7 @@ export function NewConversation({
                       </button>
                     )}
                     <span className="ml-auto text-[11px] text-muted-foreground/70">
-                      ⌘V to paste images
+                      {pasteHint}
                     </span>
                   </div>
                 )}

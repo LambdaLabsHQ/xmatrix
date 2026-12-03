@@ -1,4 +1,4 @@
-import type { FaceOf } from "@xmatrix/protocol";
+import { faceOfSender, type FaceOf, type MessageSender } from "@xmatrix/protocol";
 import { formatInstant, formatLocalClock } from "./time-display";
 
 const MAX_GUTTER_AVATARS = 3;
@@ -18,6 +18,21 @@ interface GutterTimelineLike {
   readonly senderInstanceId?: string;
   readonly sentAt: string;
   readonly editedAt?: string;
+  readonly editedBy?: MessageSender;
+}
+
+function editorAuthorEntry(editedBy: MessageSender, editedAt?: string): BlockAuthorEntry | null {
+  const name = editedBy.label?.trim();
+  if (!name) return null;
+  const key = editedBy.kind === "agent"
+    ? `agent:${editedBy.instanceId ?? editedBy.identityId ?? name}`
+    : `${editedBy.kind}:${editedBy.userId ?? editedBy.identityId ?? name}`;
+  return {
+    key,
+    name,
+    face: faceOfSender(editedBy),
+    timestamp: editedAt,
+  };
 }
 
 /** Stable identity key for deduplicating block author lists. */
@@ -56,18 +71,24 @@ export function sliceGutterAuthors(
   };
 }
 
-/** Extracts ordered unique authors from one or more timeline items (single block or folded group). */
+/** Extracts ordered unique authors from one or more timeline items (single block or folded group), including co-editors. */
 export function blockAuthorsOfItems(items: readonly GutterTimelineLike[]): BlockAuthorEntry[] {
-  return dedupeBlockAuthors(
-    items
-      .filter((item) => Boolean(item.author?.trim()))
-      .map((item) => ({
+  const entries: BlockAuthorEntry[] = [];
+  for (const item of items) {
+    if (item.author?.trim()) {
+      entries.push({
         key: timelineItemAuthorKey(item),
         name: item.author,
         face: item.face,
         timestamp: item.editedAt ?? item.sentAt,
-      })),
-  );
+      });
+    }
+    if (item.editedBy) {
+      const editor = editorAuthorEntry(item.editedBy, item.editedAt);
+      if (editor) entries.push(editor);
+    }
+  }
+  return dedupeBlockAuthors(entries);
 }
 
 /**

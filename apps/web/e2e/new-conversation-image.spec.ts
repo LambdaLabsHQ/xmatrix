@@ -29,7 +29,8 @@ for (const mode of ["open", "closed"] as const) {
       .toEqual([expect.stringMatching(/\/scope\/space%3Aspace-personal$/u)]);
     expect(await fixtureRequests(page, "conversation-create")).toEqual([]);
 
-    await expect(composer.getByTestId("live-block-attachments")).toContainText("shot.png");
+    await expect(composer.locator('[data-testid="live-block-inline-image"] img[alt="shot.png"]')).toBeVisible();
+    await expect(composer.getByLabel("What should happen")).not.toContainText("attachment:");
 
     await composer.getByLabel("What should happen").press("ControlOrMeta+Enter");
     await expect(composer).toBeHidden();
