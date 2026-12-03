@@ -174,7 +174,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
       setEditing(false);
       setSubmitError(null);
     } catch (error: unknown) {
-      setSubmitError(userErrorMessage(error, "Could not reconcile collaborators"));
+      setSubmitError(userErrorMessage(error, "That didn't work"));
     } finally {
       setReconciling(false);
     }
@@ -199,7 +199,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
         setSubmitError((await errorFromResponse(response)).message);
       }
     } catch (error: unknown) {
-      setSubmitError(userErrorMessage(error, "Could not interrupt instance"));
+      setSubmitError(userErrorMessage(error, "That didn't work"));
     } finally {
       setInterruptingId((prev) => (prev === fact.instanceId ? null : prev));
     }
