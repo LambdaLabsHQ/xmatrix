@@ -189,13 +189,12 @@ import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMeta
 import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelForComposer } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
-import { useChannelLiveReplies, useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
+import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
 import {
   projectChannelAttention,
   resolveBlockCursorAssignment,
   type InlineRowCursorDescriptor,
-  type ResolvedAgentAttention,
-} from "./agent-attention-model";
+} from "./channel-attention-projection";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
   useLiveBlockDrafts,
@@ -225,7 +224,6 @@ import {
 } from "./collaborative-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
-import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
   DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME,
@@ -837,7 +835,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
   const workingCursors = useWorkingCursors();
-  const channelLiveReplies = useChannelLiveReplies();
   const [expandedAutoFold, setExpandedAutoFold] = useState<{ channelId?: string; ids: Set<string> }>({ ids: new Set() });
   const expandedAutoFoldIds = useMemo(
     () => (expandedAutoFold.channelId === channel?.id ? expandedAutoFold.ids : new Set<string>()),
@@ -1009,11 +1006,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
     rows,
-    liveWorkByInstanceId,
     persistedWorkStartedAtByInstance,
+    persistedWorkByInstance,
     agentCursorsByBlock,
+    tailAgentCursors,
     effectiveWorkingCursors,
-    noStaticActionAgentIds,
   } = useMemo(() => {
     const baseRows = buildConversationRows(
       timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
@@ -1030,12 +1027,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     const projection = projectChannelAttention({
       foldedRows,
       workingCursors,
-      liveReplies: channelLiveReplies,
       onlineInstances,
       cursorDirectory,
       workingCursorColors,
       viewerUserId,
-      expandedAutoFoldIds,
     });
 
     const sharedRows = (heldRowsRef.current = shareByKey(
@@ -1045,18 +1040,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     ));
     return {
       rows: sharedRows,
-      liveWorkByInstanceId: projection.liveWorkByInstanceId,
       persistedWorkStartedAtByInstance: projection.persistedWorkStartedAtByInstance,
+      persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
+      tailAgentCursors: projection.tailAgentCursors,
       effectiveWorkingCursors: projection.effectiveWorkingCursors,
-      noStaticActionAgentIds: projection.noStaticActionAgentIds,
     };
   }, [
     timeline,
     asksByMessage,
     inPageMargin,
     workingCursors,
-    channelLiveReplies,
     channel,
     arrivalFoldReadSequence,
     expandedAutoFoldIds,
@@ -1407,11 +1401,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         return;
       }
       const instance = cursorDirectory.instances.get(actor.actorId);
-      const liveWorkEntry = liveWorkByInstanceId.get(actor.actorId);
-      const persistedWork = actor.persistedWork ?? liveWorkEntry?.persistedWork;
-      const workMessageId = actor.workMessageId ?? liveWorkEntry?.workMessageId;
+      const persistedMeta = persistedWorkByInstance.get(actor.actorId);
+      const persistedWork = actor.persistedWork ?? persistedMeta?.activity;
+      const workMessageId = actor.workMessageId ?? persistedMeta?.messageId;
       const rect = event.currentTarget.getBoundingClientRect();
-      const face: FaceOf = actor.face ?? liveWorkEntry?.face ?? cursorDirectory.faces.get(`agent:${actor.actorId}`) ?? {
+      const face: FaceOf = actor.face ?? cursorDirectory.faces.get(`agent:${actor.actorId}`) ?? {
         kind: "agent",
         id: actor.actorId,
         name: actor.label,
@@ -1423,7 +1417,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           instanceId: actor.actorId,
           name: actor.label,
           face,
-          color: actor.color ?? liveWorkEntry?.color,
+          color: actor.color,
           status: instance?.status,
           statusText: actor.statusText,
           machine: instance?.hostname || instance?.machineId,
@@ -1483,7 +1477,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       actorColors: workingCursorColors,
       anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
-      noStaticActionAgentIds,
       resolveActor: resolveOffscreenActor,
     });
     if (!humanAboveTarget) return items;
@@ -1520,7 +1513,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     cursorPartition.above,
     cursorPartition.anchorXByActor,
     humanAboveTarget,
-    noStaticActionAgentIds,
     persistedWorkStartedAtByInstance,
     recentOffscreenUpdates,
     viewerUserId,
@@ -1536,13 +1528,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       actorColors: workingCursorColors,
       anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
-      noStaticActionAgentIds,
       resolveActor: resolveOffscreenActor,
     }),
     [
       cursorPartition.below,
       cursorPartition.anchorXByActor,
-      noStaticActionAgentIds,
       persistedWorkStartedAtByInstance,
       recentOffscreenUpdates,
       viewerUserId,
@@ -1563,7 +1553,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       ?? (message.id !== messageKey ? humanCursorsByBlock.get(message.id) : undefined);
     const cursorAssignment = resolveBlockCursorAssignment({
       row: message,
-      agentSlots: blockAgentSlots,
+      agentCursors: blockAgentSlots,
       humanRecords: blockHumanRecords,
       viewerUserId,
       workingCursorColors,
@@ -1573,11 +1563,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const primaryWorkingCursor = cursorAssignment.primaryWorkingCursor;
     const extraActiveCursors = cursorAssignment.extraActiveCursors;
     const parkedCursors = cursorAssignment.parkedCursors;
-    const standaloneWorkCursor = cursorAssignment.standaloneWorkSlot;
-    const blockPresenceRecords = [
-      ...(cursorAssignment.humanBlockRecords ?? []),
-      ...(blockAgentSlots?.flatMap((slot) => (slot.presenceRecord ? [slot.presenceRecord] : [])) ?? []),
-    ];
+    const blockPresenceRecords = cursorAssignment.blockPresenceRecords;
     const blockSelections = blockPresenceRecords.length > 0
       ? collaborativeSelectionsForBlock(blockPresenceRecords, {
           actorColors: workingCursorColors,
@@ -1615,7 +1601,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     );
     const hasInsetLine = isWriteTarget;
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
-    const isWorkRow = Boolean(liveWorkOf(message.metadata) || rowActivity?.kind === "work");
+    const isWorkRow = rowActivity?.kind === "work";
     const listIndex = _index - nextTimelineFirstItemIndex;
     const prevRow = !options?.insideFold && listIndex > 0 ? rows[listIndex - 1] : undefined;
     const attachedWorkRow = Boolean(
@@ -1699,7 +1685,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           && !candidate.isEvent
           && !candidate.githubSlip
           && !candidate.writing
-          && !liveWorkOf(candidate.metadata)
           && timelineItemActivity(candidate)?.kind !== "work"
           && candidate.senderKind !== "system"
           && candidate.senderKind !== "app"
@@ -1775,7 +1760,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           readingFocus={readingFocus}
           parkedCursors={parkedCursors}
-          standaloneWorkCursor={standaloneWorkCursor}
           onCursorFlagClick={handleCursorFlagClick}
           turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
@@ -2215,7 +2199,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             && !candidate.isEvent
             && !candidate.githubSlip
             && !candidate.writing
-            && !liveWorkOf(candidate.metadata)
             && timelineItemActivity(candidate)?.kind !== "work"
             && candidate.senderKind !== "system"
             && candidate.senderKind !== "app"
@@ -2271,6 +2254,47 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     openOrFocusTailDraft();
   };
+  const tailAttentionElement = useMemo(() => (
+    tailAgentCursors.length > 0 ? (
+      <div
+        data-testid="channel-tail-attention-slot"
+        className={cn(
+          !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+          compactLayout ? "px-4 py-1.5" : "px-[var(--mobile-content-inset,1.75rem)] py-1.5 md:px-[var(--app-doc-inset,1.25rem)]",
+          "flex flex-wrap items-center gap-1.5",
+        )}
+      >
+        {tailAgentCursors.map((placed) => (
+          <PageCollaborativeCursor
+            key={`agent:${placed.instanceId}`}
+            actorKey={`agent:${placed.instanceId}`}
+            color={placed.descriptor.color}
+            actorKind="agent"
+            label={placed.descriptor.label}
+            statusText={placed.descriptor.verbText}
+            face={placed.descriptor.face}
+            liveInstanceId={placed.descriptor.liveInstanceId}
+            persistedWorkStartedAt={placed.descriptor.persistedWorkStartedAt}
+            live={!placed.resting}
+            parked={placed.resting}
+            onFlagClick={(event) =>
+              handleCursorFlagClick(
+                {
+                  actorKind: "agent",
+                  actorId: placed.instanceId,
+                  label: placed.descriptor.label,
+                  statusText: placed.descriptor.verbText,
+                  face: placed.descriptor.face,
+                  color: placed.descriptor.color,
+                },
+                event,
+              )}
+          />
+        ))}
+      </div>
+    ) : null
+  ), [tailAgentCursors, compactLayout, inPageMargin, handleCursorFlagClick]);
+
   const tailTriggerElement = useMemo(() => (
     showDesktopTailTrigger ? (
       <div
@@ -2375,6 +2399,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             </div>
           );
         })}
+        {tailAttentionElement}
         {tailTriggerElement}
         {showUnjoinedTailNotice && (
           <div
@@ -2393,7 +2418,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   }), [
     opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
     timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
-    tailTriggerElement, showUnjoinedTailNotice, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
+    tailAttentionElement, tailTriggerElement, showUnjoinedTailNotice, remoteInsertDraftsMap, resolveRemoteDraftPresentation, compactLayout, inPageMargin,
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
@@ -2479,6 +2504,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
                     <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
+                    {tailAttentionElement}
                     {tailTriggerElement}
                     {showUnjoinedTailNotice && (
                       <div
@@ -2703,7 +2729,6 @@ const MessageRow = memo(function MessageRow({
   collaborativeSelections,
   readingFocus,
   parkedCursors,
-  standaloneWorkCursor,
   onCursorFlagClick,
   onHandleApprovalInSidePanel,
   turnContinued = false,
@@ -2780,7 +2805,6 @@ const MessageRow = memo(function MessageRow({
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
-  standaloneWorkCursor?: ResolvedAgentAttention;
   onCursorFlagClick?: (
     actor: CursorFlagClickActor,
     event: ReactMouseEvent<HTMLButtonElement>,
@@ -2856,8 +2880,6 @@ const MessageRow = memo(function MessageRow({
   // A reply still being written has no words of its own: this row alone reads them as they come, and lets a
   // frame that arrives while it is busy drawing the last one wait.
   const writing = Boolean(message.writing);
-  // A work row: an Agent at work that is not writing a reply yet.
-  const liveWork = writing ? liveWorkOf(message.metadata) : undefined;
   // A row for work in progress is a presence mark: who, and what they are doing now. Who owns the Instance,
   // its machine, model and effort do not change while it works, so they wait behind its name.
   const [liveIdentityOpen, setLiveIdentityOpen] = useState(false);
@@ -3187,7 +3209,7 @@ const MessageRow = memo(function MessageRow({
      link, media or a field keeps the browser's own menu, and so does a second right-click on an open menu. */
   function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (!hasHover || recalled || isOutboundPending || liveEditActive || liveWork || contextMenu) return;
+    if (!hasHover || recalled || isOutboundPending || liveEditActive || contextMenu) return;
     if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [contenteditable='true']")) return;
     if (window.getSelection()?.isCollapsed === false) return;
     event.preventDefault();
@@ -3403,45 +3425,9 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <PullRequestSlip entries={message.githubSlip} reviewStatesByPr={prReviewStates} />;
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
-  } else if (workActivity || liveWork) {
+  } else if (workActivity) {
     const who = { name: message.author, face: message.face };
-    if (standaloneWorkCursor) {
-      const desc = standaloneWorkCursor.descriptor;
-      baseCardBody = (
-        <div className="flex flex-wrap items-center gap-1.5 py-0.5">
-          <PageCollaborativeCursor
-            actorKey={`agent:${standaloneWorkCursor.instanceId}`}
-            blockId={message.messageId ?? message.id}
-            color={desc.color}
-            actorKind="agent"
-            label={desc.label}
-            statusText={desc.verbText}
-            face={desc.face ?? message.face}
-            liveInstanceId={standaloneWorkCursor.instanceId}
-            persistedWorkStartedAt={desc.persistedWorkStartedAt ?? workActivity?.startedAt}
-            live
-            onFlagClick={onCursorFlagClick
-              ? (event) =>
-                  onCursorFlagClick(
-                    {
-                      actorKind: "agent",
-                      actorId: standaloneWorkCursor.instanceId,
-                      label: desc.label,
-                      ...(desc.verbText ? { statusText: desc.verbText } : {}),
-                      face: desc.face ?? message.face,
-                      color: desc.color,
-                      ...(workActivity ? { persistedWork: workActivity } : {}),
-                      ...(message.messageId ? { workMessageId: message.messageId } : {}),
-                    },
-                    event,
-                  )
-              : undefined}
-          />
-        </div>
-      );
-    } else if (workActivity) {
-      baseCardBody = <WorkActivityFold activity={workActivity} who={who} />;
-    }
+    baseCardBody = <WorkActivityFold activity={workActivity} who={who} />;
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
@@ -3472,7 +3458,6 @@ const MessageRow = memo(function MessageRow({
     && !recalled
     && !isOutboundPending
     && !hasCardBody
-    && !liveWork
     && !workActivity
     && !message.isEvent
     && !message.githubSlip
@@ -3569,7 +3554,7 @@ const MessageRow = memo(function MessageRow({
           : {}),
       };
     }
-    if (writing && !liveWork && message.senderKind !== "agent") {
+    if (writing && message.senderKind !== "agent") {
       const actorId = message.senderId ?? message.author;
       return {
         actorId,
@@ -3585,7 +3570,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, writing, liveWork, message.senderKind, message.senderId, message.author, message.face]);
+  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, writing, message.senderKind, message.senderId, message.author, message.face]);
 
   const baselineBodyRef = useRef<string | undefined>(undefined);
   const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
@@ -3940,13 +3925,13 @@ const MessageRow = memo(function MessageRow({
       data-continuation={message.continuation ? "true" : undefined}
       className={cn(
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
-        workActivity || liveWork
+        workActivity
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
           : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
         !isJumpHighlighted && contextMenu && "bg-foreground/[0.045]",
         !isJumpHighlighted && isWriteTarget && "bg-foreground/[0.035]",
       )}>
-      {contextMenu && !recalled && !isOutboundPending && !liveWork && !workActivity && (
+      {contextMenu && !recalled && !isOutboundPending && !workActivity && (
         <BlockContextMenu point={contextMenu} copied={copied} onClose={closeContextMenu}
           provenance={blockMeta}
           onCopy={() => void copyMessage()} onReply={() => onReply(message)}
@@ -3955,7 +3940,7 @@ const MessageRow = memo(function MessageRow({
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
           onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
       )}
-      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
+      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
         <BlockAuthorGutter
           authors={blockAuthorsOfItems([message])}
           timestamp={message.sentAt}
@@ -3968,7 +3953,7 @@ const MessageRow = memo(function MessageRow({
       )}
       <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
-        {foldsDiscussionHead && !workActivity && !liveWork && (
+        {foldsDiscussionHead && !workActivity && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>
             {blockMeta}
           </div>

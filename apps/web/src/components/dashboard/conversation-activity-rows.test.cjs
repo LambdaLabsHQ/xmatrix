@@ -337,7 +337,18 @@ test("a finished stretch of work stands as its own row", () => {
 test("an in-progress stretch of work is a headerless block like a finished one; replies still continue their sender", () => {
   const spoke = said(claude1, "On it.", 3);
   const replying = said(claude1, "", 3, { writing: true });
-  const working = said(claude1, "", 3, { writing: true, metadata: { liveWork: { instanceId: "i-1" } } });
+  const working = said(claude1, "", 3, {
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        inProgress: true,
+        startedAt: "2026-12-03T20:00:00.000Z",
+        endedAt: "2026-12-03T20:00:10.000Z",
+        steps: [],
+      },
+    },
+  });
   const afterWork = said(claude1, "Done.", 3);
   const rows = buildConversationRows([spoke, replying, working, afterWork]);
   assert.equal(rows[1].continuation, true, "a reply being written continues its sender's message");

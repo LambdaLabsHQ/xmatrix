@@ -33,9 +33,28 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   expect(types.indexOf(`user_watch_channel_live:${E2E_CHANNEL.id}`)).toBeGreaterThan(types.indexOf(`user_focus_channel:${E2E_CHANNEL.id}`));
 
   let seq = 0;
-  const live = (fields: Record<string, unknown>) => send({
-    type: "instance_live", instanceId, channelId: E2E_CHANNEL.id, seq: ++seq, segmentId: "segment-1", state: "writing", ...fields,
-  });
+  const startedAt = Date.now();
+  const live = (fields: Record<string, unknown>) => {
+    const state = (fields.state as string | undefined) ?? "writing";
+    const blockId = (fields.replyMessageId as string | undefined) ?? (fields.anchorMessageId as string | undefined);
+    const object = state === "tool"
+      ? [fields.toolName, fields.toolDetail].filter(Boolean).join(" · ") || undefined
+      : undefined;
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: instanceId, name: space.agents[0]!.instances[0]!.label },
+        ...(blockId ? { blockId } : {}),
+        verb: state,
+        ...(object ? { object } : {}),
+        since: startedAt,
+      },
+    });
+    send({
+      type: "instance_live", instanceId, channelId: E2E_CHANNEL.id, seq: ++seq, segmentId: "segment-1", state: "writing", ...fields,
+    });
+  };
   const timeline = page.locator(".app-message-timeline");
 
   // Live work renders directly inside the Agent's pure solid-color cursor pill (zero standalone LiveWorkFold row),

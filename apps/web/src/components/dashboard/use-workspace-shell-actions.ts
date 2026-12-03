@@ -184,7 +184,7 @@ import { MESSAGE_SEND_FAILED_FALLBACK, type UnsentMessageAction } from "./messag
 import { refreshSpaceAllowanceAfterRefusal } from "./space-allowance-notice";
 import { sameValue, shareByKey } from "../../lib/same-value";
 import { liveReplyMessages } from "./live-reply-rows";
-import { useLiveReplies, useLiveWork } from "./use-channel-live";
+import { useLiveReplies } from "./use-channel-live";
 import { createSenderDirectory, useRealtimeChannelValue } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { registrationSpaceCommand } from "./registration-space-command";
@@ -474,14 +474,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   // The replies Agents are writing here now. This list changes when one begins or ends, never with its words,
   // so a reply being written rebuilds the rows twice and each frame in between redraws its own row only.
   const liveReplies = useLiveReplies(s.channelLive.store);
-  const liveWork = useLiveWork(s.channelLive.store);
   const timeline = useMemo(
     () => {
       void lateSenders;
       const liveChannel = s.selectedChannel ? s.realtimeChannels.get(s.selectedChannel.id) : undefined;
       const timelineChannel = senderDirectory.read(s.selectedChannel, liveChannel);
       const writing = s.historyRenderAuthorized
-        ? liveReplyMessages(liveReplies, s.selectedChannel?.id, s.renderableHistory, liveChannel?.presence?.instances, liveWork) : [];
+        ? liveReplyMessages(liveReplies, s.selectedChannel?.id, s.renderableHistory, liveChannel?.presence?.instances) : [];
       const writingIds = new Set(writing.map((message) => message.messageId));
       const shared = shareByKey(previousTimelineRef.current, appendOutgoingTimelineItems(
         buildTimeline(
@@ -503,7 +502,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return shared;
     },
     [
-      liveReplies, liveWork, s.historyRenderAuthorized,
+      liveReplies, s.historyRenderAuthorized,
       s.currentSpace?.members,
       s.channelReadCounts,
       s.channels,

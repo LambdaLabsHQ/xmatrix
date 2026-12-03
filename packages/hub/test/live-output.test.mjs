@@ -238,7 +238,8 @@ test("a watch ends by itself, and a Channel holds a bounded number of them", () 
   const wants = [];
   const live = new ChannelLiveOutput({
     want: (channelId, forMs) => wants.push([channelId, forMs]),
-    deliverLocal: (userId, frames) => delivered.push(...frames.map((frame) => [userId, frame.seq])),
+    deliverLocal: (userId, frames) =>
+      delivered.push(...frames.filter((frame) => frame.type === "instance_live").map((frame) => [userId, frame.seq])),
   });
   const source = { instanceId: "instance-1", channelId: "channel-1" };
   const frame = (seq) => ({ channelId: "channel-1", seq, segmentId: "segment-1", state: "thinking" });
@@ -399,7 +400,8 @@ test("persisted live watches survive Durable Object hibernation without dropping
   // Simulate DO hibernation: brand-new ChannelLiveOutput hydrates from storage.
   const after = new ChannelLiveOutput({
     want() {},
-    deliverLocal: (userId, frames) => deliveredAfter.push(...frames.map((f) => [userId, f.seq])),
+    deliverLocal: (userId, frames) =>
+      deliveredAfter.push(...frames.filter((f) => f.type === "instance_live").map((f) => [userId, f.seq])),
     storage,
     keepAlive: (task) => pending.push(task),
   });
@@ -703,17 +705,23 @@ test("waiting Agent with pending card to user A sends waitingOn { kind: user, id
   );
 });
 
-test("relayed instance_live frames carry Hub-stamped actorName and inferred anchorMessageId from activeMessageId", () => {
+test("relayed live frames emit deduplicated authoritative working_presence and Hub-stamped instance_live", () => {
   const { delivered, live } = createLocalLiveOutput();
   live.grant({ channelId: "channel-1", spaceId: "space-1", userId: "viewer-1" }, 1_000);
-  live.frame(
-    { instanceId: "d2efd7ec-f81b-21e8-0d96-169886005dad:8", channelId: "channel-1", actorName: "antigravity:8", activeMessageId: "block-42" },
-    { channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "thinking" },
-    1_100,
-  );
-  assert.equal(delivered.length, 1);
-  assert.equal(delivered[0][1][0].actorName, "antigravity:8");
-  assert.equal(delivered[0][1][0].anchorMessageId, "block-42");
+  const source = { instanceId: "d2efd7ec-f81b-21e8-0d96-169886005dad:8", channelId: "channel-1", actorName: "antigravity:8", activeMessageId: "block-42" };
+  live.frame(source, { channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "thinking" }, 1_100);
+  // Repeating the same state/block deduplicates working_presence while forwarding instance_live.
+  live.frame(source, { channelId: "channel-1", seq: 2, segmentId: "seg-1", state: "thinking" }, 1_200);
+  const frames = delivered.flatMap(([, list]) => list);
+  const presenceFrames = frames.filter((f) => f.type === "working_presence");
+  const liveFrames = frames.filter((f) => f.type === "instance_live");
+  assert.equal(presenceFrames.length, 1);
+  assert.equal(presenceFrames[0].record.actor.name, "antigravity:8");
+  assert.equal(presenceFrames[0].record.blockId, "block-42");
+  assert.equal(presenceFrames[0].record.verb, "thinking");
+  assert.equal(liveFrames.length, 2);
+  assert.equal(liveFrames[0].actorName, "antigravity:8");
+  assert.equal(liveFrames[0].anchorMessageId, "block-42");
 });
 
 test("real-time user_live_block_draft fans out across cells with selection ranges, stamps actor, syncs working_presence, and never wakes Agents", async () => {

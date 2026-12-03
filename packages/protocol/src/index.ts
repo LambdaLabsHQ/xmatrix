@@ -290,6 +290,8 @@ export * from "./agent-instance-presentation.js";
 export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";
 export * from "./working-presence.js";
+export * from "./stream-pipe.js";
+export * from "./agent-attention-stream.js";
 export * from "./live-block-draft.js";
 export * from "./channel-block-yjs.js";
 export * from "./blocks.js";
