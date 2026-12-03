@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceResponse;
@@ -20,6 +21,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -41,8 +44,13 @@ public final class WebAppActivity extends ComponentActivity {
   private boolean backRequestInFlight;
   private volatile boolean usePackagedAssets;
   private PermissionRequest pendingAudioPermissionRequest;
+  private ValueCallback<Uri[]> pendingFilePathCallback;
   /** The link the running page is asked to open; it collects it over the bridge. */
   private String pendingAppLink;
+  private final ActivityResultLauncher<Intent> fileChooserLauncher = registerForActivityResult(
+    new ActivityResultContracts.StartActivityForResult(),
+    result -> deliverFileChooserResult(result.getResultCode(), result.getData())
+  );
   private final OnBackPressedCallback backCallback = new OnBackPressedCallback(true) {
     @Override
     public void handleOnBackPressed() {
@@ -134,6 +142,7 @@ public final class WebAppActivity extends ComponentActivity {
   protected void onDestroy() {
     backRequestInFlight = false;
     denyPendingAudioPermission();
+    cancelPendingFileChooser();
     if (webView != null) {
       webView.destroy();
       webView = null;
@@ -196,6 +205,47 @@ public final class WebAppActivity extends ComponentActivity {
     }
   }
 
+  private boolean handleShowFileChooser(
+    WebView view,
+    ValueCallback<Uri[]> filePathCallback,
+    WebChromeClient.FileChooserParams fileChooserParams
+  ) {
+    cancelPendingFileChooser();
+    if (filePathCallback == null) {
+      return false;
+    }
+    String pageUrl = view == null ? null : view.getUrl();
+    if (!WebFileChooser.isTrustedFileChooserUrl(pageUrl)) {
+      filePathCallback.onReceiveValue(null);
+      return true;
+    }
+    Intent chooser = Intent.createChooser(WebFileChooser.createIntent(fileChooserParams), null);
+    pendingFilePathCallback = filePathCallback;
+    try {
+      fileChooserLauncher.launch(chooser);
+      return true;
+    } catch (ActivityNotFoundException ignored) {
+      cancelPendingFileChooser();
+      return false;
+    }
+  }
+
+  private void deliverFileChooserResult(int resultCode, Intent data) {
+    ValueCallback<Uri[]> callback = pendingFilePathCallback;
+    pendingFilePathCallback = null;
+    if (callback != null) {
+      callback.onReceiveValue(WebFileChooser.extractResultUris(resultCode, data));
+    }
+  }
+
+  private void cancelPendingFileChooser() {
+    ValueCallback<Uri[]> callback = pendingFilePathCallback;
+    pendingFilePathCallback = null;
+    if (callback != null) {
+      callback.onReceiveValue(null);
+    }
+  }
+
   @Override
   public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults);
@@ -230,6 +280,15 @@ public final class WebAppActivity extends ComponentActivity {
             pendingAudioPermissionRequest = null;
           }
         });
+      }
+
+      @Override
+      public boolean onShowFileChooser(
+        WebView view,
+        ValueCallback<Uri[]> filePathCallback,
+        FileChooserParams fileChooserParams
+      ) {
+        return handleShowFileChooser(view, filePathCallback, fileChooserParams);
       }
     });
     view.setWebViewClient(new WebViewClient() {

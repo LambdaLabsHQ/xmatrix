@@ -7,7 +7,7 @@ import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
-import { spaceRoleFor as transferSpaceRole, uploadChannelAttachment } from "./workspace-shell-recovered";
+import { spaceRoleFor as transferSpaceRole, uploadDocumentAttachment } from "./workspace-shell-recovered";
 
 import type {
 } from "@/lib/desktop/bridge";
@@ -1467,7 +1467,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       channelId: selectedChannel.id,
       spaceId: selectedChannel.spaceId,
     });
-    return await uploadChannelAttachment(scope, token, file);
+    return await uploadDocumentAttachment(scope, token, file);
   }, [selectedChannel, token, canUseSelectedChannel]);
   const inlineMentionCandidates = useMemo(() => {
     if (!selectedChannel) return [];
@@ -2073,6 +2073,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           </div>
         ) : undefined}
         onOpenTailDraft={unifiedDocumentTail && selectedChannel ? () => openTailDraft({ channelId: selectedChannel.id }) : undefined}
+        onAttachTailFiles={unifiedDocumentTail && selectedChannel ? (files) => attachFilesToChannelTail(selectedChannel.id, [...files]) : undefined}
         onInlineDraftOpenChange={unifiedDocumentTail ? setInlineDraftActive : undefined}
         onFocusTailComposer={unifiedDocumentTail && selectedChannel ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
