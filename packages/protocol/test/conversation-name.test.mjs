@@ -6,7 +6,6 @@ import {
   automaticConversationName,
   discussionHead,
   stripMarkdownImages,
-  stripMarkdownLinks,
 } from "../dist/index.js";
 
 test("a new conversation is named from the first line of what should happen", () => {
@@ -50,24 +49,19 @@ test("automatic conversation names strip summon launch conditions and markdown i
   assert.equal(automaticConversationName("![image.png](attachment:1)"), "New conversation");
 });
 
-test("markdown image and link stripping stay linear-time on adversarial unclosed inputs", () => {
+test("markdown image stripping stays linear-time on adversarial unclosed inputs", () => {
   assert.equal(stripMarkdownImages("before ![a](1) and ![](2) after"), "before   and   after");
   assert.equal(stripMarkdownImages("keep ![]() empty target"), "keep ![]() empty target");
-  assert.equal(stripMarkdownLinks("see [PR #124](https://example.com/124) and [](x) and [y]()"), "see PR #124 and [](x) and [y]()");
 
   const adversarial = [
     "![".repeat(25_000),
     "![](".repeat(25_000),
     `${"![".repeat(25_000)}]`,
-    "[".repeat(25_000),
-    "[a](".repeat(25_000),
-    `${"[".repeat(25_000)}]`,
   ];
   const startedAt = performance.now();
   for (const input of adversarial) {
     assert.ok(automaticConversationName(input).length > 0);
     assert.equal(stripMarkdownImages(input), input);
-    assert.equal(stripMarkdownLinks(input), input);
   }
   const elapsedMs = performance.now() - startedAt;
   assert.ok(elapsedMs < 250, `expected linear-time stripping, took ${elapsedMs.toFixed(1)}ms`);

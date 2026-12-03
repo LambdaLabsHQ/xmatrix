@@ -12,23 +12,6 @@ import { prReviewBadgeCopy, type AutoFoldEntry } from "./timeline-auto-fold";
 
 type PrLifecycleEntry = Extract<AutoFoldEntry, { kind: "pr_lifecycle" }>;
 
-/** Quiet inline pill marking an added or edited block since the reader's last visit. */
-export const BlockChangeBadge = memo(function BlockChangeBadge({
-  kind,
-}: {
-  kind: "added" | "edited";
-}) {
-  return (
-    <span
-      data-testid="block-change-badge"
-      data-block-change-kind={kind}
-      className={statusChipClass(kind === "edited" ? "attention" : "secondary", "shrink-0")}
-    >
-      {kind === "edited" ? "Edited" : "New"}
-    </span>
-  );
-});
-
 /**
  * Single-line collapsed row for one PR's full lifecycle across non-contiguous
  * events (opened, CI, merged, closed, release train by PR# or merge commit SHA).

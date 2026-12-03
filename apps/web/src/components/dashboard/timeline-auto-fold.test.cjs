@@ -5,12 +5,9 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyAutoFoldToTimelineRows,
   collectPrReviewStates,
-  extractLeadSentence,
   foldCompletedTimeline,
-  isBareReceiptItem,
   prFactKey,
   prReviewBadgeCopy,
-  summarizeChangesSince,
 } = require("./timeline-auto-fold.ts");
 
 const T = (mm, ss = 0) => `2026-12-01T23:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}.000Z`;
@@ -166,38 +163,6 @@ test("Release train workflow run without PR number folds onto its PR by merge co
     makeReleaseRunItem("Production Release train from a708f34", 46770210583, 4514, { sequence: 3 }),
   ]);
   assert.deepEqual([entry.id, entry.status, entry.items.length], ["fold-pr:lambdalabshq/xmatrix#2402", "released", 3]);
-});
-
-test("helpers: extractLeadSentence and isBareReceiptItem handle markdown, mentions, and receipts", () => {
-  assert.equal(extractLeadSentence("@claude:7 **看下这个** PR 吧。第二句不显示。", 40), "看下这个 PR 吧。");
-  assert.equal(extractLeadSentence("[result] Interrupted @antigravity:1\n实际结论在这里。", 40), "实际结论在这里。");
-  const receipt = makeItem({ messageId: "rcpt-1", sequence: 2, senderKind: "system", senderId: "xmatrix", author: "xMatrix", body: "[result] Interrupted @antigravity:1" });
-  assert.equal(isBareReceiptItem(receipt), true);
-  assert.equal(isBareReceiptItem(makeItem({ body: "普通消息" })), false);
-});
-
-test("summarizeChangesSince distinguishes newly added blocks and edited old blocks with a jumpable list", () => {
-  const items = [
-    makeItem({ messageId: "old-untouched", sequence: 10, body: "很早以前的结论。", sentAt: "2026-12-01T22:00:00.000Z" }),
-    makeAgentItem({ messageId: "old-edited", sequence: 20, body: "现状表（已原地更新至 beta.58）。", sentAt: "2026-12-01T22:30:00.000Z", editedAt: T(45, 0) }),
-    makeAgentItem({ messageId: "new-1", sequence: 51, author: "antigravity:1", body: "#2407 已合并并触发 hub beta 发布。", sentAt: T(58, 0) }),
-    makeItem({ messageId: "new-2", sequence: 52, body: "好，继续。", sentAt: T(59, 0) }),
-  ];
-
-  const diff = summarizeChangesSince(items, { lastReadSequence: 50, lastReadAt: T(30, 0) });
-  assert.deepEqual(
-    [diff.addedCount, diff.editedCount, diff.totalCount, diff.summaryLine],
-    [2, 1, 3, "While you were away: 2 new blocks, 1 edited block"],
-  );
-  assert.equal(diff.blockChangeKindById.get("old-untouched"), undefined);
-  assert.equal(diff.blockChangeKindById.get("old-edited"), "edited");
-  assert.equal(diff.blockChangeKindById.get("new-1"), "added");
-  assert.equal(diff.blockChangeKindById.get("new-2"), "added");
-  assert.deepEqual(diff.jumpList.map((e) => [e.kind, e.blockId]), [["edited", "old-edited"], ["added", "new-1"], ["added", "new-2"]]);
-
-  const emptyDiff = summarizeChangesSince(items.slice(0, 1), { lastReadSequence: 50, lastReadAt: T(30, 0) });
-  assert.equal(emptyDiff.totalCount, 0);
-  assert.equal(emptyDiff.summaryLine, undefined);
 });
 
 test("Timeline adapter: applyAutoFoldToTimelineRows respects multi_event PR mode while keeping all prose rows visible", () => {
@@ -382,31 +347,6 @@ test("in-place single PR status block and commit-grouped workflow run block expo
     },
   };
   assert.equal(collectPrReviewStates([mergedBlock]).get("lambdalabshq/xmatrix#2499"), "settled");
-});
-
-test("extractLeadSentence skips summon launch conditions, mention-only lines, and markdown image embeds", () => {
-  assert.equal(
-    extractLeadSentence(
-      "@antigravity machine:build01 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。深度思考一个更合适文档的交互",
-      56,
-    ),
-    "这个草稿我还是觉得奇怪，还是在默认往下追加。",
-  );
-  assert.equal(
-    extractLeadSentence("@claude:7\n帮我查下为什么会自动折叠。", 56),
-    "帮我查下为什么会自动折叠。",
-  );
-  assert.equal(extractLeadSentence("@antigravity", 56), "@antigravity");
-  assert.equal(
-    extractLeadSentence("See [PR #2496](https://github.com/LambdaLabsHQ/xmatrix/pull/2496) ![img](attachment:1) for details.", 56),
-    "See PR #2496 for details.",
-  );
-  const startedAt = performance.now();
-  assert.ok(extractLeadSentence("![".repeat(25_000), 56).length > 0);
-  assert.ok(extractLeadSentence("![](".repeat(25_000), 56).length > 0);
-  assert.ok(extractLeadSentence("[a](".repeat(25_000), 56).length > 0);
-  const elapsedMs = performance.now() - startedAt;
-  assert.ok(elapsedMs < 250, `expected linear-time lead extraction, took ${elapsedMs.toFixed(1)}ms`);
 });
 
 test("PR fact block with pendingReviews stays marked changes_requested and unfinished until cleared or merged", () => {
