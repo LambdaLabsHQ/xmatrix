@@ -357,7 +357,31 @@ integration("launch survives a hostname change with stale Workspace metadata and
     await assert.rejects(launches.recoverFromMessage({ commandId: "dispatch:0", actorUserId: "caller",
       channelId: "channel", sourceMessageId: "dispatch-source", selectionIndex: 0, body }),
       error => error.code === "registration_source_changed");
-    assert.equal((await sql(`SELECT count(*)::int AS count FROM data.runs`)).rows[0].count, 5);
+    // A second message that is only the same @name, inside the burst window,
+    // does not start another Instance. After that window, the same text does.
+    const bare = "@codex";
+    const bareHash = await digestCanonicalCloneCborV1(bare);
+    const bareMessage = (id) => sql(`INSERT INTO data.messages VALUES ('space','channel',$1,'user','caller',$2,1,1,1,$3,NULL,NULL,NULL)`,
+      [id, bareHash, { launch: true, selections: { schemaVersion: 1, sourceRevision: 1, sourceBodyHash: bareHash,
+        selections: [{ start: 0, end: bare.length, text: bare, target: { kind: "registration", key } }] } }]);
+    const chooseBare = async ({ candidates }) => ({ key: candidates[0].key, model: "model", workspaceReference: "workspace" });
+    await bareMessage("bare-summon");
+    const firstBare = await launches.dispatchFromMessage({ commandId: "bare-summon", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "bare-summon", body: bare }, chooseBare);
+    assert.equal(firstBare.prepared.length, 1);
+    assert.equal(firstBare.rejected.length, 0);
+    await bareMessage("bare-summon-again");
+    const collapsed = await launches.dispatchFromMessage({ commandId: "bare-summon-again", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "bare-summon-again", body: bare }, chooseBare);
+    assert.deepEqual(collapsed.prepared, []);
+    assert.deepEqual(collapsed.rejected, []);
+    await sql(`UPDATE data.registration_launch_intents SET created_at=clock_timestamp()-interval '1 minute' WHERE command_id='bare-summon:0'`);
+    await bareMessage("bare-summon-later");
+    const laterBare = await launches.dispatchFromMessage({ commandId: "bare-summon-later", actorUserId: "caller",
+      channelId: "channel", sourceMessageId: "bare-summon-later", body: bare }, chooseBare);
+    assert.equal(laterBare.prepared.length, 1);
+    assert.notEqual(laterBare.prepared[0].launchId, firstBare.prepared[0].launchId);
+    assert.equal((await sql(`SELECT count(*)::int AS count FROM data.runs`)).rows[0].count, 7);
     const capabilityBody = "@codex task", capabilityHash = await digestCanonicalCloneCborV1(capabilityBody);
     await sql(`INSERT INTO data.messages VALUES ('space','channel','capability','user','caller',$1,1,1,1,$2,NULL,NULL,NULL)`,
       [capabilityHash, { launch: true, selections: { schemaVersion: 1, sourceRevision: 1, sourceBodyHash: capabilityHash,
@@ -404,7 +428,7 @@ integration("launch survives a hostname change with stale Workspace metadata and
     assert.equal(launchPayload.exitAfterInitialMessage, undefined);
     assert.equal((await sql(`SELECT metadata_json FROM data.runs WHERE run_id=$1`,
       [routed.prepared[0].runId])).rows[0].metadata_json.exitAfterInitialMessage, undefined);
-    assert.equal((await sql(`SELECT count(*)::int AS count FROM data.runs`)).rows[0].count, 6);
+    assert.equal((await sql(`SELECT count(*)::int AS count FROM data.runs`)).rows[0].count, 8);
     await source("resume-preparing");
     afterCommit = context => {
       if (context.operation === "registration.launch.stage") { afterCommit = undefined; throw new DatabaseCommitUnknownError("lost-stage-reply"); }
