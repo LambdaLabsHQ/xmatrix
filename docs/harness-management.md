@@ -294,7 +294,13 @@ Sign-in section with the harness's state on that Machine and a Sign in button.
   the owner can paste again; otherwise the status check decides `signed_in` or
   `failed`. `login_cancel` ends the process tree. `logout` cancels any waiting
   sign-in for that preset, runs `login.logout` with a 60-second deadline and
-  closed stdin, refreshes readiness, and re-probes the preset. Sign-in and
+  closed stdin, refreshes readiness, and re-probes the preset. When `login_finish`
+  confirms `signed_in` or `logout` succeeds, the daemon drops pre-started standby
+  slots and cached quota for that preset, and the Hub clears prior quota
+  observations for that harness on that Machine; on a confirmed `signed_in`, the
+  Hub also immediately schedules a fresh `quota_probe` (`fresh: true`) for enabled
+  registrations of that harness on that Machine so the new account's quota is
+  read and pushed without waiting for the next periodic poll. Sign-in and
   sign-out never take the preset's install/update lock and their argv only ever
   come from the registry.
 - **From an Agent.** `xmatrix request sign-in <harness> [--machine]` posts the

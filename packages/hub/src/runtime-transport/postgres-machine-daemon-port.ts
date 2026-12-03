@@ -39,7 +39,7 @@ import { isRecoverableLaunchFailure } from "../live-run-admission";
 import { wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
 import { wakeMachineChannels } from "../registration-authority-wake";
 import { wakeInstancesAwaitingMachine } from "../registration-launch-dispatch";
-import { verifyWaitedQuotaOnMachine } from "../quota-waits";
+import { verifyRegistrationQuota, verifyWaitedQuotaOnMachine } from "../quota-waits";
 import { pageBriefingAnswered, pageBriefingRequest } from "../page-briefing";
 import { pageSummaryAnswered } from "../page-summary-answer";
 import type { ScheduledStep } from "../postgres-agent-launch-schedule";
@@ -119,6 +119,8 @@ export interface PostgresMachineDaemonPortDependencies {
   textTaskAnswered?(task: { requestId: string; result: TextTaskResult; ownerUserId: string; machineId?: string }): Promise<void>;
   /** The daemon connected: wake the Channels whose work waits on this Machine. */
   machineConnected?(route: { ownerUserId: string; machineId: string }): Promise<unknown>;
+  /** A harness completed sign-in on this Machine: probe its new account's quota now. */
+  harnessSignedIn?(input: { ownerUserId: string; machineId: string; harness: string; readAfter: string }): Promise<unknown>;
   /**
    * Transient push-path spawn preflight for daemons advertising
    * `machine_spawn_inline_auth_v1`: authorizes the workspace + Run and
@@ -149,6 +151,8 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       // and quota a refused summon waits on there is read again.
       machineConnected: (route) => Promise.all([wakeMachineChannels(input.env, route),
         wakeInstancesAwaitingMachine(input.env, route), verifyWaitedQuotaOnMachine(input.env, route)]),
+      harnessSignedIn: ({ ownerUserId, machineId, harness, readAfter }) =>
+        verifyRegistrationQuota(input.env, { registrations: [{ ownerUserId, machineId, harness }], readAfter }),
       textTaskAnswered: (task) => channelAboutRequest(task.requestId)
         ? channelAboutAnswered(input.env, task, input.runtimeSelf ? { runtimeSelf: {
           cellName: input.runtimeSelf.cellName(), fetch: request => input.runtimeSelf!.fetch(request),
@@ -206,6 +210,13 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       machineId: route.machineId })?.catch((error: unknown) => console.warn(
       "Machine reconnect could not wake its Channels", { errorCode: error instanceof Error ? error.name : "unknown" }));
     if (woken) this.dependencies.keepAlive?.(woken);
+  }
+
+  /** A harness finished signing in: read its new account's quota now. Neither delays nor fails the completion. */
+  private probeSignedInHarness(input: { ownerUserId: string; machineId: string; harness: string; readAfter: string }) {
+    const probed = this.dependencies.harnessSignedIn?.(input)?.catch((error: unknown) => console.warn(
+      "Post-sign-in quota probe could not be issued", { errorCode: error instanceof Error ? error.name : "unknown" }));
+    if (probed) this.dependencies.keepAlive?.(probed);
   }
 
   async refresh(token: string): Promise<MachineDaemonAuthorityPrincipal> {
@@ -322,6 +333,17 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     // went with it): the owner's Agents are shown the pool as it is now.
     if (message.type === "machine_quota_probe_result" || result.registrationQuotaChanged === true) {
       await this.dependencies.quotaChanged?.({ ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId });
+    }
+    const quotaProbeHarness = message.type === "machine_harness_action_result" && result.reused !== true
+      ? optionalString(result.registrationQuotaProbeHarness)
+      : undefined;
+    if (quotaProbeHarness) {
+      this.probeSignedInHarness({
+        ownerUserId: session.principal.ownerUserId,
+        machineId: session.principal.machineId,
+        harness: quotaProbeHarness,
+        readAfter: optionalString(recordOrUndefined(result.audit)?.at) ?? new Date().toISOString(),
+      });
     }
     if (message.type === "machine_text_task_result") {
       const key = machineLeaseKey(session, message.requestId);
