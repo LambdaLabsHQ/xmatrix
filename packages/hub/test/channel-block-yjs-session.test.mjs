@@ -340,7 +340,7 @@ test("external Agent PATCH merges live into active Y.Doc without overwriting unc
     h.commits[0].body,
     "Paragraph one edited by Alice.\n\nParagraph two finalized by Agent.",
   );
-  assert.equal(h.commits[0].notifyAgents, false);
+  assert.equal(h.commits[0].notifyAgents, true);
   assert.equal(h.session.loaded, false);
   assert.equal(h.clearCount, 1);
 
