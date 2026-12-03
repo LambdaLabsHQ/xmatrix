@@ -1026,13 +1026,18 @@ test("Message tombstone binds the redaction scope inside its transaction", async
       : query.name === "message_mutation_candidate_lock_v1"
         ? [mutableMessageRow({timeline_sequence: 8,
 entity_version: 1})]
-        : query.name === "message_delete_update_v1" ? [{ message_id: "message-1" }] : []
+        : query.name === "message_delete_update_v1"
+          ? [{ message_id: "message-1" }]
+          : query.name === "message_mutation_content_revision_v2"
+            ? [{ content_revision: "9" }]
+            : []
   ));
   const result = await new PostgresMessageRepository(db).tombstone(tombstoneRequest({requestId: "request-delete",
 commandId: "command-delete"}));
 
   assert.equal(result.spaceId, "space-1");
   assert.equal(result.visibilityScopeId, "channel:channel-1");
+  assert.equal(result.contentRevision, 9);
   const tombstone = db.calls.find((call) => call.name === "message_delete_update_v1");
   assert.match(tombstone.text, /payload_ref = \$8/u);
   assert.equal(tombstone.values[7], `redacted:${"2".repeat(64)}`);
