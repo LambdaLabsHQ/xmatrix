@@ -375,18 +375,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     );
   });
 
-  const handleTimelineWriteHere = useStableCallback((message: TimelineItem) => {
-    const targetChannelId = message.channelId ?? s.selectedChannelIdRef.current;
-    if (!targetChannelId) return;
-    const key = channelKey(targetChannelId);
-    composerDraftAtom.updateChannel(
-      key,
-      (draft) => patchDraft(draft, { replyTarget: message, writeTargetMode: "under" }),
-      { persist: "none" },
-    );
-    composerDraftAtom.focusChannel(key);
-  });
-
   /* Jumping to a quoted message inside the open channel arms the same intent a
      cross-channel navigation does. A reply target always lives in the same
      channel, so this never has to route; it only has to be an intent, or the
@@ -3360,7 +3348,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineUndoBlock,
     handleTimelineUnsentAction,
     handleTimelineReply,
-    handleTimelineWriteHere,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
     handleTimelineDiscussPassage,

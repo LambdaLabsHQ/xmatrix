@@ -97,14 +97,13 @@ test("Markdown image references consume a file once where they render", async ({
   await expect(row.getByRole("button", { name: "Open red.png" })).toHaveCount(1);
 });
 
-test("a picture outside the shown text stays available through expansion and plain-text rendering", async ({ page }) => {
+test("a picture on a huge message stays one attachment in plain text", async ({ page }) => {
   await openComposer(page, [{ messageId: "long-picture", channelId: E2E_CHANNEL.id, sequence: 1,
     sentAt: E2E_NOW, from: E2E_USER_SENDER, body: `${"Long message. ".repeat(4_000)}\n\n![red.png](attachment:1)`,
     attachments: [{ id: "long-file", kind: "image", name: "red.png", mimeType: "image/png", size: 68,
       dataUrl: `data:image/png;base64,${RED}` }] }]);
   const row = page.locator('[id="message:long-picture"]');
-  await expect(row.getByRole("button", { name: "Open red.png" })).toHaveCount(1);
-  await row.getByRole("button", { name: "Show more" }).click();
+  await expect(row.getByRole("button", { name: "Show more" })).toHaveCount(0);
   await expect(row.locator(".message-plain-text")).toHaveCount(1);
   await expect(row.getByRole("button", { name: "Open red.png" })).toHaveCount(1);
 });

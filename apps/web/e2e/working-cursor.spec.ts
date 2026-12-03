@@ -380,9 +380,9 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
 test.describe("mobile continuation provenance", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("mobile 390px tap on a continuation block reveals inline author and timestamp exactly once", async ({ page }, testInfo) => {
+  test("mobile 390px tap on a continuation block reveals no provenance", async ({ page }, testInfo) => {
     const space = workingAgentsSpace(1, "mobcont", { focusedInstances: 1 });
-    const history = channelHistory(6, "mcont", (row) => `Mobile block ${row}: tapping reveals author and timestamp even for continuations.`).map((msg) => ({
+    const history = channelHistory(6, "mcont", (row) => `Mobile block ${row}: a tap adds no author line on a continuation.`).map((msg) => ({
       ...msg,
       from: { ...(msg.from as Record<string, unknown>), identityId: "user:e2e-user" },
     }));
@@ -391,14 +391,9 @@ test.describe("mobile continuation provenance", () => {
     const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
     await expect(contRow).toBeVisible();
     await contRow.tap();
-    // No desktop header exists to hide, so provenance appears only once.
     await expect(contRow.locator(".app-message-head")).toHaveCount(0);
-    const provenance = contRow.getByTestId("mobile-block-provenance");
-    await expect(provenance).toBeVisible();
-    await expect(provenance).toContainText("E2E Tester");
-    await expect(provenance).toContainText("UTC");
-    await expect(provenance.locator(".identity-avatar, img, svg")).toHaveCount(0);
-    await expect(contRow.getByTestId("mobile-block-provenance")).toHaveCount(1);
+    await expect(contRow.getByTestId("mobile-block-provenance")).toHaveCount(0);
+    await expect(contRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("mobile-continuation-provenance.png") });
   });
 });
