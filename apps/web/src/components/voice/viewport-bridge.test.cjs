@@ -31,10 +31,35 @@ test("parses natural-language delegation and short user viewport commands withou
   assert.deepEqual(parseDelegatedVoiceDirectives("回到刚才的位置"), [{ kind: "back" }]);
   assert.deepEqual(parseDelegatedVoiceDirectives("highlight #3"), [{ kind: "focus", target: "#3" }]);
 
+  assert.deepEqual(parseVoiceDirectives("[[scroll:top]] [[scroll:bottom]]"), [
+    { kind: "scroll", direction: "up", amount: "edge" },
+    { kind: "scroll", direction: "down", amount: "edge" },
+  ]);
+
   assert.deepEqual(parseUserViewportCommand("往下滑一点"), {
     kind: "scroll",
     direction: "down",
     amount: "small",
+  });
+  assert.deepEqual(parseUserViewportCommand("帮我下滑一点"), {
+    kind: "scroll",
+    direction: "down",
+    amount: "small",
+  });
+  assert.deepEqual(parseUserViewportCommand("上滑"), {
+    kind: "scroll",
+    direction: "up",
+    amount: "half",
+  });
+  assert.deepEqual(parseUserViewportCommand("滑到最上面"), {
+    kind: "scroll",
+    direction: "up",
+    amount: "edge",
+  });
+  assert.deepEqual(parseUserViewportCommand("滑到底部"), {
+    kind: "scroll",
+    direction: "down",
+    amount: "edge",
   });
   assert.deepEqual(parseUserViewportCommand("scroll up"), {
     kind: "scroll",
@@ -42,6 +67,7 @@ test("parses natural-language delegation and short user viewport commands withou
     amount: "half",
   });
   assert.equal(parseUserViewportCommand("他也没有办法替我滑动感觉"), null);
+  assert.equal(parseUserViewportCommand("就是无法控制他滑动"), null);
   assert.equal(parseUserViewportCommand("你能不能帮我往下滑？"), null);
 });
 
