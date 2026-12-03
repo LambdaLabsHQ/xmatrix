@@ -164,4 +164,32 @@ test.describe("on a phone", () => {
     await expect(page).toHaveURL(/\/app\/personal-sspaceperso\/channels$/);
     await expect(page.locator(".app-mobile-channel-list-pane")).toBeVisible();
   });
+
+  test("starter agent icons fit inside their pills on mobile and hide desktop paste shortcuts", async ({ page }) => {
+    const registrations = ["claude", "codex", "antigravity", "grok"].map((harness) => ({
+      key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "mac-id", harness },
+      displayName: harness,
+      machineName: "My Mac",
+      models: [],
+    }));
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL], registrations });
+    await page.goto("/app", { waitUntil: "domcontentloaded" });
+    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Channels" }).tap();
+    await page.getByRole("button", { name: "New conversation" }).tap();
+
+    const starters = page.getByTestId("new-conversation-starters");
+    await expect(starters).toBeVisible();
+    await expect(starters.getByText(/to paste images/u)).toBeHidden();
+
+    for (const harness of ["claude", "codex", "antigravity", "grok"]) {
+      const pill = starters.getByRole("button", { name: `@${harness}` });
+      await expect(pill).toBeVisible();
+      const faceBox = (await pill.locator(".identity-avatar-face").boundingBox())!;
+      const labelBox = (await pill.locator("span").filter({ hasText: `@${harness}` }).boundingBox())!;
+      expect(faceBox.width).toBeLessThanOrEqual(18);
+      expect(faceBox.height).toBeLessThanOrEqual(18);
+      expect(faceBox.x + faceBox.width).toBeLessThanOrEqual(labelBox.x + 1);
+    }
+    await page.screenshot({ path: test.info().outputPath("new-conversation-starters-phone.png") });
+  });
 });
