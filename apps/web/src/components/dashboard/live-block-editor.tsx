@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
+import { liveInsertAcceptsBodyChange, liveInsertCommitResolvedAction } from "@xmatrix/core-mbt";
 import type {
   AgentInvocationSelection,
   ChannelAttachment,
@@ -1210,21 +1211,31 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             hasReceivedPostCommitSync = false;
           }
           clearCommittedAgentPicks();
-          if (propsRef.current.mode === "insert" && !closeAfter && !dismissed) {
-            if (typeof committedId === "string" && committedId && !view.isDestroyed && propsRef.current.onPromotedToBlock) {
-              // Never unmount & remount the editor while the user is mid-IME composition;
-              // finish the handoff cleanly right after compositionend.
-              if (isImeBusy()) {
-                pendingPromotion = { blockId: committedId, committedBody: body };
-                return;
-              }
-              completePromotion(committedId, body);
-            } else {
-              dismissed = true;
-              clearTimers();
-              emitDraft(false, true);
-              propsRef.current.onCancel();
-            }
+          const hasBlockId = typeof committedId === "string" && committedId.length > 0 && !view.isDestroyed;
+          const queuedCloseClean = Boolean(queuedCommit?.closeAfter) && currentMarkdown().trim() === body.trim();
+          const resolvedAction = liveInsertCommitResolvedAction({
+            isInsert: propsRef.current.mode === "insert",
+            closeAfter,
+            dismissed,
+            queuedCloseAfter: queuedCloseClean,
+            hasBlockId,
+            hasPromoteHandler: Boolean(propsRef.current.onPromotedToBlock),
+            imeBusy: isImeBusy(),
+          });
+          if (resolvedAction === "defer_ime" && hasBlockId) {
+            // Never unmount & remount the editor while the user is mid-IME composition;
+            // finish the handoff cleanly right after compositionend.
+            pendingPromotion = { blockId: committedId, committedBody: body };
+            return;
+          }
+          if (resolvedAction === "promote" && hasBlockId) {
+            completePromotion(committedId, body);
+          } else if (resolvedAction === "dismiss") {
+            queuedCommit = null;
+            dismissed = true;
+            clearTimers();
+            emitDraft(false, true);
+            propsRef.current.onCancel();
           }
         })
         .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks))
@@ -1410,10 +1421,33 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         compositionSettling = false;
         composingRef.current = false;
         crdtSession?.setComposing(false);
-        if (pendingPromotion && propsRef.current.onPromotedToBlock) {
+        if (pendingPromotion) {
           const { blockId, committedBody } = pendingPromotion;
-          completePromotion(blockId, committedBody);
-          return;
+          const queuedCloseClean = Boolean(queuedCommit?.closeAfter || deferredCommitAfterIme?.closeAfter)
+            && currentMarkdown().trim() === committedBody.trim();
+          const settledAction = liveInsertCommitResolvedAction({
+            isInsert: propsRef.current.mode === "insert",
+            closeAfter: false,
+            dismissed,
+            queuedCloseAfter: queuedCloseClean,
+            hasBlockId: blockId.length > 0 && !view.isDestroyed,
+            hasPromoteHandler: Boolean(propsRef.current.onPromotedToBlock),
+            imeBusy: false,
+          });
+          if (settledAction === "promote") {
+            completePromotion(blockId, committedBody);
+            return;
+          }
+          if (settledAction === "dismiss") {
+            pendingPromotion = null;
+            queuedCommit = null;
+            deferredCommitAfterIme = null;
+            dismissed = true;
+            clearTimers();
+            emitDraft(false, true);
+            propsRef.current.onCancel();
+            return;
+          }
         }
         if (deferredCommitAfterIme) {
           const deferred = deferredCommitAfterIme;
@@ -1743,7 +1777,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
       } else {
         setDraftText(syncedMd);
-        propsRef.current.onBodyChange?.(syncedMd);
+        if (liveInsertAcceptsBodyChange(dismissed)) {
+          propsRef.current.onBodyChange?.(syncedMd);
+        }
       }
 
       const activeMd = editableMarkdownOf(view.state.doc);
@@ -1989,7 +2025,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (isRemoteYjsChange) {
             if (!hasUserDocChange) baselineMarkdown = nextMd;
             setDraftText(nextMd);
-            propsRef.current.onBodyChange?.(nextMd);
+            if (liveInsertAcceptsBodyChange(dismissed)) {
+              propsRef.current.onBodyChange?.(nextMd);
+            }
             updateMentionMenu();
             return;
           }
@@ -2005,7 +2043,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             updatePicks(updateComposerInvocationDraft(picksRef.current, nextMd));
             setDraftText(nextMd);
           }
-          propsRef.current.onBodyChange?.(nextMd);
+          if (liveInsertAcceptsBodyChange(dismissed)) {
+            propsRef.current.onBodyChange?.(nextMd);
+          }
           updateMentionMenu();
           if (!isImeBusy()) {
             emitDraft(true);
