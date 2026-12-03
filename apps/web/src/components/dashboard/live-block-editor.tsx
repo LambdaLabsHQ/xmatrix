@@ -51,7 +51,7 @@ import {
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
-import { useComposerCompletion } from "./composer-completion";
+import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "./composer-completion";
 import {
   buildMentionSpanDecorations,
   keyEvent,
@@ -651,13 +651,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     localContext: props.completion?.localContext ?? null,
     enabled: completionEnabled,
     instanceTargetScope,
+    panelPlacement: "popover",
     onConfigureAppConnector: () => {
       const spaceId = props.completion?.space?.id;
       if (spaceId) props.completion?.onOpenAppsForSpace?.(spaceId);
     },
     onEditHarnessProfile: props.completion?.onEditHarnessProfile,
     fieldRef,
-    panelPlacement: caretPopoverPos?.placement ?? "below",
   });
   const completionRef = useRef(completion);
   completionRef.current = completion;
@@ -1412,6 +1412,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         compositionstart: () => {
           composing = true;
           composingRef.current = true;
+          if (propsRef.current.completion?.enabled) {
+            completionRef.current.dismissLaunchContinuation();
+          }
           if (autoCommitTimer !== null) {
             window.clearTimeout(autoCommitTimer);
             autoCommitTimer = null;
@@ -1768,7 +1771,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         {props.placeholder && isEmptyDoc && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 text-[15px] leading-[1.68] text-muted-foreground/55 select-none"
+            className="pointer-events-none absolute inset-x-0 top-0 mt-0.5 text-[15px] leading-[1.75] text-muted-foreground/45 select-none"
           >
             {props.placeholder}
           </div>
@@ -2009,16 +2012,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const popover = (
           <div
             ref={menuRef}
-            className={caretPopoverPos ? "z-50" : "absolute left-0 top-full z-40 mt-1.5 w-[min(22rem,100%)]"}
+            className={caretPopoverPos ? "z-50" : "absolute left-0 top-full z-40 mt-1.5 w-[min(23rem,100%)]"}
             style={caretPopoverPos ? buildCaretPopoverStyle(caretPopoverPos) : undefined}
             data-testid="live-block-mention-menu"
             data-live-block-completion-popover="true"
             data-completion-placement={caretPopoverPos?.placement ?? "below"}
             onClick={(event) => event.stopPropagation()}
           >
-            <PaperPopover className="overflow-hidden">
+            <div className={COMPLETION_POPOVER_CARD_CLASS}>
               {completion.renderOverlays()}
-            </PaperPopover>
+            </div>
           </div>
         );
         return caretPopoverPos && typeof document !== "undefined"
@@ -2035,7 +2038,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             data-completion-placement={fallbackMentionPopoverPos?.placement ?? "below"}
             onClick={(event) => event.stopPropagation()}
           >
-            <PaperPopover className="max-h-56 overflow-y-auto p-1">
+            <div className={cn(COMPLETION_POPOVER_CARD_CLASS, "max-h-56 overflow-y-auto p-1.5")}>
               {filteredMentions.map((candidate, index) => (
                 <button
                   key={`${candidate.kind}:${candidate.id}`}
@@ -2046,8 +2049,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                     applyMentionRef.current(candidate);
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                    index === mentionIndex ? "bg-muted text-foreground" : "text-foreground/85 hover:bg-muted/60",
+                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors",
+                    index === mentionIndex ? "bg-foreground/[0.075] text-foreground" : "text-foreground/85 hover:bg-foreground/[0.05]",
                   )}
                 >
                   <Face
@@ -2060,11 +2063,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   />
                   <span className="truncate font-medium">@{candidate.label}</span>
                   {candidate.detail && (
-                    <span className="ml-auto truncate text-[11px] text-muted-foreground">{candidate.detail}</span>
+                    <span className="ml-auto truncate text-[11.5px] text-muted-foreground">{candidate.detail}</span>
                   )}
                 </button>
               ))}
-            </PaperPopover>
+            </div>
           </div>
         );
         return fallbackMentionPopoverPos && typeof document !== "undefined"

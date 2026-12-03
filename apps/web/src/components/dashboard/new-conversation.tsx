@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Lock, LockOpen, X } from "lucide-react";
+import { Hash, Lock, LockOpen, X } from "lucide-react";
 import {
   spaceVisibilityScope,
   type ChannelAttachment,
@@ -17,7 +17,14 @@ import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { Face } from "./face";
 import { LiveBlockEditor, type LiveBlockCommitMeta, type LiveBlockCompletionContext } from "./live-block-editor";
 import type { MentionLocalContext } from "./mention-complete";
-import { DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME } from "./row-frames";
+import {
+  CHANNEL_HEADER_BAR_CLASS_NAME,
+  DOCUMENT_COLUMN_CLASS_NAME,
+  MESSAGE_COLUMN_CLASS_NAME,
+  MESSAGE_ROW_CLASS_NAME,
+  MESSAGE_ROW_HEADED_CLASS_NAME,
+  TIMELINE_TOP_PADDING_CLASS_NAME,
+} from "./row-frames";
 import { SpaceAllowanceNotice } from "./space-allowance-notice";
 import { useSystemBackDismiss } from "./use-system-back";
 import type { ComposerSendSnapshot } from "./workspace-shell-message-model";
@@ -30,7 +37,7 @@ import { uploadDocumentAttachment, type DocumentAttachmentUploadOptions } from "
  * names and summarises the conversation from what it is about.
  */
 export function NewConversation({
-  space, token, workspaces, localContext, autoFocus, onCreate, onSend, onCancel, onOpenAppsForSpace,
+  space, token, workspaces, localContext, autoFocus, onCreate, onSend, onPromoteFirstBlock, onCancel, onOpenAppsForSpace,
   onEditHarnessProfile, initialDraft = "",
   error = null, allowance, companion = false,
 }: {
@@ -45,7 +52,8 @@ export function NewConversation({
   /** False on a phone: prevent auto-popping the soft keyboard on navigation. */
   autoFocus: boolean;
   onCreate: (body: string, mode: "open" | "closed") => Promise<ChannelSnapshot>;
-  onSend: (channel: ChannelSnapshot, snapshot: ComposerSendSnapshot) => Promise<void>;
+  onSend: (channel: ChannelSnapshot, snapshot: ComposerSendSnapshot) => Promise<string | null | void>;
+  onPromoteFirstBlock?: (channelId: string, blockId: string) => void;
   onCancel: () => void;
   onOpenAppsForSpace: (spaceId: string) => void;
   onEditHarnessProfile?: (harness: string) => void;
@@ -162,17 +170,21 @@ export function NewConversation({
       const invocationSelections = meta.selections?.length && space
         ? await invocationSelectionsEnvelope(body, meta.selections, space.id)
         : undefined;
-      await onSend(ch, {
+      const committedId = await onSend(ch, {
         body,
         rawText: body,
         channelId: ch.id,
         attachments,
         ...(invocationSelections ? { invocationSelections } : {}),
       });
+      if ((meta.reason === "pause" || meta.reason === "keepup") && typeof committedId === "string" && committedId) {
+        onPromoteFirstBlock?.(ch.id, committedId);
+      }
+      return committedId ?? null;
     } finally {
       setSending(false);
     }
-  }, [conversation, onSend, space]);
+  }, [conversation, onPromoteFirstBlock, onSend, space]);
 
   const modeLabel = mode === "closed"
     ? "Closed: only people you add can see it"
@@ -183,10 +195,12 @@ export function NewConversation({
   return (
     <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card" data-testid="new-conversation">
       {!companion && (
-        <div className="app-page-band shrink-0 bg-card px-4 py-2 md:px-6">
-          <div className={cn(DOCUMENT_COLUMN_CLASS_NAME, "flex items-center justify-between gap-3")}>
-            <div className="min-w-0 text-sm font-semibold text-muted-foreground">New conversation</div>
-            <div className="flex items-center gap-1.5">
+        <div
+          className={CHANNEL_HEADER_BAR_CLASS_NAME}
+          style={{ alignItems: "flex-start", height: "auto", minHeight: 0 }}
+        >
+          <div className="min-w-0 flex-1">
+            <div className="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]">
               <button
                 type="button"
                 title={modeLabel}
@@ -194,107 +208,120 @@ export function NewConversation({
                 disabled={locked || sending}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setMode(mode === "closed" ? "open" : "closed")}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+                className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
               >
-                <ModeIcon className="size-3.5" aria-hidden="true" />
-                <span>{mode === "closed" ? "Private" : "Open"}</span>
+                {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
               </button>
-              <button
-                type="button"
-                title="Close"
-                aria-label="Close"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={onCancel}
-                disabled={sending}
-                className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
-              >
-                <X className="size-4" />
-              </button>
+              <span className="truncate">New conversation</span>
             </div>
+          </div>
+          <div className="app-channel-header-actions flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={locked || sending}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setMode(mode === "closed" ? "open" : "closed")}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+            >
+              <span>{mode === "closed" ? "Private" : "Open"}</span>
+            </button>
+            <button
+              type="button"
+              title="Close"
+              aria-label="Close"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onCancel}
+              disabled={sending}
+              className="flex size-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+            >
+              <X className="size-4" />
+            </button>
           </div>
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto bg-card pt-6 md:pt-12">
-        <div className={cn(!companion && DOCUMENT_COLUMN_CLASS_NAME)}>
-          {companion && (
-            <div className="mb-4 px-4">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
-                  Ask about this page
-                </p>
-                <button
-                  type="button"
-                  title={modeLabel}
-                  aria-label={modeLabel}
-                  disabled={locked || sending}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setMode(mode === "closed" ? "open" : "closed")}
-                  className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-                >
-                  <ModeIcon className="size-3.5" />
-                </button>
-              </div>
-              <p className="mt-1 text-[13px] leading-[1.55] text-muted-foreground">
-                Your Agents read the page as you see it. Select text on it to ask about that part.
-              </p>
-            </div>
-          )}
-          <div className={cn(companion ? "px-4 py-2" : cn(MESSAGE_ROW_CLASS_NAME, "py-2"))}>
-            <div className={MESSAGE_COLUMN_CLASS_NAME}>
-              {error && <p className="mb-3 text-sm font-medium text-destructive">{error}</p>}
-              <LiveBlockEditor
-                key={`new-conversation:${seedState.seq}`}
-                draftId={`new-conversation:${seedState.seq}`}
-                mode="insert"
-                ariaLabel="What should happen"
-                placeholder="Write to start, or @agent…"
-                autoFocus={autoFocus}
-                initialBody={seedState.body}
-                initialCaret={seedState.body ? { kind: "end" } : { kind: "start" }}
-                initialDirty={false}
-                uploadHandleRef={uploadHandleRef}
-                completion={completionContext}
-                onBodyChange={setDraftBody}
-                onUploadFile={uploadFile}
-                onUploadImage={uploadFile}
-                onCommit={commitDraft}
-                onCancel={onCancel}
-              />
-              {!companion && isDraftEmpty && (
-                <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-conversation-starters">
-                  {starterHarnesses.map((harness) => (
-                    <button
-                      key={harness}
-                      type="button"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => seedStarter(`@${harness}`)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <Face
-                        of={{ kind: "agent", name: harness, harness }}
-                        size="xs"
-                        shape="circle"
-                        glass={false}
-                        className="size-4! pointer-events-none rounded-full"
-                      />
-                      <span>@{harness}</span>
-                    </button>
-                  ))}
-                  {starterHarnesses.length > 0 && (
-                    <button
-                      type="button"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => seedStarter("@auto")}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <span>@auto</span>
-                    </button>
-                  )}
-                  <span className="ml-auto text-[11px] text-muted-foreground/70">
-                    ⌘↵ to start · ⌘V to paste images
-                  </span>
+      <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card">
+        <div className="app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card">
+          <div className={cn(!companion && TIMELINE_TOP_PADDING_CLASS_NAME, !companion && DOCUMENT_COLUMN_CLASS_NAME, companion && "pt-2")}>
+            {companion && (
+              <div className="mb-4 px-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+                    Ask about this page
+                  </p>
+                  <button
+                    type="button"
+                    title={modeLabel}
+                    aria-label={modeLabel}
+                    disabled={locked || sending}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => setMode(mode === "closed" ? "open" : "closed")}
+                    className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  >
+                    <ModeIcon className="size-3.5" />
+                  </button>
                 </div>
-              )}
+                <p className="mt-1 text-[13px] leading-[1.55] text-muted-foreground">
+                  Your Agents read the page as you see it. Select text on it to ask about that part.
+                </p>
+              </div>
+            )}
+            <div className={cn(companion ? "px-4 py-2" : cn(MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME))}>
+              <div className={MESSAGE_COLUMN_CLASS_NAME}>
+                {error && <p className="mb-3 text-sm font-medium text-destructive">{error}</p>}
+                <LiveBlockEditor
+                  key={`new-conversation:${seedState.seq}`}
+                  draftId={`new-conversation:${seedState.seq}`}
+                  mode="insert"
+                  ariaLabel="What should happen"
+                  placeholder="Write to start, or @agent…"
+                  autoFocus={autoFocus}
+                  initialBody={seedState.body}
+                  initialCaret={seedState.body ? { kind: "end" } : { kind: "start" }}
+                  initialDirty={false}
+                  uploadHandleRef={uploadHandleRef}
+                  completion={completionContext}
+                  onBodyChange={setDraftBody}
+                  onUploadFile={uploadFile}
+                  onUploadImage={uploadFile}
+                  onCommit={commitDraft}
+                  onCancel={onCancel}
+                />
+                {!companion && isDraftEmpty && (
+                  <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-conversation-starters">
+                    {starterHarnesses.map((harness) => (
+                      <button
+                        key={harness}
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => seedStarter(`@${harness}`)}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <Face
+                          of={{ kind: "agent", name: harness, harness }}
+                          size="xs"
+                          shape="circle"
+                          glass={false}
+                          className="size-4! pointer-events-none rounded-full"
+                        />
+                        <span>@{harness}</span>
+                      </button>
+                    ))}
+                    {starterHarnesses.length > 0 && (
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => seedStarter("@auto")}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+                      >
+                        <span>@auto</span>
+                      </button>
+                    )}
+                    <span className="ml-auto text-[11px] text-muted-foreground/70">
+                      ⌘↵ to start · ⌘V to paste images
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

@@ -278,7 +278,7 @@ test("machine values stay visible while typing the colon and value", async ({ pa
   await expectDraft(input, '@codex machine:"My Mac" model:test-model ');
 });
 
-test("pressing Enter after a summon retracts the dropdown and new-line prose never reopens it", async ({ page }) => {
+async function pickCodexSummon(page: import("@playwright/test").Page) {
   const input = page.locator('[data-live-block-editor="insert"]').first();
   const overlay = page.locator(".app-mention-suggestions");
   await input.click();
@@ -287,6 +287,11 @@ test("pressing Enter after a summon retracts the dropdown and new-line prose nev
   await input.press("Enter");
   await expectDraft(input, "@codex ");
   await expect(overlay.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+  return { input, overlay };
+}
+
+test("pressing Enter after a summon retracts the dropdown and new-line prose never reopens it", async ({ page }) => {
+  const { input, overlay } = await pickCodexSummon(page);
 
   // Pressing Enter splits onto a new paragraph and immediately retracts the condition list.
   await input.press("Enter");
@@ -319,4 +324,18 @@ test("Escape stays dismissed while typing prose after a summon, and full-width ï
   await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
   await input.press("Tab");
   await expectDraft(input, "@codex model @codex ");
+});
+
+test("pressing Space after picking a summon dismisses optional parameters cleanly without double spacing", async ({ page }) => {
+  const { input, overlay } = await pickCodexSummon(page);
+
+  // Pressing Space dismisses the lingering parameter list without inserting a duplicate space.
+  await input.press("Space");
+  await expect(overlay).toHaveCount(0);
+  await expectDraft(input, "@codex ");
+
+  // Typing prose afterwards keeps the parameter list closed.
+  await input.pressSequentially("model check");
+  await expect(overlay).toHaveCount(0);
+  await expectDraft(input, "@codex model check");
 });

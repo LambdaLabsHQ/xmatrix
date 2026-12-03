@@ -52,7 +52,7 @@ import { SlashCommandPanel } from "@/components/dashboard/slash-command-panel";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
-import { HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, handoffSuccessorConditionCandidates, summonAtCompletion, summonConditionCandidates, summonStartCandidates } from "./auto-launch-completion";
+import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, handoffSuccessorConditionCandidates, summonAtCompletion, summonConditionCandidates, summonStartCandidates } from "./auto-launch-completion";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
@@ -143,10 +143,13 @@ export type ComposerContextFields = {
   onEditHarnessProfile?: (harness: string) => void;
 };
 
+export const COMPLETION_POPOVER_CARD_CLASS =
+  "app-completion-card overflow-hidden rounded-xl border border-border/80 bg-popover/98 text-popover-foreground shadow-[0_12px_32px_-8px_rgba(15,23,42,0.16),0_2px_8px_-2px_rgba(15,23,42,0.08)] backdrop-blur-md dark:shadow-[0_16px_36px_-8px_rgba(0,0,0,0.5),0_2px_10px_-2px_rgba(0,0,0,0.3)]";
+
 export type ComposerCompletionInput = ComposerContextFields & {
   fieldRef: RefObject<ComposerField | null>;
-  /** Where the completion list attaches to the input row inside the capsule. */
-  panelPlacement?: "above" | "below";
+  /** Where the completion list attaches: docked in a capsule or floating over prose. */
+  panelPlacement?: "above" | "below" | "popover";
 };
 
 export type ComposerCompletionApi = {
@@ -158,6 +161,8 @@ export type ComposerCompletionApi = {
   /** Returns true when the key event was handled by completion navigation/accept. */
   handleCompletionKeyDown: (event: ComposerKeyEvent) => boolean;
   dismissCompletion: () => void;
+  /** Dismisses only a lingering post-summon parameter list (e.g. when starting CJK IME prose). */
+  dismissLaunchContinuation: () => void;
   reopenCompletion: () => void;
   renderOverlays: () => React.ReactNode;
 };
@@ -259,7 +264,7 @@ export function useComposerCompletion({
     expanded: emptyExpandedKinds,
   }));
   const [afterLaunchPick, setAfterLaunchPick] = useState<{ body: string; cursor: number } | null>(null);
-  const boundarySummon = cursor > 0 && HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
+  const boundarySummon = cursor > 0 && SINGLE_HORIZONTAL_SPACE_END_RE.test(draft.slice(0, cursor))
     ? summonAtCompletion(draft.slice(0, cursor), cursor) : undefined;
   const continuingLaunch = Boolean(boundarySummon) ||
     afterLaunchPick?.body === draft && afterLaunchPick.cursor === cursor;
@@ -831,6 +836,11 @@ export function useComposerCompletion({
     if (!captured) setCursor(-1);
   }
 
+  function dismissLaunchContinuation() {
+    if (!continuingLaunch) return;
+    dismissCompletion();
+  }
+
   function reopenCompletion() {
     setDismissedCompletion(null);
   }
@@ -852,6 +862,13 @@ export function useComposerCompletion({
        stage the human cannot leave is worse than one that offers nothing. The
        draft is left exactly as typed; only the panel goes away. */
     if (event.key === "Escape" && isCompletionOpen) {
+      event.preventDefault();
+      dismissCompletion();
+      return true;
+    }
+    // Pressing Space while the post-summon parameter list is open dismisses it
+    // cleanly without inserting a duplicate space, letting the author write prose.
+    if (event.key === " " && continuingLaunch && isCompletionOpen) {
       event.preventDefault();
       dismissCompletion();
       return true;
@@ -918,7 +935,24 @@ export function useComposerCompletion({
   }
 
   function renderOverlays() {
-    const panelBorderClass = panelPlacement === "below" ? "border-t border-border/60" : "border-b border-border/60";
+    const isPopover = panelPlacement === "popover";
+    const listFrameClass = isPopover
+      ? "app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,19rem),19rem,45dvh)]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y p-1.5"
+      : `app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y p-1.5 ${panelPlacement === "below" ? "border-t border-border/60" : "border-b border-border/60"}`;
+    const renderCandidateLabel = (candidate: MentionCandidate, isLaunch: boolean) => {
+      if (isLaunch && candidate.launchField && candidate.name.includes(":")) {
+        const colonIndex = candidate.name.indexOf(":");
+        const prefix = candidate.name.slice(0, colonIndex + 1);
+        const value = candidate.name.slice(colonIndex + 1);
+        return (
+          <span className="min-w-0 shrink-0 truncate font-medium text-foreground">
+            <span className="font-normal text-muted-foreground">{prefix}</span>
+            {value}
+          </span>
+        );
+      }
+      return <span className="min-w-0 shrink-0 truncate font-medium text-foreground">{candidate.name}</span>;
+    };
     return (
       <>
         {showSlashSuggestions && (
@@ -945,11 +979,11 @@ export function useComposerCompletion({
               role="listbox"
               aria-label={activeReference.kind === "channel" ? "Channels" : "Pages"}
               data-testid="composer-reference-suggestions"
-              className={`app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1 ${panelBorderClass}`}
+              className={listFrameClass}
               onTouchStart={stopTouchPropagation}
               onTouchMove={stopTouchPropagation}
             >
-              <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60">
+              <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground">
                 {activeReference.kind === "channel"
                   ? "Channels"
                   : activeReference.section !== null
@@ -964,15 +998,15 @@ export function useComposerCompletion({
                   }}
                   selected={index === activeIndex}
                   onSelect={() => applyReference(candidate)}
-                  className="min-h-10 border-b border-border/30 last:border-b-0"
+                  className="min-h-9"
                 >
-                  <span className="flex size-7 shrink-0 items-center justify-center text-foreground/45 [&_svg]:size-[18px] [&_svg]:stroke-[1.75]">
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-foreground/[0.04] text-muted-foreground [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
                     {candidate.kind === "channel" ? <Hash /> : <FileText />}
                   </span>
                   <span className="min-w-0 flex-1 truncate">
-                    <span className="block truncate font-semibold">{candidate.label}</span>
+                    <span className="block truncate font-medium text-foreground">{candidate.label}</span>
                     {candidate.detail ? (
-                      <span className="block truncate text-xs text-foreground/55">{candidate.detail}</span>
+                      <span className="block truncate text-[11.5px] text-muted-foreground">{candidate.detail}</span>
                     ) : null}
                   </span>
                 </CompletionOptionButton>
@@ -983,32 +1017,32 @@ export function useComposerCompletion({
             <div
               ref={mentionListRef}
               role="listbox"
-              className={`app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1 ${panelBorderClass}`}
+              className={listFrameClass}
               onTouchStart={stopTouchPropagation}
               onTouchMove={stopTouchPropagation}
             >
               {mentionCompletion.stage !== "target" ? (
-                <div className="border-b border-border/60 px-2 py-1.5 text-xs font-bold text-foreground/75">
+                <div className="mb-1 border-b border-border/50 px-2.5 pt-1 pb-1.5 text-[11.5px] font-medium text-muted-foreground">
                   {mentionCompletion.stageLabel}
                 </div>
               ) : continuingLaunch && bodySummon?.handoffPrefix ? (
-                <div className="border-b border-border/60 px-2 py-1.5 text-xs font-medium text-foreground/65">
-                  Handoff parameters · pick more, type a note, or press Enter to send
+                <div className="mb-1 border-b border-border/50 px-2.5 pt-1 pb-1.5 text-[11.5px] font-medium text-muted-foreground">
+                  Handoff parameters · Space to dismiss
                 </div>
               ) : null}
               {showLaunchTargetStatus ? (
                 launchTargetLoadState?.status === "loading" ? (
-                  <ContentSkeleton label="Loading launch targets" lines={2} className="border-b border-border/30 px-2 py-2" />
+                  <ContentSkeleton label="Loading launch targets" lines={2} className="px-2.5 py-2" />
                 ) : (
-                <div className="flex min-h-10 items-center justify-between gap-2 border-b border-border/30 px-2 py-2 text-sm">
-                  <span className="min-w-0 text-foreground/70">
+                <div className="flex min-h-9 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs">
+                  <span className="min-w-0 text-muted-foreground">
                     {launchTargetLoadState?.message}
                   </span>
                   {launchTargetLoadState ? (
                     launchTargetLoadState.recovery === "configure" && onConfigureAppConnector ? (
                       <button
                         type="button"
-                        className="shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs font-bold hover:bg-muted"
+                        className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
                         onClick={() => onConfigureAppConnector("github")}
                       >
                         Configure GitHub
@@ -1016,7 +1050,7 @@ export function useComposerCompletion({
                     ) : (
                       <button
                         type="button"
-                        className="shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs font-bold hover:bg-muted"
+                        className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
                         onClick={retryLaunchTargets}
                       >
                         Retry
@@ -1031,11 +1065,11 @@ export function useComposerCompletion({
                   <ContentSkeleton
                     label={`Loading ${mentionCompletion.stageLabel.toLowerCase()}`}
                     lines={2}
-                    className="px-2 py-2"
+                    className="px-2.5 py-2"
                   />
                 ) : (
-                <div className="flex min-h-10 items-center justify-between gap-2 px-2 py-2 text-sm">
-                  <span className="min-w-0 text-foreground/70">
+                <div className="flex min-h-9 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs">
+                  <span className="min-w-0 text-muted-foreground">
                     {mentionDynamicLoadState?.status === "error"
                         ? mentionDynamicLoadState.message
                         : `No matching ${mentionCompletion.stageLabel.toLowerCase()}.`}
@@ -1046,7 +1080,7 @@ export function useComposerCompletion({
                   onConfigureAppConnector ? (
                     <button
                       type="button"
-                      className="shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs font-bold hover:bg-muted"
+                      className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
                       onClick={() => onConfigureAppConnector(mentionDynamicProviderId)}
                     >
                       Configure GitHub
@@ -1055,7 +1089,7 @@ export function useComposerCompletion({
                     mentionDynamicLoadState.recovery === "retry" ? (
                     <button
                       type="button"
-                      className="shrink-0 rounded-md border border-border px-2.5 py-1.5 text-xs font-bold hover:bg-muted"
+                      className="shrink-0 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
                       onClick={retryMentionDynamicCompletion}
                     >
                       Retry
@@ -1065,12 +1099,17 @@ export function useComposerCompletion({
                 )
               ) : null}
               {mentionSuggestionSections.map((section) => (
-                <div key={section.kind} className="app-mention-category [&_.app-completion-option]:w-[calc(100%-16px)]! [&_.app-completion-option]:min-h-[32px] pointer-coarse:[&_.app-completion-option]:min-h-[38px] [&_.app-completion-option]:mx-2! [&_.app-completion-option]:px-[10px] [&_.app-completion-option]:py-0 [&_.app-completion-option]:rounded-[10px]! [&_.app-completion-option:is(:hover,[aria-selected=true])]:bg-[color-mix(in_oklch,var(--foreground)_5%,transparent)]! [&_.app-completion-option:is(:hover,[aria-selected=true])]:rounded-[10px]!" role="group" aria-label={section.label}>
+                <div
+                  key={section.kind}
+                  className="app-mention-category [&+.app-mention-category]:mt-1 [&+.app-mention-category]:border-t [&+.app-mention-category]:border-border/45 [&+.app-mention-category]:pt-1 [&_.app-completion-option]:min-h-[34px] pointer-coarse:[&_.app-completion-option]:min-h-[40px]"
+                  role="group"
+                  aria-label={section.label}
+                >
                   {/* A folded section carries its label on the fold row itself,
                       so it costs one line rather than a header plus a row. */}
                   {(mentionCompletion.stage === "target" || mentionCompletion.stage === "handoff-successor") &&
                     section.candidates.length > 0 ? (
-                    <div className="app-mention-category-heading flex px-[18px] pt-[6px] pb-[3px]">
+                    <div className="app-mention-category-heading flex px-2.5 pt-1 pb-1">
                       <MentionCategoryLabel section={section} />
                     </div>
                   ) : null}
@@ -1132,21 +1171,21 @@ export function useComposerCompletion({
                         {launchHarness ? (
                           <Face of={{ kind: "agent", name: launchHarness, harness: launchHarness }} size="xs" shape="circle" />
                         ) : isApp || isAiService || isLaunch || isAgentCommand ? (
-                          <span className="flex size-5 shrink-0 items-center justify-center text-foreground/45 [&_svg]:size-4 [&_svg]:stroke-[1.75]">
+                          <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.045] text-muted-foreground [&_svg]:size-3.5 [&_svg]:stroke-[1.75]">
                             {isAgentGoal ? (
-                              <Pin className="size-4" />
+                              <Pin className="size-3.5" />
                             ) : candidate.action === "agent-model-switch" ||
                               candidate.action === "agent-effort-switch" ? (
-                              <Wrench className="size-4" />
+                              <Wrench className="size-3.5" />
                             ) : isLaunch && candidate.launchField ? (
-                              <SlidersHorizontal className="size-4" />
+                              <SlidersHorizontal className="size-3.5" />
                             ) : isLaunch ? (
                               // auto is an Agent chosen for you: it wears the Agent mark.
-                              <Bot className="size-4" />
+                              <Bot className="size-3.5" />
                             ) : isAiService ? (
-                              <Sparkles className="size-4" />
+                              <Sparkles className="size-3.5" />
                             ) : (
-                              <PlugZap className="size-4" />
+                              <PlugZap className="size-3.5" />
                             )}
                           </span>
                         ) : candidate.face ? (
@@ -1165,15 +1204,14 @@ export function useComposerCompletion({
                         {/* One line per choice: the name, then what it does in
                             whatever width is left. */}
                         <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                          <span className="min-w-0 shrink-0 truncate font-semibold">{candidate.name}</span>
+                          {renderCandidateLabel(candidate, isLaunch)}
                           {detail && (
                             <span
                               className={
                                 interruptsBusyInstance
-                                  ? statusInkClass("attention", "min-w-0 truncate text-xs")
-                                  : "min-w-0 truncate text-xs text-foreground/50"
+                                  ? statusInkClass("attention", "min-w-0 truncate text-[11.5px]")
+                                  : "min-w-0 truncate text-[11.5px] text-muted-foreground/75"
                               }
-                              title={detail}
                             >
                               {detail}
                             </span>
@@ -1184,7 +1222,7 @@ export function useComposerCompletion({
                               and presence badges. A normal Profile needs no
                               badge merely because it can be summoned here. */}
                           {candidate.local && !isSummonableAgent && (
-                            <span className="rounded bg-primary/10 px-1.5 py-0 text-[10px] font-bold text-primary">
+                            <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                               this machine
                             </span>
                           )}
@@ -1192,8 +1230,8 @@ export function useComposerCompletion({
                             <span
                               className={
                                 interruptsBusyInstance
-                                  ? statusChipClass("attention", "px-1.5 py-0 text-[10px]")
-                                  : "rounded bg-muted/70 px-1.5 py-0 text-[10px] text-muted-foreground"
+                                  ? statusChipClass("attention", "px-1.5 py-0.5 text-[10px]")
+                                  : "rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
                               }
                             >
                               {badge}
@@ -1208,17 +1246,17 @@ export function useComposerCompletion({
                        the row still summons, and this control opens the editor
                        without nesting one button in another. */
                     return (
-                      <div key={candidate.id} className="app-mention-capability grid w-[calc(100%-16px)] mx-2 [&>*]:[grid-area:1/1] [&_.app-completion-option]:w-full! [&_.app-completion-option]:min-w-0 [&_.app-completion-option]:m-0! [&:has(.app-mention-profile-edit:hover)_.app-completion-option]:bg-[color-mix(in_oklch,var(--foreground)_5%,transparent)]! [&:has(.app-mention-profile-edit:hover)_.app-completion-option]:rounded-[10px]!">
+                      <div key={candidate.id} className="app-mention-capability grid w-full [&>*]:[grid-area:1/1] [&_.app-completion-option]:w-full! [&_.app-completion-option]:min-w-0 [&_.app-completion-option]:m-0! [&:has(.app-mention-profile-edit:hover)_.app-completion-option]:bg-foreground/[0.055]!">
                         {option}
-                        <span className="app-mention-profile-layer relative z-[1] flex min-w-0 items-center gap-2 px-[10px] pointer-events-none text-sm">
+                        <span className="app-mention-profile-layer relative z-[1] flex min-w-0 items-center gap-2.5 px-2.5 pointer-events-none text-[13px]">
                           <span className="app-mention-profile-face flex-none w-[20px]" aria-hidden="true" />
                           <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                            <span className="invisible min-w-0 shrink-0 truncate font-semibold" aria-hidden="true">
+                            <span className="invisible min-w-0 shrink-0 truncate font-medium" aria-hidden="true">
                               {candidate.name}
                             </span>
                             <button
                               type="button"
-                              className="app-mention-profile-edit min-w-0 min-h-0 -m-[6px] p-[6px] pointer-coarse:-my-[10px] pointer-coarse:-mx-[6px] pointer-coarse:py-[10px] pointer-coarse:px-[6px] border-0! bg-transparent! shadow-none! backdrop-blur-none! text-[color-mix(in_oklch,var(--foreground)_50%,transparent)] hover:text-foreground text-left cursor-pointer pointer-events-auto truncate text-xs"
+                              className="app-mention-profile-edit min-w-0 min-h-0 -m-[6px] p-[6px] pointer-coarse:-my-[10px] pointer-coarse:-mx-[6px] pointer-coarse:py-[10px] pointer-coarse:px-[6px] border-0! bg-transparent! shadow-none! backdrop-blur-none! text-muted-foreground/75 hover:text-foreground text-left cursor-pointer pointer-events-auto truncate text-[11.5px]"
                               aria-label={profileCopy.editNamed(candidate.name)}
                               onPointerDown={(event) => {
                                 if (event.pointerType === "mouse") event.preventDefault();
@@ -1247,7 +1285,7 @@ export function useComposerCompletion({
                           }}
                           selected={index === activeIndex}
                           onSelect={() => expandMentionKind(section.kind)}
-                          className="app-mention-category-more min-h-[26px]! pointer-coarse:min-h-[32px]! text-muted-foreground text-[11px]"
+                          className="app-mention-category-more min-h-[28px]! pointer-coarse:min-h-[34px]! text-muted-foreground text-[11.5px]"
                         >
                           {section.candidates.length === 0 ? <MentionCategoryLabel section={section} /> :
                             <span className="min-w-0 flex-1 truncate pl-7">Show {section.hiddenCount} more</span>}
@@ -1257,6 +1295,12 @@ export function useComposerCompletion({
                     })()}
                 </div>
               ))}
+              {continuingLaunch && !bodySummon?.handoffPrefix && showMentionSuggestions && (
+                <div className="mt-1 flex items-center justify-between border-t border-border/45 px-2.5 pt-1.5 pb-0.5 text-[11px] text-muted-foreground/70 select-none">
+                  <span>Optional parameters</span>
+                  <span>Space to dismiss · ↑↓ · ↵</span>
+                </div>
+              )}
             </div>
           )}
       </>
@@ -1271,6 +1315,7 @@ export function useComposerCompletion({
     appMentions,
     handleCompletionKeyDown,
     dismissCompletion,
+    dismissLaunchContinuation,
     reopenCompletion,
     renderOverlays,
   };

@@ -46,7 +46,7 @@ export function SlashCommandPanel({
   commands: SlashCommandCandidate[];
   targets: SlashCommandTarget[];
   activeIndex: number;
-  panelPlacement?: "above" | "below";
+  panelPlacement?: "above" | "below" | "popover";
   optionRef: (index: number) => (node: HTMLElement | null) => void;
   listRef: (node: HTMLDivElement | null) => void;
   onSelectCommand: (command: SlashCommandCandidate) => void;
@@ -57,11 +57,17 @@ export function SlashCommandPanel({
       ref={listRef}
       role="listbox"
       aria-label={stageLabel}
-      className={`app-mention-suggestions relative! inset-auto! m-0! w-full! max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y py-1 ${panelPlacement === "below" ? "border-t" : "border-b"} border-border/60`}
+      className={`app-mention-suggestions relative! inset-auto! m-0! w-full! ${
+        panelPlacement === "popover"
+          ? "max-h-[min(var(--app-composer-panel-max-height,19rem),19rem,45dvh)]! p-1.5"
+          : `max-h-[min(var(--app-composer-panel-max-height,40rem),40rem,calc(100dvh-var(--app-safe-area-top,0px)-var(--app-safe-area-bottom,0px)-7rem))]! py-1 ${panelPlacement === "below" ? "border-t" : "border-b"} border-border/60`
+      } overflow-y-auto! [-webkit-overflow-scrolling:touch] overscroll-y-contain touch-pan-y`}
       onTouchStart={stopTouchPropagation}
       onTouchMove={stopTouchPropagation}
     >
-      <div className="border-b border-border/60 px-2 py-1.5 text-xs font-bold text-foreground/75">
+      <div className={panelPlacement === "popover"
+        ? "px-2.5 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground"
+        : "border-b border-border/60 px-2 py-1.5 text-xs font-bold text-foreground/75"}>
         {stageLabel}
       </div>
       {stage === "command"

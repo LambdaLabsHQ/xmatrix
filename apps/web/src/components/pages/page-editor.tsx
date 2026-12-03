@@ -20,7 +20,7 @@ import {
   staticFace, type AgentInvocationSelection, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
-import { useComposerCompletion } from "@/components/dashboard/composer-completion";
+import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "@/components/dashboard/composer-completion";
 import { openNativeAttachmentPanel } from "@/components/dashboard/composer-attachment-picker";
 import { keyEvent, type ComposerField } from "@/components/dashboard/composer-editor";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
@@ -717,13 +717,13 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     localContext: pageComposerContext?.localContext ?? null,
     enabled: Boolean(canEdit && pageComposerContext?.space),
     instanceTargetScope: "none",
+    panelPlacement: "popover",
     onConfigureAppConnector: () => {
       const spaceId = pageComposerContext?.space?.id;
       if (spaceId) pageComposerContext?.onOpenAppsForSpace?.(spaceId);
     },
     onEditHarnessProfile: pageComposerContext?.onEditHarnessProfile,
     fieldRef: pageFieldRef,
-    panelPlacement: "below",
   });
   const pageComposerCompletionRef = useRef(pageComposerCompletion);
   pageComposerCompletionRef.current = pageComposerCompletion;
@@ -1270,7 +1270,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       {composerCompletionOpen && (composerPopoverPos || composerMenuAt) && (() => {
         const popover = (
           <div
-            className={composerPopoverPos ? "z-50" : "absolute z-30 w-[min(22rem,calc(100vw-1.5rem))]"}
+            className={composerPopoverPos ? "z-50" : "absolute z-30 w-[min(23rem,calc(100vw-1.5rem))]"}
             style={
               composerPopoverPos
                 ? buildCaretPopoverStyle(composerPopoverPos)
@@ -1280,9 +1280,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
             data-completion-placement={composerPopoverPos?.placement ?? "below"}
             onMouseDown={(event) => event.preventDefault()}
           >
-            <PaperPopover className="overflow-hidden">
+            <div className={COMPLETION_POPOVER_CARD_CLASS}>
               {pageComposerCompletion.renderOverlays()}
-            </PaperPopover>
+            </div>
           </div>
         );
         return composerPopoverPos && typeof document !== "undefined"
