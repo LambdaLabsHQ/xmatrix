@@ -4,7 +4,7 @@ import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
 import { registrationLaunchContextReader, registrationLaunchPreviewContextReader } from "./registration-launch-context";
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
-import { REGISTRATION_PREPARATION_REJECTION_CODES, digestCanonicalCloneCborV1, utf8ByteLength } from "@xmatrix/protocol";
+import { REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
 import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse } from "@xmatrix/protocol";
 import {
@@ -384,12 +384,72 @@ export async function decideFirstMessageLaunch(input: {
   }
 }
 
+/** Extract invocation rejections for resting Instances that were explicitly
+ * addressed by `@name:ordinal` in the waking message and refused to wake.
+ * Unaddressed messages never carry rejection chips for resting peers. */
+export function addressedRestingWakeRejections(
+  prompt: string,
+  refused: ReadonlyArray<{
+    instanceId: string;
+    channelInstanceId?: number;
+    names?: readonly string[];
+    code: string;
+    offline?: OfflineMachine[];
+    quotaExhausted?: QuotaExhausted;
+  }>,
+): Array<{
+  sourceMention: string;
+  targetRef: string;
+  code: string;
+  offline?: OfflineMachine[];
+  quotaExhausted?: QuotaExhausted;
+}> {
+  if (!prompt || !refused.length) return [];
+  const matches = filterOperationalMentions(prompt, [...prompt.matchAll(existingInstanceMentionScanner())]
+    .map(match => ({
+      start: match.index! + match[0].length - match[1]!.length - 1,
+      name: match[1]!.slice(0, match[1]!.lastIndexOf(":")),
+      ordinal: match[1]!.slice(match[1]!.lastIndexOf(":") + 1),
+      address: match[0].slice(-match[1]!.length - 1),
+    })));
+  if (!matches.length) return [];
+  const recorded: Array<{
+    sourceMention: string;
+    targetRef: string;
+    code: string;
+    offline?: OfflineMachine[];
+    quotaExhausted?: QuotaExhausted;
+  }> = [];
+  const seen = new Set<string>();
+  for (const mention of matches) {
+    if (seen.has(mention.address)) continue;
+    const entry = refused.find(item => {
+      if (item.channelInstanceId === undefined || String(item.channelInstanceId) !== mention.ordinal) return false;
+      const names = item.names?.length ? [...item.names] : [item.instanceId];
+      return addressesInstance(mention.address, { names, ordinal: String(item.channelInstanceId) });
+    });
+    if (!entry) continue;
+    seen.add(mention.address);
+    recorded.push({
+      sourceMention: mention.address,
+      targetRef: mention.name,
+      code: REGISTRATION_PREPARATION_REJECTION_CODES.includes(entry.code) || /^[a-z][a-z0-9_]{2,79}$/u.test(entry.code)
+        ? entry.code : "registration_launch_rejected",
+      ...(entry.offline?.length ? { offline: entry.offline } : {}),
+      ...(entry.quotaExhausted ? { quotaExhausted: entry.quotaExhausted } : {}),
+    });
+  }
+  return recorded.slice(0, 50);
+}
+
 /** Prepares the wake of every resting Instance in a Channel; the Channel's
  * coordinator carries the prepared wakes from there. */
 export async function wakeRestingInstances(env: Env, input: {
   commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt: string; wakeKey?: string;
+  actorUserId?: string;
 }) {
-  const value = await executeRestingInstanceWake({ ...runtimePlacement(env), ...input });
+  const placement = runtimePlacement(env);
+  const value = await executeRestingInstanceWake({ ...placement, ...input });
   if (value.woken.length > 0) await wakeAgentLaunchCoordinator(env, input.channelId, ["reborn", "launch"]);
   // A model chosen for its wake that has since read as used up was not used:
   // the statement that chose it says so, where its author reads the answer.
@@ -401,6 +461,25 @@ export async function wakeRestingInstances(env: Env, input: {
           `${new Date(Date.parse(resetsAt)).toISOString().slice(0, 16).replace("T", " ")} UTC.` } } })
       .catch((error: unknown) => console.warn("Dropped wake model was not recorded",
         { error: error instanceof Error ? error.message : String(error) }));
+  }
+  const wakeRejections = input.actorUserId && input.sourceMessageId.length <= 160
+    ? addressedRestingWakeRejections(input.prompt, value.refused) : [];
+  if (wakeRejections.length > 0 && input.actorUserId) {
+    const recorded = await new PostgresRuntimeRepository(placement.database).recordRoutingRejections({
+      commandPrefix: "resting-wake-rejections",
+      channelId: input.channelId,
+      sourceMessageId: input.sourceMessageId,
+      actorUserId: input.actorUserId,
+      rejected: wakeRejections,
+    }).then(() => true).catch((error: unknown) => {
+      console.warn("Resting wake rejection was not recorded", {
+        channelId: input.channelId,
+        sourceMessageId: input.sourceMessageId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    });
+    if (recorded) await publishChannelInvocationsChanged(env, input.channelId);
   }
   // Its card shows it waking, or waiting for its machine, now rather than at the next read.
   if (value.woken.length > 0 || value.refused.length > 0) {

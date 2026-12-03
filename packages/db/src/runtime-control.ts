@@ -507,11 +507,16 @@ export class PostgresRuntimeRepository {
 
   /** Bounded historical outcomes only. They neither reserve capacity nor authorize a launch. */
   async recordRoutingRejections(input: { channelId: string; sourceMessageId: string; actorUserId: string;
-    rejected: Array<{ sourceMention: string; code: string; routingDecision?: unknown;
+    commandPrefix?: "routing-preflight" | "resting-wake-rejections";
+    rejected: Array<{ sourceMention: string; targetRef?: string; code: string; routingDecision?: unknown;
       answerFailure?: unknown; tooOld?: unknown; offline?: unknown; machineAgents?: unknown; quotaExhausted?: unknown }> }) {
     const channelId = text(input.channelId, "channelId", 300);
     const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 160);
-    const commandId = `routing-preflight:${sourceMessageId}`;
+    const commandPrefix = input.commandPrefix ?? "routing-preflight";
+    if (commandPrefix !== "routing-preflight" && commandPrefix !== "resting-wake-rejections") {
+      throw new RuntimeControlError("invalid_runtime_request", 400, "Invalid rejection command prefix");
+    }
+    const commandId = `${commandPrefix}:${sourceMessageId}`;
     if (!Array.isArray(input.rejected) || !input.rejected.length || input.rejected.length > 50)
       throw new RuntimeControlError("invalid_runtime_request", 400, "Invalid rejection count");
     const rejected = input.rejected.map(item => {
@@ -521,13 +526,14 @@ export class PostgresRuntimeRepository {
       const sourceMention = text(item.sourceMention, "sourceMention", 4500);
       if (!/^[@＠]/u.test(sourceMention))
         throw new RuntimeControlError("invalid_runtime_request", 400, "Invalid source mention");
+      const targetRef = item.targetRef === undefined ? "auto" : text(item.targetRef, "targetRef", 300);
       const answerFailure = item.code === "routing_parameter_invalid_answer"
         ? parseDecisionAnswerFailure(item.answerFailure) : undefined;
       const tooOld = item.code === "registration_harness_outdated" ? parseHarnessTooOld(item.tooOld) : undefined;
       const offline = item.code === "registration_daemon_offline" ? parseOfflineMachines(item.offline) : undefined;
       const machineAgents = item.code === "registration_machine_unavailable" ? parseMachineAgents(item.machineAgents) : undefined;
       const quotaExhausted = item.code === "registration_quota_exhausted" ? parseQuotaExhausted(item.quotaExhausted) : undefined;
-      return { sourceMention, targetRef: "auto", code: item.code,
+      return { sourceMention, targetRef, code: item.code,
         ...(answerFailure ? { answerFailure } : {}), ...(tooOld ? { tooOld } : {}),
         ...(offline ? { offline } : {}), ...(machineAgents ? { machineAgents } : {}), ...(quotaExhausted ? { quotaExhausted } : {}),
         ...(item.routingDecision ? { routingDecision: routingDecisionView(item.routingDecision) } : {}) };
@@ -1231,7 +1237,7 @@ export class PostgresRuntimeRepository {
           AND ($5::timestamptz IS NULL OR (replay.created_at,replay.command_id,item.ordinality)>
             ($5::timestamptz,$6::text,$7::bigint))
         ORDER BY replay.created_at,replay.command_id,item.ordinality LIMIT $8`, values: [placement.spaceId,
-          sourceMessageIds.flatMap((id) => [`product:summon-prepare-v2:${id}`.slice(0, 200), `routing-preflight:${id}`]),
+          sourceMessageIds.flatMap((id) => [`product:summon-prepare-v2:${id}`.slice(0, 200), `routing-preflight:${id}`, `resting-wake-rejections:${id}`]),
           channelId, sourceMessageIds, position.rejection?.[0] ?? null,
           position.rejection?.[1] ?? null, position.rejection?.[2] ?? null, pageSize + 1], maxRows: pageSize + 1 });
       const continuations = position.continuation === null ? [] : await tx.query<QueryResultRow>({
