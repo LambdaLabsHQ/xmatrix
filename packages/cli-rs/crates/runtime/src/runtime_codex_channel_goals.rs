@@ -63,12 +63,29 @@ async fn submit_codex_turn_interruptible(
     let interrupter = app.interrupter();
     let turn = app.submit_turn(request);
     tokio::pin!(turn);
+    let mut live_sync_tick = trace_channel_id.map(|_| {
+        crate::runtime_live_sync::live_sync_interval(
+            crate::runtime_live_sync::LIVE_SYNC_CHECK_INTERVAL,
+        )
+    });
 
     loop {
         tokio::select! {
             biased;
             result = &mut turn => {
                 return InterruptibleCodexTurn::Completed(result);
+            }
+            _ = async {
+                if let Some(interval) = live_sync_tick.as_mut() {
+                    interval.tick().await;
+                }
+            }, if live_sync_tick.is_some() => {
+                if let Some(channel_id) = trace_channel_id
+                    && !interrupter.has_parked_questions()
+                    && let Some(nudge) = crate::runtime_live_output::take_live_sync_nudge(channel_id)
+                {
+                    let _ = interrupter.begin_steer(&nudge).await;
+                }
             }
             event = event_rx.recv() => {
                 let Some(event) = event else {
@@ -212,6 +229,9 @@ async fn submit_codex_turn_interruptible(
                                 }
                             };
                             if accepted {
+                                if let Some(channel_id) = trace_channel_id {
+                                    crate::runtime_live_output::note_external_steer(channel_id);
+                                }
                                 if let Some(relay) = trace_relay {
                                     ack_inbound_channel_messages(relay, std::slice::from_ref(&message));
                                 }
