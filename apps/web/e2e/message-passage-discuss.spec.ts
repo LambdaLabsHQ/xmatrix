@@ -40,35 +40,6 @@ async function selectOnce(text: Locator, start: string) {
   }, start);
 }
 
-// Quoting passages of messages puts each into this conversation's borderless WYSIWYG draft as a blockquote, in order.
-test("quoting passages of messages puts each into this conversation's draft as a block, in order", async ({ page }) => {
-  const message = { messageId: "m-relay", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER,
-    body: "The relay stalls when the queue fills. Retries back off too slowly." };
-  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
-  const text = page.locator("[data-message-body='m-relay']");
-  await expect(text).toBeVisible();
-  const menu = page.getByTestId("message-selection-menu");
-  const composer = page.locator('[data-live-block-editor="insert"]').first();
-  await selectFrom(text, "Retries");
-  await menu.getByRole("button", { name: "Quote" }).click();
-  await expect(composer).toBeFocused();
-  await expect(menu).toBeHidden();
-  await page.keyboard.type("Why so slow?");
-  await selectFrom(text, "The relay");
-  await menu.getByRole("button", { name: "Quote" }).click();
-  await page.keyboard.type("And this?");
-
-  const quotes = composer.locator("blockquote");
-  await expect(quotes).toHaveCount(2);
-  await expect(quotes.nth(0)).toContainText("Retries back off too slowly.");
-  await expect(quotes.nth(1)).toContainText("The relay stalls when the queue fills. Retries back off too slowly.");
-  const link = (await draftValue(composer))!.match(/\]\(([^)]+)\)/u)![1]!;
-  expect(link).toContain("#message:m-relay");
-  await expect(page).not.toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
-  await page.screenshot({ path: test.info().outputPath("composer-quotes.png"),
-    clip: await around(composer) });
-});
-
 // A message shows each passage it quotes as its own slip where it was put, in order among what was written.
 test("a message quoting several passages shows each as a slip in place", async ({ page }) => {
   const href = "https://xmatrix.sh/app/s/channels/c#message:m1";
@@ -101,7 +72,7 @@ test("selecting a passage of a message starts a conversation holding it, linked 
   // Select the second sentence of the message.
   await selectFrom(text, "Retries");
   const menu = page.getByTestId("message-selection-menu");
-  await expect(menu.getByRole("button", { name: "Quote" })).toBeVisible();
+  await expect(menu.getByRole("button", { name: "Quote" })).toHaveCount(0);
   await expect(menu.getByRole("button", { name: "Discuss in new channel" })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("message-selection-menu.png") });
   await menu.getByRole("button", { name: "Discuss in new channel" }).click();
@@ -181,17 +152,17 @@ test("a passage quoted from this conversation opens its message with the words m
   await page.locator(".message-jump-highlight").screenshot({ path: test.info().outputPath("message-citation-landed.png") });
 });
 
-// Quoting a passage in one channel must never replay into another channel when the composer remounts
+// A dismissed draft in one channel must never replay into another channel when the composer remounts
 // (e.g. after visiting New conversation or another view), and undo history stays isolated per channel.
-test("a quote never replays across channels after composer remount or undo", async ({ page }) => {
+test("a dismissed draft never replays across channels after composer remount or undo", async ({ page }) => {
   const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
   const message = {
-    messageId: "m-quote-leak",
+    messageId: "m-draft-leak",
     channelId: E2E_CHANNEL.id,
     sequence: 1,
     sentAt: E2E_NOW,
     from: E2E_USER_SENDER,
-    body: "This quoted line belongs only to general.",
+    body: "This line belongs only to general.",
   };
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, otherChannel] });
   await fixtureJson(page, "general-history", new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/history`, "u"), {
@@ -204,16 +175,13 @@ test("a quote never replays across channels after composer remount or undo", asy
   });
   await page.goto(`/app/${E2E_SPACE.id}/channels/general--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
 
-  const text = page.locator("[data-message-body='m-quote-leak']");
+  const text = page.locator("[data-message-body='m-draft-leak']");
   await expect(text).toBeVisible();
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const composer = page.locator('[data-live-block-editor="insert"]').first();
   await composer.click();
-  await selectFrom(text, "This quoted line");
-  await page.getByTestId("message-selection-menu").getByRole("button", { name: "Quote", exact: true }).click();
-
-  await expect(composer.locator("blockquote")).toHaveCount(1);
-  expect(await draftValue(composer)).not.toContain("\u200B");
+  await page.keyboard.type("This draft belongs only to general.");
+  await expectDraft(composer, "This draft belongs only to general.");
 
   // Clear and dismiss the draft in #general, then visit New conversation and switch to #other.
   await composer.fill("");
@@ -227,13 +195,11 @@ test("a quote never replays across channels after composer remount or undo", asy
 
   const otherComposer = page.locator('[data-live-block-editor="insert"]').first();
   await expect(otherComposer).toBeVisible();
-  await expect(otherComposer.locator("blockquote")).toHaveCount(0);
   await expectDraft(otherComposer, /^\u200B?$/u);
 
-  // Undo in #other must not resurrect the dismissed quote from #general.
+  // Undo in #other must not resurrect the dismissed draft from #general.
   await otherComposer.click();
   await page.keyboard.press("ControlOrMeta+z");
-  await expect(otherComposer.locator("blockquote")).toHaveCount(0);
   await expectDraft(otherComposer, /^\u200B?$/u);
 
   // Returning to #general after the remount must also stay clean.
@@ -245,7 +211,7 @@ test("a quote never replays across channels after composer remount or undo", asy
   await expectDraft(page.locator('[data-live-block-editor="insert"]').first(), /^\u200B?$/u);
 });
 
-test("Chinese IME composition commits cleanly right after Discuss in new channel and Quote", async ({ page }) => {
+test("Chinese IME composition commits cleanly right after Discuss in new channel", async ({ page }) => {
   const message = {
     messageId: "m-ime",
     channelId: E2E_CHANNEL.id,
@@ -262,25 +228,11 @@ test("Chinese IME composition commits cleanly right after Discuss in new channel
   const text = page.locator("[data-message-body='m-ime']");
   await expect(text).toBeVisible();
   const cdp = await page.context().newCDPSession(page);
-  const pickPassageAction = async (label: "Quote" | "Discuss in new channel") => {
-    await expect(async () => {
-      await selectOnce(text, "Retries");
-      await page.getByTestId("message-selection-menu").getByRole("button", { name: label, exact: true }).click({ timeout: 1000 });
-    }).toPass();
-  };
+  await expect(async () => {
+    await selectOnce(text, "Retries");
+    await page.getByTestId("message-selection-menu").getByRole("button", { name: "Discuss in new channel", exact: true }).click({ timeout: 1000 });
+  }).toPass();
 
-  // 1. Quote into an unfocused document, then compose Chinese immediately.
-  await pickPassageAction("Quote");
-  const existingComposer = page.locator('[data-live-block-editor="insert"]').first();
-  await expect(existingComposer.locator("blockquote")).toHaveCount(1);
-  await expect(existingComposer).toBeFocused();
-  await cdp.send("Input.imeSetComposition", { text: "ce", selectionStart: 2, selectionEnd: 2 });
-  await cdp.send("Input.imeSetComposition", { text: "ceshi", selectionStart: 5, selectionEnd: 5 });
-  await cdp.send("Input.insertText", { text: "测试" });
-  await expect.poll(() => draftValue(existingComposer)).toMatch(/\n\n测试$/u);
-
-  // 2. Discuss in new channel opens a fresh channel whose document starts with a quote block.
-  await pickPassageAction("Discuss in new channel");
   await expect(page).toHaveURL(new RegExp(`--${CREATED_CHANNEL_ID}`, "u"));
   const discussComposer = page.locator('[data-live-block-editor="insert"]').first();
   await expect(discussComposer.locator("blockquote")).toHaveCount(1);
