@@ -108,7 +108,7 @@ export async function dispatchRestingInstanceWake(
   wake = wakeRestingInstances,
 ): Promise<void> {
   await wake(input.env, { commandId: `resting-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
-    sourceMessageId: input.messageId, prompt: input.body,
+    sourceMessageId: input.messageId, prompt: input.body, actorUserId: input.actorUserId,
     ...(input.targetInstanceId ? { targetInstanceId: input.targetInstanceId } : {}) });
 }
 

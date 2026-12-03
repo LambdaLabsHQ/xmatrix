@@ -62,7 +62,7 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   /** The people what is said waits on: it shows where what needs them shows, until they respond. */
   waitsOn?: string[];
   /** A request of an Agent: where in the body the holder's own part begins. A person reads only what comes before it. */
-  answerFrom?: number }): Promise<void> {
+  answerFrom?: number }): Promise<{ wakeRefusedPermanent?: boolean } | void> {
   const response = await dispatchProductMessageAppend(env, input.channelId, {
     commandId: `norn-message:${input.messageId}`.slice(0, 200), messageId: input.messageId, channelId: input.channelId,
     body: input.body, principal: { kind: "user", id: input.authorityUserId }, xmatrixAuthor: true,
@@ -80,9 +80,10 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   if (input.quiet) return;
   if (input.onlyInstanceId) {
     // Live, it has the message already. Interpreting the message as any other would wake every resting Instance here.
-    await wakeRestingInstances(env, { commandId: `norn-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
-      sourceMessageId: input.messageId, targetInstanceId: input.onlyInstanceId, prompt: input.body });
-    return;
+    const wake = await wakeRestingInstances(env, { commandId: `norn-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
+      sourceMessageId: input.messageId, targetInstanceId: input.onlyInstanceId, prompt: input.body,
+      actorUserId: input.authorityUserId });
+    return { wakeRefusedPermanent: wake.refused.some(entry => entry.permanent) };
   }
   await postCommit({ env, channelId: input.channelId, messageId: input.messageId, body: input.body,
     actorUserId: input.authorityUserId, senderKind: "system", senderId: XMATRIX_SYSTEM_AUTHOR_ID,
@@ -291,13 +292,14 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
     }
     const there = delivery.addressed ?? delivery.there;
     // A page's program has its conversation to itself, and its own message there is xMatrix's, which takes no reply.
-    await say(env, postCommit, { channelId, messageId: delivery.deliveryMessageId, ...replyTo(delivery),
+    const deliveredSay = await say(env, postCommit, { channelId, messageId: delivery.deliveryMessageId, ...replyTo(delivery),
       authorityUserId: delivery.authorityUserId, ...(there ? { onlyInstanceId: there.instanceId } : {}),
       ...nornDelivery(delivery.request as LedgerRequest, delivery.requestRef,
         { ...(there ? { there: there.mention } : {}), kept: delivery.onPage, atWork: Boolean(delivery.addressed), handedOn: delivery.handedOn,
           withPerson: delivery.withPerson, delegation: delivery.delegation as Delegation | null }) });
     await programs.delivered({ requestId, channelId, programId: delivery.programId, ledgerRequestId: delivery.requestId, epoch: delivery.epoch,
       ...(there ? { instanceId: there.instanceId } : {}) });
+    if (deliveredSay?.wakeRefusedPermanent) undeliverable = true;
   }
   // A request nobody could be found for ended in this pass, or more owed outside events remain: run the next page.
   if (undeliverable || moreEventDeliveries) await wakeAgentLaunchCoordinator(env, channelId, ["norn"]);

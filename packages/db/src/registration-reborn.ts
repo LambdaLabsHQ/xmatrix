@@ -5,7 +5,7 @@ import { RegistrationPreparationAuthority } from "./registration-preparation-aut
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits,
   parseSpaceAgentConfiguration, registrationLaunchBindingForDaemon, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
-  type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, hasControlCharacter,
+  type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, type OfflineMachine, type QuotaExhausted, hasControlCharacter,
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
@@ -87,7 +87,9 @@ function registrationTriple(row: QueryResultRow): string {
 const PERMANENT_WAKE_REFUSALS = new Set(["instance_not_found", "registration_not_found",
   "registration_reborn_unregistered", "registration_reborn_not_registered", "registration_environment_missing",
   "registration_reborn_repo_pool_invalid", "reborn_source_fenced",
-  "handoff_source_transferred", "forbidden"]);
+  "handoff_source_transferred", "forbidden",
+  "registration_not_granted", "registration_revoked", "registration_disabled",
+  "registration_membership", "registration_caller", "registration_resources"]);
 
 /** The machine a resting Instance runs on is offline, so its wake is refused
  * for now: the Instance keeps resting with `rest_reason='machine_offline'`,
@@ -757,14 +759,21 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       ? raw.wakeKey.trim()
       : sourceMessageId;
     const candidates = await this.database.transaction({ requestId: commandId, operation: "registration.wake.candidates",
-      placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v6", text: `SELECT
-        i.instance_id,i.run_id,r.owner_user_id,b.machine_id,b.harness,i.presentation_json->>'model' AS model,
+      placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v7", text: `SELECT
+        i.instance_id,i.channel_instance_id,i.run_id,r.owner_user_id,b.space_id AS binding_space_id,b.machine_id,b.harness,
+        reg.display_name,NULLIF(r.metadata_json->>'agentName','') AS agent_name,
+        acc.grant_state,acc.policy_state,
+        i.presentation_json->>'model' AS model,
         NULLIF(r.metadata_json->>'wakeRuntimeModel','') AS wake_model,
         NULLIF(r.metadata_json->>'wakeRuntimeModelSource','') AS wake_model_source,
         i.presentation_json->'models' AS catalog_models,i.presentation_json->>'modelsObservedAt' AS catalog_observed_at
         FROM data.instances i
         JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
         LEFT JOIN data.run_agent_registrations b ON b.run_id=i.run_id
+        LEFT JOIN data.space_agent_registrations reg ON reg.space_id=b.space_id AND reg.owner_user_id=b.owner_user_id
+          AND reg.machine_id=b.machine_id AND reg.harness=b.harness
+        LEFT JOIN data.space_agent_registration_access acc ON acc.space_id=b.space_id AND acc.owner_user_id=b.owner_user_id
+          AND acc.machine_id=b.machine_id AND acc.harness=b.harness
         WHERE i.channel_id=$1 AND ($2::text IS NULL OR i.instance_id=$2)
           AND i.status='offline' AND i.rest_state IN ('sleeping','interrupted')
           AND r.status IN (${TERMINAL_RUN_STATUS_SQL})
@@ -773,14 +782,24 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         ORDER BY i.updated_at DESC,i.instance_id LIMIT 16`,
       values: [channelId, targetInstanceId], maxRows: MAX_WAKES_PER_MESSAGE }));
     const woken: Array<{ instanceId: string; intentId: string; state: string }> = [];
-    const refused: Array<{ instanceId: string; code: string; permanent: boolean }> = [];
+    const refused: Array<{ instanceId: string; channelInstanceId?: number; names?: string[]; code: string; permanent: boolean;
+      offline?: OfflineMachine[]; quotaExhausted?: QuotaExhausted }> = [];
     const { usedUp, chosenUsedUp } = await this.usedUpInstances(commandId, candidates);
     /** Chosen wake models dropped for quota, each with the statement that chose it. */
     const dropped: Array<{ instanceId: string; model: string; resetsAt: string; sourceMessageId?: string }> = [];
     for (const candidate of candidates) {
       const instanceId = String(candidate.instance_id);
+      const ordinal = Number(candidate.channel_instance_id);
+      const names = [...new Set([candidate.display_name, candidate.harness, candidate.agent_name, instanceId]
+        .filter((value): value is string => typeof value === "string" && value.trim().length > 0))];
+      const refusedIdentity = {
+        ...(Number.isSafeInteger(ordinal) && ordinal > 0 ? { channelInstanceId: ordinal } : {}),
+        ...(names.length ? { names } : {}),
+      };
+      const registrationDenied = candidate.binding_space_id != null &&
+        (candidate.grant_state !== "active" || candidate.policy_state !== "enabled");
       const unusable = chosenUsedUp.get(instanceId);
-      if (unusable) {
+      if (unusable && !registrationDenied) {
         await this.database.transaction({ requestId: `${commandId}:wake-model-drop`.slice(0, 200),
           operation: "registration.wake.model-drop", placement: this.placement }, tx => tx.query({
           name: "registration_wake_model_drop_v1", text: `UPDATE data.runs SET
@@ -793,8 +812,12 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       // Its provider account, or the model it runs, is used up (a sibling may
       // have just reported the limit): waking it would only fail the same way.
       // It keeps resting, and the first message after the reset wakes it.
-      if (usedUp.has(instanceId)) {
-        refused.push({ instanceId, code: "registration_quota_exhausted", permanent: false });
+      // A disabled or revoked registration still proceeds to admission so the
+      // authoritative policy refusal marks it wake_failed instead of masking it.
+      if (!registrationDenied && usedUp.has(instanceId)) {
+        const quotaExhausted = usedUp.get(instanceId);
+        refused.push({ instanceId, ...refusedIdentity, code: "registration_quota_exhausted", permanent: false,
+          ...(quotaExhausted ? { quotaExhausted } : {}) });
         continue;
       }
       try {
@@ -807,10 +830,11 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         const code = error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
           ? (error as { code: string }).code : "registration_reborn_failed";
         const status = error && typeof error === "object" ? Number((error as { status?: unknown }).status) : NaN;
+        const offline = error instanceof RegistrationAccessError && error.offline?.length ? error.offline : undefined;
         // A concurrent message already started this Instance's wake.
         if (code === "reborn_pending") continue;
         const permanent = PERMANENT_WAKE_REFUSALS.has(code) || status === 404;
-        refused.push({ instanceId, code, permanent });
+        refused.push({ instanceId, ...refusedIdentity, code, permanent, ...(offline ? { offline } : {}) });
         if (code === "registration_daemon_offline") await this.database.transaction({
           requestId: `${commandId}:offline:${instanceId}`.slice(0, 200), operation: "registration.wake.machine-offline",
           placement: this.placement }, async tx => {
@@ -846,10 +870,11 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * runtime default; account windows alone without a current catalog). A
    * reported usage limit holds a pool so until the reset. */
   private async usedUpInstances(commandId: string, candidates: readonly QueryResultRow[]):
-    Promise<{ usedUp: Set<string>; chosenUsedUp: Map<string, { model: string; resetsAt: string }> }> {
+    Promise<{ usedUp: Map<string, QuotaExhausted | undefined>; chosenUsedUp: Map<string, { model: string; resetsAt: string }> }> {
     const keyed = candidates.filter(row => row.machine_id != null && row.harness != null);
     const chosenUsedUp = new Map<string, { model: string; resetsAt: string }>();
-    if (!keyed.length) return { usedUp: new Set(), chosenUsedUp };
+    const usedUp = new Map<string, QuotaExhausted | undefined>();
+    if (!keyed.length) return { usedUp, chosenUsedUp };
     const rows = await this.directory.transaction({ requestId: `${commandId}:wake-quota`.slice(0, 200),
       operation: "registration.wake.quota" }, tx => tx.query({ name: "registration_wake_resting_quota_v2",
       text: `SELECT e.owner_user_id,e.machine_id,e.harness,${registrationQuotaColumns("q")}
@@ -861,24 +886,31 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         keyed.map(row => String(row.harness))], maxRows: MAX_WAKES_PER_MESSAGE }));
     const readings = new Map(rows.map(row => [registrationTriple(row), row]));
     const now = Date.now();
-    const usedUp = new Set(keyed.flatMap(candidate => {
+    for (const candidate of keyed) {
       const pool = readings.get(registrationTriple(candidate));
-      if (!pool) return [];
+      if (!pool) continue;
       const catalog = routingModelCatalogObservation(candidate.catalog_models, candidate.catalog_observed_at, now)?.value ?? [];
       const readingOf = (model: string) => registrationQuotaVerdict(pool,
         model ? catalog.find(option => routingModelOptionNamed(option, model)) : catalog.find(option => option.isDefault));
-      const last = readingOf(typeof candidate.model === "string" ? candidate.model : "");
+      const lastModel = typeof candidate.model === "string" ? candidate.model : "";
+      const last = readingOf(lastModel);
       // A model a person chose for its wake that has since read as used up
       // would strand it until that model's reset: it wakes on the model it
       // last ran instead, when that one has quota.
-      const chosen = typeof candidate.wake_model === "string" ? readingOf(candidate.wake_model) : undefined;
+      const chosenModel = typeof candidate.wake_model === "string" ? candidate.wake_model : undefined;
+      const chosen = chosenModel !== undefined ? readingOf(chosenModel) : undefined;
       if (chosen?.state === "usedUp" && last.state !== "usedUp") {
-        chosenUsedUp.set(String(candidate.instance_id), { model: String(candidate.wake_model), resetsAt: chosen.until });
-        return [];
+        chosenUsedUp.set(String(candidate.instance_id), { model: chosenModel!, resetsAt: chosen.until });
+        continue;
       }
       const reading = chosen ?? last;
-      return reading.state === "usedUp" ? [String(candidate.instance_id)] : [];
-    }));
+      if (reading.state === "usedUp") {
+        const model = (chosenModel || lastModel).trim();
+        const detail = model && typeof reading.until === "string" && Number.isFinite(Date.parse(reading.until))
+          ? { model, resetsAt: reading.until } : undefined;
+        usedUp.set(String(candidate.instance_id), detail);
+      }
+    }
     return { usedUp, chosenUsedUp };
   }
 
