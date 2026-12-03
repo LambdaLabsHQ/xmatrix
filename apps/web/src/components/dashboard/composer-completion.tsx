@@ -157,6 +157,8 @@ export type ComposerCompletionApi = {
   setCursor: (value: number) => void;
   syncCursor: (field: ComposerField) => void;
   isCompletionOpen: boolean;
+  /** True while async completion candidates (page tree, page sections, dynamic args, launch targets) are still fetching. */
+  isCompletionLoading: boolean;
   appMentions: ReturnType<typeof parseAppMentions>;
   /** Returns true when the key event was handled by completion navigation/accept. */
   handleCompletionKeyDown: (event: ComposerKeyEvent) => boolean;
@@ -642,6 +644,15 @@ export function useComposerCompletion({
     (showMentionSuggestions || showMentionDynamicStatus || showLaunchTargetStatus);
   const isCompletionOpen =
     showMentionOverlay || showSlashSuggestions || showReferenceSuggestions;
+  const isCompletionLoading = Boolean(
+    enabled
+    && !completionDismissed
+    && (
+      (!slashActive && Boolean(activeReference) && (referencePages.isFetching || sectionDocument.isFetching))
+      || (!slashActive && mentionDynamicQuery.isFetching)
+      || (!slashActive && launchCompletionActive && launchTargetsQuery.isFetching)
+    ),
+  );
 
   function retryMentionDynamicCompletion() {
     if (!mentionDynamicCacheKey) return;
@@ -1312,6 +1323,7 @@ export function useComposerCompletion({
     setCursor,
     syncCursor,
     isCompletionOpen,
+    isCompletionLoading,
     appMentions,
     handleCompletionKeyDown,
     dismissCompletion,

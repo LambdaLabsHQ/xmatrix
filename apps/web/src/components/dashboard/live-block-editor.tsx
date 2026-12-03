@@ -106,6 +106,7 @@ import { channelLabel } from "./reference-complete";
 import {
   attachmentIdFromImageSrc,
   inlineImageAttachmentIdsOfDoc,
+  liveBlockCodeBlockView,
   liveBlockImageView,
   type LiveBlockImageResolver,
 } from "./live-block-node-views";
@@ -418,9 +419,9 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&_hr]:my-[1.5em] [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border [&_img]:max-w-full [&_img]:rounded-[6px]",
   // Inline code (matches createMessageMarkdownComponents.code)
   "[&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:border-0! [&_:not(pre)>code]:bg-muted [&_:not(pre)>code]:px-[0.3em] [&_:not(pre)>code]:py-0 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.9em] [&_:not(pre)>code]:[overflow-wrap:anywhere]",
-  // Fenced code blocks (matches MarkdownPre + MarkdownCodeLanguage height & radius)
+  // Fenced code blocks (matches MarkdownPre + MarkdownCodeLanguage height, radius & formatted label)
   "[&_pre]:mt-4 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
-  "[&_pre[data-language]]:before:content-[attr(data-language)] [&_pre[data-language]]:before:block [&_pre[data-language]]:before:mb-2 [&_pre[data-language]]:before:font-sans [&_pre[data-language]]:before:text-[12px] [&_pre[data-language]]:before:font-semibold [&_pre[data-language]]:before:leading-4 [&_pre[data-language]]:before:text-muted-foreground [&_pre[data-language]]:before:pointer-events-none [&_pre[data-language]]:before:select-none",
+  "[&_pre[data-language-label]]:before:content-[attr(data-language-label)] [&_pre[data-language-label]]:before:block [&_pre[data-language-label]]:before:mb-2 [&_pre[data-language-label]]:before:font-sans [&_pre[data-language-label]]:before:text-[12px] [&_pre[data-language-label]]:before:font-semibold [&_pre[data-language-label]]:before:leading-4 [&_pre[data-language-label]]:before:text-muted-foreground [&_pre[data-language-label]]:before:pointer-events-none [&_pre[data-language-label]]:before:select-none",
   "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
   // Tables (matches createMessageMarkdownComponents table/th/td)
   "[&_table]:mt-3 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-left [&_table]:text-[0.95em] [&_table]:[overflow-wrap:normal] [&_table]:break-normal",
@@ -526,7 +527,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const attachMenuRef = useRef<HTMLDivElement | null>(null);
   const [attachOwnerId] = useState(() => `live-block-attach:${crypto.randomUUID()}`);
+
+  useEffect(() => {
+    if (!attachMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && attachMenuRef.current?.contains(event.target)) return;
+      setAttachMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAttachMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [attachMenuOpen]);
 
   const referenceCatalog = useMessageReferenceCatalog();
   const pageReferenceScope = usePageReferenceScope();
@@ -633,6 +652,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const mentionIndexRef = useRef(0);
   const attachedFilesRef = useRef<ChannelAttachment[]>([]);
   attachedFilesRef.current = attachedFiles;
+  // Keeps freshly uploaded image metadata across Undo -> Redo so restoring a
+  // deleted inline image node immediately regains both preview and upload ref.
+  const knownUploadedImagesRef = useRef<Map<string, ChannelAttachment>>(new Map());
   const imageResolverRef = useRef<LiveBlockImageResolver>({
     resolve: () => null,
   });
@@ -640,7 +662,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     resolve: (src: string) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return null;
-      const fresh = attachedFilesRef.current.find((item) => item.id === refId);
+      const fresh = attachedFilesRef.current.find((item) => item.id === refId)
+        ?? knownUploadedImagesRef.current.get(refId);
       if (fresh) {
         return {
           url: typeof fresh.url === "string" && fresh.url ? fresh.url : undefined,
@@ -883,7 +906,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const currentMarkdown = () => editableMarkdownOf(view.state.doc);
     const isAnyCompletionOpen = () => Boolean(
-      (propsRef.current.completion?.enabled && completionRef.current.isCompletionOpen)
+      (propsRef.current.completion?.enabled && (completionRef.current.isCompletionOpen || completionRef.current.isCompletionLoading))
       || mentionOpenRef.current,
     );
 
@@ -1221,6 +1244,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (!uploaded) {
             setCommitError(`Couldn't upload ${file.name || "file"}`);
             return;
+          }
+          if (detectLiveMediaKind(uploaded) === "image") {
+            knownUploadedImagesRef.current.set(uploaded.id, uploaded);
           }
           setAttachedFiles((prev) => [...prev, uploaded]);
           attachedFilesRef.current = [...attachedFilesRef.current, uploaded];
@@ -1608,6 +1634,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       nodeViews: {
         list_item: (node, editorView, getPos) => new ListItemView(node, editorView, getPos),
         image: liveBlockImageView(() => imageResolverRef.current),
+        code_block: liveBlockCodeBlockView(),
       },
       decorations: mentionDecorations,
       handleKeyDown: (_view, event) => {
@@ -1723,16 +1750,27 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const nextMd = editableMarkdownOf(nextState.doc);
           const nextInlineImageIds = inlineImageAttachmentIdsOfDoc(nextState.doc);
           setInlineImageIds(nextInlineImageIds);
-          if (attachedFilesRef.current.length > 0) {
-            const removedImageIds = new Set<string>();
-            for (const item of attachedFilesRef.current) {
-              if (detectLiveMediaKind(item) === "image" && !nextInlineImageIds.has(item.id)) {
-                removedImageIds.add(item.id);
-              }
+          const currentAttached = attachedFilesRef.current;
+          const removedImageIds = new Set<string>();
+          for (const item of currentAttached) {
+            if (detectLiveMediaKind(item) === "image" && !nextInlineImageIds.has(item.id)) {
+              removedImageIds.add(item.id);
             }
-            if (removedImageIds.size > 0) {
-              setAttachedFiles((prev) => prev.filter((item) => !removedImageIds.has(item.id)));
+          }
+          const restoredImages: ChannelAttachment[] = [];
+          for (const id of nextInlineImageIds) {
+            if (!currentAttached.some((item) => item.id === id)) {
+              const cached = knownUploadedImagesRef.current.get(id);
+              if (cached) restoredImages.push(cached);
             }
+          }
+          if (removedImageIds.size > 0 || restoredImages.length > 0) {
+            const nextAttached = [
+              ...currentAttached.filter((item) => !removedImageIds.has(item.id)),
+              ...restoredImages,
+            ];
+            attachedFilesRef.current = nextAttached;
+            setAttachedFiles(nextAttached);
           }
           setIsEmptyDoc(nextMd.trim().length === 0);
           if (isRemoteYjsChange) {
@@ -2015,10 +2053,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   }, [referenceTargets]);
 
   useEffect(() => {
-    if (!completion.isCompletionOpen) {
+    if (!completion.isCompletionOpen && !completion.isCompletionLoading) {
       resumeAutoCommitRef.current();
     }
-  }, [completion.isCompletionOpen]);
+  }, [completion.isCompletionLoading, completion.isCompletionOpen]);
 
   useEffect(() => {
     setMentionIndex((index) => (filteredMentions.length === 0 ? 0 : Math.min(index, filteredMentions.length - 1)));
@@ -2272,7 +2310,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         </div>
       )}
       {(props.showAttachButton ?? props.mode === "insert") && (props.onUploadFile || props.onUploadImage) && (
-        <div className="relative mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <div ref={attachMenuRef} className="relative mt-2 flex items-center gap-2 text-xs text-muted-foreground">
           <button
             type="button"
             aria-label="Attach files"

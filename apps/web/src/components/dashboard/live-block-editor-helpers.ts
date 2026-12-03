@@ -41,11 +41,12 @@ export function isDeferrableImeDecorationTransaction(
  * trigger so pause/keep-up auto-commit waits for the user to finish picking.
  */
 export function isIncompleteLiveTrigger(markdown: string): boolean {
+  if (/(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$/u.test(markdown)) return true;
   const trimmedEnd = markdown.trimEnd();
   if (!trimmedEnd) return false;
   if (/(?:^|\s)[@＠]$/u.test(trimmedEnd)) return true;
-  if (/(?:^|\s)\[\[$/u.test(trimmedEnd)) return true;
-  if (trimmedEnd === "/") return true;
+  if (/(?:^|\s)(?:\[\[|【【)$/u.test(trimmedEnd)) return true;
+  if (/(?:^|\n)[ \t]*\/$/u.test(trimmedEnd)) return true;
   return false;
 }
 
@@ -96,6 +97,72 @@ export interface ActiveMentionQuery {
   readonly query: string;
 }
 
+const LINE_BLOCK_PREFIX_RE = /^[ \t]{0,3}(?:(?:>[ \t]*)+|#{1,6}[ \t]+|(?:[-*+]|\d+[.)])[ \t]+\[[ xX]\][ \t]+|(?:[-*+]|\d+[.)])[ \t]+)/u;
+const CODE_FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)/u;
+const HORIZONTAL_RULE_RE = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})(?:\n|$)/u;
+const BACKSLASH_ESCAPE_RE = /^\\[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/u;
+
+function scanBalancedDelim(text: string, openIndex: number, openChar: string, closeChar: string): number {
+  if (text.charAt(openIndex) !== openChar) return -1;
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text.charAt(i);
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "\n") return -1;
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function countBackticks(text: string, start: number): number {
+  let n = 0;
+  while (start + n < text.length && text.charCodeAt(start + n) === 96) n += 1;
+  return n;
+}
+
+function hasClosingBackticks(text: string, afterOpen: number, ticks: number): boolean {
+  const boundary = text.indexOf("\n\n", afterOpen);
+  const limit = boundary < 0 ? text.length : boundary;
+  for (let i = afterOpen; i < limit; i += 1) {
+    if (text.charCodeAt(i) !== 96) continue;
+    const run = countBackticks(text, i);
+    if (run === ticks) return true;
+    i += run - 1;
+  }
+  return false;
+}
+
+function skipLeadingBlockSyntax(markdown: string): number {
+  let r = 0;
+  while (r < markdown.length) {
+    const rest = markdown.slice(r);
+    const fenceMatch = CODE_FENCE_OPEN_RE.exec(rest);
+    if (fenceMatch) {
+      r += fenceMatch[0].length;
+      break;
+    }
+    const hrMatch = HORIZONTAL_RULE_RE.exec(rest);
+    if (hrMatch) {
+      r += hrMatch[0].length;
+      continue;
+    }
+    const prefixMatch = LINE_BLOCK_PREFIX_RE.exec(rest);
+    if (prefixMatch) {
+      r += prefixMatch[0].length;
+      continue;
+    }
+    break;
+  }
+  return r;
+}
+
 function walkMarkdownPlainAlignment(
   markdown: string,
   plainText: string,
@@ -105,22 +172,140 @@ function walkMarkdownPlainAlignment(
   const sourceLen = mode === "plainToMarkdown" ? plainText.length : markdown.length;
   const destLen = mode === "plainToMarkdown" ? markdown.length : plainText.length;
   const clamped = Math.max(0, Math.min(target, sourceLen));
-  if (clamped === 0) return 0;
+  if (clamped === 0) {
+    return mode === "plainToMarkdown" ? Math.min(skipLeadingBlockSyntax(markdown), destLen) : 0;
+  }
   if (clamped >= sourceLen) return destLen;
 
   let r = 0;
   let v = 0;
+  let lineStart = true;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inlineCodeTicks = 0;
+  let linkDepth = 0;
+
   while ((mode === "plainToMarkdown" ? v : r) < clamped && r < markdown.length && v < plainText.length) {
+    if (fenceLen > 0) {
+      if (lineStart) {
+        const rest = markdown.slice(r);
+        const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(?:\n|$)/u.exec(rest);
+        if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+          const skipEnd = r + closeMatch[0].length;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          fenceChar = "";
+          fenceLen = 0;
+          lineStart = true;
+          continue;
+        }
+      }
+    } else if (inlineCodeTicks > 0) {
+      if (markdown.charCodeAt(r) === 96) {
+        const run = countBackticks(markdown, r);
+        if (run === inlineCodeTicks) {
+          const skipEnd = r + run;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          inlineCodeTicks = 0;
+          lineStart = false;
+          continue;
+        }
+      }
+    } else {
+      if (lineStart) {
+        const rest = markdown.slice(r);
+        const fenceMatch = CODE_FENCE_OPEN_RE.exec(rest);
+        if (fenceMatch) {
+          const skipEnd = r + fenceMatch[0].length;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          fenceChar = fenceMatch[1]![0]!;
+          fenceLen = fenceMatch[1]!.length;
+          lineStart = true;
+          continue;
+        }
+        const hrMatch = HORIZONTAL_RULE_RE.exec(rest);
+        if (hrMatch) {
+          const skipEnd = r + hrMatch[0].length;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          lineStart = true;
+          continue;
+        }
+        const prefixMatch = LINE_BLOCK_PREFIX_RE.exec(rest);
+        if (prefixMatch) {
+          const skipEnd = r + prefixMatch[0].length;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          continue;
+        }
+      }
+
+      const ch = markdown.charAt(r);
+      if (ch === "!" && markdown.charAt(r + 1) === "[") {
+        const closeBracket = scanBalancedDelim(markdown, r + 1, "[", "]");
+        const closeParen = closeBracket > 0 ? scanBalancedDelim(markdown, closeBracket + 1, "(", ")") : -1;
+        if (closeParen > 0) {
+          const skipEnd = closeParen + 1;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          if (v < plainText.length && plainText.charCodeAt(v) === 10) v += 1;
+          lineStart = false;
+          continue;
+        }
+      }
+      if (ch === "[") {
+        const closeBracket = scanBalancedDelim(markdown, r, "[", "]");
+        const closeParen = closeBracket > 0 ? scanBalancedDelim(markdown, closeBracket + 1, "(", ")") : -1;
+        if (closeParen > 0) {
+          r += 1;
+          linkDepth += 1;
+          lineStart = false;
+          continue;
+        }
+      }
+      if (linkDepth > 0 && ch === "]" && markdown.charAt(r + 1) === "(") {
+        const closeParen = scanBalancedDelim(markdown, r + 1, "(", ")");
+        if (closeParen > 0) {
+          const skipEnd = closeParen + 1;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          linkDepth -= 1;
+          lineStart = false;
+          continue;
+        }
+      }
+      if (ch === "`") {
+        const run = countBackticks(markdown, r);
+        if (hasClosingBackticks(markdown, r + run, run)) {
+          const skipEnd = r + run;
+          if (mode === "markdownToPlain" && clamped < skipEnd) break;
+          r = skipEnd;
+          inlineCodeTicks = run;
+          lineStart = false;
+          continue;
+        }
+      }
+      if (ch === "\\" && BACKSLASH_ESCAPE_RE.test(markdown.slice(r, r + 2))) {
+        r += 1;
+        lineStart = false;
+        if (mode === "markdownToPlain" && r >= clamped) break;
+      }
+    }
+
     const mc = markdown.charCodeAt(r);
     const rawPc = plainText.charCodeAt(v);
     const pc = rawPc === 160 ? 32 : rawPc;
     if (mc === pc) {
       r += 1;
       v += 1;
+      lineStart = mc === 10;
     } else if ((pc === 10 || pc === 32 || pc === 9) && mc !== pc) {
       v += 1;
     } else {
       r += 1;
+      lineStart = mc === 10;
     }
   }
   const result = mode === "plainToMarkdown" ? r : v;
