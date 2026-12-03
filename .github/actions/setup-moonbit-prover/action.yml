@@ -3,12 +3,21 @@ description: Ensure MoonBit CLI (`moon`) and Z3 SMT solver (`z3`) are available 
 runs:
   using: composite
   steps:
+    - name: Restore MoonBit and Z3 toolchain cache
+      if: runner.environment == 'github-hosted'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.moon
+          ~/.cache/xmatrix/z3
+        key: moonbit-prover-${{ runner.os }}-${{ runner.arch }}-v1-${{ hashFiles('.github/actions/setup-moonbit-prover/action.yml') }}
+
     - name: Install or reuse MoonBit CLI and Z3
       shell: bash
       run: |
         set -euo pipefail
-        mkdir -p "$HOME/.local/bin"
-        export PATH="$HOME/.moon/bin:$HOME/.local/bin:$PATH"
+        mkdir -p "$HOME/.local/bin" "$HOME/.cache/xmatrix/z3"
+        export PATH="$HOME/.moon/bin:$HOME/.cache/xmatrix/z3:$HOME/.local/bin:$PATH"
 
         if ! command -v moon >/dev/null 2>&1; then
           for attempt in 1 2 3; do
@@ -24,22 +33,27 @@ runs:
         fi
 
         if ! command -v z3 >/dev/null 2>&1; then
-          if command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq z3
-          else
+          ARCH=$(uname -m)
+          OS=$(uname -s)
+          if [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
             Z3_URL="https://github.com/Z3Prover/z3/releases/download/z3-4.13.4/z3-4.13.4-x64-glibc-2.35.zip"
             TMPD=$(mktemp -d)
             trap 'rm -rf "$TMPD"' EXIT
-            curl -fsSL "$Z3_URL" -o "$TMPD/z3.zip"
-            python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$TMPD/z3.zip" "$TMPD"
-            Z3_BIN=$(find "$TMPD" -type f -name z3 -path '*/bin/z3' | head -n1)
-            cp "$Z3_BIN" "$HOME/.local/bin/z3"
-            chmod +x "$HOME/.local/bin/z3"
+            if curl -fsSL "$Z3_URL" -o "$TMPD/z3.zip"; then
+              python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$TMPD/z3.zip" "$TMPD"
+              Z3_BIN=$(find "$TMPD" -type f -name z3 -path '*/bin/z3' | head -n1)
+              cp "$Z3_BIN" "$HOME/.cache/xmatrix/z3/z3"
+              chmod +x "$HOME/.cache/xmatrix/z3/z3"
+            fi
+          fi
+          if ! command -v z3 >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq z3
           fi
         fi
 
         echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.cache/xmatrix/z3" >> "$GITHUB_PATH"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         moon version
         z3 --version

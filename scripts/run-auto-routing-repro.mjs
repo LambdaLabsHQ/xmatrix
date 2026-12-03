@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
+import os from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
@@ -51,6 +52,22 @@ function run(command, args, extraEnv = {}, timeout = 180000) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} exited ${result.status ?? result.signal}`);
 }
+function spawnBuffered(command, args, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(postgresTools[command] ?? command, args, {
+      cwd: root,
+      env: { ...process.env, ...extraEnv },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const output = [];
+    child.stdout.on("data", (chunk) => output.push(chunk));
+    child.stderr.on("data", (chunk) => output.push(chunk));
+    child.on("error", reject);
+    child.on("close", (status, signal) => {
+      resolve({ status, signal, output: Buffer.concat(output) });
+    });
+  });
+}
 const runtimeRole = `${role}_runtime`;
 const cleanTemplate = "routing_repro_clean_template";
 const workerTemplate = "routing_repro_worker_template";
@@ -78,7 +95,7 @@ try {
   // keeping identical PostgreSQL SQL, MVCC, lock, index and constraint semantics.
   run("initdb", ["-D", data, "-U", role, "-A", "trust", "--no-locale", "-E", "UTF8", "--no-sync"]);
   run("pg_ctl", ["-D", data, "-l", join(directory, "postgres.log"),
-    "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off`,
+    "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
     "-w", "start"]);
   started = true;
   run("createdb", ["-h", directory, "-p", port, "-U", role, "routing_repro"]);
@@ -120,16 +137,37 @@ try {
   });
   // Auto-discover every PostgreSQL integration test in packages/db/test so new
   // tests can never be silently skipped by both node-tests and the Hub suite.
+  // `@xmatrix/db`'s `test:postgres` spins up its own two isolated PostgreSQL
+  // clusters (never touching `routing_repro`), so overlap it with the shared
+  // cluster's parallel/serial suites to keep `hub (static)` off the critical path.
   if (hubSuitePackages) {
-    const dbSuite = postgresSuitePlan();
-    run("node", ["--test", ...dbSuite.parallel], packagePostgresEnv);
-    for (const serialFile of dbSuite.serial) {
-      run("node", ["--test", serialFile], packagePostgresEnv);
+    const dbCrossClusterPromise = spawnBuffered(
+      "pnpm",
+      ["--filter", "@xmatrix/db", "run", "test:postgres"],
+      packagePostgresEnv,
+    );
+    let primaryError = null;
+    try {
+      const dbSuite = postgresSuitePlan();
+      // Leave one core for the parallel two-cluster DingTalk PostgreSQL run
+      // so timing-sensitive lock-fence assertions never starve on 4-CPU runners.
+      const dbConcurrency = Math.max(2, (os.availableParallelism?.() || 4) - 1);
+      run("node", ["--test", `--test-concurrency=${dbConcurrency}`, ...dbSuite.parallel], packagePostgresEnv);
+      for (const serialFile of dbSuite.serial) {
+        run("node", ["--test", serialFile], packagePostgresEnv);
+      }
+      // Other workspace packages declaring test:postgres (e.g. packages/billing-official).
+      run("pnpm", ["--recursive", "--filter", "!@xmatrix/db", "--if-present", "run", "test:postgres"], packagePostgresEnv);
+    } catch (error) {
+      primaryError = error;
+    }
+    const crossClusterResult = await dbCrossClusterPromise;
+    if (crossClusterResult.output.length > 0) process.stdout.write(crossClusterResult.output);
+    if (primaryError) throw primaryError;
+    if (crossClusterResult.status !== 0) {
+      throw new Error(`@xmatrix/db test:postgres exited ${crossClusterResult.status ?? crossClusterResult.signal}`);
     }
   }
-  // Workspace packages whose SQL only a real database proves declare test:postgres
-  // (e.g. packages/billing-official and packages/db's two-cluster DingTalk suite).
-  if (hubSuitePackages) run("pnpm", ["--recursive", "--if-present", "run", "test:postgres"], packagePostgresEnv);
   if (hubSuiteFiles) run("pnpm", ["--dir", "packages/hub", "exec", "node", "test/run-suite.mjs",
     "--test-concurrency=auto", "--test-timeout=300000"], {
     ...hubPostgresEnv,

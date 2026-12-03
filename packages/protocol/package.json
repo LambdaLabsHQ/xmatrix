@@ -46,7 +46,7 @@
   "scripts": {
     "prebuild": "pnpm --filter @xmatrix/core-mbt build",
     "build": "tsc",
-    "test": "node --test",
+    "test": "node scripts/run-tests.mjs",
     "pretypecheck": "pnpm --filter @xmatrix/core-mbt build",
     "typecheck": "tsc --noEmit"
   },

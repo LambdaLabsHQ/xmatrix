@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { positiveIntegerFlag as sharedPositiveIntegerFlag } from "../../../scripts/test-telemetry/cli-flags.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -168,8 +168,9 @@ const historyFile = existsSync(generatedHistoryFile)
   ? generatedHistoryFile
   : path.join(testDir, "timing-history.json");
 const allSuiteFiles = files.map((file) => path.posix.join("test", file));
+const timingHistory = readTimingHistory(historyFile, "hub");
 const suiteFiles = shard
-  ? shardFilesByHistory(allSuiteFiles, readTimingHistory(historyFile, "hub"), shard)
+  ? shardFilesByHistory(allSuiteFiles, timingHistory, shard)
   : allSuiteFiles;
 if (shard) {
   console.log(`[hub-tests] shard ${shard.index + 1}/${shard.count}: ${suiteFiles.length} of ${allSuiteFiles.length} files`);
@@ -207,12 +208,69 @@ function runBatchProcessCleanup(batchEnvironment) {
   });
 }
 
-// One file per short-lived runner process, so completed Workerd fixtures can
-// never accumulate in a long-lived process, and its orphans are reclaimed as
-// soon as it ends.
-async function runFile(file, batchId, currentWorkers) {
-  const batchEnvironment = { XMATRIX_ACTIONS_CLEANUP_BATCH: batchId };
+// Strictly pure unit test files (no Workerd/Miniflare/Postgres/subprocesses/
+// servers/global mutation) share one tsx worker process per batch via
+// `isolation: "none"`, eliminating ~280 redundant Node+tsx+bash cold starts
+// while preserving strict process isolation for every runtime/e2e/stateful file.
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|postgres|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|createServer|WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval|unstable_/u;
+
+const HUB_PURE_BATCH_MAX_HISTORY_MS = 10_000;
+
+function isStrictlyPureHubUnitTest(relativeFile, timingHistory) {
+  if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return false;
+  if (!relativeFile.endsWith(".test.mjs")) return false;
+  const recordedMs = timingHistory?.files?.[relativeFile]?.durationMs ?? 0;
+  if (recordedMs >= HUB_PURE_BATCH_MAX_HISTORY_MS) return false;
+  try {
+    const source = readFileSync(path.join(hubDir, relativeFile), "utf8");
+    return !HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
+  } catch {
+    return false;
+  }
+}
+
+function buildHubPoolTasks(files, workerFloor, timingHistory) {
+  const isolated = [];
+  const pure = [];
+  for (const file of files) {
+    if (isStrictlyPureHubUnitTest(file, timingHistory)) pure.push(file);
+    else isolated.push({ kind: "isolated", label: file, files: [file] });
+  }
+  const pureBatches = [];
+  if (pure.length > 0) {
+    const batchSize = Math.min(24, Math.max(8, Math.ceil(pure.length / Math.max(2, workerFloor))));
+    for (let index = 0; index < pure.length; index += batchSize) {
+      const slice = pure.slice(index, index + batchSize);
+      const batchNumber = Math.floor(index / batchSize) + 1;
+      pureBatches.push({
+        kind: "pure-batch",
+        label: `pure-batch#${batchNumber} (${slice.length} files)`,
+        files: slice,
+      });
+    }
+  }
+  return {
+    tasks: [...isolated, ...pureBatches],
+    isolatedCount: isolated.length,
+    pureCount: pure.length,
+    pureBatchCount: pureBatches.length,
+  };
+}
+
+// One file per short-lived runner process for stateful/Workerd/e2e files so
+// completed Workerd fixtures can never accumulate, and its orphans are
+// reclaimed as soon as it ends. Strictly pure unit files share a tsx worker.
+async function runTask(task, batchId, currentWorkers) {
   const startedAt = process.hrtime.bigint();
+  if (task.kind === "pure-batch") {
+    const result = await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" });
+    const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
+    const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
+    console.log(`[hub-tests] ${task.label}: ${outcome} in ${seconds.toFixed(1)}s (workers=${currentWorkers()})`);
+    return result;
+  }
+  const file = task.files[0];
+  const batchEnvironment = { XMATRIX_ACTIONS_CLEANUP_BATCH: batchId };
   const result = await telemetry.runLaneAsync(file, 1, [file], { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
@@ -233,9 +291,10 @@ function finish(results) {
 }
 
 const scheduledFiles = telemetry.orderFiles(suiteFiles);
+const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length}`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled
@@ -248,11 +307,11 @@ const acquireSlot = hostSlotsEnabled
 // the pool.
 const hostPressureGated = !resourcePlan.dedicated;
 if (!hostPressureGated) console.log("[hub-tests] host CPU-pressure admission gate: off (machine of its own)");
-finish(await runAdaptivePool(scheduledFiles, {
+finish(await runAdaptivePool(poolPlan.tasks, {
   floor: resourcePlan.concurrency,
   max: resourcePlan.maxConcurrency,
   acquireSlot,
-  runTask: runFile,
+  runTask,
   samplePressure: hostPressureGated
     ? readHostPressure
     : () => ({ ...readHostPressure(), cpuPressure: null }),
