@@ -200,3 +200,22 @@ test("connection termination reports retain each attempt's fixed driver reason (
     assert.doesNotMatch(JSON.stringify([events, replies, metadata]), /PRIVATE_SENTINEL|postgres:\/\//u);
   }
 });
+
+// XMATRIX-HUB-FE: when a quota probe still exceeds the forward clock-skew tolerance,
+// retain a bounded skew-seconds scalar in the rejection log without leaking probe data.
+test("quota probe future-skew rejection logs bounded futureSkewSec (XMATRIX-HUB-FE)", async (t) => {
+  const { ControlError } = await import("@xmatrix/db");
+  const { runtimeOperationFailure } = await import("../src/runtime-transport/runtime-operation-failure.ts");
+  const logged = [];
+  t.mock.method(console, "error", (...args) => { logged.push(args); });
+  const rejection = Object.assign(
+    new ControlError("machine_command_result_mismatch", 409, "PRIVATE_SENTINEL"),
+    { reason: "complete.quota_probe.observation_in_future", commandType: "quota_probe", futureSkewSec: 720 },
+  );
+  runtimeOperationFailure(rejection);
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0][1].authorityReason, "complete.quota_probe.observation_in_future");
+  assert.equal(logged[0][1].commandType, "quota_probe");
+  assert.equal(logged[0][1].futureSkewSec, 720);
+  assert.doesNotMatch(JSON.stringify(logged), /PRIVATE_SENTINEL/u);
+});

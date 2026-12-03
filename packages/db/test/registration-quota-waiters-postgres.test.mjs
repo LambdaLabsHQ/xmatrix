@@ -144,7 +144,7 @@ integration("concurrent wait registration and observation serialize per pool acr
     let obsHit;
     const obsReached = new Promise(resolve => { obsHit = resolve; });
     const obsPromiseB = observeRegistrationQuota(
-      withQueryBarrier(db1, "registration_quota_observe_insert_v1", async () => { obsHit(); await obsPaused; }),
+      withQueryBarrier(db1, "registration_quota_observe_insert_v2", async () => { obsHit(); await obsPaused; }),
       zai,
       quotaReading(at(-20_000), 25, at(3 * 3_600_000)),
       "race-obs-b",

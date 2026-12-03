@@ -535,10 +535,10 @@ const ROUTING_EXHAUSTED_MAX_AGE_MS = 31 * 24 * 60 * 60_000;
 const ROUTING_SERVED_PAST_LIMIT_REMAINING = 1;
 
 /** Maximum reporter-ahead clock skew accepted on provider quota readings.
- * Cloudflare Workers `Date.now()` and host NTP clocks can differ by hundreds
- * of milliseconds; bounded skew is clamped to `now`, while larger future
- * timestamps are still rejected. */
-export const ROUTING_QUOTA_MAX_CLOCK_SKEW_MS = 5_000;
+ * Host clocks (especially Windows/WSL or laptops between NTP syncs) can run
+ * tens of seconds to a few minutes ahead of Hub UTC; bounded skew up to 5 min
+ * is clamped to `now`, while larger future timestamps are still rejected. */
+export const ROUTING_QUOTA_MAX_CLOCK_SKEW_MS = 5 * 60_000;
 
 /** Accept a finite observation time up to `ROUTING_QUOTA_MAX_CLOCK_SKEW_MS`
  * ahead of `now`, clamping any ahead skew to `now`. */
