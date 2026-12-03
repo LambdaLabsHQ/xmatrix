@@ -33,6 +33,9 @@ const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 const GIT_FETCH_ATTEMPTS: u32 = 3;
 const GIT_WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(120);
 const GIT_MUTATION_TIMEOUT: Duration = Duration::from_secs(120);
+/// Upper bound on waiting for a single pool's in-process mutation lock so a
+/// stalled operation cannot wedge unrelated callers indefinitely.
+const POOL_LOCK_TIMEOUT: Duration = Duration::from_secs(180);
 
 // Test-only failpoints (thread-local so parallel tests do not interfere).
 // fail_on_tick: 1-based save count that should fail; 0 = disabled.
@@ -3038,6 +3041,36 @@ enum FetchPlan {
     Lead(Arc<InFlightFetch>),
 }
 
+/// Clears an in-flight fetch slot and wakes joiners if the leader is dropped
+/// (e.g., on timeout/cancellation) or panics before finishing.
+struct InFlightFetchLeadGuard {
+    key: PathBuf,
+    inflight: Arc<InFlightFetch>,
+    completed: bool,
+}
+
+impl Drop for InFlightFetchLeadGuard {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        {
+            let mut states = fetch_repo_states()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(state) = states.get_mut(&self.key)
+                && state
+                    .inflight
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &self.inflight))
+            {
+                state.inflight = None;
+            }
+        }
+        self.inflight.done.notify_waiters();
+    }
+}
+
 /// Repo-level required fetch: join the confirmation already in flight or lead
 /// a new one. Only simultaneous callers share a result; a finished
 /// confirmation is never reused, so every later lease asks origin again.
@@ -3065,6 +3098,11 @@ async fn required_fetch_and_resolve(base_repo: &Path) -> Result<ResolvedBase, Po
         };
         match plan {
             FetchPlan::Lead(inflight) => {
+                let mut lead_guard = InFlightFetchLeadGuard {
+                    key: key.clone(),
+                    inflight: inflight.clone(),
+                    completed: false,
+                };
                 let outcome = perform_required_fetch_and_resolve(base_repo).await;
                 let shared = match &outcome {
                     Ok(resolved) => Ok(resolved.clone()),
@@ -3077,7 +3115,12 @@ async fn required_fetch_and_resolve(base_repo: &Path) -> Result<ResolvedBase, Po
                     let mut states = fetch_repo_states()
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some(state) = states.get_mut(&key) {
+                    if let Some(state) = states.get_mut(&key)
+                        && state
+                            .inflight
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &inflight))
+                    {
                         state.inflight = None;
                     }
                 }
@@ -3085,10 +3128,15 @@ async fn required_fetch_and_resolve(base_repo: &Path) -> Result<ResolvedBase, Po
                     *slot = Some(shared);
                 }
                 inflight.done.notify_waiters();
+                lead_guard.completed = true;
                 return outcome;
             }
             FetchPlan::Join(inflight) => {
+                // Register with `Notify` before reading `result` so a leader
+                // finishing between the check and `.await` cannot lose our wake.
                 let notified = inflight.done.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 if let Ok(slot) = inflight.result.lock()
                     && let Some(shared) = slot.clone()
                 {
@@ -3906,6 +3954,13 @@ fn process_pool_coordinator(pool_root: &Path) -> std::sync::Arc<tokio::sync::Mut
 /// different Runs for the same repository without creating filesystem lock
 /// authority that can outlive or disagree with the daemon.
 async fn acquire_pool_guard(layout: &RepoPoolLayout) -> Result<PoolGuard, PoolError> {
+    acquire_pool_guard_with_timeout(layout, POOL_LOCK_TIMEOUT).await
+}
+
+async fn acquire_pool_guard_with_timeout(
+    layout: &RepoPoolLayout,
+    timeout: Duration,
+) -> Result<PoolGuard, PoolError> {
     layout.revalidate_on_disk()?;
     let pool_root = layout.pool_root().to_path_buf();
     if !pool_root.is_dir() {
@@ -3914,7 +3969,24 @@ async fn acquire_pool_guard(layout: &RepoPoolLayout) -> Result<PoolGuard, PoolEr
             "pool root missing or not a directory at mutation time",
         ));
     }
-    let process_guard = process_pool_coordinator(&pool_root).lock_owned().await;
+    let process_guard = tokio::time::timeout(
+        timeout,
+        process_pool_coordinator(&pool_root).lock_owned(),
+    )
+    .await
+    .map_err(|_| {
+        PoolError::new(
+            PoolErrorCode::Internal,
+            format!(
+                "timed out after {}s waiting for repo pool lock ({})",
+                timeout.as_secs(),
+                pool_root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("pool")
+            ),
+        )
+    })?;
     // Revalidate after the wait because an earlier operation may have changed
     // the on-disk pool layout.
     layout.revalidate_on_disk()?;

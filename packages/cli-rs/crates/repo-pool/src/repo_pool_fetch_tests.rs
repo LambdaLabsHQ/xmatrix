@@ -58,3 +58,49 @@ async fn lease_recovers_missing_delta_bases_without_resetting_existing_work() {
     assert_eq!(std::fs::read_to_string(older.worktree_path.join("README.md")).unwrap(), "uncommitted work\n");
     run_git(&base, &["fsck", "--full"]);
 }
+
+#[tokio::test]
+async fn cancelled_inflight_fetch_leader_releases_slot_and_wakes_waiter() {
+    if !git_available() {
+        return;
+    }
+    let identity = "https://github.com/acme/cancel-fetch";
+    let (base, _remote) = setup_base_with_local_fetch(identity);
+    let key = fetch_coordinator_key(&base);
+
+    // Seed an active leader guard as if a leader task were mid-fetch, then
+    // start a waiter that joins it and drop the leader guard (simulating
+    // cancellation/timeout). The waiter must wake and succeed on its own.
+    let inflight = Arc::new(InFlightFetch {
+        result: StdMutex::new(None),
+        done: tokio::sync::Notify::new(),
+    });
+    {
+        let mut states = fetch_repo_states()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        states.insert(
+            key.clone(),
+            FetchRepoState {
+                inflight: Some(inflight.clone()),
+            },
+        );
+    }
+    let lead_guard = InFlightFetchLeadGuard {
+        key,
+        inflight,
+        completed: false,
+    };
+
+    let base_for_waiter = base.to_path_buf();
+    let waiter = tokio::spawn(async move { required_fetch_and_resolve(&base_for_waiter).await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    drop(lead_guard);
+
+    let resolved = tokio::time::timeout(Duration::from_secs(10), waiter)
+        .await
+        .expect("joiner must not hang after leader cancellation")
+        .expect("waiter task panicked")
+        .expect("re-elected fetch should succeed");
+    assert_eq!(resolved.base_ref, "origin/main");
+}

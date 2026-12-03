@@ -215,6 +215,7 @@ fn pool_layouts_at(pools_root: &Path) -> Vec<RepoPoolLayout> {
         }
         layouts.push(layout);
     }
+    layouts.sort_by(|a, b| a.pool_root().cmp(b.pool_root()));
     layouts
 }
 

@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: eliminate repo-pool handoff self-deadlock and bound `xmatrix repo checkout` latency and timeouts
+
+Fixes a daemon-wide deadlock where a handoff stop for a resting or evicted Run caused `finalize_daemon_stop_report` to hold that repository pool's non-reentrant `PoolGuard` while calling `handoff_package_for_stop` → `retained_handoff_sources_for_session_at`, which scanned every pool and attempted to re-acquire the same pool mutex in the same task. Once triggered, that wedged pool permanently stalled subsequent `xmatrix repo checkout` requests across all repositories (via the machine-wide `repo_checkout_gate`), periodic `repo pool reclaim`, child-exit `settle_run_checkouts`, and daemon self-update checks.
+
+- **Single-guard handoff packaging (`runtime_daemon_run_registry.rs`, `repo_pool_handoff.rs`, `repo_pool_reclaim.rs`)**: `finalize_daemon_stop_report` no longer holds a retained `PoolGuard` across `handoff_package_for_stop`; `for_each_retained_handoff_source_for_session_at` sorts pools deterministically, lock-free peeks atomically written manifests/rehydrate records to skip unrelated pools, and holds at most one `PoolGuard` at a time.
+- **Single-flight fetch safety (`repo_pool_manifest.rs`)**: `required_fetch_and_resolve` installs a `Drop` guard so a cancelled or panicked leader clears `inflight` and wakes waiters, and pins/enables `Notify::notified()` before checking `result` to eliminate the lost-wakeup race.
+- **Per-(session, repo) checkout gate, bounded timeouts, and progress diagnostics (`runtime_daemon_repo_checkout.rs`, `repo_pool_checkout.rs`, `run_worktree.rs`, `runtime_codex_channel_messages.rs`, `runtime_daemon_secret_trace_commands.rs`)**: replaces the machine-wide `repo_checkout_gate` with a per-`(session_key, canonical_repo)` coordinator; adds bounded server/token/pool-lock timeouts with stage diagnostics and audit logs; lock-free pre-filters `bindings_where_at`; skips redundant `gh repo view` / SSH probes when a Space-scoped GitHub grant is active; and adds client request timeouts plus stderr progress heartbeats (keeping stdout pure path) on `xmatrix repo checkout`.
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: unified single-attention model for Agent Instance cursors
 
 Replaces fragmented multi-channel cursor rendering with a single canonical per-Instance attention model so one Agent Instance never displays two cursors at the same time across Channels, Pages, or CRDT co-editing:
