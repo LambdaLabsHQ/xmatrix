@@ -514,21 +514,6 @@ export function collaborativeSelectionsForBlock(
   return ranges;
 }
 
-/**
- * True when an Agent's working cursor targets its OWN in-progress work row:
- * the work row already states who is doing what, so the duplicate cursor flag
- * is suppressed (the inline streaming caret inside the work row stays).
- */
-export function isCursorOnOwnWorkRow(
-  row: { recalledAt?: string; isLiveWork: boolean; senderInstanceId?: string; author?: string },
-  record: WorkingPresenceRecord,
-): boolean {
-  if (!row.isLiveWork || row.recalledAt || record.actor.kind !== "agent") return false;
-  if (row.senderInstanceId && record.actor.id === row.senderInstanceId) return true;
-  const actorName = record.actor.name?.trim().replace(/^@+/, "");
-  return Boolean(actorName && row.author && actorName === row.author.trim());
-}
-
 /** Formats elapsed time since `since` ms into compact `12s` / `3m 15s` / `1h 5m`. */
 export function formatWorkingCursorElapsed(since: number, now: number): string {
   const totalSeconds = Math.max(0, Math.floor((now - since) / 1_000));
@@ -662,36 +647,6 @@ export function resolveFoldedLiveWorkPresence(params: {
     },
     hasConcreteAction: false,
   };
-}
-
-/**
- * Replaces dangling agent records whose original live-work row was folded onto a prose
- * block, avoiding duplicate records for the same actor while keeping other records intact.
- */
-export function mergeFoldedWorkingCursors(
-  workingCursors: readonly WorkingPresenceRecord[],
-  foldedByAgent: ReadonlyMap<string, WorkingPresenceRecord>,
-): readonly WorkingPresenceRecord[] {
-  if (foldedByAgent.size === 0) return workingCursors;
-  const merged: WorkingPresenceRecord[] = [];
-  const emitted = new Set<string>();
-  for (const record of workingCursors) {
-    if (record.actor.kind === "agent") {
-      const replacement = foldedByAgent.get(record.actor.id);
-      if (replacement) {
-        if (!emitted.has(record.actor.id)) {
-          merged.push(replacement);
-          emitted.add(record.actor.id);
-        }
-        continue;
-      }
-    }
-    merged.push(record);
-  }
-  for (const [agentId, record] of foldedByAgent) {
-    if (!emitted.has(agentId)) merged.push(record);
-  }
-  return merged;
 }
 
 export interface RecentOffscreenUpdate {

@@ -1646,3 +1646,128 @@ test("off-viewport cursors keep the exact horizontal X coordinate they have on s
   expect(agent1MidScroll).not.toBeNull();
   expect(Math.abs(agent1MidScroll!.x - agent1OffscreenBottom!.x)).toBeLessThanOrEqual(1);
 });
+
+test("single-attention invariant: one Agent Instance never renders two cursors across streaming replies, settling transitions, and persisted work rows", async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  const space = workingAgentsSpace(1, "single-attention", { focusedInstances: 1 });
+  const inst = space.agents[0]!.instances[0]!;
+  const agentSender = {
+    kind: "agent" as const,
+    identityId: inst.id,
+    label: inst.label,
+    agentName: space.agents[0]!.name,
+    userId: E2E_USER_SENDER.userId,
+    email: E2E_USER_SENDER.email,
+    instanceId: inst.id,
+    instanceLabel: "1",
+    channelInstanceId: "1",
+  };
+  const nowIso = new Date().toISOString();
+  const history = [
+    ...channelHistory(3, "single-att", (row) => `Block ${row}: baseline prose content.`),
+    {
+      messageId: "persisted-work-live-1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 4,
+      body: "",
+      sentAt: nowIso,
+      from: agentSender,
+      replyToMessageId: "single-att-1",
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: {
+          kind: "work",
+          inProgress: true,
+          startedAt: nowIso,
+          endedAt: nowIso,
+          steps: [{ tool: "Bash", detail: "pnpm test", at: nowIso }],
+        },
+      },
+    },
+  ];
+  const block1Id = history[0]!.messageId;
+  const block2Id = history[1]!.messageId;
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Block 3: baseline prose content.");
+  await closeChannelDetails(page);
+
+  const actorCarets = page.locator(`[data-working-cursor-caret="true"][data-cursor-actor-key="agent:${inst.id}"]`);
+
+  // 1. Persisted inProgress work row + working_presence on Block 1: must show AT MOST 1 cursor.
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId: block1Id,
+      verb: "reading",
+      since: Date.now() - 2_000,
+    },
+  });
+  await expect(actorCarets).toHaveCount(1);
+  await expect(page.locator(`[id="message:${block1Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
+
+  // 2. Agent starts streaming reply-1 while working_presence still targets Block 1 -> single cursor moves to reply-1.
+  send({
+    type: "instance_live",
+    channelId: E2E_CHANNEL.id,
+    instanceId: inst.id,
+    actorName: inst.label,
+    seq: 1,
+    segmentId: "seg-reply-1",
+    state: "writing",
+    replyMessageId: "reply-live-1",
+    append: "First streaming progress update.",
+  });
+  await expect(page.locator('[id="message:reply-live-1"]')).toBeVisible();
+  await expect(actorCarets).toHaveCount(1);
+  await expect(page.locator(`[id="message:reply-live-1"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
+  await expect(page.locator(`[id="message:${block1Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
+
+  // 3. reply-1 finishes into 10s settling window while Agent moves on to tool work on Block 2 -> ZERO cursor on reply-1, 1 cursor on Block 2.
+  send({
+    type: "instance_live",
+    channelId: E2E_CHANNEL.id,
+    instanceId: inst.id,
+    actorName: inst.label,
+    seq: 2,
+    segmentId: "seg-tool-2",
+    state: "tool",
+    toolName: "Bash",
+    toolDetail: "pnpm check",
+    anchorMessageId: block2Id,
+    workingPresence: { blockId: block2Id, verb: "tool", object: "Bash · pnpm check" },
+  });
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId: block2Id,
+      verb: "tool",
+      object: "Bash · pnpm check",
+      since: Date.now(),
+    },
+  });
+  await expect(page.locator(`[id="message:${block2Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
+  await expect(page.locator(`[id="message:reply-live-1"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
+  await expect(actorCarets).toHaveCount(1);
+
+  // 4. Agent starts a second streaming reply-2 while reply-1 is STILL settling -> 1 cursor on reply-2, 0 on reply-1 and Block 2.
+  send({
+    type: "instance_live",
+    channelId: E2E_CHANNEL.id,
+    instanceId: inst.id,
+    actorName: inst.label,
+    seq: 3,
+    segmentId: "seg-reply-2",
+    state: "writing",
+    replyMessageId: "reply-live-2",
+    append: "Second streaming reply.",
+  });
+  await expect(page.locator('[id="message:reply-live-2"]')).toBeVisible();
+  await expect(page.locator(`[id="message:reply-live-2"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
+  await expect(page.locator(`[id="message:reply-live-1"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
+  await expect(page.locator(`[id="message:${block2Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
+  await expect(actorCarets).toHaveCount(1);
+});

@@ -241,9 +241,10 @@ export function workingPresenceFromRuntimeWaiting(
  * Derives a `WorkingPresenceRecord` from an Agent's `instance_live` frame so
  * existing runtimes and new runtimes feed one unified presence model.
  *
- * `blockId` priority: explicit `workingPresence.blockId` → `anchorMessageId`
- * (e.g. `⟦say edit:<id>⟧`) → `replyMessageId` (active writing block) →
- * `workMessageId` (growing work block) → `replyToMessageId` (triggering message fallback).
+ * `blockId` priority: explicit `workingPresence.blockId` → `editMessageId` (in-place
+ * edit stream) → `replyMessageId` when actively writing a new reply → `anchorMessageId`
+ * → `replyMessageId` → `workMessageId` (growing work block) → `replyToMessageId`
+ * (triggering message fallback).
  */
 export function workingPresenceFromLiveFrame(
   frame: {
@@ -253,6 +254,7 @@ export function workingPresenceFromLiveFrame(
     toolDetail?: string;
     workMessageId?: string;
     anchorMessageId?: string;
+    editMessageId?: string;
     replyMessageId?: string;
     replyToMessageId?: string;
     workingPresence?: WorkingPresenceInput;
@@ -265,7 +267,7 @@ export function workingPresenceFromLiveFrame(
     frame.state === "tool"
       ? "tool"
       : frame.state === "writing"
-        ? (frame.anchorMessageId && !frame.replyMessageId ? "editing" : "writing")
+        ? (frame.editMessageId || (frame.anchorMessageId && !frame.replyMessageId) ? "editing" : "writing")
         : frame.state === "thinking"
           ? "thinking"
           : "idle"
@@ -273,6 +275,8 @@ export function workingPresenceFromLiveFrame(
   const active = isActiveWorkingPresenceVerb(verb);
   const blockId =
     explicit?.blockId
+    ?? frame.editMessageId
+    ?? (frame.state === "writing" && frame.replyMessageId ? frame.replyMessageId : undefined)
     ?? frame.anchorMessageId
     ?? frame.replyMessageId
     ?? frame.workMessageId

@@ -11,6 +11,7 @@ import { useRealtimeChannelValue, type LiveChannelSource } from "./realtime-chan
 export const InstanceLiveContext = createContext<InstanceLiveStore | null>(null);
 
 const noSubscription = () => () => {};
+const NO_LIVE_REPLIES: readonly LiveReplyRef[] = [];
 
 function liveInstanceDirectoryKey(channel: LiveChannel | null): string {
   return [...(channel?.presence?.instances.values() ?? [])]
@@ -59,6 +60,14 @@ export function useChannelLiveWatch(live: ChannelLive, channel: ChannelSnapshot 
 /** The replies being written in the open Channel. The same array until one begins or ends. */
 export function useLiveReplies(store: InstanceLiveStore): readonly LiveReplyRef[] {
   return useSyncExternalStore(store.subscribe, store.replies, store.replies);
+}
+
+/** Context-backed live replies (active + settling) for the focused Channel, or `[]` outside the shell. */
+export function useChannelLiveReplies(): readonly LiveReplyRef[] {
+  const store = useContext(InstanceLiveContext);
+  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
+  const snapshot = useCallback(() => (store ? store.replies() : NO_LIVE_REPLIES), [store]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /** The Instances at work in the open Channel that are not writing a reply. The same array until that changes. */
