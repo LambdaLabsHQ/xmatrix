@@ -279,10 +279,10 @@ test("a successor nobody can start refuses the handoff before the source stops, 
 });
 
 test("a handoff refused for exhausted quota triggers fresh quota verification and keeps source running", async () => {
-  const quotaTargets = [{ spaceId: "space-1", ownerUserId: "user-1", machineId: "srv2006562", harness: "antigravity" }];
+  const quotaTargets = [{ spaceId: "space-1", ownerUserId: "user-1", machineId: "worker-box", harness: "antigravity" }];
   const refusedThrough = "2026-12-03T15:43:40.000Z";
   for (const [tags, expectedCode] of [
-    [{ machine: "srv2006562" }, "handoff_kept_placement_quota_exhausted"],
+    [{ machine: "worker-box" }, "handoff_kept_placement_quota_exhausted"],
     [{}, "handoff_kept_quota_exhausted"],
   ]) {
     const verified = [];
@@ -326,7 +326,7 @@ test("a handoff refused for exhausted quota triggers fresh quota verification an
       );
     },
   });
-  replay.input.tags = { machine: "srv2006562" };
+  replay.input.tags = { machine: "worker-box" };
   replay.input.quotaRetry = { id: "retry-1", generation: 1 };
   await assert.rejects(
     launchHandoffSuccessor({}, replay.input, {

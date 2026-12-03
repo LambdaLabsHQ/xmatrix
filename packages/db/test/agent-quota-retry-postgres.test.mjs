@@ -94,7 +94,7 @@ integration("quota recovery is explicit, source-bound, replayable and fenced wit
       await f.run(`INSERT INTO data.messages(space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
         message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,created_at,search_rank_sequence,body_hash)
         VALUES('space','handoff-verify','handoff-verify',1,1,'user','owner','xmatrix.message.text','hash','inline','ref',now(),now(),now(),'handoff-verify',$1)`,
-      [await digestCanonicalCloneCborV1("@antigravity:1:handoff:@antigravity machine:srv2006562")]);
+      [await digestCanonicalCloneCborV1("@antigravity:1:handoff:@antigravity machine:worker-box")]);
       await f.run(`INSERT INTO data.runs(run_id,owner_user_id,channel_id,status,version,created_at,updated_at)
         VALUES('handoff-verify:1#1','owner','handoff-verify','running',1,now(),now())`);
       await f.run(`INSERT INTO data.instances(instance_id,run_id,channel_id,channel_instance_id,status,version,created_at,updated_at)
@@ -104,7 +104,7 @@ integration("quota recovery is explicit, source-bound, replayable and fenced wit
         channelId: "handoff-verify",
         actorUserId: "owner",
         sourceMessageId: "handoff-verify",
-        sourceMention: "@antigravity:1:handoff:@antigravity machine:srv2006562",
+        sourceMention: "@antigravity:1:handoff:@antigravity machine:worker-box",
         selectionIndex: 0,
         registrations: [{ ...key, harness: "antigravity" }],
         handoff: { instanceId: "handoff-verify:1", runId: "handoff-verify:1#1" },
