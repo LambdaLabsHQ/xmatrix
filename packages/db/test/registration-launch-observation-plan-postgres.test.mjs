@@ -1,27 +1,11 @@
 import assert from "node:assert/strict";
-import { isolatedPostgres, integration, seedTestSpacePlacement } from "./postgres-database.fixture.mjs";
+import { explainPlanNodes, isolatedPostgres, integration, seedTestSpacePlacement } from "./postgres-database.fixture.mjs";
 import { createAuthorityDatabase } from "../dist/index.js";
 import { PostgresRegistrationLaunchRepository } from "../dist/agent-registration-launch.js";
 import { PostgresRegistrationAccessRepository } from "../dist/agent-registration-access.js";
 import { PostgresAgentEnvironmentRepository } from "../dist/agent-registration-environment.js";
 
-function* walkPlan(node) {
-  if (!node || typeof node !== "object") return;
-  yield node;
-  for (const child of node.Plans ?? []) yield* walkPlan(child);
-}
-
-async function explainNodes(client, sql, values, generic = false) {
-  await client.query("BEGIN TRANSACTION READ ONLY");
-  try {
-    if (generic) await client.query("SET LOCAL plan_cache_mode = force_generic_plan");
-    const res = await client.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, values);
-    const root = res.rows[0]["QUERY PLAN"][0].Plan;
-    return { root, nodes: [...walkPlan(root)] };
-  } finally {
-    await client.query("ROLLBACK");
-  }
-}
+const explainNodes = (client, sql, values, generic = false) => explainPlanNodes(client, sql, values, { generic });
 
 integration("launch candidate observations stay bounded by partial indexes as history grows", async () => {
   const isolated = await isolatedPostgres("launch_obs_plan");
