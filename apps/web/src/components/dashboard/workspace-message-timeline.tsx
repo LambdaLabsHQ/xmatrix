@@ -530,7 +530,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   onAttachTailFiles?: (files: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
   onFocusTailComposer?: () => void;
-  timelineEditBridgeRef?: React.MutableRefObject<{ focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean } | null>;
+  timelineEditBridgeRef?: React.MutableRefObject<{
+    focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
+    openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+  } | null>;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
@@ -775,24 +778,21 @@ export const MessageTimeline = memo(function MessageTimeline({
       seed,
     });
   });
-  const openLiveInsertAfter = useStableCallback((afterBlockId: string) => {
-    openLiveInsert({ anchorBlockId: afterBlockId, placement: "after" });
-  });
   const closeLiveInsert = useStableCallback(() => setActiveLiveInsert(null));
   const commitActiveInsert = useStableCallback(async (
     insert: { placement: DocumentInlinePlacement; replyTarget?: TimelineItem | null },
     anchorId: string,
     body: string,
     meta: LiveBlockCommitMeta,
-  ) => {
-    await composeContext?.commitInlineBlock?.({
+  ): Promise<string | null> => (
+    (await composeContext?.commitInlineBlock?.({
       body,
       ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
       ...(insert.replyTarget ? { replyTarget: insert.replyTarget } : {}),
       selections: meta.selections,
       attachments: meta.attachments,
-    });
-  });
+    })) ?? null
+  ));
   const stableOnWriteAtBlock = useStableCallback((message: TimelineItem) => {
     if (!message.messageId) return;
     if (activeLiveInsert?.anchorBlockId === message.messageId && activeLiveInsert.placement === "under" && !activeLiveInsert.initialBody) {
@@ -2047,13 +2047,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
           onRequestLiveEdit={openLiveEditBlock}
           onCancelLiveEdit={closeLiveEditBlock}
-          onSplitAfterBlock={message.messageId && !inPageMargin ? (body: string, meta?: LiveBlockCommitMeta) => {
-            if (!meta?.crdtFlushed && body.trim() && body !== message.body) {
-              stableOnEdit(message, body, { notifyAgents: true });
-            }
-            closeLiveEditBlock(message.messageId);
-            openLiveInsertAfter(message.messageId!);
-          } : undefined}
           onMergeBlockWithPrevious={message.messageId && !inPageMargin ? (currentBody: string): boolean => {
             if (!message.own || message.recalledAt) return false;
             const prev = findAdjacentCoEditable(message.messageId!, "up");
@@ -2146,14 +2139,21 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onUploadFile={composeContext?.uploadInlineImage}
                 onUploadImage={composeContext?.uploadInlineImage}
                 onCommit={async (body, meta) => {
-                  await commitActiveInsert(activeLiveInsert, activeLiveInsert.anchorBlockId, body, meta);
-                  closeLiveInsert();
+                  const committedId = await commitActiveInsert(activeLiveInsert, activeLiveInsert.anchorBlockId, body, meta);
+                  if (meta.reason !== "pause" && meta.reason !== "keepup") {
+                    closeLiveInsert();
+                  }
+                  return committedId;
                 }}
-                onSplitAfter={async (body, meta) => {
-                  const anchorId = message.messageId!;
-                  const nextPlacement = activeLiveInsert.placement;
-                  await commitActiveInsert(activeLiveInsert, anchorId, body, meta);
-                  openLiveInsert({ anchorBlockId: anchorId, placement: nextPlacement });
+                onPromotedToBlock={(blockId, handoff) => {
+                  closeLiveInsert();
+                  if (handoff.hadFocus) {
+                    openLiveEditBlock(
+                      blockId,
+                      { kind: "offset", offset: handoff.caretOffset },
+                      handoff.unsyncedBody,
+                    );
+                  }
                 }}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
@@ -2445,6 +2445,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
     timelineEditBridgeRef.current = {
+      openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => {
+        openLiveEditBlock(blockId, caret, initialBodyOverride);
+      },
       focusLastCoEditable: (caret: LiveBlockCaretTarget) => {
         for (let i = rows.length - 1; i >= 0; i -= 1) {
           const candidate = rows[i]!;
@@ -2919,7 +2922,6 @@ const MessageRow = memo(function MessageRow({
   remoteEditDraft,
   onRequestLiveEdit,
   onCancelLiveEdit,
-  onSplitAfterBlock,
   onMergeBlockWithPrevious,
   onNavigateAdjacentBlock,
   currentUserIdentityId,
@@ -3003,7 +3005,6 @@ const MessageRow = memo(function MessageRow({
   };
   onRequestLiveEdit?: (blockId: string, caret?: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
-  onSplitAfterBlock?: (body: string, meta?: LiveBlockCommitMeta) => void;
   onMergeBlockWithPrevious?: (currentBody: string) => boolean;
   onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
@@ -4199,7 +4200,7 @@ const MessageRow = memo(function MessageRow({
                   if (trimmed) setCrdtCommittedBody({ base: message.body, body: trimmed });
                 } else if (
                   trimmed && (
-                    trimmed !== (liveEditInitialBody ?? optimisticCrdtBody ?? message.body)
+                    trimmed !== (optimisticCrdtBody ?? message.body)
                     || hasEditAttachments
                     || hasEditSelections
                   )
@@ -4210,12 +4211,11 @@ const MessageRow = memo(function MessageRow({
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
                   });
                 }
-                if (meta.reason !== "pause" && meta.reason !== "navigate") {
+                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate") {
                   onCancelLiveEdit?.(message.messageId);
                 }
               }}
               onCancel={cancelEdit}
-              onSplitAfter={onSplitAfterBlock}
               onMergeWithPrevious={onMergeBlockWithPrevious}
               onNavigateAdjacent={onNavigateAdjacentBlock
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)

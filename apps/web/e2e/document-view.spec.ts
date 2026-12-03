@@ -452,22 +452,36 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   await expect(row80).toBeInViewport();
   await expect(tailSlot).toHaveCount(0);
 
-  // When a tail editor is open with unsent text, Jump to end and End scroll back and focus it.
+  // When a tail block is written, it auto-commits in real time and Jump to end / End scroll straight to the bottom.
+  await fixtureJson(
+    page,
+    "send-tail-draft",
+    new RegExp(`/api/xmatrix/channels/${channel.id}/messages$`, "u"),
+    {
+      message: {
+        messageId: "m-tail-81",
+        channelId: channel.id,
+        sequence: 82,
+        body: "keep tail draft",
+        sentAt: new Date(Date.UTC(2026, 11, 1, 22, 31, 0)).toISOString(),
+        from: E2E_USER_SENDER,
+      },
+    },
+    { method: "POST" },
+  );
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect(tailSlot).toBeVisible();
   await tailEditor.fill("keep tail draft");
+  await expect(page.locator('[id="message:m-tail-81"]')).toBeVisible({ timeout: 5_000 });
   await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = 1200; });
-  await expect(tailSlot).not.toBeInViewport();
+  await expect(jumpToTail).toBeVisible();
   await jumpToTail.click();
-  await expect(tailSlot).toBeInViewport();
-  await expect(tailEditor).toBeFocused();
+  await expect(page.locator('[id="message:m-tail-81"]')).toBeInViewport();
 
   await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = 1200; });
-  await expect(tailSlot).not.toBeInViewport();
   await page.locator(".app-panel-header").first().click();
   await page.keyboard.press("End");
-  await expect(tailSlot).toBeInViewport();
-  await expect(tailEditor).toBeFocused();
+  await expect(page.locator('[id="message:m-tail-81"]')).toBeInViewport();
 });
 
 test("3-block short document stays clean at rest, opens on demand hugging the last block (< 40px), and live arrivals keep it focused", async ({ page }) => {
@@ -477,6 +491,27 @@ test("3-block short document stays clean at rest, opens on demand hugging the la
     space,
     channelHistory(3, "short-doc", (row) => `Short document block ${row}`),
     "Short document block 3",
+    {
+      fixtures: async () => {
+        const committedTail = {
+          messageId: "short-doc-tail-19",
+          channelId: E2E_CHANNEL.id,
+          sequence: 19,
+          body: "tail draft stays focused",
+          sentAt: new Date(Date.parse(E2E_NOW) + 19_000).toISOString(),
+          from: { kind: "user", label: "Alex Chen", userId: "e2e-user", email: "alex@example.com" },
+          reactions: [],
+          annotations: [],
+          attachments: [],
+        };
+        await fixtureJson(page, "send-short-doc-tail", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`, {
+          message: committedTail,
+        }, { method: "POST" });
+        await fixtureJson(page, "patch-short-doc-tail", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/short-doc-tail-19`, {
+          message: { ...committedTail, body: "tail draft stays focused!" },
+        }, { method: "PATCH" });
+      },
+    },
   );
 
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
@@ -529,10 +564,11 @@ test("3-block short document stays clean at rest, opens on demand hugging the la
   }
 
   await expect(page.locator('[id="message:short-doc-18"]')).toBeVisible();
-  await expect(tailSlot).toBeInViewport();
-  await expect(tailEditor).toBeFocused();
+  const activeEditor = page.locator(".app-message-timeline [data-live-block-editor]").first();
+  await expect(activeEditor).toBeInViewport();
+  await expect(activeEditor).toBeFocused();
   await page.keyboard.type("!");
-  await expectDraft(tailEditor, "tail draft stays focused!");
+  await expectDraft(activeEditor, "tail draft stays focused!");
 });
 
 test("desktop keeps the in-flow tail draft and Jump to end when a pending approval card is docked", async ({ page }) => {

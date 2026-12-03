@@ -1198,7 +1198,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     readSelectedChannelHasDraftText,
     readSelectedChannelHasDraftText,
   );
-  const timelineEditBridgeRef = useRef<{ focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean } | null>(null);
+  const timelineEditBridgeRef = useRef<{
+    focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
+    openBlockEdit: (blockId: string, caret: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+  } | null>(null);
   const [inlineDraftActive, setInlineDraftActive] = useState(false);
   const timelineLoading =
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
@@ -1444,15 +1447,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       });
     }
   });
-  const commitInlineDocumentBlock = useCallback(async (input: InlineBlockCommitInput) => {
-    if (!selectedChannel || !canUseSelectedChannel) return;
+  const commitInlineDocumentBlock = useCallback(async (input: InlineBlockCommitInput): Promise<string | null> => {
+    if (!selectedChannel || !canUseSelectedChannel) return null;
     const trimmed = input.body.trim();
     const attachments = input.attachments ? [...input.attachments] : [];
-    if (!trimmed && attachments.length === 0) return;
+    if (!trimmed && attachments.length === 0) return null;
     const invocationSelections = input.selections?.length && currentSpaceId
       ? await invocationSelectionsEnvelope(input.body, input.selections, currentSpaceId)
       : undefined;
-    await sendChannelMessage(undefined, {
+    return (await sendChannelMessage(undefined, {
       body: input.body,
       rawText: input.body,
       channelId: selectedChannel.id,
@@ -1461,7 +1464,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
       ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
       ...(input.replyTarget !== undefined ? { replyTarget: input.replyTarget } : {}),
-    });
+    })) ?? null;
   }, [selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
   const uploadInlineDocumentImage = useCallback(async (file: File): Promise<ChannelAttachment | null> => {
     if (!selectedChannel || !token || !canUseSelectedChannel) return null;
@@ -1597,7 +1600,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setDesktopDetailsOpen(true);
     writeStoredDesktopChannelDetailsOpen(true);
   }, [closeMobileChannelDetails, isDesktopDetailsRailViewport, mobileChannelDetailsOpen, view]);
-  const sendSelectedChannelCommand = useStableCallback((body: string) => sendChannelMessage({ body }));
+  const sendSelectedChannelCommand = useStableCallback(async (body: string): Promise<void> => {
+    await sendChannelMessage({ body });
+  });
   const runSelectedChannelCommand = useStableCallback((body: string) => {
     void sendSelectedChannelCommand(body);
   });
@@ -1758,25 +1763,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onUploadFile={uploadInlineDocumentImage}
               onUploadImage={uploadInlineDocumentImage}
               onCommit={async (body, meta) => {
-                await commitInlineDocumentBlock({
+                const committedId = await commitInlineDocumentBlock({
                   body,
                   selections: meta.selections,
                   attachments: meta.attachments,
                 });
-                dismissTailDraft(channelId);
+                if (meta.reason !== "pause" && meta.reason !== "keepup") {
+                  dismissTailDraft(channelId);
+                }
+                return committedId;
               }}
-              onSplitAfter={async (body, meta) => {
-                await commitInlineDocumentBlock({
-                  body,
-                  selections: meta.selections,
-                  attachments: meta.attachments,
-                });
-                composerDraftAtom.updateChannel(
-                  channelKey(channelId),
-                  (current) => patchDraft(editText(current, ""), { invocationDraft: undefined }),
-                  { persist: "immediate" },
-                );
-                openTailDraft({ channelId, initialBody: "", initialDirty: false });
+              onPromotedToBlock={(blockId, handoff) => {
+                dismissTailDraft(channelId);
+                if (handoff.hadFocus) {
+                  timelineEditBridgeRef.current?.openBlockEdit(
+                    blockId,
+                    { kind: "offset", offset: handoff.caretOffset },
+                    handoff.unsyncedBody,
+                  );
+                }
               }}
               onCancel={() => {
                 if (inlinePopover && !composerDraftAtom.read(channelKey(channelId)).text.trim()) {
@@ -1815,7 +1820,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     inlineMentionCandidates,
     inlinePopover,
     liveBlockCompletionContext,
-    openTailDraft,
     selectedChannelId,
     showTailSlot,
     tailDraftKey,

@@ -10,8 +10,8 @@ import type {
   SerializedSpace,
   SerializedWorkspace,
 } from "@xmatrix/protocol";
-import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import { ArrowUp, ImagePlus, Paperclip, X } from "lucide-react";
+import { markdownToPageDoc, pageSchema } from "@xmatrix/protocol/page-document";
+import { ImagePlus, Paperclip, X } from "lucide-react";
 import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -29,7 +29,6 @@ import {
   yUndoPlugin,
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
-import { actionClass } from "@/components/ui/action-tone";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
@@ -82,9 +81,11 @@ import {
   detectActiveMentionQuery,
   editableMarkdownOf,
   filterMentionCandidates,
+  isIncompleteLiveTrigger,
   LIVE_BLOCK_AUTOCOMMIT_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
+  LIVE_BLOCK_KEEPUP_MS,
   markdownCursorOffsetsOf,
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
@@ -119,16 +120,23 @@ export interface LiveBlockCompletionContext {
 export type LiveBlockCaretTarget =
   | { readonly kind: "coords"; readonly left: number; readonly top: number }
   | { readonly kind: "edge"; readonly edge: "top" | "bottom"; readonly goalX: number }
+  | { readonly kind: "offset"; readonly offset: number }
   | { readonly kind: "start" }
   | { readonly kind: "end" };
 
 export interface LiveBlockCommitMeta {
-  readonly reason: "pause" | "blur" | "shortcut" | "split" | "navigate";
+  readonly reason: "pause" | "keepup" | "blur" | "shortcut" | "navigate";
   readonly notifyAgents: boolean;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
   /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
   readonly crdtFlushed?: boolean;
+}
+
+export interface LiveBlockPromotionHandoff {
+  readonly caretOffset: number;
+  readonly unsyncedBody?: string;
+  readonly hadFocus: boolean;
 }
 
 export interface LiveBlockCrdtSessionConfig {
@@ -169,13 +177,16 @@ export interface LiveBlockEditorProps {
   readonly onUploadFile?: (file: File) => Promise<ChannelAttachment | null>;
   readonly onBodyChange?: (body: string) => void;
   readonly onInvocationDraftChange?: (draft: ComposerInvocationDraft | undefined) => void;
-  readonly onCommit: (body: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
+  readonly onCommit: (body: string, meta: LiveBlockCommitMeta) => void | string | null | Promise<void | string | null>;
+  /**
+   * Called after an in-place real-time `pause`/`keepup` commit in `insert` mode
+   * materializes a committed block ID so the parent can hand focus over to that
+   * live block (CRDT edit mode) with zero cursor jump or lost keystrokes.
+   */
+  readonly onPromotedToBlock?: (blockId: string, handoff: LiveBlockPromotionHandoff) => void;
   readonly onCancel: () => void;
-  readonly onSplitAfter?: (currentBody: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
   readonly onMergeWithPrevious?: (currentBody: string) => boolean;
   readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;
-  /** Optional whisper-quiet inline action bar in `insert` mode (attach + send). Defaults to true. */
-  readonly showInlineActions?: boolean;
   readonly className?: string;
 }
 
@@ -254,6 +265,10 @@ function resolveInitialSelection(view: EditorView, target?: LiveBlockCaretTarget
   const doc = view.state.doc;
   if (!target || target.kind === "end") return Selection.atEnd(doc);
   if (target.kind === "start") return Selection.atStart(doc);
+  if (target.kind === "offset") {
+    const pos = proseMirrorPosOfMarkdownOffset(doc, target.offset);
+    return TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)));
+  }
   if (target.kind === "coords") {
     const found = view.posAtCoords({ left: target.left, top: target.top });
     if (found) return TextSelection.near(doc.resolve(found.pos));
@@ -307,7 +322,7 @@ function isInsideCompletionSurface(node: Node | null): boolean {
   if (!(node instanceof Element)) return false;
   return Boolean(
     node.closest(
-      ".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [data-live-block-completion-popover], [data-testid='live-block-mention-menu'], [role='listbox'], [role='menu']",
+      ".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [data-live-block-completion-popover], [data-testid='live-block-mention-menu'], [data-testid='message-selection-menu'], [role='listbox'], [role='menu']",
     ),
   );
 }
@@ -410,12 +425,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   authUserRef.current = user;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const composingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
-  const commitNowRef = useRef<() => void>(() => {});
+  const uploadingCountRef = useRef(0);
   const [portals] = useState(() => new PortalRegistry());
   const portalEntries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
   const [picks, setPicks] = useState<ComposerInvocationDraft | undefined>(() => props.initialInvocationDraft);
@@ -627,7 +642,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let composing = false;
     let dismissed = false;
     let committing = false;
+    let committedOnce = false;
     let autoCommitTimer: number | null = null;
+    let keepUpTimer: number | null = null;
     let broadcastTimer: number | null = null;
     let keepaliveTimer: number | null = null;
     let lastBroadcastAt = 0;
@@ -653,6 +670,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (autoCommitTimer !== null) {
         window.clearTimeout(autoCommitTimer);
         autoCommitTimer = null;
+      }
+      if (keepUpTimer !== null) {
+        window.clearTimeout(keepUpTimer);
+        keepUpTimer = null;
       }
       if (broadcastTimer !== null) {
         window.clearTimeout(broadcastTimer);
@@ -708,9 +729,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean): boolean => {
       if (dismissed || committing) return false;
+      if (propsRef.current.mode === "insert" && committedOnce) {
+        if (closeAfter) {
+          dismissed = true;
+          clearTimers();
+          emitDraft(false, true);
+          propsRef.current.onCancel();
+        }
+        return false;
+      }
       if (autoCommitTimer !== null) {
         window.clearTimeout(autoCommitTimer);
         autoCommitTimer = null;
+      }
+      if (keepUpTimer !== null) {
+        window.clearTimeout(keepUpTimer);
+        keepUpTimer = null;
       }
       const md = currentMarkdown();
       const attachments = attachedFilesRef.current;
@@ -745,7 +779,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           return false;
         }
-        const sent = crdtSession!.flush({ notifyAgents: true, reason });
+        const flushReason = reason === "keepup" ? "pause" : reason;
+        const sent = crdtSession!.flush({ notifyAgents: true, reason: flushReason });
         if (sent) {
           baselineMarkdown = md;
           hasUserDocChange = false;
@@ -767,6 +802,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       baselineMarkdown = md;
       hasUserDocChange = false;
       committing = true;
+      if (propsRef.current.mode === "insert") committedOnce = true;
       setCommitError(null);
       if (closeAfter) {
         dismissed = true;
@@ -776,10 +812,34 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const { body, meta } = buildCommitPayload(md, reason, attachments);
       if (attachments.length > 0) setAttachedFiles([]);
       void Promise.resolve(propsRef.current.onCommit(body, meta))
+        .then((committedId) => {
+          if (propsRef.current.mode === "insert" && !closeAfter && !dismissed) {
+            if (typeof committedId === "string" && committedId && !view.isDestroyed && propsRef.current.onPromotedToBlock) {
+              const latestMd = currentMarkdown();
+              const { from, to, head } = view.state.selection;
+              const { caretOffset } = markdownCursorOffsetsOf(view.state.doc, from, to, head);
+              const hadFocus = view.hasFocus();
+              dismissed = true;
+              clearTimers();
+              emitDraft(false, true);
+              propsRef.current.onPromotedToBlock(committedId, {
+                caretOffset,
+                ...(latestMd !== body ? { unsyncedBody: latestMd } : {}),
+                hadFocus,
+              });
+            } else {
+              dismissed = true;
+              clearTimers();
+              emitDraft(false, true);
+              propsRef.current.onCancel();
+            }
+          }
+        })
         .catch((error: unknown) => {
           baselineMarkdown = prevBaseline;
           hasUserDocChange = prevDirty || true;
           dismissed = false;
+          if (propsRef.current.mode === "insert") committedOnce = false;
           if (attachments.length > 0) setAttachedFiles([...attachments]);
           setCommitError(userErrorMessage(error, "That didn't work"));
           if (!view.isDestroyed) {
@@ -792,26 +852,39 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         });
       return true;
     };
-    commitNowRef.current = () => {
-      commitIfDirty("shortcut", true);
-    };
+
+    const canAutoCommitNow = (): boolean => (
+      !dismissed &&
+      !committing &&
+      !composing &&
+      !view.composing &&
+      !isAnyCompletionOpen() &&
+      uploadingCountRef.current === 0 &&
+      !isIncompleteLiveTrigger(currentMarkdown())
+    );
 
     const scheduleAutoCommit = () => {
       if (autoCommitTimer !== null) {
         window.clearTimeout(autoCommitTimer);
         autoCommitTimer = null;
       }
-      // New drafts (`mode="insert"`) never auto-send on a typing pause unless explicitly configured.
-      if (propsRef.current.mode === "insert" && propsRef.current.autoCommitMs === undefined) return;
-      if (dismissed || committing || composing || view.composing || isAnyCompletionOpen()) return;
+      if (!canAutoCommitNow()) return;
       if (!hasUserDocChange && attachedFilesRef.current.length === 0) return;
       const delay = propsRef.current.autoCommitMs ?? LIVE_BLOCK_AUTOCOMMIT_MS;
       autoCommitTimer = window.setTimeout(() => {
         autoCommitTimer = null;
-        if (dismissed || committing || composing || view.composing || isAnyCompletionOpen()) return;
-        const shouldClose = propsRef.current.mode === "insert";
-        commitIfDirty("pause", shouldClose);
+        if (!canAutoCommitNow()) return;
+        const closeAfter = propsRef.current.mode === "insert" && !propsRef.current.onPromotedToBlock;
+        commitIfDirty("pause", closeAfter);
       }, delay);
+      if (keepUpTimer === null) {
+        keepUpTimer = window.setTimeout(() => {
+          keepUpTimer = null;
+          if (!canAutoCommitNow()) return;
+          const closeAfter = propsRef.current.mode === "insert" && !propsRef.current.onPromotedToBlock;
+          commitIfDirty("keepup", closeAfter);
+        }, Math.max(delay, LIVE_BLOCK_KEEPUP_MS));
+      }
     };
     resumeAutoCommitRef.current = scheduleAutoCommit;
 
@@ -819,6 +892,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const uploader = propsRef.current.onUploadFile ?? propsRef.current.onUploadImage;
       if (!uploader || files.length === 0) return;
       setCommitError(null);
+      uploadingCountRef.current += files.length;
       setUploadingCount((count) => count + files.length);
       void Promise.allSettled(files.map((file) => uploader(file))).then((settled) => {
         const valid: ChannelAttachment[] = [];
@@ -833,6 +907,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             firstError = `Couldn't upload ${files[i]?.name || "file"}`;
           }
         }
+        uploadingCountRef.current = Math.max(0, uploadingCountRef.current - files.length);
         setUploadingCount((count) => Math.max(0, count - files.length));
         if (firstError && !dismissed) setCommitError(firstError);
         if (valid.length === 0 || dismissed) return;
@@ -886,9 +961,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       view.dispatch(tr);
       return true;
     };
-    commitNowRef.current = () => {
-      commitIfDirty("shortcut", true);
-    };
 
     const handleEnter = (): boolean => {
       if (mentionOpenRef.current) {
@@ -898,37 +970,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return true;
         }
       }
-      const { state } = view;
-      const { $from, empty } = state.selection;
-      // Double-Enter on an empty trailing paragraph at the end of a non-empty block splits into a new block right below.
-      if (
-        empty &&
-        propsRef.current.onSplitAfter &&
-        $from.parent.type === pageSchema.nodes.paragraph &&
-        $from.parent.content.size === 0 &&
-        state.doc.childCount > 1 &&
-        $from.after(1) === state.doc.content.size
-      ) {
-        const trimmedDoc = state.doc.cut(0, $from.before(1));
-        const trimmedMarkdown = pageDocToMarkdown(trimmedDoc).replace(/\n+$/u, "");
-        if (trimmedMarkdown.trim().length > 0) {
-          const attachments = attachedFilesRef.current;
-          let crdtFlushed = false;
-          if (isCrdtActive() && attachments.length === 0) {
-            view.dispatch(state.tr.delete($from.before(1), state.doc.content.size));
-            crdtFlushed = crdtSession!.flush({ notifyAgents: true, reason: "split" });
-            if (crdtFlushed) flushedBeforeDestroy = true;
-          }
-          const { body, meta } = buildCommitPayload(trimmedMarkdown, "split", attachments);
-          dismissed = true;
-          clearTimers();
-          emitDraft(false, true);
-          if (attachments.length > 0) setAttachedFiles([]);
-          void propsRef.current.onSplitAfter(body, crdtFlushed ? { ...meta, crdtFlushed: true } : meta);
-          return true;
-        }
-      }
-      return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(state, view.dispatch, view);
+      return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(view.state, view.dispatch, view);
     };
 
     const handleBackspace = (): boolean => {
@@ -946,9 +988,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       clearTimers();
       emitDraft(false, true);
       return true;
-    };
-    commitNowRef.current = () => {
-      commitIfDirty("shortcut", true);
     };
 
     const handleVerticalNav = (direction: "up" | "down"): boolean => {
@@ -969,9 +1008,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       clearTimers();
       emitDraft(false, true);
       return true;
-    };
-    commitNowRef.current = () => {
-      commitIfDirty("shortcut", true);
     };
 
     let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; set: DecorationSet } | null = null;
@@ -1263,17 +1299,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             ) {
               return;
             }
-            if (propsRef.current.mode === "insert") {
-              // Keep non-empty new drafts open across focus shifts (e.g. clicking the right rail);
-              // dismiss empty insert slots cleanly so blank paper returns at rest.
-              if (currentMarkdown().trim().length === 0 && attachedFilesRef.current.length === 0) {
-                dismissed = true;
-                clearTimers();
-                emitDraft(false, true);
-                propsRef.current.onCancel?.();
-              }
-              return;
-            }
+            if (uploadingCountRef.current > 0) return;
             commitIfDirty("blur", true);
           }, 0);
           return false;
@@ -1671,45 +1697,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           {commitError}
         </div>
       )}
-      {props.showInlineActions !== false && (props.mode === "insert" || Boolean(props.onUploadFile || props.onUploadImage)) && (
-        <div className="relative mt-2 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <div className="flex items-center gap-1">
-            {(props.onUploadFile || props.onUploadImage) && (
-              <button
-                type="button"
-                aria-label="Attach files"
-                aria-expanded={attachMenuOpen ? true : undefined}
-                title="Attach photo, video, or file"
-                data-testid="live-block-attach-button"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={handleAttachButtonClick}
-                className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/85 transition-colors hover:bg-muted hover:text-foreground"
-              >
-                <ImagePlus className="size-4" aria-hidden="true" />
-                <span>Photo / Video</span>
-              </button>
-            )}
-          </div>
-          {((props.mode === "insert" && (!isEmptyDoc || attachedFiles.length > 0))
-            || (props.mode === "edit" && attachedFiles.length > 0)) && (
-            <button
-              type="button"
-              aria-label={props.mode === "edit" ? "Save" : "Send"}
-              data-testid="live-block-send-button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => commitNowRef.current()}
-              className={actionClass({ variant: "primary", size: "sm" }, "rounded-full")}
-            >
-              {props.mode === "edit" ? (
-                <span>Save</span>
-              ) : (
-                <>
-                  <span className="hidden sm:inline">⌘↵</span>
-                  <ArrowUp className="size-3.5" aria-hidden="true" />
-                </>
-              )}
-            </button>
-          )}
+      {(props.onUploadFile || props.onUploadImage) && (
+        <div className="relative mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+          <button
+            type="button"
+            aria-label="Attach files"
+            aria-expanded={attachMenuOpen ? true : undefined}
+            title="Attach photo, video, or file"
+            data-testid="live-block-attach-button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={handleAttachButtonClick}
+            className="inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/85 transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <ImagePlus className="size-4" aria-hidden="true" />
+            <span>Photo / Video</span>
+          </button>
           {attachMenuOpen && (
             <div className="absolute left-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-2rem)]">
               <PaperPopover className="overflow-hidden">

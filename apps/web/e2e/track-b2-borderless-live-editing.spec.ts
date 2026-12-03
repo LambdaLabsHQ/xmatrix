@@ -27,7 +27,7 @@ type TrackB2Frame = HumanSocketFrame & {
 test.describe("Track B2 desktop borderless live editing", () => {
   test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1280 } });
 
-  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after 1.5s pause with notifyAgents, splits into insert block via double-Enter with zero gap dividers, and renders remote live drafts", async ({ page }) => {
+  test("clicks Agent block with 0px jump, streams live_block_draft_v1, auto-commits after pause with notifyAgents, keeps Enter as normal newline (no double-Enter split), auto-commits inline insert without Send button, and renders remote live drafts", async ({ page }) => {
     const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
     const agent = space.agents[0]!.instances[0]!;
     const sent: TrackB2Frame[] = [];
@@ -190,26 +190,35 @@ test.describe("Track B2 desktop borderless live editing", () => {
       await page.screenshot({ path: `${process.env.TRACK_B2_SCREENSHOT_DIR}/track-b2-desktop-1280.png` });
     }
 
-    // 5. Zero Notion-style `+ ────` gap divider triggers between blocks; double-Enter at the end of the Agent block
-    //    splits into a borderless insert editor, supports `@` mention menu, and commits via `⌘/Ctrl+Enter` with `afterMessageId`.
+    // 5. Zero Notion-style `+ ────` gap divider triggers and zero double-Enter split: pressing Enter twice
+    //    stays a normal document paragraph break inside the live editor (never spawns an insert block).
     await expect(page.locator("[data-block-gap-after]")).toHaveCount(0);
     await expect(liveEditor).toBeVisible();
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
     await page.keyboard.press("Enter");
+    await expect(page.locator('[data-live-block-editor="insert"]')).toHaveCount(0);
+    await expect(liveEditor).toBeVisible();
+
+    // 6. Returning to view mode and opening an inline block via right-click `Write here` shows zero Send button
+    //    and auto-commits automatically after a brief pause (no double-Enter or ⌘↵ required).
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-message-body='b2-agent-block']")).toBeVisible();
+    await page.locator("[data-message-body='b2-agent-block']").click({ button: "right" });
+    await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
     const insertEditor = page.locator('[data-live-block-editor="insert"]');
     await expect(insertEditor).toBeVisible();
-    await page.keyboard.type("在块间隙直插新段 @");
+    await expect(page.getByTestId("live-block-send-button")).toHaveCount(0);
+    await page.keyboard.type("在块下直插新段 @");
     await expect(page.getByTestId("live-block-mention-menu")).toBeVisible();
     await page.keyboard.press("Enter");
-    await page.keyboard.press("ControlOrMeta+Enter");
 
     await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-post-gap-insert")).length, {
       timeout: 5_000,
     }).toBeGreaterThanOrEqual(1);
     const postBody = (await fixtureRequestBodies(page, "track-b2-post-gap-insert"))[0] as Record<string, unknown>;
-    expect(postBody.afterMessageId).toBe("b2-agent-block");
-    expect(String(postBody.body)).toContain("在块间隙直插新段 @");
+    expect(postBody.underMessageId).toBe("b2-agent-block");
+    expect(String(postBody.body)).toContain("在块下直插新段 @");
   });
 
   test("click-in/blur with non-canonical Markdown sends zero PATCH, boundary ArrowUp/ArrowDown/Backspace never zombies editor, and own-block Backspace merges without duplicate or stale overwrite", async ({ page }) => {

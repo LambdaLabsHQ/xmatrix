@@ -38,7 +38,7 @@ export interface InlineBlockCommitInput {
 
 export type DocumentComposeContextValue = Readonly<{
   completion?: LiveBlockCompletionContext;
-  commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<void>;
+  commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<string | null | void>;
   uploadInlineImage?: (file: File) => Promise<ChannelAttachment | null>;
   mentionCandidates?: readonly InlineMentionCandidate[];
 }>;
