@@ -3,8 +3,14 @@ import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
   messagePublicationEvidence,
+  selectionLaunchConditions,
+  summonMentions,
   type CommandResultInterrupt,
 } from "@xmatrix/protocol";
+import {
+  dispatchRegistrationLaunchAnyway,
+  dispatchRegistrationLaunchesAfterMessage,
+} from "./registration-launch-dispatch";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   hasBroadcastMention,
@@ -202,17 +208,48 @@ function editAllowsIdlestLiveFallback(edited: Record<string, unknown>): boolean 
 }
 
 /**
+ * Returns operational new-instance summon phrases (`@harness`, `@auto`,
+ * `@harness machine:...`, etc.) that were newly added by an edit from
+ * `previousBody` to `nextBody`.
+ */
+export function addedSummonTexts(previousBody: string, nextBody: string): string[] {
+  const previousCounts = new Map<string, number>();
+  for (const mention of summonMentions(previousBody)) {
+    const full = previousBody.slice(mention.start, selectionLaunchConditions(previousBody, mention).end).trim();
+    if (!full) continue;
+    const key = full.toLowerCase();
+    previousCounts.set(key, (previousCounts.get(key) ?? 0) + 1);
+  }
+  const added: string[] = [];
+  for (const mention of summonMentions(nextBody)) {
+    const full = nextBody.slice(mention.start, selectionLaunchConditions(nextBody, mention).end).trim();
+    if (!full) continue;
+    const key = full.toLowerCase();
+    const prev = previousCounts.get(key) ?? 0;
+    if (prev > 0) {
+      previousCounts.set(key, prev - 1);
+    } else {
+      added.push(full);
+    }
+  }
+  return added;
+}
+
+/**
  * Selects which live Agent Instances (if any) should wake on a Human's explicit
  * pause-to-commit edit (`notifyAgents: true`):
  * 1. Operational `@all` broadcast wakes every live Instance;
  * 2. Any live Instance explicitly addressed via operational `@mention` in the edited body
  *    (if an offline or unknown `@name:N` is explicitly addressed instead, return `[]` rather than waking another peer);
- * 3. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
- * 4. Else, if the edited block was authored by a Human, wake the single idlest live Instance.
+ * 3. If the edit newly summons a new Instance (`@harness` / `@auto` / launch condition),
+ *    return `[]` so the edit launches that new Instance instead of waking an unrelated peer;
+ * 4. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
+ * 5. Else, if the edited block was authored by a Human, wake the single idlest live Instance.
  */
 export function selectEditNotifyInstanceIds(
   edited: Record<string, unknown>,
   instanceRecords: readonly EditNotifyInstanceCandidate[],
+  options?: { hasNewInstanceSummon?: boolean },
 ): string[] {
   const live = instanceRecords.filter(
     (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
@@ -228,6 +265,9 @@ export function selectEditNotifyInstanceIds(
   const mentioned = live.filter(matchesBody).map((record) => record.id);
   if (mentioned.length > 0) return Array.from(new Set(mentioned));
   if (hasExactInstanceMention(body) || instanceRecords.some((record) => !live.includes(record) && matchesBody(record))) {
+    return [];
+  }
+  if (options?.hasNewInstanceSummon) {
     return [];
   }
   const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
@@ -262,9 +302,10 @@ async function resolveEditNotifyInstanceIds(
   channelId: string,
   edited: Record<string, unknown>,
   scope: Parameters<typeof postgresMessageLiveAgentPresence>[2],
+  options?: { hasNewInstanceSummon?: boolean },
 ): Promise<string[]> {
   const presence = await postgresMessageLiveAgentPresence(env, channelId, scope).catch(() => undefined);
-  return presence ? selectEditNotifyInstanceIds(edited, presence.instanceRecords) : [];
+  return presence ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, options) : [];
 }
 
 async function maybeFanoutEditedChannelBlock(
@@ -302,22 +343,69 @@ export async function channelMessageCommand(
       ? { ...input, sealedAttachments: await sealAttachments(env, channelId, input) }
       : input;
     const result = await postgresMessageMutation(env, family, command, scope);
-    const { tombstoneMessage, editedMessage, fanoutSpaceId, ...receipt } = result;
+    const { tombstoneMessage, editedMessage, fanoutSpaceId, previousBody, ...receipt } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
       // Every edit reaches both the people reading the Channel and its live
       // Agent Instances as a non-interrupting block diff by default. When a
       // Human explicitly commits with `notifyAgents: true` (pause-to-handoff),
-      // wake only explicitly @mentioned live Instances or the edited Agent block's
-      // live author — never broadcasting wake to unrelated peers.
+      // wake explicitly @mentioned live Instances, launch newly summoned
+      // Instances (`@harness` / `@auto` / launch conditions), or wake the
+      // edited Agent block's live author / idlest live Instance.
       const edited = editedMessage as Record<string, unknown>;
+      const principal = input.principal && typeof input.principal === "object" && !Array.isArray(input.principal)
+        ? input.principal as { kind?: unknown; id?: unknown }
+        : undefined;
+      const actorUserId = principal?.kind === "user" && typeof principal.id === "string" ? principal.id : undefined;
+      const editedBody = typeof edited.body === "string" ? edited.body : "";
+      const prevBody = typeof previousBody === "string" ? previousBody : "";
+      const newSummons = input.notifyAgents === true && actorUserId
+        ? addedSummonTexts(prevBody, editedBody)
+        : [];
+      const hasNewInstanceSummon = newSummons.length > 0 || Boolean(input.notifyAgents === true && actorUserId && input.invocationSelections !== undefined);
       const wakeTargetIds = input.notifyAgents === true
-        ? await resolveEditNotifyInstanceIds(env, channelId, edited, scope)
+        ? await resolveEditNotifyInstanceIds(env, channelId, edited, scope, { hasNewInstanceSummon })
         : [];
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [edited], "Message edit", scope, wakeTargetIds,
-        input.notifyAgents === true && editAllowsIdlestLiveFallback(edited),
+        input.notifyAgents === true && !hasNewInstanceSummon && editAllowsIdlestLiveFallback(edited),
       );
+      if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
+        const hadPriorSummons = summonMentions(prevBody).length > 0;
+        if (!hadPriorSummons) {
+          await dispatchRegistrationLaunchesAfterMessage({
+            env,
+            channelId,
+            messageId: edited.messageId,
+            body: editedBody,
+            actorUserId,
+          }).catch((error: unknown) => {
+            console.warn("Edit message agent launch dispatch failed", {
+              channelId,
+              messageId: edited.messageId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        } else {
+          for (const sourceMention of newSummons) {
+            await dispatchRegistrationLaunchAnyway({
+              env,
+              channelId,
+              messageId: edited.messageId,
+              body: editedBody,
+              actorUserId,
+              sourceMention,
+            }).catch((error: unknown) => {
+              console.warn("Edit message incremental agent launch failed", {
+                channelId,
+                messageId: edited.messageId,
+                sourceMention,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+          }
+        }
+      }
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
       if (
         input.skipYjsSync !== true &&
@@ -819,7 +907,7 @@ function collectDeliveryAgentResponse(
   }
 }
 
-async function deliverChannelMessage(
+export async function deliverChannelMessage(
   env: Env,
   payload: Omit<Record<string, unknown>, "recipientUserIds">,
   routing: LiveRouting,

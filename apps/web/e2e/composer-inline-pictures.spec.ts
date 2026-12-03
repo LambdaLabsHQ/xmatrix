@@ -114,3 +114,27 @@ test("attachment examples in literal Markdown remain text through editing and se
   const [sent] = await fixtureRequestBodies(page, "picture-send") as { attachments?: unknown[] }[];
   expect(sent!.attachments ?? []).toEqual([]);
 });
+
+test("pasting a clipboard image via DataTransfer.items (with empty files) uploads, previews, and sends in LiveBlockEditor", async ({ page }) => {
+  const composer = await openComposer(page);
+  await composer.click();
+  await composer.evaluate((el, b64) => {
+    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const file = new File([bytes], "clipboard-shot.png", { type: "image/png" });
+    const clipboardData = {
+      files: [],
+      items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      getData: () => "",
+    };
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: clipboardData });
+    el.dispatchEvent(event);
+  }, RED);
+  await expect(page.getByTestId("live-block-attachments")).toContainText("clipboard-shot.png");
+  await expect(page.getByTestId("live-block-attachments").locator("img")).toHaveCount(1);
+  await page.getByTestId("live-block-send-button").click();
+  await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
+    body: expect.stringContaining("![clipboard-shot.png](attachment:"),
+    attachments: [expect.objectContaining({ name: "clipboard-shot.png" })],
+  })]);
+});

@@ -79,6 +79,8 @@ export interface PageHead {
 export interface PageCommitInput {
   baseRevision: number;
   body: string;
+  /** Committed markdown prior to this edit, for diffing newly added `@` mentions and changes. */
+  previousBody?: string;
   conversationIds: string[];
   coAuthors: Array<{ kind: "user" | "agent"; id: string; label: string; ownerUserId?: string }>;
   blockIds: string[];
@@ -903,6 +905,7 @@ export class PageSession {
     }
     const input = (base: PageHead, body: string): PageCommitInput => ({
       baseRevision: base.revision, body,
+      previousBody: base.body,
       conversationIds: [...new Set(editors.map((e) => e.conversationId).filter((id): id is string => !!id))],
       coAuthors: editors.filter((e) => principalKey(e) !== principalKey(author)).map((e) => ({
         kind: e.kind, id: e.id, label: e.label, ...(e.ownerUserId ? { ownerUserId: e.ownerUserId } : {}),
@@ -1148,6 +1151,7 @@ export class PageSession {
       // The repository commits the edit first; that is where it is authorized.
       // Only a committed edit reaches the live text.
       const result = await this.ports.commit(principal, { baseRevision: this.base.revision, body: target,
+        previousBody: current,
         conversationIds: input.conversationIds, coAuthors: [],
         blockIds: pageChangedBlocks(current, target).filter((id) => id),
         ...(pageFactsKey(current) !== pageFactsKey(target) ? { factsChanged: true } : {}) });

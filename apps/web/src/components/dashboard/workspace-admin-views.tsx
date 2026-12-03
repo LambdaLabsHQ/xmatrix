@@ -642,12 +642,31 @@ export async function reactToChannelMessage(
   return requireMessageResponse(res);
 }
 
+export async function attachChannelMessageAttachments(
+  token: string,
+  channelId: string,
+  messageId: string,
+  attachments: readonly unknown[],
+): Promise<void> {
+  if (attachments.length === 0) return;
+  const res = await xmatrixRawResponse(`${WEB_PROXY_ROUTES.channel_message(channelId, messageId)}/attachments`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ attachments }),
+    cache: "no-store",
+  });
+  if (!res.ok) throw await errorFromResponse(res);
+}
+
 export async function updateChannelMessage(
   token: string,
   channelId: string,
   messageId: string,
   body: string,
-  options?: { notifyAgents?: boolean },
+  options?: { notifyAgents?: boolean; invocationSelections?: unknown },
 ): Promise<ChannelMessage> {
   const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message(channelId, messageId), {
     method: "PATCH",
@@ -658,6 +677,7 @@ export async function updateChannelMessage(
     body: JSON.stringify({
       body,
       ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
+      ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
     }),
     cache: "no-store",
   });
