@@ -188,6 +188,9 @@ pub struct HarnessLogin {
     pub rejected_regex: Option<String>,
     #[serde(default)]
     pub status: Option<LoginStatus>,
+    /// Official non-interactive sign-out command. Absent means no verified CLI sign-out.
+    #[serde(default)]
+    pub logout: Option<HarnessCommand>,
     /// Run the sign-in in a pseudo-terminal: its prompt refuses to read from
     /// a pipe.
     #[serde(default)]
@@ -251,6 +254,11 @@ mod tests {
                 {
                     assert!(!command.command.is_empty(), "{}", preset.id);
                 }
+            }
+            if let Some(logout) = management.login.as_ref().and_then(|login| login.logout.as_ref())
+            {
+                assert!(!logout.command.is_empty(), "{}", preset.id);
+                assert!(!logout.args.is_empty(), "{}", preset.id);
             }
             if management.auto_update.behavior == AutoUpdateBehavior::Unsupported {
                 assert!(management.install.current().is_none(), "{}", preset.id);

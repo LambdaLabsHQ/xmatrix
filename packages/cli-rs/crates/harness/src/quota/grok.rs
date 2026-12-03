@@ -23,6 +23,13 @@ static GROK_BILLING: ProviderUsageCache =
 static GROK_BILLING_BY_HOME: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
 
+/// Drop cached Grok billing readings so a newly signed-in (or signed-out)
+/// account never inherits the previous one.
+pub(crate) fn invalidate_grok_quota_cache() {
+    GROK_BILLING.clear();
+    GROK_BILLING_BY_HOME.clear();
+}
+
 /// Credentials the in-instance reader uses: the CLI's explicit token, else the
 /// default `~/.grok/auth.json`.
 fn grok_build_oauth_credentials() -> Option<(String, Option<String>)> {

@@ -138,7 +138,7 @@ test("a remote sign-in carries a pasted code only on login_finish and answers wi
   const requestId = "harness:00000000-0000-4000-8000-000000000000";
   assert.deepEqual(parseHarnessActionRequest({ requestId, presetId: "claude", action: "login_finish", code: "abc#def" }),
     { requestId, presetId: "claude", action: "login_finish", code: "abc#def" });
-  for (const patch of [{ action: "login_start", code: "abc" }, { action: "update", code: "abc" },
+  for (const patch of [{ action: "login_start", code: "abc" }, { action: "logout", code: "abc" }, { action: "update", code: "abc" },
     { action: "login_finish", code: "" }, { action: "login_finish", code: "a\nb" },
     { action: "login_finish", code: "x".repeat(2049) }]) {
     assert.throws(() => parseHarnessActionRequest({ requestId, presetId: "claude", ...patch }), JSON.stringify(patch));
@@ -157,6 +157,11 @@ test("a remote sign-in carries a pasted code only on login_finish and answers wi
   // Progress belongs to sign-in actions only.
   assert.throws(() => parseHarnessActionResult({ presetId: "codex", action: "update", status: "succeeded",
     login: { state: "signed_in" } }, { requestId, presetId: "codex", action: "update" }));
+  assert.throws(() => parseHarnessActionResult({ presetId: "codex", action: "logout", status: "succeeded",
+    login: { state: "signed_in" } }, { requestId, presetId: "codex", action: "logout" }));
+  assert.equal(parseHarnessActionResult({ presetId: "codex", action: "logout", status: "succeeded", exitCode: 0,
+    item: { id: "codex", installed: true, version: "0.159.2", probeStatus: "ok", login: "signed_out" } },
+  { requestId, presetId: "codex", action: "logout" }).item.login, "signed_out");
   assert.equal(parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "signed_in" }] }).items[0].login,
     "signed_in");
   assert.equal(parseHarnessInventory({ ...inventory, items: [{ ...inventory.items[0], login: "yes" }] }), undefined);
@@ -188,11 +193,17 @@ test("sign-in is offered exactly for presets with an official headless sign-in",
   const signIn = AGENT_PRESETS.filter(preset => harnessActionAvailable(preset.management, "login_start")).map(preset => preset.id);
   assert.deepEqual(signIn.sort(), ["antigravity", "claude", "cline", "codex", "copilot", "cursor", "devin", "grok", "hermes",
     "jcode", "kilo", "kimi", "kiro", "omp", "opencode", "qoder"]);
+  const signOut = AGENT_PRESETS.filter(preset => harnessActionAvailable(preset.management, "logout")).map(preset => preset.id);
+  assert.deepEqual(signOut.sort(), ["claude", "codex", "cursor", "devin", "grok", "hermes", "kimi", "kiro"]);
   for (const preset of AGENT_PRESETS) {
     const login = preset.management.login;
     if (!login) continue;
     assert.ok(["device_code", "url_paste_code"].includes(login.flow), preset.id);
     assert.ok(preset.launcherNames.includes(login.start.command) || login.start.command === preset.runtime, preset.id);
+    if (login.logout) {
+      assert.ok(preset.launcherNames.includes(login.logout.command) || login.logout.command === preset.runtime, preset.id);
+      assert.ok(Array.isArray(login.logout.args) && login.logout.args.length > 0, preset.id);
+    }
     for (const pattern of [login.urlRegex, login.codeRegex, login.rejectedRegex, login.status?.signedInRegex, login.status?.accountRegex]) {
       if (pattern) assert.doesNotThrow(() => new RegExp(pattern.replace(/^\(\?[a-z]+\)/u, "")), `${preset.id}: ${pattern}`);
     }

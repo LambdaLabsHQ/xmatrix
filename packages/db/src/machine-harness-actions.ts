@@ -2,7 +2,7 @@ import { HARNESS_ACTION_SETTLE_MS, MACHINE_HARNESS_RELEASE_CAPABILITY, parseHarn
   parseHarnessInventory, type HarnessActionResult, type HarnessActionStatus } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { clearUngrantedRegistrationQuota, ungrantedHarnesses } from "./agent-registration-quota-probe.js";
+import { clearRegistrationQuotaForAccountChange, clearUngrantedRegistrationQuota, ungrantedHarnesses } from "./agent-registration-quota-probe.js";
 
 const ERROR_MAX = 256;
 
@@ -18,9 +18,16 @@ export async function recordHarnessActionInventory(tx: DatabaseTransaction, inpu
   ownerUserId: string; machineId: string; hostId: string; result: HarnessActionResult; at: string;
 }): Promise<{ quotaCleared: number }> {
   const { ownerUserId, machineId, result } = input;
+  const accountChanged = result.status === "succeeded" && (
+    result.action === "logout" ||
+    (result.action === "login_finish" && result.login?.state === "signed_in")
+  );
+  let quotaCleared = accountChanged
+    ? await clearRegistrationQuotaForAccountChange(tx, { ownerUserId, machineId, harnesses: [result.presetId] })
+    : 0;
   // A harness whose owner revoked (or never gave) the grant to read its
   // sign-in keeps no reading taken under one.
-  const quotaCleared = await clearUngrantedRegistrationQuota(tx, { ownerUserId, machineId,
+  quotaCleared += await clearUngrantedRegistrationQuota(tx, { ownerUserId, machineId,
     harnesses: ungrantedHarnesses(result.inventory?.items ?? (result.item ? [result.item] : [])) });
   await foldHarnessActionInventory(tx, input);
   return { quotaCleared };
