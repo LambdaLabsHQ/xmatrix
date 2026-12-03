@@ -132,6 +132,55 @@ test("an edit reaches a reader as an update with its new text, metadata and vers
   ]) assert.equal(parseChannelUpdateDelivery({ ...edit, ...extra }), null, JSON.stringify(extra));
 });
 
+test("live update delivery and focus history frames preserve contentAuthority and historyHeadSequence", async () => {
+  const editedAt = "2026-12-03T00:30:00.000Z";
+  const delivery = parseHumanChannelLiveDelivery(deliveryInput({
+    deliveryKind: "update",
+    entityVersion: 4,
+    editedAt,
+    body: "updated live block",
+    contentAuthority: { protocolVersion: 1, contentRevision: 19 },
+  }));
+  assert.deepEqual(delivery?.contentAuthority, { protocolVersion: 1, contentRevision: 19 });
+  const frame = humanChannelDeliveryFrame(delivery, "user-1");
+  assert.equal(frame.type, "channel_message_updated");
+  assert.deepEqual(frame.contentAuthority, { protocolVersion: 1, contentRevision: 19 });
+
+  const invalidDelivery = parseHumanChannelLiveDelivery(deliveryInput({
+    deliveryKind: "update",
+    entityVersion: 4,
+    editedAt,
+    body: "updated live block",
+    contentAuthority: { protocolVersion: 2, contentRevision: 19 },
+  }));
+  assert.equal(invalidDelivery?.contentAuthority, undefined);
+
+  const { PostgresHumanPort } = await import("../src/runtime-transport/postgres-human-port.ts");
+  const port = new PostgresHumanPort({
+    authenticate: async () => { throw new Error("unused"); },
+    readHistory: async () => ({
+      messages: [{
+        messageId: "m-1",
+        channelId: "channel-1",
+        sequence: 5,
+        body: "bottom block",
+        sentAt: "2026-12-03T00:00:00.000Z",
+        from: { kind: "user", label: "Daniel", userId: "user-1" },
+      }],
+      hasMore: true,
+      historyHeadSequence: 12,
+      contentAuthority: { protocolVersion: 1, contentRevision: 19 },
+    }),
+  });
+  const historyFrame = await port.focusChannel(
+    { user: { id: "user-1" } },
+    { channelId: "channel-1", historyLimit: 10, order: "position", requestId: "focus-1" },
+  );
+  assert.equal(historyFrame.type, "channel_history");
+  assert.equal(historyFrame.historyHeadSequence, 12);
+  assert.deepEqual(historyFrame.contentAuthority, { protocolVersion: 1, contentRevision: 19 });
+});
+
 test("presence for unshown conversations leaves as one digest per window, newest per Instance", async () => {
   const { HumanPresenceDigests } = await import("../src/runtime-transport/human-presence-digest.ts");
   const sent = [];

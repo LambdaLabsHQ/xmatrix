@@ -21,7 +21,6 @@ export interface ChannelHistoryReadContext {
   adoptIncrementalHistory: (channelId: string, messages: ChannelMessage[], markTailRead?: ((channelId: string) => void) | undefined) => void;
   applyChannelHistory: (channelId: string, messages: ChannelMessage[], nextHasOlderMessages: boolean) => void;
   beginHistoryTailRead: () => (channelId: string) => void;
-  clearChannelHistory: (channelId?: string | undefined) => void;
   enteredChannelIdRef: React.RefObject<string | null>;
   fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: { limit: number; before?: string | undefined; beforeSequence?: number | undefined; afterSequence?: number | undefined; senderKind?: "user" | "agent" | "app" | undefined; signal?: AbortSignal | undefined; }) => Promise<ChannelHistoryPage>;
   historyBook: HistoryBook;
@@ -58,7 +57,7 @@ export interface ChannelHistoryReadContext {
  */
 export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => void) | undefined {
   const {
-    adoptIncrementalHistory, applyChannelHistory, beginHistoryTailRead, clearChannelHistory, enteredChannelIdRef,
+    adoptIncrementalHistory, applyChannelHistory, beginHistoryTailRead, enteredChannelIdRef,
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
     historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, mobileListFixture, preloadChannelHistory, productTailCacheGapRef,
@@ -92,7 +91,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       return;
     }
     if (!selectedChannelKnown || selectedChannelCreating) {
-      clearChannelHistory(selectedChannelId);
+      // Never purge durable disk entries while a route channel is still resolving.
+      historyBook.delete(selectedChannelId);
+      tailContiguity.forget(selectedChannelId);
       setHistoryError(null);
       setLoadingHistory(false);
       return;

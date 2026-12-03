@@ -309,6 +309,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
   }, [historyBook, authenticatedUserId, historyPreloadKey, queryClient, token]);
 
+  const authoritativeHistoryHeadRef = useRef<Map<string, number>>(new Map());
+  const noteAuthoritativeHistoryHead = useCallback((channelId: string, headSequence: number | undefined) => {
+    if (typeof headSequence !== "number" || !Number.isSafeInteger(headSequence) || headSequence < 0) return;
+    const prev = authoritativeHistoryHeadRef.current.get(channelId) ?? 0;
+    if (headSequence > prev) authoritativeHistoryHeadRef.current.set(channelId, headSequence);
+  }, []);
+
   const fetchChannelHistoryQuery = useCallback(async (
     accessToken: string,
     channelId: string,
@@ -354,8 +361,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }), callerSignal);
     const page = data.pages[0];
     if (!page) throw new Error("Channel history query returned no page");
+    noteAuthoritativeHistoryHead(channelId, page.historyHeadSequence);
     return page;
-  }, [authenticatedUserId, historyPreloadKey, queryClient]);
+  }, [authenticatedUserId, historyPreloadKey, noteAuthoritativeHistoryHead, queryClient]);
 
   const timelineActiveRef = useRef(true);
 
@@ -699,9 +707,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (channelId === undefined) {
       historyBook.delete();
       tailContiguity.forget();
+      authoritativeHistoryHeadRef.current.clear();
     } else {
       historyBook.delete(channelId);
       tailContiguity.forget(channelId);
+      authoritativeHistoryHeadRef.current.delete(channelId);
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
@@ -1059,10 +1069,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => () => timelineBottomStickCleanupRef.current?.(), []);
 
   // History is user-scoped. Only wipe the in-memory timeline when the signed-in
-  // human changes — never on a same-user token refresh.
+  // human changes — never purge the durable disk tail cache here (user switches
+  // and logouts manage the disk partition explicitly).
   useEffect(() => {
-    clearChannelHistory();
-  }, [clearChannelHistory, user?.id]);
+    historyBook.delete();
+    tailContiguity.forget();
+    authoritativeHistoryHeadRef.current.clear();
+  }, [historyBook, tailContiguity, user?.id]);
 
   // Account-scoped draft hydration & isolation: switching accounts constructs a
   // brand-new DraftBook solely from the next account's storage slot.
@@ -1148,6 +1161,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     socketLive: relaySocketLive,
     historyTailContiguous,
     beginHistoryTailRead,
+    onWarmed: scheduleProductTailCachePersist,
   });
 
   useEffect(() => {
@@ -1240,8 +1254,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     outboundClientIdsByMessageIdRef, spacesRef, setView, setSelectedChannelId, setBrowserPath, forgetDeletedChannel,
     applyChannelHistory, recordHistoryTailBase, setHistoryError, setLoadingHistory, lastHumanHistoryResponseRef,
     setOutgoingMessages, broadcastOutgoingRemove, outgoingMessagesRef, outboundPreviewByClientIdRef,
-    nativeNotifiedMessageIdsRef, desktopBridgeRef, routeSpaceIdRef, markNativeMessageNotified,
-    queueChannelTimelineScroll, composerDraftAtom, requestedLiveChannelIdRef, relaySocketRef, tokenRef,
+    nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, desktopBridgeRef, routeSpaceIdRef, markNativeMessageNotified,
+    queueChannelTimelineScroll, composerDraftAtom, requestedLiveChannelIdRef, relaySocketRef, scheduleProductTailCachePersist, tokenRef,
     humanConnectionRef, relaySocketProbeRef,
   }), [
     historyBook,
@@ -1256,6 +1270,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     commitChannelHistory,
     mergeAndRememberChannelHistory,
     broadcastOutgoingRemove,
+    noteAuthoritativeHistoryHead,
     observeChannelReadSequence,
     queueChannelTimelineScroll,
     recordHistoryTailBase,
@@ -1267,6 +1282,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     queryClient,
     realtimeAgents,
     realtimeChannels,
+    scheduleProductTailCachePersist,
     setChannels,
     hasToken,
     user, markNativeMessageNotified, channelLive,
@@ -1515,7 +1531,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useLayoutEffect(() => startChannelHistoryRead({
     mobileListFixture, selectedChannelId, historyChannelIdRef, historyBook, setHistoryError, setLoadingHistory,
     token, enteredChannelIdRef, tailContiguity, selectedChannelKnown, selectedChannelCreating,
-    clearChannelHistory, selectedChannelIdRef, queueChannelTimelineScroll, lastHumanFocusRequestRef,
+    selectedChannelIdRef, queueChannelTimelineScroll, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, relaySocketLive, viewRef, productTailCacheGapRef, historyPreloadRef,
     historyPreloadKey, historyTailContiguous, beginHistoryTailRead, fetchChannelHistoryQuery,
     adoptIncrementalHistory, applyChannelHistory, productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
@@ -1526,7 +1542,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     applyChannelHistory,
     beginHistoryTailRead,
     queueChannelTimelineScroll,
-    clearChannelHistory,
     historyTailContiguous,
     productTailCacheHydrationTick,
     purgeProductTailCacheChannel,
@@ -1553,6 +1568,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const presentedHead = selectedChannelId && history.at(-1)?.channelId === selectedChannelId
     ? latestSequence(history)
     : 0;
+  const effectivePresentedHead = selectedChannelId && presentedHead > 0
+    ? Math.max(presentedHead, authoritativeHistoryHeadRef.current.get(selectedChannelId) ?? 0)
+    : 0;
   // The open conversation's list row previews the timeline's newest message
   // (presented-channel-tail.ts). Published before paint, so the row and the
   // timeline change in the same frame.
@@ -1568,7 +1586,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useSelectedChannelHeadCatchUp({
     channelId: token ? selectedChannelId : null,
     knownHead: selectedChannel?.historyHeadSequence,
-    presentedHead,
+    presentedHead: effectivePresentedHead,
     catchUp: async (channelId, afterSequence) => {
       const accessToken = token;
       const stillOpen = () => selectedChannelIdRef.current === channelId &&
