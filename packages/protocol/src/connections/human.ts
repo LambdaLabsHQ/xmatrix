@@ -355,6 +355,8 @@ export type HumanServerMessage =
       type: "channel_message_updated";
       channelId: string;
       message: ChannelMessage;
+      /** Authoritative channel content revision after this mutation, when known. */
+      contentAuthority?: { protocolVersion: number; contentRevision: number };
     }
   | import("../blocks.js").UnifiedBlockDiffFrame
   | {
@@ -363,6 +365,10 @@ export type HumanServerMessage =
       channelId: string;
       messages: ChannelMessage[];
       hasMore: boolean;
+      /** Authoritative channel content revision for this page, when known. */
+      contentAuthority?: { protocolVersion: number; contentRevision: number };
+      /** Channel head timeline sequence when this page was read, when known. */
+      historyHeadSequence?: number;
     };
 
 /** Strictly decode Authority-authored trace access invalidations on the Human socket. */
