@@ -138,13 +138,13 @@ test("a newcomer's join window is context, and a catch-up backlog is work", asyn
     .every((frame) => !("interruptRequested" in frame)));
 });
 
-test("catch-up steers like live delivery: an exact address interrupts, a targeted reply joins the turn, unmentioned Agent posts stay context", async () => {
+test("catch-up steers like live delivery: an exact address interrupts, unmentioned Agent posts join the turn, and workTarget=none stays context", async () => {
   const agent = (sequence, body, metadata) => ({ ...CORPUS[sequence - 1], body,
     ...(metadata ? { metadata } : {}),
     from: { kind: "agent", label: "codex", identityId: "agent-peer", agentName: "codex", userId: "user-2" } });
   const corpus = CORPUS.map((message) => message.sequence === 18 ? agent(18, "@builder:3 stop that")
-    : message.sequence === 19 ? agent(19, "replying to your block", { xmatrixWorkTargetInstanceId: "instance-steer" })
-      : message.sequence === 20 ? agent(20, "done on my side") : message);
+    : message.sequence === 19 ? agent(19, "done on my side", { xmatrixWorkTargetInstanceId: "all_live" })
+      : message.sequence === 20 ? agent(20, "@daniel check this", { xmatrixWorkTargetInstanceId: "none" }) : message);
   const runtime = { ...session("instance-steer"), principal: { ...session("instance-steer").principal, agentName: "builder" },
     run: { ...session("instance-steer").run, channelInstanceId: "3" } };
   const batch = await port(17, corpus).join(runtime, { type: "join_channel", channelId: CHANNEL_ID, historyLimit: 50 });

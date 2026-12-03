@@ -142,12 +142,12 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       mode: "resting", targetInstanceId: "ch-1:8",
     });
 
-    // 5. Reply to terminal ch-1:7 without @: Human wakes all live instances; Agent gets none.
+    // 5. Reply to terminal ch-1:7 without @: Human and Agent senders equally fall back to all_live when live peers exist.
     assert.deepEqual(await resolve({ body: "checking old block", senderKind: "user", replyToMessageId: "msg-term" }), {
       mode: "all_live", targetInstanceId: null,
     });
     assert.deepEqual(await resolve({ body: "checking old block", senderKind: "agent", senderInstanceId: "ch-1:2", replyToMessageId: "msg-term" }), {
-      mode: "none", targetInstanceId: null,
+      mode: "all_live", targetInstanceId: null,
     });
 
     // 6. All live busy: Human unmentioned still wakes all live instances.
@@ -176,12 +176,19 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       mode: "bypass",
     });
 
-    // 9. Agent unmentioned: zero wake; Agent replying to ch-1:1: wakes only ch-1:1.
+    // 9. Agent unmentioned & Agent replying to live ch-1:1: both wake all live peers equally (excluding self).
     assert.deepEqual(await resolve({ body: "my status update", senderKind: "agent", senderInstanceId: "ch-1:2" }), {
-      mode: "none", targetInstanceId: null,
+      mode: "all_live", targetInstanceId: null,
     });
     assert.deepEqual(await resolve({ body: "replying to A", senderKind: "agent", senderInstanceId: "ch-1:2", replyToMessageId: "msg-a" }), {
-      mode: "live", targetInstanceId: "ch-1:1",
+      mode: "all_live", targetInstanceId: null,
+    });
+
+    // 9b. Solo live Agent (ch-1:1 offline, only ch-1:2 live): ch-1:2 excludes itself and returns none (does not wake resting peers).
+    await f.run("UPDATE data.runs SET status = 'stopped' WHERE run_id = 'ch-1:1#1'");
+    await f.run("UPDATE data.instances SET status = 'offline' WHERE instance_id = 'ch-1:1'");
+    assert.deepEqual(await resolve({ body: "solo agent post", senderKind: "agent", senderInstanceId: "ch-1:2" }), {
+      mode: "none", targetInstanceId: null,
     });
 
     // 10. Only resting instances + one offline starting Run left: picks ONLY the most recently updated resting instance (ch-1:9),

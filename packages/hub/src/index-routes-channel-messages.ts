@@ -710,7 +710,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       body: body.body,
       actorSnapshot: moveActorSnapshot(mutation),
       ...(sourceExecutionId ? { sourceExecutionId } : {}),
-      ...(body.notifyAgents === true && principal.kind === "user" ? { notifyAgents: true } : {}),
+      ...(body.notifyAgents === true && (principal.kind === "user" || principal.kind === "agent")
+        ? { notifyAgents: true } : {}),
       ...(body.notifyAgents === true && principal.kind === "user" && body.invocationSelections !== undefined
         ? { invocationSelections: body.invocationSelections } : {}),
       principal,

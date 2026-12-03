@@ -247,7 +247,7 @@ export class RelayPageSession extends DurableObject<Env> {
                 }),
               );
             }
-            if (principal.kind === "user" && typeof previousBody === "string") {
+            if ((principal.kind === "user" || principal.kind === "agent") && typeof previousBody === "string") {
               this.later(
                 deliverPageEditToLinkedAgents(this.env, {
                   spaceId: this.need("space"),
@@ -257,7 +257,7 @@ export class RelayPageSession extends DurableObject<Env> {
                   revision: result.revision.revision,
                   previousBody,
                   nextBody: input.body,
-                  principal: { kind: "user", id: principal.id, label: principal.label },
+                  principal,
                   connectedCoWriterConversationIds: [...this.connectedCoWriters()],
                   updatedAt: result.revision.createdAt,
                 }),

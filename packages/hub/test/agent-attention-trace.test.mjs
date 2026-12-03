@@ -243,6 +243,53 @@ test("Edited block adding @antigravity:1 wakes ONLY targeted Agent with editedBy
   assert.equal(sockTarget.sent.filter((f) => f.type === "channel_message_received" && f.deliveryIntent !== "context").length, 2);
   assert.equal(sockBystander.sent.filter((f) => f.type === "channel_message_received" && f.deliveryIntent !== "context").length, 2);
   assert.deepEqual(live.activeWorkingPresence("ch-1", Date.now() + 40), [], "unmentioned edit wake emits zero attention trace");
+
+  // Human-and-Agent parity: an Agent editing its own block with wakeAllLiveAgents
+  // wakes peer claude:2 without waking itself and with zero cursor trace unless @mentioned.
+  sockTarget.sent.length = 0;
+  sockBystander.sent.length = 0;
+  adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-agent-self-edit-3",
+    sequence: 15,
+    entityVersion: 2,
+    body: "Agent edited its own block to wake peer",
+    sentAt: SENT_AT,
+    editedAt: SENT_AT,
+    from: {
+      kind: "agent",
+      agentId: "agent:owner-1:antigravity",
+      identityId: "agent:owner-1:antigravity",
+      instanceId: "inst-ag1",
+      label: "antigravity:1",
+    },
+    deliveryKind: "update",
+    wakeAllLiveAgents: true,
+  });
+  assert.equal(sockTarget.sent.filter((f) => f.type === "channel_message_received").length, 0, "editing Agent never wakes itself");
+  assert.equal(sockBystander.sent.filter((f) => f.type === "channel_message_received" && f.deliveryIntent !== "context").length, 1);
+  assert.deepEqual(live.activeWorkingPresence("ch-1", Date.now() + 50), [], "unmentioned Agent self-edit emits zero cursor trace");
+
+  // Explicit @claude:2 from an Agent wakes claude:2 AND pulls its cursor to reading.
+  adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-agent-mention-peer-4",
+    sequence: 16,
+    body: "@claude:2 please double-check this line",
+    sentAt: SENT_AT,
+    from: {
+      kind: "agent",
+      agentId: "agent:owner-1:antigravity",
+      identityId: "agent:owner-1:antigravity",
+      instanceId: "inst-ag1",
+      label: "antigravity:1",
+    },
+  });
+  const peerActive = live.activeWorkingPresence("ch-1", Date.now() + 60);
+  assert.equal(peerActive.length, 1);
+  assert.equal(peerActive[0].actor.id, "inst-cl2");
+  assert.equal(peerActive[0].blockId, "msg-agent-mention-peer-4");
+  assert.equal(peerActive[0].verb, "reading");
 });
 
 test("HTTP read/write attention routes emit trace ONLY after permission check succeeds (403 emits zero trace)", async () => {
