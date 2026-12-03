@@ -1108,6 +1108,7 @@ test("pages written by hand and Agent edits in any markdown style merge as the s
 
 const summarySessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));
 const summarySessionRequire = createRequire(new URL("../src/page-session-do.ts", import.meta.url));
+const pageOnlyChannelBlockHostStub = { ChannelBlockDoHost: class {}, isChannelBlockSocket: () => false };
 function summaryGateFixture({ sockets, stored, beforeStart } = {}) {
   const data = new Map(stored ? [["summary", stored]] : []);
   const issued = [];
@@ -1118,7 +1119,8 @@ function summaryGateFixture({ sockets, stored, beforeStart } = {}) {
       await beforeStart?.();
       return { started: true, requestId, revision: 3 };
     },
-  } : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
+  } : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
+    : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
   const socket = (kind) => ({ deserializeAttachment: () => ({ principal: { kind, id: kind, label: kind } }) });
   const connected = (sockets ?? []).map(socket);
   const object = Object.create(SummarySession.prototype);
@@ -2017,6 +2019,7 @@ function coWritingFixture({ sockets = [], rows = [] } = {}) {
     : name === "@xmatrix/db" ? { ...db, PostgresPageRepository: class {
       async coWritersToWake() { return rows; }
       async reopenCoWriting(input) { reopened.push(input); return { reopened: true }; } } }
+    : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
     : name === "./postgres-authority-fleet" ? { createPostgresAuthorityDatabase: () => ({}) }
     : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
   const connected = sockets.map((attachment) => ({ deserializeAttachment: () => ({ spaceId: "space", pageId: "page",
