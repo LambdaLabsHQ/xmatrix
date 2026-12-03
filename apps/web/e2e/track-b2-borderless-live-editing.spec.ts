@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
   E2E_CHANNEL,
@@ -368,6 +368,20 @@ test.describe("Track B2 desktop borderless live editing", () => {
           const cs = getComputedStyle(el);
           return Object.fromEntries(props.map((p) => [p, cs.getPropertyValue(p)]));
         };
+        const mentionLead = root.querySelector<HTMLElement>(".app-mention-chip");
+        const mentionTail = root.querySelector<HTMLElement>(".app-composer-chip-tail") ?? mentionLead;
+        if (!mentionLead || !mentionTail) throw new Error(`missing .app-mention-chip in ${rootSel}`);
+        const leadStyle = getComputedStyle(mentionLead);
+        const tailStyle = getComputedStyle(mentionTail);
+        const mention = {
+          color: tailStyle.getPropertyValue("color"),
+          "background-color": tailStyle.getPropertyValue("background-color"),
+          "font-weight": tailStyle.getPropertyValue("font-weight"),
+          "border-top-left-radius": leadStyle.getPropertyValue("border-top-left-radius"),
+          "border-top-right-radius": tailStyle.getPropertyValue("border-top-right-radius"),
+          "padding-left": leadStyle.getPropertyValue("padding-left"),
+          "padding-right": tailStyle.getPropertyValue("padding-right"),
+        };
         const codeContainerSel = root.querySelector(".message-code-block") ? ".message-code-block" : "pre";
         return {
           height: root.getBoundingClientRect().height,
@@ -376,7 +390,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
           strong: pick("strong", ["font-weight"]),
           inlineCode: pick("p code", ["font-size", "background-color", "border-radius", "padding-left", "padding-right"]),
           link: pick("a", ["color", "font-weight", "text-decoration-line"]),
-          mention: pick(".app-mention-chip", ["color", "background-color", "font-weight", "border-radius", "padding-left", "padding-right"]),
+          mention,
           ul: pick("ul", ["list-style-type", "padding-left", "margin-top"]),
           ol: pick("ol", ["list-style-type", "padding-left", "margin-top"]),
           blockquote: pick("blockquote", ["background-color", "border-radius", "padding-left", "padding-top", "margin-top"]),
@@ -456,6 +470,86 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await tailTrigger.click({ position: { x: 40, y: 40 } });
     await expect(tailEditor).toBeVisible();
     await expect(tailEditor).toBeFocused();
+  });
+
+  test("clicking a block to edit has 0px height jump, renders inline attachment images cleanly, opens fenced code on Enter, and toggles task checkboxes in one click", async ({ page }) => {
+    const space = workingAgentsSpace(1, "live", { focusedInstances: 1 });
+    const RED = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+    const baseHistory = channelHistory(3, "wysiwyg", (row) => (
+      row === 1
+        ? "Zero shift paragraph for clicking into WYSIWYG edit."
+        : row === 2
+          ? "- [ ] Toggle me in place"
+          : "See image:\n\n![red.png](attachment:1)"
+    ));
+    const rawHistory = [
+      baseHistory[0]!,
+      baseHistory[1]!,
+      {
+        ...baseHistory[2]!,
+        attachments: [
+          {
+            id: "att-red-1",
+            kind: "image",
+            name: "red.png",
+            mimeType: "image/png",
+            size: 68,
+            dataUrl: `data:image/png;base64,${RED}`,
+          },
+        ],
+      },
+    ];
+    const firstId = rawHistory[0]!.messageId;
+    const secondId = rawHistory[1]!.messageId;
+    const thirdId = rawHistory[2]!.messageId;
+
+    await openWorkingAgentsSpace(page, space, rawHistory, "See image");
+    await fixtureJson(
+      page,
+      "task-toggle-patch",
+      `**/api/xmatrix/channels/*/messages/${secondId}`,
+      {
+        message: {
+          ...rawHistory[1],
+          body: "- [x] Toggle me in place",
+          entityVersion: 2,
+        },
+      },
+      { method: "PATCH" },
+    );
+
+    // 1. 0px vertical shift when clicking a block into edit mode (no Photo/Video row underneath).
+    const firstRow = page.locator(`[id="message:${firstId}"]`);
+    const secondRow = page.locator(`[id="message:${secondId}"]`);
+    const secondTopBefore = (await secondRow.boundingBox())!.y;
+    await firstRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await expect(firstRow.getByTestId("live-block-attach-button")).toHaveCount(0);
+    const secondTopAfter = (await secondRow.boundingBox())!.y;
+    expect(Math.abs(secondTopAfter - secondTopBefore)).toBeLessThanOrEqual(2);
+
+    // 2. Typing ```ts + Enter opens a real code block inside LiveBlockEditor.
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("```ts");
+    await page.keyboard.press("Enter");
+    await expect(firstRow.locator('[data-live-block-editor="edit"] pre[data-language="ts"]')).toHaveCount(1);
+    await page.keyboard.press("Escape");
+
+    // 3. Clicking a task checkbox toggles it in-place with 1 click without opening edit mode.
+    await secondRow.locator("[data-task-checkbox]").click();
+    await expect.poll(() => fixtureRequestBodies(page, "task-toggle-patch")).toEqual([
+      expect.objectContaining({ body: "- [x] Toggle me in place" }),
+    ]);
+
+    // 4. Clicking a block with an existing ![red.png](attachment:1) renders the resolved image (not broken src).
+    const imageRow = page.locator(`[id="message:${thirdId}"]`);
+    await imageRow.locator(".rich-message p").first().click({ position: { x: 20, y: 10 } });
+    const imgEditor = imageRow.locator('[data-live-block-editor="edit"]');
+    await expect(imgEditor).toBeVisible();
+    const inlineImg = imgEditor.locator('[data-testid="live-block-inline-image"] img');
+    await expect(inlineImg).toHaveCount(1);
+    await expect(inlineImg).toHaveAttribute("src", /^data:image\/png;base64,/u);
   });
 });
 

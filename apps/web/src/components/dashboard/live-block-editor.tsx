@@ -16,9 +16,10 @@ import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "pro
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import { keymap } from "prosemirror-keymap";
-import type { Node as DocNode } from "prosemirror-model";
+import { Fragment, Slice, type Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "prosemirror-state";
+import { goToNextCell, tableEditing } from "prosemirror-tables";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import {
   redo as yRedo,
@@ -44,12 +45,15 @@ import {
   type PageCursorRenderOptions,
 } from "../pages/page-cursor-dom";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
+import { ListItemView, pasteLink, setBlockKind, taskShortcut } from "../pages/page-editor-setup";
+import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import { tableCells } from "../pages/page-table-cells-plugin";
 import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
 } from "./channel-block-yjs-client";
 import { extractTransferFiles } from "./composer-attachment-drop";
+import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "./composer-completion";
@@ -96,6 +100,15 @@ import {
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
 import { MENTION_CHIP_CLASS, MentionChipFace } from "./mention-chip-face";
+import { useMessageReferenceCatalog } from "./message-reference-catalog";
+import { usePageReferenceScope } from "./page-reference-chip";
+import { channelLabel } from "./reference-complete";
+import {
+  attachmentIdFromImageSrc,
+  inlineImageAttachmentIdsOfDoc,
+  liveBlockImageView,
+  type LiveBlockImageResolver,
+} from "./live-block-node-views";
 import {
   channelMentionCandidates,
   type MentionInstanceTargetScope,
@@ -175,6 +188,12 @@ export interface LiveBlockEditorProps {
   readonly initialCaret?: LiveBlockCaretTarget;
   readonly initialDirty?: boolean;
   readonly initialFiles?: readonly File[];
+  /** Existing block attachments (1-based `attachment:<n>`) resolved to renderable URLs for WYSIWYG edit parity. */
+  readonly existingAttachments?: readonly { readonly id: string; readonly name: string; readonly url?: string }[];
+  /** Show the inline `Photo / Video` attach trigger below the editor (defaults to `mode === "insert"` so clicking an existing block has 0px shift). */
+  readonly showAttachButton?: boolean;
+  /** Optional guard called on unmount: return false (e.g. during channel switch) to preserve an unfinished draft instead of sending it. */
+  readonly shouldCommitOnUnmount?: () => boolean;
   /** Live imperative handle for forwarding files dropped/pasted outside the editor while mounted. */
   readonly uploadHandleRef?: MutableRefObject<((files: readonly File[]) => void) | null>;
   readonly autoFocus?: boolean;
@@ -380,8 +399,8 @@ function isInsideCompletionSurface(node: Node | null): boolean {
 
 const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "app-live-block-editor outline-none pb-0",
-  // Paragraphs (matches RICH_MESSAGE_PARAGRAPH_CLASS_NAME + tight list/quote/table inner reset)
-  "[&_p]:m-0 [&_p]:mt-4 [&_p]:whitespace-pre-wrap [&_li>p]:mt-0 [&_li>p+p]:mt-1 [&_blockquote>p:first-child]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
+  // Paragraphs (matches RICH_MESSAGE_PARAGRAPH_CLASS_NAME + tight list/quote/table inner reset; ListItemView wraps content in li>div)
+  "[&_p]:m-0 [&_p]:mt-4 [&_p]:whitespace-pre-wrap [&_li_p]:mt-0 [&_li_p+p]:mt-1 [&_blockquote>p:first-child]:mt-0 [&_th>p]:mt-0 [&_td>p]:mt-0",
   // Headings (matches createMessageMarkdownComponents h1-h6)
   "[&_h1]:mt-[1.2em] [&_h1]:text-[1.75em] [&_h1]:font-extrabold [&_h1]:leading-[1.3]",
   "[&_h2]:mt-[1.1em] [&_h2]:text-[1.35em] [&_h2]:font-[750] [&_h2]:leading-[1.35]",
@@ -389,12 +408,9 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&_h4]:mt-[0.9em] [&_h4]:text-[1em] [&_h4]:font-bold [&_h4]:leading-[1.5]",
   "[&_h5]:mt-[0.9em] [&_h5]:text-[0.95em] [&_h5]:font-bold [&_h5]:leading-[1.5]",
   "[&_h6]:mt-[0.9em] [&_h6]:text-[0.95em] [&_h6]:font-bold [&_h6]:leading-[1.5]",
-  // Lists & task items (matches createMessageMarkdownComponents ul/ol/li/input[checkbox])
+  // Lists & task items (checkboxes rendered by ListItemView + page-document.css)
   "[&_ul]:mt-2.5 [&_ul]:list-disc [&_ul]:pl-[1.5em] [&_ol]:mt-2.5 [&_ol]:list-decimal [&_ol]:pl-[1.5em]",
-  "[&_li+li]:mt-1 [&_li>ul]:mt-1 [&_li>ol]:mt-1",
-  "[&_li[data-checked]]:list-none [&_li[data-checked]]:-ml-[1.5em] [&_li[data-checked]]:relative [&_li[data-checked]]:pl-[1.55em]",
-  "[&_li[data-checked]]:before:content-[''] [&_li[data-checked]]:before:absolute [&_li[data-checked]]:before:left-0 [&_li[data-checked]]:before:top-[0.32em] [&_li[data-checked]]:before:size-[1.05em] [&_li[data-checked]]:before:rounded-[0.3em] [&_li[data-checked]]:before:border-[1.5px] [&_li[data-checked]]:before:border-[color-mix(in_oklch,var(--foreground)_38%,transparent)]",
-  "[&_li[data-checked='true']]:before:border-foreground [&_li[data-checked='true']]:before:bg-foreground",
+  "[&_li+li]:mt-1 [&_li_ul]:mt-1 [&_li_ol]:mt-1",
   // Blockquotes, links, inline formatting, dividers, images
   "[&_blockquote]:mt-3 [&_blockquote]:border-0! [&_blockquote]:rounded-[10px]! [&_blockquote]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_blockquote]:shadow-none! [&_blockquote]:px-[0.9em] [&_blockquote]:py-[0.6em]",
   "[&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2",
@@ -504,12 +520,43 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [mentionIndex, setMentionIndex] = useState(0);
   const [caretRect, setCaretRect] = useState<CaretRect | null>(null);
   const [attachedFiles, setAttachedFiles] = useState<ChannelAttachment[]>([]);
+  const [inlineImageIds, setInlineImageIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingUploads, setPendingUploads] = useState<PendingLiveUpload[]>([]);
   const pendingUploadsRef = useRef<Map<string, PendingLiveUpload>>(new Map());
   const [isEmptyDoc, setIsEmptyDoc] = useState(() => !props.initialBody.trim());
   const [commitError, setCommitError] = useState<string | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [attachOwnerId] = useState(() => `live-block-attach:${crypto.randomUUID()}`);
+
+  const referenceCatalog = useMessageReferenceCatalog();
+  const pageReferenceScope = usePageReferenceScope();
+  const referenceTargets = useMemo<PageReferenceTargets | undefined>(() => {
+    if (!referenceCatalog && !pageReferenceScope) return undefined;
+    const pagesById = new Map((referenceCatalog?.pages ?? []).map((p) => [p.pageId, p.title]));
+    const channelsById = new Map((referenceCatalog?.channels ?? []).map((c) => [c.id, channelLabel(c)]));
+    return {
+      pageTitle: (pageId) => pagesById.get(pageId) ?? null,
+      channelName: (channelId) => channelsById.get(channelId) ?? null,
+      openPage: (pageId, blockId) => pageReferenceScope?.onOpenPage(pageId, blockId),
+      openChannel: (channelId) => referenceCatalog?.onOpenChannel(channelId),
+    };
+  }, [pageReferenceScope, referenceCatalog]);
+  const referenceTargetsRef = useRef<PageReferenceTargets | undefined>(referenceTargets);
+  referenceTargetsRef.current = referenceTargets;
+
+  useAttachmentDropSink({
+    id: attachOwnerId,
+    active: Boolean(
+      (props.onUploadFile || props.onUploadImage)
+      && (props.mode === "edit" || props.afterBlockId || props.underBlockId),
+    ),
+    priority: 30,
+    label: props.mode === "edit" ? "this block" : "this reply",
+    onCandidates: (candidates) => {
+      const files = candidates.map((candidate) => candidate.file);
+      if (files.length > 0) uploadFilesRef.current(files);
+    },
+  });
 
   const cancelPendingUpload = (id: string) => {
     const entry = pendingUploadsRef.current.get(id);
@@ -586,6 +633,39 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const mentionIndexRef = useRef(0);
   const attachedFilesRef = useRef<ChannelAttachment[]>([]);
   attachedFilesRef.current = attachedFiles;
+  const imageResolverRef = useRef<LiveBlockImageResolver>({
+    resolve: () => null,
+  });
+  imageResolverRef.current = {
+    resolve: (src: string) => {
+      const refId = attachmentIdFromImageSrc(src);
+      if (!refId) return null;
+      const fresh = attachedFilesRef.current.find((item) => item.id === refId);
+      if (fresh) {
+        return {
+          url: typeof fresh.url === "string" && fresh.url ? fresh.url : undefined,
+          name: fresh.name || "image",
+          removable: true,
+        };
+      }
+      if (/^[1-9][0-9]*$/u.test(refId)) {
+        const existing = propsRef.current.existingAttachments?.[Number(refId) - 1];
+        if (existing) {
+          return {
+            url: existing.url,
+            name: existing.name || "image",
+            removable: false,
+          };
+        }
+      }
+      return null;
+    },
+    onRemove: (src: string) => {
+      const refId = attachmentIdFromImageSrc(src);
+      if (!refId) return;
+      setAttachedFiles((prev) => prev.filter((item) => item.id !== refId));
+    },
+  };
   const applyExternalDraftRef = useRef<(next: string) => void>(() => {});
   const resumeAutoCommitRef = useRef<() => void>(() => {});
 
@@ -610,8 +690,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     [hasMentionToken, liveChannel, props.completion?.localContext, props.completion?.space, instanceTargetScope],
   );
   const busyInstances = useMemo(
-    () => (hasMentionToken ? busyMentionInstances(liveChannel, instanceTargetScope) : []),
-    [hasMentionToken, liveChannel, instanceTargetScope],
+    () => (props.mode === "insert" && hasMentionToken ? busyMentionInstances(liveChannel, instanceTargetScope) : []),
+    [props.mode, hasMentionToken, liveChannel, instanceTargetScope],
   );
   const referenceRanges = useMemo(
     () => picks?.bindings.filter((binding) => !isAgentBinding(binding)),
@@ -934,9 +1014,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // Direct per-block Y.Doc CRDT flush path: persist on Hub via FLUSH without duplicate HTTP PATCH.
       // Explicit agent invocation selections stay on the CRDT path (encoded inside FLUSH) so
       // picking an @agent from autocomplete never races disconnect-flush against HTTP PATCH.
+      // When #channel / [[page]] reference bindings are present, fall through to HTTP PATCH so
+      // `composerSendDraft` rewrites display text to canonical `channel:<id>` / `page:<id>` wire
+      // tokens (and `invocationSelectionsEnvelope` hashes the exact persisted body).
       const hasExplicitSelections = Boolean(picksRef.current?.bindings.some(isAgentBinding));
+      const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
-      if (isCrdtActive() && attachments.length === 0 && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
+      if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
         if (!hasUserDocChange) {
           if (closeAfter) {
             dismissed = true;
@@ -1139,11 +1223,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             return;
           }
           setAttachedFiles((prev) => [...prev, uploaded]);
+          attachedFilesRef.current = [...attachedFilesRef.current, uploaded];
           if (detectLiveMediaKind(uploaded) === "image" && !view.isDestroyed) {
-            const token = `![${uploaded.name || "image"}](attachment:${uploaded.id})`;
-            const cur = editableMarkdownOf(view.state.doc);
-            const prefix = cur.trim().length > 0 && !cur.endsWith("\n") ? "\n\n" : "";
-            view.dispatch(view.state.tr.insertText(`${prefix}${token}`));
+            const imageNode = pageSchema.nodes.image.create({
+              src: `attachment:${uploaded.id}`,
+              alt: uploaded.name || "image",
+            });
+            const { $from, empty } = view.state.selection;
+            const inEmptyParagraph = empty && $from.parent.type === pageSchema.nodes.paragraph && $from.parent.content.size === 0;
+            const tr = inEmptyParagraph
+              ? view.state.tr.replaceSelection(new Slice(Fragment.from(imageNode), 0, 0))
+              : view.state.tr.insert(
+                  $from.depth > 0 ? $from.after(1) : view.state.doc.content.size,
+                  pageSchema.nodes.paragraph.create(null, Fragment.from(imageNode)),
+                );
+            view.dispatch(tr.scrollIntoView());
+            setInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
           } else {
             hasUserDocChange = true;
             scheduleAutoCommit();
@@ -1198,7 +1293,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return true;
     };
 
-    const handleEnter = (): boolean => {
+    const handleMentionEnter = (): boolean => {
       if (mentionOpenRef.current) {
         const picked = filteredMentionsRef.current[mentionIndexRef.current];
         if (picked) {
@@ -1206,8 +1301,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return true;
         }
       }
-      return chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(view.state, view.dispatch, view);
+      return false;
     };
+
+    const handleSplitEnter = (): boolean =>
+      chainCommands(splitListItem(pageSchema.nodes.list_item), splitBlock)(view.state, view.dispatch, view);
 
     const handleBackspace = (): boolean => {
       const { state } = view;
@@ -1248,7 +1346,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; set: DecorationSet } | null = null;
     const mentionDecorations = (state: EditorState): DecorationSet => {
-      if (propsRef.current.mode !== "insert" || !propsRef.current.completion?.enabled) return DecorationSet.empty;
+      if (!propsRef.current.completion?.enabled) return DecorationSet.empty;
       const inputs = decorationInputsRef.current;
       if (
         decoCache &&
@@ -1307,6 +1405,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         "Mod-i": toggleMark(pageSchema.marks.em),
         "Mod-e": toggleMark(pageSchema.marks.code),
         "Mod-Shift-s": toggleMark(pageSchema.marks.strike),
+        "Shift-Mod-x": toggleMark(pageSchema.marks.strike),
+        "Mod-Alt-0": setBlockKind("paragraph"),
+        "Mod-Alt-1": setBlockKind("h1"),
+        "Mod-Alt-2": setBlockKind("h2"),
+        "Mod-Alt-3": setBlockKind("h3"),
+        "Shift-Mod-7": setBlockKind("ordered"),
+        "Shift-Mod-8": setBlockKind("bullet"),
+        "Shift-Mod-9": setBlockKind("task"),
         "Mod-Enter": () => {
           commitIfDirty("shortcut", true);
           return true;
@@ -1342,23 +1448,30 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               return true;
             }
           }
-          return sinkListItem(pageSchema.nodes.list_item)(view.state, view.dispatch);
+          return chainCommands(goToNextCell(1), sinkListItem(pageSchema.nodes.list_item))(view.state, view.dispatch);
         },
-        "Shift-Tab": liftListItem(pageSchema.nodes.list_item),
+        "Shift-Tab": chainCommands(goToNextCell(-1), liftListItem(pageSchema.nodes.list_item)),
         "Shift-Enter": chainCommands(exitCode, (state, dispatch) => {
           dispatch?.(state.tr.replaceSelectionWith(pageSchema.nodes.hard_break.create()).scrollIntoView());
           return true;
         }),
-        Enter: handleEnter,
-        Backspace: handleBackspace,
+        Enter: handleMentionEnter,
         ArrowUp: () => handleVerticalNav("up"),
         ArrowDown: () => handleVerticalNav("down"),
       }),
       typoraKeymap(),
+      keymap({
+        Enter: handleSplitEnter,
+        Backspace: handleBackspace,
+      }),
       markdownShortcuts(),
+      taskShortcut,
+      pasteLink,
       codeHighlight(),
+      tableEditing(),
       tableCells(),
-      liveMentionDecorations(() => propsRef.current.mode !== "insert" || !propsRef.current.completion?.enabled),
+      referenceChips(() => referenceTargetsRef.current),
+      liveMentionDecorations(() => !propsRef.current.completion?.enabled),
       keymap(baseKeymap),
       dropCursor(),
       gapCursor(),
@@ -1492,6 +1605,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         ...(propsRef.current.afterBlockId ? { "data-live-after-block-id": propsRef.current.afterBlockId } : {}),
         ...(propsRef.current.underBlockId ? { "data-live-under-block-id": propsRef.current.underBlockId } : {}),
       },
+      nodeViews: {
+        list_item: (node, editorView, getPos) => new ListItemView(node, editorView, getPos),
+        image: liveBlockImageView(() => imageResolverRef.current),
+      },
       decorations: mentionDecorations,
       handleKeyDown: (_view, event) => {
         if (!propsRef.current.completion?.enabled || !completionRef.current.isCompletionOpen) return false;
@@ -1520,6 +1637,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const files = extractTransferFiles(event.dataTransfer);
         if (files.length === 0) return false;
         event.preventDefault();
+        event.stopPropagation();
         uploadFiles(files);
         return true;
       },
@@ -1557,7 +1675,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               pendingAwarenessRefresh = false;
               view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
             }
-            if (propsRef.current.mode === "insert" && propsRef.current.completion?.enabled) {
+            if (propsRef.current.completion?.enabled) {
               decorationInputsRef.current = latestDecorationInputsRef.current;
               view.setProps({});
             }
@@ -1589,9 +1707,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       dispatchTransaction(transaction: Transaction) {
         if (
           isDeferrableImeDecorationTransaction(transaction, composing || view.composing)
-          && transaction.getMeta(yCursorPluginKey)
+          && (transaction.getMeta(yCursorPluginKey) || transaction.getMeta(referencesKey))
         ) {
-          pendingAwarenessRefresh = true;
+          if (transaction.getMeta(yCursorPluginKey)) pendingAwarenessRefresh = true;
           return;
         }
         const applied = applyLiveBlockTransaction(view, transaction);
@@ -1603,6 +1721,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             | undefined;
           const isRemoteYjsChange = Boolean(ySyncMeta?.isChangeOrigin && !ySyncMeta?.isUndoRedoOperation);
           const nextMd = editableMarkdownOf(nextState.doc);
+          const nextInlineImageIds = inlineImageAttachmentIdsOfDoc(nextState.doc);
+          setInlineImageIds(nextInlineImageIds);
+          if (attachedFilesRef.current.length > 0) {
+            const removedImageIds = new Set<string>();
+            for (const item of attachedFilesRef.current) {
+              if (detectLiveMediaKind(item) === "image" && !nextInlineImageIds.has(item.id)) {
+                removedImageIds.add(item.id);
+              }
+            }
+            if (removedImageIds.size > 0) {
+              setAttachedFiles((prev) => prev.filter((item) => !removedImageIds.has(item.id)));
+            }
+          }
           setIsEmptyDoc(nextMd.trim().length === 0);
           if (isRemoteYjsChange) {
             if (!hasUserDocChange) baselineMarkdown = nextMd;
@@ -1822,7 +1953,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       window.removeEventListener("pointercancel", onWindowPointerEnd, true);
       window.removeEventListener("blur", onWindowPointerEnd);
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
-      if (pendingBlurCommit && !dismissed && uploadingCountRef.current === 0) {
+      if (
+        pendingBlurCommit
+        && !dismissed
+        && uploadingCountRef.current === 0
+        && (propsRef.current.shouldCommitOnUnmount?.() ?? true)
+      ) {
         pendingBlurCommit = false;
         commitIfDirty("blur", false);
       }
@@ -1863,14 +1999,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       || view.isDestroyed
       || composingRef.current
       || view.composing
-      || propsRef.current.mode !== "insert"
       || !propsRef.current.completion?.enabled
+      || (!hasMentionToken && !referenceRanges?.length)
     ) {
       return;
     }
     decorationInputsRef.current = latestDecorationInputsRef.current;
     view.setProps({});
-  }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges]);
+  }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges, hasMentionToken]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || view.isDestroyed || composingRef.current || view.composing || !referenceTargets) return;
+    view.dispatch(view.state.tr.setMeta(referencesKey, true));
+  }, [referenceTargets]);
 
   useEffect(() => {
     if (!completion.isCompletionOpen) {
@@ -1895,7 +2037,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       onClick={(event) => event.stopPropagation()}
     >
       {selectedAgents.length > 0 && (
-        <div aria-label="Selected Agents" className="mb-1.5 flex flex-wrap gap-2 text-xs text-muted-foreground">
+        <div aria-label="Selected Agents" className="sr-only">
           {selectedAgents.map((binding) => (
             <span key={`${binding.start}:${binding.end}`}>
               {binding.label ?? binding.text}
@@ -1930,9 +2072,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       {portalEntries.map((entry) => (
         entry.face ? createPortal(<MentionChipFace of={entry.face} />, entry.element, entry.key) : null
       ))}
-      {(attachedFiles.length > 0 || pendingUploads.length > 0) && (
+      {(attachedFiles.some((file) => !inlineImageIds.has(file.id)) || pendingUploads.length > 0) && (
         <div className="mt-2.5 flex flex-wrap items-start gap-2.5" data-testid="live-block-attachments">
-          {attachedFiles.map((file) => {
+          {attachedFiles.filter((file) => !inlineImageIds.has(file.id)).map((file) => {
             const mediaKind = detectLiveMediaKind(file);
             const isVideo = mediaKind === "video";
             const isImage = mediaKind === "image";
@@ -2129,13 +2271,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           {commitError}
         </div>
       )}
-      {(props.onUploadFile || props.onUploadImage) && (
+      {(props.showAttachButton ?? props.mode === "insert") && (props.onUploadFile || props.onUploadImage) && (
         <div className="relative mt-2 flex items-center gap-2 text-xs text-muted-foreground">
           <button
             type="button"
             aria-label="Attach files"
             aria-expanded={attachMenuOpen ? true : undefined}
-            title="Attach photo, video, or file"
             data-testid="live-block-attach-button"
             onMouseDown={(event) => event.preventDefault()}
             onClick={handleAttachButtonClick}

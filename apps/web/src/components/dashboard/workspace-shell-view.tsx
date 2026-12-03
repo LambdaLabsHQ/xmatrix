@@ -53,6 +53,7 @@ import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark
 import { DocumentComposeContext, type DocumentComposeContextValue, type InlineBlockCommitInput } from "./document-block-controls";
 import { invocationSelectionsEnvelope, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { channelKey, editText, patchDraft } from "./composer-draft-algebra";
+import { sentPictures } from "./inline-attachments";
 import { LiveBlockEditor, type LiveBlockCaretTarget, type LiveBlockCompletionContext } from "./live-block-editor";
 import { channelPresenceInstances, channelVisibilityScope, presenceInstanceId, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
@@ -1199,7 +1200,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // Subscribe only to the non-empty boolean so typing in the tail LiveBlockEditor
   // never re-renders the entire WorkspaceShellView + MessageTimeline on each keystroke.
   const readSelectedChannelHasDraftText = useCallback(
-    () => composerDraftAtom.read(selectedChannelKey).text.trim().length > 0,
+    () => {
+      const draft = composerDraftAtom.read(selectedChannelKey);
+      return draft.text.trim().length > 0 || Boolean(draft.replyTarget);
+    },
     [composerDraftAtom, selectedChannelKey],
   );
   const hasPersistedChannelDraftText = useSyncExternalStore(
@@ -1207,6 +1211,21 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     readSelectedChannelHasDraftText,
     readSelectedChannelHasDraftText,
   );
+  const readSelectedChannelReplyTarget = useCallback(
+    () => composerDraftAtom.read(selectedChannelKey).replyTarget ?? null,
+    [composerDraftAtom, selectedChannelKey],
+  );
+  const selectedChannelReplyTarget = useSyncExternalStore(
+    subscribeSelectedChannelDraft,
+    readSelectedChannelReplyTarget,
+    readSelectedChannelReplyTarget,
+  );
+  const selectedChannelIdRef = useRef(selectedChannelId);
+  selectedChannelIdRef.current = selectedChannelId;
+  const composingConversationRef = useRef(composingConversation);
+  composingConversationRef.current = composingConversation;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const timelineEditBridgeRef = useRef<{
     focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
     openBlockEdit: (
@@ -1469,7 +1488,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       openTailDraft({
         channelId: selectedChannel.id,
         initialBody: updated.text,
-        initialDirty: true,
+        initialDirty: false,
         initialInvocationDraft: updated.invocationDraft,
       });
     }
@@ -1479,12 +1498,21 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const trimmed = input.body.trim();
     const attachments = input.attachments ? [...input.attachments] : [];
     if (!trimmed && attachments.length === 0) return null;
-    const invocationSelections = input.selections?.length && currentSpaceId
-      ? await invocationSelectionsEnvelope(input.body, input.selections, currentSpaceId)
+    const normalized = attachments.length > 0 && input.body.includes("](attachment:")
+      ? sentPictures(
+          { body: input.body, selections: input.selections ? [...input.selections] : [] },
+          (ref) => {
+            const at = attachments.findIndex((item) => item.id === ref);
+            return at < 0 ? undefined : at + 1;
+          },
+        )
+      : { body: input.body, selections: input.selections ? [...input.selections] : [] };
+    const invocationSelections = normalized.selections.length && currentSpaceId
+      ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, currentSpaceId)
       : undefined;
     return (await sendChannelMessage(undefined, {
-      body: input.body,
-      rawText: input.body,
+      body: normalized.body,
+      rawText: normalized.body,
       channelId: selectedChannel.id,
       attachments,
       ...(invocationSelections ? { invocationSelections } : {}),
@@ -1764,6 +1792,27 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           )}
         >
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
+            {selectedChannelReplyTarget && (
+              <div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="tail-reply-banner">
+                <span aria-hidden="true">↳</span>
+                <span className="truncate">Replying to {selectedChannelReplyTarget.author}</span>
+                <button
+                  type="button"
+                  aria-label="Cancel reply"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    composerDraftAtom.updateChannel(
+                      channelKey(channelId),
+                      (current) => patchDraft(current, { replyTarget: null, writeTargetMode: undefined }),
+                      { persist: "none" },
+                    );
+                  }}
+                  className="inline-flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            )}
             <LiveBlockEditor
               key={tailDraftKey}
               draftId={tailDraftKey}
@@ -1773,8 +1822,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               initialBody={initialDraft.text}
               initialInvocationDraft={initialDraft.invocationDraft}
               initialCaret={{ kind: "end" }}
-              initialDirty={Boolean(activeTailDraft?.initialDirty || initialDraft.text.trim().length > 0)}
+              initialDirty={Boolean(activeTailDraft?.initialDirty)}
               initialFiles={activeTailDraft?.initialFiles}
+              shouldCommitOnUnmount={() => (
+                selectedChannelIdRef.current === channelId
+                && !composingConversationRef.current
+                && viewRef.current === "messages"
+              )}
               uploadHandleRef={tailUploadHandleRef}
               completion={liveBlockCompletionContext}
               mentionCandidates={inlineMentionCandidates}
@@ -1783,7 +1837,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 composerDraftAtom.updateChannel(
                   channelKey(channelId),
                   (current) => editText(current, nextBody),
-                  { persist: "immediate" },
+                  { persist: "debounced" },
                 );
               }}
               onInvocationDraftChange={(nextInvocationDraft) => {
@@ -1793,17 +1847,19 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     nextInvocationDraft ? editText(current, nextInvocationDraft.body) : current,
                     { invocationDraft: nextInvocationDraft },
                   ),
-                  { persist: "immediate" },
+                  { persist: "debounced" },
                 );
               }}
               onUploadFile={uploadInlineDocumentImage}
               onUploadImage={uploadInlineDocumentImage}
               onCommit={async (body, meta) => {
                 const seamlessPromote = meta.reason === "pause" || meta.reason === "keepup";
+                const replyTarget = composerDraftAtom.read(channelKey(channelId)).replyTarget ?? undefined;
                 const committedId = await commitInlineDocumentBlock({
                   body,
                   selections: meta.selections,
                   attachments: meta.attachments,
+                  ...(replyTarget ? { replyTarget } : {}),
                   ...(seamlessPromote ? { silentPending: true } : {}),
                 });
                 if (!seamlessPromote) {
@@ -1860,6 +1916,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     inlinePopover,
     liveBlockCompletionContext,
     selectedChannelId,
+    selectedChannelReplyTarget,
     showTailSlot,
     tailDraftKey,
     uploadInlineDocumentImage,
