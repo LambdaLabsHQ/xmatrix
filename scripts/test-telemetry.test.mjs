@@ -488,3 +488,53 @@ test("hub shards partition the suite exactly and balance recorded duration", asy
   assert.equal(parseShard(undefined), null);
   for (const invalid of ["0/2", "3/2", "1", "a/b", "1/0"]) assert.throws(() => parseShard(invalid), invalid);
 });
+
+test("in-process pure batches load imports once and record pass and fail telemetry per file", async () => {
+  const root = temporaryDirectory("xmatrix-inproc-suite-");
+  const testDirectory = path.join(root, "test");
+  const outputDirectory = path.join(root, "artifacts");
+  const markerFile = path.join(root, "preload-count.txt");
+  const preload = path.join(root, "preload.mjs");
+  mkdirSync(testDirectory);
+  writeFileSync(preload, [
+    'import { appendFileSync } from "node:fs";',
+    `appendFileSync(${JSON.stringify(markerFile)}, String(process.pid) + "\\n");`,
+    'globalThis.inprocPreloadLoaded = true;',
+  ].join("\n"));
+  writeFileSync(path.join(testDirectory, "ok.test.mjs"), [
+    'import { test } from "node:test";',
+    'import assert from "node:assert/strict";',
+    'test("passes in shared process", () => { assert.equal(globalThis.inprocPreloadLoaded, true); });',
+  ].join("\n"));
+  writeFileSync(path.join(testDirectory, "bad.test.mjs"), [
+    'import { test } from "node:test";',
+    'import assert from "node:assert/strict";',
+    'test("fails in shared process", () => { assert.equal(1, 2); });',
+  ].join("\n"));
+
+  const telemetry = createNodeSuiteTelemetry({
+    suite: "inproc-fixture",
+    rootDirectory: root,
+    allFiles: ["test/ok.test.mjs", "test/bad.test.mjs"],
+    concurrency: 1,
+    imports: [pathToFileURL(preload).href],
+    ...telemetryFixturePaths(root, outputDirectory),
+  });
+  const result = await telemetry.runLaneAsync(
+    "pure-batch#1",
+    1,
+    ["test/ok.test.mjs", "test/bad.test.mjs"],
+    { isolation: "none" },
+  );
+  assert.equal(result.status, 1);
+  assert.equal(readFileSync(markerFile, "utf8").trim().split("\n").length, 1);
+  const evidence = telemetry.finish();
+  assert.deepEqual(evidence.artifact.counts, { passed: 1, failed: 1, timeout: 0, incomplete: 0, notRun: 0 });
+  assert.deepEqual(
+    evidence.artifact.files.map(({ file, status }) => ({ file, status })),
+    [
+      { file: "test/bad.test.mjs", status: "failed" },
+      { file: "test/ok.test.mjs", status: "passed" },
+    ],
+  );
+});
