@@ -5,6 +5,7 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 const {
   buildUnifiedPageCursorElement,
   buildUnifiedPageSelectionAttrs,
+  isPrimaryAgentAwarenessClient,
 } = require("./page-cursor-dom.ts");
 
 function installMinimalDom() {
@@ -112,4 +113,34 @@ test("buildUnifiedPageSelectionAttrs produces ~22% translucent background withou
   assert.equal(attrs.class, "ProseMirror-yjs-selection");
   assert.equal(attrs["data-collaborative-selection"], "true");
   assert.equal(attrs.style, "background-color: rgba(21, 128, 61, 0.22);");
+});
+
+test("isPrimaryAgentAwarenessClient enforces at most one Yjs awareness cursor per Agent identity across reconnects", () => {
+  const states = new Map([
+    [10, { user: { kind: "agent", id: "inst-1", name: "claude:1" }, idle: true }],
+    [11, { user: { kind: "agent", id: "inst-1", name: "claude:1" }, idle: false }],
+    [12, { user: { kind: "agent", id: "inst-2", name: "codex:1" }, idle: false }],
+    [13, { user: { kind: "agent", id: "inst-2", name: "codex:1" }, idle: false }],
+    [20, { user: { kind: "user", id: "user-1", name: "Daniel" }, idle: false }],
+    [21, { user: { kind: "user", id: "user-1", name: "Daniel" }, idle: false }],
+  ]);
+  const meta = new Map([
+    [10, { lastUpdated: 5_000 }],
+    [11, { lastUpdated: 4_000 }],
+    [12, { lastUpdated: 2_000 }],
+    [13, { lastUpdated: 6_000 }],
+  ]);
+
+  // Active client beats idle client for the same Agent even with an older lastUpdated.
+  assert.equal(isPrimaryAgentAwarenessClient(states, 10, { ownClientId: 99, meta }), false);
+  assert.equal(isPrimaryAgentAwarenessClient(states, 11, { ownClientId: 99, meta }), true);
+
+  // Two active clients for the same Agent keep only the newest lastUpdated.
+  assert.equal(isPrimaryAgentAwarenessClient(states, 12, { ownClientId: 99, meta }), false);
+  assert.equal(isPrimaryAgentAwarenessClient(states, 13, { ownClientId: 99, meta }), true);
+
+  // Humans and own client checks preserve existing rules.
+  assert.equal(isPrimaryAgentAwarenessClient(states, 20, { ownClientId: 99, meta }), true);
+  assert.equal(isPrimaryAgentAwarenessClient(states, 21, { ownClientId: 99, meta }), true);
+  assert.equal(isPrimaryAgentAwarenessClient(states, 11, { ownClientId: 11, meta }), false);
 });

@@ -109,6 +109,63 @@ export function buildUnifiedPageCursorElement(
 }
 
 /**
+ * Enforces the Single-Attention Axiom on Yjs awareness: when an Agent Instance
+ * momentarily holds multiple awareness `clientId`s (for example across a reconnect
+ * before the previous client's timeout expires), keeps at most one canonical
+ * `clientId` per Agent identity (`active` beats `idle`, then newest `lastUpdated`,
+ * then highest `clientId`).
+ */
+export function isPrimaryAgentAwarenessClient(
+  states: ReadonlyMap<number, Record<string, unknown>>,
+  clientId: number,
+  options?: {
+    readonly ownClientId?: number;
+    readonly presenceOf?: (id: number) => "active" | "idle" | null;
+    readonly meta?: ReadonlyMap<number, { readonly lastUpdated?: number }>;
+  },
+): boolean {
+  if (options?.ownClientId !== undefined && clientId === options.ownClientId) return false;
+  const state = states.get(clientId);
+  if (!state) return false;
+  const presenceOf = options?.presenceOf ?? ((id: number) => {
+    const entry = states.get(id);
+    if (!entry) return null;
+    return entry.idle ? "idle" : "active";
+  });
+  const selfPresence = presenceOf(clientId);
+  if (selfPresence === null) return false;
+
+  const user = state.user as PageCursorAwarenessUser | undefined;
+  if (user?.kind !== "agent") return true;
+  const actorKey = user.id?.trim() || user.name?.trim();
+  if (!actorKey) return true;
+
+  const selfActive = selfPresence === "active" ? 1 : 0;
+  const selfUpdated = options?.meta?.get(clientId)?.lastUpdated ?? 0;
+
+  for (const [otherId, otherState] of states) {
+    if (otherId === clientId) continue;
+    if (options?.ownClientId !== undefined && otherId === options.ownClientId) continue;
+    const otherUser = otherState.user as PageCursorAwarenessUser | undefined;
+    if (otherUser?.kind !== "agent") continue;
+    const otherKey = otherUser.id?.trim() || otherUser.name?.trim();
+    if (otherKey !== actorKey) continue;
+    const otherPresence = presenceOf(otherId);
+    if (otherPresence === null) continue;
+    const otherActive = otherPresence === "active" ? 1 : 0;
+    const otherUpdated = options?.meta?.get(otherId)?.lastUpdated ?? 0;
+    if (
+      otherActive > selfActive
+      || (otherActive === selfActive && otherUpdated > selfUpdated)
+      || (otherActive === selfActive && otherUpdated === selfUpdated && otherId > clientId)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Builds `yCursorPlugin`'s `selectionBuilder` attributes so remote selections on
  * Pages use the exact same ~22% translucent cursor-color wash as Channel without
  * dimming foreground text opacity.

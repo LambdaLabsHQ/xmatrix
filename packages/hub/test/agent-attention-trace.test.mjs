@@ -93,6 +93,56 @@ test("Trace = Attention lifecycle: reading -> thinking (inherits block) -> editi
   assert.equal(live.agentTrace("inst-1"), undefined);
 });
 
+test("ChannelLiveOutput.frame prefers latest attentionAnchor over frozen activeMessageId, never injects stale anchor on reply/edit streams, and keeps content block across ephemeral workMessageId", () => {
+  const { delivered, live } = createLiveTracker();
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" }, 1_000);
+
+  // Agent wrote block-3 after being triggered by block-1.
+  live.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1" },
+    { blockId: "block-3", verb: "writing", source: "explicit_write" },
+    2_000,
+  );
+
+  // Subsequent tool frame without explicit anchor must stay on block-3, NOT snap back to trigger block-1.
+  delivered.length = 0;
+  live.frame(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1", activeMessageId: "block-1" },
+    { channelId: "ch-1", seq: 1, segmentId: "seg-1", state: "tool", toolName: "Bash", toolDetail: "pnpm test" },
+    2_500,
+  );
+  const toolFrame = delivered.flatMap((d) => d.frames).find((f) => f.type === "instance_live");
+  assert.equal(toolFrame?.anchorMessageId, "block-3");
+  assert.equal(live.activeWorkingPresence("ch-1", 2_600)[0]?.blockId, "block-3");
+
+  // Ephemeral workMessageId on a tool frame must not clobber agentTraceLocation's real content block.
+  live.frame(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1", activeMessageId: "block-1" },
+    {
+      channelId: "ch-1",
+      seq: 2,
+      segmentId: "seg-1",
+      state: "tool",
+      toolName: "Read",
+      workMessageId: "ephemeral-work-9",
+      workingPresence: { blockId: "ephemeral-work-9", verb: "tool", object: "Read" },
+    },
+    2_700,
+  );
+  assert.equal(live.agentTrace("inst-1")?.blockId, "block-3");
+
+  // Streaming a new reply (replyMessageId) must NEVER receive an injected stale anchorMessageId.
+  delivered.length = 0;
+  live.frame(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "antigravity:1", activeMessageId: "block-1" },
+    { channelId: "ch-1", seq: 3, segmentId: "seg-2", state: "writing", replyMessageId: "reply-new-4", append: "Hi" },
+    3_000,
+  );
+  const replyFrame = delivered.flatMap((d) => d.frames).find((f) => f.type === "instance_live");
+  assert.equal(replyFrame?.anchorMessageId, undefined);
+  assert.equal(live.activeWorkingPresence("ch-1", 3_100)[0]?.blockId, "reply-new-4");
+});
+
 test("Single-stream atomic migration: moving across Channels or to a Page evicts the old Channel cleanly with zero split-brain", () => {
   const { delivered, live } = createLiveTracker();
   live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-ch1" }, 1_000);
