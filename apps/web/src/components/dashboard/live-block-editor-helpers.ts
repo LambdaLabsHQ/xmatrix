@@ -301,8 +301,9 @@ export function hasNonEmptyDocumentSelection(): boolean {
 }
 
 /**
- * True when the primary input device is touch/coarse pointer (mobile/tablet) where
- * single tap should show provenance/actions rather than popping up the soft keyboard.
+ * True when the primary input device is a coarse pointer. A fine pointer enters
+ * edit on one click; a coarse pointer enters edit on a double tap, so one tap
+ * does not pop the keyboard.
  */
 export function isCoarsePointerDevice(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;

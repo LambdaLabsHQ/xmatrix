@@ -244,7 +244,7 @@ test.describe("mobile 390 document channel", () => {
     expect(overflow).toBeLessThanOrEqual(0);
 
     await row.getByText("Paragraph with inline").tap();
-    const provenance = row.getByTestId("mobile-block-provenance");
-    await expect(provenance).toBeVisible();
+    await expect(row.getByTestId("mobile-block-provenance")).toHaveCount(0);
+    await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
   });
 });

@@ -71,12 +71,7 @@ import {
   Maximize2,
   MessageSquare,
   Paperclip,
-  PenLine,
-  Pencil,
   RefreshCw,
-  Reply,
-  SmilePlus,
-  Trash2,
 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
@@ -180,15 +175,12 @@ import {
   MessageTimestamp,
   NamedAgentIdentityLabels,
   NamedMachineRunFailureNotice,
-  QuickReactionPicker,
   ReplyPreview,
   RetaggedHeaderTags,
   TimelineHeightProbe,
 } from "./message-row-chrome";
 import { normalizeMessageBodyForDisplay } from "./message-text";
 import { MessageUnsentNotice } from "./message-unsent-notice";
-import { MobileInlineActions } from "./mobile-inline-actions";
-import { formatMobileProvenanceTime } from "./mobile-run-status";
 import { NornRequestCard, nornRequestMetadata } from "./norn-request-card";
 import { OnboardingMessage } from "./onboarding-message";
 import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
@@ -318,7 +310,6 @@ import {
   centeredToolbarPosition,
   copyImageAttachmentToClipboard,
   copyTextToClipboard,
-  isMessageActionBypassTarget,
   isTimelineNearBottom,
   observeToolbarLayout,
   presentationAttachmentKind,
@@ -459,7 +450,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   onUndoBlock,
   onUnsentAction,
   onReply,
-  onWriteHere,
   writeTargetMessageId,
   onOpenThread,
   onDiscussPassage,
@@ -513,7 +503,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   currentUserIdentityId: string;
   onDiscussPassage?: (message: TimelineItem, quote: string) => void;
   onQuotePassage?: (message: TimelineItem, quote: string) => void;
-  onWriteHere?: (message: TimelineItem) => void;
   writeTargetMessageId?: string | null;
   reborningSenderKeys: ReadonlySet<string>;
   onOpenPage: PageReferenceScope["onOpenPage"];
@@ -842,13 +831,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);
   const stableOnScrollGesture = useStableCallback(onScrollGesture);
   const stableOnNearTop = useStableCallback(onNearTop);
-  const stableOnWriteHere = useStableCallback((message: TimelineItem) => {
-    if (desktopDocumentFlow && isJoined && message.messageId) {
-      openLiveInsert({ anchorBlockId: message.messageId, placement: "under" });
-      return;
-    }
-    onWriteHere?.(message);
-  });
   const stableOnJumpCanLand = useStableCallback(() => onJumpCanLand?.());
 
   const citingConversation = useMemo(
@@ -2026,7 +2008,6 @@ export const MessageTimeline = memo(function MessageTimeline({
           inPageMargin={inPageMargin}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
-          onWriteHere={isJoined && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
           attachedWorkRow={attachedWorkRow}
@@ -2902,7 +2883,6 @@ const MessageRow = memo(function MessageRow({
   compactLayout = false,
   onWriteAtBlock,
   onRerunCommand,
-  onWriteHere,
   isWriteTarget = false,
   isJumpHighlighted = false,
   attachedWorkRow = false,
@@ -2977,7 +2957,6 @@ const MessageRow = memo(function MessageRow({
   compactLayout?: boolean;
   onWriteAtBlock?: (message: TimelineItem) => void;
   onRerunCommand?: (message: TimelineItem) => void;
-  onWriteHere?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
   attachedWorkRow?: boolean;
@@ -3020,10 +2999,8 @@ const MessageRow = memo(function MessageRow({
   const [copied, setCopied] = useState(false);
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
-  const [actionsOpen, setActionsOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(null);
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
-  const [inlineReactionsOpen, setInlineReactionsOpen] = useState(false);
   const [openAttachment, setOpenAttachment] = useState<ChannelAttachment | null>(null);
   const [, setAttachmentMediaRevision] = useState(0);
   const [rebornControlVisible, setRebornControlVisible] = useState(false);
@@ -3035,9 +3012,8 @@ const MessageRow = memo(function MessageRow({
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
     [message.attachments],
   );
-  useSystemBackHandler(Boolean(openAttachment || actionsOpen), () => {
-    if (openAttachment) setOpenAttachment(null);
-    else setActionsOpen(false);
+  useSystemBackHandler(Boolean(openAttachment), () => {
+    setOpenAttachment(null);
     return true;
   });
 
@@ -3161,7 +3137,9 @@ const MessageRow = memo(function MessageRow({
   const secretAccessRequest = crossSpaceRead ? null : secretAccessRequestMetadata(hubMetadata);
   const settingsRequest = settingsCardOf(hubMetadata);
   const routingDecision = parsePresentedRoutingDecision(message.metadata?.routingDecision);
-  const collapsible = !routingDecision && !writing && isLongMessageBody(displayBody);
+  // A channel is a document: its prose stays fully on the page. A connector
+  // receipt is machine noise and still folds under Show more.
+  const receiptCollapsible = Boolean(connectorReceipt) && !routingDecision && !writing && isLongMessageBody(displayBody);
   const threadChip = threadChipState(message);
   const recalled = Boolean(message.recalledAt);
   const isOutboundPending = contextOnly || writing || message.sendStatus === "pending" || message.sendStatus === "unconfirmed" || message.sendStatus === "failed";
@@ -3246,13 +3224,6 @@ const MessageRow = memo(function MessageRow({
     }
   }, [message.attachments, resolveAttachmentMedia]);
 
-  useScopedEffect("visit", "row-actions-dismiss", (s) => {
-    if (!actionsOpen) { setInlineReactionsOpen(false); return; }
-    s.listen(document, "click", (e: MouseEvent) => {
-      if (!(e.target instanceof Node && actionsRef.current?.contains(e.target))) setActionsOpen(false);
-    });
-  }, [actionsOpen]);
-
   const stableCopyAttachment = useStableCallback(copyAttachment);
   useScopedEffect("visit", "row-lightbox-keys", (s) => {
     if (!openAttachment) return;
@@ -3270,7 +3241,6 @@ const MessageRow = memo(function MessageRow({
   async function copyMessage() {
     await copyTextToClipboard(messageCopyText(message));
     setCopied(true);
-    setActionsOpen(false);
     rowScopeRef.current?.timeout(() => setCopied(false), 1200);
   }
 
@@ -3368,14 +3338,11 @@ const MessageRow = memo(function MessageRow({
   }
 
   const requestEdit = () => {
-    setActionsOpen(false);
     if (message.messageId) onRequestLiveEdit?.(message.messageId, { kind: "end" });
   };
   const cancelEdit = () => {
     onCancelLiveEdit?.(message.messageId);
   };
-  const requestReply = () => { setActionsOpen(false); onReply(message); };
-  const openThread = () => { setActionsOpen(false); onOpenThread(message); };
 
   const goalCommand = useMemo(() => parseGoalCommandStatement(message.body), [message.body]);
   const reportHumanCursor = useReportHumanWorkingCursor();
@@ -3384,15 +3351,10 @@ const MessageRow = memo(function MessageRow({
     reportHumanCursor({ blockId: message.messageId, verb: "editing" });
   }, [liveEditActive, message.messageId, reportHumanCursor]);
 
-  function handleRowClick(event: ReactMouseEvent<HTMLDivElement>) {
+  function handleRowClick() {
     if (message.messageId && !recalled && !isOutboundPending) {
       reportHumanCursor({ blockId: message.messageId, verb: liveEditActive ? "editing" : "reading" });
     }
-    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (compactLayout || recalled || isOutboundPending || liveEditActive || hasHover || isMessageActionBypassTarget(event.target)) return;
-    if (event.target instanceof Element && event.target.closest("[data-mobile-inline-actions='true'], summary, label, img, video")) return;
-    if (window.getSelection()?.isCollapsed === false) return;
-    setActionsOpen((o) => !o);
   }
 
   /* A fine pointer reaches a block's provenance and actions by right-click, never by hover. A selection, a
@@ -3666,7 +3628,7 @@ const MessageRow = memo(function MessageRow({
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
-        <ConnectorReceiptCard entries={connectorReceipt} collapsed={collapsible && !expanded} components={markdownComponents}
+        <ConnectorReceiptCard entries={connectorReceipt} collapsed={receiptCollapsible && !expanded} components={markdownComponents}
           {...(channel && message.messageId && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string"
             ? { privateResult: { channelId: channel.id, messageId: message.messageId, ownerUserId: message.metadata.xmatrixPrivateConnectorResultOwner, token } } : {})} />
         {channel && token && !contextOnly && message.messageId && message.sequence && connectorReceiptFixesOf(message.metadata).length ? (
@@ -3717,7 +3679,6 @@ const MessageRow = memo(function MessageRow({
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
     if (!compactLayout && hasHover && !isCoarsePointerDevice()) return;
     if (isInlineEditBypassTarget(event.target)) return;
-    setActionsOpen(false);
     onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
   };
 
@@ -3971,7 +3932,7 @@ const MessageRow = memo(function MessageRow({
   const richMessage = useMemo(
     () => prepareRichMessageContent({
       body: hasCardBody ? "" : displayBody,
-      collapsed: collapsible && !expanded,
+      collapsed: false,
       streaming: writing,
       components: markdownComponents,
       connector: connectorInvocation,
@@ -3979,7 +3940,7 @@ const MessageRow = memo(function MessageRow({
       ...(collaborativeCursor ? { collaborativeCursor } : {}),
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
     }),
-    [hasCardBody, displayBody, collapsible, expanded, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections],
+    [hasCardBody, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];
@@ -4085,9 +4046,9 @@ const MessageRow = memo(function MessageRow({
     </div>
   );
 
-  /* Who wrote the block, when, and the Agent's identity tags. On a phone they open with the tapped block's
-     inline actions; with a fine pointer, in the block's right-click menu. A page's margin thread still shows
-     them as each comment's head. */
+  /* Who wrote the block, when, and the Agent's identity tags. A fine pointer opens them from the
+     block's right-click menu. A page's margin thread still shows them as each comment's head.
+     A tap on a phone does not open a bar of actions under the block. */
   const blockMeta = (
       <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
         {authorTriggerNode}
@@ -4130,15 +4091,15 @@ const MessageRow = memo(function MessageRow({
 
   return (
     <div ref={actionsRef} onClick={handleRowClick} onContextMenu={handleRowContextMenu}
-      data-actions-open={actionsOpen || contextMenu ? true : undefined}
+      data-actions-open={contextMenu ? true : undefined}
       data-continuation={message.continuation ? "true" : undefined}
       className={cn(
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
         workActivity || liveWork
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
           : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
-        !isJumpHighlighted && (actionsOpen || contextMenu) && "bg-foreground/[0.045]",
-        !isJumpHighlighted && isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
+        !isJumpHighlighted && contextMenu && "bg-foreground/[0.045]",
+        !isJumpHighlighted && isWriteTarget && "bg-foreground/[0.035]",
       )}>
       {contextMenu && !recalled && !isOutboundPending && !editing && !liveWork && !workActivity && (
         <BlockContextMenu point={contextMenu} copied={copied} onClose={closeContextMenu}
@@ -4249,7 +4210,7 @@ const MessageRow = memo(function MessageRow({
                 executions={messageTargetEvidence?.executions}
               />
             )}
-            {!recalled && collapsible && !expanded && (
+            {!recalled && receiptCollapsible && !expanded && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-start">
                 <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={false}
                   className="message-collapse-button pointer-events-auto inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
@@ -4272,7 +4233,7 @@ const MessageRow = memo(function MessageRow({
             onUndo={onUndoBlock ? (options) => onUndoBlock(message, options) : undefined}
           />
         )}
-        {!recalled && collapsible && expanded && (
+        {!recalled && receiptCollapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
             <ChevronDown aria-hidden="true" className="pointer-events-none size-3.5 shrink-0 rotate-180" />
@@ -4334,42 +4295,6 @@ const MessageRow = memo(function MessageRow({
         )}
         {!recalled && !isOutboundPending && (
           <MessageReactions message={message} currentUserIdentityId={currentUserIdentityId} onReact={(emoji) => onReact(message, emoji)} />
-        )}
-        {!recalled && !isOutboundPending && actionsOpen && (
-          <MobileInlineActions label="Message actions" className="[@media(hover:hover)]:hidden"
-            actions={[
-              ...(onWriteHere && isJoined && message.messageId ? [{
-                key: "write-here", icon: PenLine, label: "Write here", primary: true,
-                onSelect: () => { setActionsOpen(false); onWriteHere(message); },
-              }] : []),
-              { key: "reply", icon: Reply, label: "Reply", onSelect: requestReply },
-              { key: "react", icon: SmilePlus, label: "React", pressed: inlineReactionsOpen, onSelect: () => setInlineReactionsOpen((o) => !o) },
-              ...(message.threadChannelId ? [{ key: "thread", icon: MessageSquare, label: "Thread", onSelect: openThread }] : []),
-              { key: "copy", icon: copied ? Check : Copy, label: copied ? "Copied" : "Copy", onSelect: () => void copyMessage() },
-              ...(canRebornSender ? [{
-                key: "reborn", icon: RefreshCw, label: reborningSender ? "Reborning…" : "Reborn", confirm: true,
-                onSelect: () => { setActionsOpen(false); onRebornSender(message); },
-              }] : []),
-              ...(canEditMessage && !editing ? [
-                { key: "edit", icon: Pencil, label: "Edit", onSelect: requestEdit },
-              ] : []),
-              ...(canRecallMessage && !editing ? [
-                { key: "recall", icon: Trash2, label: "Recall", destructive: true, confirm: true, onSelect: () => { setActionsOpen(false); onRecall(message); } },
-              ] : []),
-            ]}>
-            <div
-              data-testid="mobile-block-provenance"
-              className="flex items-center gap-1.5 border-b border-border/70 px-3 py-2 text-[12px] text-muted-foreground"
-            >
-              <span className="truncate font-semibold text-foreground">{message.author}</span>
-              <span aria-hidden="true">·</span>
-              <span className="shrink-0 tabular-nums">{formatMobileProvenanceTime(message.sentAt)}</span>
-            </div>
-            {inlineReactionsOpen && (
-              <QuickReactionPicker className="app-mobile-inline-reactions max-md:justify-around max-md:border-b max-md:border-border max-md:px-2 max-md:py-1" itemClassName="size-10 text-xl"
-                onReact={(emoji) => { setActionsOpen(false); onReact(message, emoji); }} />
-            )}
-          </MobileInlineActions>
         )}
       </div>
       {openAttachment && attachmentLightbox(openAttachment)}

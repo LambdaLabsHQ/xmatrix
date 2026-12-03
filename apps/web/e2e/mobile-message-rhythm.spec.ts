@@ -33,7 +33,7 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
   const rows = page.locator(".app-message-row");
   await expect(rows).toHaveCount(2);
   const first = rows.first();
-  // No header stands over a block; who wrote it opens with the tapped block's actions.
+  // No header stands over a block, and a tap does not add one.
   await expect(first.locator(".app-message-head")).toHaveCount(0);
   await expect(first.getByRole("button", { name: "Add reaction" })).toBeHidden();
 
@@ -59,36 +59,13 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
 
   await page.screenshot({ path: test.info().outputPath("mobile-message-rhythm.png") });
 
-  // A tap on a message opens its provenance and actions side by side, directly under it.
+  // A tap does not open an action bar, provenance, or the editor.
   await first.locator(".rich-message").tap();
-  const actions = first.getByRole("toolbar", { name: "Message actions" });
-  await expect(actions).toBeVisible();
-  await expect(actions.getByTestId("mobile-block-provenance")).toContainText("claude");
+  await expect(first.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
+  await expect(first.getByTestId("mobile-block-provenance")).toHaveCount(0);
+  await expect(first.locator("[data-live-block-editor]")).toHaveCount(0);
   await expect(page.getByRole("menu")).toHaveCount(0);
-  const buttons = actions.getByRole("button");
-  await expect(buttons.getByText("Write here", { exact: true })).toBeVisible();
-  await expect(buttons.getByText("Reply", { exact: true })).toBeVisible();
-  await expect(buttons.getByText("Copy", { exact: true })).toBeVisible();
-  const layout = await first.evaluate((row) => {
-    const body = row.querySelector(".rich-message")!.getBoundingClientRect();
-    const toolbar = row.querySelector("[data-mobile-inline-actions='true']")!.getBoundingClientRect();
-    const tops = Array.from(row.querySelectorAll(".app-mobile-inline-action"))
-      .map((button) => Math.round(button.getBoundingClientRect().top));
-    return { below: toolbar.top >= body.bottom - 0.5, oneRow: new Set(tops).size === 1, count: tops.length };
-  });
-  expect(layout).toEqual({ below: true, oneRow: true, count: 4 });
-  await expect(rows.nth(1).getByRole("toolbar")).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath("mobile-message-inline-actions.png") });
-
-  // Reacting starts from the same row.
-  await actions.getByRole("button", { name: "React" }).tap();
-  await expect(actions.getByRole("group", { name: "Quick reactions" }).getByRole("button")).not.toHaveCount(0);
-
-  // A second tap on the message closes it; a tap on another message moves it there.
-  await first.locator(".rich-message").tap();
-  await expect(actions).toHaveCount(0);
-  await first.locator(".rich-message").tap();
   await rows.nth(1).locator(".rich-message").tap();
-  await expect(actions).toHaveCount(0);
-  await expect(rows.nth(1).getByRole("toolbar", { name: "Message actions" })).toBeVisible();
+  await expect(rows.nth(1).getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
+  await expect(rows.nth(1).locator("[data-live-block-editor]")).toHaveCount(0);
 });

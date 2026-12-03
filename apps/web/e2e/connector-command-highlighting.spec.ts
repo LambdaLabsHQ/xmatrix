@@ -42,7 +42,7 @@ test("connector statements keep their complete literal command through Markdown 
   await page.screenshot({ path: test.info().outputPath("connector-command-highlighting.png") });
 });
 
-test("a folded connector statement expands to one complete chip on a phone", async ({ page }) => {
+test("a long connector statement is one complete chip on a phone", async ({ page }) => {
   const command = `@gmail:search:user@example.com ${"subject:invoice ".repeat(450)}`.trimEnd();
   await page.setViewportSize({ width: 393, height: 852 });
   await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 1,
@@ -51,8 +51,8 @@ test("a folded connector statement expands to one complete chip on a phone", asy
       sentAt: E2E_NOW, from: E2E_USER_SENDER },
   ]);
   const chip = page.locator(".app-connector-command-chip");
+  await expect(page.getByRole("button", { name: "Show more", exact: true })).toHaveCount(0);
   await expect(chip).toHaveCount(1);
-  await page.getByRole("button", { name: "Show more", exact: true }).click();
   await expect(chip).toHaveText(command);
   expect(await chip.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });

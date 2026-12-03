@@ -342,15 +342,9 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     await page.keyboard.press("Escape");
   } else {
     await oldRow.locator(".rich-message").tap();
-    const inlineToolbar = oldRow.getByRole("toolbar", { name: "Message actions" });
-    await expect(inlineToolbar).toBeVisible();
-    await inlineToolbar.getByRole("button", { name: "Write here" }).tap();
-    const inlineSlot = oldRow.locator(`[data-live-insert-slot="${oldBlockId}"]`);
-    await expect(inlineSlot).toBeVisible();
-    await inlineSlot.locator('[data-live-block-editor="insert"]').first().click();
-    await page.keyboard.type("在 Section 3 下手机端原地补充");
-    await capture("plus-menu", "+ 菜单");
-    await page.keyboard.press("Escape");
+    await expect(oldRow.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
+    await expect(oldRow.locator(`[data-live-insert-slot="${oldBlockId}"]`)).toHaveCount(0);
+    await capture("plus-menu", "手机点按不出操作条");
   }
 
   // 7. PR fact block with structured pending reviews (`pr-pending-reviews`)
