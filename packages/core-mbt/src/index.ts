@@ -632,3 +632,46 @@ export const retryBackoffMs = (attempt: number): number =>
 export const retryResponseShouldRetry = (
   ok: boolean, defersRetry: boolean, attempt: number, maxAttempts: number, isTransient: boolean,
 ): boolean => mbt.retry_response_should_retry(ok, defersRetry, Math.max(1, int(attempt)), Math.max(1, int(maxAttempts)), isTransient);
+
+// --- 23. Single-owner live insert & promotion lifecycle algebra ---
+
+const INSERT_RESOLVED_ACTIONS = ["noop", "defer_ime", "promote", "dismiss"] as const;
+
+export function liveInsertCommitStart(seamlessPromote: boolean): {
+  readonly phase: number;
+  readonly dismissEditorNow: boolean;
+  readonly suppressTimelineRow: boolean;
+  readonly silentPending: boolean;
+} {
+  const raw = mbt.live_insert_commit_start(seamlessPromote) as {
+    phase: number; dismiss_editor_now: boolean; suppress_timeline_row: boolean; silent_pending: boolean;
+  };
+  return {
+    phase: raw.phase,
+    dismissEditorNow: raw.dismiss_editor_now,
+    suppressTimelineRow: raw.suppress_timeline_row,
+    silentPending: raw.silent_pending,
+  };
+}
+
+export const liveInsertCommitResolvedAction = (i: {
+  readonly isInsert: boolean;
+  readonly closeAfter: boolean;
+  readonly dismissed: boolean;
+  readonly queuedCloseAfter: boolean;
+  readonly hasBlockId: boolean;
+  readonly hasPromoteHandler: boolean;
+  readonly imeBusy: boolean;
+}): (typeof INSERT_RESOLVED_ACTIONS)[number] =>
+  INSERT_RESOLVED_ACTIONS[mbt.live_insert_commit_resolved_action(
+    i.isInsert, i.closeAfter, i.dismissed, i.queuedCloseAfter, i.hasBlockId, i.hasPromoteHandler, i.imeBusy,
+  )] ?? "noop";
+
+export const liveInsertAcceptsBodyChange = (dismissed: boolean): boolean =>
+  mbt.live_insert_accepts_body_change(dismissed);
+
+export const liveInsertWindowKeydownEligible = (
+  tailOpen: boolean,
+  inlineActive: boolean,
+  promotingHandoff: boolean,
+): boolean => mbt.live_insert_window_keydown_eligible(tailOpen, inlineActive, promotingHandoff);
