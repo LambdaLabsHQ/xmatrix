@@ -4,7 +4,6 @@ import {
   type ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
 import { channelMessageCommand, committedEditPostCommit } from "./channel-messages";
-import { dispatchProductMessageEditPostCommit } from "./product-message-post-commit";
 import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import type { Env } from "./types";
 
@@ -101,6 +100,7 @@ export class ChannelBlockDoHost {
         });
         const editPostCommit = committedEditPostCommit(receipt);
         if (editPostCommit) {
+          const { dispatchProductMessageEditPostCommit } = await import("./product-message-post-commit");
           await dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit });
         }
         return {
