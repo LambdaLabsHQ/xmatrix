@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 
-import { gitHubFileReferenceFrom, gitHubFileReferenceHref, gitHubFileReferences, gitHubFileUrl, mergePageText, mergePageWords, pageBlockAt, pageBlocks, pageChangeGist, pageChangedBlocks, pageHeadingSlug, pageOutline, pageRemovedSections, pageSection, parseGitHubFileReference, replacePageSection } from "../dist/index.js";
+import { gitHubFileReferenceFrom, gitHubFileReferenceHref, gitHubFileReferences, gitHubFileUrl, mergePagePreservingConflicts, mergePageText, mergePageWords, pageBlockAt, pageBlocks, pageChangeGist, pageChangedBlocks, pageHeadingSlug, pageOutline, pageRemovedSections, pageSection, parseGitHubFileReference, replacePageSection } from "../dist/index.js";
 
 const page = `Intro line
 # Relay Storage
@@ -185,6 +185,43 @@ test("a word merge keeps what one side only added beside the other side's change
     "a true collision takes the preferred side");
   assert.deepEqual(mergePageWords("会议 开始\n", "会议马上开始\n", "会议 开始了\n"), { ok: true, text: "会议马上开始了\n" },
     "CJK merges character by character");
+});
+
+test("monotonic continuations converge cleanly without emitting Concurrent edit blocks", () => {
+  const base = "当前\n";
+  const mid = "当前 web/hub\n";
+  const full = "当前 web/hub 加载异常慢 @antigravity machine:dev-box\n";
+  // Exact regression: continued typing arriving with stale baseBody converges cleanly in both orders.
+  assert.deepEqual(mergePageWords(base, mid, full), { ok: true, text: full });
+  assert.deepEqual(mergePageWords(base, full, mid), { ok: true, text: full });
+  assert.deepEqual(mergePagePreservingConflicts(base, mid, full, "Daniel"), { text: full, conflicts: 0 });
+  assert.deepEqual(mergePagePreservingConflicts(base, full, mid, "Daniel"), { text: full, conflicts: 0 });
+  assert.deepEqual(mergePageWords(base, mid, full, "ours"), { ok: true, text: full },
+    "prefer mode must not duplicate shared prefix continuation");
+
+  // Mid-word auto-commit continuation, multi-line continuation, anchored mid-sentence insertion, and monotonic backspace.
+  assert.deepEqual(mergePagePreservingConflicts("当前\n", "当前 web/h\n", "当前 web/hub 加载异常慢\n", "Daniel"),
+    { text: "当前 web/hub 加载异常慢\n", conflicts: 0 });
+  assert.deepEqual(mergePagePreservingConflicts("当前\n", "当前 web/hub\n", "当前 web/hub\n\n加载异常慢 @antigravity\n", "Daniel"),
+    { text: "当前 web/hub\n\n加载异常慢 @antigravity\n", conflicts: 0 });
+  assert.deepEqual(mergePagePreservingConflicts("当前\n", "当前 web/hub 异常慢\n", "当前 web/hub 加载异常慢 @antigravity\n", "Daniel"),
+    { text: "当前 web/hub 加载异常慢 @antigravity\n", conflicts: 0 });
+  assert.deepEqual(mergePagePreservingConflicts("当前 webhub\n", "当前 webh\n", "当前 w\n", "Daniel"),
+    { text: "当前 w\n", conflicts: 0 });
+  assert.deepEqual(mergePagePreservingConflicts("web/hub\n", "当前 web/hub\n", "现在 当前 web/hub\n", "Daniel"),
+    { text: "现在 当前 web/hub\n", conflicts: 0 });
+
+  // Genuinely diverging edits, deletion-vs-extension, and surrogate-pair emojis still conflict safely.
+  const keepBaseVsReplace = mergePagePreservingConflicts("Status: in progress\n", "Status: shipped\n", "Status: in progress and shipped\n", "Alex");
+  assert.equal(keepBaseVsReplace.conflicts, 1);
+  assert.match(keepBaseVsReplace.text, /Concurrent edit by Alex/u);
+
+  const deleteVsExtend = mergePagePreservingConflicts("Shipped\n", "\n", "Shipped later\n", "Alex");
+  assert.equal(deleteVsExtend.conflicts, 1);
+
+  const emojiDiverge = mergePagePreservingConflicts("当前 😀\n", "当前 🚀\n", "当前 🔥\n", "Alex");
+  assert.equal(emojiDiverge.conflicts, 1);
+  assert.equal(emojiDiverge.text.includes("🚀") && emojiDiverge.text.includes("🔥"), true);
 });
 
 test("an edit reads as the lines it touched, words marked where they stand", async () => {

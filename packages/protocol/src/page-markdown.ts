@@ -222,12 +222,147 @@ function endsWithWords(words: readonly string[], suffix: readonly string[]): boo
   return offset >= 0 && suffix.every((word, index) => words[offset + index] === word);
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function commonPrefixLength(a: string, b: string, c: string): number {
+  const limit = Math.min(a.length, b.length, c.length);
+  let i = 0;
+  while (i < limit && a.charCodeAt(i) === b.charCodeAt(i) && b.charCodeAt(i) === c.charCodeAt(i)) {
+    i += 1;
+  }
+  if (i > 0 && isHighSurrogate(a.charCodeAt(i - 1))) {
+    i -= 1;
+  }
+  return i;
+}
+
+function commonSuffixLength(a: string, b: string, c: string): number {
+  const limit = Math.min(a.length, b.length, c.length);
+  let i = 0;
+  while (
+    i < limit &&
+    a.charCodeAt(a.length - 1 - i) === b.charCodeAt(b.length - 1 - i) &&
+    b.charCodeAt(b.length - 1 - i) === c.charCodeAt(c.length - 1 - i)
+  ) {
+    i += 1;
+  }
+  if (i > 0 && isLowSurrogate(a.charCodeAt(a.length - i))) {
+    i -= 1;
+  }
+  return i;
+}
+
+function isMonotonicExtension(base: string, shorter: string, longer: string): boolean {
+  if (!shorter || longer.length <= shorter.length) return false;
+  if (base.length > 0 && (longer.startsWith(base) || longer.endsWith(base))) return false;
+  if (longer.startsWith(shorter) && !base.startsWith(shorter)) return true;
+  if (longer.endsWith(shorter) && !base.endsWith(shorter)) return true;
+  return false;
+}
+
+function isNonWhitespaceToken(token: string): boolean {
+  return /\S/u.test(token);
+}
+
+function isTokenSubsequence(needle: readonly string[], haystack: readonly string[]): boolean {
+  let j = 0;
+  for (let i = 0; i < haystack.length && j < needle.length; i += 1) {
+    if (haystack[i] === needle[j]) j += 1;
+  }
+  return j === needle.length;
+}
+
+function isAnchoredInsertionSubsequence(shorter: readonly string[], longer: readonly string[]): boolean {
+  if (shorter.length === 0 || longer.length <= shorter.length) return false;
+  let nonWsCount = 0;
+  for (const token of shorter) {
+    if (isNonWhitespaceToken(token)) nonWsCount += 1;
+  }
+  if (nonWsCount < 2) return false;
+  let hasSharedAnchor = false;
+  for (let i = 0; i < shorter.length && shorter[i] === longer[i]; i += 1) {
+    if (isNonWhitespaceToken(shorter[i]!)) {
+      hasSharedAnchor = true;
+      break;
+    }
+  }
+  if (!hasSharedAnchor) {
+    for (
+      let i = 0;
+      i < shorter.length && shorter[shorter.length - 1 - i] === longer[longer.length - 1 - i];
+      i += 1
+    ) {
+      if (isNonWhitespaceToken(shorter[shorter.length - 1 - i]!)) {
+        hasSharedAnchor = true;
+        break;
+      }
+    }
+  }
+  return hasSharedAnchor && isTokenSubsequence(shorter, longer);
+}
+
+/**
+ * Resolves a diff3 word conflict hunk cleanly when one side is a monotonic
+ * continuation of the other from `was` (prefix/suffix extension including
+ * mid-word continuation, monotonic backspace shrink, or an anchored
+ * pure-insertion subsequence). Returns `null` for genuinely diverging edits.
+ */
+function resolveMonotonicWordConflict(
+  was: readonly string[],
+  mine: readonly string[],
+  other: readonly string[],
+): string | null {
+  const wasStr = was.join("");
+  const mineStr = mine.join("");
+  const otherStr = other.join("");
+  if (mineStr === otherStr) return mineStr;
+  if (!mineStr || !otherStr) return null;
+
+  if (wasStr.length > 0) {
+    if (wasStr.startsWith(mineStr) && mineStr.startsWith(otherStr)) return otherStr;
+    if (wasStr.startsWith(otherStr) && otherStr.startsWith(mineStr)) return mineStr;
+    if (wasStr.endsWith(mineStr) && mineStr.endsWith(otherStr)) return otherStr;
+    if (wasStr.endsWith(otherStr) && otherStr.endsWith(mineStr)) return mineStr;
+  }
+
+  const cp = commonPrefixLength(wasStr, mineStr, otherStr);
+  const wMid = wasStr.slice(cp);
+  const mMid = mineStr.slice(cp);
+  const tMid = otherStr.slice(cp);
+  const cs = commonSuffixLength(wMid, mMid, tMid);
+  const w = wMid.slice(0, wMid.length - cs);
+  const m = mMid.slice(0, mMid.length - cs);
+  const t = tMid.slice(0, tMid.length - cs);
+
+  const prefix = wasStr.slice(0, cp);
+  const suffix = cs > 0 ? wasStr.slice(wasStr.length - cs) : "";
+
+  if (isMonotonicExtension(w, m, t)) return `${prefix}${t}${suffix}`;
+  if (isMonotonicExtension(w, t, m)) return `${prefix}${m}${suffix}`;
+
+  if (w.length === 0) {
+    const mTokens = mergeWords(m);
+    const tTokens = mergeWords(t);
+    if (isAnchoredInsertionSubsequence(mTokens, tTokens)) return `${prefix}${t}${suffix}`;
+    if (isAnchoredInsertionSubsequence(tTokens, mTokens)) return `${prefix}${m}${suffix}`;
+  }
+
+  return null;
+}
+
 /**
  * Three-way merge by line, and by word inside the lines both sides changed, so changes to
  * different words of one paragraph, or to neighbouring lines, combine (`mergePageText` keeps whole
- * lines apart). Where both changed the same words, `prefer` names the side that stays, and what the
- * other side only added at an edge of those words stays beside it, as two people typing at one place
- * both keep their words; without `prefer` such a merge fails.
+ * lines apart). Monotonic continuations (where one side strictly extends the other from `base`)
+ * converge cleanly without conflicts. Where both diverged on the same words, `prefer` names the
+ * side that stays, and what the other side only added at an edge of those words stays beside it,
+ * as two people typing at one place both keep their words; without `prefer` such a merge fails.
  */
 export function mergePageWords(base: string, ours: string, theirs: string, prefer: "ours" | "theirs"): { ok: true; text: string };
 export function mergePageWords(base: string, ours: string, theirs: string): PageMergeResult;
@@ -248,11 +383,16 @@ export function mergePageWords(base: string, ours: string, theirs: string, prefe
         text += words.ok.join("");
         continue;
       }
+      const { a: mine, o: was, b: other } = words.conflict!;
+      const monotonic = resolveMonotonicWordConflict(was, mine, other);
+      if (monotonic !== null) {
+        text += monotonic;
+        continue;
+      }
       if (!prefer) {
         conflicts++;
         continue;
       }
-      const { a: mine, o: was, b: other } = words.conflict!;
       const [kept, added] = prefer === "ours" ? [mine, other] : [other, mine];
       if (startsWithWords(added, was)) text += [...kept, ...added.slice(was.length)].join("");
       else if (endsWithWords(added, was)) text += [...added.slice(0, added.length - was.length), ...kept].join("");

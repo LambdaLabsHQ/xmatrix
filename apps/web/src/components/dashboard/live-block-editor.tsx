@@ -84,6 +84,7 @@ import {
 } from "./live-block-completion-position";
 import {
   applyLiveBlockTransaction,
+  decideCrdtAttach,
   detectActiveMentionQuery,
   editableMarkdownOf,
   filterMentionCandidates,
@@ -93,6 +94,7 @@ import {
   LIVE_BLOCK_AUTOCOMMIT_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
+  LIVE_BLOCK_CRDT_SYNC_WAIT_MS,
   LIVE_BLOCK_KEEPALIVE_MS,
   markdownCursorOffsetsOf,
   minimalTextPatch,
@@ -807,6 +809,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let baselineMarkdown = propsRef.current.initialBaselineBody !== undefined
       ? editableMarkdownOf(buildInitialDoc(propsRef.current.initialBaselineBody))
       : editableMarkdownOf(initialDoc);
+    let lastConfirmedServerBody = baselineMarkdown;
+    let preHttpCommitServerBody = baselineMarkdown;
+    let hasLocalHttpCommit = false;
+    let hasReceivedPostCommitSync = false;
     let hasUserDocChange = Boolean(propsRef.current.initialDirty);
     let composing = false;
     let dismissed = false;
@@ -815,6 +821,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let committedOnce = false;
     let autoCommitTimer: number | null = null;
     let crdtAttachTimer: number | null = null;
+    let crdtSyncWaitTimer: number | null = null;
     let broadcastTimer: number | null = null;
     let keepaliveTimer: number | null = null;
     let blurCommitTimer: number | null = null;
@@ -850,6 +857,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (crdtAttachTimer !== null) {
         window.clearTimeout(crdtAttachTimer);
         crdtAttachTimer = null;
+      }
+      if (crdtSyncWaitTimer !== null) {
+        window.clearTimeout(crdtSyncWaitTimer);
+        crdtSyncWaitTimer = null;
       }
       if (broadcastTimer !== null) {
         window.clearTimeout(broadcastTimer);
@@ -1114,7 +1125,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 clearTimers();
                 emitDraft(false, true);
               }
-              return Promise.resolve(propsRef.current.onCommit(body, { ...meta, baseBody: prevBaseline })).then(() => {
+              const httpBaseBody = lastConfirmedServerBody;
+              return Promise.resolve(propsRef.current.onCommit(body, { ...meta, baseBody: httpBaseBody })).then(() => {
+                preHttpCommitServerBody = httpBaseBody;
+                lastConfirmedServerBody = body;
+                if (propsRef.current.mode === "edit") {
+                  hasLocalHttpCommit = true;
+                  hasReceivedPostCommitSync = false;
+                }
                 clearCommittedAgentPicks();
               });
             })
@@ -1122,6 +1140,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             .finally(() => {
               committing = false;
               drainQueuedCommit();
+              if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+                scheduleCrdtAttach();
+              }
             });
           return true;
         }
@@ -1130,6 +1151,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const prevBaseline = baselineMarkdown;
       const prevDirty = hasUserDocChange;
       const prevPicks = picksRef.current;
+      const httpBaseBody = lastConfirmedServerBody;
       baselineMarkdown = md;
       hasUserDocChange = false;
       committing = true;
@@ -1142,11 +1164,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       const { body, meta } = buildCommitPayload(md, reason, attachments);
       const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit"
-        ? { ...meta, baseBody: prevBaseline }
+        ? { ...meta, baseBody: httpBaseBody }
         : meta;
       if (attachments.length > 0) setAttachedFiles([]);
       void Promise.resolve(propsRef.current.onCommit(body, commitMeta))
         .then((committedId) => {
+          preHttpCommitServerBody = httpBaseBody;
+          lastConfirmedServerBody = body;
+          if (propsRef.current.mode === "edit") {
+            hasLocalHttpCommit = true;
+            hasReceivedPostCommitSync = false;
+          }
           clearCommittedAgentPicks();
           if (propsRef.current.mode === "insert" && !closeAfter && !dismissed) {
             if (typeof committedId === "string" && committedId && !view.isDestroyed && propsRef.current.onPromotedToBlock) {
@@ -1169,6 +1197,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         .finally(() => {
           committing = false;
           drainQueuedCommit();
+          if (pendingCrdtAttach && !committing && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+            scheduleCrdtAttach();
+          }
         });
       return true;
     };
@@ -1565,6 +1596,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
       const syncedMd = editableMarkdownOf(view.state.doc);
       baselineMarkdown = syncedMd;
+      lastConfirmedServerBody = syncedMd;
+      if (crdtSyncWaitTimer !== null) {
+        window.clearTimeout(crdtSyncWaitTimer);
+        crdtSyncWaitTimer = null;
+      }
       setIsEmptyDoc(syncedMd.trim().length === 0);
 
       if (preSyncDirty) {
@@ -1609,19 +1645,47 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed || !crdtSession.synced) {
         return;
       }
-      if (composing || view.composing) {
+      const syncedMd = crdtSession.fragment.length > 0
+        ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema))
+        : editableMarkdownOf(view.state.doc);
+      const decision = decideCrdtAttach({
+        composing: composing || view.composing,
+        committing,
+        lastUserInputAt,
+        now: Date.now(),
+        quietMs: LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
+        hasLocalHttpCommit,
+        preHttpCommitServerBody,
+        lastConfirmedServerBody,
+        syncedMd,
+        hasReceivedPostCommitSync,
+      });
+      if (decision.action === "defer") {
         pendingCrdtAttach = true;
+        if (decision.reason === "quiet_window") {
+          if (crdtAttachTimer !== null) window.clearTimeout(crdtAttachTimer);
+          crdtAttachTimer = window.setTimeout(() => {
+            crdtAttachTimer = null;
+            scheduleCrdtAttach();
+          }, decision.waitMs);
+        } else if (decision.reason === "awaiting_http_sync" && crdtSyncWaitTimer === null) {
+          crdtSyncWaitTimer = window.setTimeout(() => {
+            crdtSyncWaitTimer = null;
+            if (crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
+            crdtFallback = true;
+            pendingCrdtAttach = false;
+            view.dom.dataset.liveBlockCrdt = "fallback";
+            crdtUnsubscribe?.();
+            crdtUnsubscribe = null;
+            crdtSession?.destroy();
+            crdtSession = null;
+          }, LIVE_BLOCK_CRDT_SYNC_WAIT_MS);
+        }
         return;
       }
-      const sinceInput = Date.now() - lastUserInputAt;
-      if (lastUserInputAt > 0 && sinceInput < LIVE_BLOCK_CRDT_ATTACH_QUIET_MS) {
-        pendingCrdtAttach = true;
-        if (crdtAttachTimer !== null) window.clearTimeout(crdtAttachTimer);
-        crdtAttachTimer = window.setTimeout(() => {
-          crdtAttachTimer = null;
-          scheduleCrdtAttach();
-        }, LIVE_BLOCK_CRDT_ATTACH_QUIET_MS - sinceInput + 16);
-        return;
+      if (crdtSyncWaitTimer !== null) {
+        window.clearTimeout(crdtSyncWaitTimer);
+        crdtSyncWaitTimer = null;
       }
       attachCrdt();
     };
@@ -1963,12 +2027,28 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             return;
           }
           if (event.type === "committed") {
+            lastConfirmedServerBody = event.body;
             if (!hasUserDocChange) baselineMarkdown = event.body;
+            if (!crdtAttached && pendingCrdtAttach) {
+              hasReceivedPostCommitSync = true;
+              scheduleCrdtAttach();
+            }
             propsRef.current.crdtSession?.onCommitted?.(event.body, event.entityVersion);
             return;
           }
           if (event.type === "external_sync") {
-            if (!hasUserDocChange) baselineMarkdown = currentMarkdown();
+            if (crdtAttached) {
+              if (!hasUserDocChange) {
+                const syncedNow = currentMarkdown();
+                baselineMarkdown = syncedNow;
+                lastConfirmedServerBody = syncedNow;
+              }
+            } else {
+              hasReceivedPostCommitSync = true;
+              if (pendingCrdtAttach) {
+                scheduleCrdtAttach();
+              }
+            }
             propsRef.current.crdtSession?.onExternalSync?.({
               entityVersion: event.entityVersion,
               authorLabel: event.authorLabel,
