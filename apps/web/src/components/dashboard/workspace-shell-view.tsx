@@ -20,6 +20,7 @@ import {
   useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
+import { liveInsertWindowKeydownEligible } from "@xmatrix/core-mbt";
 import {
   readStoredDesktopChannelDetailsOpen,
   scrollTimelineToBottom,
@@ -50,7 +51,12 @@ import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-chann
 import { InstanceLiveContext } from "./use-channel-live";
 import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
-import { DocumentComposeContext, type DocumentComposeContextValue, type InlineBlockCommitInput } from "./document-block-controls";
+import {
+  DocumentComposeContext,
+  useLiveInsertCommitOwner,
+  type DocumentComposeContextValue,
+  type InlineBlockCommitInput,
+} from "./document-block-controls";
 import { invocationSelectionsEnvelope, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { channelKey, editText, patchDraft } from "./composer-draft-algebra";
 import { sentPictures } from "./inline-attachments";
@@ -1225,6 +1231,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     closeInlineDrafts: () => void;
   } | null>(null);
   const [inlineDraftActive, setInlineDraftActive] = useState(false);
+  const {
+    suppressedIds: suppressedTailClientIds,
+    release: releaseTailInsertClientId,
+    runCommit: runTailInsertCommit,
+  } = useLiveInsertCommitOwner(selectedChannelId ?? undefined);
+  const promotingTailHandoffRef = useRef(false);
+  useEffect(() => {
+    promotingTailHandoffRef.current = false;
+  }, [selectedChannelId]);
   const timelineLoading =
     (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
     (!selectedChannel && channels.length === 0 && catalogPending) ||
@@ -1340,8 +1355,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       !selectedChannel ||
       !canUseSelectedChannel ||
       timelineLoading ||
-      unifiedTailDraftOpen ||
-      inlineDraftActive ||
+      !liveInsertWindowKeydownEligible(unifiedTailDraftOpen, inlineDraftActive, promotingTailHandoffRef.current) ||
       workspaceSearchOpen ||
       Boolean(deletingChannel) ||
       typeof window === "undefined"
@@ -1351,6 +1365,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const channelId = selectedChannel.id;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!liveInsertWindowKeydownEligible(false, false, promotingTailHandoffRef.current)) return;
       const target = event.target instanceof Element ? event.target : null;
       if (
         target?.closest(
@@ -1494,6 +1509,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
       ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
       ...(input.replyTarget !== undefined ? { replyTarget: input.replyTarget } : {}),
+      ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
       ...(input.silentPending ? { silentPending: true } : {}),
     })) ?? null;
   }, [selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
@@ -1818,32 +1834,44 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onUploadFile={uploadInlineDocumentImage}
               onUploadImage={uploadInlineDocumentImage}
               onCommit={async (body, meta) => {
-                const seamlessPromote = meta.reason === "pause" || meta.reason === "keepup";
                 const replyTarget = composerDraftAtom.read(channelKey(channelId)).replyTarget ?? undefined;
-                const committedId = await commitInlineDocumentBlock({
-                  body,
-                  selections: meta.selections,
-                  attachments: meta.attachments,
-                  ...(replyTarget ? { replyTarget } : {}),
-                  ...(seamlessPromote ? { silentPending: true } : {}),
-                });
-                if (!seamlessPromote) {
-                  dismissTailDraft(channelId);
-                }
-                return committedId;
+                return await runTailInsertCommit(
+                  meta.reason === "pause" || meta.reason === "keepup",
+                  () => dismissTailDraft(channelId),
+                  ({ clientMessageId, silentPending }) => commitInlineDocumentBlock({
+                    body,
+                    selections: meta.selections,
+                    attachments: meta.attachments,
+                    ...(replyTarget ? { replyTarget } : {}),
+                    ...(clientMessageId ? { clientMessageId } : {}),
+                    ...(silentPending ? { silentPending: true } : {}),
+                  }),
+                );
               }}
               onPromotedToBlock={(blockId, handoff) => {
-                dismissTailDraft(channelId);
-                if (handoff.hadFocus) {
-                  timelineEditBridgeRef.current?.openBlockEdit(
-                    blockId,
-                    { kind: "offset", offset: handoff.caretOffset },
-                    handoff.unsyncedBody,
-                    handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
-                  );
+                promotingTailHandoffRef.current = true;
+                try {
+                  flushSync(() => {
+                    releaseTailInsertClientId();
+                    if (handoff.hadFocus) {
+                      setInlineDraftActive(true);
+                    }
+                    dismissTailDraft(channelId);
+                    if (handoff.hadFocus) {
+                      timelineEditBridgeRef.current?.openBlockEdit(
+                        blockId,
+                        { kind: "offset", offset: handoff.caretOffset },
+                        handoff.unsyncedBody,
+                        handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
+                      );
+                    }
+                  });
+                } finally {
+                  promotingTailHandoffRef.current = false;
                 }
               }}
               onCancel={() => {
+                releaseTailInsertClientId();
                 if (inlinePopover && !composerDraftAtom.read(channelKey(channelId)).text.trim()) {
                   announceEmbedMinimize();
                   return;
@@ -1883,6 +1911,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     selectedChannelId,
     showTailSlot,
     tailDraftKey,
+    releaseTailInsertClientId,
+    runTailInsertCommit,
     uploadInlineDocumentImage,
   ]);
   const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
@@ -2188,6 +2218,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         mobileHeaderSlot={placement !== "page-margin" ? memoizedMobileHeaderSlot : undefined}
         desktopDocumentFlow={unifiedDocumentTail}
         timelineEditBridgeRef={timelineEditBridgeRef}
+        suppressedClientMessageIds={suppressedTailClientIds}
         tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
         onOpenTailDraft={unifiedDocumentTail && selectedChannel ? handleOpenSelectedTailDraft : undefined}
         onAttachTailFiles={unifiedDocumentTail && selectedChannel ? handleAttachSelectedTailFiles : undefined}

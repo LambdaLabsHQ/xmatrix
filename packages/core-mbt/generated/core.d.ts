@@ -248,6 +248,29 @@ export function live_draft_valid_offsets(body_len: MoonBit.Int,
                                          has_sel_end: MoonBit.Bool,
                                          sel_end: MoonBit.Int): MoonBit.Bool;
 
+export function live_insert_window_keydown_eligible(tail_open: MoonBit.Bool,
+                                                    inline_active: MoonBit.Bool,
+                                                    promoting_handoff: MoonBit.Bool): MoonBit.Bool;
+
+export function live_insert_accepts_body_change(dismissed: MoonBit.Bool): MoonBit.Bool;
+
+export function live_insert_commit_resolved_action(is_insert: MoonBit.Bool,
+                                                   close_after: MoonBit.Bool,
+                                                   dismissed: MoonBit.Bool,
+                                                   queued_close_after: MoonBit.Bool,
+                                                   has_block_id: MoonBit.Bool,
+                                                   has_promote_handler: MoonBit.Bool,
+                                                   ime_busy: MoonBit.Bool): MoonBit.Int;
+
+export function live_insert_commit_start(seamless_promote: MoonBit.Bool): any;
+
+export function live_insert_rendered_copies(phase: MoonBit.Int,
+                                            timeline_has_row: MoonBit.Bool): MoonBit.Int;
+
+export function live_insert_suppresses_timeline_row(phase: MoonBit.Int): MoonBit.Bool;
+
+export function live_insert_shows_editor(phase: MoonBit.Int): MoonBit.Bool;
+
 export function position_mid_digit(a: MoonBit.Int,
                                    b: MoonBit.Int): MoonBit.Int;
 
