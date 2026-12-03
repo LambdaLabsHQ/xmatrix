@@ -51,6 +51,7 @@ import { type AutoLaunchMention, isLaunchHintRejection, isMentionAddressStart, i
 import { jevFilledAnnouncement, jevFilledTags, launchMachineLabel, type JevFilledTag } from "./jev-filled-tags";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { PageReferenceRichText } from "./page-reference-chip";
+import { NornInstanceInvocationChip, type NornInstanceDelivery } from "./norn-instance-invocation-chip";
 
 export type MentionReadChannelScope = {
   index: MentionReadIndex | null;
@@ -77,6 +78,7 @@ export type MentionReadMessageScope = {
   interrupts?: readonly CommandResultInterrupt[];
   continuations?: readonly import("@xmatrix/protocol").SerializedAgentContinuation[];
   executions?: readonly import("@xmatrix/protocol").SerializedAgentMessageExecution[];
+  nornDelivery?: NornInstanceDelivery;
   sourceBody?: string;
   nonOperationalRanges?: readonly NonOperationalMentionRange[];
   launchStatusUnavailable?: boolean;
@@ -236,10 +238,12 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
       ...(scope?.notices ? { notices: scope.notices } : {}),
       ...(scope?.interrupts?.length ? { interrupts: scope.interrupts } : {}),
       launchStatusUnavailable: scope?.launchStatusUnavailable,
+      nornInstanceAddress: scope?.nornDelivery?.address,
       mentions: run => splitMentionSegments(run, index ? index(run) : null),
     }, allowed);
   }, [text, allowed, base, scope?.continuations, scope?.rejections, scope?.launches,
-    scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.sentAt, scope?.launchStatusUnavailable]);
+    scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.sentAt,
+    scope?.launchStatusUnavailable, scope?.nornDelivery?.address]);
   if (!operational) return <PageReferenceRichText text={text} />;
   return <>{segments.map((segment, index) =>
     <InteractionSegmentView key={index} segment={segment} scope={scope} starting={starting} />)}</>;
@@ -310,6 +314,9 @@ function InteractionSegmentView({ segment, scope, starting }: {
       return <MentionControlChip invocation={segment.invocation} outcome={segment.outcome}
         notice={segment.notice} sentAt={scope?.sentAt} onRunCommand={scope?.onRunCommand}
         notes={scope?.notices?.filter(notice => !notice.controlOutcomes && notice.body)} />;
+    case "norn-instance.v1":
+      return scope?.nornDelivery && <NornInstanceInvocationChip delivery={scope.nornDelivery} executions={scope.executions}
+        rejection={scope.rejections?.find(rejection => rejection.sourceMention === segment.text)} />;
     case "mention.v1":
       return <MentionReadChip target={segment.target} text={segment.text} token={segment.token} />;
     case "interrupt.v1": {

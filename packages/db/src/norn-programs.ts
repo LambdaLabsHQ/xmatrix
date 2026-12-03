@@ -876,7 +876,7 @@ class NornSpaceError extends ControlError {
 export async function readNornRequest(database: AuthorityDatabase, input: { requestId: string; spaceId: string; requestRef: string; userId: string }) {
   return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.request", spaceId: input.spaceId }, NornSpaceError,
     async tx => {
-      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_view_v2", text: `SELECT r.channel_id,r.holder,
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_view_v3", text: `SELECT r.channel_id,r.holder,r.delivery_message_id,
           (r.settled_at IS NULL AND r.delegator_user_id=$3) AS delegated_by_reader,
           p.ledger_json->'requests'->r.request_id AS request_json
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
@@ -884,7 +884,8 @@ export async function readNornRequest(database: AuthorityDatabase, input: { requ
         WHERE r.space_id=$1 AND r.request_ref=$2 AND ${channelCapabilityPredicate({ capability: "message_content_read",
           channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3" })} LIMIT 1`,
         values: [input.spaceId, input.requestRef, input.userId], maxRows: 1 });
-      return row ? { channelId: String(row.channel_id), holder: String(row.holder), delegatedByReader: row.delegated_by_reader === true,
+      return row ? { channelId: String(row.channel_id), holder: String(row.holder), deliveryMessageId: String(row.delivery_message_id),
+        delegatedByReader: row.delegated_by_reader === true,
         request: row.request_json as unknown } : undefined;
     });
 }
