@@ -108,6 +108,15 @@ export type ChannelMessageCommand =
   | "message-attachment"
   | "message-rich-reply-app-metadata";
 
+function contentAuthorityFromReceipt(
+  receipt: Record<string, unknown>,
+): { protocolVersion: 1; contentRevision: number } | undefined {
+  const revision = receipt.contentRevision;
+  return typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0
+    ? { protocolVersion: 1, contentRevision: revision }
+    : undefined;
+}
+
 async function broadcastMessageUpdateFrames(
   env: Env,
   channelId: string,
@@ -116,6 +125,7 @@ async function broadcastMessageUpdateFrames(
   scope: Parameters<typeof postgresMessageLiveAudience>[2],
   wakeSubscriberInstanceIds?: readonly string[],
   fallbackWakeOnZeroWork = false,
+  contentAuthority?: { protocolVersion: 1; contentRevision: number },
 ): Promise<string[]> {
   if (messages.length === 0) return [];
   try {
@@ -127,6 +137,7 @@ async function broadcastMessageUpdateFrames(
       const delivery = await deliverChannelMessage(env, {
         ...message,
         deliveryKind: "update",
+        ...(messages.length === 1 && contentAuthority ? { contentAuthority } : {}),
         ...(wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
           ? { wakeSubscriberInstanceIds }
           : {}),
@@ -369,6 +380,7 @@ export async function channelMessageCommand(
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [edited], "Message edit", scope, wakeTargetIds,
         input.notifyAgents === true && !hasNewInstanceSummon && editAllowsIdlestLiveFallback(edited),
+        contentAuthorityFromReceipt(receipt),
       );
       if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
         const hadPriorSummons = summonMentions(prevBody).length > 0;
@@ -442,7 +454,12 @@ export async function channelMessageCommand(
       }
       const tombstone = tombstoneMessage as Record<string, unknown>;
       const audience = await postgresMessageLiveAudience(env, channelId, scope);
-      await deliverChannelMessage(env, { ...tombstone, deliveryKind: "update" }, {
+      const contentAuthority = contentAuthorityFromReceipt(receipt);
+      await deliverChannelMessage(env, {
+        ...tombstone,
+        deliveryKind: "update",
+        ...(contentAuthority ? { contentAuthority } : {}),
+      }, {
         recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
         instanceOwnerUserIds: audience.instanceOwnerUserIds,
       });
@@ -485,7 +502,10 @@ export async function channelMessageMove(
         }
       }
     }
-    await broadcastMessageUpdateFrames(env, channelId, updates, "Message move", scope);
+    await broadcastMessageUpdateFrames(
+      env, channelId, updates, "Message move", scope, undefined, false,
+      contentAuthorityFromReceipt(receipt),
+    );
     return {
       ...receipt,
       ...(movedMessage ? { message: movedMessage } : {}),
@@ -521,7 +541,8 @@ export async function channelBlockUndo(
         : undefined;
     if (restored) {
       await broadcastMessageUpdateFrames(
-        env, channelId, [restored], "Block undo", scope,
+        env, channelId, [restored], "Block undo", scope, undefined, false,
+        contentAuthorityFromReceipt(receipt),
       );
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored);
     }
@@ -547,7 +568,12 @@ export async function updateChannelWorkActivity(
         const recipientUserIds = await postgresMessageLiveRecipientUserIds(env, channelId, scope);
         const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
           ...message } = editedMessage as Record<string, unknown>;
-        const broadcast = deliverChannelMessage(env, { ...message, deliveryKind: "update" }, {
+        const contentAuthority = contentAuthorityFromReceipt(receipt);
+        const broadcast = deliverChannelMessage(env, {
+          ...message,
+          deliveryKind: "update",
+          ...(contentAuthority ? { contentAuthority } : {}),
+        }, {
           recipientUserIds, recipientNotifications: [], instanceOwnerUserIds: [],
         }).catch((error: unknown) => {
           console.warn("Work activity live update failed", { channelId,
@@ -639,9 +665,11 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
             const audience = await postgresMessageLiveAudience(env, channelId, scope);
             const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
               ...message } = updated.editedMessage;
+            const contentAuthority = contentAuthorityFromReceipt(updated.receipt);
             const delivery = await deliverChannelMessage(env, {
               ...message,
               deliveryKind: "update",
+              ...(contentAuthority ? { contentAuthority } : {}),
               ...(wakeSubscribers.length > 0 ? { wakeSubscriberInstanceIds: wakeSubscribers } : {}),
               ...(wakeAllLiveAgents ? { wakeAllLiveAgents: true } : {}),
             }, {

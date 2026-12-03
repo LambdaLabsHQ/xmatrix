@@ -1186,14 +1186,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     (listener: () => void) => composerDraftAtom.subscribeChannel(selectedChannelKey, listener),
     [composerDraftAtom, selectedChannelKey],
   );
-  const readSelectedChannelDraft = useCallback(
-    () => composerDraftAtom.read(selectedChannelKey),
+  // Subscribe only to the non-empty boolean so typing in the tail LiveBlockEditor
+  // never re-renders the entire WorkspaceShellView + MessageTimeline on each keystroke.
+  const readSelectedChannelHasDraftText = useCallback(
+    () => composerDraftAtom.read(selectedChannelKey).text.trim().length > 0,
     [composerDraftAtom, selectedChannelKey],
   );
-  const persistedChannelDraft = useSyncExternalStore(
+  const hasPersistedChannelDraftText = useSyncExternalStore(
     subscribeSelectedChannelDraft,
-    readSelectedChannelDraft,
-    readSelectedChannelDraft,
+    readSelectedChannelHasDraftText,
+    readSelectedChannelHasDraftText,
   );
   const timelineEditBridgeRef = useRef<{ focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean } | null>(null);
   const [inlineDraftActive, setInlineDraftActive] = useState(false);
@@ -1229,7 +1231,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     !inlineDraftActive &&
     (
       tailDraftState?.channelId === selectedChannel.id ||
-      persistedChannelDraft.text.trim().length > 0 ||
+      hasPersistedChannelDraftText ||
       (!isMobileViewport && !desktopTailHasHistory && !timelineLoading)
     ),
   );
@@ -1816,6 +1818,143 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     />
   );
 
+  const handleOpenSelectedTailDraft = useStableCallback(() => {
+    if (selectedChannel?.id) openTailDraft({ channelId: selectedChannel.id });
+  });
+  const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
+  const showTailSlot = Boolean(unifiedDocumentTail && unifiedTailDraftOpen);
+  const activeTailDraft = selectedChannel && tailDraftState?.channelId === selectedChannel.id ? tailDraftState : null;
+  const tailDraftKey = selectedChannel
+    ? `tail:${selectedChannel.id}:${activeTailDraft?.seed ?? 0}`
+    : "tail:none";
+  const selectedChannelSummary = selectedChannel?.summary;
+  const hasSelectedChannel = Boolean(selectedChannel);
+  const memoizedMobileHeaderSlot = useMemo(
+    () => (!companion && hasSelectedChannel ? (
+      <MobileChannelSummaryPlaque
+        summary={selectedChannelSummary}
+        onOpen={openMobileDetailsOverlay}
+        pages={mobileConversationPages}
+        onOpenPage={openPage}
+      />
+    ) : undefined),
+    [companion, hasSelectedChannel, mobileConversationPages, openMobileDetailsOverlay, openPage, selectedChannelSummary],
+  );
+  const renderMemoizedTailSlot = useCallback((inPageMargin: boolean) => {
+    if (!showTailSlot || !selectedChannelId) return undefined;
+    const channelId = selectedChannelId;
+    const initialDraft = composerDraftAtom.read(channelKey(channelId));
+    return (
+      <div className="pt-2 pb-4">
+        <div
+          data-testid="document-tail-slot"
+          className={cn(
+            !companion && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+            companion ? "px-4" : MESSAGE_ROW_CLASS_NAME,
+          )}
+        >
+          <div className={MESSAGE_COLUMN_CLASS_NAME}>
+            <LiveBlockEditor
+              key={tailDraftKey}
+              draftId={tailDraftKey}
+              mode="insert"
+              ariaLabel="Write in document"
+              placeholder="Write, or @agent…"
+              initialBody={initialDraft.text}
+              initialInvocationDraft={initialDraft.invocationDraft}
+              initialCaret={{ kind: "end" }}
+              initialDirty={Boolean(activeTailDraft?.initialDirty || initialDraft.text.trim().length > 0)}
+              initialFiles={activeTailDraft?.initialFiles}
+              uploadHandleRef={tailUploadHandleRef}
+              completion={liveBlockCompletionContext}
+              mentionCandidates={inlineMentionCandidates}
+              onBodyChange={(nextBody) => {
+                tailDraftBodyRef.current = { channelId, body: nextBody };
+                composerDraftAtom.updateChannel(
+                  channelKey(channelId),
+                  (current) => editText(current, nextBody),
+                  { persist: "immediate" },
+                );
+              }}
+              onInvocationDraftChange={(nextInvocationDraft) => {
+                composerDraftAtom.updateChannel(
+                  channelKey(channelId),
+                  (current) => patchDraft(
+                    nextInvocationDraft ? editText(current, nextInvocationDraft.body) : current,
+                    { invocationDraft: nextInvocationDraft },
+                  ),
+                  { persist: "immediate" },
+                );
+              }}
+              onUploadFile={uploadInlineDocumentImage}
+              onUploadImage={uploadInlineDocumentImage}
+              onCommit={async (body, meta) => {
+                await commitInlineDocumentBlock({
+                  body,
+                  selections: meta.selections,
+                  attachments: meta.attachments,
+                });
+                dismissTailDraft(channelId);
+              }}
+              onSplitAfter={async (body, meta) => {
+                await commitInlineDocumentBlock({
+                  body,
+                  selections: meta.selections,
+                  attachments: meta.attachments,
+                });
+                composerDraftAtom.updateChannel(
+                  channelKey(channelId),
+                  (current) => patchDraft(editText(current, ""), { invocationDraft: undefined }),
+                  { persist: "immediate" },
+                );
+                openTailDraft({ channelId, initialBody: "", initialDirty: false });
+              }}
+              onCancel={() => {
+                if (inlinePopover && !composerDraftAtom.read(channelKey(channelId)).text.trim()) {
+                  announceEmbedMinimize();
+                  return;
+                }
+                dismissTailDraft(channelId);
+              }}
+              onMergeWithPrevious={(currentBody) => {
+                if (currentBody.trim().length > 0) return false;
+                const moved = timelineEditBridgeRef.current?.focusLastCoEditable({ kind: "end" }) ?? false;
+                if (moved) dismissTailDraft(channelId);
+                return moved;
+              }}
+              onNavigateAdjacent={(direction, goalX) => {
+                if (direction !== "up") return false;
+                const moved = timelineEditBridgeRef.current?.focusLastCoEditable({
+                  kind: "edge",
+                  edge: "bottom",
+                  goalX,
+                }) ?? false;
+                if (moved) dismissTailDraft(channelId);
+                return moved;
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }, [
+    activeTailDraft,
+    commitInlineDocumentBlock,
+    companion,
+    composerDraftAtom,
+    dismissTailDraft,
+    inlineMentionCandidates,
+    inlinePopover,
+    liveBlockCompletionContext,
+    openTailDraft,
+    selectedChannelId,
+    showTailSlot,
+    tailDraftKey,
+    uploadInlineDocumentImage,
+  ]);
+  const mainTailSlot = useMemo(() => renderMemoizedTailSlot(false), [renderMemoizedTailSlot]);
+  const pageMarginTailSlot = useMemo(() => renderMemoizedTailSlot(true), [renderMemoizedTailSlot]);
+
   // One conversation surface, shown as the Conversations view or docked beside
   // the page it is about (pages-live-document.md §4.4).
   // A page's conversation opens in the page's margin at what it is about, docks beside the page when
@@ -1907,12 +2046,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       )}
       {(() => {
       const hasBottomDock = channelHasPendingApprovals || Boolean(spaceAllowance.notice);
-      const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
-      const showTailSlot = Boolean(unifiedDocumentTail && unifiedTailDraftOpen);
-      const activeTailDraft = selectedChannel && tailDraftState?.channelId === selectedChannel.id ? tailDraftState : null;
-      const tailDraftKey = selectedChannel
-        ? `tail:${selectedChannel.id}:${activeTailDraft?.seed ?? 0}`
-        : "tail:none";
       return (
       <>
       {!showSpaceAgentSetup && !showSpaceFirstTask && (
@@ -1969,110 +2102,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         threadRootChannel={selectedThreadRootContext?.channel}
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
-        mobileHeaderSlot={!companion && selectedChannel && placement !== "page-margin" ? (
-          <MobileChannelSummaryPlaque
-            summary={selectedChannel.summary}
-            onOpen={openMobileDetailsOverlay}
-            pages={mobileConversationPages}
-            onOpenPage={openPage}
-          />
-        ) : undefined}
+        mobileHeaderSlot={placement !== "page-margin" ? memoizedMobileHeaderSlot : undefined}
         desktopDocumentFlow={unifiedDocumentTail}
         timelineEditBridgeRef={timelineEditBridgeRef}
-        tailSlot={showTailSlot && selectedChannel ? (
-          <div className="pt-2 pb-4">
-            <div
-              data-testid="document-tail-slot"
-              className={cn(
-                !companion && placement !== "page-margin" && DOCUMENT_COLUMN_CLASS_NAME,
-                companion ? "px-4" : MESSAGE_ROW_CLASS_NAME,
-              )}
-            >
-              <div className={MESSAGE_COLUMN_CLASS_NAME}>
-                <LiveBlockEditor
-                  key={tailDraftKey}
-                  draftId={tailDraftKey}
-                  mode="insert"
-                  ariaLabel="Write in document"
-                  placeholder="Write, or @agent…"
-                  initialBody={persistedChannelDraft.text}
-                  initialInvocationDraft={persistedChannelDraft.invocationDraft}
-                  initialCaret={{ kind: "end" }}
-                  initialDirty={Boolean(activeTailDraft?.initialDirty || persistedChannelDraft.text.trim().length > 0)}
-                  initialFiles={activeTailDraft?.initialFiles}
-                  uploadHandleRef={tailUploadHandleRef}
-                  completion={liveBlockCompletionContext}
-                  mentionCandidates={inlineMentionCandidates}
-                  onBodyChange={(nextBody) => {
-                    tailDraftBodyRef.current = { channelId: selectedChannel.id, body: nextBody };
-                    composerDraftAtom.updateChannel(
-                      channelKey(selectedChannel.id),
-                      (current) => editText(current, nextBody),
-                      { persist: "immediate" },
-                    );
-                  }}
-                  onInvocationDraftChange={(nextInvocationDraft) => {
-                    composerDraftAtom.updateChannel(
-                      channelKey(selectedChannel.id),
-                      (current) => patchDraft(
-                        nextInvocationDraft ? editText(current, nextInvocationDraft.body) : current,
-                        { invocationDraft: nextInvocationDraft },
-                      ),
-                      { persist: "immediate" },
-                    );
-                  }}
-                  onUploadFile={uploadInlineDocumentImage}
-                  onUploadImage={uploadInlineDocumentImage}
-                  onCommit={async (body, meta) => {
-                    await commitInlineDocumentBlock({
-                      body,
-                      selections: meta.selections,
-                      attachments: meta.attachments,
-                    });
-                    dismissTailDraft(selectedChannel.id);
-                  }}
-                  onSplitAfter={async (body, meta) => {
-                    await commitInlineDocumentBlock({
-                      body,
-                      selections: meta.selections,
-                      attachments: meta.attachments,
-                    });
-                    composerDraftAtom.updateChannel(
-                      channelKey(selectedChannel.id),
-                      (current) => patchDraft(editText(current, ""), { invocationDraft: undefined }),
-                      { persist: "immediate" },
-                    );
-                    openTailDraft({ channelId: selectedChannel.id, initialBody: "", initialDirty: false });
-                  }}
-                  onCancel={() => {
-                    if (inlinePopover && !persistedChannelDraft.text.trim()) {
-                      announceEmbedMinimize();
-                      return;
-                    }
-                    dismissTailDraft(selectedChannel.id);
-                  }}
-                  onMergeWithPrevious={(currentBody) => {
-                    if (currentBody.trim().length > 0) return false;
-                    const moved = timelineEditBridgeRef.current?.focusLastCoEditable({ kind: "end" }) ?? false;
-                    if (moved) dismissTailDraft(selectedChannel.id);
-                    return moved;
-                  }}
-                  onNavigateAdjacent={(direction, goalX) => {
-                    if (direction !== "up") return false;
-                    const moved = timelineEditBridgeRef.current?.focusLastCoEditable({
-                      kind: "edge",
-                      edge: "bottom",
-                      goalX,
-                    }) ?? false;
-                    if (moved) dismissTailDraft(selectedChannel.id);
-                    return moved;
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        ) : undefined}
-        onOpenTailDraft={unifiedDocumentTail && selectedChannel ? () => openTailDraft({ channelId: selectedChannel.id }) : undefined}
+        tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
+        onOpenTailDraft={unifiedDocumentTail && selectedChannel ? handleOpenSelectedTailDraft : undefined}
         onInlineDraftOpenChange={unifiedDocumentTail ? setInlineDraftActive : undefined}
         onFocusTailComposer={unifiedDocumentTail && selectedChannel ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
