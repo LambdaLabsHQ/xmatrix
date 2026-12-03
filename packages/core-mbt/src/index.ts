@@ -386,3 +386,174 @@ export const prStatusRank = (status: string): number => mbt.pr_status_rank(PR_ST
 
 export const scrollBoundedLayoutCorrection = (docTopDelta: number, relativeDrift: number): number =>
   mbt.scroll_bounded_layout_correction_x10(Math.round(docTopDelta * 10), Math.round(relativeDrift * 10)) / 10;
+
+// --- 13. GitHub PR & Workflow Run fact state machine ---
+
+const GH_PR_STATES = ["open", "ci_running", "ci_failed", "ci_passed", "merged", "closed", "released"] as const;
+type GhPrState = (typeof GH_PR_STATES)[number];
+const GH_PR_STATE_CODE: Record<GhPrState, number> = {
+  open: 0, ci_running: 1, ci_failed: 2, ci_passed: 3, merged: 4, closed: 5, released: 6,
+};
+const GH_REVIEW_STATES = [undefined, "pending_review", "approved", "changes_requested"] as const;
+type GhReviewState = "pending_review" | "approved" | "changes_requested";
+const GH_REVIEW_CODE: Record<GhReviewState, number> = { pending_review: 1, approved: 2, changes_requested: 3 };
+const GH_WF_GROUP_STATES = ["running", "passed", "failed", "cancelled"] as const;
+const GH_WF_ENTRY_CODE: Record<string, number> = { running: 0, passed: 1, failed: 2, cancelled: 3, handed_off: 4 };
+
+export const ghPrIsSettled = (state: GhPrState): boolean => mbt.gh_pr_is_settled(GH_PR_STATE_CODE[state]);
+export const ghPrNextStateCiRunning = (prior: GhPrState): GhPrState =>
+  GH_PR_STATES[mbt.gh_pr_next_state_ci_running(GH_PR_STATE_CODE[prior])] ?? prior;
+export const ghPrNextStateCiSettled = (prior: GhPrState, failed: boolean): GhPrState =>
+  GH_PR_STATES[mbt.gh_pr_next_state_ci_settled(GH_PR_STATE_CODE[prior], failed)] ?? prior;
+export const ghPrNextStateClosed = (prior: GhPrState, merged: boolean): GhPrState =>
+  GH_PR_STATES[mbt.gh_pr_next_state_closed(GH_PR_STATE_CODE[prior], merged)] ?? prior;
+export const ghPrCiShouldAlert = (failed: boolean, sameSha: boolean): boolean => mbt.gh_pr_ci_should_alert(failed, sameSha);
+export const ghPrCiIsTerminal = (failed: boolean, sameSha: boolean): boolean => mbt.gh_pr_ci_is_terminal(failed, sameSha);
+export const ghPrEffectivePendingCount = (state: GhPrState, rawPending: number): number =>
+  mbt.gh_pr_effective_pending_count(GH_PR_STATE_CODE[state], nat(rawPending));
+export const ghPrEffectiveReviewState = (
+  state: GhPrState, prior: GhReviewState | undefined, pendingCount: number, explicit: GhReviewState | undefined,
+): GhReviewState | undefined =>
+  GH_REVIEW_STATES[mbt.gh_pr_effective_review_state(
+    GH_PR_STATE_CODE[state], prior ? GH_REVIEW_CODE[prior] : 0, nat(pendingCount), explicit ? GH_REVIEW_CODE[explicit] : 0,
+  )];
+export const ghWorkflowGroupState = (active: number, running: number, failed: number, passed: number): (typeof GH_WF_GROUP_STATES)[number] =>
+  GH_WF_GROUP_STATES[mbt.gh_workflow_group_state(nat(active), nat(running), nat(failed), nat(passed))] ?? "cancelled";
+export const ghWorkflowShouldAlert = (isFailed: boolean, sameKey: boolean): boolean => mbt.gh_workflow_should_alert(isFailed, sameKey);
+export const ghWorkflowIsTerminal = (status: string, sameKey: boolean): boolean =>
+  mbt.gh_workflow_is_terminal(GH_WF_ENTRY_CODE[status] ?? 0, sameKey);
+
+// --- 14. Channel Block Yjs CRDT session flush & external-edit merge ---
+
+const FLUSH_ACTIONS = ["skip_keep_dirty", "skip_clear_dirty", "reject_empty", "commit"] as const;
+const EXTERNAL_EDIT_PLANS = ["ignore_inactive", "ignore_stale", "direct_apply", "sole_author_word_merge", "conflict_merge"] as const;
+
+export const blockSessionShouldRefillAfterWait = (
+  dirty: boolean, notifyAgents: boolean, unnotifiedCommit: boolean, hasSelections: boolean,
+): boolean => mbt.block_session_should_refill_after_wait(dirty, notifyAgents, unnotifiedCommit, hasSelections);
+
+export const blockSessionFlushAction = (i: {
+  readonly bodyEqCommitted: boolean;
+  readonly notifyAgents: boolean;
+  readonly unnotifiedCommit: boolean;
+  readonly hasSelections: boolean;
+  readonly hasEditor: boolean;
+  readonly bodyBlank: boolean;
+  readonly epochUnchanged: boolean;
+}): (typeof FLUSH_ACTIONS)[number] =>
+  FLUSH_ACTIONS[mbt.block_session_flush_action(
+    i.bodyEqCommitted, i.notifyAgents, i.unnotifiedCommit, i.hasSelections, i.hasEditor, i.bodyBlank, i.epochUnchanged,
+  )] ?? "skip_keep_dirty";
+
+export const blockSessionPostCommitDirty = (
+  persistedEqBody: boolean, reconciledEqPersisted: boolean, epochUnchanged: boolean, priorDirty: boolean,
+): boolean => mbt.block_session_post_commit_dirty(persistedEqBody, reconciledEqPersisted, epochUnchanged, priorDirty);
+
+export const blockSessionExternalEditPlan = (i: {
+  readonly sessionActive: boolean;
+  readonly incomingVersion: number;
+  readonly currentVersion: number;
+  readonly dirty: boolean;
+  readonly localEqCommitted: boolean;
+  readonly localEqIncoming: boolean;
+  readonly isSameSoleEditor: boolean;
+}): (typeof EXTERNAL_EDIT_PLANS)[number] =>
+  EXTERNAL_EDIT_PLANS[mbt.block_session_external_edit_plan(
+    i.sessionActive, i64(i.incomingVersion), i64(i.currentVersion), i.dirty, i.localEqCommitted, i.localEqIncoming, i.isSameSoleEditor,
+  )] ?? "ignore_inactive";
+
+// --- 15. Routing quota probe attribution, merge & skew ---
+
+const QUOTA_ATTR_MODES = ["none", "sole_candidate", "sole_used_up", "account_used_up", "uniform_scope_used_up"] as const;
+
+export const quotaResetMatches = (windowResetMs: number, refusalResetMs: number): boolean =>
+  Number.isFinite(windowResetMs) && Number.isFinite(refusalResetMs) &&
+  windowResetMs >= 0 && refusalResetMs >= 0 &&
+  mbt.quota_reset_matches(i64(windowResetMs), i64(refusalResetMs));
+
+export const quotaMergeUsedPercent = (incomingUsed: number, storedUsed: number, sameWindow: boolean): number => {
+  if (!sameWindow) return incomingUsed;
+  const inBp = Math.max(0, Math.min(100, Math.trunc(incomingUsed)));
+  const stBp = Math.max(0, Math.min(100, Math.trunc(storedUsed)));
+  return mbt.quota_merge_used_percent(inBp, stBp, true) === stBp && storedUsed > incomingUsed ? storedUsed : incomingUsed;
+};
+
+export const quotaRefusalAttributionMode = (i: {
+  readonly wantedUnresolved: boolean;
+  readonly candidateCount: number;
+  readonly usedUpCount: number;
+  readonly hasAccountUsedUp: boolean;
+  readonly distinctUsedUpScopes: number;
+}): (typeof QUOTA_ATTR_MODES)[number] =>
+  QUOTA_ATTR_MODES[mbt.quota_refusal_attribution_mode(
+    i.wantedUnresolved, nat(i.candidateCount), Math.min(nat(i.usedUpCount), nat(i.candidateCount)),
+    i.hasAccountUsedUp, nat(i.distinctUsedUpScopes),
+  )] ?? "none";
+
+export const quotaFutureSkewSec = (observedMs: number, nowMs: number): number | undefined =>
+  Number.isFinite(observedMs) && Number.isFinite(nowMs) && observedMs > nowMs
+    ? num(mbt.quota_future_skew_sec(i64(Math.max(0, observedMs)), i64(Math.max(0, nowMs))))
+    : undefined;
+
+// --- 16. Instance presence merge, run lifecycle & mention read state ---
+
+const RUN_STATUS_CODE: Record<string, number> = {
+  starting: 0, running: 1, stopping: 2, stopped: 3, failed: 4, exited: 5, completed: 6,
+};
+const MENTION_READ_STATES = ["unknown", "unread", "read"] as const;
+const MENTION_READ_CODE: Record<string, number> = { unknown: 0, unread: 1, read: 2 };
+
+const optTs = (ms: number): readonly [boolean, ReturnType<typeof i64>] =>
+  Number.isFinite(ms) ? [true, i64(ms)] : [false, bi64(0n)];
+
+export const presenceReportApplies = (offlineNoRest: boolean, curMs: number, updMs: number): boolean =>
+  mbt.presence_report_applies(offlineNoRest, ...optTs(curMs), ...optTs(updMs));
+export const presenceKeepEarlierTs = (curMs: number, updMs: number): boolean =>
+  mbt.presence_keep_earlier_ts(...optTs(curMs), ...optTs(updMs));
+export const presenceKeepLaterTs = (curMs: number, updMs: number): boolean =>
+  mbt.presence_keep_later_ts(...optTs(curMs), ...optTs(updMs));
+
+export const runTransitionValid = (from: string, to: string): boolean => {
+  const f = RUN_STATUS_CODE[from];
+  const t = RUN_STATUS_CODE[to];
+  return f !== undefined && t !== undefined && mbt.run_transition_valid(f, t);
+};
+
+export const mentionReadState = (i: {
+  readonly unresolved: boolean;
+  readonly serverState: string | undefined;
+  readonly messageSequence: number | undefined;
+  readonly hasMemberMap: boolean;
+  readonly memberSequence: number | undefined;
+}): (typeof MENTION_READ_STATES)[number] =>
+  MENTION_READ_STATES[mbt.mention_read_state(
+    i.unresolved,
+    i.serverState ? (MENTION_READ_CODE[i.serverState] ?? 0) : 0,
+    Boolean(i.messageSequence),
+    i.hasMemberMap,
+    i.memberSequence !== undefined,
+    i.memberSequence !== undefined ? i64(i.memberSequence) : bi64(0n),
+    i.messageSequence ? i64(i.messageSequence) : bi64(0n),
+  )] ?? "unknown";
+
+export const memberReadCursorAdvance = (prior: number | undefined, incoming: number): number =>
+  num(mbt.member_read_cursor_advance(prior !== undefined, prior !== undefined ? i64(Math.max(0, prior)) : bi64(0n), i64(Math.max(0, incoming))));
+
+// --- 17. Launch ranking freshness, Pareto dominance & tiering ---
+
+export const launchNetworkFreshnessFactor = (ageMs: number, freshMs: number, decaySpanMs: number): number =>
+  num(mbt.launch_network_freshness_ppm(i64(ageMs), i64(Math.max(0, freshMs)), i64(Math.max(1, decaySpanMs)))) / 1_000_000;
+
+export const launchParetoDominates = (
+  sameTier: boolean,
+  a: readonly [number, number, number, number, number],
+  b: readonly [number, number, number, number, number],
+): boolean => {
+  const s = (x: number) => Math.round(Math.max(-1000, Math.min(1000, Number.isFinite(x) ? x : 0)) * 1_000_000);
+  return mbt.launch_pareto_dominates(sameTier, s(a[0]), s(a[1]), s(a[2]), s(a[3]), s(a[4]), s(b[0]), s(b[1]), s(b[2]), s(b[3]), s(b[4]));
+};
+
+export const launchTierCompare = (
+  a: { readonly tripped: boolean; readonly quotaOut: boolean; readonly frontier: boolean },
+  b: { readonly tripped: boolean; readonly quotaOut: boolean; readonly frontier: boolean },
+): number => mbt.launch_tier_compare(a.tripped, a.quotaOut, a.frontier, b.tripped, b.quotaOut, b.frontier);

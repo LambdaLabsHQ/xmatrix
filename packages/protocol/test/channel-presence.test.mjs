@@ -158,3 +158,17 @@ test("a snapshot that speaks only for Agents round-trips its coverage and leaves
   const known = reduceChannelPresence(unknown, { type: "humans", humans: new Map() });
   assert.equal(known.humansCovered, undefined);
 });
+
+test("malformed NaN timestamps in an offline update never overwrite valid connectedAt or lastSeenAt", () => {
+  const state = decodeChannelSnapshot(wire({ a: member([instance("a", "1", { connectedAt: at, lastSeenAt: "2026-10-16T09:00:00Z" })]) })).presence;
+  const current = state.instances.get(presenceInstanceId("a"));
+  const next = reduceChannelPresence(state, {
+    type: "upsert",
+    source: "live",
+    instance: { ...current, status: "offline", rest: undefined, connectedAt: "not-a-date", lastSeenAt: "also-bad" },
+  });
+  const merged = next.instances.get(current.id);
+  assert.equal(merged.status, "offline");
+  assert.equal(merged.connectedAt, at);
+  assert.equal(merged.lastSeenAt, "2026-10-16T09:00:00Z");
+});
