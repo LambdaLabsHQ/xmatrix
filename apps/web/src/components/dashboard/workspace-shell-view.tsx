@@ -7,7 +7,11 @@ import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
-import { spaceRoleFor as transferSpaceRole, uploadDocumentAttachment } from "./workspace-shell-recovered";
+import {
+  spaceRoleFor as transferSpaceRole,
+  uploadDocumentAttachment,
+  type DocumentAttachmentUploadOptions,
+} from "./workspace-shell-recovered";
 
 import type {
 } from "@/lib/desktop/bridge";
@@ -1467,14 +1471,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       ...(input.silentPending ? { silentPending: true } : {}),
     })) ?? null;
   }, [selectedChannel, canUseSelectedChannel, currentSpaceId, sendChannelMessage]);
-  const uploadInlineDocumentImage = useCallback(async (file: File): Promise<ChannelAttachment | null> => {
+  const uploadInlineDocumentImage = useCallback(async (
+    file: File,
+    options?: DocumentAttachmentUploadOptions,
+  ): Promise<ChannelAttachment | null> => {
     if (!selectedChannel || !token || !canUseSelectedChannel) return null;
     const scope = channelVisibilityScope({
       mode: selectedChannel.mode,
       channelId: selectedChannel.id,
       spaceId: selectedChannel.spaceId,
     });
-    return await uploadDocumentAttachment(scope, token, file);
+    return await uploadDocumentAttachment(scope, token, file, options);
   }, [selectedChannel, token, canUseSelectedChannel]);
   const inlineMentionCandidates = useMemo(() => {
     if (!selectedChannel) return [];

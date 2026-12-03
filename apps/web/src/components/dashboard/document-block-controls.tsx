@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
 import type { TimelineItem } from "./workspace-shell-message-model";
+import type { DocumentAttachmentUploadOptions } from "./workspace-shell-recovered";
 
 export type DocumentInlinePlacement = "under" | "after";
 
@@ -41,7 +42,7 @@ export interface InlineBlockCommitInput {
 export type DocumentComposeContextValue = Readonly<{
   completion?: LiveBlockCompletionContext;
   commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<string | null | void>;
-  uploadInlineImage?: (file: File) => Promise<ChannelAttachment | null>;
+  uploadInlineImage?: (file: File, options?: DocumentAttachmentUploadOptions) => Promise<ChannelAttachment | null>;
   mentionCandidates?: readonly InlineMentionCandidate[];
 }>;
 

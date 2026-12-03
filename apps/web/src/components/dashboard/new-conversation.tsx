@@ -21,7 +21,7 @@ import { DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_COLUMN_CLASS_NAME, MESSAGE_ROW_CLAS
 import { SpaceAllowanceNotice } from "./space-allowance-notice";
 import { useSystemBackDismiss } from "./use-system-back";
 import type { ComposerSendSnapshot } from "./workspace-shell-message-model";
-import { uploadDocumentAttachment } from "./workspace-shell-recovered";
+import { uploadDocumentAttachment, type DocumentAttachmentUploadOptions } from "./workspace-shell-recovered";
 
 /**
  * A new conversation is a blank WYSIWYG paper document with no boxed input bar.
@@ -112,9 +112,12 @@ export function NewConversation({
     [space, token, workspaces, localContext, onOpenAppsForSpace, onEditHarnessProfile],
   );
 
-  const uploadFile = useCallback(async (file: File): Promise<ChannelAttachment | null> => {
+  const uploadFile = useCallback(async (
+    file: File,
+    options?: DocumentAttachmentUploadOptions,
+  ): Promise<ChannelAttachment | null> => {
     if (!token || !space) return null;
-    return await uploadDocumentAttachment(spaceVisibilityScope(space.id), token, file);
+    return await uploadDocumentAttachment(spaceVisibilityScope(space.id), token, file, options);
   }, [space, token]);
 
   useAttachmentDropSink({
