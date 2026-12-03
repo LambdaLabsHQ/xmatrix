@@ -102,6 +102,8 @@ pub async fn checkout_for_session_at(
     Ok(CheckoutResult { slot_id: lease.slot_id, worktree_path: lease.worktree_path, outcome })
 }
 
+const BINDINGS_SCAN_LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Every binding this machine's pools hold that `wanted` selects, with the
 /// pool that holds it. Pools that cannot be read are skipped: this answers
 /// "what else does this Run or session hold", never "is the pool sound".
@@ -111,14 +113,36 @@ pub async fn bindings_where_at(
 ) -> Vec<(RepoPoolLayout, BindingAuthority)> {
     let mut found = Vec::new();
     for layout in pool_layouts_at(pools_root) {
+        // `pool.json` is written atomically via rename; skip pools whose
+        // current manifest clearly holds no matching binding so one busy pool
+        // cannot stall child-exit reaping or self-updates for unrelated runs.
+        if let Ok(Some(manifest)) = load_manifest_at(layout.pool_root())
+            && !manifest
+                .bindings
+                .iter()
+                .any(|binding| wanted(&binding.authority()))
+        {
+            continue;
+        }
         let held: Vec<BindingAuthority> = {
-            let Ok(_guard) = acquire_pool_guard(&layout).await else {
+            let Ok(_guard) =
+                acquire_pool_guard_with_timeout(&layout, BINDINGS_SCAN_LOCK_TIMEOUT).await
+            else {
+                eprintln!(
+                    "repo pool: skipped busy pool {} while scanning checkout bindings",
+                    layout.repo_key().as_str()
+                );
                 continue;
             };
             let Ok(Some(manifest)) = load_manifest_at(layout.pool_root()) else {
                 continue;
             };
-            manifest.bindings.iter().map(BindingRecord::authority).filter(|authority| wanted(authority)).collect()
+            manifest
+                .bindings
+                .iter()
+                .map(BindingRecord::authority)
+                .filter(|authority| wanted(authority))
+                .collect()
         };
         found.extend(held.into_iter().map(|authority| (layout.clone(), authority)));
     }

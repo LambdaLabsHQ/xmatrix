@@ -369,7 +369,17 @@ async fn materialize_run_worktree_for_remote_at(
 /// workspace checkout of the same remote must never become the pool base:
 /// that mixes git common-dirs inside one repo-identity pool.
 pub async fn prepare_repo_pool_base(remote_repo: &str) -> Result<PathBuf, String> {
-    ensure_remote_repo_accessible(remote_repo).await?;
+    // Under a Space-scoped GitHub grant, the Hub just minted a repo-scoped
+    // token and the caller's lease/fetch immediately talks to origin under that
+    // grant; when the managed base checkout is already present on disk, skip
+    // the redundant pre-probe round-trip.
+    let skip_probe = repo_pool::space_scoped_git_capability()
+        && clean_remote_repo_ref(remote_repo)
+            .map(|repo_ref| managed_repo_path(&repo_ref).join(".git").exists())
+            .unwrap_or(false);
+    if !skip_probe {
+        ensure_remote_repo_accessible(remote_repo).await?;
+    }
     ensure_managed_repo_checkout(remote_repo).await
 }
 
@@ -396,19 +406,25 @@ async fn ensure_remote_repo_accessible(remote_repo: &str) -> Result<(), String> 
         .ok_or_else(|| format!("invalid remote repository reference {remote_repo:?}"))?;
     let mut errors = Vec::new();
     let probe_urls = if repo_ref_looks_like_owner_repo(&repo_ref) {
-        match gh(
-            &["repo", "view", &repo_ref, "--json", "nameWithOwner"],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
-        {
-            Ok(_) => return Ok(()),
-            Err(err) => errors.push(err),
+        if repo_pool::space_scoped_git_capability() {
+            // Stay strictly on HTTPS with the Space's Git credential helper:
+            // `gh` and SSH use the host's personal login instead of the Space.
+            vec![format!("https://github.com/{repo_ref}.git")]
+        } else {
+            match gh(
+                &["repo", "view", &repo_ref, "--json", "nameWithOwner"],
+                GIT_LOCAL_TIMEOUT,
+            )
+            .await
+            {
+                Ok(_) => return Ok(()),
+                Err(err) => errors.push(err),
+            }
+            vec![
+                format!("https://github.com/{repo_ref}.git"),
+                format!("git@github.com:{repo_ref}.git"),
+            ]
         }
-        vec![
-            format!("https://github.com/{repo_ref}.git"),
-            format!("git@github.com:{repo_ref}.git"),
-        ]
     } else {
         vec![clone_url_for_repo_ref(&repo_ref)]
     };

@@ -414,6 +414,10 @@ fn own_daemon_run_request_scope() -> error::Result<DaemonRunRequestScope> {
     })
 }
 
+const REPO_CHECKOUT_CLIENT_TIMEOUT: Duration = Duration::from_secs(270);
+const REPO_CHECKOUT_PROGRESS_INITIAL_DELAY: Duration = Duration::from_secs(5);
+const REPO_CHECKOUT_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
+
 /// `xmatrix repo checkout`: the daemon that started this Run checks out its
 /// worktree; the path goes to stdout alone so `cd "$(…)"` works.
 async fn cmd_repo_checkout(repository: &str) -> error::Result<()> {
@@ -441,15 +445,37 @@ async fn cmd_repo_checkout(repository: &str) -> error::Result<()> {
         #[serde(default)]
         handoff_restore_error: Option<String>,
     }
-    let checkout: Checkout = request_local_daemon_request_json_with_rediscovery(
-        &url,
-        &capability,
-        "POST",
-        "/request/repo-checkout",
-        Some(serde_json::json!({ "repository": repository })),
-    )
-    .await
-    .map_err(|error| match error {
+    // Emit periodic progress on stderr only if checkout takes longer than a few
+    // seconds so fast warm-slot checkouts stay quiet and stdout stays pure path.
+    let progress_repo = repository.to_string();
+    let progress_task = tokio::spawn(async move {
+        let started = Instant::now();
+        tokio::time::sleep(REPO_CHECKOUT_PROGRESS_INITIAL_DELAY).await;
+        eprintln!("{} checking out {progress_repo}…", "○".cyan().bold());
+        let mut interval = tokio::time::interval(REPO_CHECKOUT_PROGRESS_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            eprintln!(
+                "{} still checking out {progress_repo} ({}s elapsed)…",
+                "○".cyan().bold(),
+                started.elapsed().as_secs()
+            );
+        }
+    });
+    let checkout_result: error::Result<Checkout> =
+        request_local_daemon_request_json_with_rediscovery_and_timeout(
+            &url,
+            &capability,
+            "POST",
+            "/request/repo-checkout",
+            Some(serde_json::json!({ "repository": repository })),
+            REPO_CHECKOUT_CLIENT_TIMEOUT,
+        )
+        .await;
+    progress_task.abort();
+    let checkout = checkout_result.map_err(|error| match error {
         // A daemon from before this route answers 404 "not found".
         CliError::Launch(message) if message == "not found" => CliError::Launch(
             "this machine's xMatrix daemon is too old to check out repositories; it updates itself, or run `xmatrix update`".into(),

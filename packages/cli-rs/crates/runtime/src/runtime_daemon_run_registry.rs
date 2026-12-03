@@ -2227,9 +2227,14 @@ impl DaemonStopRequest {
     }
 
     async fn retained_export_source(&self) -> Option<HandoffExportSource> {
+        let pools_root = repo_pool::default_repo_pools_root().ok()?;
+        self.retained_export_source_at(&pools_root).await
+    }
+
+    async fn retained_export_source_at(&self, pools_root: &Path) -> Option<HandoffExportSource> {
         self.handoff_export.as_ref()?;
         retained_handoff_export_source_at(
-            &repo_pool::default_repo_pools_root().ok()?,
+            pools_root,
             RetainedRunAuthority {
                 run_id: self.run_id.as_deref(),
                 execution_key: self.execution_key.as_deref(),
@@ -2780,6 +2785,26 @@ async fn handoff_package_for_stop(
     handoff_p2p: &runtime_handoff_p2p::HandoffTransferServer,
     source_machine_id: &str,
 ) -> Option<MachineHandoffPackageOffer> {
+    let pools_root = repo_pool::default_repo_pools_root().ok();
+    handoff_package_for_stop_at(
+        pools_root.as_deref(),
+        request,
+        export_source,
+        handoff_context,
+        handoff_p2p,
+        source_machine_id,
+    )
+    .await
+}
+
+async fn handoff_package_for_stop_at(
+    pools_root: Option<&Path>,
+    request: &DaemonStopRequest,
+    export_source: Option<&HandoffExportSource>,
+    handoff_context: Option<&MachineHandoffContext>,
+    handoff_p2p: &runtime_handoff_p2p::HandoffTransferServer,
+    source_machine_id: &str,
+) -> Option<MachineHandoffPackageOffer> {
     let transfer_id = format!("xfer-{}", uuid::Uuid::new_v4());
     let temp_dir = std::env::temp_dir().join(format!("xmatrix-handoff-pack-{transfer_id}"));
     if std::fs::create_dir_all(&temp_dir).is_err() {
@@ -2793,8 +2818,17 @@ async fn handoff_package_for_stop(
         .or(request.instance_id.as_deref())
         .unwrap_or("an xMatrix Run");
 
-    // 1. Collect live/retained launch worktree (if any).
-    if let Some(source) = export_source
+    // 1. Collect live/retained launch worktree (if any). Never keep a pool
+    // guard live across step 2's pool scan, or the same task self-deadlocks on
+    // its own pool mutex (and concurrent handoffs can AB-BA deadlock).
+    let retained_holder = if export_source.is_none()
+        && let Some(pools_root) = pools_root
+    {
+        request.retained_export_source_at(pools_root).await
+    } else {
+        None
+    };
+    if let Some(source) = export_source.or(retained_holder.as_ref())
         && let Some(repo) = source.repository.as_deref()
         && let Ok(canonical) = repo_pool::canonical_repo_identity(repo)
     {
@@ -2802,10 +2836,15 @@ async fn handoff_package_for_stop(
             .retained
             .as_ref()
             .and_then(|retained| retained.captured.clone());
+        let source_label = if export_source.is_some() {
+            label
+        } else {
+            source.label.as_str()
+        };
         pack_checkout_workspace(
             &source.cwd,
             captured,
-            label,
+            source_label,
             repo.to_string(),
             canonical.as_str().to_string(),
             &temp_dir,
@@ -2814,19 +2853,30 @@ async fn handoff_package_for_stop(
         )
         .await;
     }
+    // Explicitly release any retained PoolGuard before scanning pools.
+    drop(retained_holder);
 
     // 2. Collect every `xmatrix repo checkout` worktree (and evicted snapshot)
-    // held by this Run or session across all repo pools on this machine.
-    if let Ok(pools_root) = repo_pool::default_repo_pools_root() {
-        let session_sources = repo_pool::retained_handoff_sources_for_session_at(
-            &pools_root,
+    // held by this Run or session across all repo pools on this machine,
+    // holding at most one pool guard at a time.
+    if let Some(pools_root) = pools_root {
+        for layout in repo_pool::handoff_candidate_pools_for_session_at(
+            pools_root,
             request.run_id.as_deref(),
             request.resume_session_key.as_deref(),
-        )
-        .await;
-        for source in session_sources {
-            let display_repo = github_repository_of_pool_identity(&source.canonical_repo_identity)
-                .unwrap_or_else(|| source.canonical_repo_identity.clone());
+        ) {
+            let Some(source) = repo_pool::retained_handoff_source_for_session_in_pool_at(
+                &layout,
+                request.run_id.as_deref(),
+                request.resume_session_key.as_deref(),
+            )
+            .await
+            else {
+                continue;
+            };
+            let display_repo =
+                github_repository_of_pool_identity(&source.canonical_repo_identity)
+                    .unwrap_or_else(|| source.canonical_repo_identity.clone());
             pack_checkout_workspace(
                 &source.cwd,
                 source.captured,
@@ -2933,11 +2983,6 @@ async fn finalize_daemon_stop_report(
     handoff_p2p: &runtime_handoff_p2p::HandoffTransferServer,
     own_machine_id: &str,
 ) -> MachineDaemonReport {
-    let export_source = if export_source.is_none() && result.is_ok() {
-        request.retained_export_source().await
-    } else {
-        export_source
-    };
     let handoff_context = request
         .handoff_context
         .as_ref()
@@ -2948,6 +2993,11 @@ async fn finalize_daemon_stop_report(
                 ctx_req.max_chars,
             )
         });
+    // Pack without holding a retained PoolGuard across the full-pool scan:
+    // `export_source` here only comes from a live Run (`retained: None`), and
+    // `handoff_package_for_stop` acquires and drops each pool guard one at a
+    // time. Only if P2P packaging did not produce a package and legacy GitHub
+    // handoff export is requested do we acquire `retained_export_source` below.
     let handoff_package = if result.is_ok()
         && (request.handoff_context.is_some() || request.handoff_export.is_some())
     {
@@ -2966,6 +3016,11 @@ async fn finalize_daemon_stop_report(
     let handoff_export = if handoff_package.is_some() {
         None
     } else {
+        let export_source = if export_source.is_none() && result.is_ok() {
+            request.retained_export_source().await
+        } else {
+            export_source
+        };
         handoff_export_for_stop(
             request.handoff_export.as_ref(),
             &result,
@@ -3635,12 +3690,25 @@ mod handoff_export_tests {
         }
     }
 
-    #[tokio::test]
-    async fn sleeping_checkout_exports_after_its_child_registry_row_is_gone() {
-        let (_root, remote, base) = stopped_checkout();
+    struct RetainedSlotFixture {
+        _root: TempDir,
+        remote: PathBuf,
+        base: PathBuf,
+        pools: PathBuf,
+        identity: repo_pool::CanonicalRepoIdentity,
+        key: repo_pool::RepoKeyId,
+        layout: repo_pool::RepoPoolLayout,
+        lease: repo_pool::LeaseResult,
+    }
+
+    async fn seed_retained_pool_slot(
+        repository: &str,
+        request: &repo_pool::LeaseRequest,
+        dirty_file: (&str, &str),
+    ) -> RetainedSlotFixture {
+        let (root, remote, base) = stopped_checkout();
         let pools = base.parent().unwrap().join("pools");
         std::fs::create_dir_all(&pools).unwrap();
-        let repository = "https://github.com/acme/app";
         git(&base, &["remote", "set-url", "origin", repository]);
         git(
             &base,
@@ -3653,21 +3721,41 @@ mod handoff_export_tests {
         let identity = repo_pool::canonical_repo_identity(repository).unwrap();
         let key = repo_pool::repo_key_id(&identity);
         let layout = repo_pool::RepoPoolLayout::create(&pools, key.clone()).unwrap();
+        let lease = repo_pool::lease_available_or_create_at(&layout, &base, repository, request)
+            .await
+            .unwrap();
+        std::fs::write(lease.worktree_path.join(dirty_file.0), dirty_file.1).unwrap();
+        assert!(
+            repo_pool::retain_exited_at(&layout, request)
+                .await
+                .unwrap()
+        );
+        RetainedSlotFixture {
+            _root: root,
+            remote,
+            base,
+            pools,
+            identity,
+            key,
+            layout,
+            lease,
+        }
+    }
+
+    #[tokio::test]
+    async fn sleeping_checkout_exports_after_its_child_registry_row_is_gone() {
         let request = repo_pool::LeaseRequest {
             session_key: "session-1".into(),
             instance_id: "instance-1".into(),
             run_id: "run-1".into(),
             execution_key: "exec-1".into(),
         };
-        let lease = repo_pool::lease_available_or_create_at(&layout, &base, repository, &request)
-            .await
-            .unwrap();
-        std::fs::write(lease.worktree_path.join("draft.txt"), "sleeping work\n").unwrap();
-        assert!(
-            repo_pool::retain_exited_at(&layout, &request)
-                .await
-                .unwrap()
-        );
+        let fixture = seed_retained_pool_slot(
+            "https://github.com/acme/app",
+            &request,
+            ("draft.txt", "sleeping work\n"),
+        )
+        .await;
         let registry: DaemonRunRegistry = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         assert!(
             handoff_export_source(&registry, Some("run-1"), Some("exec-1"))
@@ -3675,15 +3763,15 @@ mod handoff_export_tests {
                 .is_none()
         );
         let source = retained_handoff_export_source_at(
-            &pools,
+            &fixture.pools,
             RetainedRunAuthority {
                 run_id: Some("run-1"),
                 execution_key: Some("exec-1"),
                 instance_id: Some("instance-1"),
                 resume_session_key: Some("session-1"),
-                repo_identity: Some(identity.as_str()),
-                repo_key_id: Some(key.as_str()),
-                slot_id: Some(lease.slot_id.as_str()),
+                repo_identity: Some(fixture.identity.as_str()),
+                repo_key_id: Some(fixture.key.as_str()),
+                slot_id: Some(fixture.lease.slot_id.as_str()),
             },
         )
         .await
@@ -3693,7 +3781,7 @@ mod handoff_export_tests {
         assert_eq!(result.state, "pushed", "{result:?}");
         assert_eq!(
             git(
-                &remote,
+                &fixture.remote,
                 &["show", &format!("{}:draft.txt", result.commit.unwrap())]
             ),
             "sleeping work"
@@ -3793,6 +3881,122 @@ mod handoff_export_tests {
         assert_eq!(
             handoff_export_for_stop(None, &stopped, None, Some(&broker)).await,
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_packaging_of_retained_pool_slot_does_not_self_deadlock() {
+        let repository = "https://github.com/acme/retained-handoff-p2p";
+        let lease_req = repo_pool::LeaseRequest {
+            session_key: "session-deadlock-1".into(),
+            instance_id: "instance-deadlock-1".into(),
+            run_id: "run-deadlock-1".into(),
+            execution_key: "exec-deadlock-1".into(),
+        };
+        let fixture =
+            seed_retained_pool_slot(repository, &lease_req, ("wip.txt", "unsaved work\n")).await;
+
+        let stop_request = DaemonStopRequest {
+            request_id: "req-deadlock-1".into(),
+            run_id: Some(lease_req.run_id.clone()),
+            execution_key: Some(lease_req.execution_key.clone()),
+            agent_id: Some("agent-1".into()),
+            instance_id: Some(lease_req.instance_id.clone()),
+            resume_session_key: Some(lease_req.session_key.clone()),
+            repo_identity: Some(fixture.identity.as_str().to_string()),
+            repo_key_id: Some(fixture.key.as_str().to_string()),
+            slot_id: Some(fixture.lease.slot_id.as_str().to_string()),
+            pid: None,
+            reason: Some("Handoff requested".into()),
+            worktree_disposition: Some(MachineWorktreeDisposition::Retain),
+            handoff_export: Some(export()),
+            handoff_context: None,
+            relay_lease: None,
+        };
+        let handoff_p2p = runtime_handoff_p2p::HandoffTransferServer::new();
+        let offer = tokio::time::timeout(
+            Duration::from_secs(10),
+            handoff_package_for_stop_at(
+                Some(&fixture.pools),
+                &stop_request,
+                None,
+                None,
+                &handoff_p2p,
+                "machine-test",
+            ),
+        )
+        .await
+        .expect("retained handoff packaging must not self-deadlock on its own pool guard");
+        assert!(
+            offer.is_some(),
+            "dirty retained checkout should produce a P2P handoff package"
+        );
+        // Pool lock must be completely free afterwards for a subsequent checkout.
+        let next = tokio::time::timeout(
+            Duration::from_secs(10),
+            repo_pool::checkout_for_session_at(
+                &fixture.layout,
+                &fixture.base,
+                repository,
+                &repo_pool::LeaseRequest {
+                    session_key: "session-other".into(),
+                    instance_id: "instance-other".into(),
+                    run_id: "run-other".into(),
+                    execution_key: "exec-other".into(),
+                },
+            ),
+        )
+        .await
+        .expect("subsequent checkout on the same pool must not block after handoff")
+        .expect("subsequent checkout should succeed");
+        assert_ne!(next.worktree_path, fixture.lease.worktree_path);
+    }
+
+    #[tokio::test]
+    async fn session_repo_checkout_gate_serializes_same_pair_without_blocking_other_repos() {
+        let same_a = session_repo_checkout_gate("sess-1", "github.com/acme/repo-a");
+        let same_a_2 = session_repo_checkout_gate("sess-1", "github.com/acme/repo-a");
+        let other_repo = session_repo_checkout_gate("sess-1", "github.com/acme/repo-b");
+        let other_session = session_repo_checkout_gate("sess-2", "github.com/acme/repo-a");
+
+        let _held = same_a.lock().await;
+        assert!(
+            same_a_2.try_lock().is_err(),
+            "same (session, repo) pair must serialize"
+        );
+        assert!(
+            other_repo.try_lock().is_ok(),
+            "different repo for same session must not be blocked"
+        );
+        assert!(
+            other_session.try_lock().is_ok(),
+            "different session for same repo must not be blocked"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_daemon_request_times_out_cleanly_when_broker_hangs() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let err = request_local_daemon_request_json_with_timeout::<serde_json::Value>(
+            &format!("http://{addr}"),
+            "cap-test",
+            "POST",
+            "/request/repo-checkout",
+            Some(serde_json::json!({ "repository": "acme/demo" })),
+            Duration::from_millis(150),
+        )
+        .await
+        .expect_err("hung local broker must time out instead of blocking forever");
+        accept_task.abort();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("timed out"),
+            "timeout error should explain the timeout: {msg}"
         );
     }
 }

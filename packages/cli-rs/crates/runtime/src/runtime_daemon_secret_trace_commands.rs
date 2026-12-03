@@ -736,12 +736,16 @@ fn local_daemon_request_lineage_binding() -> Option<(String, String)> {
     )
 }
 
-async fn request_local_daemon_request_json<T: for<'de> Deserialize<'de>>(
+const LOCAL_DAEMON_REQUEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const LOCAL_DAEMON_REQUEST_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+async fn request_local_daemon_request_json_with_timeout<T: for<'de> Deserialize<'de>>(
     base_url: &str,
     capability: &str,
     method: &str,
     path: &str,
     body: Option<Value>,
+    timeout: Duration,
 ) -> error::Result<T> {
     let base_url = normalize_daemon_auth_broker_url(base_url)
         .ok_or_else(|| CliError::Launch("invalid daemon request broker URL".into()))?;
@@ -760,7 +764,10 @@ async fn request_local_daemon_request_json<T: for<'de> Deserialize<'de>>(
         ));
     }
     let url = format!("{base_url}{path}");
-    let client = reqwest_client();
+    let client = reqwest_client_builder()
+        .connect_timeout(LOCAL_DAEMON_REQUEST_CONNECT_TIMEOUT)
+        .timeout(timeout)
+        .build()?;
     let mut request = match method {
         "POST" => client.post(url),
         _ => client.get(url),
@@ -770,7 +777,16 @@ async fn request_local_daemon_request_json<T: for<'de> Deserialize<'de>>(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await?;
+    let response = request.send().await.map_err(|err| {
+        if err.is_timeout() {
+            CliError::Launch(format!(
+                "local daemon request {path} timed out after {}s (the daemon may be busy or stuck; check `xmatrix daemon doctor`)",
+                timeout.as_secs()
+            ))
+        } else {
+            CliError::from(err)
+        }
+    })?;
     let status = response.status();
     let text = response.text().await.unwrap_or_default();
     // A daemon older than the typed status lines answers every failure with
@@ -798,7 +814,36 @@ async fn request_local_daemon_request_json_with_rediscovery<T: for<'de> Deserial
     path: &str,
     body: Option<Value>,
 ) -> error::Result<T> {
-    match request_local_daemon_request_json(base_url, capability, method, path, body.clone()).await
+    request_local_daemon_request_json_with_rediscovery_and_timeout(
+        base_url,
+        capability,
+        method,
+        path,
+        body,
+        LOCAL_DAEMON_REQUEST_DEFAULT_TIMEOUT,
+    )
+    .await
+}
+
+async fn request_local_daemon_request_json_with_rediscovery_and_timeout<
+    T: for<'de> Deserialize<'de>,
+>(
+    base_url: &str,
+    capability: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    timeout: Duration,
+) -> error::Result<T> {
+    match request_local_daemon_request_json_with_timeout(
+        base_url,
+        capability,
+        method,
+        path,
+        body.clone(),
+        timeout,
+    )
+    .await
     {
         Ok(response) => Ok(response),
         Err(first_error) => {
@@ -811,12 +856,13 @@ async fn request_local_daemon_request_json_with_rediscovery<T: for<'de> Deserial
             ) else {
                 return Err(first_error);
             };
-            request_local_daemon_request_json(
+            request_local_daemon_request_json_with_timeout(
                 &rediscovered_url,
                 &rediscovered_capability,
                 method,
                 path,
                 body,
+                timeout,
             )
             .await
         }
