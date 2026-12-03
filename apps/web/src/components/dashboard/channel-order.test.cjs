@@ -43,6 +43,8 @@ const {
   compareChannelsForSidebar,
   compareChannelsByRecentActivity,
   rankCatalogChannels,
+  placeChannel,
+  sortChannels,
 } = loadOrderingModule();
 
 const CREATED_JUST_NOW = "2026-08-06T12:00:00.000Z";
@@ -202,7 +204,6 @@ test("replacement snapshots receive their new activity and pin times", () => {
 });
 
 test("a Channel that leaves its place is put where a full sort would leave it, the others untouched", () => {
-  const { placeChannel, sortChannels } = loadOrderingModule();
   const at = (minute) => new Date(Date.UTC(2026, 9, 13, 8, minute)).toISOString();
   // Twelve Channels, some with the same activity and the same title, so the order among equals shows.
   const sorted = sortChannels(Array.from({ length: 12 }, (_, index) => (
