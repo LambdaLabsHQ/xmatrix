@@ -1032,7 +1032,7 @@ test("Snapshots persist a valid harness inventory for their connection and drop 
         registryConnectionEpoch: 1, registrySequence: 6, harnessInventory, runs: [] },
       principal: machinePrincipal(),
     });
-    return db.calls.find((call) => call.name === "machine_harness_inventory_observation_v1");
+    return db.calls.find((call) => call.name === "machine_harness_inventory_observation_v2");
   }
   const inventory = { schemaVersion: 1, capturedAt, items: [
     { id: "claude", installed: true, path: "/usr/local/bin/claude", version: "2.1.0", probeStatus: "ok", extra: "x" },
