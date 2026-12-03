@@ -28,27 +28,33 @@ import { activePlacementRow, sessionAuthorityDatabase } from "./support/postgres
 const SENT_AT = "2026-12-02T04:30:00.000Z";
 const HUMAN_FROM = { kind: "user", label: "Daniel", userId: "owner-1", email: "daniel@example.test" };
 
-function cellWithAgent(ownerUserId, { instanceId, agentId, agentName, channelInstanceId, status = "idle" }) {
+function cellWithAgents(ownerUserId, specs) {
   const agentTransport = new AgentInstanceRuntimeTransport({});
-  const socket = new FakeSocket();
-  assert.equal(agentTransport.rehydrate(socket, agentInstanceAttachment({
-    principal: {
-      ownerUserId,
-      agentId,
-      agentName,
-      spaceId: "sp-1",
-      runId: `${instanceId}#1`,
-      executionKey: `exec-${instanceId}`,
-      channelId: "ch-1",
-      machineId: `machine:${ownerUserId}`,
-    },
-    run: {
-      instanceId,
-      channelInstanceId,
-      status: "running",
-      instanceStatus: status,
-    },
-  })), true);
+  const sockets = new Map();
+  for (const spec of specs) {
+    const socket = new FakeSocket();
+    assert.equal(agentTransport.rehydrate(socket, agentInstanceAttachment({
+      principal: {
+        ownerUserId,
+        agentId: spec.agentId,
+        agentName: spec.agentName,
+        spaceId: "sp-1",
+        runId: `${spec.instanceId}#1`,
+        executionKey: `exec-${spec.instanceId}`,
+        channelId: "ch-1",
+        machineId: `machine:${ownerUserId}`,
+      },
+      run: {
+        instanceId: spec.instanceId,
+        channelInstanceId: spec.channelInstanceId,
+        status: "running",
+        instanceStatus: spec.status ?? "idle",
+      },
+      ...(spec.lastSeenAt ? { lastSeenAt: spec.lastSeenAt } : {}),
+      ...(spec.connectedAt ? { connectedAt: spec.connectedAt } : {}),
+    })), true);
+    sockets.set(spec.instanceId, socket);
+  }
   const cell = Object.create(RelayRuntimeLive.prototype);
   cell.productAdapter = new RelayRuntimeProductCallbackAdapter(
     { getWebSockets: () => [], acceptWebSocket() {} },
@@ -56,7 +62,28 @@ function cellWithAgent(ownerUserId, { instanceId, agentId, agentName, channelIns
     agentTransport,
     new MachineDaemonRuntimeTransport({}),
   );
-  return { cell, socket };
+  return { cell, sockets };
+}
+
+function cellWithAgent(ownerUserId, spec) {
+  const { cell, sockets } = cellWithAgents(ownerUserId, [spec]);
+  return { cell, socket: sockets.get(spec.instanceId) };
+}
+
+function publishToOwnerCells(env, instanceOwnerUserIds, payload, workTarget) {
+  return publishChannelLiveDelivery(
+    env,
+    () => {},
+    "ch-1",
+    { channelId: "ch-1", from: HUMAN_FROM, sentAt: SENT_AT, ...payload },
+    undefined,
+    {
+      recipientUserIds: [],
+      recipientNotifications: [],
+      instanceOwnerUserIds,
+      ...(workTarget ? { workTarget } : {}),
+    },
+  );
 }
 
 test("multi-owner two-cell live delivery wakes only the single chosen Instance; peer owner cell receives context only", async () => {
@@ -72,27 +99,17 @@ test("multi-owner two-cell live delivery wakes only the single chosen Instance; 
     RELAY_RUNTIME: recordingRuntimeNamespace(calls, (name, request) => cells.get(name).fetch(request)),
   };
 
-  await publishChannelLiveDelivery(
+  await publishToOwnerCells(
     env,
-    () => {},
-    "ch-1",
+    ["owner-1", "owner-2"],
     {
-      channelId: "ch-1",
       messageId: "msg-unmentioned-1",
       sequence: 10,
       body: "please review the latest commit",
-      from: HUMAN_FROM,
-      sentAt: SENT_AT,
       // Even if a caller attempted to pass a forged key in payload.metadata, routing.workTarget wins.
       metadata: { [WORK_TARGET_INSTANCE_KEY]: "ch-1:2" },
     },
-    undefined,
-    {
-      recipientUserIds: [],
-      recipientNotifications: [],
-      instanceOwnerUserIds: ["owner-1", "owner-2"],
-      workTarget: { mode: "live", targetInstanceId: "ch-1:1" },
-    },
+    { mode: "live", targetInstanceId: "ch-1:1" },
   );
 
   assert.equal(owner1.socket.sent.length, 1);
@@ -106,26 +123,12 @@ test("multi-owner two-cell live delivery wakes only the single chosen Instance; 
   // @all with forged caller metadata strips the forged key and still wakes BOTH owners.
   owner1.socket.sent.length = 0;
   owner2.socket.sent.length = 0;
-  await publishChannelLiveDelivery(
-    env,
-    () => {},
-    "ch-1",
-    {
-      channelId: "ch-1",
-      messageId: "msg-broadcast-1",
-      sequence: 11,
-      body: "@all sync up",
-      from: HUMAN_FROM,
-      sentAt: SENT_AT,
-      metadata: { [WORK_TARGET_INSTANCE_KEY]: "ch-1:2" },
-    },
-    undefined,
-    {
-      recipientUserIds: [],
-      recipientNotifications: [],
-      instanceOwnerUserIds: ["owner-1", "owner-2"],
-    },
-  );
+  await publishToOwnerCells(env, ["owner-1", "owner-2"], {
+    messageId: "msg-broadcast-1",
+    sequence: 11,
+    body: "@all sync up",
+    metadata: { [WORK_TARGET_INSTANCE_KEY]: "ch-1:2" },
+  });
   assert.equal(owner1.socket.sent[0].deliveryIntent, undefined);
   assert.equal(owner1.socket.sent[0].interruptRequested, true);
   assert.equal(owner1.socket.sent[0].message.metadata?.[WORK_TARGET_INSTANCE_KEY], undefined);
@@ -372,4 +375,73 @@ test("explicit mentions, @all, bare harness summons, and control commands keep m
   assert.equal(agentChannelMessageDeliveryIntent(humanOnly, rec2), "context");
   assert.equal(agentChannelMessageRequestsInterrupt(humanOnly, rec1), false);
   assert.equal(agentChannelMessageMaySteer(humanOnly, rec1), false);
+});
+
+test("disconnected DB workTarget falls back to waking the single idlest actually-connected live Agent without duplicating peer context", async () => {
+  // owner-1 has NO live sockets (stale DB target ch-1:1 dropped its WS before DB marked it offline).
+  const staleOwner = cellWithAgents("owner-1", []);
+  // owner-2 hosts TWO live sockets: a busy peer (ch-1:2) and the longest-idle peer (ch-1:3).
+  const owner2 = cellWithAgents("owner-2", [
+    {
+      instanceId: "ch-1:2", agentId: "agent:o2:busy", agentName: "codex", channelInstanceId: "2",
+      status: "busy", lastSeenAt: "2026-12-02T23:00:00.000Z", connectedAt: "2026-12-02T22:00:00.000Z",
+    },
+    {
+      instanceId: "ch-1:3", agentId: "agent:o2:idle-old", agentName: "grok", channelInstanceId: "3",
+      status: "idle", lastSeenAt: "2026-12-02T23:10:00.000Z", connectedAt: "2026-12-02T22:10:00.000Z",
+    },
+  ]);
+  // owner-3 hosts a more recently active idle peer (ch-1:4).
+  const owner3 = cellWithAgents("owner-3", [
+    {
+      instanceId: "ch-1:4", agentId: "agent:o3:idle-new", agentName: "claude", channelInstanceId: "4",
+      status: "idle", lastSeenAt: "2026-12-02T23:40:00.000Z", connectedAt: "2026-12-02T22:40:00.000Z",
+    },
+  ]);
+  const cells = new Map([
+    ["user-owner-1", staleOwner.cell],
+    ["user-owner-2", owner2.cell],
+    ["user-owner-3", owner3.cell],
+  ]);
+  const owners = ["owner-1", "owner-2", "owner-3"];
+  const env = {
+    RELAY_RUNTIME: recordingRuntimeNamespace([], (name, request) => cells.get(name).fetch(request)),
+  };
+
+  await publishToOwnerCells(
+    env,
+    owners,
+    { messageId: "msg-stale-target-1", sequence: 30, body: "ensure at least one live idle agent gets this" },
+    { mode: "live", targetInstanceId: "ch-1:1" },
+  );
+
+  const busySock = owner2.sockets.get("ch-1:2");
+  const idlestSock = owner2.sockets.get("ch-1:3");
+  const newerIdleSock = owner3.sockets.get("ch-1:4");
+
+  // Pass 1 gave every live socket context; Pass 2 woke ONLY ch-1:3 (longest-idle) via wakeOnlyTargetedSubscribers.
+  assert.equal(busySock.sent.length, 1, "busy peer in same owner cell receives NO duplicate frame on fallback wake");
+  assert.equal(busySock.sent[0].deliveryIntent, "context");
+  assert.equal(newerIdleSock.sent.length, 1, "more-recently-active idle peer stays context only");
+  assert.equal(newerIdleSock.sent[0].deliveryIntent, "context");
+
+  assert.equal(idlestSock.sent.length, 2, "idlest connected socket receives Pass-1 context then Pass-2 targeted work wake");
+  assert.equal(idlestSock.sent[0].deliveryIntent, "context");
+  assert.equal(idlestSock.sent[1].deliveryIntent, undefined, "fallback wake arrives as work");
+  assert.equal(idlestSock.sent[1].interruptRequested, true);
+  assert.equal(idlestSock.sent[1].steerAllowed, true);
+  assert.equal(idlestSock.sent[1].message.metadata?.[WORK_TARGET_INSTANCE_KEY], "ch-1:3");
+
+  // WORK_TARGET_NONE (@person-only or unmentioned Agent message) NEVER triggers fallback wake.
+  for (const sock of [busySock, idlestSock, newerIdleSock]) sock.sent.length = 0;
+  await publishToOwnerCells(
+    env,
+    owners,
+    { messageId: "msg-none-target-1", sequence: 31, body: "@daniel just letting you know" },
+    { mode: "none", targetInstanceId: null },
+  );
+  for (const sock of [busySock, idlestSock, newerIdleSock]) {
+    assert.equal(sock.sent.length, 1);
+    assert.equal(sock.sent[0].deliveryIntent, "context");
+  }
 });

@@ -338,6 +338,12 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
   };
   const passiveRes = transport.deliverChannelMessage(passivePayload);
   assert.equal(passiveRes.wokenInstanceIds, undefined);
+  assert.equal(passiveRes.workDeliveredInstanceIds, undefined);
+  assert.deepEqual(
+    (passiveRes.connectedInstances ?? []).map((entry) => entry.instanceId).sort(),
+    ["inst-1", "inst-2"],
+    "passive update reports all actually-connected live sockets",
+  );
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_updated").length, 1);
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_received").length, 0);
   assert.equal(sock2.sent.filter((f) => f.type === "channel_message_received").length, 0);
@@ -349,8 +355,30 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     wakeSubscriberInstanceIds: ["inst-2"],
   });
   assert.deepEqual(directedRes.wokenInstanceIds, ["inst-2"]);
+  assert.deepEqual(directedRes.workDeliveredInstanceIds, ["inst-2"]);
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_received").length, 0, "unrelated peer inst-1 stays asleep");
   assert.equal(sock2.sent.filter((f) => f.type === "channel_message_received").length, 1, "targeted inst-2 wakes once");
+
+  // 2b) Fallback wake with `wakeOnlyTargetedSubscribers: true` skips non-targeted sockets completely.
+  const sock1CountBefore = sock1.sent.length;
+  const sock2CountBefore = sock2.sent.length;
+  const targetedOnlyRes = transport.deliverChannelMessage({
+    channelId: "ch-1",
+    messageId: "m-edit-1",
+    sequence: 9,
+    entityVersion: 2,
+    body: "Fallback wake for human edit",
+    sentAt: SENT_AT,
+    from: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    wakeSubscriberInstanceIds: ["inst-2"],
+    wakeOnlyTargetedSubscribers: true,
+  });
+  assert.deepEqual(targetedOnlyRes.wokenInstanceIds, ["inst-2"]);
+  assert.deepEqual(targetedOnlyRes.workDeliveredInstanceIds, ["inst-2"]);
+  assert.equal(sock1.sent.length, sock1CountBefore, "non-targeted socket receives zero frames on wakeOnlyTargetedSubscribers");
+  assert.equal(sock2.sent.length, sock2CountBefore + 1, "targeted socket receives exactly one work frame");
+  assert.equal(sock2.sent[sock2.sent.length - 1].type, "channel_message_received");
+  assert.equal(sock2.sent[sock2.sent.length - 1].deliveryIntent, undefined);
   assert.ok(env.RELAY_RUNTIME, "namespace helper available");
 
   // 3) Target selection rules for notifyAgents: true.
