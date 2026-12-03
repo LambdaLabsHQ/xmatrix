@@ -152,6 +152,10 @@ export class ChannelBlockSession {
     return this.dirty;
   }
 
+  get currentEditEpoch(): number {
+    return this.editEpoch;
+  }
+
   get currentEntityVersion(): number {
     return this.entityVersion;
   }

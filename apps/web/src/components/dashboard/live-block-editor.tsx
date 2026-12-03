@@ -1367,6 +1367,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       composing = true;
       compositionSettling = false;
       composingRef.current = true;
+      crdtSession?.setComposing(true);
       if (compositionSettleTimer !== null) {
         window.clearTimeout(compositionSettleTimer);
         compositionSettleTimer = null;
@@ -1408,6 +1409,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         compositionSettling = false;
         composingRef.current = false;
+        crdtSession?.setComposing(false);
         if (pendingPromotion && propsRef.current.onPromotedToBlock) {
           const { blockId, committedBody } = pendingPromotion;
           completePromotion(blockId, committedBody);
