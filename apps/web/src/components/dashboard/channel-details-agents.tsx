@@ -66,7 +66,7 @@ const NO_TIMELINE: TimelineItem[] = [];
 type MachineRegistrations = Parameters<typeof registrationMachineName>[0];
 
 const RAIL_CONTROL_BUTTON_CLASS =
-  "inline-flex h-6 items-center gap-1 rounded-[6px] bg-foreground/[0.05] px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[armed]:bg-destructive/12 data-[armed]:text-destructive";
+  "inline-flex h-9 md:h-6 items-center gap-1 rounded-[6px] bg-foreground/[0.05] px-2.5 md:px-2 text-xs md:text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[armed]:bg-destructive/12 data-[armed]:text-destructive";
 
 export type ChannelDetailsAgentControlsProps = {
   currentUserId?: string;
@@ -541,7 +541,7 @@ const RailAgentRow = memo(function RailAgentRow({
         event.stopPropagation();
         toggleDetails();
       }}
-      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+      className="inline-flex size-9 md:size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
     >
       <MoreHorizontal className="size-3.5" aria-hidden="true" />
     </button>
