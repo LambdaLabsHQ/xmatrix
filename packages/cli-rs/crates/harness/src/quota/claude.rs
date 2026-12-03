@@ -51,6 +51,7 @@ const MAX_USAGE_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
 /// failure retried after 1 min.
 static CLAUDE_USAGE: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
+static CLAUDE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// How long Claude Code's own verdict stands in for a `get_usage` reading.
 const CLAUDE_RATE_LIMIT_VERDICT_TTL: Duration = Duration::from_secs(10 * 60);
@@ -62,6 +63,7 @@ static CLAUDE_RATE_LIMIT_VERDICT: std::sync::Mutex<Option<(std::time::Instant, L
 /// Drop cached Claude Code quota readings and any held rate-limit verdict so a
 /// newly signed-in (or signed-out) account never inherits the previous one.
 pub(crate) fn invalidate_claude_quota_cache() {
+    CLAUDE_GENERATION.fetch_add(1, Ordering::AcqRel);
     CLAUDE_USAGE.clear();
     if let Ok(mut verdict) = CLAUDE_RATE_LIMIT_VERDICT.lock() {
         *verdict = None;
@@ -260,9 +262,33 @@ enum ClaudeLogin {
     DefaultLogin,
 }
 
+fn claude_credential_paths(
+    login: ClaudeLogin,
+    env: &(dyn Fn(&str) -> Option<String> + Sync),
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let config_dir = if login == ClaudeLogin::Process {
+        env("CLAUDE_CONFIG_DIR")
+            .map(|raw| raw.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    } else {
+        None
+    }
+    .or_else(|| home.map(|h| h.join(".claude")));
+    if let Some(dir) = config_dir {
+        paths.push(dir.join(".credentials.json"));
+    }
+    if let Some(home) = home {
+        paths.push(home.join(".claude.json"));
+    }
+    paths
+}
+
 fn claude_login_key(login: ClaudeLogin, env: &(dyn Fn(&str) -> Option<String> + Sync)) -> String {
     let home = home_dir_path();
-    match login {
+    let base = match login {
         ClaudeLogin::DefaultLogin => {
             cli::login_cache_key("default", home.as_deref(), &[], &[], env)
         }
@@ -273,7 +299,10 @@ fn claude_login_key(login: ClaudeLogin, env: &(dyn Fn(&str) -> Option<String> + 
             &["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL"],
             env,
         ),
-    }
+    };
+    let cred_fp =
+        cli::credential_state_fingerprint(&claude_credential_paths(login, env, home.as_deref()));
+    format!("{base}\u{0}{cred_fp}")
 }
 
 fn process_env(key: &str) -> Option<String> {
@@ -342,15 +371,19 @@ where
     }
     CLAUDE_USAGE
         .single_flight(&key, || async {
+            let gen_before = CLAUDE_GENERATION.load(Ordering::Acquire);
             let usage = ask()
                 .await
                 .as_ref()
                 .and_then(claude_usage_report_from_value);
             // The exchange may outlive a login switch; never file the reading
-            // under another login's key.
-            if claude_login_key(login, env) == key {
-                CLAUDE_USAGE.store(&key, usage.clone());
+            // under another login's key or return a stale account's snapshot.
+            if CLAUDE_GENERATION.load(Ordering::Acquire) != gen_before
+                || claude_login_key(login, env) != key
+            {
+                return None;
             }
+            CLAUDE_USAGE.store(&key, usage.clone());
             usage
         })
         .await

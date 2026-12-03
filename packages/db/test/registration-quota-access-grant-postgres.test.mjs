@@ -141,6 +141,36 @@ integration("a revoked grant drops the windows read beside an account billing ho
     });
     assert.deepEqual(cleared, { quotaCleared: 1 }, "signing out clears stored quota readings");
     assert.equal(await row(), undefined, "no stale quota remains after sign-out");
+
+    // Local account switch observed via inventory refresh clears stale 0%/hold and schedules a fresh probe.
+    await sql(`INSERT INTO data.machine_daemons
+        (daemon_id,owner_user_id,machine_id,hostname,status,capabilities_json,connection_epoch,metadata_json) VALUES
+      ('d1','owner','m1','h1','online','["machine_harness_inventory_v1"]'::jsonb,1,$1::jsonb)`, [JSON.stringify({
+      harnesses: {
+        schemaVersion: 1,
+        capturedAt: "2026-12-03T15:40:00.000Z",
+        items: [{ id: "cursor", installed: true, probeStatus: "ok", version: "1", login: "signed_in", loginAccount: "old@example.com", quotaAccess: "granted" }],
+      },
+    })]);
+    await sql(`INSERT INTO control.registration_quota_observations
+        (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source) VALUES
+      ('owner','registration:m1:cursor',0,now()-interval '1 minute',now()+interval '14 minutes','daemon')`);
+    await database.transaction({}, async tx => {
+      cleared = await recordHarnessActionInventory(tx, {
+        ownerUserId: "owner", machineId: "m1", hostId: "h1", at: "2026-12-03T15:46:00.000Z",
+        result: {
+          presetId: "cursor", action: "refresh", status: "succeeded",
+          inventory: {
+            schemaVersion: 1,
+            capturedAt: "2026-12-03T15:46:00.000Z",
+            items: [{ id: "cursor", installed: true, probeStatus: "ok", version: "1", login: "signed_in", loginAccount: "new@example.com", quotaAccess: "granted" }],
+          },
+        },
+      });
+    });
+    assert.deepEqual(cleared, { quotaCleared: 1, quotaProbeHarness: "cursor" },
+      "local account switch in refreshed inventory clears stale hold and schedules fresh probe");
+    assert.equal(await row(), undefined, "stale 0% observation is removed on local account switch");
   } finally {
     await close();
   }
