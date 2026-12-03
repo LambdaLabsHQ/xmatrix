@@ -635,7 +635,7 @@ pub struct MachineCodexVoiceEvent {
 
 /// The protocol's `CodexVoiceResult`: `ready` with WebRTC SDP answer,
 /// `sent` for sideband context appends, `events` for sideband realtime events,
-/// `stopped` for cleanup, or `failed`.
+/// `voices` for the native Codex voice catalog, `stopped` for cleanup, or `failed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineCodexVoiceOutcome {
@@ -652,6 +652,10 @@ pub struct MachineCodexVoiceOutcome {
     pub events: Option<Vec<MachineCodexVoiceEvent>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub next_seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub voices: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub default_voice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
 }

@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: preselected voice setting for Codex Voice
+
+Settings now includes a **Voice** section where signed-in users can preselect their Codex Voice from the voices reported natively by their online Codex machine (`thread/realtime/listVoices`). The choice is stored on the account (`GET/PUT /api/me/codex-voice`, expand-only migration `0294_expand_codex_voice_preference.sql`), syncs across Web, Desktop, and Mobile, and is passed automatically when starting a new Codex Voice call.
+
+Protocol, DB, Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change (the nullable `codex_voice_preference` column remains backward-compatible).
+
 ## Unreleased: live block editor drops a cursor update that arrives after it closes
 
 y-prosemirror queues a remote cursor update on a timer. Closing the live block

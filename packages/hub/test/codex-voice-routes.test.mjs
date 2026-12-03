@@ -34,8 +34,9 @@ function codexDaemon(overrides = {}) {
   };
 }
 
-function createApp(user, { daemons = [codexDaemon()], member = true } = {}) {
+function createApp(user, { daemons = [codexDaemon()], member = true, initialVoice = null, accountExists = true } = {}) {
   const calls = [];
+  let storedVoice = initialVoice;
   const app = new Hono();
   registerCodexVoiceRoutes(app, {
     authenticate: async () => user,
@@ -51,6 +52,16 @@ function createApp(user, { daemons = [codexDaemon()], member = true } = {}) {
         ? { controlId: id, status: "ready", sessionId, action: "start", sdpAnswer: "v=0\r\n" }
         : { status: "missing" };
     },
+    readPreference: async (_env, userId) => {
+      calls.push({ name: "readPreference", input: { userId } });
+      return accountExists ? { voice: storedVoice } : null;
+    },
+    writePreference: async (_env, userId, voice) => {
+      calls.push({ name: "writePreference", input: { userId, voice } });
+      if (!accountExists) return false;
+      storedVoice = voice;
+      return true;
+    },
   });
   return {
     calls,
@@ -61,6 +72,12 @@ function createApp(user, { daemons = [codexDaemon()], member = true } = {}) {
       body: JSON.stringify(body),
     }, {}),
     get: (id) => app.request(`/api/spaces/${spaceId}/voice/codex/actions/${encodeURIComponent(id)}`, {}, {}),
+    getPreference: () => app.request("/api/me/codex-voice", {}, {}),
+    putPreference: (body) => app.request("/api/me/codex-voice", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }, {}),
   };
 }
 
@@ -132,4 +149,35 @@ test("a Space member with their own online Codex machine starts voice and polls 
   const noCodex = createApp({ id: "owner" }, { daemons: [] });
   assert.equal((await noCodex.post({ sessionId, action: "start", sdpOffer: "v=0\r\n" })).status, 409);
   assert.equal((await owner.get("logs:00000000-0000-4000-8000-000000000001")).status, 404);
+});
+
+test("signed-in humans can read, save, and clear their Codex voice preference; Agent Runs and invalid names are refused", async () => {
+  const owner = createApp({ id: "owner" });
+  const initialRes = await owner.getPreference();
+  assert.equal(initialRes.status, 200);
+  assert.deepEqual(await initialRes.json(), { voice: null });
+
+  const saveRes = await owner.putPreference({ voice: "juniper" });
+  assert.equal(saveRes.status, 200);
+  assert.deepEqual(await saveRes.json(), { voice: "juniper" });
+  assert.deepEqual(await (await owner.getPreference()).json(), { voice: "juniper" });
+
+  const clearRes = await owner.putPreference({ voice: null });
+  assert.equal(clearRes.status, 200);
+  assert.deepEqual(await clearRes.json(), { voice: null });
+
+  assert.equal((await owner.putPreference({ voice: "Not Valid" })).status, 400);
+  assert.equal((await owner.putPreference({})).status, 400);
+
+  const listRes = await owner.post({ sessionId, action: "list_voices" });
+  assert.equal(listRes.status, 202);
+  assert.equal(owner.calls.at(-1).input.payload.action, "list_voices");
+
+  const agent = createApp({ id: "agent-run:1", agentRun: { ownerUserId: "owner", runId: "r1" } });
+  assert.equal((await agent.getPreference()).status, 403);
+  assert.equal((await agent.putPreference({ voice: "cove" })).status, 403);
+
+  const missing = createApp({ id: "missing" }, { accountExists: false });
+  assert.equal((await missing.getPreference()).status, 404);
+  assert.equal((await missing.putPreference({ voice: "cove" })).status, 404);
 });
