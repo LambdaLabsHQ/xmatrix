@@ -32,8 +32,20 @@ const MAX_ERROR_CHARS: usize = 1_000;
 const MAX_EVENT_TEXT_CHARS: usize = 4_000;
 const MAX_EVENT_BUFFER_LEN: usize = 64;
 const MAX_EVENTS_PER_POLL: usize = 32;
+const MAX_VOICE_CATALOG_ENTRIES: usize = 64;
+const VOICE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const DEFAULT_POLL_WAIT_MS: u64 = 8_000;
 const MAX_POLL_WAIT_MS: u64 = 10_000;
+
+struct CachedVoiceCatalog {
+    program: PathBuf,
+    fetched_at: Instant,
+    voices: Vec<String>,
+    default_voice: Option<String>,
+}
+
+static VOICE_CATALOG_CACHE: LazyLock<Mutex<Option<CachedVoiceCatalog>>> =
+    LazyLock::new(Default::default);
 
 enum SessionControl {
     AppendText {
@@ -116,8 +128,58 @@ fn failed(session_id: &str, action: &str, message: impl AsRef<str>) -> MachineCo
         realtime_session_id: None,
         events: None,
         next_seq: None,
+        voices: None,
+        default_voice: None,
         error: Some(bounded_error(message)),
     }
+}
+
+fn is_valid_voice_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 || !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+}
+
+/// Extracts the authoritative voice catalog for the `v3` realtime session
+/// negotiated by `start_session`. Prefers explicit `v3`/`defaultV3` fields if
+/// Codex adds them, and otherwise uses `v1`/`defaultV1` (the exact catalog
+/// `codex app-server` validates for `version: "v3"`).
+fn parse_list_voices_result(value: &Value) -> Result<(Vec<String>, Option<String>), String> {
+    let voices_obj = value
+        .get("voices")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "codex app-server returned an unexpected listVoices payload".to_string())?;
+    let (list_key, default_key) = if voices_obj.contains_key("v3") {
+        ("v3", "defaultV3")
+    } else {
+        ("v1", "defaultV1")
+    };
+    let raw_list = voices_obj
+        .get(list_key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| "codex app-server did not return a realtime voice list".to_string())?;
+    let mut voices = Vec::new();
+    for entry in raw_list {
+        if let Some(name) = entry.as_str()
+            && is_valid_voice_name(name)
+            && !voices.iter().any(|seen| seen == name)
+        {
+            voices.push(name.to_string());
+            if voices.len() >= MAX_VOICE_CATALOG_ENTRIES {
+                break;
+            }
+        }
+    }
+    let default_voice = voices_obj
+        .get(default_key)
+        .and_then(Value::as_str)
+        .filter(|name| is_valid_voice_name(name))
+        .map(str::to_string);
+    Ok((voices, default_voice))
 }
 
 /// Parses sideband realtime notifications emitted on `codex app-server` stdout
@@ -203,6 +265,124 @@ fn parse_app_server_notification(raw: &str) -> Option<(&'static str, String, Opt
 fn private_directory(session_id: &str) -> PathBuf {
     let digest = xmatrix_cli_core::hex::sha256_hex(format!("codex-voice\0{session_id}").as_bytes());
     std::env::temp_dir().join(format!("xmatrix-codex-voice-{}", &digest[..24]))
+}
+
+struct AppServerProcess {
+    directory: PathBuf,
+    child: tokio::process::Child,
+    tree: Option<crate::process_tree::ProcessTreeGuard>,
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+}
+
+fn resolve_codex_program() -> Result<PathBuf, &'static str> {
+    let preset = registry_preset("codex").ok_or("Codex preset is not registered on this machine")?;
+    resolve_launcher(preset).ok_or("Codex CLI is not installed on this machine")
+}
+
+async fn spawn_app_server(program: &std::path::Path, dir_key: &str) -> Result<AppServerProcess, String> {
+    let directory = private_directory(dir_key);
+    if tokio::fs::create_dir_all(&directory).await.is_err() {
+        return Err("Could not create a private directory for Codex voice".to_string());
+    }
+
+    let mut command = harness_command(
+        program,
+        &[
+            "app-server",
+            "--stdio",
+            "-c",
+            "features.realtime_conversation=true",
+        ],
+    );
+    command
+        .current_dir(&directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            return Err(format!("Could not launch codex app-server: {err}"));
+        }
+    };
+    let tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child).ok();
+    let Some(stdin) = child.stdin.take() else {
+        let _ = child.kill().await;
+        drop(tree);
+        let _ = tokio::fs::remove_dir_all(&directory).await;
+        return Err("Codex app-server stdin unavailable".to_string());
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        drop(tree);
+        let _ = tokio::fs::remove_dir_all(&directory).await;
+        return Err("Codex app-server stdout unavailable".to_string());
+    };
+    Ok(AppServerProcess {
+        directory,
+        child,
+        tree,
+        stdin,
+        lines: BufReader::new(stdout).lines(),
+    })
+}
+
+async fn initialize_app_server(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+) -> Result<(), String> {
+    write_json_line(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientInfo": {
+                    "name": "xmatrix-codex-voice",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": {
+                    "experimentalApi": true
+                }
+            }
+        }),
+    )
+    .await?;
+    read_rpc_response(lines, 1).await?;
+
+    write_json_line(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {}
+        }),
+    )
+    .await
+}
+
+fn voices_outcome(
+    session_id: String,
+    voices: Vec<String>,
+    default_voice: Option<String>,
+) -> MachineCodexVoiceOutcome {
+    MachineCodexVoiceOutcome {
+        session_id,
+        action: "list_voices".to_string(),
+        status: "voices".to_string(),
+        sdp_answer: None,
+        thread_id: None,
+        realtime_session_id: None,
+        events: None,
+        next_seq: None,
+        voices: Some(voices),
+        default_voice,
+        error: None,
+    }
 }
 
 async fn write_json_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Result<(), String> {
@@ -366,6 +546,7 @@ pub(crate) async fn execute(
         }
         "append_context" => append_context(session_id, role, text).await,
         "poll_events" => poll_events(session_id, after_seq.unwrap_or(0), wait_ms).await,
+        "list_voices" => list_voices(session_id).await,
         "stop" => stop_session(session_id).await,
         _ => failed(&session_id, &action, "Unsupported Codex voice action"),
     }
@@ -381,86 +562,27 @@ async fn start_session(
     let Some(sdp_offer) = sdp_offer.filter(|s| !s.trim().is_empty()) else {
         return failed(&session_id, "start", "Missing WebRTC SDP offer");
     };
-    let Some(preset) = registry_preset("codex") else {
-        return failed(&session_id, "start", "Codex preset is not registered on this machine");
-    };
-    let Some(program) = resolve_launcher(preset) else {
-        return failed(&session_id, "start", "Codex CLI is not installed on this machine");
+    let program = match resolve_codex_program() {
+        Ok(program) => program,
+        Err(message) => return failed(&session_id, "start", message),
     };
 
     evict_if_full(&session_id).await;
 
-    let directory = private_directory(&session_id);
-    if tokio::fs::create_dir_all(&directory).await.is_err() {
-        return failed(&session_id, "start", "Could not create a private directory for Codex voice");
-    }
-
-    let mut command = harness_command(
-        &program,
-        &[
-            "app-server",
-            "--stdio",
-            "-c",
-            "features.realtime_conversation=true",
-        ],
-    );
-    command
-        .current_dir(&directory)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            let _ = tokio::fs::remove_dir_all(&directory).await;
-            return failed(&session_id, "start", format!("Could not launch codex app-server: {err}"));
-        }
+    let AppServerProcess {
+        directory,
+        mut child,
+        tree,
+        mut stdin,
+        mut lines,
+    } = match spawn_app_server(&program, &session_id).await {
+        Ok(proc) => proc,
+        Err(message) => return failed(&session_id, "start", message),
     };
-    let tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child).ok();
-    let Some(mut stdin) = child.stdin.take() else {
-        let _ = child.kill().await;
-        let _ = tokio::fs::remove_dir_all(&directory).await;
-        return failed(&session_id, "start", "Codex app-server stdin unavailable");
-    };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill().await;
-        let _ = tokio::fs::remove_dir_all(&directory).await;
-        return failed(&session_id, "start", "Codex app-server stdout unavailable");
-    };
-    let mut lines = BufReader::new(stdout).lines();
 
     let handshake = async {
         // 1. initialize
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": {
-                        "name": "xmatrix-codex-voice",
-                        "version": env!("CARGO_PKG_VERSION"),
-                    },
-                    "capabilities": {
-                        "experimentalApi": true
-                    }
-                }
-            }),
-        )
-        .await?;
-        read_rpc_response(&mut lines, 1).await?;
-
-        write_json_line(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "method": "initialized",
-                "params": {}
-            }),
-        )
-        .await?;
+        initialize_app_server(&mut stdin, &mut lines).await?;
 
         // 2. Verify signed-in account before attempting WebRTC negotiation
         write_json_line(
@@ -678,8 +800,83 @@ async fn start_session(
         realtime_session_id,
         events: None,
         next_seq: None,
+        voices: None,
+        default_voice: None,
         error: None,
     }
+}
+
+async fn list_voices(session_id: String) -> MachineCodexVoiceOutcome {
+    let program = match resolve_codex_program() {
+        Ok(program) => program,
+        Err(message) => return failed(&session_id, "list_voices", message),
+    };
+
+    if let Some((voices, default_voice)) = {
+        let guard = VOICE_CATALOG_CACHE.lock_unpoisoned();
+        guard.as_ref().and_then(|cached| {
+            (cached.program == program && cached.fetched_at.elapsed() < VOICE_CATALOG_CACHE_TTL)
+                .then(|| (cached.voices.clone(), cached.default_voice.clone()))
+        })
+    } {
+        return voices_outcome(session_id, voices, default_voice);
+    }
+
+    let dir_key = format!("voices-{session_id}");
+    let AppServerProcess {
+        directory,
+        mut child,
+        tree,
+        mut stdin,
+        mut lines,
+    } = match spawn_app_server(&program, &dir_key).await {
+        Ok(proc) => proc,
+        Err(message) => return failed(&session_id, "list_voices", message),
+    };
+
+    let query = async {
+        initialize_app_server(&mut stdin, &mut lines).await?;
+
+        write_json_line(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "thread/realtime/listVoices",
+                "params": {}
+            }),
+        )
+        .await?;
+        let res = read_rpc_response(&mut lines, 2).await?;
+        parse_list_voices_result(&res)
+    };
+
+    let outcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, query).await;
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    drop(tree);
+    let _ = tokio::fs::remove_dir_all(&directory).await;
+
+    let (voices, default_voice) = match outcome {
+        Ok(Ok(catalog)) => catalog,
+        Ok(Err(message)) => return failed(&session_id, "list_voices", message),
+        Err(_) => {
+            return failed(
+                &session_id,
+                "list_voices",
+                "Timed out listing Codex voices (ensure Codex CLI is up to date)",
+            );
+        }
+    };
+
+    *VOICE_CATALOG_CACHE.lock_unpoisoned() = Some(CachedVoiceCatalog {
+        program,
+        fetched_at: Instant::now(),
+        voices: voices.clone(),
+        default_voice: default_voice.clone(),
+    });
+
+    voices_outcome(session_id, voices, default_voice)
 }
 
 fn events_outcome(
@@ -696,6 +893,8 @@ fn events_outcome(
         realtime_session_id: None,
         events: Some(batch),
         next_seq: Some(next_seq),
+        voices: None,
+        default_voice: None,
         error: None,
     }
 }
@@ -771,6 +970,8 @@ async fn append_context(
             realtime_session_id: None,
             events: None,
             next_seq: None,
+            voices: None,
+            default_voice: None,
             error: None,
         },
         Ok(Ok(Err(err))) => failed(&session_id, "append_context", err),
@@ -800,6 +1001,8 @@ async fn stop_session(session_id: String) -> MachineCodexVoiceOutcome {
         realtime_session_id: None,
         events: None,
         next_seq: None,
+        voices: None,
+        default_voice: None,
         error: None,
     }
 }
@@ -918,5 +1121,45 @@ mod tests {
         assert_eq!(evs[0].kind, "delegation");
         assert_eq!(evs[0].text, "往下滑");
         assert_eq!(evs[0].item_id.as_deref(), Some("del-42"));
+    }
+
+    #[test]
+    fn parses_list_voices_result_for_v3_and_rejects_malformed_payloads() {
+        let v1_v2 = serde_json::json!({
+            "voices": {
+                "v1": ["juniper", "maple", "cove", "cove"],
+                "v2": ["marin", "cedar"],
+                "defaultV1": "cove",
+                "defaultV2": "marin"
+            }
+        });
+        assert_eq!(
+            parse_list_voices_result(&v1_v2),
+            Ok((
+                vec!["juniper".to_string(), "maple".to_string(), "cove".to_string()],
+                Some("cove".to_string()),
+            ))
+        );
+
+        let explicit_v3 = serde_json::json!({
+            "voices": {
+                "v1": ["cove"],
+                "v3": ["sol", "arbor"],
+                "defaultV1": "cove",
+                "defaultV3": "sol"
+            }
+        });
+        assert_eq!(
+            parse_list_voices_result(&explicit_v3),
+            Ok((
+                vec!["sol".to_string(), "arbor".to_string()],
+                Some("sol".to_string()),
+            ))
+        );
+
+        let empty = serde_json::json!({ "voices": { "v1": [] } });
+        assert_eq!(parse_list_voices_result(&empty), Ok((Vec::new(), None)));
+
+        assert!(parse_list_voices_result(&serde_json::json!({})).is_err());
     }
 }
