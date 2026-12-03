@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: live block editor drops a cursor update that arrives after it closes
+
+y-prosemirror queues a remote cursor update on a timer. Closing the live block
+editor before that timer runs applied the update to a view whose document was
+already gone, and the editor threw. The editor now ignores that transaction,
+as the page editor already does. A cursor update that arrives while the editor
+is still open is applied as before.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: microphone authorization for Codex Voice on macOS
 
 The signed Mac app declares why Codex Voice uses the microphone and carries
