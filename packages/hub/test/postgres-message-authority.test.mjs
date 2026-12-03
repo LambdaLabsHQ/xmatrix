@@ -706,6 +706,7 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
 
   let storedRow = null;
   let updates = 0;
+  let contentRevisionBumps = 0;
   const database = sessionAuthorityDatabase((query) => {
     if (query.name === "channel_space_directory_resolve_v2") {
       return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
@@ -716,6 +717,10 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
     }
     if (query.name === "message_mutation_candidate_read_v1" || query.name === "message_mutation_candidate_lock_v1") {
       return storedRow ? [storedRow] : [];
+    }
+    if (query.name === "message_mutation_content_revision_v2") {
+      contentRevisionBumps += 1;
+      return [{ content_revision: contentRevisionBumps }];
     }
     if (query.name === "message_edit_update_v1") {
       updates += 1;
@@ -741,20 +746,25 @@ test("postgresMessageUpdateWorkActivity updates in-progress work monotonically a
   // Absent message returns null so the caller appends it.
   assert.equal(await call("c-0", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:02Z", inProgress: true, steps: [step1] }), null);
 
-  // Existing in-progress row updates in place with step2 + diff, and identical replay is a no-op.
+  // Existing in-progress row updates in place with step2 + diff without bumping content_revision.
   storedRow = await encodeActivity({ kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:02Z", inProgress: true, steps: [step1] }, 1);
   const cp2 = await call("c-1", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", inProgress: true, steps: [step1, step2] });
   assert.equal(updates, 1);
+  assert.equal(contentRevisionBumps, 0);
+  assert.equal(cp2.contentRevision, undefined);
   assert.equal(cp2.editedMessage.metadata.xmatrixActivity.steps[1].diff, "-old\n+new");
 
   // Shorter stale checkpoint is ignored without writing.
   const stale = await call("c-2", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:03Z", inProgress: true, steps: [step1] });
   assert.equal(stale.unchanged, true);
   assert.equal(updates, 1);
+  assert.equal(contentRevisionBumps, 0);
 
-  // Finalizing removes inProgress; a late inProgress replay afterwards is ignored.
+  // Finalizing removes inProgress and bumps content_revision once so caches converge.
   const done = await call("c-3", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:09Z", steps: [step1, step2] });
   assert.equal(updates, 2);
+  assert.equal(contentRevisionBumps, 1);
+  assert.equal(done.contentRevision, 1);
   assert.equal(done.editedMessage.metadata.xmatrixActivity.inProgress, undefined);
 
   const afterDone = await call("c-4", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", inProgress: true, steps: [step1, step2] });

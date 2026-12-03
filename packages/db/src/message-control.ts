@@ -807,6 +807,8 @@ async function finalizeMutation(
     principal: MessagePrincipal | { kind: "system"; id: string };
     result: Record<string, unknown>;
     now: string;
+    /** Defaults to true. Set false only for ephemeral in-progress work-activity checkpoints so they do not thrash channel history caches before the span finalizes. */
+    bumpContentRevision?: boolean;
   },
 ): Promise<number | undefined> {
   await normalizeMessageCreateEvent(transaction, input);
@@ -819,13 +821,15 @@ async function finalizeMutation(
       input.mutationKind, JSON.stringify(input.mutation), input.principal.kind,
       input.principal.id, input.now], maxRows: 0,
   });
-  const contentRevision = await bumpChannelContentRevision(transaction, {
-    name: "message_mutation_content_revision_v2",
-    spaceId: input.spaceId,
-    channelId: input.channelId,
-    delta: 1,
-    now: input.now,
-  });
+  const contentRevision = input.bumpContentRevision === false
+    ? undefined
+    : await bumpChannelContentRevision(transaction, {
+        name: "message_mutation_content_revision_v2",
+        spaceId: input.spaceId,
+        channelId: input.channelId,
+        delta: 1,
+        now: input.now,
+      });
   await writeOutbox(transaction, {
     name: "message_mutation_outbox_v1",
     outboxId: `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`,
@@ -2613,6 +2617,7 @@ export class PostgresMessageRepository {
     coalesceWindowMs?: number;
     launch?: boolean;
     invocationSelections?: unknown;
+    bumpContentRevision?: boolean;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
@@ -2691,6 +2696,7 @@ export class PostgresMessageRepository {
       const contentRevision = await finalizeMutation(transaction, {
         spaceId, channelId, messageId, commandId, commandKind: "message-edit", requestDigest,
         entityVersion, mutationKind: "edit", mutation: { recordDigest }, principal, result, now,
+        ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
       });
       return contentRevision !== undefined ? { ...result, contentRevision } : result;
     });
