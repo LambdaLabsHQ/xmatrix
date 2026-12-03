@@ -21,6 +21,10 @@ function _M0TP27xmatrix4core17QuotaWindowExpiry(param0, param1) {
   this.counts = param0;
   this.expires_ms = param1;
 }
+class $PanicError extends Error {}
+function $panic(message) {
+  throw new $PanicError(message);
+}
 function _M0TP27xmatrix4core19HarnessAccountDelta(param0, param1) {
   this.changed = param0;
   this.should_probe = param1;
@@ -44,10 +48,10 @@ function _M0TP27xmatrix4core22AttentionFocusDecision(param0, param1, param2) {
   this.keep_waiting_on = param2;
 }
 var _M0FP27xmatrix4core28routing__clamp__observed__msN6recordS11 = new _M0TP27xmatrix4core19ClampedObservedTime(false, 0n);
-var _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS40 = new _M0TP27xmatrix4core23HandoffPrecheckDecision(false, 0, false);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS177 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS178 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
-var _M0FP27xmatrix4core24draft__plan__send__splitN6recordS127 = new _M0TP27xmatrix4core18DraftSendSplitPlan(0, 0, 0);
+var _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS55 = new _M0TP27xmatrix4core23HandoffPrecheckDecision(false, 0, false);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS289 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS290 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
+var _M0FP27xmatrix4core24draft__plan__send__splitN6recordS216 = new _M0TP27xmatrix4core18DraftSendSplitPlan(0, 0, 0);
 function _M0FP27xmatrix4core23tail__next__drop__epoch(epoch) {
   return BigInt.asUintN(64, epoch + 1n);
 }
@@ -89,9 +93,31 @@ function _M0FP27xmatrix4core30routing__resolve__headroom__bp(allowed_code, has_a
 function _M0FP27xmatrix4core30routing__quota__verdict__state(has_obs, expires_ms, now_ms, value_bp) {
   return !has_obs || BigInt.asIntN(64, expires_ms) <= BigInt.asIntN(64, now_ms) ? 0 : value_bp > 0 ? 1 : 2;
 }
+function _M0FP27xmatrix4core21quota__reset__matches(window_reset_ms, refusal_reset_ms) {
+  const diff = BigInt.asIntN(64, window_reset_ms) >= BigInt.asIntN(64, refusal_reset_ms) ? BigInt.asUintN(64, window_reset_ms - refusal_reset_ms) : BigInt.asUintN(64, refusal_reset_ms - window_reset_ms);
+  return BigInt.asIntN(64, diff) <= BigInt.asIntN(64, 2000n);
+}
+function _M0FP27xmatrix4core27quota__merge__used__percent(incoming_used, stored_used, same_window) {
+  return same_window && stored_used > incoming_used ? stored_used : incoming_used;
+}
+function _M0FP27xmatrix4core33quota__refusal__attribution__mode(wanted_unresolved, candidate_count, used_up_count, has_account_used_up, distinct_used_up_scopes) {
+  return wanted_unresolved || candidate_count === 0 ? 0 : candidate_count === 1 ? 1 : used_up_count === 1 ? 2 : used_up_count > 1 && has_account_used_up ? 3 : used_up_count > 1 && distinct_used_up_scopes === 1 ? 4 : 0;
+}
+function _M0FP27xmatrix4core24quota__future__skew__sec(observed_ms, now_ms) {
+  if (BigInt.asIntN(64, observed_ms) <= BigInt.asIntN(64, now_ms)) {
+    return 0n;
+  } else {
+    const diff = BigInt.asUintN(64, observed_ms - now_ms);
+    if (1000n === 0n) {
+      $panic();
+    }
+    const sec = BigInt.asUintN(64, BigInt.asIntN(64, BigInt.asUintN(64, diff + 999n)) / BigInt.asIntN(64, 1000n));
+    return BigInt.asIntN(64, sec) > BigInt.asIntN(64, 604800n) ? 604800n : sec;
+  }
+}
 function _M0FP27xmatrix4core34quota__classify__handoff__precheck(is_usage_limit, is_quota_exhausted, has_explicit_placement) {
   if (is_usage_limit) {
-    return _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS40;
+    return _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS55;
   } else {
     if (is_quota_exhausted) {
       const code = has_explicit_placement ? 2 : 1;
@@ -118,6 +144,30 @@ function _M0FP27xmatrix4core28quota__daemon__probe__commit(keys_match, gens_matc
 }
 function _M0FP27xmatrix4core37quota__can__reconcile__handoff__retry(is_verifying, now, verify_until, has_obs, obs_at, fence_at, remaining) {
   return is_verifying && (BigInt.asIntN(64, now) <= BigInt.asIntN(64, verify_until) && (has_obs && (BigInt.asIntN(64, obs_at) > BigInt.asIntN(64, fence_at) && remaining > 0)));
+}
+function _M0FP27xmatrix4core25presence__report__applies(update_offline_no_rest, current_last_seen_valid, current_last_seen_ms, update_last_seen_valid, update_last_seen_ms) {
+  if (update_offline_no_rest) {
+    return true;
+  } else {
+    const cur = current_last_seen_valid ? current_last_seen_ms : 0n;
+    const upd = update_last_seen_valid ? update_last_seen_ms : 0n;
+    return BigInt.asIntN(64, upd) >= BigInt.asIntN(64, cur);
+  }
+}
+function _M0FP27xmatrix4core27presence__keep__earlier__ts(current_valid, current_ms, update_valid, update_ms) {
+  return current_valid && !update_valid ? true : !current_valid && update_valid ? false : !current_valid && !update_valid ? true : BigInt.asIntN(64, current_ms) <= BigInt.asIntN(64, update_ms);
+}
+function _M0FP27xmatrix4core25presence__keep__later__ts(current_valid, current_ms, update_valid, update_ms) {
+  return current_valid && !update_valid ? true : !current_valid && update_valid ? false : !current_valid && !update_valid ? true : BigInt.asIntN(64, current_ms) >= BigInt.asIntN(64, update_ms);
+}
+function _M0FP27xmatrix4core22run__transition__valid(from_status, to_status) {
+  return from_status === 0 ? to_status >= 1 && to_status <= 5 : from_status === 1 ? to_status >= 2 && to_status <= 6 : from_status === 2 ? to_status >= 3 && to_status <= 5 : false;
+}
+function _M0FP27xmatrix4core20mention__read__state(unresolved, server_state, has_msg_seq, has_member_map, has_member_seq, member_seq, msg_seq) {
+  return unresolved ? 0 : server_state > 0 ? server_state : !has_msg_seq || !has_member_map ? 0 : !has_member_seq ? 1 : BigInt.asIntN(64, member_seq) >= BigInt.asIntN(64, msg_seq) ? 2 : 1;
+}
+function _M0FP27xmatrix4core29member__read__cursor__advance(has_prior, prior_seq, incoming_seq) {
+  return has_prior && BigInt.asIntN(64, prior_seq) > BigInt.asIntN(64, incoming_seq) ? prior_seq : incoming_seq;
 }
 function _M0FP27xmatrix4core23pr__review__next__state(prev_state, verdict_code) {
   return verdict_code === 1 ? 3 : verdict_code === 2 ? 2 : verdict_code === 3 ? 1 : prev_state;
@@ -155,6 +205,29 @@ function _M0FP27xmatrix4core30live__draft__effective__expiry(updated_at, has_exp
 function _M0FP27xmatrix4core24live__draft__is__expired(now, updated_at, has_expires, expires_at, ttl_ms) {
   return BigInt.asIntN(64, now) >= BigInt.asIntN(64, has_expires ? expires_at : BigInt.asUintN(64, updated_at + ttl_ms));
 }
+function _M0FP27xmatrix4core31launch__network__freshness__ppm(age_ms, fresh_ms, decay_span_ms) {
+  if (BigInt.asIntN(64, age_ms) <= BigInt.asIntN(64, fresh_ms)) {
+    return 1000000n;
+  } else {
+    const overdue = BigInt.asUintN(64, age_ms - fresh_ms);
+    if (BigInt.asIntN(64, overdue) >= BigInt.asIntN(64, decay_span_ms)) {
+      return 500000n;
+    } else {
+      if (decay_span_ms === 0n) {
+        $panic();
+      }
+      const drop = BigInt.asUintN(64, BigInt.asIntN(64, BigInt.asUintN(64, overdue * 500000n)) / BigInt.asIntN(64, decay_span_ms));
+      const res = BigInt.asUintN(64, 1000000n - drop);
+      return BigInt.asIntN(64, res) < BigInt.asIntN(64, 500000n) ? 500000n : BigInt.asIntN(64, res) > BigInt.asIntN(64, 1000000n) ? 1000000n : res;
+    }
+  }
+}
+function _M0FP27xmatrix4core25launch__pareto__dominates(same_tier, a0, a1, a2, a3, a4, b0, b1, b2, b3, b4) {
+  return !same_tier ? false : a0 >= b0 && (a1 >= b1 && (a2 >= b2 && (a3 >= b3 && a4 >= b4))) ? a0 > b0 || (a1 > b1 || (a2 > b2 || (a3 > b3 || a4 > b4))) : false;
+}
+function _M0FP27xmatrix4core21launch__tier__compare(a_tripped, a_quota_out, a_frontier, b_tripped, b_quota_out, b_frontier) {
+  return !a_tripped && b_tripped ? -1 : a_tripped && !b_tripped ? 1 : !a_quota_out && b_quota_out ? -1 : a_quota_out && !b_quota_out ? 1 : a_frontier && !b_frontier ? -1 : !a_frontier && b_frontier ? 1 : 0;
+}
 function _M0FP27xmatrix4core25history__plan__compaction(total_len, has_older, max_messages, is_pinned) {
   return is_pinned || total_len <= max_messages ? new _M0TP27xmatrix4core21HistoryCompactionPlan(0, total_len, has_older) : new _M0TP27xmatrix4core21HistoryCompactionPlan(total_len - max_messages | 0, max_messages, true);
 }
@@ -167,13 +240,46 @@ function _M0FP27xmatrix4core25history__can__apply__edit(held_recalled, edit_ts_v
 function _M0FP27xmatrix4core30history__merge__recall__winner(held_recalled, incoming_recalled) {
   return incoming_recalled ? 1 : held_recalled ? 2 : 0;
 }
+function _M0FP27xmatrix4core19gh__pr__is__settled(state) {
+  return state >= 4;
+}
+function _M0FP27xmatrix4core32gh__pr__next__state__ci__running(prior) {
+  return prior >= 4 ? prior : 1;
+}
+function _M0FP27xmatrix4core32gh__pr__next__state__ci__settled(prior, failed) {
+  return prior >= 4 ? prior : failed ? 2 : 3;
+}
+function _M0FP27xmatrix4core27gh__pr__next__state__closed(prior, merged) {
+  return prior === 6 ? 6 : merged ? 4 : 5;
+}
+function _M0FP27xmatrix4core25gh__pr__ci__should__alert(failed, same_sha) {
+  return failed && !same_sha;
+}
+function _M0FP27xmatrix4core24gh__pr__ci__is__terminal(failed, same_sha) {
+  return !failed || !same_sha;
+}
+function _M0FP27xmatrix4core33gh__pr__effective__pending__count(pr_state, raw_pending) {
+  return pr_state >= 4 ? 0 : raw_pending;
+}
+function _M0FP27xmatrix4core32gh__pr__effective__review__state(pr_state, prior_review, pending_count, explicit_review) {
+  return pr_state >= 4 ? prior_review : pending_count > 0 ? 3 : explicit_review > 0 ? explicit_review : prior_review === 3 ? 1 : prior_review;
+}
+function _M0FP27xmatrix4core26gh__workflow__group__state(active_count, running_count, failed_count, passed_count) {
+  return active_count === 0 ? 3 : running_count > 0 ? 0 : failed_count > 0 ? 2 : passed_count > 0 ? 1 : 3;
+}
+function _M0FP27xmatrix4core27gh__workflow__should__alert(is_failed, same_key) {
+  return is_failed && !same_key;
+}
+function _M0FP27xmatrix4core26gh__workflow__is__terminal(status, same_key) {
+  return status === 1 || status === 3 ? true : status === 2 ? !same_key : false;
+}
 function _M0FP27xmatrix4core20draft__clamp__cursor(cursor, text_len) {
   return cursor < 0 ? 0 : cursor > text_len ? text_len : cursor;
 }
 function _M0FP27xmatrix4core24draft__plan__send__split(draft_len, cursor, has_snapshot, snapshot_len, is_prefix) {
   const clamped = cursor < 0 ? 0 : cursor > draft_len ? draft_len : cursor;
   if (!has_snapshot) {
-    return _M0FP27xmatrix4core24draft__plan__send__splitN6recordS127;
+    return _M0FP27xmatrix4core24draft__plan__send__splitN6recordS216;
   } else {
     if (is_prefix) {
       const rem_len = draft_len - snapshot_len | 0;
@@ -223,12 +329,25 @@ function _M0FP27xmatrix4core37compat__compare__prerelease__presence(a_has_pre, b
 function _M0FP27xmatrix4core21compat__admit__client(identity_valid, protocol_matches, version_cmp_valid, version_cmp) {
   return !identity_valid ? 1 : !protocol_matches ? 2 : !version_cmp_valid || version_cmp < 0 ? 3 : 0;
 }
+function _M0FP27xmatrix4core43block__session__should__refill__after__wait(dirty, notify_agents, unnotified_commit, has_selections) {
+  return dirty || (notify_agents && unnotified_commit || has_selections);
+}
+function _M0FP27xmatrix4core29block__session__flush__action(body_eq_committed, notify_agents, unnotified_commit, has_selections, has_editor, body_blank, epoch_unchanged) {
+  const needs_notify = notify_agents && unnotified_commit;
+  return body_eq_committed && (!needs_notify && !has_selections) ? (epoch_unchanged ? 1 : 0) : !has_editor ? 0 : body_blank ? 2 : 3;
+}
+function _M0FP27xmatrix4core35block__session__post__commit__dirty(persisted_eq_body, reconciled_eq_persisted, epoch_unchanged, prior_dirty) {
+  return !persisted_eq_body ? !reconciled_eq_persisted : epoch_unchanged ? false : prior_dirty;
+}
+function _M0FP27xmatrix4core36block__session__external__edit__plan(session_active, incoming_version, current_version, dirty, local_eq_committed, local_eq_incoming, is_same_sole_editor) {
+  return !session_active ? 0 : BigInt.asIntN(64, incoming_version) <= BigInt.asIntN(64, current_version) ? 1 : !dirty || (local_eq_committed || local_eq_incoming) ? 2 : is_same_sole_editor ? 3 : 4;
+}
 function _M0FP27xmatrix4core34block__resolve__one__level__parent(is_under, target_has_parent) {
   if (is_under) {
     const kind = target_has_parent ? 1 : 2;
     return new _M0TP27xmatrix4core21OneLevelPlacementPlan(kind, kind);
   } else {
-    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS177 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS178;
+    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS289 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS290;
   }
 }
 function _M0FP27xmatrix4core29block__resolve__reply__intent(has_edit, has_coalesced, has_under, has_after, has_default_under) {
@@ -276,4 +395,4 @@ function _M0FP27xmatrix4core42attention__should__keep__channel__presence(verb, i
 function _M0FP27xmatrix4core30attention__is__presence__alive(is_user, now, since, ttl_ms) {
   return !is_user ? true : BigInt.asIntN(64, BigInt.asUintN(64, now - since)) < BigInt.asIntN(64, ttl_ms);
 }
-export { _M0FP27xmatrix4core23tail__next__drop__epoch as tail_next_drop_epoch, _M0FP27xmatrix4core23tail__begin__read__mark as tail_begin_read_mark, _M0FP27xmatrix4core18tail__claim__epoch as tail_claim_epoch, _M0FP27xmatrix4core20tail__is__contiguous as tail_is_contiguous, _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10 as scroll_bounded_layout_correction_x10, _M0FP27xmatrix4core28routing__clamp__observed__ms as routing_clamp_observed_ms, _M0FP27xmatrix4core23routing__window__expiry as routing_window_expiry, _M0FP27xmatrix4core30routing__resolve__headroom__bp as routing_resolve_headroom_bp, _M0FP27xmatrix4core30routing__quota__verdict__state as routing_quota_verdict_state, _M0FP27xmatrix4core34quota__classify__handoff__precheck as quota_classify_handoff_precheck, _M0FP27xmatrix4core38quota__detect__harness__account__delta as quota_detect_harness_account_delta, _M0FP27xmatrix4core25quota__daemon__cache__hit as quota_daemon_cache_hit, _M0FP27xmatrix4core28quota__daemon__probe__commit as quota_daemon_probe_commit, _M0FP27xmatrix4core37quota__can__reconcile__handoff__retry as quota_can_reconcile_handoff_retry, _M0FP27xmatrix4core23pr__review__next__state as pr_review_next_state, _M0FP27xmatrix4core23pr__review__badge__kind as pr_review_badge_kind, _M0FP27xmatrix4core24pr__is__terminal__status as pr_is_terminal_status, _M0FP27xmatrix4core16pr__status__rank as pr_status_rank, _M0FP27xmatrix4core25position__clamp__max__len as position_clamp_max_len, _M0FP27xmatrix4core22position__base62__rank as position_base62_rank, _M0FP27xmatrix4core20position__mid__digit as position_mid_digit, _M0FP27xmatrix4core27live__draft__valid__offsets as live_draft_valid_offsets, _M0FP27xmatrix4core27live__draft__valid__anchors as live_draft_valid_anchors, _M0FP27xmatrix4core30live__draft__valid__timestamps as live_draft_valid_timestamps, _M0FP27xmatrix4core30live__draft__effective__expiry as live_draft_effective_expiry, _M0FP27xmatrix4core24live__draft__is__expired as live_draft_is_expired, _M0FP27xmatrix4core25history__plan__compaction as history_plan_compaction, _M0FP27xmatrix4core31history__should__retain__window as history_should_retain_window, _M0FP27xmatrix4core25history__can__apply__edit as history_can_apply_edit, _M0FP27xmatrix4core30history__merge__recall__winner as history_merge_recall_winner, _M0FP27xmatrix4core20draft__clamp__cursor as draft_clamp_cursor, _M0FP27xmatrix4core24draft__plan__send__split as draft_plan_send_split, _M0FP27xmatrix4core39draft__should__clear__reply__on__recall as draft_should_clear_reply_on_recall, _M0FP27xmatrix4core37draft__normalize__write__target__mode as draft_normalize_write_target_mode, _M0FP27xmatrix4core28draft__plan__mention__insert as draft_plan_mention_insert, _M0FP27xmatrix4core30cursor__is__offscreen__notable as cursor_is_offscreen_notable, _M0FP27xmatrix4core27cursor__offscreen__priority as cursor_offscreen_priority, _M0FP27xmatrix4core24cursor__viewport__bucket as cursor_viewport_bucket, _M0FP27xmatrix4core25cursor__ink__span__bounds as cursor_ink_span_bounds, _M0FP27xmatrix4core24cursor__clamp__anchor__x as cursor_clamp_anchor_x, _M0FP27xmatrix4core21compat__compare__core as compat_compare_core, _M0FP27xmatrix4core37compat__compare__prerelease__presence as compat_compare_prerelease_presence, _M0FP27xmatrix4core21compat__admit__client as compat_admit_client, _M0FP27xmatrix4core34block__resolve__one__level__parent as block_resolve_one_level_parent, _M0FP27xmatrix4core29block__resolve__reply__intent as block_resolve_reply_intent, _M0FP27xmatrix4core27attention__is__active__verb as attention_is_active_verb, _M0FP27xmatrix4core25attention__is__busy__verb as attention_is_busy_verb, _M0FP27xmatrix4core37attention__resolve__continuous__since as attention_resolve_continuous_since, _M0FP27xmatrix4core24attention__decide__focus as attention_decide_focus, _M0FP27xmatrix4core23attention__decide__rest as attention_decide_rest, _M0FP27xmatrix4core29attention__leave__keeps__prev as attention_leave_keeps_prev, _M0FP27xmatrix4core32attention__classify__locus__diff as attention_classify_locus_diff, _M0FP27xmatrix4core42attention__should__keep__channel__presence as attention_should_keep_channel_presence, _M0FP27xmatrix4core30attention__is__presence__alive as attention_is_presence_alive }
+export { _M0FP27xmatrix4core23tail__next__drop__epoch as tail_next_drop_epoch, _M0FP27xmatrix4core23tail__begin__read__mark as tail_begin_read_mark, _M0FP27xmatrix4core18tail__claim__epoch as tail_claim_epoch, _M0FP27xmatrix4core20tail__is__contiguous as tail_is_contiguous, _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10 as scroll_bounded_layout_correction_x10, _M0FP27xmatrix4core28routing__clamp__observed__ms as routing_clamp_observed_ms, _M0FP27xmatrix4core23routing__window__expiry as routing_window_expiry, _M0FP27xmatrix4core30routing__resolve__headroom__bp as routing_resolve_headroom_bp, _M0FP27xmatrix4core30routing__quota__verdict__state as routing_quota_verdict_state, _M0FP27xmatrix4core21quota__reset__matches as quota_reset_matches, _M0FP27xmatrix4core27quota__merge__used__percent as quota_merge_used_percent, _M0FP27xmatrix4core33quota__refusal__attribution__mode as quota_refusal_attribution_mode, _M0FP27xmatrix4core24quota__future__skew__sec as quota_future_skew_sec, _M0FP27xmatrix4core34quota__classify__handoff__precheck as quota_classify_handoff_precheck, _M0FP27xmatrix4core38quota__detect__harness__account__delta as quota_detect_harness_account_delta, _M0FP27xmatrix4core25quota__daemon__cache__hit as quota_daemon_cache_hit, _M0FP27xmatrix4core28quota__daemon__probe__commit as quota_daemon_probe_commit, _M0FP27xmatrix4core37quota__can__reconcile__handoff__retry as quota_can_reconcile_handoff_retry, _M0FP27xmatrix4core25presence__report__applies as presence_report_applies, _M0FP27xmatrix4core27presence__keep__earlier__ts as presence_keep_earlier_ts, _M0FP27xmatrix4core25presence__keep__later__ts as presence_keep_later_ts, _M0FP27xmatrix4core22run__transition__valid as run_transition_valid, _M0FP27xmatrix4core20mention__read__state as mention_read_state, _M0FP27xmatrix4core29member__read__cursor__advance as member_read_cursor_advance, _M0FP27xmatrix4core23pr__review__next__state as pr_review_next_state, _M0FP27xmatrix4core23pr__review__badge__kind as pr_review_badge_kind, _M0FP27xmatrix4core24pr__is__terminal__status as pr_is_terminal_status, _M0FP27xmatrix4core16pr__status__rank as pr_status_rank, _M0FP27xmatrix4core25position__clamp__max__len as position_clamp_max_len, _M0FP27xmatrix4core22position__base62__rank as position_base62_rank, _M0FP27xmatrix4core20position__mid__digit as position_mid_digit, _M0FP27xmatrix4core27live__draft__valid__offsets as live_draft_valid_offsets, _M0FP27xmatrix4core27live__draft__valid__anchors as live_draft_valid_anchors, _M0FP27xmatrix4core30live__draft__valid__timestamps as live_draft_valid_timestamps, _M0FP27xmatrix4core30live__draft__effective__expiry as live_draft_effective_expiry, _M0FP27xmatrix4core24live__draft__is__expired as live_draft_is_expired, _M0FP27xmatrix4core31launch__network__freshness__ppm as launch_network_freshness_ppm, _M0FP27xmatrix4core25launch__pareto__dominates as launch_pareto_dominates, _M0FP27xmatrix4core21launch__tier__compare as launch_tier_compare, _M0FP27xmatrix4core25history__plan__compaction as history_plan_compaction, _M0FP27xmatrix4core31history__should__retain__window as history_should_retain_window, _M0FP27xmatrix4core25history__can__apply__edit as history_can_apply_edit, _M0FP27xmatrix4core30history__merge__recall__winner as history_merge_recall_winner, _M0FP27xmatrix4core19gh__pr__is__settled as gh_pr_is_settled, _M0FP27xmatrix4core32gh__pr__next__state__ci__running as gh_pr_next_state_ci_running, _M0FP27xmatrix4core32gh__pr__next__state__ci__settled as gh_pr_next_state_ci_settled, _M0FP27xmatrix4core27gh__pr__next__state__closed as gh_pr_next_state_closed, _M0FP27xmatrix4core25gh__pr__ci__should__alert as gh_pr_ci_should_alert, _M0FP27xmatrix4core24gh__pr__ci__is__terminal as gh_pr_ci_is_terminal, _M0FP27xmatrix4core33gh__pr__effective__pending__count as gh_pr_effective_pending_count, _M0FP27xmatrix4core32gh__pr__effective__review__state as gh_pr_effective_review_state, _M0FP27xmatrix4core26gh__workflow__group__state as gh_workflow_group_state, _M0FP27xmatrix4core27gh__workflow__should__alert as gh_workflow_should_alert, _M0FP27xmatrix4core26gh__workflow__is__terminal as gh_workflow_is_terminal, _M0FP27xmatrix4core20draft__clamp__cursor as draft_clamp_cursor, _M0FP27xmatrix4core24draft__plan__send__split as draft_plan_send_split, _M0FP27xmatrix4core39draft__should__clear__reply__on__recall as draft_should_clear_reply_on_recall, _M0FP27xmatrix4core37draft__normalize__write__target__mode as draft_normalize_write_target_mode, _M0FP27xmatrix4core28draft__plan__mention__insert as draft_plan_mention_insert, _M0FP27xmatrix4core30cursor__is__offscreen__notable as cursor_is_offscreen_notable, _M0FP27xmatrix4core27cursor__offscreen__priority as cursor_offscreen_priority, _M0FP27xmatrix4core24cursor__viewport__bucket as cursor_viewport_bucket, _M0FP27xmatrix4core25cursor__ink__span__bounds as cursor_ink_span_bounds, _M0FP27xmatrix4core24cursor__clamp__anchor__x as cursor_clamp_anchor_x, _M0FP27xmatrix4core21compat__compare__core as compat_compare_core, _M0FP27xmatrix4core37compat__compare__prerelease__presence as compat_compare_prerelease_presence, _M0FP27xmatrix4core21compat__admit__client as compat_admit_client, _M0FP27xmatrix4core43block__session__should__refill__after__wait as block_session_should_refill_after_wait, _M0FP27xmatrix4core29block__session__flush__action as block_session_flush_action, _M0FP27xmatrix4core35block__session__post__commit__dirty as block_session_post_commit_dirty, _M0FP27xmatrix4core36block__session__external__edit__plan as block_session_external_edit_plan, _M0FP27xmatrix4core34block__resolve__one__level__parent as block_resolve_one_level_parent, _M0FP27xmatrix4core29block__resolve__reply__intent as block_resolve_reply_intent, _M0FP27xmatrix4core27attention__is__active__verb as attention_is_active_verb, _M0FP27xmatrix4core25attention__is__busy__verb as attention_is_busy_verb, _M0FP27xmatrix4core37attention__resolve__continuous__since as attention_resolve_continuous_since, _M0FP27xmatrix4core24attention__decide__focus as attention_decide_focus, _M0FP27xmatrix4core23attention__decide__rest as attention_decide_rest, _M0FP27xmatrix4core29attention__leave__keeps__prev as attention_leave_keeps_prev, _M0FP27xmatrix4core32attention__classify__locus__diff as attention_classify_locus_diff, _M0FP27xmatrix4core42attention__should__keep__channel__presence as attention_should_keep_channel_presence, _M0FP27xmatrix4core30attention__is__presence__alive as attention_is_presence_alive }

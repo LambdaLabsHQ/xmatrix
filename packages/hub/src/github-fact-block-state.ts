@@ -1,4 +1,17 @@
 import {
+  ghPrCiIsTerminal,
+  ghPrCiShouldAlert,
+  ghPrEffectivePendingCount,
+  ghPrEffectiveReviewState,
+  ghPrIsSettled,
+  ghPrNextStateCiRunning,
+  ghPrNextStateCiSettled,
+  ghPrNextStateClosed,
+  ghWorkflowGroupState,
+  ghWorkflowIsTerminal,
+  ghWorkflowShouldAlert,
+} from "@xmatrix/core-mbt";
+import {
   formatGitHubPullRequestStatusBody,
   formatGitHubWorkflowRunFact,
   GITHUB_PULL_REQUEST_FACT_METADATA_KEY,
@@ -99,10 +112,6 @@ export type PullRequestStatusUpdate =
     })
   | (PullRequestRefBase & { kind: "released"; releaseLabel: string });
 
-function isSettledPrState(state: GitHubPullRequestStatusFact["state"]): boolean {
-  return state === "merged" || state === "closed" || state === "released";
-}
-
 function existingPullRequestStatus(metadata: Record<string, unknown> | undefined): GitHubPullRequestStatusFact | undefined {
   const fact = githubPullRequestFactOf(metadata);
   return fact?.event === "status" ? fact : undefined;
@@ -167,17 +176,9 @@ function applyPendingReviewsState(
   resolvedReviewCount: number,
   explicitReviewState?: GitHubPullRequestReviewState,
 ): GitHubPullRequestStatusFact {
-  const settled = isSettledPrState(base.state);
-  const effectivePending = settled ? [] : pendingReviews;
-  const nextReviewState: GitHubPullRequestReviewState | undefined = settled
-    ? base.reviewState
-    : effectivePending.length > 0
-      ? "changes_requested"
-      : explicitReviewState !== undefined
-        ? explicitReviewState
-        : base.reviewState === "changes_requested"
-          ? "pending_review"
-          : base.reviewState;
+  const effectiveCount = ghPrEffectivePendingCount(base.state, pendingReviews.length);
+  const effectivePending = effectiveCount > 0 ? pendingReviews : [];
+  const nextReviewState = ghPrEffectiveReviewState(base.state, base.reviewState, effectiveCount, explicitReviewState);
   const { pendingReviews: _dropPending, resolvedReviewCount: _dropResolved, reviewState: _dropReview, ...rest } = base;
   return {
     ...rest,
@@ -240,7 +241,7 @@ export function mergeGitHubPullRequestStatusFact(
       const sha = update.sha.trim().slice(0, 7);
       next = {
         ...base,
-        ...(isSettledPrState(base.state) ? {} : { state: "ci_running" }),
+        state: ghPrNextStateCiRunning(base.state),
         latestCi: { sha, state: "running" },
       };
       break;
@@ -250,14 +251,15 @@ export function mergeGitHubPullRequestStatusFact(
       const failed = (update.failed ?? []).slice(0, 10);
       const more = update.more && update.more > 0 ? update.more : 0;
       const isFailure = update.verdict === "failed";
-      shouldAlertFailure = isFailure && base.lastAlertedCiSha !== sha;
+      const sameSha = base.lastAlertedCiSha === sha;
+      shouldAlertFailure = ghPrCiShouldAlert(isFailure, sameSha);
       if (shouldAlertFailure) {
         failureAlertBody = formatCiFailureAlert(update.repository, update.number, update.url, sha, failed, more);
       }
-      terminal = !isFailure || shouldAlertFailure;
+      terminal = ghPrCiIsTerminal(isFailure, sameSha);
       next = {
         ...base,
-        ...(isSettledPrState(base.state) ? {} : { state: isFailure ? "ci_failed" : "ci_passed" }),
+        state: ghPrNextStateCiSettled(base.state, isFailure),
         latestCi: {
           sha,
           state: update.verdict,
@@ -285,7 +287,7 @@ export function mergeGitHubPullRequestStatusFact(
       };
       const updated = upsertPendingReview(priorPending, entry);
       next = applyPendingReviewsState(base, updated, priorResolved, "changes_requested");
-      terminal = !isSettledPrState(base.state);
+      terminal = !ghPrIsSettled(base.state);
       break;
     }
     case "review_approved": {
@@ -295,7 +297,7 @@ export function mergeGitHubPullRequestStatusFact(
       const remaining = priorPending.filter((item) => !sameActor(item.actor, update.actor));
       const cleared = priorPending.length - remaining.length;
       next = applyPendingReviewsState(base, remaining, priorResolved + cleared, "approved");
-      terminal = !isSettledPrState(base.state) && remaining.length === 0;
+      terminal = !ghPrIsSettled(base.state) && remaining.length === 0;
       break;
     }
     case "review_dismissed": {
@@ -313,7 +315,7 @@ export function mergeGitHubPullRequestStatusFact(
       const entry = buildReviewCommentPendingEntry(id, update);
       const updated = upsertPendingReview(priorPending, entry);
       next = applyPendingReviewsState(base, updated, priorResolved);
-      terminal = !isSettledPrState(base.state);
+      terminal = !ghPrIsSettled(base.state);
       break;
     }
     case "review_comment_edited": {
@@ -355,7 +357,7 @@ export function mergeGitHubPullRequestStatusFact(
       });
       const updated = upsertPendingReview(priorPending, entry);
       next = applyPendingReviewsState(base, updated, priorResolved);
-      terminal = !isSettledPrState(base.state);
+      terminal = !ghPrIsSettled(base.state);
       break;
     }
     case "closed": {
@@ -363,7 +365,7 @@ export function mergeGitHubPullRequestStatusFact(
       const { pendingReviews: _clearedPending, ...baseWithoutPending } = base;
       next = {
         ...baseWithoutPending,
-        state: base.state === "released" ? "released" : (update.merged ? "merged" : "closed"),
+        state: ghPrNextStateClosed(base.state, update.merged),
         ...(update.actor ? { actor: update.actor } : {}),
         ...(update.mergeCommitSha ? { mergeCommitSha: update.mergeCommitSha.trim().toLowerCase() } : {}),
       };
@@ -490,13 +492,8 @@ function upsertRunEntry(
 
 function computeGroupState(runs: readonly GitHubWorkflowRunGroupEntry[]): GitHubWorkflowRunGroupState {
   const active = runs.filter((entry) => entry.status !== "handed_off");
-  if (active.length === 0) return "cancelled";
-  if (active.some((entry) => entry.status === "running")) return "running";
-  const latest = active[active.length - 1]!;
-  if (latest.status === "failed") return "failed";
-  if (active.some((entry) => entry.status === "failed")) return "failed";
-  if (active.some((entry) => entry.status === "passed")) return "passed";
-  return "cancelled";
+  const count = (status: GitHubWorkflowRunEntryStatus) => active.filter((entry) => entry.status === status).length;
+  return ghWorkflowGroupState(active.length, count("running"), count("failed"), count("passed"));
 }
 
 export interface WorkflowRunGroupUpdate {
@@ -561,8 +558,9 @@ export function mergeGitHubWorkflowRunGroupFact(
 
   const state = computeGroupState(runs);
   const failureKey = `${effectiveEntry.runId}:${effectiveEntry.attempt ?? 1}`;
-  const shouldAlertFailure = effectiveEntry.status === "failed" && prior?.lastAlertedFailureKey !== failureKey;
-  const terminal = effectiveEntry.status === "passed" || effectiveEntry.status === "cancelled" || shouldAlertFailure;
+  const sameKey = prior?.lastAlertedFailureKey === failureKey;
+  const shouldAlertFailure = ghWorkflowShouldAlert(effectiveEntry.status === "failed", sameKey);
+  const terminal = ghWorkflowIsTerminal(effectiveEntry.status, sameKey);
   const label = `[${effectiveEntry.name}${effectiveEntry.number ? ` #${effectiveEntry.number}` : ""}](${effectiveEntry.url})`;
   const failureAlertBody = shouldAlertFailure
     ? `Workflow run ${label} in ${update.repository} ${effectiveEntry.verdict || "failed"}.`

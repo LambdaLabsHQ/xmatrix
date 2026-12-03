@@ -1,3 +1,8 @@
+import {
+  presenceKeepEarlierTs,
+  presenceKeepLaterTs,
+  presenceReportApplies,
+} from "@xmatrix/core-mbt";
 import type { SerializedAgentInstance } from "./authority-foundation.js";
 import { sameValue } from "./same-value.js";
 import { mergeLlmUsagePreferringQuotas } from "./presence-usage.js";
@@ -6,8 +11,11 @@ export function instanceLifecycleReportApplies(
   current: SerializedAgentInstance,
   update: SerializedAgentInstance
 ): boolean {
-  if (update.status === "offline" && !update.rest) return true;
-  return (Date.parse(update.lastSeenAt) || 0) >= (Date.parse(current.lastSeenAt) || 0);
+  return presenceReportApplies(
+    update.status === "offline" && !update.rest,
+    Date.parse(current.lastSeenAt),
+    Date.parse(update.lastSeenAt),
+  );
 }
 
 export function mergeAgentInstancePresence<T extends SerializedAgentInstance>(
@@ -19,7 +27,8 @@ export function mergeAgentInstancePresence<T extends SerializedAgentInstance>(
   // newer state. One rule orders them all.
   if (current.id !== update.id) throw new Error("Cannot merge different Instance identities");
   if (!instanceLifecycleReportApplies(current, update)) return current;
-  const connectedAt = Date.parse(current.connectedAt) <= Date.parse(update.connectedAt) ? current.connectedAt : update.connectedAt;
+  const connectedAt = presenceKeepEarlierTs(Date.parse(current.connectedAt), Date.parse(update.connectedAt))
+    ? current.connectedAt : update.connectedAt;
   const merged: T = {
     ...current,
     ...update,
@@ -44,7 +53,8 @@ export function mergeAgentInstancePresence<T extends SerializedAgentInstance>(
     // Keep the original birth clock so Agents detail order does not jump when
     // a live presence frame carries a newer socket connectedAt.
     connectedAt,
-    lastSeenAt: Date.parse(current.lastSeenAt) >= Date.parse(update.lastSeenAt) ? current.lastSeenAt : update.lastSeenAt,
+    lastSeenAt: presenceKeepLaterTs(Date.parse(current.lastSeenAt), Date.parse(update.lastSeenAt))
+      ? current.lastSeenAt : update.lastSeenAt,
     activity: update.activity ?? (update.status === current.status ? current.activity : undefined),
     files: update.files || current.files,
     intent: update.intent || current.intent,

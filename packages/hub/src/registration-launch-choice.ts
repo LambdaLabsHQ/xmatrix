@@ -1,3 +1,8 @@
+import {
+  launchNetworkFreshnessFactor,
+  launchParetoDominates,
+  launchTierCompare,
+} from "@xmatrix/core-mbt";
 import { launchHarnessParameters, launchRefusal, validateHarnessParameterValues,
   routingModelOptionNamed, routingQuotaScopeConstrains, routingQuotaVerdict, routingQuotaPace,
   MACHINE_NETWORK_FRESH_MS, machineNetworkObservation,
@@ -241,7 +246,6 @@ export type PlacedEnvironment<T> = { candidate: T; fit: number; headroom: number
  * Every environment is ranked.
  */
 const STALE_NETWORK_DECAY_SPAN_MS = 45 * 60_000;
-const STALE_NETWORK_MIN_FACTOR = 0.5;
 const UNMEASURED_NETWORK_QUALITY = 0.5;
 
 function endpointTailLatency(endpoint: EndpointNetworkObservation | undefined): number | undefined {
@@ -258,10 +262,9 @@ function endpointQualityScore(endpoint: EndpointNetworkObservation | undefined, 
 
 function networkFreshnessFactor(network: MachineNetworkObservation, now: number): number {
   const age = now - Date.parse(network.observedAt);
-  if (age <= MACHINE_NETWORK_FRESH_MS) return 1;
-  const decayed = 1 - (1 - STALE_NETWORK_MIN_FACTOR) *
-    Math.min(1, (age - MACHINE_NETWORK_FRESH_MS) / STALE_NETWORK_DECAY_SPAN_MS);
-  return Math.max(STALE_NETWORK_MIN_FACTOR, decayed);
+  return Number.isFinite(age)
+    ? launchNetworkFreshnessFactor(age, MACHINE_NETWORK_FRESH_MS, STALE_NETWORK_DECAY_SPAN_MS)
+    : 1;
 }
 
 function computeNetworkQualities<T extends RegistrationLaunchCandidate>(
@@ -353,16 +356,18 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
   // candidates that still have quota, even when another candidate lacks CPU/memory telemetry.
   const quotaOut = (item: typeof weighed[number]) => item.exhausted;
   const dominated = (item: typeof weighed[number]) => weighed.some(other =>
-    tripped(other.candidate) === tripped(item.candidate) && quotaOut(other) === quotaOut(item) && other.fit >= item.fit &&
-    other.room >= item.room && other.quotaPace >= item.quotaPace && other.networkQuality >= item.networkQuality &&
-    other.startupQuality >= item.startupQuality &&
-    (other.fit > item.fit || other.room > item.room || other.quotaPace > item.quotaPace ||
-      other.networkQuality > item.networkQuality || other.startupQuality > item.startupQuality));
+    launchParetoDominates(
+      tripped(other.candidate) === tripped(item.candidate) && quotaOut(other) === quotaOut(item),
+      [other.fit, other.room, other.quotaPace, other.networkQuality, other.startupQuality],
+      [item.fit, item.room, item.quotaPace, item.networkQuality, item.startupQuality],
+    ));
   const outstanding = (candidate: T) => candidate.observations?.outstandingMachineAllocations ?? 0;
   return weighed.map(item => ({ ...item, frontier: !dominated(item) }))
-    .sort((left, right) => Number(tripped(left.candidate)) - Number(tripped(right.candidate)) ||
-      Number(quotaOut(left)) - Number(quotaOut(right)) ||
-      Number(right.frontier) - Number(left.frontier) ||
+    .sort((left, right) =>
+      launchTierCompare(
+        { tripped: tripped(left.candidate), quotaOut: quotaOut(left), frontier: left.frontier },
+        { tripped: tripped(right.candidate), quotaOut: quotaOut(right), frontier: right.frontier },
+      ) ||
       (right.sides.find((side, at) => side !== left.sides[at]) ?? 0) -
         (left.sides.find((side, at) => side !== right.sides[at]) ?? 0) ||
       right.networkQuality - left.networkQuality || right.quotaPace - left.quotaPace ||
