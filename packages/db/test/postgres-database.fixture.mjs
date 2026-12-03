@@ -300,3 +300,26 @@ export async function seedMessageSpace(client, { space, channel, at, tables, mem
     SELECT $1,id,role,1,$2::timestamptz,$2::timestamptz FROM jsonb_to_recordset($3::jsonb) AS member(id text,role text)`,
   [space, at, JSON.stringify(members)]);
 }
+
+function* walkExplainNodes(node) {
+  if (!node || typeof node !== "object") return;
+  yield node;
+  for (const child of node.Plans ?? []) yield* walkExplainNodes(child);
+}
+
+/** Runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) in a rolled-back read-only transaction. */
+export async function explainPlanNodes(client, sql, values, { generic = false, statementName } = {}) {
+  await client.query("BEGIN TRANSACTION READ ONLY");
+  try {
+    if (generic) await client.query("SET LOCAL plan_cache_mode = force_generic_plan");
+    const query = statementName
+      ? { name: statementName, text: `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, values }
+      : { text: `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`, values };
+    const res = await client.query(query);
+    const root = res.rows[0]["QUERY PLAN"][0].Plan;
+    return { root, nodes: [...walkExplainNodes(root)] };
+  } finally {
+    await client.query("ROLLBACK");
+    if (statementName) await client.query(`DEALLOCATE ${statementName}`).catch(() => {});
+  }
+}
