@@ -110,7 +110,11 @@ pub fn launch_network_freshness_ppm(Int64, Int64, Int64) -> Int64
 
 pub fn launch_pareto_dominates(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Bool
 
+pub fn launch_preview_intent_mode(Bool, Int32, Bool, Bool, Int32, Bool, Int32, Bool, Bool) -> Int32
+
 pub fn launch_tier_compare(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn launch_workspace_override_mode(Bool, Bool) -> Int32
 
 pub fn live_draft_effective_expiry(Int64, Bool, Int64, Int64) -> Int64
 
@@ -121,6 +125,16 @@ pub fn live_draft_valid_anchors(Bool, Bool, Bool, Bool) -> Bool
 pub fn live_draft_valid_offsets(Int32, Int32, Bool, Int32, Bool, Int32) -> Bool
 
 pub fn live_draft_valid_timestamps(Bool, Int64, Bool, Int64, Bool, Int64) -> Bool
+
+pub fn live_stream_frame_action(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn live_stream_has_seq_gap(Bool, Int64, Int64) -> Bool
+
+pub fn live_stream_is_clipped(Bool, Bool, Bool) -> Bool
+
+pub fn live_stream_is_new_stretch(Bool, Bool, Bool) -> Bool
+
+pub fn live_stream_step_slice_start(Int32, Int32) -> Int32
 
 pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
 
@@ -174,6 +188,8 @@ pub fn quota_refusal_attribution_mode(Bool, Int32, Int32, Bool, Int32) -> Int32
 
 pub fn quota_reset_matches(Int64, Int64) -> Bool
 
+pub fn reading_selection_phase(Int64, Int64, Int64, Bool) -> Int32
+
 pub fn retry_backoff_ms(Int32) -> Int32
 
 pub fn retry_response_should_retry(Bool, Bool, Int32, Int32, Bool) -> Bool
@@ -189,6 +205,8 @@ pub fn routing_window_expiry(Int64, Int64, Bool, Bool, Int64, Int32, Int64, Int6
 pub fn run_transition_valid(Int32, Int32) -> Bool
 
 pub fn scroll_bounded_layout_correction_x10(Int32, Int32) -> Int32
+
+pub fn selection_normalize_span(Int32, Int32, Bool, Int32) -> NormalizedSelectionSpan
 
 pub fn tail_begin_read_mark(Bool, Int64) -> Int64
 
@@ -245,6 +263,12 @@ pub(all) struct HistoryCompactionPlan {
 }
 
 pub(all) struct InkSpan {
+  span_start : Int32
+  span_end : Int32
+}
+
+pub struct NormalizedSelectionSpan {
+  valid : Bool
   span_start : Int32
   span_end : Int32
 }
