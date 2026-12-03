@@ -1,6 +1,26 @@
 // Generated from packages/core-mbt/mbt via `node scripts/verify-moonbit.mjs --write`. Do not edit by hand.
 import type * as MoonBit from "./moonbit.d.ts";
 
+export function working_presence_block_anchor_slot(has_explicit: MoonBit.Bool,
+                                                   has_edit: MoonBit.Bool,
+                                                   is_writing: MoonBit.Bool,
+                                                   has_reply: MoonBit.Bool,
+                                                   has_anchor: MoonBit.Bool,
+                                                   has_work: MoonBit.Bool,
+                                                   has_reply_to: MoonBit.Bool): MoonBit.Int;
+
+export function working_presence_derived_verb(frame_state: MoonBit.Int,
+                                              has_edit_id: MoonBit.Bool,
+                                              has_anchor_id: MoonBit.Bool,
+                                              has_reply_id: MoonBit.Bool): MoonBit.Int;
+
+export function activity_work_diff_admits(step_diff_len: MoonBit.Int,
+                                          prior_total_diff: MoonBit.Int,
+                                          max_step_diff: MoonBit.Int,
+                                          max_total_diff: MoonBit.Int): MoonBit.Bool;
+
+export function activity_is_agent_context(provenance_code: MoonBit.Int): MoonBit.Bool;
+
 export function attention_is_presence_alive(is_user: MoonBit.Bool,
                                             now: MoonBit.Int64,
                                             since: MoonBit.Int64,
@@ -84,6 +104,12 @@ export function block_session_should_refill_after_wait(dirty: MoonBit.Bool,
                                                        notify_agents: MoonBit.Bool,
                                                        unnotified_commit: MoonBit.Bool,
                                                        has_selections: MoonBit.Bool): MoonBit.Bool;
+
+export function cache_evict_count(current_size: MoonBit.Int,
+                                  max_entries: MoonBit.Int): MoonBit.Int;
+
+export function cache_entry_alive(expires_at_ms: MoonBit.Int64,
+                                  now_ms: MoonBit.Int64): MoonBit.Bool;
 
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
@@ -195,6 +221,22 @@ export function history_plan_compaction(total_len: MoonBit.Int,
                                         max_messages: MoonBit.Int,
                                         is_pinned: MoonBit.Bool): any;
 
+export function iv_burst_velocity_milli(delta_milli: MoonBit.Int64): MoonBit.Int;
+
+export function iv_should_dismiss(offset_milli: MoonBit.Int64,
+                                  projected_milli: MoonBit.Int64,
+                                  viewport_height_milli: MoonBit.Int64): MoonBit.Bool;
+
+export function iv_swipe_direction(page_width_positive: MoonBit.Bool,
+                                   shown_page: MoonBit.Int,
+                                   projected_page: MoonBit.Int,
+                                   vel_milli: MoonBit.Int64): MoonBit.Int;
+
+export function iv_double_tap_scale_milli(current_scale_milli: MoonBit.Int64,
+                                          natural_scale_milli: MoonBit.Int64): MoonBit.Int64;
+
+export function iv_max_zoom_milli(natural_scale_milli: MoonBit.Int64): MoonBit.Int64;
+
 export function launch_tier_compare(a_tripped: MoonBit.Bool,
                                     a_quota_out: MoonBit.Bool,
                                     a_frontier: MoonBit.Bool,
@@ -255,6 +297,19 @@ export function position_base62_rank(code: MoonBit.Int): MoonBit.Int;
 
 export function position_clamp_max_len(requested: MoonBit.Int,
                                        hard_max: MoonBit.Int): MoonBit.Int;
+
+export function page_diff_should_bridge_kept(kept_ink: MoonBit.Int,
+                                             before_max_ink: MoonBit.Int,
+                                             after_max_ink: MoonBit.Int): MoonBit.Bool;
+
+export function page_diff_word_share_meets_half(shared_count: MoonBit.Int,
+                                                min_len: MoonBit.Int): MoonBit.Bool;
+
+export function page_diff_block_words_ok(a_len: MoonBit.Int,
+                                         b_len: MoonBit.Int): MoonBit.Bool;
+
+export function page_diff_align_budget_ok(removed_len: MoonBit.Int,
+                                          added_len: MoonBit.Int): MoonBit.Bool;
 
 export function pr_status_rank(status_code: MoonBit.Int): MoonBit.Int;
 
@@ -342,6 +397,17 @@ export function quota_merge_used_percent(incoming_used: MoonBit.Int,
 
 export function quota_reset_matches(window_reset_ms: MoonBit.Int64,
                                     refusal_reset_ms: MoonBit.Int64): MoonBit.Bool;
+
+export function retry_response_should_retry(ok: MoonBit.Bool,
+                                            defers_retry: MoonBit.Bool,
+                                            attempt: MoonBit.Int,
+                                            max_attempts: MoonBit.Int,
+                                            is_transient: MoonBit.Bool): MoonBit.Bool;
+
+export function retry_backoff_ms(attempt: MoonBit.Int): MoonBit.Int;
+
+export function page_pos_midpoint(a: MoonBit.Int,
+                                  b: MoonBit.Int): MoonBit.Int;
 
 export function routing_quota_verdict_state(has_obs: MoonBit.Bool,
                                             expires_ms: MoonBit.Int64,

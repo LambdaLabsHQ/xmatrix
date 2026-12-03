@@ -1,3 +1,9 @@
+import {
+  pageDiffAlignBudgetOk,
+  pageDiffBlockWordsOk,
+  pageDiffShouldBridgeKept,
+  pageDiffWordShareMeetsHalf,
+} from "@xmatrix/core-mbt";
 import { diffIndices } from "node-diff3";
 import { Schema, type DOMOutputSpec, type Node as DocNode, type NodeSpec } from "prosemirror-model";
 import { pageSchema } from "./page-document.js";
@@ -73,14 +79,6 @@ const CELLS = new Set(["table_cell", "table_header"]);
 const WORD = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}\p{M}_]+|\s+|\S/gu;
 /** A block keeps its words marked one by one while at least this share of the shorter version stayed. */
 const KEPT_SHARE = 0.5;
-/** Words that stayed between two changes, this short, are part of the change: a rewrite shares a few by chance. */
-const CHANCE_KEPT = 3;
-/** Two blocks of a changed run may be one block, changed, when this share of the shorter one's words is in the other. */
-const SHARED_WORDS = 0.5;
-/** A changed run larger than this many pairs is not aligned block by block: the page was rewritten. */
-const MAX_ALIGNED = 2_500;
-/** A block longer than this is compared whole. */
-const MAX_BLOCK_WORDS = 6_000;
 
 const keys = new WeakMap<DocNode, string>();
 function keyOf(node: DocNode): string {
@@ -119,7 +117,7 @@ function bagOf(node: DocNode): Map<string, number> {
 }
 
 /** How alike two blocks read whatever the order of their words: the share they have in common, and of the shorter one. */
-function sharedWords(a: DocNode, b: DocNode): { both: number; shorter: number } {
+function sharedWords(a: DocNode, b: DocNode): { both: number; shared: number; minLen: number } {
   const [x, y] = [bagOf(a), bagOf(b)];
   let shared = 0;
   let [inA, inB] = [0, 0];
@@ -128,7 +126,7 @@ function sharedWords(a: DocNode, b: DocNode): { both: number; shorter: number } 
     shared += Math.min(count, y.get(word) ?? 0);
   }
   for (const count of y.values()) inB += count;
-  return { both: inA + inB ? (2 * shared) / (inA + inB) : 1, shorter: Math.min(inA, inB) ? shared / Math.min(inA, inB) : 1 };
+  return { both: inA + inB ? (2 * shared) / (inA + inB) : 1, shared, minLen: Math.min(inA, inB) };
 }
 
 /**
@@ -143,7 +141,7 @@ function related(was: DocNode, is: DocNode): number {
     if (name && name === is.firstChild?.textContent.trim()) return 1;
   }
   const shared = sharedWords(was, is);
-  if (shared.shorter < SHARED_WORDS) return 0;
+  if (!pageDiffWordShareMeetsHalf(shared.shared, shared.minLen)) return 0;
   if (was.type === is.type && WORDED.has(was.type.name)) return mergeWords(was, is)?.alike ?? 0;
   return Math.max(shared.both, Number.EPSILON);
 }
@@ -153,7 +151,7 @@ function related(was: DocNode, is: DocNode): number {
  * alike as they can be.
  */
 function align(removed: readonly DocNode[], added: readonly DocNode[]): Array<[number, number]> {
-  if (!removed.length || !added.length || removed.length * added.length > MAX_ALIGNED) return [];
+  if (!pageDiffAlignBudgetOk(removed.length, added.length)) return [];
   const width = added.length + 1;
   const best = new Float64Array((removed.length + 1) * width);
   const like = new Float64Array(removed.length * added.length);
@@ -220,7 +218,7 @@ function mergeWords(was: DocNode, is: DocNode): MergedWords | null {
 function wordsMerged(was: DocNode, is: DocNode): MergedWords | null {
   const a = wordsOf(was);
   const b = wordsOf(is);
-  if (a.length + b.length > MAX_BLOCK_WORDS) return null;
+  if (!pageDiffBlockWordsOk(a.length, b.length)) return null;
   const spans: Span[] = [];
   let at = 0;
   for (const hunk of diffIndices(a.map((word) => word.key), b.map((word) => word.key))) {
@@ -240,7 +238,7 @@ function wordsMerged(was: DocNode, is: DocNode): MergedWords | null {
     if ("kept" in span && before && "taken" in before && after && "taken" in after) {
       const size = inked(span.kept);
       const beside = (change: { taken: Word[]; put: Word[] }) => Math.max(inked(change.taken), inked(change.put));
-      if (size <= CHANCE_KEPT && size < beside(before) && size < beside(after)) {
+      if (pageDiffShouldBridgeKept(size, beside(before), beside(after))) {
         // What stayed is in both versions: it is taken out with the old words and put in with the new.
         before.taken.push(...span.kept, ...after.taken);
         before.put.push(...span.kept, ...after.put);

@@ -1,3 +1,4 @@
+import { workingPresenceBlockAnchorSlot, workingPresenceDerivedVerb } from "@xmatrix/core-mbt";
 import { isPlainRecord } from "./plain-record.js";
 import type { AgentRuntimeWaiting } from "./authority.js";
 
@@ -263,24 +264,27 @@ export function workingPresenceFromLiveFrame(
   actorName?: string,
 ): WorkingPresenceRecord {
   const explicit = frame.workingPresence;
-  const verb: WorkingPresenceVerb = explicit?.verb ?? (
-    frame.state === "tool"
-      ? "tool"
-      : frame.state === "writing"
-        ? (frame.editMessageId || (frame.anchorMessageId && !frame.replyMessageId) ? "editing" : "writing")
-        : frame.state === "thinking"
-          ? "thinking"
-          : "idle"
+  const verb: WorkingPresenceVerb = explicit?.verb ?? workingPresenceDerivedVerb(
+    frame.state, Boolean(frame.editMessageId), Boolean(frame.anchorMessageId), Boolean(frame.replyMessageId),
   );
   const active = isActiveWorkingPresenceVerb(verb);
+  const slot = workingPresenceBlockAnchorSlot({
+    hasExplicit: Boolean(explicit?.blockId),
+    hasEdit: Boolean(frame.editMessageId),
+    isWriting: frame.state === "writing",
+    hasReply: Boolean(frame.replyMessageId),
+    hasAnchor: Boolean(frame.anchorMessageId),
+    hasWork: Boolean(frame.workMessageId),
+    hasReplyTo: Boolean(frame.replyToMessageId),
+  });
   const blockId =
-    explicit?.blockId
-    ?? frame.editMessageId
-    ?? (frame.state === "writing" && frame.replyMessageId ? frame.replyMessageId : undefined)
-    ?? frame.anchorMessageId
-    ?? frame.replyMessageId
-    ?? frame.workMessageId
-    ?? frame.replyToMessageId;
+    slot === "explicit" ? explicit?.blockId :
+    slot === "edit" ? frame.editMessageId :
+    slot === "reply_writing" || slot === "reply" ? frame.replyMessageId :
+    slot === "anchor" ? frame.anchorMessageId :
+    slot === "work" ? frame.workMessageId :
+    slot === "reply_to" ? frame.replyToMessageId :
+    undefined;
   const derivedObject = frame.state === "tool"
     ? [frame.toolName, frame.toolDetail].filter(Boolean).join(" · ") || undefined
     : undefined;

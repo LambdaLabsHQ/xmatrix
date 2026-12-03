@@ -2,6 +2,10 @@
 package "xmatrix/core"
 
 // Values
+pub fn activity_is_agent_context(Int32) -> Bool
+
+pub fn activity_work_diff_admits(Int32, Int32, Int32, Int32) -> Bool
+
 pub fn attention_classify_locus_diff(Bool, Bool, Bool) -> Int32
 
 pub fn attention_decide_focus(Bool, Bool, Bool, Int32, Int64, Int32, Bool, Bool, Bool, Int64, Int64) -> AttentionFocusDecision
@@ -31,6 +35,10 @@ pub fn block_session_flush_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> I
 pub fn block_session_post_commit_dirty(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn block_session_should_refill_after_wait(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn cache_entry_alive(Int64, Int64) -> Bool
+
+pub fn cache_evict_count(Int32, Int32) -> Int32
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
@@ -88,6 +96,16 @@ pub fn history_plan_compaction(Int32, Bool, Int32, Bool) -> HistoryCompactionPla
 
 pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
 
+pub fn iv_burst_velocity_milli(Int64) -> Int32
+
+pub fn iv_double_tap_scale_milli(Int64, Int64) -> Int64
+
+pub fn iv_max_zoom_milli(Int64) -> Int64
+
+pub fn iv_should_dismiss(Int64, Int64, Int64) -> Bool
+
+pub fn iv_swipe_direction(Bool, Int32, Int32, Int64) -> Int32
+
 pub fn launch_network_freshness_ppm(Int64, Int64, Int64) -> Int64
 
 pub fn launch_pareto_dominates(Bool, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Bool
@@ -107,6 +125,16 @@ pub fn live_draft_valid_timestamps(Bool, Int64, Bool, Int64, Bool, Int64) -> Boo
 pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
 
 pub fn mention_read_state(Bool, Int32, Bool, Bool, Bool, Int64, Int64) -> Int32
+
+pub fn page_diff_align_budget_ok(Int32, Int32) -> Bool
+
+pub fn page_diff_block_words_ok(Int32, Int32) -> Bool
+
+pub fn page_diff_should_bridge_kept(Int32, Int32, Int32) -> Bool
+
+pub fn page_diff_word_share_meets_half(Int32, Int32) -> Bool
+
+pub fn page_pos_midpoint(Int32, Int32) -> Int32
 
 pub fn position_base62_rank(Int32) -> Int32
 
@@ -146,6 +174,10 @@ pub fn quota_refusal_attribution_mode(Bool, Int32, Int32, Bool, Int32) -> Int32
 
 pub fn quota_reset_matches(Int64, Int64) -> Bool
 
+pub fn retry_backoff_ms(Int32) -> Int32
+
+pub fn retry_response_should_retry(Bool, Bool, Int32, Int32, Bool) -> Bool
+
 pub fn routing_clamp_observed_ms(Int64, Int64, Int64) -> ClampedObservedTime
 
 pub fn routing_quota_verdict_state(Bool, Int64, Int64, Int32) -> Int32
@@ -165,6 +197,10 @@ pub fn tail_claim_epoch(Int64, Int64) -> Int64
 pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
+
+pub fn working_presence_block_anchor_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn working_presence_derived_verb(Int32, Bool, Bool, Bool) -> Int32
 
 // Errors
 
