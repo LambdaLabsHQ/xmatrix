@@ -23,10 +23,25 @@ function _M0TP27xmatrix4core21OneLevelPlacementPlan(param0, param1) {
   this.resolved_parent_kind = param0;
   this.subtree_parent_kind = param1;
 }
+function _M0TP27xmatrix4core27ScrollReadingCompensatePlan(param0, param1, param2, param3) {
+  this.action = param0;
+  this.correction_x10 = param1;
+  this.record_echo = param2;
+  this.capture_after = param3;
+}
+function _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(param0, param1) {
+  this.action = param0;
+  this.correction_x10 = param1;
+}
 function _M0TP27xmatrix4core18DraftSendSplitPlan(param0, param1, param2) {
   this.remaining_offset = param0;
   this.remaining_len = param1;
   this.remaining_cursor = param2;
+}
+function _M0TP27xmatrix4core19ScrollDeviationPlan(param0, param1, param2) {
+  this.next_dev_x10 = param0;
+  this.scroll_by_x10 = param1;
+  this.flushed = param2;
 }
 function _M0TP27xmatrix4core17QuotaWindowExpiry(param0, param1) {
   this.counts = param0;
@@ -60,13 +75,22 @@ function _M0TP27xmatrix4core22AttentionFocusDecision(param0, param1, param2) {
 }
 var _M0FP27xmatrix4core26selection__normalize__spanN6recordS9 = new _M0TP27xmatrix4core23NormalizedSelectionSpan(false, 0, 0);
 var _M0FP27xmatrix4core26selection__normalize__spanN6recordS10 = new _M0TP27xmatrix4core23NormalizedSelectionSpan(false, 0, 0);
-var _M0FP27xmatrix4core28routing__clamp__observed__msN6recordS26 = new _M0TP27xmatrix4core19ClampedObservedTime(false, 0n);
-var _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS78 = new _M0TP27xmatrix4core23HandoffPrecheckDecision(false, 0, false);
-var _M0FP27xmatrix4core27live__insert__commit__startN6recordS179 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(1, false, true, true);
-var _M0FP27xmatrix4core27live__insert__commit__startN6recordS180 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(2, true, false, false);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS386 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
-var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS387 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
-var _M0FP27xmatrix4core24draft__plan__send__splitN6recordS309 = new _M0TP27xmatrix4core18DraftSendSplitPlan(0, 0, 0);
+var _M0FP27xmatrix4core28routing__clamp__observed__msN6recordS73 = new _M0TP27xmatrix4core19ClampedObservedTime(false, 0n);
+var _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS125 = new _M0TP27xmatrix4core23HandoffPrecheckDecision(false, 0, false);
+var _M0FP27xmatrix4core27live__insert__commit__startN6recordS226 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(1, false, true, true);
+var _M0FP27xmatrix4core27live__insert__commit__startN6recordS227 = new _M0TP27xmatrix4core20LiveInsertCommitPlan(2, true, false, false);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS433 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(1, 0);
+var _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS434 = new _M0TP27xmatrix4core21OneLevelPlacementPlan(0, 2);
+var _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS43 = new _M0TP27xmatrix4core27ScrollReadingCompensatePlan(1, 0, false, false);
+var _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS44 = new _M0TP27xmatrix4core27ScrollReadingCompensatePlan(0, 0, false, false);
+var _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS45 = new _M0TP27xmatrix4core27ScrollReadingCompensatePlan(1, 0, false, false);
+var _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS46 = new _M0TP27xmatrix4core27ScrollReadingCompensatePlan(4, 0, false, false);
+var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS60 = new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(0, 0);
+var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS61 = new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(1, 0);
+var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS62 = new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(1, 0);
+var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS63 = new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(3, 0);
+var _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS64 = new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(0, 0);
+var _M0FP27xmatrix4core24draft__plan__send__splitN6recordS356 = new _M0TP27xmatrix4core18DraftSendSplitPlan(0, 0, 0);
 function _M0FP27xmatrix4core23tail__next__drop__epoch(epoch) {
   return BigInt.asUintN(64, epoch + 1n);
 }
@@ -109,8 +133,64 @@ function _M0FP27xmatrix4core25reading__selection__phase(elapsed_ms, duration_ms,
 function _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10(doc_top_delta_x10, relative_drift_x10) {
   return doc_top_delta_x10 > -5 && doc_top_delta_x10 < 5 ? 0 : doc_top_delta_x10 > 0 ? (relative_drift_x10 <= 0 ? 0 : relative_drift_x10 < doc_top_delta_x10 ? relative_drift_x10 : doc_top_delta_x10) : relative_drift_x10 >= 0 ? 0 : relative_drift_x10 > doc_top_delta_x10 ? relative_drift_x10 : doc_top_delta_x10;
 }
+function _M0FP27xmatrix4core34scroll__plan__deviation__step__x10(prev_dev_x10, offset_delta_x10, scroll_top_x10, defer_to_margin) {
+  const next = prev_dev_x10 - offset_delta_x10 | 0;
+  const would_trap_top = next < 0 && (scroll_top_x10 + next | 0) <= 0;
+  const would_open_void = next > 0 && (scroll_top_x10 - next | 0) < 0;
+  return defer_to_margin && (!would_trap_top && !would_open_void) ? new _M0TP27xmatrix4core19ScrollDeviationPlan(next, 0, false) : new _M0TP27xmatrix4core19ScrollDeviationPlan(0, offset_delta_x10 - prev_dev_x10 | 0, true);
+}
+function _M0FP27xmatrix4core34scroll__anchor__offset__delta__x10(same_total_count, was_index, was_offset_x10, in_rendered_slice, rendered_offset_x10, has_tree_offset, tree_offset_x10, last_jump_x10) {
+  if (!same_total_count || was_index <= 0) {
+    return 0;
+  } else {
+    const now_offset_x10 = in_rendered_slice ? rendered_offset_x10 : has_tree_offset ? tree_offset_x10 : was_offset_x10;
+    const raw = now_offset_x10 - was_offset_x10 | 0;
+    return raw === 0 ? 0 : raw + last_jump_x10 | 0;
+  }
+}
+function _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10(layout_delta_x10, scroll_delta_x10, viewport_drift_x10, is_user_scrolling, no_write_during_scroll, pending_echo_x10) {
+  const scroll_moved = scroll_delta_x10 <= -5 || scroll_delta_x10 >= 5;
+  const layout_shifted = layout_delta_x10 <= -5 || layout_delta_x10 >= 5;
+  if (no_write_during_scroll && is_user_scrolling) {
+    return new _M0TP27xmatrix4core27ScrollReadingCompensatePlan(scroll_moved || layout_shifted ? 1 : 0, 0, false, false);
+  } else {
+    if (!layout_shifted) {
+      if (scroll_moved) {
+        const has_echo = pending_echo_x10 <= -5 || pending_echo_x10 >= 5;
+        const echo = !is_user_scrolling && has_echo ? _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10(pending_echo_x10, scroll_delta_x10) : 0;
+        return echo <= -5 || echo >= 5 ? new _M0TP27xmatrix4core27ScrollReadingCompensatePlan(2, echo, false, false) : _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS43;
+      } else {
+        return _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS44;
+      }
+    } else {
+      const diff = scroll_delta_x10 - layout_delta_x10 | 0;
+      const virtuoso_compensated = !is_user_scrolling && (scroll_moved && (diff >= -20 && diff <= 20));
+      const correction = virtuoso_compensated ? (viewport_drift_x10 <= -5 || viewport_drift_x10 >= 5 ? viewport_drift_x10 : 0) : _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10(layout_delta_x10, viewport_drift_x10);
+      return correction <= -5 || correction >= 5 ? new _M0TP27xmatrix4core27ScrollReadingCompensatePlan(3, correction, !scroll_moved && !is_user_scrolling, scroll_moved && !virtuoso_compensated) : scroll_moved && !virtuoso_compensated ? _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS45 : _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10N6recordS46;
+    }
+  }
+}
+function _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10(layout_delta_x10, scroll_delta_x10, is_user_scrolling, pending_echo_x10) {
+  if (scroll_delta_x10 > -5 && scroll_delta_x10 < 5) {
+    return _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS60;
+  } else {
+    const layout_shifted = layout_delta_x10 <= -5 || layout_delta_x10 >= 5;
+    if (!layout_shifted) {
+      const has_echo = pending_echo_x10 <= -5 || pending_echo_x10 >= 5;
+      const echo = !is_user_scrolling && has_echo ? _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10(pending_echo_x10, scroll_delta_x10) : 0;
+      return echo <= -5 || echo >= 5 ? new _M0TP27xmatrix4core28ScrollReadingScrollEventPlan(2, echo) : _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS61;
+    } else {
+      if (is_user_scrolling) {
+        return _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS62;
+      } else {
+        const diff = scroll_delta_x10 - layout_delta_x10 | 0;
+        return diff >= -20 && diff <= 20 ? _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS63 : _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10N6recordS64;
+      }
+    }
+  }
+}
 function _M0FP27xmatrix4core28routing__clamp__observed__ms(observed_ms, now_ms, max_skew_ms) {
-  return BigInt.asIntN(64, observed_ms) > BigInt.asIntN(64, BigInt.asUintN(64, now_ms + max_skew_ms)) ? _M0FP27xmatrix4core28routing__clamp__observed__msN6recordS26 : BigInt.asIntN(64, observed_ms) > BigInt.asIntN(64, now_ms) ? new _M0TP27xmatrix4core19ClampedObservedTime(true, now_ms) : new _M0TP27xmatrix4core19ClampedObservedTime(true, observed_ms);
+  return BigInt.asIntN(64, observed_ms) > BigInt.asIntN(64, BigInt.asUintN(64, now_ms + max_skew_ms)) ? _M0FP27xmatrix4core28routing__clamp__observed__msN6recordS73 : BigInt.asIntN(64, observed_ms) > BigInt.asIntN(64, now_ms) ? new _M0TP27xmatrix4core19ClampedObservedTime(true, now_ms) : new _M0TP27xmatrix4core19ClampedObservedTime(true, observed_ms);
 }
 function _M0FP27xmatrix4core23routing__window__expiry(observed_ms, now_ms, is_exhausted, has_reset, reset_ms, allowed_code, normal_max_age_ms, exhausted_max_age_ms) {
   if (has_reset && BigInt.asIntN(64, reset_ms) <= BigInt.asIntN(64, now_ms)) {
@@ -168,7 +248,7 @@ function _M0FP27xmatrix4core24quota__future__skew__sec(observed_ms, now_ms) {
 }
 function _M0FP27xmatrix4core34quota__classify__handoff__precheck(is_usage_limit, is_quota_exhausted, has_explicit_placement) {
   if (is_usage_limit) {
-    return _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS78;
+    return _M0FP27xmatrix4core34quota__classify__handoff__precheckN6recordS125;
   } else {
     if (is_quota_exhausted) {
       const code = has_explicit_placement ? 2 : 1;
@@ -280,7 +360,7 @@ function _M0FP27xmatrix4core30live__insert__rendered__copies(phase, timeline_has
   return editor_copies + timeline_copies | 0;
 }
 function _M0FP27xmatrix4core27live__insert__commit__start(seamless_promote) {
-  return seamless_promote ? _M0FP27xmatrix4core27live__insert__commit__startN6recordS179 : _M0FP27xmatrix4core27live__insert__commit__startN6recordS180;
+  return seamless_promote ? _M0FP27xmatrix4core27live__insert__commit__startN6recordS226 : _M0FP27xmatrix4core27live__insert__commit__startN6recordS227;
 }
 function _M0FP27xmatrix4core38live__insert__commit__resolved__action(is_insert, close_after, dismissed, queued_close_after, has_block_id, has_promote_handler, ime_busy) {
   return !is_insert || (close_after || dismissed) ? 0 : queued_close_after || (!has_block_id || !has_promote_handler) ? 3 : ime_busy ? 1 : 2;
@@ -417,7 +497,7 @@ function _M0FP27xmatrix4core20draft__clamp__cursor(cursor, text_len) {
 function _M0FP27xmatrix4core24draft__plan__send__split(draft_len, cursor, has_snapshot, snapshot_len, is_prefix) {
   const clamped = cursor < 0 ? 0 : cursor > draft_len ? draft_len : cursor;
   if (!has_snapshot) {
-    return _M0FP27xmatrix4core24draft__plan__send__splitN6recordS309;
+    return _M0FP27xmatrix4core24draft__plan__send__splitN6recordS356;
   } else {
     if (is_prefix) {
       const rem_len = draft_len - snapshot_len | 0;
@@ -491,7 +571,7 @@ function _M0FP27xmatrix4core34block__resolve__one__level__parent(is_under, targe
     const kind = target_has_parent ? 1 : 2;
     return new _M0TP27xmatrix4core21OneLevelPlacementPlan(kind, kind);
   } else {
-    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS386 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS387;
+    return target_has_parent ? _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS433 : _M0FP27xmatrix4core34block__resolve__one__level__parentN6recordS434;
   }
 }
 function _M0FP27xmatrix4core29block__resolve__reply__intent(has_edit, has_coalesced, has_under, has_after, has_default_under) {
@@ -551,4 +631,4 @@ function _M0FP27xmatrix4core32working__presence__derived__verb(frame_state, has_
 function _M0FP27xmatrix4core38working__presence__block__anchor__slot(has_explicit, has_edit, is_writing, has_reply, has_anchor, has_work, has_reply_to) {
   return has_explicit ? 1 : has_edit ? 2 : is_writing && has_reply ? 3 : has_anchor ? 4 : has_reply ? 5 : has_work ? 6 : has_reply_to ? 7 : 0;
 }
-export { _M0FP27xmatrix4core23tail__next__drop__epoch as tail_next_drop_epoch, _M0FP27xmatrix4core23tail__begin__read__mark as tail_begin_read_mark, _M0FP27xmatrix4core18tail__claim__epoch as tail_claim_epoch, _M0FP27xmatrix4core20tail__is__contiguous as tail_is_contiguous, _M0FP27xmatrix4core26selection__normalize__span as selection_normalize_span, _M0FP27xmatrix4core25reading__selection__phase as reading_selection_phase, _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10 as scroll_bounded_layout_correction_x10, _M0FP27xmatrix4core28routing__clamp__observed__ms as routing_clamp_observed_ms, _M0FP27xmatrix4core23routing__window__expiry as routing_window_expiry, _M0FP27xmatrix4core30routing__resolve__headroom__bp as routing_resolve_headroom_bp, _M0FP27xmatrix4core30routing__quota__verdict__state as routing_quota_verdict_state, _M0FP27xmatrix4core19page__pos__midpoint as page_pos_midpoint, _M0FP27xmatrix4core18retry__backoff__ms as retry_backoff_ms, _M0FP27xmatrix4core30retry__response__should__retry as retry_response_should_retry, _M0FP27xmatrix4core21quota__reset__matches as quota_reset_matches, _M0FP27xmatrix4core27quota__merge__used__percent as quota_merge_used_percent, _M0FP27xmatrix4core33quota__refusal__attribution__mode as quota_refusal_attribution_mode, _M0FP27xmatrix4core24quota__future__skew__sec as quota_future_skew_sec, _M0FP27xmatrix4core34quota__classify__handoff__precheck as quota_classify_handoff_precheck, _M0FP27xmatrix4core38quota__detect__harness__account__delta as quota_detect_harness_account_delta, _M0FP27xmatrix4core25quota__daemon__cache__hit as quota_daemon_cache_hit, _M0FP27xmatrix4core28quota__daemon__probe__commit as quota_daemon_probe_commit, _M0FP27xmatrix4core37quota__can__reconcile__handoff__retry as quota_can_reconcile_handoff_retry, _M0FP27xmatrix4core25presence__report__applies as presence_report_applies, _M0FP27xmatrix4core27presence__keep__earlier__ts as presence_keep_earlier_ts, _M0FP27xmatrix4core25presence__keep__later__ts as presence_keep_later_ts, _M0FP27xmatrix4core22run__transition__valid as run_transition_valid, _M0FP27xmatrix4core20mention__read__state as mention_read_state, _M0FP27xmatrix4core29member__read__cursor__advance as member_read_cursor_advance, _M0FP27xmatrix4core23pr__review__next__state as pr_review_next_state, _M0FP27xmatrix4core23pr__review__badge__kind as pr_review_badge_kind, _M0FP27xmatrix4core24pr__is__terminal__status as pr_is_terminal_status, _M0FP27xmatrix4core16pr__status__rank as pr_status_rank, _M0FP27xmatrix4core29page__diff__align__budget__ok as page_diff_align_budget_ok, _M0FP27xmatrix4core28page__diff__block__words__ok as page_diff_block_words_ok, _M0FP27xmatrix4core36page__diff__word__share__meets__half as page_diff_word_share_meets_half, _M0FP27xmatrix4core32page__diff__should__bridge__kept as page_diff_should_bridge_kept, _M0FP27xmatrix4core25position__clamp__max__len as position_clamp_max_len, _M0FP27xmatrix4core22position__base62__rank as position_base62_rank, _M0FP27xmatrix4core20position__mid__digit as position_mid_digit, _M0FP27xmatrix4core27live__stream__frame__action as live_stream_frame_action, _M0FP27xmatrix4core27live__stream__has__seq__gap as live_stream_has_seq_gap, _M0FP27xmatrix4core25live__stream__is__clipped as live_stream_is_clipped, _M0FP27xmatrix4core30live__stream__is__new__stretch as live_stream_is_new_stretch, _M0FP27xmatrix4core32live__stream__step__slice__start as live_stream_step_slice_start, _M0FP27xmatrix4core27live__insert__shows__editor as live_insert_shows_editor, _M0FP27xmatrix4core39live__insert__suppresses__timeline__row as live_insert_suppresses_timeline_row, _M0FP27xmatrix4core30live__insert__rendered__copies as live_insert_rendered_copies, _M0FP27xmatrix4core27live__insert__commit__start as live_insert_commit_start, _M0FP27xmatrix4core38live__insert__commit__resolved__action as live_insert_commit_resolved_action, _M0FP27xmatrix4core35live__insert__accepts__body__change as live_insert_accepts_body_change, _M0FP27xmatrix4core39live__insert__window__keydown__eligible as live_insert_window_keydown_eligible, _M0FP27xmatrix4core27live__draft__valid__offsets as live_draft_valid_offsets, _M0FP27xmatrix4core27live__draft__valid__anchors as live_draft_valid_anchors, _M0FP27xmatrix4core30live__draft__valid__timestamps as live_draft_valid_timestamps, _M0FP27xmatrix4core30live__draft__effective__expiry as live_draft_effective_expiry, _M0FP27xmatrix4core24live__draft__is__expired as live_draft_is_expired, _M0FP27xmatrix4core31launch__network__freshness__ppm as launch_network_freshness_ppm, _M0FP27xmatrix4core25launch__pareto__dominates as launch_pareto_dominates, _M0FP27xmatrix4core21launch__tier__compare as launch_tier_compare, _M0FP27xmatrix4core29launch__preview__intent__mode as launch_preview_intent_mode, _M0FP27xmatrix4core33launch__workspace__override__mode as launch_workspace_override_mode, _M0FP27xmatrix4core20iv__max__zoom__milli as iv_max_zoom_milli, _M0FP27xmatrix4core29iv__double__tap__scale__milli as iv_double_tap_scale_milli, _M0FP27xmatrix4core20iv__swipe__direction as iv_swipe_direction, _M0FP27xmatrix4core19iv__should__dismiss as iv_should_dismiss, _M0FP27xmatrix4core26iv__burst__velocity__milli as iv_burst_velocity_milli, _M0FP27xmatrix4core25history__plan__compaction as history_plan_compaction, _M0FP27xmatrix4core31history__should__retain__window as history_should_retain_window, _M0FP27xmatrix4core25history__can__apply__edit as history_can_apply_edit, _M0FP27xmatrix4core30history__merge__recall__winner as history_merge_recall_winner, _M0FP27xmatrix4core19gh__pr__is__settled as gh_pr_is_settled, _M0FP27xmatrix4core32gh__pr__next__state__ci__running as gh_pr_next_state_ci_running, _M0FP27xmatrix4core32gh__pr__next__state__ci__settled as gh_pr_next_state_ci_settled, _M0FP27xmatrix4core27gh__pr__next__state__closed as gh_pr_next_state_closed, _M0FP27xmatrix4core25gh__pr__ci__should__alert as gh_pr_ci_should_alert, _M0FP27xmatrix4core24gh__pr__ci__is__terminal as gh_pr_ci_is_terminal, _M0FP27xmatrix4core33gh__pr__effective__pending__count as gh_pr_effective_pending_count, _M0FP27xmatrix4core32gh__pr__effective__review__state as gh_pr_effective_review_state, _M0FP27xmatrix4core26gh__workflow__group__state as gh_workflow_group_state, _M0FP27xmatrix4core27gh__workflow__should__alert as gh_workflow_should_alert, _M0FP27xmatrix4core26gh__workflow__is__terminal as gh_workflow_is_terminal, _M0FP27xmatrix4core20draft__clamp__cursor as draft_clamp_cursor, _M0FP27xmatrix4core24draft__plan__send__split as draft_plan_send_split, _M0FP27xmatrix4core39draft__should__clear__reply__on__recall as draft_should_clear_reply_on_recall, _M0FP27xmatrix4core37draft__normalize__write__target__mode as draft_normalize_write_target_mode, _M0FP27xmatrix4core28draft__plan__mention__insert as draft_plan_mention_insert, _M0FP27xmatrix4core30cursor__is__offscreen__notable as cursor_is_offscreen_notable, _M0FP27xmatrix4core27cursor__offscreen__priority as cursor_offscreen_priority, _M0FP27xmatrix4core24cursor__viewport__bucket as cursor_viewport_bucket, _M0FP27xmatrix4core25cursor__ink__span__bounds as cursor_ink_span_bounds, _M0FP27xmatrix4core24cursor__clamp__anchor__x as cursor_clamp_anchor_x, _M0FP27xmatrix4core21compat__compare__core as compat_compare_core, _M0FP27xmatrix4core37compat__compare__prerelease__presence as compat_compare_prerelease_presence, _M0FP27xmatrix4core21compat__admit__client as compat_admit_client, _M0FP27xmatrix4core19cache__entry__alive as cache_entry_alive, _M0FP27xmatrix4core19cache__evict__count as cache_evict_count, _M0FP27xmatrix4core43block__session__should__refill__after__wait as block_session_should_refill_after_wait, _M0FP27xmatrix4core29block__session__flush__action as block_session_flush_action, _M0FP27xmatrix4core35block__session__post__commit__dirty as block_session_post_commit_dirty, _M0FP27xmatrix4core36block__session__external__edit__plan as block_session_external_edit_plan, _M0FP27xmatrix4core34block__resolve__one__level__parent as block_resolve_one_level_parent, _M0FP27xmatrix4core29block__resolve__reply__intent as block_resolve_reply_intent, _M0FP27xmatrix4core27attention__is__active__verb as attention_is_active_verb, _M0FP27xmatrix4core25attention__is__busy__verb as attention_is_busy_verb, _M0FP27xmatrix4core37attention__resolve__continuous__since as attention_resolve_continuous_since, _M0FP27xmatrix4core24attention__decide__focus as attention_decide_focus, _M0FP27xmatrix4core23attention__decide__rest as attention_decide_rest, _M0FP27xmatrix4core29attention__leave__keeps__prev as attention_leave_keeps_prev, _M0FP27xmatrix4core32attention__classify__locus__diff as attention_classify_locus_diff, _M0FP27xmatrix4core42attention__should__keep__channel__presence as attention_should_keep_channel_presence, _M0FP27xmatrix4core30attention__is__presence__alive as attention_is_presence_alive, _M0FP27xmatrix4core28activity__is__agent__context as activity_is_agent_context, _M0FP27xmatrix4core28activity__work__diff__admits as activity_work_diff_admits, _M0FP27xmatrix4core32working__presence__derived__verb as working_presence_derived_verb, _M0FP27xmatrix4core38working__presence__block__anchor__slot as working_presence_block_anchor_slot }
+export { _M0FP27xmatrix4core23tail__next__drop__epoch as tail_next_drop_epoch, _M0FP27xmatrix4core23tail__begin__read__mark as tail_begin_read_mark, _M0FP27xmatrix4core18tail__claim__epoch as tail_claim_epoch, _M0FP27xmatrix4core20tail__is__contiguous as tail_is_contiguous, _M0FP27xmatrix4core26selection__normalize__span as selection_normalize_span, _M0FP27xmatrix4core25reading__selection__phase as reading_selection_phase, _M0FP27xmatrix4core40scroll__bounded__layout__correction__x10 as scroll_bounded_layout_correction_x10, _M0FP27xmatrix4core34scroll__plan__deviation__step__x10 as scroll_plan_deviation_step_x10, _M0FP27xmatrix4core34scroll__anchor__offset__delta__x10 as scroll_anchor_offset_delta_x10, _M0FP27xmatrix4core38scroll__plan__reading__compensate__x10 as scroll_plan_reading_compensate_x10, _M0FP27xmatrix4core41scroll__plan__reading__scroll__event__x10 as scroll_plan_reading_scroll_event_x10, _M0FP27xmatrix4core28routing__clamp__observed__ms as routing_clamp_observed_ms, _M0FP27xmatrix4core23routing__window__expiry as routing_window_expiry, _M0FP27xmatrix4core30routing__resolve__headroom__bp as routing_resolve_headroom_bp, _M0FP27xmatrix4core30routing__quota__verdict__state as routing_quota_verdict_state, _M0FP27xmatrix4core19page__pos__midpoint as page_pos_midpoint, _M0FP27xmatrix4core18retry__backoff__ms as retry_backoff_ms, _M0FP27xmatrix4core30retry__response__should__retry as retry_response_should_retry, _M0FP27xmatrix4core21quota__reset__matches as quota_reset_matches, _M0FP27xmatrix4core27quota__merge__used__percent as quota_merge_used_percent, _M0FP27xmatrix4core33quota__refusal__attribution__mode as quota_refusal_attribution_mode, _M0FP27xmatrix4core24quota__future__skew__sec as quota_future_skew_sec, _M0FP27xmatrix4core34quota__classify__handoff__precheck as quota_classify_handoff_precheck, _M0FP27xmatrix4core38quota__detect__harness__account__delta as quota_detect_harness_account_delta, _M0FP27xmatrix4core25quota__daemon__cache__hit as quota_daemon_cache_hit, _M0FP27xmatrix4core28quota__daemon__probe__commit as quota_daemon_probe_commit, _M0FP27xmatrix4core37quota__can__reconcile__handoff__retry as quota_can_reconcile_handoff_retry, _M0FP27xmatrix4core25presence__report__applies as presence_report_applies, _M0FP27xmatrix4core27presence__keep__earlier__ts as presence_keep_earlier_ts, _M0FP27xmatrix4core25presence__keep__later__ts as presence_keep_later_ts, _M0FP27xmatrix4core22run__transition__valid as run_transition_valid, _M0FP27xmatrix4core20mention__read__state as mention_read_state, _M0FP27xmatrix4core29member__read__cursor__advance as member_read_cursor_advance, _M0FP27xmatrix4core23pr__review__next__state as pr_review_next_state, _M0FP27xmatrix4core23pr__review__badge__kind as pr_review_badge_kind, _M0FP27xmatrix4core24pr__is__terminal__status as pr_is_terminal_status, _M0FP27xmatrix4core16pr__status__rank as pr_status_rank, _M0FP27xmatrix4core29page__diff__align__budget__ok as page_diff_align_budget_ok, _M0FP27xmatrix4core28page__diff__block__words__ok as page_diff_block_words_ok, _M0FP27xmatrix4core36page__diff__word__share__meets__half as page_diff_word_share_meets_half, _M0FP27xmatrix4core32page__diff__should__bridge__kept as page_diff_should_bridge_kept, _M0FP27xmatrix4core25position__clamp__max__len as position_clamp_max_len, _M0FP27xmatrix4core22position__base62__rank as position_base62_rank, _M0FP27xmatrix4core20position__mid__digit as position_mid_digit, _M0FP27xmatrix4core27live__stream__frame__action as live_stream_frame_action, _M0FP27xmatrix4core27live__stream__has__seq__gap as live_stream_has_seq_gap, _M0FP27xmatrix4core25live__stream__is__clipped as live_stream_is_clipped, _M0FP27xmatrix4core30live__stream__is__new__stretch as live_stream_is_new_stretch, _M0FP27xmatrix4core32live__stream__step__slice__start as live_stream_step_slice_start, _M0FP27xmatrix4core27live__insert__shows__editor as live_insert_shows_editor, _M0FP27xmatrix4core39live__insert__suppresses__timeline__row as live_insert_suppresses_timeline_row, _M0FP27xmatrix4core30live__insert__rendered__copies as live_insert_rendered_copies, _M0FP27xmatrix4core27live__insert__commit__start as live_insert_commit_start, _M0FP27xmatrix4core38live__insert__commit__resolved__action as live_insert_commit_resolved_action, _M0FP27xmatrix4core35live__insert__accepts__body__change as live_insert_accepts_body_change, _M0FP27xmatrix4core39live__insert__window__keydown__eligible as live_insert_window_keydown_eligible, _M0FP27xmatrix4core27live__draft__valid__offsets as live_draft_valid_offsets, _M0FP27xmatrix4core27live__draft__valid__anchors as live_draft_valid_anchors, _M0FP27xmatrix4core30live__draft__valid__timestamps as live_draft_valid_timestamps, _M0FP27xmatrix4core30live__draft__effective__expiry as live_draft_effective_expiry, _M0FP27xmatrix4core24live__draft__is__expired as live_draft_is_expired, _M0FP27xmatrix4core31launch__network__freshness__ppm as launch_network_freshness_ppm, _M0FP27xmatrix4core25launch__pareto__dominates as launch_pareto_dominates, _M0FP27xmatrix4core21launch__tier__compare as launch_tier_compare, _M0FP27xmatrix4core29launch__preview__intent__mode as launch_preview_intent_mode, _M0FP27xmatrix4core33launch__workspace__override__mode as launch_workspace_override_mode, _M0FP27xmatrix4core20iv__max__zoom__milli as iv_max_zoom_milli, _M0FP27xmatrix4core29iv__double__tap__scale__milli as iv_double_tap_scale_milli, _M0FP27xmatrix4core20iv__swipe__direction as iv_swipe_direction, _M0FP27xmatrix4core19iv__should__dismiss as iv_should_dismiss, _M0FP27xmatrix4core26iv__burst__velocity__milli as iv_burst_velocity_milli, _M0FP27xmatrix4core25history__plan__compaction as history_plan_compaction, _M0FP27xmatrix4core31history__should__retain__window as history_should_retain_window, _M0FP27xmatrix4core25history__can__apply__edit as history_can_apply_edit, _M0FP27xmatrix4core30history__merge__recall__winner as history_merge_recall_winner, _M0FP27xmatrix4core19gh__pr__is__settled as gh_pr_is_settled, _M0FP27xmatrix4core32gh__pr__next__state__ci__running as gh_pr_next_state_ci_running, _M0FP27xmatrix4core32gh__pr__next__state__ci__settled as gh_pr_next_state_ci_settled, _M0FP27xmatrix4core27gh__pr__next__state__closed as gh_pr_next_state_closed, _M0FP27xmatrix4core25gh__pr__ci__should__alert as gh_pr_ci_should_alert, _M0FP27xmatrix4core24gh__pr__ci__is__terminal as gh_pr_ci_is_terminal, _M0FP27xmatrix4core33gh__pr__effective__pending__count as gh_pr_effective_pending_count, _M0FP27xmatrix4core32gh__pr__effective__review__state as gh_pr_effective_review_state, _M0FP27xmatrix4core26gh__workflow__group__state as gh_workflow_group_state, _M0FP27xmatrix4core27gh__workflow__should__alert as gh_workflow_should_alert, _M0FP27xmatrix4core26gh__workflow__is__terminal as gh_workflow_is_terminal, _M0FP27xmatrix4core20draft__clamp__cursor as draft_clamp_cursor, _M0FP27xmatrix4core24draft__plan__send__split as draft_plan_send_split, _M0FP27xmatrix4core39draft__should__clear__reply__on__recall as draft_should_clear_reply_on_recall, _M0FP27xmatrix4core37draft__normalize__write__target__mode as draft_normalize_write_target_mode, _M0FP27xmatrix4core28draft__plan__mention__insert as draft_plan_mention_insert, _M0FP27xmatrix4core30cursor__is__offscreen__notable as cursor_is_offscreen_notable, _M0FP27xmatrix4core27cursor__offscreen__priority as cursor_offscreen_priority, _M0FP27xmatrix4core24cursor__viewport__bucket as cursor_viewport_bucket, _M0FP27xmatrix4core25cursor__ink__span__bounds as cursor_ink_span_bounds, _M0FP27xmatrix4core24cursor__clamp__anchor__x as cursor_clamp_anchor_x, _M0FP27xmatrix4core21compat__compare__core as compat_compare_core, _M0FP27xmatrix4core37compat__compare__prerelease__presence as compat_compare_prerelease_presence, _M0FP27xmatrix4core21compat__admit__client as compat_admit_client, _M0FP27xmatrix4core19cache__entry__alive as cache_entry_alive, _M0FP27xmatrix4core19cache__evict__count as cache_evict_count, _M0FP27xmatrix4core43block__session__should__refill__after__wait as block_session_should_refill_after_wait, _M0FP27xmatrix4core29block__session__flush__action as block_session_flush_action, _M0FP27xmatrix4core35block__session__post__commit__dirty as block_session_post_commit_dirty, _M0FP27xmatrix4core36block__session__external__edit__plan as block_session_external_edit_plan, _M0FP27xmatrix4core34block__resolve__one__level__parent as block_resolve_one_level_parent, _M0FP27xmatrix4core29block__resolve__reply__intent as block_resolve_reply_intent, _M0FP27xmatrix4core27attention__is__active__verb as attention_is_active_verb, _M0FP27xmatrix4core25attention__is__busy__verb as attention_is_busy_verb, _M0FP27xmatrix4core37attention__resolve__continuous__since as attention_resolve_continuous_since, _M0FP27xmatrix4core24attention__decide__focus as attention_decide_focus, _M0FP27xmatrix4core23attention__decide__rest as attention_decide_rest, _M0FP27xmatrix4core29attention__leave__keeps__prev as attention_leave_keeps_prev, _M0FP27xmatrix4core32attention__classify__locus__diff as attention_classify_locus_diff, _M0FP27xmatrix4core42attention__should__keep__channel__presence as attention_should_keep_channel_presence, _M0FP27xmatrix4core30attention__is__presence__alive as attention_is_presence_alive, _M0FP27xmatrix4core28activity__is__agent__context as activity_is_agent_context, _M0FP27xmatrix4core28activity__work__diff__admits as activity_work_diff_admits, _M0FP27xmatrix4core32working__presence__derived__verb as working_presence_derived_verb, _M0FP27xmatrix4core38working__presence__block__anchor__slot as working_presence_block_anchor_slot }

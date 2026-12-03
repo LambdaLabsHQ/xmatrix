@@ -1,6 +1,6 @@
 "use client";
 
-import { scrollBoundedLayoutCorrection } from "@xmatrix/core-mbt";
+import { scrollPlanReadingCompensate, scrollPlanReadingScrollEvent } from "@xmatrix/core-mbt";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { SCROLLING_MOVES_NO_ROWS } from "./timeline-scroll-rest";
@@ -85,16 +85,6 @@ export function observeTimelineBoxes(root: Element, observer: ResizeObserver, de
 function readingAnchorTop(root: HTMLElement, rowId: string): number | null {
   const content = readingAnchorContent(root, rowId);
   return content ? content.getBoundingClientRect().top - root.getBoundingClientRect().top : null;
-}
-
-/* Bounds above-anchor layout compensation to the uncompensated portion of
-   `docTopDelta` in the same direction as the layout shift itself. When no
-   above-anchor layout shift occurred (|docTopDelta| < 0.5), returns 0 so
-   momentum scrolling, scrollbar drags, keyboard scrolling, and handover
-   scrolls are never reverted; when layout shifts while the reader scrolls,
-   correction never exceeds |docTopDelta| or reverses the reader's scroll. */
-function boundedLayoutCorrection(docTopDelta: number, relativeDrift: number): number {
-  return scrollBoundedLayoutCorrection(docTopDelta, relativeDrift);
 }
 
 /* Calls `onLayout` before paint after anything that can move the anchor row:
@@ -245,15 +235,12 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       state.heldDocumentTop = root.scrollTop + settledTop;
     };
 
-    const cancelVirtuosoEchoIfNeeded = (now: number, scrollDelta: number): boolean => {
-      if (isUserScrolling(now) || Math.abs(pendingVirtuosoEcho) < 0.5 || !state) return false;
-      const echo = boundedLayoutCorrection(pendingVirtuosoEcho, scrollDelta);
-      if (Math.abs(echo) < 0.5) return false;
+    const applyEchoCancellation = (echo: number) => {
+      if (!state) return;
       root.scrollTop -= echo;
       pendingVirtuosoEcho -= echo;
       if (Math.abs(pendingVirtuosoEcho) < 0.5) clearVirtuosoEcho();
       settleHeldState(state.rowId);
-      return true;
     };
 
     const compensate = () => {
@@ -262,58 +249,45 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       if (now >= virtuosoEchoUntil) clearVirtuosoEcho();
       const sample = inspectAnchor();
       if (!sample || !state) return;
-      const scrollMoved = Math.abs(sample.scrollDelta) >= 0.5;
-      const layoutShifted = Math.abs(sample.layoutDelta) >= 0.5;
+      const plan = scrollPlanReadingCompensate({
+        layoutDelta: sample.layoutDelta,
+        scrollDelta: sample.scrollDelta,
+        viewportDrift: sample.viewportTop - state.viewportTop,
+        isUserScrolling: isUserScrolling(now),
+        noWriteDuringScroll: SCROLLING_MOVES_NO_ROWS,
+        pendingEcho: pendingVirtuosoEcho,
+      });
 
-      // On iPhone WebKit, never write scrollTop during active touch scrolling
-      // (it stops momentum and paints a blank band). Refresh the held anchor
-      // whenever either scroll OR layout moved so releasing the finger never
-      // snaps back to a stale pre-gesture position.
-      if (SCROLLING_MOVES_NO_ROWS && isUserScrolling(now)) {
-        clearVirtuosoEcho();
-        if (scrollMoved || layoutShifted) captureCurrent();
-        return;
-      }
-
-      if (!layoutShifted) {
-        if (scrollMoved) {
-          if (cancelVirtuosoEchoIfNeeded(now, sample.scrollDelta)) return;
+      switch (plan.action) {
+        case "noop":
+          if (SCROLLING_MOVES_NO_ROWS && isUserScrolling(now)) clearVirtuosoEcho();
+          return;
+        case "capture_current":
           clearVirtuosoEcho();
-          captureCurrent();
-        }
-        return;
-      }
-
-      const viewportDrift = sample.viewportTop - state.viewportTop;
-      // When Virtuoso already compensated `layoutDelta` via scrollBy, integer
-      // scrollTop rounding can still leave a +/-1px residual per wave. Trim
-      // that rounding residual without ratcheting `state.viewportTop`.
-      const virtuosoCompensated = !isUserScrolling(now) && scrollMoved
-        && Math.abs(sample.scrollDelta - sample.layoutDelta) <= 2;
-      const correction = virtuosoCompensated
-        ? (Math.abs(viewportDrift) >= 0.5 ? viewportDrift : 0)
-        : boundedLayoutCorrection(sample.layoutDelta, viewportDrift);
-
-      if (Math.abs(correction) >= 0.5) {
-        root.scrollTop += correction;
-        if (!scrollMoved && !isUserScrolling(now)) {
-          pendingVirtuosoEcho += correction;
-          virtuosoEchoUntil = now + 80;
-        } else {
-          clearVirtuosoEcho();
-        }
-        if (scrollMoved && !virtuosoCompensated) {
           captureCurrent();
           return;
-        }
-        settleHeldState(state.rowId);
-      } else if (scrollMoved && !virtuosoCompensated) {
-        clearVirtuosoEcho();
-        captureCurrent();
-      } else {
-        state.heldScrollTop = root.scrollTop;
-        state.heldRootTop = sample.rootTop;
-        state.heldDocumentTop = sample.docTop;
+        case "cancel_echo":
+          applyEchoCancellation(plan.correction);
+          return;
+        case "apply_correction":
+          root.scrollTop += plan.correction;
+          if (plan.recordEcho) {
+            pendingVirtuosoEcho += plan.correction;
+            virtuosoEchoUntil = now + 80;
+          } else {
+            clearVirtuosoEcho();
+          }
+          if (plan.captureAfter) {
+            captureCurrent();
+            return;
+          }
+          settleHeldState(state.rowId);
+          return;
+        case "update_baseline":
+          state.heldScrollTop = root.scrollTop;
+          state.heldRootTop = sample.rootTop;
+          state.heldDocumentTop = sample.docTop;
+          return;
       }
     };
 
@@ -326,28 +300,27 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       }
       const sample = inspectAnchor();
       if (!sample || !state) return;
-      if (Math.abs(sample.scrollDelta) < 0.5) return;
+      const plan = scrollPlanReadingScrollEvent({
+        layoutDelta: sample.layoutDelta,
+        scrollDelta: sample.scrollDelta,
+        isUserScrolling: isUserScrolling(now),
+        pendingEcho: pendingVirtuosoEcho,
+      });
 
-      const layoutShifted = Math.abs(sample.layoutDelta) >= 0.5;
-      if (!layoutShifted) {
-        if (cancelVirtuosoEchoIfNeeded(now, sample.scrollDelta)) return;
-        clearVirtuosoEcho();
-        captureCurrent();
-        return;
-      }
-      // If the reader is actively scrolling while layout shifts above, follow
-      // their scroll without snapping back. If the virtualizer already
-      // compensated the layout shift atomically in the same turn, settle our
-      // held state so a trailing ResizeObserver/MutationObserver tick never
-      // double-compensates. Otherwise defer layout compensation to
-      // ResizeObserver so Virtuoso measures all pending above-viewport rows
-      // before any scrollTop adjustment can push them out of overscan unmeasured.
-      if (isUserScrolling(now)) {
-        clearVirtuosoEcho();
-        captureCurrent();
-      } else if (Math.abs(sample.scrollDelta - sample.layoutDelta) <= 2) {
-        clearVirtuosoEcho();
-        settleHeldState(state.rowId);
+      switch (plan.action) {
+        case "noop":
+          return;
+        case "cancel_echo":
+          applyEchoCancellation(plan.correction);
+          return;
+        case "capture_current":
+          clearVirtuosoEcho();
+          captureCurrent();
+          return;
+        case "settle_held":
+          clearVirtuosoEcho();
+          settleHeldState(state.rowId);
+          return;
       }
     };
 

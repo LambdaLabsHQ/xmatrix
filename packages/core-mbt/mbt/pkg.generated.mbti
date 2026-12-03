@@ -218,7 +218,15 @@ pub fn routing_window_expiry(Int64, Int64, Bool, Bool, Int64, Int32, Int64, Int6
 
 pub fn run_transition_valid(Int32, Int32) -> Bool
 
+pub fn scroll_anchor_offset_delta_x10(Bool, Int32, Int32, Bool, Int32, Bool, Int32, Int32) -> Int32
+
 pub fn scroll_bounded_layout_correction_x10(Int32, Int32) -> Int32
+
+pub fn scroll_plan_deviation_step_x10(Int32, Int32, Int32, Bool) -> ScrollDeviationPlan
+
+pub fn scroll_plan_reading_compensate_x10(Int32, Int32, Int32, Bool, Bool, Int32) -> ScrollReadingCompensatePlan
+
+pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Int32) -> ScrollReadingScrollEventPlan
 
 pub fn selection_normalize_span(Int32, Int32, Bool, Int32) -> NormalizedSelectionSpan
 
@@ -302,6 +310,24 @@ pub(all) struct OneLevelPlacementPlan {
 pub(all) struct QuotaWindowExpiry {
   counts : Bool
   expires_ms : Int64
+}
+
+pub(all) struct ScrollDeviationPlan {
+  next_dev_x10 : Int32
+  scroll_by_x10 : Int32
+  flushed : Bool
+}
+
+pub(all) struct ScrollReadingCompensatePlan {
+  action : Int32
+  correction_x10 : Int32
+  record_echo : Bool
+  capture_after : Bool
+}
+
+pub(all) struct ScrollReadingScrollEventPlan {
+  action : Int32
+  correction_x10 : Int32
 }
 
 // Type aliases
