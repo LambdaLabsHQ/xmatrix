@@ -47,9 +47,9 @@ test("a committed message prepares its Channel's wakes under one command per mes
 
 test("addressedRestingWakeRejections records exact sourceMention and targetRef only for explicitly addressed refused Instances", () => {
   const quotaDetail = { model: "claude-opus-4-6", resetsAt: "2026-12-03T18:00:00.000Z" };
-  const offlineDetail = [{ machineId: "srv2006562", machineName: "srv2006562" }];
+  const offlineDetail = [{ machineId: "machine-1", machineName: "build-box" }];
   assert.deepEqual(
-    addressedRestingWakeRejections("@claude:8\n\n**Request** `request:r7h6cwying7`", [
+    addressedRestingWakeRejections("@claude:8\n\n**Request** `request:rtest123456`", [
       { instanceId: "ch:8", channelInstanceId: 8, names: ["claude", "ch:8"], code: "registration_disabled" },
     ]),
     [{ sourceMention: "@claude:8", targetRef: "claude", code: "registration_disabled" }],

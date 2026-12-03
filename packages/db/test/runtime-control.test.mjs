@@ -788,18 +788,18 @@ test('resting-wake rejections store targetRef and commandPrefix separately and q
   await repository.recordRoutingRejections({
     commandPrefix: 'resting-wake-rejections',
     channelId: 'channel-1',
-    sourceMessageId: 'norn:r7h6cwying7:0',
+    sourceMessageId: 'norn:rtest123456:0',
     actorUserId: 'user-1',
     rejected: [{ sourceMention: '@claude:8', targetRef: 'claude', code: 'registration_disabled' }],
   });
-  assert.equal(saved.command_id, 'resting-wake-rejections:norn:r7h6cwying7:0');
+  assert.equal(saved.command_id, 'resting-wake-rejections:norn:rtest123456:0');
   const view = await repository.queryAgentLaunches({
     requestId: 'view-wake',
     actorUserId: 'user-1',
     channelId: 'channel-1',
-    sourceMessageIds: ['norn:r7h6cwying7:0'],
+    sourceMessageIds: ['norn:rtest123456:0'],
   });
-  assert.ok(queriedCommandIds.includes('resting-wake-rejections:norn:r7h6cwying7:0'));
+  assert.ok(queriedCommandIds.includes('resting-wake-rejections:norn:rtest123456:0'));
   assert.equal(view.rejections.length, 1);
   assert.equal(view.rejections[0].sourceMention, '@claude:8');
   assert.equal(view.rejections[0].targetRef, 'claude');
