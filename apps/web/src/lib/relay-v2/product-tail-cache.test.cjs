@@ -176,3 +176,36 @@ test("eviction plan removes least-recently-accessed channels until the budget fi
     [],
   );
 });
+
+test("contiguous live revision advancement keeps edited tails admissible on reload while gaps stay fail-closed", () => {
+  const {
+    clearChannelContentRevision,
+    latestChannelContentRevision,
+    noteChannelContentRevision,
+  } = require("./channel-content-revision.ts");
+  clearChannelContentRevision();
+  noteChannelContentRevision("c1", 12);
+  // Contiguous WS update (12 -> 13) keeps persisted revision aligned with catalog.
+  const held = latestChannelContentRevision("c1");
+  assert.equal(held, 12);
+  const next = 13;
+  if (held !== undefined && next === held + 1) noteChannelContentRevision("c1", next);
+  const entry = build({
+    messages: [message(4), { ...message(5), body: "body B (live edited)" }],
+    contentRevision: latestChannelContentRevision("c1"),
+  });
+  assert.equal(
+    decideProductTailCacheAdmission(entry, { channelId: "c1", historyHeadSequence: 5, contentRevision: 13 }, "user-1")
+      .decision,
+    "open",
+  );
+  // A non-contiguous revision jump (13 -> 15) must NOT advance applied revision, so reload purges.
+  const jumped = 15;
+  if (latestChannelContentRevision("c1") === jumped - 1) noteChannelContentRevision("c1", jumped);
+  assert.equal(latestChannelContentRevision("c1"), 13);
+  assert.deepEqual(
+    decideProductTailCacheAdmission(entry, { channelId: "c1", historyHeadSequence: 5, contentRevision: 15 }, "user-1"),
+    { decision: "purge", reason: "content_revision_moved" },
+  );
+  clearChannelContentRevision();
+});

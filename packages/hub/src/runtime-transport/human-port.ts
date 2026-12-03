@@ -742,7 +742,20 @@ export function humanChannelDeliveryFrame(
   if (input.deliveryKind === "update") {
     // A tombstone, or an edit: the message as it now reads, newer than any copy a reader holds.
     if (!isChannelMessageUpdate(message)) return undefined;
-    return { type: "channel_message_updated", channelId: message.channelId, message };
+    const rawAuthority = input.contentAuthority;
+    const contentAuthority =
+      rawAuthority &&
+      rawAuthority.protocolVersion === 1 &&
+      Number.isSafeInteger(rawAuthority.contentRevision) &&
+      rawAuthority.contentRevision >= 0
+        ? { protocolVersion: 1, contentRevision: rawAuthority.contentRevision }
+        : undefined;
+    return {
+      type: "channel_message_updated",
+      channelId: message.channelId,
+      message,
+      ...(contentAuthority ? { contentAuthority } : {}),
+    };
   }
   const clientMessageId = typeof input.clientMessageId === "string"
     ? input.clientMessageId.trim()
@@ -766,6 +779,7 @@ export function humanChannelDeliveryFrame(
  */
 export type HumanChannelLiveDeliveryInput = ChannelMessageFrameInput & {
   deliveryKind?: "update";
+  contentAuthority?: { protocolVersion: number; contentRevision: number };
   recipientUserIds: string[];
   recipientNotifications?: Array<{
     userId: string;

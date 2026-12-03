@@ -222,6 +222,26 @@ export async function lockChannelMoves(
   });
 }
 
+export async function bumpChannelContentRevision(
+  transaction: DatabaseTransaction,
+  input: { name: string; spaceId: string; channelId: string; delta: number; now: string },
+): Promise<number | undefined> {
+  const counterRows = await transaction.query<{ content_revision: string | number }>({
+    name: input.name,
+    text: `INSERT INTO data.channel_content_counters
+      (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,$3,$4)
+      ON CONFLICT (space_id, channel_id) DO UPDATE SET
+        content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
+        updated_at = EXCLUDED.updated_at
+      RETURNING content_revision`,
+    values: [input.spaceId, input.channelId, input.delta, input.now],
+    maxRows: 1,
+  });
+  const rawRevision = counterRows[0]?.content_revision;
+  const parsedRevision = rawRevision === undefined || rawRevision === null ? Number.NaN : Number(rawRevision);
+  return Number.isSafeInteger(parsedRevision) && parsedRevision >= 0 ? parsedRevision : undefined;
+}
+
 export async function finalizeMoveCommit(
   transaction: DatabaseTransaction,
   input: {
@@ -273,15 +293,12 @@ export async function finalizeMoveCommit(
     maxRows: 1,
   }))[0]!;
   const revisionBump = 1 + input.updatedChildRows.length;
-  await transaction.query({
-    name: "message_move_content_revision_v1",
-    text: `INSERT INTO data.channel_content_counters
-      (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,$3,$4)
-      ON CONFLICT (space_id, channel_id) DO UPDATE SET
-        content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
-        updated_at = EXCLUDED.updated_at`,
-    values: [input.spaceId, input.channelId, revisionBump, input.now],
-    maxRows: 0,
+  const contentRevision = await bumpChannelContentRevision(transaction, {
+    name: "message_move_content_revision_v2",
+    spaceId: input.spaceId,
+    channelId: input.channelId,
+    delta: revisionBump,
+    now: input.now,
   });
   const requiredIso = (value: Date | string) => input.iso(value) ?? input.now;
   const moveRecord = serializeMoveProvenance(inserted, requiredIso);
@@ -322,6 +339,7 @@ export async function finalizeMoveCommit(
     ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
     movedAt: input.now,
     committedAt: input.now,
+    ...(contentRevision !== undefined ? { contentRevision } : {}),
     move: moveRecord,
     movedRow: serializedMessage,
     movedChildRows: serializedChildren,
