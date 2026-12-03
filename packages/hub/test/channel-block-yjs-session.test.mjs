@@ -721,6 +721,24 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
     assert.equal(h2.commits.length, 1);
     assert.equal(h2.commits[0].baseBody, "当前 web/hub");
     assert.equal(h2.commits[0].body, full);
+
+    // 3) Same sole editor correcting words locally while an earlier HTTP PATCH with different wording syncs
+    //    keeps the live editor's text cleanly with zero `[Concurrent edit by Daniel]` injection.
+    const corrected = "当前 api 加载异常慢 @antigravity machine:dev-box";
+    const rewrite = daniel2.mutate((doc, frag) => {
+      const target = markdownToPageDoc(corrected);
+      updateYFragment(doc, frag, target, { mapping: new Map(), isOMark: new Map() });
+    });
+    await h2.session.receive(daniel2.id, rewrite);
+    const sameEditorSync = await h2.session.applyExternalEdit({
+      entityVersion: 4,
+      body: "当前 hub 加载异常慢",
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+    });
+    assert.deepEqual(sameEditorSync, { applied: true, hadConflict: false, body: corrected });
+    assert.equal(h2.session.currentMarkdown(), corrected);
+    assert.equal(readClientMarkdown(daniel2.doc), corrected);
   } finally {
     await h2.session.disconnect(daniel2.id);
     h2.peers.delete(daniel2.id);
