@@ -469,6 +469,19 @@ export async function uploadChannelAttachment(
   } as ComposerChannelAttachment;
 }
 
+export type DocumentAttachmentUploadStatus = "preparing" | "compressing" | "uploading";
+
+export interface DocumentAttachmentUploadProgress {
+  readonly status: DocumentAttachmentUploadStatus;
+  readonly progress: number;
+}
+
+export interface DocumentAttachmentUploadOptions {
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (update: DocumentAttachmentUploadProgress) => void;
+  readonly onRequest?: (request: XMLHttpRequest) => boolean | void;
+}
+
 /**
  * Uploads an attachment from the live document flow (Channel tail, inline edit,
  * or New Conversation), running best-effort browser video compression and
@@ -478,12 +491,31 @@ export async function uploadDocumentAttachment(
   visibilityScopeId: string,
   token: string,
   file: File,
+  options?: DocumentAttachmentUploadOptions,
 ): Promise<ChannelAttachment> {
   const isVideo = channelAttachmentKindForFile(file) === "video";
+  options?.onProgress?.({ status: "preparing", progress: 0 });
   const prepared = isVideo
-    ? await prepareVideoAttachmentFile(file).catch(() => file)
+    ? await prepareVideoAttachmentFile(file, {
+        signal: options?.signal,
+        onProgress: (progress) => options?.onProgress?.({ status: "compressing", progress }),
+      }).catch(() => file)
     : file;
-  const uploaded = await uploadChannelAttachment(visibilityScopeId, token, prepared);
+  if (options?.signal?.aborted) {
+    throw new DOMException("Upload cancelled.", "AbortError");
+  }
+  options?.onProgress?.({ status: "uploading", progress: 4 });
+  const uploaded = await uploadChannelAttachment(
+    visibilityScopeId,
+    token,
+    prepared,
+    (progress) => options?.onProgress?.({ status: "uploading", progress }),
+    options?.onRequest,
+  );
+  if (options?.signal?.aborted) {
+    if (uploaded.url) URL.revokeObjectURL(uploaded.url);
+    throw new DOMException("Upload cancelled.", "AbortError");
+  }
   return isVideo ? await attachVideoMetadata(prepared, uploaded) : uploaded;
 }
 

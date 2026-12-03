@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -9,9 +9,18 @@ const RED = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwA
 const BLUE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==";
 const png = (name: string, data: string) => ({ name, mimeType: "image/png", buffer: Buffer.from(data, "base64") });
 
-async function openComposer(page: Page, history: Parameters<typeof openGeneralChannelWithHistory>[2] = []) {
+async function openComposer(
+  page: Page,
+  history: Parameters<typeof openGeneralChannelWithHistory>[2] = [],
+  options?: { holdUploadIntent?: boolean },
+) {
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, history);
-  await fixtureRule(page, { id: "picture-intent", pattern: "**/relay-v2/private-r2/upload-intents", method: "POST", responder: { kind: "relayV2UploadIntent" } });
+  await fixtureRule(page, {
+    id: "picture-intent",
+    pattern: "**/relay-v2/private-r2/upload-intents",
+    method: "POST",
+    responder: { kind: "relayV2UploadIntent", ...(options?.holdUploadIntent ? { held: true } : {}) },
+  });
   await fixtureJson(page, "picture-ref", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
   await fixtureJson(page, "picture-bytes", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
   await fixtureJson(page, "picture-send", `**/channels/${E2E_CHANNEL.id}/messages`, {}, { method: "POST" });
@@ -154,4 +163,26 @@ test("attaching a video in LiveBlockEditor renders an inline WYSIWYG video playe
     body: "Demo clip",
     attachments: [expect.objectContaining({ name: "demo.mp4", mimeType: "video/mp4" })],
   })]);
+});
+
+test("video upload shows an inline placeholder with live progress immediately and survives blur while uploading", async ({ page }) => {
+  const composer = await openComposer(page, [], { holdUploadIntent: true });
+  const input = page.locator('input[type="file"]').first();
+  await input.setInputFiles({ name: "in-flight.mp4", mimeType: "video/mp4", buffer: Buffer.from("00000018667479706d703432", "hex") });
+
+  const placeholder = page.getByTestId("live-block-upload-placeholder");
+  await expect(placeholder).toBeVisible();
+  await expect(placeholder.locator("video")).toHaveAttribute("src", /^blob:/u);
+  await expect(placeholder.getByRole("progressbar")).toBeVisible();
+  await expect(placeholder).toContainText("in-flight.mp4");
+  await expect(placeholder).toContainText(/Uploading \d+%/u);
+
+  // Blurring the editor while a video is uploading must not cancel or hide the placeholder.
+  await composer.evaluate((el) => (el as HTMLElement).blur());
+  await expect(placeholder).toBeVisible();
+
+  await releaseFixture(page, "picture-intent");
+  const preview = page.getByTestId("live-block-video-preview");
+  await expect(preview).toBeVisible();
+  await expect(placeholder).toHaveCount(0);
 });
