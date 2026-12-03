@@ -2,6 +2,14 @@
    so the feel of its edges, flicks and springs can be tested directly.
    Times are milliseconds, distances CSS pixels, velocities pixels per ms. */
 
+import {
+  ivBurstVelocity,
+  ivDoubleTapScale,
+  ivMaxZoom,
+  ivShouldDismiss,
+  ivSwipeDirection,
+} from "@xmatrix/core-mbt";
+
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
 /** translate(x, y) scale(scale) about the image's centre, which rests at the viewport's centre. */
@@ -19,7 +27,7 @@ export function clamp(value: number, min: number, max: number) {
 
 /** The deepest zoom: eight times the fitted size, or far enough to reach the image's own pixels. */
 export function maxZoom(naturalScale: number) {
-  return Math.max(8, naturalScale);
+  return ivMaxZoom(naturalScale);
 }
 
 /** How far the image may move from the centre before one of its edges comes into view. */
@@ -85,10 +93,9 @@ export function elasticScale(scale: number, maxScale: number) {
 
 /** Double tap zooms to where the image's own pixels are legible, at least 2x, and back to fit. */
 export function doubleTapView(view: ViewTransform, anchor: Point, image: Size, viewport: Size, naturalScale: number): ViewTransform {
-  if (view.scale > ZOOMED_SCALE) return FIT_VIEW;
-  const maxScale = maxZoom(naturalScale);
-  const scale = clamp(naturalScale, 2, 4);
-  return settleView(zoomAt(view, scale, anchor), image, viewport, maxScale);
+  const scale = ivDoubleTapScale(view.scale, naturalScale);
+  if (scale === 1) return FIT_VIEW;
+  return settleView(zoomAt(view, scale, anchor), image, viewport, maxZoom(naturalScale));
 }
 
 /** The view that fits the image inside its thumbnail, so open and close run on transform and opacity alone. */
@@ -114,8 +121,7 @@ export function releaseVelocity(samples: readonly MotionSample[], window = 100):
   const elapsed = last.time - first.time;
   if (elapsed <= 0) {
     // A real move with no time between the events is as fast as a hand goes; a pixel of jitter is not.
-    const burst = (delta: number) => (Math.abs(delta) >= 10 ? Math.sign(delta) * MAX_RELEASE_SPEED : 0);
-    return { x: burst(last.x - first.x), y: burst(last.y - first.y) };
+    return { x: ivBurstVelocity(last.x - first.x), y: ivBurstVelocity(last.y - first.y) };
   }
   return {
     x: clamp((last.x - first.x) / elapsed, -MAX_RELEASE_SPEED, MAX_RELEASE_SPEED),
@@ -134,31 +140,13 @@ export function project(velocity: number, decelerationRate = 0.998) {
   return (velocity * decelerationRate) / (1 - decelerationRate);
 }
 
-/** A release at least this fast (px/ms) is a flick, which pages by its direction alone. */
-const FLICK_SPEED = 0.25;
-
-/** Which image a released swipe lands on: +1 the next, -1 the previous, 0 stay.
-    `offset` is how far the gallery sits from the open image, wherever the drag began
-    (it may have caught a slide already under way). A flick moves one image on from the
-    one mostly on screen, so a flick back against a long drag returns to it; a slower
-    release lands where its momentum carries it. Never more than one image away. */
 export function swipeDirection(offset: number, velocity: number, pageWidth: number): -1 | 0 | 1 {
-  if (pageWidth <= 0) return 0;
-  const shown = Math.round(offset / pageWidth);
-  const page = clamp(
-    Math.abs(velocity) >= FLICK_SPEED ? shown + Math.sign(velocity) : Math.round((offset + project(velocity)) / pageWidth),
-    -1,
-    1
-  );
-  if (page === 0) return 0;
-  // The gallery moved left: the next image is coming in.
-  return page < 0 ? 1 : -1;
+  return ivSwipeDirection(offset, velocity, pageWidth, offset + project(velocity));
 }
 
 /** Whether a vertical drag released here should close the viewer. */
 export function shouldDismiss(offset: number, velocity: number, viewportHeight: number) {
-  const projected = offset + project(velocity);
-  return Math.abs(projected) > viewportHeight * 0.22 && Math.sign(projected) === Math.sign(offset);
+  return ivShouldDismiss(offset, offset + project(velocity), viewportHeight);
 }
 
 /** Apple's parameters: `response` is the undamped period in ms, `damping` 1 settles with no overshoot. */

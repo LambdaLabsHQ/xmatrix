@@ -1,3 +1,4 @@
+import { activityIsAgentContext, activityWorkDiffAdmits } from "@xmatrix/core-mbt";
 import { rfc3339TimestampEpochNanoseconds } from "./timestamp.js";
 
 /**
@@ -32,7 +33,7 @@ export const isChannelActivity = (metadata: unknown): boolean => provenanceOf(me
  * every delivery path reads.
  */
 export const isAgentContextMessage = (metadata: unknown): boolean =>
-  provenanceOf(metadata) === "system_fact" || isChannelActivity(metadata);
+  activityIsAgentContext(provenanceOf(metadata));
 
 /** The timeline kind a message is appended with: an activity entry's own, whatever the writer asked for. */
 export const activityMessageKind = (requested: string | undefined, metadata: unknown): string | undefined =>
@@ -233,10 +234,11 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
     let totalDiffChars = 0;
     for (const step of steps) {
       if (step.diff !== undefined) {
-        totalDiffChars += [...step.diff].length;
-        if (totalDiffChars > WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS) {
+        const stepLen = [...step.diff].length;
+        if (!activityWorkDiffAdmits(stepLen, totalDiffChars, WORK_STEP_DIFF_MAX_CHARS, WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS)) {
           throw new ChannelActivityInvalid("work_diff_budget");
         }
+        totalDiffChars += stepLen;
       }
     }
     return {
