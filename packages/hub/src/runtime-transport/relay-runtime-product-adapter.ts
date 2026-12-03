@@ -259,13 +259,19 @@ export function createRelayRuntimeProductAdapter(
   const agentActorName = (session: Readonly<{ principal: { agentName: string }; run: { channelInstanceId?: string } }>) =>
     session.principal.agentName ? `${session.principal.agentName}:${session.run.channelInstanceId || "1"}` : undefined;
   const agentPresenceChange: AgentInstancePresenceChangeHandler = async (input) => {
-    const { reason, session, status } = input;
+    const { reason, session, status, previousStatus } = input;
     const instanceId = session.run.instanceId;
     const channelId = session.run.channelId;
     if (reason === "disconnect" || status === "offline") {
       liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: false });
     } else if (status === "idle") {
-      liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
+      // Only transition active working traces to resting idle when the Agent
+      // left a busy/active work state. A periodic idle->idle presence heartbeat
+      // must never clobber a freshly delivered `verb: "reading"` attention cursor.
+      const currentVerb = liveOutput.agentAttentionVerb(instanceId);
+      if (previousStatus === "busy" || (currentVerb !== undefined && currentVerb !== "reading" && currentVerb !== "idle")) {
+        liveOutput.clearAgent(instanceId, channelId, Date.now(), { preserveRestingTrace: true });
+      }
     } else if (session.presentation?.runtimeState?.waiting) {
       const waiting = session.presentation.runtimeState.waiting;
       const activeMessageId = session.presentation.runtimeState.activeMessageId;

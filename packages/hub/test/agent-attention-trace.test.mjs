@@ -403,3 +403,215 @@ test("HTTP read/write attention routes emit trace ONLY after permission check su
   assert.equal(calls.length, 0, "403 unauthorized read must emit zero attention trace");
   assert.equal(typeof RelayRuntimeLive.prototype.fetch, "function");
 });
+
+test("Edited block wake carries interrupt/steer semantics, respects explicit attentionTargetInstanceIds, and ignores clock-skewed since on watch expiry", () => {
+  const { delivered, live } = createLiveTracker();
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" }, 10_000);
+
+  // Clock-skewed `workingPresence.since` far in the future must NOT falsely expire active watchers.
+  live.frame(
+    { instanceId: "inst-skew", channelId: "ch-1", actorName: "antigravity:9" },
+    {
+      channelId: "ch-1",
+      seq: 1,
+      segmentId: "seg-skew",
+      state: "thinking",
+      workingPresence: { blockId: "msg-skew", verb: "thinking", since: 999_999_999 },
+    },
+    11_000,
+  );
+  assert.ok(
+    delivered.some((d) => d.frames.some((f) => f.type === "working_presence" && f.record.actor.id === "inst-skew")),
+    "watcher validity checks current Hub time rather than remote clock-skewed record.since",
+  );
+  live.clearAgent("inst-skew", "ch-1", 11_500, { preserveRestingTrace: false });
+  delivered.length = 0;
+
+  const noopBackend = {
+    async authenticate() { throw new Error("not used"); },
+    async execute() { return { frames: [] }; },
+    async focusChannel() {},
+    async disconnected() {},
+  };
+  const agentTransport = new AgentInstanceRuntimeTransport(noopBackend);
+  const sockAg1 = new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName: "antigravity",
+      agentId: "agent:owner-1:antigravity",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: "run-ag1",
+      executionKey: "exec-ag1",
+      machineId: "m-1",
+    },
+    run: { channelId: "ch-1", instanceId: "inst-ag1", channelInstanceId: "1", status: "running", instanceStatus: "busy" },
+  }));
+  const sockAg2 = new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName: "antigravity",
+      agentId: "agent:owner-1:antigravity",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: "run-ag2",
+      executionKey: "exec-ag2",
+      machineId: "m-1",
+    },
+    run: { channelId: "ch-1", instanceId: "inst-ag2", channelInstanceId: "2", status: "running", instanceStatus: "idle" },
+  }));
+  assert.equal(agentTransport.rehydrate(sockAg1, sockAg1.deserializeAttachment()), true);
+  assert.equal(agentTransport.rehydrate(sockAg2, sockAg2.deserializeAttachment()), true);
+
+  const adapter = new RelayRuntimeProductCallbackAdapter(
+    { getWebSockets: () => [], acceptWebSocket() {} },
+    new HumanRuntimeTransport({ async authenticate() { throw new Error(); }, async focusChannel() {}, async disconnected() {} }),
+    agentTransport,
+    new MachineDaemonRuntimeTransport({ async authenticate() { throw new Error(); }, async execute() { return {}; }, async disconnected() {} }),
+    undefined,
+    live,
+  );
+
+  // 1) Explicit @antigravity:1 on edit wakes busy target with interruptRequested=true and NO steerAllowed (cancels active turn).
+  const targetedRes = adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-edit-interrupt",
+    sequence: 20,
+    entityVersion: 2,
+    body: "Stop and answer @antigravity:1",
+    sentAt: SENT_AT,
+    editedAt: SENT_AT,
+    from: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    editedBy: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    deliveryKind: "update",
+    wakeSubscriberInstanceIds: ["inst-ag1"],
+    attentionTargetInstanceIds: ["inst-ag1"],
+  });
+  assert.deepEqual(targetedRes.wokenInstanceIds, ["inst-ag1"]);
+  assert.equal(targetedRes.interrupted, 1);
+  assert.equal(targetedRes.interruptedInstances?.length, 1);
+  const targetWake = sockAg1.sent.find((f) => f.type === "channel_message_received");
+  assert.equal(targetWake?.interruptRequested, true);
+  assert.equal(targetWake?.steerAllowed, undefined);
+
+  // 2) Unmentioned prose edit on an Agent block that happens to contain stale `@antigravity:1`
+  //    wakes BOTH peers with steerAllowed=true and emits ZERO cursor yanks when attentionTargetInstanceIds=[].
+  live.clearAgent("inst-ag1", "ch-1", Date.now() + 20, { preserveRestingTrace: false });
+  sockAg1.sent.length = 0;
+  sockAg2.sent.length = 0;
+  adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-edit-stale-mention",
+    sequence: 21,
+    entityVersion: 2,
+    body: "Follow-up prose question (older paragraph mentions @antigravity:1)",
+    sentAt: SENT_AT,
+    editedAt: SENT_AT,
+    from: { kind: "agent", agentName: "antigravity", instanceId: "inst-ag2", label: "antigravity:2" },
+    editedBy: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    deliveryKind: "update",
+    wakeAllLiveAgents: true,
+    attentionTargetInstanceIds: [],
+  });
+  const ag1Wake = sockAg1.sent.find((f) => f.type === "channel_message_received");
+  const ag2Wake = sockAg2.sent.find((f) => f.type === "channel_message_received");
+  assert.equal(ag1Wake?.interruptRequested, true);
+  assert.equal(ag1Wake?.steerAllowed, true);
+  assert.equal(ag2Wake?.interruptRequested, true);
+  assert.equal(ag2Wake?.steerAllowed, true);
+  assert.deepEqual(
+    live.activeWorkingPresence("ch-1", Date.now() + 30),
+    [],
+    "unmentioned prose edit with stale @peer:N must not yank that peer's attention cursor",
+  );
+});
+
+test("idle->idle presence_update heartbeat never clobbers a freshly delivered reading attention cursor, while busy->idle rests it cleanly", async () => {
+  const { createRelayRuntimeProductAdapter } = await import("../src/runtime-transport/relay-runtime-product-adapter.ts");
+  const at = new Date().toISOString();
+
+  const sockAgent = new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName: "antigravity",
+      agentId: "agent:owner-1:antigravity",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: "run-ag2",
+      executionKey: "exec-ag2",
+      machineId: "m-1",
+    },
+    run: { channelId: "ch-1", instanceId: "inst-ag2", channelInstanceId: "2", status: "running", instanceStatus: "idle" },
+  }));
+  const sockHuman = new AttachedSocket({
+    version: 1,
+    domain: "human",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    session: {
+      user: { id: "viewer-1", email: "v@example.test", name: "Daniel" },
+      connectedAt: at,
+      lastSeenAt: at,
+      focusedChannelId: "ch-1",
+      deviceClient: "web",
+      clientVersion: "1.8.0",
+      clientProtocolVersion: 2,
+      instanceLive: true,
+      workingPresence: true,
+    },
+  });
+
+  const adapter = createRelayRuntimeProductAdapter(
+    { getWebSockets: () => [sockAgent, sockHuman], acceptWebSocket() {} },
+    {
+      human: () => ({ async authenticate() { throw new Error(); }, async focusChannel() {}, async disconnected() {} }),
+      agentInstance: () => ({
+        async authenticate() { throw new Error(); },
+        async execute() { return undefined; },
+        async disconnected() {},
+      }),
+      machineDaemon: () => ({ async authenticate() { throw new Error(); }, async execute() { return {}; }, async disconnected() {} }),
+    },
+  );
+  adapter.grantChannelLiveWatch({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" });
+  sockHuman.sent.length = 0;
+
+  // Explicit @antigravity:2 pulls cursor to msg-32 with verb: reading.
+  adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-32",
+    sequence: 32,
+    body: "React JSX 主要问题是什么 @antigravity:2",
+    sentAt: SENT_AT,
+    from: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  });
+  const readPresence = sockHuman.sent.filter((f) => f.type === "working_presence");
+  assert.equal(readPresence.length, 1);
+  assert.equal(readPresence[0].record.verb, "reading");
+  assert.equal(readPresence[0].record.blockId, "msg-32");
+  sockHuman.sent.length = 0;
+
+  // Periodic idle->idle presence heartbeat before the turn starts must NOT downgrade reading -> idle.
+  await adapter.webSocketMessage(
+    sockAgent,
+    JSON.stringify({ type: "presence_update", status: "idle", requestId: "hb-1" }),
+  );
+  assert.deepEqual(
+    sockHuman.sent.filter((f) => f.type === "working_presence"),
+    [],
+    "idle->idle heartbeat must preserve freshly delivered reading attention cursor",
+  );
+
+  // Once the Agent enters busy and then completes its turn (busy->idle), cursor rests cleanly on msg-32 as idle.
+  await adapter.webSocketMessage(
+    sockAgent,
+    JSON.stringify({ type: "presence_update", status: "busy", requestId: "busy-1" }),
+  );
+  await adapter.webSocketMessage(
+    sockAgent,
+    JSON.stringify({ type: "presence_update", status: "idle", requestId: "done-1" }),
+  );
+  const idlePresence = sockHuman.sent.filter((f) => f.type === "working_presence");
+  assert.equal(idlePresence.length, 1);
+  assert.equal(idlePresence[0].record.verb, "idle");
+  assert.equal(idlePresence[0].record.blockId, "msg-32");
+});

@@ -2,6 +2,8 @@ import { MessageAuthorityError, type MessageLiveRouting, type ResolvedMessageWor
 import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
+  existingInstanceMentionScanner,
+  filterOperationalMentions,
   messagePublicationEvidence,
   parseMessageInteraction,
   selectionLaunchConditions,
@@ -129,6 +131,7 @@ async function broadcastMessageUpdateFrames(
   wakeSubscriberInstanceIds?: readonly string[],
   options?: {
     wakeAllLiveAgents?: boolean;
+    attentionTargetInstanceIds?: readonly string[];
     fallbackWakeOnZeroWork?: boolean;
     contentAuthority?: { protocolVersion: 1; contentRevision: number };
   },
@@ -139,6 +142,7 @@ async function broadcastMessageUpdateFrames(
     const woken = new Set<string>();
     const wakeAll = options?.wakeAllLiveAgents === true;
     const contentAuthority = options?.contentAuthority;
+    const attentionTargets = options?.attentionTargetInstanceIds;
     for (const raw of messages) {
       const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
         ...message } = raw;
@@ -150,6 +154,7 @@ async function broadcastMessageUpdateFrames(
         ...(!wakeAll && wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
           ? { wakeSubscriberInstanceIds }
           : {}),
+        ...(attentionTargets !== undefined ? { attentionTargetInstanceIds: attentionTargets } : {}),
       }, {
         recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
         instanceOwnerUserIds: audience.instanceOwnerUserIds,
@@ -225,13 +230,77 @@ function selectIdlestLiveInstance<T extends IdlestInstanceSortable>(live: readon
   return sorted[0] ?? null;
 }
 
+function operationalExactMentionCounts(body: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!body) return counts;
+  const raw = [...body.matchAll(existingInstanceMentionScanner())].map((match) => {
+    const token = match[1]!;
+    const start = match.index! + match[0].length - token.length - 1;
+    return { start, end: start + token.length + 1, token: token.trim().toLowerCase() };
+  });
+  for (const mention of filterOperationalMentions(body, raw)) {
+    counts.set(mention.token, (counts.get(mention.token) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Resolves the effective operational `@` mention text for an in-place block edit:
+ * - Newly introduced `@all` or `@name:N` tokens always take precedence over pre-existing mentions;
+ * - When an edit adds no new `@` mention on an Agent-authored block (whose original prose may mention
+ *   other peers), stale `@peer:N` tokens inside the Agent's reply never hijack or suppress wakeup;
+ * - When an edit refines a Human-authored block without adding a new `@`, its existing `@name:N`
+ *   address continues targeting that recipient.
+ */
+function effectiveEditMentionScope(
+  edited: Record<string, unknown>,
+  previousBody?: string,
+): { readonly body: string; readonly hasBroadcast: boolean; readonly hasExact: boolean } {
+  const nextBody = typeof edited.body === "string" ? edited.body : "";
+  if (previousBody === undefined) {
+    return {
+      body: nextBody,
+      hasBroadcast: hasBroadcastMention(nextBody),
+      hasExact: hasExactInstanceMention(nextBody),
+    };
+  }
+  const addedBroadcast = hasBroadcastMention(nextBody) && !hasBroadcastMention(previousBody);
+  const prevCounts = operationalExactMentionCounts(previousBody);
+  const nextCounts = operationalExactMentionCounts(nextBody);
+  const addedTokens: string[] = [];
+  for (const [token, count] of nextCounts) {
+    if (count > (prevCounts.get(token) ?? 0)) addedTokens.push(token);
+  }
+  if (addedBroadcast) {
+    return { body: "@all", hasBroadcast: true, hasExact: addedTokens.length > 0 };
+  }
+  if (addedTokens.length > 0) {
+    return {
+      body: addedTokens.map((token) => `@${token}`).join(" "),
+      hasBroadcast: false,
+      hasExact: true,
+    };
+  }
+  const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
+    ? edited.from as { kind?: unknown }
+    : undefined;
+  if (from?.kind === "agent") {
+    return { body: "", hasBroadcast: false, hasExact: false };
+  }
+  return {
+    body: nextBody,
+    hasBroadcast: hasBroadcastMention(nextBody),
+    hasExact: hasExactInstanceMention(nextBody),
+  };
+}
+
 function editWakesAllLiveAgents(
   edited: Record<string, unknown>,
-  options?: { hasNewInstanceSummon?: boolean },
+  options?: { hasNewInstanceSummon?: boolean; previousBody?: string },
 ): boolean {
-  const body = typeof edited.body === "string" ? edited.body : "";
-  if (hasBroadcastMention(body)) return true;
-  if (hasExactInstanceMention(body)) return false;
+  const scope = effectiveEditMentionScope(edited, options?.previousBody);
+  if (scope.hasBroadcast) return true;
+  if (scope.hasExact) return false;
   return !options?.hasNewInstanceSummon;
 }
 
@@ -276,22 +345,22 @@ export function addedSummonTexts(previousBody: string, nextBody: string): string
 export function selectEditNotifyInstanceIds(
   edited: Record<string, unknown>,
   instanceRecords: readonly EditNotifyInstanceCandidate[],
-  options?: { hasNewInstanceSummon?: boolean },
+  options?: { hasNewInstanceSummon?: boolean; previousBody?: string },
 ): string[] {
   const live = instanceRecords.filter(
     (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
   );
   if (live.length === 0) return [];
-  const body = typeof edited.body === "string" ? edited.body : "";
-  if (hasBroadcastMention(body)) return Array.from(new Set(live.map((record) => record.id)));
+  const scope = effectiveEditMentionScope(edited, options?.previousBody);
+  if (scope.hasBroadcast) return Array.from(new Set(live.map((record) => record.id)));
   const matchesBody = (record: EditNotifyInstanceCandidate) =>
-    addressesInstance(body, {
+    addressesInstance(scope.body, {
       names: [record.agentName, record.registrationPresentation?.displayName],
       ordinal: record.channelInstanceId,
     });
   const mentioned = live.filter(matchesBody).map((record) => record.id);
   if (mentioned.length > 0) return Array.from(new Set(mentioned));
-  if (hasExactInstanceMention(body) || instanceRecords.some((record) => !live.includes(record) && matchesBody(record))) {
+  if (scope.hasExact || instanceRecords.some((record) => !live.includes(record) && matchesBody(record))) {
     return [];
   }
   if (options?.hasNewInstanceSummon) {
@@ -337,7 +406,7 @@ export function committedEditPostCommit(receipt: Record<string, unknown>): Commi
 export function selectEditRestingWakePlan(
   edited: Record<string, unknown>,
   instanceRecords: readonly EditNotifyInstanceCandidate[],
-  options?: { hasNewInstanceSummon?: boolean },
+  options?: { hasNewInstanceSummon?: boolean; previousBody?: string },
 ): EditRestingWakePlan {
   const body = typeof edited.body === "string" ? edited.body : "";
   const interaction = parseMessageInteraction(body);
@@ -358,11 +427,12 @@ export function selectEditRestingWakePlan(
   const resting = instanceRecords.filter(
     (record) => record.status === "offline" && (record.rest === "sleeping" || record.rest === "interrupted"),
   );
-  if (hasBroadcastMention(body)) {
+  const scope = effectiveEditMentionScope(edited, options?.previousBody);
+  if (scope.hasBroadcast) {
     return resting.length > 0 || instanceRecords.length === 0 ? { mode: "all" } : { mode: "none" };
   }
   const matchesBody = (record: EditNotifyInstanceCandidate) =>
-    addressesInstance(body, {
+    addressesInstance(scope.body, {
       names: [record.agentName, record.registrationPresentation?.displayName],
       ordinal: record.channelInstanceId,
     });
@@ -370,7 +440,7 @@ export function selectEditRestingWakePlan(
   if (mentionedResting.length > 0) {
     return { mode: "targets", instanceIds: mentionedResting, wakeAllTargets: true };
   }
-  if (hasExactInstanceMention(body) || live.some(matchesBody)) {
+  if (scope.hasExact || live.some(matchesBody)) {
     return { mode: "none" };
   }
   if (options?.hasNewInstanceSummon || live.length > 0 || resting.length === 0) {
@@ -502,23 +572,40 @@ export async function channelMessageCommand(
         ? addedSummonTexts(prevBody, editedBody)
         : [];
       const hasNewInstanceSummon = newSummons.length > 0 || Boolean(input.notifyAgents === true && actorUserId && input.invocationSelections !== undefined);
-      const wakeAllOnEdit = input.notifyAgents === true && editWakesAllLiveAgents(edited, { hasNewInstanceSummon });
+      const editMentionScope = input.notifyAgents === true
+        ? effectiveEditMentionScope(edited, prevBody)
+        : undefined;
+      const wakeAllOnEdit = input.notifyAgents === true && editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
       let presence = input.notifyAgents === true && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
         : undefined;
       const wakeTargetIds = input.notifyAgents === true && !wakeAllOnEdit && presence
-        ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, { hasNewInstanceSummon })
+        ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
         : [];
+      // Pull attention cursor ONLY for operational `@` targets resolved for this edit
+      // (`@all` broadcast keeps default recipient matching; unmentioned edits emit `[]`
+      // so stale pre-existing `@peer:N` mentions inside edited prose never yank cursors).
+      const attentionTargetInstanceIds = input.notifyAgents !== true
+        ? undefined
+        : editMentionScope?.hasBroadcast
+          ? undefined
+          : editMentionScope?.hasExact
+            ? wakeTargetIds
+            : [];
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [edited], "Message edit", scope, wakeTargetIds,
-        { wakeAllLiveAgents: wakeAllOnEdit, contentAuthority: contentAuthorityFromReceipt(receipt) },
+        {
+          wakeAllLiveAgents: wakeAllOnEdit,
+          ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),
+          contentAuthority: contentAuthorityFromReceipt(receipt),
+        },
       );
       if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
-        if (!presence && (wokenInstanceIds.length === 0 || hasBroadcastMention(editedBody))) {
+        if (!presence && (wokenInstanceIds.length === 0 || Boolean(editMentionScope?.hasBroadcast))) {
           presence = await resolveEditPresence(env, channelId, scope);
         }
         const restingPlan = presence
-          ? selectEditRestingWakePlan(edited, presence.instanceRecords, { hasNewInstanceSummon })
+          ? selectEditRestingWakePlan(edited, presence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
           : { mode: "none" as const };
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
         const restingWokenIds = await wakeEditRestingInstances(env, {
