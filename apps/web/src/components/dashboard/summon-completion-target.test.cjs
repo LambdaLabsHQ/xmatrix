@@ -448,3 +448,28 @@ test("a later condition completes from its value alone, like the first", () => {
     launchFieldCandidates(all, "Lap")[0].launchTags);
   assert.equal(picked.value, "@codex repo:owner/web machine:Laptop ");
 });
+
+test("newlines end summon continuation so later lines never reopen launch conditions", () => {
+  for (const draft of [
+    "@antigravity\n",
+    "@antigravity\n\n",
+    "@antigravity \n",
+    "@antigravity\n\n\n\n",
+  ]) {
+    assert.equal(summonAtCompletion(draft, draft.length), undefined, draft);
+  }
+  for (const draft of [
+    "@antigravity\nWashington",
+    "@antigravity\n\n\n\nWashington",
+    "@antigravity\n\nrepo:owner/web",
+    "@codex \n\nmodel:gpt",
+  ]) {
+    assert.equal(findLaunchFieldCompletion(draft, draft.length), null, draft);
+  }
+  // Horizontal spaces (ASCII space, tab, CJK full-width space) still continue on the same line.
+  for (const space of [" ", "\t", "\u3000"]) {
+    const draft = `@codex${space}`;
+    assert.equal(summonAtCompletion(draft, draft.length)?.tags.harness, "codex");
+    assert.equal(findLaunchFieldCompletion(`${draft}repo:`, draft.length + 5)?.query, "repo:");
+  }
+});

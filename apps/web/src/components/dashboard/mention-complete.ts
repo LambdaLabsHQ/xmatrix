@@ -184,9 +184,17 @@ export type MentionDesktopContext = {
 
 type MentionSpace = Pick<SerializedSpace, "id" | "members">;
 
-const MENTION_QUERY_RE = /(?:^|\s)@(\S*)$/;
+const MENTION_OPEN_BEFORE_RE = /[\s([{]/u;
+const MENTION_QUERY_RE = /(?:^|[\s([{])[@＠](\S*)$/u;
+const MENTION_TERMINATOR_RE = /[\s\]})，。！？；、）】》」』]/u;
 const COMPOSABLE_AGENT_MENTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,123}$/;
-const AGENT_COMMAND_QUERY_RE = /^\S+\s+\/.*$/;
+const AGENT_COMMAND_QUERY_RE = /^\S+[\t\p{Zs}]+\/[^\r\n]*$/u;
+
+function lastMentionAtIndex(text: string, fromIndex?: number): number {
+  const ascii = text.lastIndexOf("@", fromIndex);
+  const fullwidth = text.lastIndexOf("＠", fromIndex);
+  return Math.max(ascii, fullwidth);
+}
 
 /** An Agent's face: the harness its registration names (`type`), on the Instance it is. */
 function agentFace(agent: SerializedAgent, instanceId = agent.instanceId): FaceOf {
@@ -1200,12 +1208,12 @@ export function findActiveMention(draft: string, cursor: number): ActiveMention 
   // immediately reopen the same panel after Escape.
   if (cursor < 0) return null;
   const beforeCursor = draft.slice(0, cursor);
-  let at = beforeCursor.lastIndexOf("@");
-  while (at > 0 && !/\s/.test(beforeCursor.charAt(at - 1))) {
+  let at = lastMentionAtIndex(beforeCursor);
+  while (at > 0 && !MENTION_OPEN_BEFORE_RE.test(beforeCursor.charAt(at - 1))) {
     // `@<agent>:<n>:handoff:@<successor>` carries a second `@` inside one
     // mention token; step back to the outer `@` that opened the handoff.
     if (beforeCursor.slice(0, at).endsWith(":handoff:")) {
-      at = beforeCursor.lastIndexOf("@", at - 1);
+      at = lastMentionAtIndex(beforeCursor, at - 1);
       continue;
     }
     return null;
@@ -1213,8 +1221,8 @@ export function findActiveMention(draft: string, cursor: number): ActiveMention 
   if (at < 0) return null;
 
   const query = beforeCursor.slice(at + 1);
-  if (/\s/.test(query) && !AGENT_COMMAND_QUERY_RE.test(query)) return null;
-  if (!/\s/.test(query) && !beforeCursor.match(MENTION_QUERY_RE)) return null;
+  if (/\s/u.test(query) && !AGENT_COMMAND_QUERY_RE.test(query)) return null;
+  if (!/\s/u.test(query) && !MENTION_QUERY_RE.test(beforeCursor)) return null;
 
   return {
     start: at,
@@ -1226,12 +1234,13 @@ export function findActiveMention(draft: string, cursor: number): ActiveMention 
 
 /**
  * Where the mention token ends, using the same close set as the shared mention
- * grammar: whitespace or a closing bracket. Equal to the caret when the human
- * is typing at the end of the token, which is the common case.
+ * grammar: whitespace, a closing bracket, or CJK sentence punctuation. Equal to
+ * the caret when the human is typing at the end of the token, which is the
+ * common case.
  */
 function mentionTokenEnd(draft: string, cursor: number): number {
   let end = cursor;
-  while (end < draft.length && !/[\s\]})]/u.test(draft.charAt(end))) end += 1;
+  while (end < draft.length && !MENTION_TERMINATOR_RE.test(draft.charAt(end))) end += 1;
   return end;
 }
 
