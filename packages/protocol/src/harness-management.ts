@@ -47,8 +47,9 @@ export interface HarnessLogin {
   rejectedRegex?: string;
   /** Run the sign-in in a pseudo-terminal: its prompt refuses to read from a pipe. */
   terminal?: boolean;
-  /** Exit status 0 means signed in, unless `signedInRegex` must also match its output. */
-  status?: HarnessCommand & { signedInRegex?: string };
+  /** Exit status 0 means signed in, unless `signedInRegex` must also match its output.
+   * Capture group 1 of `accountRegex` extracts the signed-in account label (e.g. email). */
+  status?: HarnessCommand & { signedInRegex?: string; accountRegex?: string };
   notes?: string;
 }
 
@@ -101,6 +102,8 @@ export interface HarnessInventoryItem {
   /** The harness's own sign-in status: its status command's answer, or for an ACP harness without one,
    * whether it opened a session when started the way a launch starts it. */
   login?: HarnessLoginState;
+  /** The harness's signed-in account label (e.g. email), visible only to this machine's owner. */
+  loginAccount?: string;
   /** Why a harness started the way a launch starts it refused to open a session, in its own words. */
   loginDetail?: string;
   /** For a harness whose quota is read only under its owner's grant: whether
@@ -156,7 +159,7 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
     if (item.autoUpdate !== undefined && !AUTO_UPDATE_STATES.has(item.autoUpdate as string)) return undefined;
     if (item.login !== undefined && !(HARNESS_LOGIN_STATES as readonly unknown[]).includes(item.login)) return undefined;
     if (item.quotaAccess !== undefined && !(HARNESS_QUOTA_ACCESS_STATES as readonly unknown[]).includes(item.quotaAccess)) return undefined;
-    for (const [key, max] of [["path", 4096], ["version", 128], ["latestVersion", 128], ["loginDetail", 300]] as const) {
+    for (const [key, max] of [["path", 4096], ["version", 128], ["latestVersion", 128], ["loginAccount", 160], ["loginDetail", 300]] as const) {
       if (item[key] !== undefined && (typeof item[key] !== "string" ||
           item[key].length === 0 || item[key].length > max || hasControlCharacter(item[key]))) return undefined;
     }
@@ -171,6 +174,8 @@ export function parseHarnessInventory(value: unknown): HarnessInventory | undefi
       ...(item.latestVersion === undefined ? {} : { latestVersion: item.latestVersion as string }),
       ...(item.autoUpdate === undefined ? {} : { autoUpdate: item.autoUpdate as HarnessInventoryItem["autoUpdate"] }),
       ...(item.login === undefined ? {} : { login: item.login as HarnessLoginState }),
+      ...(item.loginAccount === undefined || !item.installed || item.login === "signed_out"
+        ? {} : { loginAccount: item.loginAccount as string }),
       ...(item.loginDetail === undefined || item.login !== "signed_out" ? {} : { loginDetail: item.loginDetail as string }),
       ...(item.quotaAccess === undefined ? {} : { quotaAccess: item.quotaAccess as HarnessQuotaAccess }),
       ...(item.quotaAccess === "granted" && item.quotaSignIn === "expired" ? { quotaSignIn: "expired" as const } : {}),

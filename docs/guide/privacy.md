@@ -24,7 +24,7 @@ To keep a connected computer stable across reinstalls under your account, the da
 - route `@auto` to a fitting Agent and repository, link conversations to Pages, and coordinate cross-provider handoffs;
 - run Page automations (`norn` programs) and deliver external webhooks (GitHub, Gmail, Linear, Sentry, and other connected apps).
 
-**What reaches the Hub:** Channel messages, threads, Pages, attachments, Space/Agent/Machine metadata, normalized quota facts, connected app results, and encrypted Saved Secrets (whose values are never shown in messages or Agent catalogs and are injected into a Run only under its access policy—`auto` or per-Run `ask` approval).
+**What reaches the Hub:** Channel messages, threads, Pages, attachments, Space/Agent/Machine metadata (including, for the Machine's owner only, installed harness versions and non-secret signed-in account labels such as email when reported by the harness), normalized quota facts, connected app results, and encrypted Saved Secrets (whose values are never shown in messages or Agent catalogs and are injected into a Run only under its access policy—`auto` or per-Run `ask` approval).
 
 **Where your account came from.** When your account is created, the Hub records once the domain of the website that sent you to xMatrix (for example `x.com`, or `direct`) and the `?ref=` tag on the link you followed, so we can tell which channels bring people. Never the full address, and nothing is stored on your device for it; the Web carries it only in its own links and page memory until the account exists. It is deleted with your account.
 

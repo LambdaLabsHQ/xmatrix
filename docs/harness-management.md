@@ -299,7 +299,14 @@ Sign-in section with the harness's state on that Machine and a Sign in button.
   harness with no remote sign-in gets the card's set-up text and Check again.
 - **State.** Installed presets with a status command report `login`
   (`signed_in`, `signed_out`, `unknown`) on their inventory item; each sign-in
-  action re-probes the preset.
+  action re-probes the preset. When signed in, presets whose official status
+  command (`login.status.accountRegex`), official RPC (`codex app-server`
+  `account/read`), or local account metadata exposes a non-secret account label
+  (such as an email address) also report `loginAccount` (at most 160 printable
+  characters, sanitized to reject tokens). `loginAccount` lives only in the
+  owner's `machine_daemons.metadata_json.harnesses` and is shown only to that
+  Machine's owner in the Status overview, Agent/Machine panels, and Instance
+  details panels.
 
 Presets with a sign-in today: antigravity (via `agy acp --login`; paste the code
 or the address the browser ends on),
