@@ -26,7 +26,7 @@ import { agentMessagePresentationForLiveBinding, loadLiveAgentPresenceFromRuntim
 import { recordChannelBlockAttention } from "./runtime-transport/agent-attention";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { requireAgentRunChannelDelegation } from "./agent-run-channel-delegation";
-import { dispatchProductMessagePostCommit, productMessageControlFinishesBeforeResponse } from "./product-message-post-commit";
+import { dispatchProductMessageEditPostCommit, dispatchProductMessagePostCommit, productMessageControlFinishesBeforeResponse } from "./product-message-post-commit";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { readStoredProfile } from "./human-profile-store";
 import { crossChannelReplyOrigin } from "./product-cross-channel-reply";
@@ -54,6 +54,7 @@ import {
   channelMessageResponse,
   channelMessageResult,
   scheduleChannelLiveDelivery,
+  committedEditPostCommit,
   committedLiveRouting,
   committedWorkTarget,
 } from "./channel-messages";
@@ -718,6 +719,10 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "edit-message", command));
     if (!result.ok) return result.response;
+    const editPostCommit = committedEditPostCommit(result.payload);
+    if (editPostCommit) {
+      await dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit });
+    }
     recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing");
     return mutationMessageResponse(c, mutation, result.payload, {
       ...(result.payload.from ? { from: result.payload.from } : {}),

@@ -28,7 +28,7 @@ import { connectorForCommand } from "./connectors/registry";
 import type { Env } from "./types";
 import { relayCrossChannelReply, type CrossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { recordAgentLaunchStage } from "./postgres-observability";
-import { declineFirstMessageLaunch, dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances } from "./registration-launch-dispatch";
+import { declineFirstMessageLaunch, dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances, type MessageLaunchRejection } from "./registration-launch-dispatch";
 import { getChannel } from "./spaces";
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
@@ -218,6 +218,51 @@ export async function summonFirstMessageHarness(input: { env: ProductMessagePost
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
 }
 
+async function publishLaunchRejectionNotices(
+  input: Pick<ProductMessagePostCommitInput, "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
+  rejected: readonly MessageLaunchRejection[] | undefined,
+  agentlessGuide: typeof guideAgentlessMessage = guideAgentlessMessage,
+  notice = dispatchProductAgentSystemNotice,
+): Promise<void> {
+  if (!rejected?.length) return;
+  const agentless = input.senderKind === "user" &&
+    rejected.some(item => item.code === "registration_not_found") &&
+    await agentlessGuide(input.env, { channelId: input.channelId,
+      messageId: input.messageId, body: input.body, actorUserId: input.actorUserId, summon: true });
+  const notices = new Map<string, Record<string, unknown> | undefined>();
+  for (const item of rejected) {
+    if (isMentionOnlyRejection(item.code)) continue;
+    if (agentless && item.code === "registration_not_found") continue;
+    const known = REGISTRATION_PREPARATION_REJECTION_CODES.includes(item.code);
+    const code = known ? item.code : "registration_launch_rejected";
+    const offline = code === "registration_daemon_offline" && item.offline?.length ? item.offline : undefined;
+    const machineAgents = code === "registration_machine_unavailable" ? item.machineAgents : undefined;
+    const quotaExhausted = code === "registration_quota_exhausted" ? item.quotaExhausted : undefined;
+    // What is too old or offline, what a named machine runs, or until when a
+    // named model is used up, is named; any other code is its own sentence.
+    const reason = known ? preparationRejectionMessage(code, offline ?? machineAgents ?? quotaExhausted ?? item.tooOld)
+      ?? PREPARATION_REJECTION_MESSAGES[code]
+      : PREPARATION_REJECTION_MESSAGES.registration_launch_rejected;
+    const body = `Agent launch failed: ${reason} (${code})`;
+    const noticeBody = item.quotaRetryId ? `${body}\n\n${item.sourceMention}\nRequest ${(item.selectionIndex ?? 0) + 1}` : body;
+    if (!notices.has(noticeBody)) notices.set(noticeBody, item.quotaRetryId
+      ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId }
+      : !item.sourceMention ? undefined
+      : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline, sourceMention: item.sourceMention } : undefined);
+  }
+  for (const [body, metadata] of notices) {
+    // xMatrix's first-message summon is a system message, which is not a
+    // Human/Agent reply target. Keep it as the idempotent receipt's source.
+    await notice({ ...input, sourceMessageId: input.messageId, body,
+      ...(input.senderKind !== "system" ? { replyToMessageId: input.messageId } : {}),
+      ...(metadata ? { metadata } : {}),
+    }).catch(error => {
+      logPostCommitFailure("post_commit.launch_rejection_notice", { ...input, senderId: input.actorUserId }, error);
+      throw new AgentLaunchHandoverUnavailable();
+    });
+  }
+}
+
 export async function dispatchProductMessageLaunches(input: ProductMessagePostCommitInput,
   dispatch: { registration: typeof dispatchRegistrationLaunchesAfterMessage;
     newConversation?: (input: ProductMessagePostCommitInput) => Promise<unknown>;
@@ -288,42 +333,7 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     // A too-old program is named, and an offline machine's notice carries the summon to send again.
     // A person with no agent at all cannot act on "no registered environment":
     // xMatrix answers their summon with the step that brings one in instead.
-    const agentless = input.senderKind === "user" &&
-      (rejected ?? []).some(item => item.code === "registration_not_found") &&
-      await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId,
-        messageId: input.messageId, body: input.body, actorUserId: input.actorUserId, summon: true });
-    const notices = new Map<string, Record<string, unknown> | undefined>();
-    for (const item of rejected ?? []) {
-      if (isMentionOnlyRejection(item.code)) continue;
-      if (agentless && item.code === "registration_not_found") continue;
-      const known = REGISTRATION_PREPARATION_REJECTION_CODES.includes(item.code);
-      const code = known ? item.code : "registration_launch_rejected";
-      const offline = code === "registration_daemon_offline" && item.offline?.length ? item.offline : undefined;
-      const machineAgents = code === "registration_machine_unavailable" ? item.machineAgents : undefined;
-      const quotaExhausted = code === "registration_quota_exhausted" ? item.quotaExhausted : undefined;
-      // What is too old or offline, what a named machine runs, or until when a
-      // named model is used up, is named; any other code is its own sentence.
-      const reason = known ? preparationRejectionMessage(code, offline ?? machineAgents ?? quotaExhausted ?? item.tooOld)
-        ?? PREPARATION_REJECTION_MESSAGES[code]
-        : PREPARATION_REJECTION_MESSAGES.registration_launch_rejected;
-      const body = `Agent launch failed: ${reason} (${code})`;
-      const noticeBody = item.quotaRetryId ? `${body}\n\n${item.sourceMention}\nRequest ${(item.selectionIndex ?? 0) + 1}` : body;
-      if (!notices.has(noticeBody)) notices.set(noticeBody, item.quotaRetryId
-        ? { kind: AGENT_QUOTA_RETRY_NOTICE_KIND, xmatrixQuotaRetryId: item.quotaRetryId }
-        : !item.sourceMention ? undefined
-        : offline ? { kind: MACHINE_OFFLINE_NOTICE_KIND, offline, sourceMention: item.sourceMention } : undefined);
-    }
-    for (const [body, metadata] of notices) {
-      // xMatrix's first-message summon is a system message, which is not a
-      // Human/Agent reply target. Keep it as the idempotent receipt's source.
-      await notice({ ...input, sourceMessageId: input.messageId, body,
-        ...(input.senderKind !== "system" ? { replyToMessageId: input.messageId } : {}),
-        ...(metadata ? { metadata } : {}),
-      }).catch(error => {
-        logPostCommitFailure("post_commit.launch_rejection_notice", input, error);
-        throw new AgentLaunchHandoverUnavailable();
-      });
-    }
+    await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
     if (selectionCount > 0 || directMention) return selectionCount > 0;
     // Nobody was summoned by the first message of a conversation: Jev reads
     // whether its author wants an Agent to start (an unnamed one or a discussion),
@@ -576,4 +586,110 @@ export async function dispatchProductMessagePostCommit(
   } else tasks.push(...sideTasks);
   await Promise.all(tasks);
   return { refusals };
+}
+
+export interface ProductMessageEditPostCommitInput {
+  env: ProductMessagePostCommitEnv;
+  channelId: string;
+  messageId: string;
+  previousBody: string;
+  body: string;
+  actorUserId: string;
+  editedAt?: string;
+  launchRejections?: readonly MessageLaunchRejection[];
+}
+
+/**
+ * Reuses the `send-message` post-commit side-effect pipeline for newly added
+ * directives in a Human's explicit pause-to-commit edit (`notifyAgents: true`):
+ * launch refusal notices, connector commands, `norn run`, `/stop`, `/interrupt`,
+ * control commands (`/model`, `/effort`, `/kill`), and `/reborn`/`/handoff`.
+ * Only fires when the directive was introduced by this edit (delta against
+ * `previousBody`) so editing prose beside an existing directive never replays it.
+ */
+export async function dispatchProductMessageEditPostCommit(
+  input: ProductMessageEditPostCommitInput,
+): Promise<void> {
+  const prevInteraction = parseMessageInteraction(input.previousBody);
+  const nextInteraction = parseMessageInteraction(input.body);
+  const baseInput: ProductMessagePostCommitInput = {
+    env: input.env,
+    channelId: input.channelId,
+    messageId: input.messageId,
+    body: input.body,
+    actorUserId: input.actorUserId,
+    senderKind: "user",
+    senderId: input.actorUserId,
+    ...(input.editedAt ? { committedAt: input.editedAt } : {}),
+  };
+  const tasks: Promise<unknown>[] = [];
+  if (input.launchRejections?.length) {
+    tasks.push(
+      publishLaunchRejectionNotices(baseInput, input.launchRejections).catch((error) => {
+        logPostCommitFailure("edit_post_commit.launch_rejection_notice", baseInput, error);
+      }),
+    );
+  }
+  const nextConnector = nextInteraction.blockRevision ? undefined : connectorForCommand(input.body);
+  const prevConnector = prevInteraction.blockRevision ? undefined : connectorForCommand(input.previousBody);
+  if (nextConnector?.commands && (!prevConnector || prevConnector.id !== nextConnector.id)) {
+    tasks.push(
+      nextConnector.commands.run({ ...baseInput, senderKind: "user", senderId: input.actorUserId }).catch((error) => {
+        logPostCommitFailure(`edit_post_commit.connector.${nextConnector.id}`, baseInput, error);
+      }),
+    );
+  }
+  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body) && !/\bnorn\b[^\n]*\brun\b/u.test(input.previousBody)) {
+    tasks.push(
+      startNornProgram(baseInput).catch((error): { refusal: string } => {
+        logPostCommitFailure("edit_post_commit.norn_start", baseInput, error);
+        return { refusal: "The program could not be started. Send it again." };
+      }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({
+        ...baseInput, sourceMessageId: input.messageId, body: started.refusal, replyToMessageId: input.messageId,
+      }) : undefined).catch((error) => {
+        logPostCommitFailure("edit_post_commit.norn_refusal_notice", baseInput, error);
+      }),
+    );
+  }
+  if (nextInteraction.stop && !prevInteraction.stop) {
+    tasks.push(
+      dispatchProductAgentInterventionAfterAuthorityMessage(baseInput).then(async () => {
+        await wakeAgentLaunchCoordinator(input.env, input.channelId, ["norn"]).catch((error) => {
+          logPostCommitFailure("edit_post_commit.norn_stop_wake", baseInput, error);
+        });
+      }).catch((error) => {
+        logPostCommitFailure("edit_post_commit.agent_intervention", baseInput, error);
+      }),
+    );
+  }
+  if (nextInteraction.interrupt && !prevInteraction.interrupt) {
+    tasks.push(
+      dispatchProductAgentTurnInterruptAfterAuthorityMessage(baseInput).catch((error) => {
+        logPostCommitFailure("edit_post_commit.agent_turn_interrupt", baseInput, error);
+      }),
+    );
+  }
+  if (nextInteraction.controls.length > prevInteraction.controls.length) {
+    tasks.push(
+      dispatchProductAgentControlAfterAuthorityMessage(baseInput).catch((error) => {
+        logPostCommitFailure("edit_post_commit.agent_control", baseInput, error);
+      }),
+    );
+  }
+  if (
+    nextInteraction.reborn.length > prevInteraction.reborn.length ||
+    nextInteraction.handoff.length > prevInteraction.handoff.length
+  ) {
+    tasks.push(
+      dispatchProductAgentMentionsAfterAuthorityMessage({
+        ...postCommitTaskInput(baseInput),
+        skipCreateInstanceMentions: true,
+      }).catch((error) => {
+        logPostCommitFailure("edit_post_commit.agent_mention", baseInput, error);
+      }),
+    );
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
 }
