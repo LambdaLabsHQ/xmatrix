@@ -156,12 +156,16 @@ test("a scheduled Instance mention shows missing execution and its own attempt's
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
 
-  const earlier = page.getByRole("button", { name: "@claude:8: Unconfirmed. Show invocation details" });
+  const row = (messageId: string) => page.locator(`[id="message:${messageId}"]`);
+  const earlier = row(messageIds[0]!).getByRole("button", { name: "@claude:8: Unconfirmed. Show invocation details" });
   await earlier.click({ timeout: 20_000 });
-  await expect(page.getByRole("dialog")).toContainText("The original Run has ended. No execution was recorded for this request.");
-  const timedOut = page.getByRole("button", { name: "@claude:8: Failed. Show invocation details" });
+  const details = page.getByRole("dialog");
+  await expect(details).toContainText("The original Run has ended. No execution was recorded for this request.");
+  await details.getByRole("button", { name: "Close invocation details" }).click();
+  await expect(details).toBeHidden();
+  const timedOut = row(messageIds[1]!).getByRole("button", { name: "@claude:8: Failed. Show invocation details" });
   await timedOut.click();
-  await expect(page.getByRole("dialog")).toContainText("The request closed without a reply.");
+  await expect(details).toContainText("The request closed without a reply.");
 });
 
 test("an Agent's answer to a request shows the request answered at once, without waiting for its next read", async ({ page }) => {
