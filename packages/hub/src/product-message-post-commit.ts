@@ -75,7 +75,7 @@ export interface ProductMessagePostCommitInput {
   /** Set by the append when this message replies to a cross-Channel link. */
   replyOrigin?: CrossChannelReplyOrigin;
   /** Authoritative single-Agent work target decided at append for unaddressed messages. */
-  workTarget?: { mode: "live" | "resting" | "none"; targetInstanceId: string | null };
+  workTarget?: { mode: "all_live" | "live" | "resting" | "none"; targetInstanceId: string | null };
 }
 
 /**

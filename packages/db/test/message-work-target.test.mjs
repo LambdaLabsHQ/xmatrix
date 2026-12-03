@@ -61,7 +61,7 @@ test("bare Agent mention bypasses via dedicated ANY query without querying Human
     await resolveMessageWorkTarget(txQuoted, {
       spaceId: "s-1", channelId: "c-1", body: "check `@claude` and `foo@bar.com`", senderKind: "user",
     }),
-    { mode: "live", targetInstanceId: "inst-a" },
+    { mode: "all_live", targetInstanceId: null },
   );
   assert.deepEqual(txQuoted.queries, ["message_work_target_live_candidate_v2"]);
 
@@ -96,7 +96,7 @@ test("bare Agent mention bypasses via dedicated ANY query without querying Human
 test("reply without @ targets the replied-to Agent when live or resting, and falls back only for Human senders when terminal", async () => {
   const replyRow = [{ author_kind: "agent", author_instance_id: "inst-a", origin_channel_id: null }];
 
-  // 1. Replied Agent A is live (even if busy) -> live target A.
+  // 1. Replied Agent A is live (even if busy) -> Human wakes all_live; Agent targets A specifically.
   const txLive = mockTx({
     message_work_target_reply_author_v2: () => replyRow,
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: true, is_resting_eligible: false }],
@@ -105,7 +105,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
     await resolveMessageWorkTarget(txLive, {
       spaceId: "s-1", channelId: "c-1", body: "sounds good", senderKind: "user", replyToMessageId: "m-a",
     }),
-    { mode: "live", targetInstanceId: "inst-a" },
+    { mode: "all_live", targetInstanceId: null },
   );
 
   // 2. Replied Agent A is resting -> targeted resting wake of A (never diverted to live peers).
@@ -120,7 +120,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
     { mode: "resting", targetInstanceId: "inst-a" },
   );
 
-  // 3a. Replied Agent A is terminal, Human sender -> falls back to Priority 2-4.
+  // 3a. Replied Agent A is terminal, Human sender -> falls back to waking all live Instances.
   const txTerminalHuman = mockTx({
     message_work_target_reply_author_v2: () => replyRow,
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: false }],
@@ -130,7 +130,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
     await resolveMessageWorkTarget(txTerminalHuman, {
       spaceId: "s-1", channelId: "c-1", body: "follow up", senderKind: "user", replyToMessageId: "m-a",
     }),
-    { mode: "live", targetInstanceId: "inst-b" },
+    { mode: "all_live", targetInstanceId: null },
   );
 
   // 3b. Replied Agent A is terminal, Agent sender -> zero wake (no fallback).

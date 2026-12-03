@@ -12,21 +12,24 @@ import type { DatabaseTransaction } from "./contracts.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 
 /**
- * Authoritative single-Agent work target decided at message append time for a
- * normal Human or Agent message with no explicit Agent `@` address and no
- * broadcast (`@all`).
+ * Authoritative work target decided at message append time for a normal Human
+ * or Agent message with no explicit Agent `@` address and no broadcast (`@all`).
  *
  * - `bypass`: the message operationally mentions a Channel/Space Agent by its
  *   bare name (e.g. `@claude`), so existing mention/launch behavior stays intact.
- * - `live`: deliver `work` only to `targetInstanceId`; all other live peers
- *   receive `context`, and no resting instances are woken.
- * - `resting`: no live target was chosen (or the replied-to Agent is resting);
+ * - `all_live`: deliver `work` to every live Agent Instance in the Channel
+ *   (used for unmentioned Human messages whenever at least one live Instance
+ *   exists), without waking resting instances.
+ * - `live`: deliver `work` only to `targetInstanceId` (used for unmentioned
+ *   Agent replies targeting another live Agent); peers receive `context`.
+ * - `resting`: no live target was chosen (or a reply targets a resting Agent);
  *   wake only `targetInstanceId` and keep live peers as `context`.
  * - `none`: wake no Agent at all (`@person`-only, unmentioned Agent message
  *   without an eligible Agent reply, or no eligible candidates).
  */
 export type ResolvedMessageWorkTarget =
   | { mode: "bypass" }
+  | { mode: "all_live"; targetInstanceId: null }
   | { mode: "live"; targetInstanceId: string }
   | { mode: "resting"; targetInstanceId: string }
   | { mode: "none"; targetInstanceId: null };
@@ -296,6 +299,9 @@ export async function resolveMessageWorkTarget(
         maxRows: 1,
       }))[0];
       if (target?.is_live_eligible === true) {
+        if (input.senderKind === "user") {
+          return { mode: "all_live", targetInstanceId: null };
+        }
         return { mode: "live", targetInstanceId: String(target.instance_id) };
       }
       if (target?.is_resting_eligible === true) {
@@ -309,9 +315,8 @@ export async function resolveMessageWorkTarget(
     return { mode: "none", targetInstanceId: null };
   }
 
-  // Priority 2 & 3 (Human sender): pick one live Instance — idle with most
-  // recently completed turn first, then idle without completed turns, then
-  // most recently active busy Instance.
+  // Priority 2 (Human sender): if any live Instance exists in this Channel,
+  // wake every live Instance (`all_live`) rather than gating to a single peer.
   const live = (await transaction.query<CandidateRow>({
     name: "message_work_target_live_candidate_v2",
     text: LIVE_WORK_TARGET_CANDIDATE_SQL,
@@ -319,7 +324,7 @@ export async function resolveMessageWorkTarget(
     maxRows: 1,
   }))[0];
   if (live?.instance_id) {
-    return { mode: "live", targetInstanceId: String(live.instance_id) };
+    return { mode: "all_live", targetInstanceId: null };
   }
 
   // Priority 4 (Human sender, no live Instance): pick at most one resting Instance.

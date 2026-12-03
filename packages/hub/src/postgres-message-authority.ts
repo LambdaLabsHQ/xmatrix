@@ -58,7 +58,7 @@ import {
   shouldResolveDefaultWorkTarget,
   stripCallerWorkTargetMetadata,
   WORK_TARGET_INSTANCE_KEY,
-  WORK_TARGET_NONE,
+  workTargetMetadataValue,
 } from "./runtime-transport/channel-message-frame";
 
 import { postgresPrincipalKind } from "./postgres-authority-http";
@@ -590,7 +590,7 @@ export async function postgresMessageAppend(
     const effectiveAppMetadata = resolvedWorkTarget
       ? {
           ...sanitizedAppMetadata,
-          [WORK_TARGET_INSTANCE_KEY]: resolvedWorkTarget.targetInstanceId ?? WORK_TARGET_NONE,
+          [WORK_TARGET_INSTANCE_KEY]: workTargetMetadataValue(resolvedWorkTarget),
         }
       : sanitizedAppMetadata;
     const effectiveResidual = (() => {

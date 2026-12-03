@@ -9,6 +9,7 @@ import {
   channelMessage,
   shouldResolveDefaultWorkTarget,
   stripCallerWorkTargetMetadata,
+  WORK_TARGET_ALL_LIVE,
   WORK_TARGET_INSTANCE_KEY,
   WORK_TARGET_NONE,
 } from "../src/runtime-transport/channel-message-frame.ts";
@@ -134,6 +135,27 @@ test("multi-owner two-cell live delivery wakes only the single chosen Instance; 
   assert.equal(owner1.socket.sent[0].message.metadata?.[WORK_TARGET_INSTANCE_KEY], undefined);
   assert.equal(owner2.socket.sent[0].deliveryIntent, undefined);
   assert.equal(owner2.socket.sent[0].interruptRequested, true);
+
+  // Unmentioned Human message with workTarget mode "all_live" wakes BOTH owner cells as work.
+  owner1.socket.sent.length = 0;
+  owner2.socket.sent.length = 0;
+  await publishToOwnerCells(
+    env,
+    ["owner-1", "owner-2"],
+    {
+      messageId: "msg-all-live-1",
+      sequence: 12,
+      body: "全唤醒啊",
+    },
+    { mode: "all_live", targetInstanceId: null },
+  );
+  assert.equal(owner1.socket.sent[0].deliveryIntent, undefined);
+  assert.equal(owner1.socket.sent[0].interruptRequested, true);
+  assert.equal(owner1.socket.sent[0].steerAllowed, true);
+  assert.equal(owner1.socket.sent[0].message.metadata?.[WORK_TARGET_INSTANCE_KEY], WORK_TARGET_ALL_LIVE);
+  assert.equal(owner2.socket.sent[0].deliveryIntent, undefined);
+  assert.equal(owner2.socket.sent[0].interruptRequested, true);
+  assert.equal(owner2.socket.sent[0].steerAllowed, true);
 });
 
 test("chosen target verdict is immutable across reconnect catch-up even if the chosen target later terminates", async () => {
@@ -293,9 +315,9 @@ test("caller-forged xmatrixWorkTargetInstanceId is stripped on append and metada
     },
     { database: makeDb([{ instance_id: "real-inst-1" }]), spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
   );
-  assert.deepEqual(appended.workTarget, { mode: "live", targetInstanceId: "real-inst-1" });
+  assert.deepEqual(appended.workTarget, { mode: "all_live", targetInstanceId: null });
   const sealed = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(storedBundleBase64));
-  assert.equal(sealed.residual?.appMetadata?.[WORK_TARGET_INSTANCE_KEY], "real-inst-1", "forged target overwritten by authoritative decision");
+  assert.equal(sealed.residual?.appMetadata?.[WORK_TARGET_INSTANCE_KEY], WORK_TARGET_ALL_LIVE, "forged target overwritten by authoritative decision");
   assert.equal(sealed.residual?.appMetadata?.note, "ok");
 
   // Editing the message preserves the original verdict without re-deciding (even if DB candidates changed).
@@ -313,7 +335,7 @@ test("caller-forged xmatrixWorkTargetInstanceId is stripped on append and metada
     { database: makeDb([{ instance_id: "different-inst-2" }]), spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
   );
   const afterEdit = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(storedBundleBase64));
-  assert.equal(afterEdit.residual?.appMetadata?.[WORK_TARGET_INSTANCE_KEY], "real-inst-1", "edit keeps immutable commit-time verdict");
+  assert.equal(afterEdit.residual?.appMetadata?.[WORK_TARGET_INSTANCE_KEY], WORK_TARGET_ALL_LIVE, "edit keeps immutable commit-time verdict");
 
   // Metadata mutation strips caller-forged key and preserves the original commit-time verdict.
   await postgresMessageMutation(
@@ -330,7 +352,7 @@ test("caller-forged xmatrixWorkTargetInstanceId is stripped on append and metada
     { database: makeDb([]), spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
   );
   const afterMeta = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(storedBundleBase64));
-  assert.equal(afterMeta.residual?.appMetadata?.[WORK_TARGET_INSTANCE_KEY], "real-inst-1");
+  assert.equal(afterMeta.residual?.appMetadata?.[WORK_TARGET_INSTANCE_KEY], WORK_TARGET_ALL_LIVE);
   assert.equal(afterMeta.residual?.appMetadata?.extra, 1);
 });
 
