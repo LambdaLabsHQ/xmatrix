@@ -925,7 +925,7 @@ function PagesView({
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
   const controls = (
     <>
-      {!pending && page && (
+      {!phone && !pending && page && (
         <CodexVoiceControl
           spaceId={spaceId}
           containerKind="page"
@@ -1016,7 +1016,7 @@ function PagesView({
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-4 pb-6 lg:px-12"}>
             <div className={column}>
               {phone && (
-                <div className="-mr-2 flex items-center justify-end gap-1 pb-3" data-testid="page-controls">
+                <div className="-mr-2 flex flex-wrap items-center justify-end gap-1 pb-3" data-testid="page-controls">
                   {mode === "history" ? historyBar : <>{backTo && back}{controls}</>}
                 </div>
               )}

@@ -575,6 +575,7 @@ export function TopWorkspaceBar({
   onOpenChannelDetails,
   onSelectSpace,
   onClosePageConversation,
+  showVoice = false,
   searching = false,
   ghost,
   companion,
@@ -589,10 +590,12 @@ export function TopWorkspaceBar({
       (use-mobile-list-transition), or the tab being left (use-dock-tab-slide). Inert and unread. */
   ghost?: "app-list-transition-target" | "app-dock-tab-slide-outgoing";
   /** A page open on a phone: the bar is its back bar, like a conversation's. */
-  page?: { title: string; back?: string } | null;
+  page?: { id?: string; title: string; back?: string } | null;
   onClosePage?: () => void;
   /** A conversation opened from a page on a phone is pushed over the page; Back returns to it. */
   onClosePageConversation?: () => void;
+  /** Mount the live Codex Voice button on the mobile top bar (avoids hidden duplicates on desktop). */
+  showVoice?: boolean;
   /** A new conversation on a phone: a pushed screen with its own back bar. */
   composing?: boolean;
   onCloseComposing?: () => void;
@@ -803,6 +806,24 @@ export function TopWorkspaceBar({
         )}
       >
         {companion && <CompanionActions companion={companion} />}
+        {!ghost && showVoice && !companion && conversationOpen && channel && (
+          <CodexVoiceControl
+            variant="mobile-topbar"
+            spaceId={channel.spaceId}
+            containerKind="channel"
+            containerId={channel.id}
+            containerTitle={channelTitle(channel)}
+          />
+        )}
+        {!ghost && showVoice && !companion && !conversationOpen && pageOpen && page?.id && currentSpaceId && (
+          <CodexVoiceControl
+            variant="mobile-topbar"
+            spaceId={currentSpaceId}
+            containerKind="page"
+            containerId={page.id}
+            containerTitle={page.title}
+          />
+        )}
         {conversationOpen && channel && onShareChannel && !companion && (
           <button
             type="button"
@@ -1255,6 +1276,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   onToggleMembers,
   detailsOpen = false,
   onOpenSearch,
+  showVoice = true,
   actions,
 }: {
   channel: ChannelSnapshot | null;
@@ -1269,6 +1291,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   /** Whether the Channel details drawer (docked rail on wide desktop, overlay when narrow) is open. */
   detailsOpen?: boolean;
   onOpenSearch: () => void;
+  /** Mount the live Codex Voice button here (desktop); disabled on mobile where TopWorkspaceBar owns it. */
+  showVoice?: boolean;
   /** Controls of where the conversation is shown, such as closing it beside a page. */
   actions?: React.ReactNode;
 }) {
@@ -1397,7 +1421,7 @@ export const ChannelHeader = memo(function ChannelHeader({
         )}
       </div>
       <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
-        {channel && (
+        {channel && showVoice && (
           <CodexVoiceControl
             spaceId={channel.spaceId}
             containerKind="channel"

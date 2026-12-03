@@ -340,7 +340,7 @@ function screenLayout(page: Page) {
 /** Where each part a swipe moves besides the lists stands, and how much of it shows. */
 function swipedParts(page: Page) {
   return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>([
-    ".app-mobile-channel-detail-bar :is(.app-mobile-back-sign > *, .app-mobile-share-button, .app-mobile-channel-more-button)",
+    ".app-mobile-channel-detail-bar :is(.app-mobile-back-sign > *, .app-mobile-voice-button, .app-mobile-share-button, .app-mobile-channel-more-button)",
     ".app-list-transition-target :is(.app-mobile-title > *, .app-mobile-search-icon)",
     "[data-testid='document-tail-trigger']",
     ".app-list-transition-controls :is(.app-mobile-create-fab, .app-mobile-tab-dock)",

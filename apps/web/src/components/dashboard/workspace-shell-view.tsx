@@ -800,7 +800,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ? selectedPageId === NEW_PAGE_ID ? { title: NEW_PAGE_TITLE }
       // Back from a conversation over the Overview, and from a page it opened, is the Overview.
       : selectedPageId === OVERVIEW_PAGE_ID ? { title: OVERVIEW_TITLE, ...(phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
-      : { title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
+      : { id: selectedPageId ?? undefined,
+        title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
     : null;
   // A conversation, a new one, an open page and open search replace the dock.
@@ -1870,6 +1871,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           updatingVisibility={updatingChannelVisibilityId === selectedChannel.id}
           onToggleMembers={placement === "main" ? toggleMainChannelDetails : toggleSelectedMembers}
           detailsOpen={channelDetailsOpen}
+          showVoice={!isMobileViewport}
           actions={placement === "beside-page" ? (
             <>
               <button type="button" title="Open in Conversations" aria-label="Open in Conversations"
@@ -2402,6 +2404,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               }
               onOpenChannelDetails={openMobileDetailsOverlay}
               onSelectSpace={selectSpace}
+              showVoice={isMobileViewport}
               searching={workspaceSearchOpen}
               companion={companionBar}
             />
