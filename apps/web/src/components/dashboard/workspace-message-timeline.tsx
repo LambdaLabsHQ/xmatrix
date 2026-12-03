@@ -116,6 +116,7 @@ import {
   type LiveBlockCommitMeta,
   type LiveBlockCrdtSessionConfig,
 } from "./live-block-editor";
+import { toggleMarkdownTaskCheckbox } from "./live-block-node-views";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";
 import {
@@ -2059,7 +2060,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
             }
             stableOnRecall(message);
-            openLiveEditBlock(prev.messageId, { kind: "end" }, merged);
+            openLiveEditBlock(prev.messageId, { kind: "end" }, merged, merged);
             return true;
           } : undefined}
           onNavigateAdjacentBlock={message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
@@ -3764,6 +3765,22 @@ const MessageRow = memo(function MessageRow({
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
+    const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
+    if (taskBox) {
+      const container = event.currentTarget.querySelector(`[${MESSAGE_BODY_ATTRIBUTE}]`) ?? event.currentTarget;
+      const boxes = Array.from(container.querySelectorAll("[data-task-checkbox]"));
+      const checkboxIndex = boxes.indexOf(taskBox);
+      if (checkboxIndex >= 0) {
+        const nextBody = toggleMarkdownTaskCheckbox(message.body, checkboxIndex);
+        if (nextBody && nextBody !== message.body) {
+          event.preventDefault();
+          event.stopPropagation();
+          void onEdit(message, nextBody, { notifyAgents: true, baseBody: message.body });
+          return;
+        }
+      }
+      return;
+    }
     if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) return;
     onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
   };
@@ -4187,13 +4204,13 @@ const MessageRow = memo(function MessageRow({
         !isJumpHighlighted && contextMenu && "bg-foreground/[0.045]",
         !isJumpHighlighted && isWriteTarget && "bg-foreground/[0.035]",
       )}>
-      {contextMenu && !recalled && !isOutboundPending && !editing && !liveWork && !workActivity && (
+      {contextMenu && !recalled && !isOutboundPending && !liveWork && !workActivity && (
         <BlockContextMenu point={contextMenu} copied={copied} onClose={closeContextMenu}
           provenance={blockMeta}
           onCopy={() => void copyMessage()} onReply={() => onReply(message)}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
-          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
+          onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
           onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
       )}
       {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !isOutboundPending && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
@@ -4227,17 +4244,26 @@ const MessageRow = memo(function MessageRow({
         {recalled ? (
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
-          <div className="relative">
+          <div className="relative" {...{ [MESSAGE_BODY_ATTRIBUTE]: message.messageId }}>
             {message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
             <LiveBlockEditor
               key={`${message.messageId}:${liveEditSeed}`}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
               blockId={message.messageId}
-              initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? message.body}
+              initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? displayBody}
               initialBaselineBody={liveEditBaselineBody}
-              initialDirty={Boolean(liveEditInitialBody)}
+              initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
+              existingAttachments={(message.attachments ?? []).map((attachment) => {
+                const mediaId = relayV2AttachmentMediaIdentity(attachment);
+                const resolved = mediaId ? mediaStore.resolved.get(mediaId) ?? attachment : attachment;
+                return {
+                  id: attachment.id,
+                  name: attachment.name,
+                  url: attachmentSource(resolved) ?? undefined,
+                };
+              })}
               completion={composeContext?.completion}
               crdtSession={liveEditCrdtConfig
                 ? {
@@ -4256,17 +4282,18 @@ const MessageRow = memo(function MessageRow({
                 const trimmed = body.trim();
                 const hasEditAttachments = Boolean(meta.attachments?.length);
                 const hasEditSelections = Boolean(meta.selections?.length);
+                const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 let pending: void | Promise<void> = undefined;
                 if (meta.crdtFlushed) {
                   if (trimmed) setCrdtCommittedBody({ base: message.body, body: trimmed });
                 } else if (
-                  trimmed && (
-                    trimmed !== (optimisticCrdtBody ?? message.body)
+                  (trimmed || hasEditAttachments) && (
+                    trimmed !== (optimisticCrdtBody ?? displayBody)
                     || hasEditAttachments
                     || hasEditSelections
                   )
                 ) {
-                  pending = onEdit(message, trimmed, {
+                  pending = onEdit(message, effectiveBody, {
                     notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),

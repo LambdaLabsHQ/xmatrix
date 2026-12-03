@@ -186,7 +186,7 @@ export function linkAt(state: EditorState): string | null {
 }
 
 /** Pasting a URL over selected text links the text instead of replacing it. */
-const pasteLink = new Plugin({
+export const pasteLink = new Plugin({
   props: {
     handlePaste(view, event) {
       const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
@@ -199,7 +199,7 @@ const pasteLink = new Plugin({
 });
 
 /** A `- [ ] ` typed at the start of an item makes the item a task. */
-const taskShortcut = new Plugin({
+export const taskShortcut = new Plugin({
   appendTransaction(transactions, _old, state) {
     if (!transactions.some((tr) => tr.docChanged)) return null;
     const { $from } = state.selection;
@@ -296,7 +296,7 @@ function editorKeymap(): Plugin {
 }
 
 /** A task item draws a checkbox that anyone who can edit may tick. */
-class ListItemView implements NodeView {
+export class ListItemView implements NodeView {
   dom: HTMLLIElement;
   contentDOM: HTMLElement;
   private box: HTMLInputElement | null = null;

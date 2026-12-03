@@ -53,6 +53,7 @@ import {
   type SetStateAction,
 } from "react";
 import { withBusyInstance } from "./agent-work-view";
+import { sentPictures } from "./inline-attachments";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 
 import {
@@ -3281,8 +3282,24 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     await changeMessageInSelectedChannel(
       message,
       async (accessToken, channelId, messageId) => {
-        if (options?.attachments?.length && channel) {
-          const bindings = messageAttachmentBindings(options.attachments);
+        const existingAttachments = message.attachments ?? [];
+        const newAttachments = options?.attachments ?? [];
+        const allAttachments = [...existingAttachments, ...newAttachments];
+        const normalized = newAttachments.length > 0 || body.includes("](attachment:")
+          ? sentPictures(
+              { body, selections: options?.selections ? [...options.selections] : [] },
+              (ref) => {
+                if (/^[1-9][0-9]*$/u.test(ref)) {
+                  const idx = Number(ref);
+                  return idx >= 1 && idx <= allAttachments.length ? idx : undefined;
+                }
+                const at = allAttachments.findIndex((item) => item.id === ref);
+                return at < 0 ? undefined : at + 1;
+              },
+            )
+          : { body, selections: options?.selections ? [...options.selections] : [] };
+        if (newAttachments.length && channel) {
+          const bindings = messageAttachmentBindings(newAttachments);
           const committed = await commitMessageAttachmentRefs({
             token: accessToken,
             messageId,
@@ -3295,10 +3312,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           });
           await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
         }
-        const invocationSelections = options?.selections?.length && channel
-          ? await invocationSelectionsEnvelope(body, options.selections, channel.spaceId)
+        const invocationSelections = normalized.selections.length && channel
+          ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, channel.spaceId)
           : undefined;
-        return updateChannelMessage(accessToken, channelId, messageId, body, {
+        return updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
           notifyAgents: options?.notifyAgents,
           ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
           ...(invocationSelections ? { invocationSelections } : {}),
