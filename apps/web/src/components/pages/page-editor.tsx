@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
@@ -22,6 +23,12 @@ import { PlugZap } from "lucide-react";
 import { useComposerCompletion } from "@/components/dashboard/composer-completion";
 import { keyEvent, type ComposerField } from "@/components/dashboard/composer-editor";
 import { Face, FaceSpaceContext } from "@/components/dashboard/face";
+import {
+  buildCaretPopoverStyle,
+  computeCaretPopoverPosition,
+  readCaretViewportRect,
+  subscribeViewportReposition,
+} from "@/components/dashboard/live-block-completion-position";
 import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
@@ -1018,7 +1025,18 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const composerCompletionOpen = Boolean(
     canEdit && toolbar?.focused && !trigger && !commentDraft && pageComposerCompletion.isCompletionOpen,
   );
-  const composerMenuAt = composerCompletionOpen && current ? place(current.state.selection.from) : null;
+  const [, setComposerPopoverTick] = useState(0);
+  useEffect(() => {
+    if (!composerCompletionOpen) return;
+    return subscribeViewportReposition(() => setComposerPopoverTick((tick) => tick + 1));
+  }, [composerCompletionOpen]);
+  const composerCaretRect = composerCompletionOpen && current ? readCaretViewportRect(current) : null;
+  const composerPopoverPos = composerCaretRect && typeof window !== "undefined"
+    ? computeCaretPopoverPosition(composerCaretRect, { width: window.innerWidth, height: window.innerHeight })
+    : null;
+  const composerMenuAt = composerCompletionOpen && current && !composerPopoverPos
+    ? place(current.state.selection.from)
+    : null;
   const namedPage = trigger?.kind === "page" && trigger.section !== null && completion ? sectionPage(trigger, completion) : null;
   const readPage = completion?.readPage;
   useEffect(() => {
@@ -1171,18 +1189,28 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}
       {blame && drawn && <PageByline view={drawn.view} doc={drawn.doc} frame={frame} source={blame}
         writing={writing ?? (() => false)} />}
-      {composerCompletionOpen && composerMenuAt && (
-        <div
-          className="absolute z-30 w-[min(28rem,calc(100vw-2rem))]"
-          style={{ left: Math.max(0, composerMenuAt.left), top: composerMenuAt.bottom + 6 }}
-          data-testid="page-composer-completion"
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          <PaperPopover className="overflow-hidden">
-            {pageComposerCompletion.renderOverlays()}
-          </PaperPopover>
-        </div>
-      )}
+      {composerCompletionOpen && (composerPopoverPos || composerMenuAt) && (() => {
+        const popover = (
+          <div
+            className={composerPopoverPos ? "z-50" : "absolute z-30 w-[min(22rem,calc(100vw-1.5rem))]"}
+            style={
+              composerPopoverPos
+                ? buildCaretPopoverStyle(composerPopoverPos)
+                : { left: Math.max(0, composerMenuAt!.left), top: composerMenuAt!.bottom + 6 }
+            }
+            data-testid="page-composer-completion"
+            data-completion-placement={composerPopoverPos?.placement ?? "below"}
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            <PaperPopover className="overflow-hidden">
+              {pageComposerCompletion.renderOverlays()}
+            </PaperPopover>
+          </div>
+        );
+        return composerPopoverPos && typeof document !== "undefined"
+          ? createPortal(popover, document.body)
+          : popover;
+      })()}
       {trigger && menuAt && (
         <div className="absolute z-20 w-64" style={{ left: menuAt.left, top: menuAt.bottom + 4 }}>
         <PaperPopover role="listbox" aria-label={MENU_LABELS[trigger.kind]} data-testid={`page-${trigger.kind}-menu`}
