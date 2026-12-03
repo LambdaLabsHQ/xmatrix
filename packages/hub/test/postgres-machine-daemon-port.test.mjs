@@ -199,6 +199,68 @@ test("a harness action that dropped a reading tells the owner's pages, and one t
   }
 });
 
+// Completing login_finish (signed_in) immediately schedules a fresh quota probe
+// via keepAlive so the new account's quota appears without waiting for the next
+// periodic poll, while replays and non-sign-in completions stay quiet.
+test("a freshly committed sign-in schedules a post-login quota probe without blocking or failing completion", async () => {
+  const requestId = "harness:00000000-0000-4000-8000-000000000002";
+  const capable = { ...session, capabilities: ["machine_harness_action_v1"] };
+  const response = { type: "machine_harness_action_result", requestId, result: { presetId: "antigravity",
+    action: "login_finish", status: "succeeded", login: { state: "signed_in", flow: "url_paste_code" } } };
+  const auditAt = "2026-12-03T14:50:00.000Z";
+
+  const probed = [];
+  const kept = [];
+  const port = authorityPort({
+    commands: recordingCommands([], () => ({
+      registrationQuotaChanged: true,
+      registrationQuotaProbeHarness: "antigravity",
+      audit: { at: auditAt },
+    })),
+    harnessSignedIn: async (input) => { probed.push(input); },
+    keepAlive: (task) => { kept.push(task); },
+  });
+  await port.execute(capable, response);
+  assert.equal(kept.length, 1, "post-sign-in quota probe is retained off the socket frame");
+  await Promise.all(kept);
+  assert.deepEqual(probed, [{
+    ownerUserId: "user-1",
+    machineId: "machine-1",
+    harness: "antigravity",
+    readAfter: auditAt,
+  }]);
+
+  // A probe failure never rejects completion ack, and replays/non-sign-in results do not probe.
+  const logged = await capturingConsole(async () => {
+    const failedTasks = [];
+    const failingPort = authorityPort({
+      commands: recordingCommands([], () => ({
+        registrationQuotaProbeHarness: "antigravity",
+        audit: { at: auditAt },
+      })),
+      harnessSignedIn: async () => { throw new Error("probe unavailable"); },
+      keepAlive: (task) => { failedTasks.push(task); },
+    });
+    const reply = await failingPort.execute(capable, response);
+    assert.deepEqual(reply, { type: "machine_command_completion_acked", requestId, controlId: requestId });
+    await Promise.all(failedTasks);
+  });
+  assert.equal(logged.warn.length, 1);
+
+  for (const answer of [
+    { reused: true, registrationQuotaProbeHarness: "antigravity", audit: { at: auditAt } },
+    { registrationQuotaChanged: true, audit: { at: auditAt } },
+  ]) {
+    const skipped = [];
+    const quietPort = authorityPort({
+      commands: recordingCommands([], () => answer),
+      harnessSignedIn: async (input) => { skipped.push(input); },
+    });
+    await quietPort.execute(capable, response);
+    assert.deepEqual(skipped, []);
+  }
+});
+
 test("sleep commands are capability gated and complete through the lease", async () => {
   const requestId = "sleep:00000000-0000-4000-8000-000000000000";
   const run = { runId: "run-1", executionKey: "execution-1", instanceId: "instance-1" };

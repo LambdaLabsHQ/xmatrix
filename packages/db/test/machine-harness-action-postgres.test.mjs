@@ -214,10 +214,11 @@ integration("a remote sign-in needs a login-capable daemon, delivers the pasted 
     const started = await claim(connected);
     assert.deepEqual(started.commands.map(command => command.payload.requestId), [startId]);
     const waiting = { state: "awaiting_user", flow: "url_paste_code", verificationUri: "https://claude.com/cai/oauth/authorize?x=1" };
-    await controls.command({ ...machine, commandId: randomUUID(), action: "complete", principal,
+    const startCompleted = await controls.command({ ...machine, commandId: randomUUID(), action: "complete", principal,
       connectionEpoch: connected.connectionEpoch, controlId: startId, eventType: "machine_harness_action_result",
       relayLease: started.commands[0].payload.relayLease, payload: { type: "machine_harness_action_result", requestId: startId,
         result: { presetId: "claude", action: "login_start", status: "succeeded", login: waiting } } });
+    assert.equal(startCompleted.registrationQuotaProbeHarness, undefined, "login_start never schedules a quota probe");
     const startStatus = await readHarnessActionStatus(session, { requestId: randomUUID(), ownerUserId: "owner", controlId: startId });
     assert.deepEqual([startStatus.status, startStatus.result.login], ["succeeded", waiting]);
 
@@ -225,10 +226,18 @@ integration("a remote sign-in needs a login-capable daemon, delivers the pasted 
     await issue(finishId, { action: "login_finish", code: "pasted#code" });
     const finishing = await claim(connected);
     assert.equal(finishing.commands[0].payload.code, "pasted#code");
-    await controls.command({ ...machine, commandId: randomUUID(), action: "complete", principal,
+    const finishCommandId = randomUUID();
+    const finishPayload = { type: "machine_harness_action_result", requestId: finishId,
+      result: { presetId: "claude", action: "login_finish", status: "succeeded", login: { state: "signed_in", flow: "url_paste_code" } } };
+    const finishCompleted = await controls.command({ ...machine, commandId: finishCommandId, action: "complete", principal,
       connectionEpoch: connected.connectionEpoch, controlId: finishId, eventType: "machine_harness_action_result",
-      relayLease: finishing.commands[0].payload.relayLease, payload: { type: "machine_harness_action_result", requestId: finishId,
-        result: { presetId: "claude", action: "login_finish", status: "succeeded", login: { state: "signed_in", flow: "url_paste_code" } } } });
+      relayLease: finishing.commands[0].payload.relayLease, payload: finishPayload });
+    assert.equal(finishCompleted.registrationQuotaProbeHarness, "claude",
+      "a confirmed sign-in signals a fresh post-login quota probe");
+    const finishReplayed = await controls.command({ ...machine, commandId: finishCommandId, action: "complete", principal,
+      connectionEpoch: connected.connectionEpoch, controlId: finishId, eventType: "machine_harness_action_result",
+      relayLease: finishing.commands[0].payload.relayLease, payload: finishPayload });
+    assert.equal(finishReplayed.reused, true, "replaying the completion is marked reused");
     const stored = (await client.query("SELECT payload_json FROM data.machine_daemon_commands WHERE command_id=$1",
       [finishId])).rows[0].payload_json;
     assert.equal(stored.code, undefined, "a spent sign-in code is not kept");

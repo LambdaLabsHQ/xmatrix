@@ -751,8 +751,9 @@ export class PostgresMachineControlRepository {
       input.eventType ?? null, JSON.stringify({ target: { ownerUserId, machineId, hostId, daemonId } }), at], maxRows: 0 });
       let runLifecycleChannelId: string | undefined;
       let runLifecycleChannelIds: string[] = [];
-      // Pools whose last reading went with a grant this command reported gone.
+      // Pools whose last reading went with a grant or account change this command reported.
       let quotaCleared = completion?.quotaCleared ?? 0;
+      const quotaProbeHarness = completion?.quotaProbeHarness;
       if (typeof payload.runId === "string" && payload.runId.trim()) {
         const routes = await tx.query<QueryResultRow>({ name: "machine_control_run_route_read_v2", text: `SELECT
           channel_id FROM data.machine_run_routes WHERE run_id=$1 AND owner_user_id=$2
@@ -841,6 +842,7 @@ export class PostgresMachineControlRepository {
         ...(runLifecycleChannelIds.length ? { runLifecycleChannelIds } : {}),
         ...(terminalEvent ? { runTerminalReportRecorded: true } : {}),
         ...(quotaCleared ? { registrationQuotaChanged: true } : {}),
+        ...(quotaProbeHarness ? { registrationQuotaProbeHarness: quotaProbeHarness } : {}),
         ...(completion?.stopPurpose
           ? { runLifecycleStopPurpose: completion.stopPurpose }
           : {}) };
@@ -1847,15 +1849,18 @@ export class PostgresMachineControlRepository {
       await recordRegistrationQuotaProbeResult(tx, { ownerUserId, machineId, hostId,
         issued: parseRoutingQuotaProbeRequest(issued.probe), result: payload.probe, now: Date.now() });
     }
-    const quotaCleared = exact.command.command_type === "harness_action" && status === "completed"
-      ? (await recordHarnessActionInventory(tx, { ownerUserId, machineId, hostId,
-        result: parseHarnessActionResult(payload.result, issuedHarnessAction(issued)), at })).quotaCleared : 0;
+    const harnessInventory = exact.command.command_type === "harness_action" && status === "completed"
+      ? await recordHarnessActionInventory(tx, { ownerUserId, machineId, hostId,
+        result: parseHarnessActionResult(payload.result, issuedHarnessAction(issued)), at })
+      : undefined;
     if (exact.command.command_type === "harness_action" && issued.code !== undefined) {
       // A pasted sign-in code is spent once the daemon answered; do not keep it.
       await tx.query({ name: "machine_harness_login_code_drop_v1", text: `UPDATE data.machine_daemon_commands
         SET payload_json=payload_json-'code' WHERE command_id=$1`, values: [exact.controlId], maxRows: 0 });
     }
-    return { reused: false, quotaCleared, ...completionFacts(String(exact.command.command_type), issued, payload) };
+    return { reused: false, quotaCleared: harnessInventory?.quotaCleared ?? 0,
+      ...(harnessInventory?.quotaProbeHarness ? { quotaProbeHarness: harnessInventory.quotaProbeHarness } : {}),
+      ...completionFacts(String(exact.command.command_type), issued, payload) };
   }
 
   private async retry(tx: DatabaseTransaction, input: Record<string, unknown>, ownerUserId: string,
