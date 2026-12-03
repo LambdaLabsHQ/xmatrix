@@ -455,6 +455,7 @@ export class ChannelBlockSession {
           ? { invocationSelections: options.invocationSelections }
           : {}),
       });
+      if (!this.doc || !this.fragment) return committed;
       const persistedBody = typeof committed.body === "string"
         ? normalizeBlockBody(committed.body)
         : body;
@@ -470,7 +471,9 @@ export class ChannelBlockSession {
           );
           reconciled = normalizeBlockBody(merged.text);
         }
-        writeShardFragment(this.fragment, reconciled, ORIGIN_EXTERNAL);
+        if (reconciled !== latestLocal) {
+          writeShardFragment(this.fragment, reconciled, ORIGIN_EXTERNAL);
+        }
         this.dirty = reconciled !== persistedBody;
       } else if (this.editEpoch === epochBefore) {
         this.dirty = false;
@@ -516,6 +519,9 @@ export class ChannelBlockSession {
    * the live `Y.Doc` without overwriting uncommitted human keystrokes.
    */
   async applyExternalEdit(input: ChannelBlockExternalEditInput): Promise<ChannelBlockExternalEditOutcome> {
+    while (this.flushing) {
+      await this.flushing.catch(() => null);
+    }
     if (!this.doc || !this.fragment) {
       return { applied: false, reason: "session_inactive" };
     }
@@ -540,7 +546,9 @@ export class ChannelBlockSession {
       hadConflict = merged.conflicts > 0;
     }
 
-    writeShardFragment(this.fragment, nextBody, ORIGIN_EXTERNAL);
+    if (nextBody !== localBody) {
+      writeShardFragment(this.fragment, nextBody, ORIGIN_EXTERNAL);
+    }
     this.committedBody = incomingBody;
     this.entityVersion = input.entityVersion;
     this.unnotifiedCommit = false;

@@ -642,3 +642,88 @@ test("flush forwards baseBody and invocationSelections and reconciles server-mer
     alice.destroy();
   }
 });
+
+test("applyExternalEdit serializes behind in-flight flush and cleanly merges monotonic prefix sync", async () => {
+  let resolveCommit;
+  const commitStarted = new Promise((resolve) => {
+    resolveCommit = resolve;
+  });
+  let finishCommit;
+  const commitGate = new Promise((resolve) => {
+    finishCommit = resolve;
+  });
+
+  const h = createHarness({
+    initialBody: "当前",
+    initialVersion: 1,
+    onCommit: async (input) => {
+      resolveCommit();
+      await commitGate;
+      return {
+        entityVersion: 3,
+        editedAt: "2026-12-03T16:23:19.000Z",
+        body: input.body,
+      };
+    },
+  });
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    const full = "当前 web/hub 加载异常慢 @antigravity machine:dev-box";
+    const typed = daniel.mutate((doc, frag) => {
+      const target = markdownToPageDoc(full);
+      updateYFragment(doc, frag, target, { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(daniel.id, typed);
+
+    // 1) An earlier HTTP PATCH external sync (v2) arriving while flush (v3) is in flight waits and is dropped as stale.
+    const flushPromise = h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    await commitStarted;
+    const staleSyncPromise = h.session.applyExternalEdit({
+      entityVersion: 2,
+      body: "当前 web/hub",
+      authorLabel: "Daniel",
+    });
+    finishCommit();
+    await flushPromise;
+    const staleOutcome = await staleSyncPromise;
+    assert.deepEqual(staleOutcome, { applied: false, reason: "stale_version" });
+    assert.equal(h.session.currentMarkdown(), full);
+    assert.equal(readClientMarkdown(daniel.doc), full);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+
+  // 2) An earlier HTTP PATCH prefix arriving before flush converges cleanly without conflict markers.
+  const h2 = createHarness({ initialBody: "当前", initialVersion: 1 });
+  const daniel2 = makeYjsPeer("c-daniel-2", { id: "u-daniel", label: "Daniel" });
+  await h2.join(daniel2);
+  try {
+    const full = "当前 web/hub 加载异常慢 @antigravity machine:dev-box";
+    const typed = daniel2.mutate((doc, frag) => {
+      const target = markdownToPageDoc(full);
+      updateYFragment(doc, frag, target, { mapping: new Map(), isOMark: new Map() });
+    });
+    await h2.session.receive(daniel2.id, typed);
+
+    const outcome = await h2.session.applyExternalEdit({
+      entityVersion: 2,
+      body: "当前 web/hub",
+      authorLabel: "Daniel",
+    });
+    assert.deepEqual(outcome, { applied: true, hadConflict: false, body: full });
+    assert.equal(h2.session.currentMarkdown(), full);
+    assert.equal(readClientMarkdown(daniel2.doc), full);
+
+    await h2.session.receive(daniel2.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    assert.equal(h2.commits.length, 1);
+    assert.equal(h2.commits[0].baseBody, "当前 web/hub");
+    assert.equal(h2.commits[0].body, full);
+  } finally {
+    await h2.session.disconnect(daniel2.id);
+    h2.peers.delete(daniel2.id);
+    daniel2.destroy();
+  }
+});
