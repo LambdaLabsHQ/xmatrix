@@ -5,6 +5,7 @@ import {
   dispatchRestingInstanceWake,
   productMessageWakesRestingInstances,
 } from "../src/product-message-post-commit.ts";
+import { addressedRestingWakeRejections } from "../src/registration-launch-dispatch.ts";
 
 test("any conversation message wakes resting Instances, but lifecycle controls own their targets", () => {
   for (const body of ["hello", "@claude:3 can you check?", "/goal ship it"]) {
@@ -38,8 +39,43 @@ test("a committed message prepares its Channel's wakes under one command per mes
   });
   assert.equal(calls[0].wakeEnv, env);
   assert.deepEqual(calls[0].request, { commandId: "resting-wake:message-1", channelId: "channel-1",
-    sourceMessageId: "message-1", prompt: "hello" });
+    sourceMessageId: "message-1", prompt: "hello", actorUserId: "user-1" });
   await assert.rejects(dispatchRestingInstanceWake({ env, channelId: "channel-1", messageId: "message-2",
     body: "hello", actorUserId: "user-1", senderKind: "user", senderId: "user-1" },
   async () => { throw new Error("Resting Instance wake failed"); }), /Resting Instance wake failed/u);
+});
+
+test("addressedRestingWakeRejections records exact sourceMention and targetRef only for explicitly addressed refused Instances", () => {
+  const quotaDetail = { model: "claude-opus-4-6", resetsAt: "2026-12-03T18:00:00.000Z" };
+  const offlineDetail = [{ machineId: "machine-1", machineName: "build-box" }];
+  assert.deepEqual(
+    addressedRestingWakeRejections("@claude:8\n\n**Request** `request:rtest123456`", [
+      { instanceId: "ch:8", channelInstanceId: 8, names: ["claude", "ch:8"], code: "registration_disabled" },
+    ]),
+    [{ sourceMention: "@claude:8", targetRef: "claude", code: "registration_disabled" }],
+  );
+  assert.deepEqual(
+    addressedRestingWakeRejections("＠Claude:8 please check and @codex:2 check too", [
+      { instanceId: "ch:8", channelInstanceId: 8, names: ["claude"], code: "registration_quota_exhausted", quotaExhausted: quotaDetail },
+      { instanceId: "ch:2", channelInstanceId: 2, names: ["codex"], code: "registration_daemon_offline", offline: offlineDetail },
+    ]),
+    [
+      { sourceMention: "＠Claude:8", targetRef: "Claude", code: "registration_quota_exhausted", quotaExhausted: quotaDetail },
+      { sourceMention: "@codex:2", targetRef: "codex", code: "registration_daemon_offline", offline: offlineDetail },
+    ],
+  );
+  assert.deepEqual(
+    addressedRestingWakeRejections("hello everyone", [
+      { instanceId: "ch:8", channelInstanceId: 8, names: ["claude"], code: "registration_quota_exhausted" },
+    ]),
+    [],
+    "unaddressed messages carry no rejection chip",
+  );
+  assert.deepEqual(
+    addressedRestingWakeRejections("quoted `@claude:8` and\n```\n@claude:8\n```", [
+      { instanceId: "ch:8", channelInstanceId: 8, names: ["claude"], code: "registration_disabled" },
+    ]),
+    [],
+    "non-operational mentions in code carry no rejection chip",
+  );
 });

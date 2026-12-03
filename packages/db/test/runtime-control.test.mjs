@@ -762,6 +762,51 @@ test('an untyped rejection value is refused rather than stored', async () => {
     actorUserId: 'user-1', rejected: [{ sourceMention: '@auto x', code: 'Provider said: token abc' }] }), /Invalid rejection code/);
 });
 
+test('resting-wake rejections store targetRef and commandPrefix separately and query back for the source message', async () => {
+  let saved = null;
+  let queriedCommandIds = [];
+  const bodyHash = 'a'.repeat(64);
+  const channel = { space_id: 'space-1', channel_id: 'channel-1', owner_user_id: 'user-1', visibility: 'private', archived_at: null };
+  const db = database(query => {
+    if (query.name === 'channel_space_directory_resolve_v2') return [{ channel_id: 'channel-1', space_id: 'space-1', shard_id: 'shard-0', placement_epoch: 1, entity_version: 4 }];
+    if (query.name === 'space_placement_resolve_v1') return [activePlacementRow()];
+    if (['channel_capability_runtime_new_work_v3', 'channel_capability_runtime_history_read_v3'].includes(query.name)) return [channel];
+    if (query.name === 'runtime_initial_message_source_v6') return [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 7 }];
+    if (query.name === 'runtime_replay_read_v1') return saved ? [saved] : [];
+    if (query.name === 'runtime_replay_write_v1') {
+      saved = { command_id: query.values[2], command_kind: query.values[3], request_digest: query.values[4], result_json: JSON.parse(query.values[5]) };
+    }
+    if (query.name === 'runtime_invocation_rejections_v4') {
+      queriedCommandIds = query.values[1];
+      return saved && queriedCommandIds.includes(saved.command_id)
+        ? [{ ...saved, created_at: '2026-12-03T12:00:02Z', expires_at: '2026-12-04T12:00:02Z' }]
+        : [];
+    }
+    return [];
+  });
+  const repository = new PostgresRuntimeRepository(db);
+  await repository.recordRoutingRejections({
+    commandPrefix: 'resting-wake-rejections',
+    channelId: 'channel-1',
+    sourceMessageId: 'norn:rtest123456:0',
+    actorUserId: 'user-1',
+    rejected: [{ sourceMention: '@claude:8', targetRef: 'claude', code: 'registration_disabled' }],
+  });
+  assert.equal(saved.command_id, 'resting-wake-rejections:norn:rtest123456:0');
+  const view = await repository.queryAgentLaunches({
+    requestId: 'view-wake',
+    actorUserId: 'user-1',
+    channelId: 'channel-1',
+    sourceMessageIds: ['norn:rtest123456:0'],
+  });
+  assert.ok(queriedCommandIds.includes('resting-wake-rejections:norn:rtest123456:0'));
+  assert.equal(view.rejections.length, 1);
+  assert.equal(view.rejections[0].sourceMention, '@claude:8');
+  assert.equal(view.rejections[0].targetRef, 'claude');
+  assert.equal(view.rejections[0].code, 'registration_disabled');
+  assert.match(view.rejections[0].message, /disabled in this Space/u);
+});
+
 for (const snapshotComplete of [false, true]) {
   test(`a ${snapshotComplete ? "full" : "partial"} snapshot ${snapshotComplete ? "retires" : "never retires"} an unreported Run`, async () => {
     const old = "2026-09-01T00:00:00.000Z";

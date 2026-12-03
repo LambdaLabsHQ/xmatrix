@@ -1193,8 +1193,22 @@ integration("launch survives a hostname change with stale Workspace metadata and
     assert.deepEqual(usedUp.woken, [], "a used-up registration's resting Instances do not wake");
     assert.deepEqual(usedUp.refused.map(item => [item.code, item.permanent]),
       [["registration_quota_exhausted", false], ["registration_quota_exhausted", false]]);
+    assert.ok(usedUp.refused.every(item => Number.isSafeInteger(item.channelInstanceId) && item.channelInstanceId > 0 && item.names?.includes("codex")),
+      "refused wakes carry the Instance ordinal and names for targeted mention rejections");
     assert.equal((await sql(`SELECT count(*)::int AS count FROM data.instances WHERE instance_id=ANY($1)
       AND rest_state='sleeping'`, [[sleeper.instanceId, repoSleeper.instanceId]])).rows[0].count, 2, "they keep resting");
+    // A disabled registration must not be masked by 0% quota: admission refuses
+    // it with registration_disabled and retires the resting Instance to wake_failed.
+    await sql(`UPDATE data.space_agent_registration_access SET policy_state='paused' WHERE harness='codex'`);
+    const disabledWhileUsedUp = await reborn.wakeResting({ commandId: "wake-disabled-used-up", channelId: "channel",
+      sourceMessageId: "disabled-used-up", targetInstanceId: sleeper.instanceId });
+    assert.deepEqual(disabledWhileUsedUp.woken, []);
+    assert.deepEqual(disabledWhileUsedUp.refused.map(item => [item.instanceId, item.code, item.permanent]),
+      [[sleeper.instanceId, "registration_disabled", true]]);
+    assert.deepEqual((await sql(`SELECT rest_state,rest_reason FROM data.instances WHERE instance_id=$1`, [sleeper.instanceId])).rows[0],
+      { rest_state: "wake_failed", rest_reason: "registration_disabled" });
+    await sql(`UPDATE data.space_agent_registration_access SET policy_state='enabled' WHERE harness='codex'`);
+    await sql(`UPDATE data.instances SET rest_state='sleeping',rest_reason=NULL WHERE instance_id=$1`, [sleeper.instanceId]);
     // The model an Instance last ran decides it: its own scope used up keeps
     // it resting while the account has quota.
     const week = new Date(Date.now() + 4 * 86_400_000).toISOString();
@@ -1456,8 +1470,16 @@ integration("launch survives a hostname change with stale Workspace metadata and
     await sql(`UPDATE data.machine_daemons SET status='offline'`);
     const offline = await reborn.wakeResting({ commandId: "wake-offline", channelId: "channel",
       sourceMessageId: "offline-message", targetInstanceId: away.instanceId, prompt: "hello" });
-    assert.deepEqual(offline, { woken: [], refused: [{ instanceId: away.instanceId, code: "registration_daemon_offline",
-      permanent: false }] });
+    assert.deepEqual(offline.woken, []);
+    assert.equal(offline.refused.length, 1);
+    assert.deepEqual(
+      { instanceId: offline.refused[0].instanceId, code: offline.refused[0].code,
+        permanent: offline.refused[0].permanent, offline: offline.refused[0].offline },
+      { instanceId: away.instanceId, code: "registration_daemon_offline", permanent: false,
+        offline: [{ machineId: "machine" }] },
+    );
+    assert.ok(Number.isSafeInteger(offline.refused[0].channelInstanceId) && offline.refused[0].channelInstanceId > 0);
+    assert.ok(offline.refused[0].names?.includes("codex"));
     assert.deepEqual((await sql(`SELECT rest_state,rest_reason FROM data.instances WHERE instance_id=$1`, [away.instanceId]))
       .rows[0], { rest_state: "interrupted", rest_reason: "machine_offline" });
     // 2026-12-01: the refused message is what the reconnect wakes it with,
