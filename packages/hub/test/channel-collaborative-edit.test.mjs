@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageAuthorityError } from "@xmatrix/db";
 import { postgresMessageMutation, postgresProductMessage } from "../src/postgres-message-authority.ts";
-import { addedSummonTexts, selectEditNotifyInstanceIds } from "../src/channel-messages.ts";
+import { addedSummonTexts, selectEditNotifyInstanceIds, selectEditRestingWakePlan } from "../src/channel-messages.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
 import {
@@ -526,5 +526,100 @@ test("addedSummonTexts extracts only newly introduced operational new-instance s
   assert.deepEqual(
     addedSummonTexts("Normal text", "In code: `@antigravity` and quoted:\n> @claude"),
     [],
+  );
+});
+
+test("selectEditRestingWakePlan mirrors send-message resting wake rules on Human edits", () => {
+  const restingOnly = [
+    { id: "inst-old", agentName: "claude", channelInstanceId: "1", label: "claude:1", status: "offline", rest: "sleeping", lastSeenAt: "2026-12-02T08:00:00.000Z" },
+    { id: "inst-new", agentName: "antigravity", channelInstanceId: "2", label: "antigravity:2", status: "offline", rest: "sleeping", lastSeenAt: "2026-12-03T08:49:00.000Z" },
+    { id: "inst-failed", agentName: "gemini", channelInstanceId: "3", label: "gemini:3", status: "offline", rest: "wake_failed", lastSeenAt: "2026-12-03T09:00:00.000Z" },
+  ];
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "Please check the latest build", from: { kind: "agent", instanceId: "inst-new" } },
+      restingOnly,
+    ),
+    { mode: "targets", instanceIds: ["inst-new", "inst-old"], wakeAllTargets: false },
+    "unmentioned edit in a fully resting channel orders eligible resting candidates newest-first and wakes at most one",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "Please check @claude:1", from: { kind: "agent", instanceId: "inst-new" } },
+      restingOnly,
+    ),
+    { mode: "targets", instanceIds: ["inst-old"], wakeAllTargets: true },
+    "explicit @name:N wakes that exact resting instance",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "@all please pick this up", from: { kind: "user", userId: "user-daniel" } },
+      restingOnly,
+    ),
+    { mode: "all" },
+    "operational @all wakes every resting instance",
+  );
+
+  const mixed = [
+    { id: "inst-live", agentName: "grok", channelInstanceId: "2", label: "grok:2", status: "idle", lastSeenAt: "2026-12-03T09:50:00.000Z" },
+    ...restingOnly,
+  ];
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "Unmentioned follow-up", from: { kind: "agent", instanceId: "inst-live" } },
+      mixed,
+    ),
+    { mode: "none" },
+    "when a live instance exists, unmentioned edits do not wake resting peers",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "Hey @claude:1 wake up", from: { kind: "user", userId: "user-daniel" } },
+      mixed,
+    ),
+    { mode: "targets", instanceIds: ["inst-old"], wakeAllTargets: true },
+    "explicit @name:N still wakes that resting instance even when another peer is live",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "Hey @grok:2 check this", from: { kind: "user", userId: "user-daniel" } },
+      mixed,
+    ),
+    { mode: "none" },
+    "explicitly addressing a live instance wakes no resting peer",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "Launch @codex for this", from: { kind: "user", userId: "user-daniel" } },
+      restingOnly,
+      { hasNewInstanceSummon: true },
+    ),
+    { mode: "none" },
+    "newly introduced @harness summon does not wake unrelated resting peers",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "@claude:1 and launch @codex", from: { kind: "user", userId: "user-daniel" } },
+      restingOnly,
+      { hasNewInstanceSummon: true },
+    ),
+    { mode: "targets", instanceIds: ["inst-old"], wakeAllTargets: true },
+    "explicit resting @name:N still wakes alongside a newly introduced summon",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "/kill all", from: { kind: "user", userId: "user-daniel" } },
+      restingOnly,
+    ),
+    { mode: "none" },
+    "control/stop directives never wake resting instances",
+  );
+  assert.deepEqual(
+    selectEditRestingWakePlan(
+      { body: "@claude:1:reborn", from: { kind: "user", userId: "user-daniel" } },
+      restingOnly,
+    ),
+    { mode: "none" },
+    "reborn directives own their target instead of triggering resting wake",
   );
 });

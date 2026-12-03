@@ -3,7 +3,8 @@ import {
   type ChannelBlockPersistedState,
   type ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
-import { channelMessageCommand } from "./channel-messages";
+import { channelMessageCommand, committedEditPostCommit } from "./channel-messages";
+import { dispatchProductMessageEditPostCommit } from "./product-message-post-commit";
 import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import type { Env } from "./types";
 
@@ -98,6 +99,10 @@ export class ChannelBlockDoHost {
           skipYjsSync: true,
           principal: { kind: "user", id: principal.id },
         });
+        const editPostCommit = committedEditPostCommit(receipt);
+        if (editPostCommit) {
+          await dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit });
+        }
         return {
           entityVersion: Number(receipt.entityVersion ?? 0),
           editedAt: typeof receipt.editedAt === "string" ? receipt.editedAt : new Date().toISOString(),

@@ -387,7 +387,7 @@ export async function decideFirstMessageLaunch(input: {
 /** Prepares the wake of every resting Instance in a Channel; the Channel's
  * coordinator carries the prepared wakes from there. */
 export async function wakeRestingInstances(env: Env, input: {
-  commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt: string;
+  commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt: string; wakeKey?: string;
 }) {
   const value = await executeRestingInstanceWake({ ...runtimePlacement(env), ...input });
   if (value.woken.length > 0) await wakeAgentLaunchCoordinator(env, input.channelId, ["reborn", "launch"]);
@@ -723,7 +723,7 @@ export async function executeRegistrationRebornPrepare(input: {
  * message through its own reborn (docs/instance-sleep.md §3). */
 export async function executeRestingInstanceWake(input: {
   env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase; commandId: string;
-  channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string;
+  channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; wakeKey?: string;
 }) {
   return (await placedRebornRepository(input, "reborn")).wakeResting(input);
 }
@@ -820,7 +820,7 @@ export async function dispatchRegistrationLaunchesAfterMessage(input: {
 export async function dispatchRegistrationLaunchAnyway(input: {
   env: Env; channelId: string; messageId: string; body: string; actorUserId: string; sourceMention: string;
 }, dependencies: MessageLaunchDependencies = {},
-): Promise<{ prepared: Array<{ launchId: string }>; rejected: Array<{ code: string }> }> {
+): Promise<{ prepared: Array<{ launchId: string }>; rejected: MessageLaunchRejection[] }> {
   const result = await dispatchFromMessage({ ...input, forceMention: input.sourceMention,
     // One stable command per summon: a repeated press recovers the same launch.
     commandId: `registration-launch-anyway:${input.messageId}:${await digestCanonicalCloneCborV1(input.sourceMention)}`.slice(0, 200),

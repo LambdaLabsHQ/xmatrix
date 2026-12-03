@@ -748,11 +748,14 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * one whose wake can never succeed is left `wake_failed` with its reason, so
    * its Channel sees why and later messages do not keep retrying it.
    */
-  async wakeResting(raw: { commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string }) {
+  async wakeResting(raw: { commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; wakeKey?: string }) {
     const channelId = text(raw.channelId), sourceMessageId = text(raw.sourceMessageId);
     const prompt = typeof raw.prompt === "string" ? raw.prompt : "";
     const commandId = text(raw.commandId);
     const targetInstanceId = raw.targetInstanceId === undefined ? null : text(raw.targetInstanceId);
+    const wakeScope = typeof raw.wakeKey === "string" && raw.wakeKey.trim()
+      ? raw.wakeKey.trim()
+      : sourceMessageId;
     const candidates = await this.database.transaction({ requestId: commandId, operation: "registration.wake.candidates",
       placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v6", text: `SELECT
         i.instance_id,i.run_id,r.owner_user_id,b.machine_id,b.harness,i.presentation_json->>'model' AS model,
@@ -796,7 +799,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       }
       try {
         const value = await this.recordResume(continuationInput({
-          commandId: `instance-wake:${sourceMessageId}:${instanceId}`.slice(0, 200),
+          commandId: `instance-wake:${wakeScope}:${instanceId}`.slice(0, 200),
           actorUserId: String(candidate.owner_user_id), channelId, sourceMessageId, sourceInstanceId: instanceId,
           prompt }), "wake");
         woken.push({ instanceId, intentId: String(value.intentId), state: String(value.state) });
