@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use colored::Colorize;
@@ -24,8 +24,10 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::cache::KeyedProviderUsageCache;
+use super::cli;
 use super::windows::{credit_balance, normalized_quota_percent, rate_limit_window_label};
 use crate::fields::{first_f64, first_reset_at};
+use crate::host::home_dir_path;
 use crate::usage::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaUsage, LlmUsage, has_llm_usage};
 
 /// The app-server request that answers the signed-in account's rate limits.
@@ -56,10 +58,12 @@ const RATE_LIMITS_ID: u64 = 2;
 
 static CODEX_ACCOUNT_USAGE: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
+static CODEX_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Drop cached Codex account quota readings so a newly signed-in (or signed-out)
 /// account never inherits the previous one.
 pub(crate) fn invalidate_codex_quota_cache() {
+    CODEX_GENERATION.fetch_add(1, Ordering::AcqRel);
     CODEX_ACCOUNT_USAGE.clear();
 }
 
@@ -205,10 +209,25 @@ fn resolve_codex_program() -> Option<PathBuf> {
     which::which("codex").ok()
 }
 
+fn codex_credential_paths(home: Option<&Path>) -> Vec<PathBuf> {
+    let resolved_home = home
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("CODEX_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| home_dir_path().map(|h| h.join(".codex")));
+    resolved_home
+        .map(|dir| vec![dir.join("auth.json")])
+        .unwrap_or_default()
+}
+
 /// The cache slot for one Codex login: the exact config home, or the process
-/// `CODEX_HOME` (Codex's default home when unset).
+/// `CODEX_HOME` (Codex's default home when unset), plus a stat-only fingerprint
+/// of its `auth.json`.
 fn codex_quota_cache_key(home: Option<&Path>) -> String {
-    match home {
+    let base = match home {
         Some(home) => {
             let base = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
             format!("home\u{0}{}", base.to_string_lossy())
@@ -219,7 +238,9 @@ fn codex_quota_cache_key(home: Option<&Path>) -> String {
                 .map(|value| value.to_string_lossy().into_owned())
                 .unwrap_or_default()
         ),
-    }
+    };
+    let cred_fp = cli::credential_state_fingerprint(&codex_credential_paths(home));
+    format!("{base}\u{0}{cred_fp}")
 }
 
 /// The account quota of one Codex login, asked of a short-lived
@@ -257,20 +278,37 @@ async fn read_codex_account_usage_with_program(
     force: bool,
     timeout: Duration,
 ) -> Option<LlmUsage> {
-    let key = codex_quota_cache_key(home);
-    if let Some(cached) = CODEX_ACCOUNT_USAGE.hit_unless_forced(&key, force) {
-        return cached;
+    for attempt in 0..2 {
+        let key = codex_quota_cache_key(home);
+        if let Some(cached) = CODEX_ACCOUNT_USAGE.hit_unless_forced(&key, force || attempt > 0) {
+            return cached;
+        }
+        let switched = AtomicBool::new(false);
+        let result = CODEX_ACCOUNT_USAGE
+            .single_flight(&key, || async {
+                let gen_before = CODEX_GENERATION.load(Ordering::Acquire);
+                let usage = probe_account_rate_limits(program, home, timeout)
+                    .await
+                    .as_ref()
+                    .and_then(codex_account_usage_from_response);
+                let gen_same = CODEX_GENERATION.load(Ordering::Acquire) == gen_before;
+                let key_same = codex_quota_cache_key(home) == key;
+                if !gen_same || !key_same {
+                    if gen_same && !key_same {
+                        switched.store(true, Ordering::Release);
+                    }
+                    return None;
+                }
+                CODEX_ACCOUNT_USAGE.store(&key, usage.clone());
+                usage
+            })
+            .await;
+        if switched.load(Ordering::Acquire) && force && attempt == 0 {
+            continue;
+        }
+        return result;
     }
-    CODEX_ACCOUNT_USAGE
-        .single_flight(&key, || async {
-            let usage = probe_account_rate_limits(program, home, timeout)
-                .await
-                .as_ref()
-                .and_then(codex_account_usage_from_response);
-            CODEX_ACCOUNT_USAGE.store(&key, usage.clone());
-            usage
-        })
-        .await
+    None
 }
 
 fn probe_command(program: &Path, home: Option<&Path>) -> tokio::process::Command {
