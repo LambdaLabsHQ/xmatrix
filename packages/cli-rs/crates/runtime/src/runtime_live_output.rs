@@ -43,7 +43,9 @@ const UNWATCHED_POLL: Duration = Duration::from_millis(250);
 /// Coalesce delay before persisting the first durable checkpoint of a work span.
 const WORK_CHECKPOINT_FIRST_DELAY: Duration = Duration::from_millis(800);
 /// Minimum interval between subsequent durable checkpoints of the same work span.
-const WORK_CHECKPOINT_EVERY: Duration = Duration::from_secs(2);
+/// Live viewers receive 80ms WebSocket frames; durable checkpoints are only for
+/// refresh/crash recovery and should not amplify PostgreSQL edits and egress.
+const WORK_CHECKPOINT_EVERY: Duration = Duration::from_secs(10);
 const TOOL_NAME_MAX_CHARS: usize = 80;
 /// Claude's text and tool starts are reported from its stream as they come
 /// (`runtime_claude_stream_io`), ahead of the traces that gather them.
@@ -2811,9 +2813,9 @@ mod tests {
         reporter.tool(Some("Bash"), Some("cargo test"), None);
         assert!(
             reporter
-                .take_due_work_checkpoint(t1 + Duration::from_millis(500))
+                .take_due_work_checkpoint(t1 + Duration::from_secs(5))
                 .is_none(),
-            "subsequent checkpoints respect WORK_CHECKPOINT_EVERY"
+            "subsequent checkpoints respect WORK_CHECKPOINT_EVERY (10s)"
         );
         let second = reporter
             .take_due_work_checkpoint(t1 + WORK_CHECKPOINT_EVERY + Duration::from_millis(50))
