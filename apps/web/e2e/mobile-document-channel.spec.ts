@@ -377,9 +377,9 @@ test("mobile 390x844 keeps one edited badge, English away copy, and no tap actio
   // 1. Top "While you were away" banner is removed so the timeline stays clean.
   await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
 
-  // 2. Edited block carries ONLY ONE edited indicator (the top-right `Edited` badge, no duplicate footer line or provenance duplicate).
+  // 2. Edited block renders cleanly without an Edited/New badge or inline edited label.
   const editedRow = page.locator('[id="message:mf-2"]');
-  await expect(editedRow.getByTestId("block-change-badge")).toHaveText("Edited");
+  await expect(editedRow.getByTestId("block-change-badge")).toHaveCount(0);
   await expect(editedRow.getByText(/^edited \d/iu)).toHaveCount(0);
 
   // 3. A single tap enters borderless inline edit without an action bar or provenance, staying inside the viewport.

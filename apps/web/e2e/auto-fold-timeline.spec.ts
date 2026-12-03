@@ -193,10 +193,10 @@ test("prose messages stay directly visible while non-contiguous PR lifecycles co
   await expect(prFold).toContainText("已发布");
   await expect(prFold).toContainText("3 条事件");
 
-  // 3. Block-level Edited/New badges remain visible on changed blocks.
+  // 3. Neither the "While you were away" banner nor block-level Edited/New badges render on the document surface.
   await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
-  await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="edited"]')).toBeVisible();
-  await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="added"]')).toHaveCount(2);
+  await expect(page.getByTestId("block-change-badge")).toHaveCount(0);
+  await expect(page.locator("[data-block-change-kind]")).toHaveCount(0);
 });
 
 test("PR fact blocks show pending review as unfinished across multi-event rows and single-event slips", async ({ page }) => {

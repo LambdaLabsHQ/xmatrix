@@ -9,7 +9,6 @@ import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import { Face } from "./face";
 import { DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_ROW_CONTINUATION_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME } from "./row-frames";
-import { BlockChangeBadge } from "./timeline-auto-fold-rows";
 import { messageAnchorId } from "./timeline-view-model";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -28,7 +27,6 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
   compactLayout = false,
   inPageMargin = false,
   insideFold = false,
-  changeKind,
   isJumpHighlighted = false,
   onToggle,
   renderItem,
@@ -39,14 +37,12 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
   compactLayout?: boolean;
   inPageMargin?: boolean;
   insideFold?: boolean;
-  changeKind?: "added" | "edited";
   isJumpHighlighted?: boolean;
   onToggle: (groupId: string) => void;
   renderItem: (item: TimelineItem) => ReactNode;
 }) {
   const summary = useMemo(() => summarizeConnectorCalls(calls), [calls]);
   const authors = useMemo(() => blockAuthorsOfItems([message]), [message]);
-  const showChangeBadge = !expanded && Boolean(changeKind);
 
   return (
     <div
@@ -54,12 +50,10 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
       data-connector-calls-count={String(calls.length)}
       data-connector-calls-expanded={expanded ? "true" : "false"}
       data-connector-calls-status={summary.statusKind}
-      data-block-change-kind={showChangeBadge ? changeKind : undefined}
       className={cn(
         !compactLayout && !inPageMargin && !insideFold && DOCUMENT_COLUMN_CLASS_NAME,
         "group/row relative",
         message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
-        showChangeBadge && "pt-6",
         !expanded && isJumpHighlighted && "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]",
       )}
     >
@@ -82,12 +76,6 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
             message.continuation ? "top-[6px]" : "top-[16px]",
           )}
         />
-      )}
-
-      {showChangeBadge && changeKind && (
-        <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-[var(--app-doc-inset,1.25rem)]">
-          <BlockChangeBadge kind={changeKind} />
-        </div>
       )}
 
       <div className={insideFold

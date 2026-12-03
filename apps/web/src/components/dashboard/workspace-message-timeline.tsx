@@ -256,14 +256,9 @@ import { TIMELINE_ROW_ID_ATTRIBUTE, useHumanAboveViewTarget } from "./timeline-h
 import {
   applyAutoFoldToTimelineRows,
   collectPrReviewStates,
-  summarizeChangesSince,
-  type ChangesSinceSummary,
   type PrReviewState,
 } from "./timeline-auto-fold";
-import {
-  BlockChangeBadge,
-  PrLifecycleFoldRow,
-} from "./timeline-auto-fold-rows";
+import { PrLifecycleFoldRow } from "./timeline-auto-fold-rows";
 import {
   adoptTimelineRowHost,
   TIMELINE_OPENING_ROW_ATTRIBUTE,
@@ -867,16 +862,14 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [channel?.id]);
 
   // Capture the viewer's arrival read watermark once per channel open so live exposure
-  // advancing `channel.readSequence` does not erase "what changed while you were away".
+  // advancing `channel.readSequence` does not collapse unread PR lifecycle rows under the reader.
   // For brand-new channels (`readSequence === 0`), seed `foldReadSequence` from the
   // arrival head (`0` when empty, or the existing head on first visit to an old channel)
   // so replies arriving during the current session never auto-fold out from under the reader.
   const arrivalWatermarkRef = useRef<{
     channelId?: string;
-    readSequence: number;
     foldReadSequence?: number;
-    readAt?: string;
-  }>({ readSequence: 0 });
+  }>({});
   if (arrivalWatermarkRef.current.channelId !== channel?.id) {
     const initialRead = typeof channel?.readSequence === "number" && channel.readSequence > 0 ? channel.readSequence : 0;
     const initialHead =
@@ -887,41 +880,10 @@ export const MessageTimeline = memo(function MessageTimeline({
           : undefined;
     arrivalWatermarkRef.current = {
       channelId: channel?.id,
-      readSequence: initialRead,
       foldReadSequence: initialRead > 0 ? initialRead : initialHead,
     };
   }
-  if (arrivalWatermarkRef.current.readSequence > 0 && !arrivalWatermarkRef.current.readAt && timeline.length > 0) {
-    let bestSeq = -1;
-    let bestSentAt: string | undefined;
-    for (const item of timeline) {
-      if (typeof item.sequence === "number" && item.sequence <= arrivalWatermarkRef.current.readSequence && item.sequence > bestSeq) {
-        bestSeq = item.sequence;
-        bestSentAt = item.sentAt;
-      }
-    }
-    if (bestSentAt) arrivalWatermarkRef.current.readAt = bestSentAt;
-  }
-  const arrivalReadSequence = arrivalWatermarkRef.current.readSequence;
   const arrivalFoldReadSequence = arrivalWatermarkRef.current.foldReadSequence;
-  const arrivalReadAt = arrivalWatermarkRef.current.readAt;
-  const changesSince = useMemo<ChangesSinceSummary>(() => {
-    if (inPageMargin || arrivalReadSequence <= 0) {
-      return {
-        added: [],
-        edited: [],
-        addedCount: 0,
-        editedCount: 0,
-        totalCount: 0,
-        blockChangeKindById: new Map(),
-        jumpList: [],
-      };
-    }
-    return summarizeChangesSince(timeline, {
-      lastReadSequence: arrivalReadSequence,
-      ...(arrivalReadAt ? { lastReadAt: arrivalReadAt } : {}),
-    });
-  }, [inPageMargin, arrivalReadSequence, arrivalReadAt, timeline]);
 
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
   const [openCursorPopover, setOpenCursorPopover] = useState<{
@@ -1652,7 +1614,6 @@ export const MessageTimeline = memo(function MessageTimeline({
         && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId)),
     );
     const hasInsetLine = isWriteTarget;
-    const changeKind = changesSince.blockChangeKindById.get(messageKey);
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
     const isWorkRow = Boolean(liveWorkOf(message.metadata) || rowActivity?.kind === "work");
     const listIndex = _index - nextTimelineFirstItemIndex;
@@ -1680,9 +1641,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (message.connectorCalls?.length) {
       const groupCalls = message.connectorCalls;
       const groupExpanded = expandedAutoFoldIds.has(message.id);
-      const groupChangeKind = groupCalls
-        .map((call) => changesSince.blockChangeKindById.get(call.messageId ?? call.id))
-        .find((kind): kind is "added" | "edited" => Boolean(kind));
       const groupJumpHighlighted = Boolean(
         highlightMessageId && groupCalls.some((call) =>
           call.messageId === highlightMessageId
@@ -1697,7 +1655,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             compactLayout={compactLayout}
             inPageMargin={inPageMargin}
             insideFold={Boolean(options?.insideFold)}
-            changeKind={groupChangeKind}
             isJumpHighlighted={groupJumpHighlighted}
             onToggle={toggleAutoFoldGroup}
             renderItem={(child) => renderLeafTimelineRow(_index, { ...child, continuation: true }, { insideFold: true })}
@@ -1761,7 +1718,6 @@ export const MessageTimeline = memo(function MessageTimeline({
         {...rowTrackingProps}
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
-        data-block-change-kind={changeKind}
         className={cn(
           !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
           arrivalClass,
@@ -1770,9 +1726,8 @@ export const MessageTimeline = memo(function MessageTimeline({
               ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
               : "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]"
           ),
-          (Boolean(message.connectorResults?.length) || hasInsetLine || hasWorkingCursor || Boolean(changeKind)) && "relative",
+          (Boolean(message.connectorResults?.length) || hasInsetLine || hasWorkingCursor) && "relative",
           hasWorkingCursor && "group/cursor",
-          changeKind && "pt-6",
         )}
       >
         {isWriteTarget && (
@@ -1781,11 +1736,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-write-target-line=""
             className="pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full bg-[oklch(0.48_0.11_66)] md:left-[calc(var(--app-doc-inset,1.25rem)-0.75rem)]"
           />
-        )}
-        {changeKind && (
-          <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-[var(--app-doc-inset,1.25rem)]">
-            <BlockChangeBadge kind={changeKind} />
-          </div>
         )}
         {/* A receipt drawn on its command is reached at the command's row. */}
         {message.connectorResults?.map((receipt) => (

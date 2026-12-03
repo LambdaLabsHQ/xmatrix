@@ -1,20 +1,13 @@
+import type { GitHubPullRequestPendingReview } from "@xmatrix/protocol";
 import {
-  stripMarkdownImages,
-  stripMarkdownLinks,
-  stripSummonMentions,
-  type GitHubPullRequestPendingReview,
-} from "@xmatrix/protocol";
-import {
-  timelineItemActivity,
   timelineItemGitHubFact,
   timelineItemPullRequest,
   timelineItemWorkflowRun,
 } from "./conversation-activity-rows";
-import { liveWorkOf } from "./live-reply-rows";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 /**
- * Pure PR lifecycle auto-folding and changes-since indexing.
+ * Pure PR lifecycle auto-folding.
  *
  * Prose messages (human prompts, Agent replies, discussions) are NEVER folded
  * away; only noisy non-contiguous GitHub PR lifecycle events (opened / follow /
@@ -76,8 +69,6 @@ export interface AutoFoldContext {
 
 type PrRef = { repository: string; number: number; url: string };
 
-const CONCLUSION_LEAD_MAX_CHARS = 72;
-
 const PR_STATUS_LABELS: Record<PrLifecycleStatus, string> = {
   opened: "已开启",
   ci_passed: "CI 通过",
@@ -100,37 +91,6 @@ const PR_REF_IN_TEXT = /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d{0,7})\b/u;
 const PR_URL_IN_TEXT = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9]\d{0,7})\b/u;
 const RELEASE_TAG_IN_TEXT = /\b(v?\d+\.\d+\.\d+(?:-beta\.\d+)?|beta\.\d+)\b/iu;
 const COMMIT_SHA_IN_RELEASE = /\b(?:from|at|commit)\s+([0-9a-f]{7,40})\b/iu;
-const BARE_RESULT_RECEIPT_LINE = /^\[result\]\s+.+$/iu;
-
-export interface ChangeSinceItem {
-  kind: "added" | "edited";
-  id: string;
-  blockId: string;
-  sequence?: number;
-  author: string;
-  lead: string;
-  at: string;
-}
-
-export interface ChangesSinceSummary {
-  /** New blocks committed after `lastReadSequence`. */
-  added: ChangeSinceItem[];
-  /** Older blocks (`sequence <= lastReadSequence`) edited after `lastReadAt`. */
-  edited: ChangeSinceItem[];
-  addedCount: number;
-  editedCount: number;
-  totalCount: number;
-  /** Per-block badge lookup (`blockId -> "added" | "edited"`). */
-  blockChangeKindById: ReadonlyMap<string, "added" | "edited">;
-  /** Combined jump list (edited old blocks first, then newly added blocks). */
-  jumpList: ChangeSinceItem[];
-  /** Top banner line, or undefined when nothing changed. */
-  summaryLine?: string;
-}
-
-function isWorkItem(item: TimelineItem): boolean {
-  return (timelineItemActivity(item)?.kind === "work" && !item.recalledAt) || Boolean(liveWorkOf(item.metadata));
-}
 
 function isUnreadItem(item: TimelineItem, context: AutoFoldContext): boolean {
   if (item.messageId && context.unreadMessageIds?.has(item.messageId)) return true;
@@ -143,54 +103,6 @@ function isUnreadItem(item: TimelineItem, context: AutoFoldContext): boolean {
     return true;
   }
   return false;
-}
-
-/** Whether a block is a bare runtime receipt (e.g. `[result] Interrupted @agent:1`). */
-export function isBareReceiptItem(item: TimelineItem): boolean {
-  if (item.recalledAt) return false;
-  const lines = item.body
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (lines.length === 0) return false;
-  return lines.every((line) => BARE_RESULT_RECEIPT_LINE.test(line));
-}
-
-function stripFormatting(raw: string): string {
-  const withoutCode = raw
-    .replace(/```[\s\S]*?```/gu, " ")
-    .replace(/`([^`]+)`/gu, "$1");
-  return stripMarkdownLinks(stripMarkdownImages(withoutCode))
-    .replace(/^(?:#{1,6}\s+|>\s*)/gmu, "")
-    .replace(/[*_~]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-/** Extracts the first meaningful sentence from a message body, bounded cleanly by characters. */
-export function extractLeadSentence(body: string, maxChars: number): string {
-  const withoutSummons = stripSummonMentions(body);
-  const extractLines = (source: string) =>
-    source
-      .split(/\r?\n/u)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0 && !BARE_RESULT_RECEIPT_LINE.test(line))
-      .map((line) => stripFormatting(line))
-      .map((line) => line.replace(/^(?:[@＠][A-Za-z0-9_.:-]+(?:\s+|$))+/u, "").trim())
-      .filter((line) => line.length > 0);
-  const firstLine = extractLines(withoutSummons)[0]
-    ?? body
-      .split(/\r?\n/u)
-      .map((line) => stripFormatting(line.trim()))
-      .find((line) => line.length > 0 && !BARE_RESULT_RECEIPT_LINE.test(line))
-    ?? "";
-  if (!firstLine) return "";
-  // CJK terminators (。！？) end a sentence immediately; ASCII terminators (!?.) require space or EOL so v4.16.1 stays intact.
-  const sentenceMatch = /^(?:(.+?[。！？])|(.+?[!?.])(?:\s|$))/u.exec(firstLine);
-  const sentence = (sentenceMatch?.[1] ?? sentenceMatch?.[2] ?? firstLine).trim();
-  const chars = [...sentence];
-  if (chars.length <= maxChars) return sentence;
-  return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
 }
 
 export function prFactKey(ref: Pick<PrRef, "repository" | "number">): string {
@@ -671,72 +583,4 @@ export function applyAutoFoldToTimelineRows(
       autoFold: entry,
     };
   });
-}
-
-/**
- * Pure "What changed while you were away" index:
- * separates newly added blocks (`sequence > lastReadSequence`) from older blocks
- * edited after `lastReadAt`, producing a jumpable list and per-block badges.
- */
-export function summarizeChangesSince(
-  items: readonly TimelineItem[],
-  options: {
-    lastReadSequence?: number;
-    lastReadAt?: string | number;
-  },
-): ChangesSinceSummary {
-  const added: ChangeSinceItem[] = [];
-  const edited: ChangeSinceItem[] = [];
-  const blockChangeKindById = new Map<string, "added" | "edited">();
-  const lastReadAtMs = typeof options.lastReadAt === "number"
-    ? options.lastReadAt
-    : typeof options.lastReadAt === "string"
-      ? Date.parse(options.lastReadAt)
-      : Number.NaN;
-
-  for (const item of items) {
-    if (item.recalledAt || item.isEvent || isWorkItem(item) || isBareReceiptItem(item)) continue;
-    const blockId = item.messageId ?? item.id;
-    const seq = typeof item.sequence === "number" && Number.isFinite(item.sequence) ? item.sequence : undefined;
-    const isAdded = options.lastReadSequence !== undefined && seq !== undefined && seq > options.lastReadSequence;
-    if (isAdded) {
-      const lead = extractLeadSentence(item.body, CONCLUSION_LEAD_MAX_CHARS) || item.author;
-      added.push({ kind: "added", id: item.id, blockId, sequence: seq, author: item.author, lead, at: item.sentAt });
-      blockChangeKindById.set(blockId, "added");
-      continue;
-    }
-
-    if (item.editedAt && Number.isFinite(lastReadAtMs)) {
-      const editedMs = Date.parse(item.editedAt);
-      if (Number.isFinite(editedMs) && editedMs > lastReadAtMs) {
-        const lead = extractLeadSentence(item.body, CONCLUSION_LEAD_MAX_CHARS) || item.author;
-        edited.push({
-          kind: "edited",
-          id: item.id,
-          blockId,
-          ...(seq !== undefined ? { sequence: seq } : {}),
-          author: item.author,
-          lead,
-          at: item.editedAt,
-        });
-        blockChangeKindById.set(blockId, "edited");
-      }
-    }
-  }
-
-  const parts: string[] = [];
-  if (added.length > 0) parts.push(added.length === 1 ? "1 new block" : `${added.length} new blocks`);
-  if (edited.length > 0) parts.push(edited.length === 1 ? "1 edited block" : `${edited.length} edited blocks`);
-  const summaryLine = parts.length > 0 ? `While you were away: ${parts.join(", ")}` : undefined;
-
-  return {
-    added,
-    edited,
-    addedCount: added.length,
-    editedCount: edited.length,
-    totalCount: added.length + edited.length,
-    blockChangeKindById,
-    jumpList: [...edited, ...added],
-    ...(summaryLine ? { summaryLine } : {}),
-  };
 }
