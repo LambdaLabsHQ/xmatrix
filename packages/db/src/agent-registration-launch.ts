@@ -34,7 +34,7 @@ import {
   type RegistrationLaunchBinding,
   registrationLaunchBindingForDaemon,
   parseStoredAgentRegistrationEnvironment,
-  routingModelCatalogObservation, routingModelOptionNamed, routingModelWrittenName,
+  routingModelCatalogObservation, routingModelOptionNamed, routingModelWrittenName, routingQuotaScopeConstrains,
   hostObservedRequirements,
   machineResourceObservation,
   machineMentionValue, machineTagSelects,
@@ -68,7 +68,7 @@ import { PostgresRegistrationExecutionRepository } from "./agent-registration-ex
 import { requireRegistrationAdmission } from "./agent-registration-access.js";
 import { REGISTRATION_KEY_SQL, registrationKeyValues } from "./agent-registration-rows.js";
 import { currentRegistrationQuotaJoin, isRegistrationBillingRefusalRow, registrationQuotaColumns, registrationQuotaReading,
-  registrationQuotaUsage, type RegistrationQuotaUsage } from "./agent-registration-quota-probe.js";
+  registrationQuotaUsage, registrationQuotaWindows, type RegistrationQuotaUsage } from "./agent-registration-quota-probe.js";
 import { firstMessageSummonId, messageAuthoredForActor, readMessageInvocationSelections } from "./message-invocation-selections.js";
 import { initialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
@@ -1772,14 +1772,26 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           !machineResources?.hostCapabilities?.includes(capability))) { drop(); continue; }
       const directories = workspaces.filter(row => workspaceReferences.includes(String(row.workspace_id)));
 
-      const quota = registrationQuotaReading(fact);
-      const quotaUsage = registrationQuotaUsage(fact);
-      const quotaWindows = quota ? currentRoutingQuotaWindows(fact?.windows_json, Date.now()) : [];
       const observation = observedByCandidate.get(candidateKey);
       const modelCatalog = routingModelCatalogObservation(observation?.models, observation?.observed_at, Date.now())?.value;
       const parameterObservation = daemonCapable(daemon, "machine_routing_parameters_v1")
         ? harnessParameterObservation(observation?.parameters, observation?.parameters_observed_at,
             observation?.parameter_model, models.map(model => environment.modelAliases?.[model] ?? model), Date.now()) : undefined;
+      const observedDefaultModel = parameterObservation?.parameterModel
+        ?? (typeof observation?.parameter_model === "string" && observation.parameter_model.trim()
+          ? observation.parameter_model.trim() : undefined);
+      const defaultRow = modelCatalog?.find(item => item.isDefault)
+        ?? (observedDefaultModel
+          ? modelCatalog?.find(item => routingModelOptionNamed(item, observedDefaultModel))
+          : undefined);
+      const accountQuota = registrationQuotaReading(fact);
+      const quota = accountQuota ?? (defaultRow ? registrationQuotaReading(fact, defaultRow) : undefined);
+      const quotaUsage = registrationQuotaUsage(fact);
+      const quotaWindows = accountQuota
+        ? currentRoutingQuotaWindows(fact?.windows_json, Date.now())
+        : quota && defaultRow
+          ? registrationQuotaWindows(fact, Date.now()).filter(window => routingQuotaScopeConstrains(window.scope, defaultRow))
+          : [];
       const startupFailedAt = observation?.startup_failed_at ? new Date(observation.startup_failed_at).toISOString() : undefined;
       const unansweredAt = observation?.unanswered_at ? new Date(observation.unanswered_at).toISOString() : undefined;
       const machineUnansweredAt = daemon.machine_unanswered_at
@@ -1802,6 +1814,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const textTaskFailedAt = fact?.text_task_failed_at
         ? new Date(fact.text_task_failed_at as string | Date).toISOString() : undefined;
       offered.push({ ...candidate, workspaceReferences, models, modelCatalog, ...parameterObservation,
+        ...(observedDefaultModel && !parameterObservation?.parameterModel ? { parameterModel: observedDefaultModel } : {}),
         ...(catalogModels ? { catalogModels } : {}),
         ...(startupFailedAt ? { startupFailedAt } : {}), ...(unansweredAt ? { unansweredAt } : {}),
         ...(machineUnansweredAt ? { machineUnansweredAt } : {}),

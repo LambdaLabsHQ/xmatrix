@@ -122,6 +122,64 @@ fn antigravity_model_rows_carry_their_pool_and_starting_default() {
 }
 
 #[test]
+fn antigravity_marks_tiered_current_model_default_when_config_options_precede_available_models() {
+    let adapter = agent_presentation_adapter_for_acp_runtime("antigravity");
+    let mut facts = AgentPresentationFacts::default();
+    // Captured from `agy acp` 1.5.23 `session/new`: `configOptions` lists base
+    // model ids without tier suffixes (`gemini-4-neon`) while `models` lists
+    // the full tiered catalog (`gemini-4-neon-high`) with `currentModelId`.
+    adapter.observe_acp(
+        &serde_json::json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                    { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
+                ]
+            }],
+            "models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+                    { "modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)" },
+                    { "modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)" }
+                ]
+            }
+        }),
+        &mut facts,
+    );
+    // Later switching models must keep the original starting row marked default.
+    adapter.observe_acp(
+        &serde_json::json!({
+            "models": {
+                "currentModelId": "claude-opus-5-5-high",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+                    { "modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)" },
+                    { "modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)" }
+                ]
+            }
+        }),
+        &mut facts,
+    );
+    let rows = adapter.present(&facts, &[]).models.expect("models");
+    let default_ids: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.is_default == Some(true))
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(default_ids, vec!["gemini-4-neon-high"]);
+    assert_eq!(rows[0].quota_scopes.as_deref(), Some(&["Gemini".to_string()][..]));
+    assert_eq!(
+        rows[2].quota_scopes.as_deref(),
+        Some(&["Claude & GPT".to_string()][..])
+    );
+}
+
+#[test]
 fn cursor_marks_the_model_its_session_started_on_as_the_default() {
     let adapter = agent_presentation_adapter_for_acp_runtime("cursor");
     let mut facts = AgentPresentationFacts::default();

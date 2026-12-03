@@ -614,7 +614,8 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const catalog = facts.modelCatalog ?? [];
     const runtimeModel = runtimeDefault ? original : facts.modelAliases?.[original] ?? original;
     const row = runtimeModel ? catalog.find(option => routingModelOptionNamed(option, runtimeModel))
-      : catalog.find(option => option.isDefault);
+      : catalog.find(option => option.isDefault)
+        ?? (facts.parameterModel ? catalog.find(option => routingModelOptionNamed(option, facts.parameterModel!)) : undefined);
     const now = Date.now();
     return row !== undefined && routingQuotaVerdict(facts.observations?.quota?.usage, now, { model: row }).state === "open";
   }
