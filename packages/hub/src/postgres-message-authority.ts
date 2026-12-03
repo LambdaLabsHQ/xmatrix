@@ -1107,9 +1107,11 @@ export async function postgresMessageMutation(
   messageId = bounded(messageId, "messageId");
   const mutationAccess = family === "message-reaction"
     ? "participant"
-    : family === "edit-message" && actor.kind === "user"
+    : family === "edit-message"
       ? "coedit"
-      : "author";
+      : family === "recall-message" || family === "delete-message"
+        ? "coedit_or_admin"
+        : "author";
   const { sealedAttachments: _sealedAttachments, ...digestInput } = input;
   const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
     family, input: digestInput,
@@ -1121,8 +1123,9 @@ export async function postgresMessageMutation(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const candidate = await messages.mutationCandidate({
       requestId, spaceId, channelId, messageId, principal: actor,
-      // A reaction is the reactor's own response; collaborative editing lets a
-      // Human with Channel write access edit Human/Agent prose blocks in place.
+      // A reaction is the reactor's own response; collaborative editing/removal
+      // lets Humans and Agents with Channel write access edit or clean up
+      // Human/Agent prose blocks in place (with non-prose blocks fail-closed).
       access: mutationAccess,
       includeDeleted: family === "delete-message",
     });
@@ -1135,19 +1138,51 @@ export async function postgresMessageMutation(
     };
     try {
       if (family === "recall-message" || family === "delete-message") {
-        const recordBlockRevision = isBlockRevisionsEnabled(env, spaceId);
+        const isOriginalAuthor = candidate.senderKind === actor.kind && candidate.senderId === actor.id;
+        let decodedBundle: ReturnType<typeof decodeRelayV2MessagePayloadBundle> | undefined;
         let previousBody: string | null = null;
-        if (recordBlockRevision && typeof candidate.payloadBundleBase64 === "string") {
+        if (typeof candidate.payloadBundleBase64 === "string") {
           try {
-            previousBody = decodeRelayV2MessagePayloadBundle(
+            decodedBundle = decodeRelayV2MessagePayloadBundle(
               base64UrlDecodeBytes(candidate.payloadBundleBase64),
-            ).body;
+            );
+            previousBody = decodedBundle.body;
           } catch {
             previousBody = null;
           }
         }
+        let tombstoneAccess: "coedit_or_admin" | "author" = "coedit_or_admin";
+        if (!isOriginalAuthor) {
+          if (decodedBundle && isStreamingBlockMetadata(decodedBundle.residual?.appMetadata)) {
+            throw new MessageAuthorityError(
+              "block_streaming",
+              409,
+              "Cannot remove a block while it is streaming",
+            );
+          }
+          if (!isCollaborativelyEditableBlock({
+            messageId,
+            senderKind: String(candidate.senderKind),
+            messageKind: String(candidate.messageKind),
+            appMetadata: decodedBundle?.residual?.appMetadata,
+          })) {
+            if (actor.kind !== "user") {
+              throw new MessageAuthorityError(
+                "message_not_editable",
+                409,
+                "System, app, and card blocks cannot be removed collaboratively",
+              );
+            }
+            // Non-prose card/thread-root/norn blocks require Space owner/admin authority.
+            tombstoneAccess = "author";
+          }
+        }
+        // Always persist block_revisions on cross-author recall/delete so original
+        // content and actor attribution remain recoverable and auditable.
+        const recordBlockRevision = isBlockRevisionsEnabled(env, spaceId) || !isOriginalAuthor;
         const result = await messages.tombstone({
           ...base,
+          access: tombstoneAccess,
           kind: family === "recall-message" ? "recall" : "delete",
           redactedContentHash: REDACTED_CONTENT_HASH,
           recordBlockRevision,
@@ -1183,6 +1218,12 @@ export async function postgresMessageMutation(
           throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
         }
         const isOriginalAuthor = candidate.senderKind === actor.kind && candidate.senderId === actor.id;
+        if (family === "edit-message" && !isOriginalAuthor &&
+            isStreamingBlockMetadata(bundle.residual?.appMetadata)) {
+          throw new MessageAuthorityError(
+            "block_streaming", 409, "Cannot co-edit a block while it is streaming",
+          );
+        }
         if (family === "edit-message" && !isOriginalAuthor && !isCollaborativelyEditableBlock({
           messageId,
           senderKind: String(candidate.senderKind),
