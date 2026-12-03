@@ -149,7 +149,9 @@ try {
     let primaryError = null;
     try {
       const dbSuite = postgresSuitePlan();
-      const dbConcurrency = Math.min(8, Math.max(4, (os.availableParallelism?.() || 4) * 2));
+      // Leave one core for the parallel two-cluster DingTalk PostgreSQL run
+      // so timing-sensitive lock-fence assertions never starve on 4-CPU runners.
+      const dbConcurrency = Math.max(2, (os.availableParallelism?.() || 4) - 1);
       run("node", ["--test", `--test-concurrency=${dbConcurrency}`, ...dbSuite.parallel], packagePostgresEnv);
       for (const serialFile of dbSuite.serial) {
         run("node", ["--test", serialFile], packagePostgresEnv);
