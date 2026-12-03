@@ -547,14 +547,15 @@ export class AgentInstanceRuntimeTransport {
         // Best-effort live fanout; offline sockets drop without failing the commit path.
       }
     }
+    const includeInventory = input.reportLiveDeliveryInventory === true;
     return {
       matched,
       delivered,
       interrupted,
       ...(interruptedInstances.length ? { interruptedInstances } : {}),
       ...(wokenInstanceIds.length ? { wokenInstanceIds } : {}),
-      ...(workDeliveredInstanceIds.length ? { workDeliveredInstanceIds } : {}),
-      ...(connectedInstances.length ? { connectedInstances } : {}),
+      ...(includeInventory && workDeliveredInstanceIds.length ? { workDeliveredInstanceIds } : {}),
+      ...(includeInventory && connectedInstances.length ? { connectedInstances } : {}),
     };
   }
 
@@ -1304,6 +1305,8 @@ export type AgentChannelLiveDeliveryInput = {
   wakeAllLiveAgents?: boolean;
   /** Deliver `work` ONLY to live sockets listed in `wakeSubscriberInstanceIds`, skipping all other sockets. */
   wakeOnlyTargetedSubscribers?: boolean;
+  /** Include `workDeliveredInstanceIds` and `connectedInstances` in the delivery result for fallback wake routing. */
+  reportLiveDeliveryInventory?: boolean;
 };
 
 export type AgentInterruptedInstance = {

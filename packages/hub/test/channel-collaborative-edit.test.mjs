@@ -336,13 +336,16 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     from: { kind: "agent", agentName: "claude", instanceId: "inst-1", label: "claude:1" },
     deliveryKind: "update",
   };
-  const passiveRes = transport.deliverChannelMessage(passivePayload);
+  const passiveRes = transport.deliverChannelMessage({
+    ...passivePayload,
+    reportLiveDeliveryInventory: true,
+  });
   assert.equal(passiveRes.wokenInstanceIds, undefined);
   assert.equal(passiveRes.workDeliveredInstanceIds, undefined);
   assert.deepEqual(
     (passiveRes.connectedInstances ?? []).map((entry) => entry.instanceId).sort(),
     ["inst-1", "inst-2"],
-    "passive update reports all actually-connected live sockets",
+    "passive update reports all actually-connected live sockets when requested",
   );
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_updated").length, 1);
   assert.equal(sock1.sent.filter((f) => f.type === "channel_message_received").length, 0);
@@ -353,6 +356,7 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     ...passivePayload,
     body: "@codex:2 please take over this updated paragraph",
     wakeSubscriberInstanceIds: ["inst-2"],
+    reportLiveDeliveryInventory: true,
   });
   assert.deepEqual(directedRes.wokenInstanceIds, ["inst-2"]);
   assert.deepEqual(directedRes.workDeliveredInstanceIds, ["inst-2"]);
@@ -372,6 +376,7 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     from: { kind: "user", userId: "user-daniel", label: "Daniel" },
     wakeSubscriberInstanceIds: ["inst-2"],
     wakeOnlyTargetedSubscribers: true,
+    reportLiveDeliveryInventory: true,
   });
   assert.deepEqual(targetedOnlyRes.wokenInstanceIds, ["inst-2"]);
   assert.deepEqual(targetedOnlyRes.workDeliveredInstanceIds, ["inst-2"]);

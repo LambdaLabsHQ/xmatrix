@@ -867,6 +867,7 @@ async function deliverChannelMessage(
       const notification = share.human ? notifications.get(share.owner) : undefined;
       return runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
         ...deliveredPayload,
+        ...(allowFallbackWake ? { reportLiveDeliveryInventory: true } : {}),
         recipientUserIds: share.human ? [share.owner] : [],
         ...(notification ? { recipientNotifications: [notification] } : {}),
         instances: share.instances,

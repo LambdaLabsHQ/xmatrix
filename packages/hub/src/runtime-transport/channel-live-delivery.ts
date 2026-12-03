@@ -65,6 +65,7 @@ export function parseAgentChannelLiveDelivery(value: unknown): AgentChannelLiveD
     ...(wakeSubscriberInstanceIds !== undefined ? { wakeSubscriberInstanceIds } : {}),
     ...(input.wakeAllLiveAgents === true ? { wakeAllLiveAgents: true } : {}),
     ...(input.wakeOnlyTargetedSubscribers === true ? { wakeOnlyTargetedSubscribers: true } : {}),
+    ...(input.reportLiveDeliveryInventory === true ? { reportLiveDeliveryInventory: true } : {}),
   };
 }
 
