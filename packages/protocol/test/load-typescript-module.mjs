@@ -4,6 +4,7 @@ import ts from "typescript";
 const compiledUrls = new Map();
 const relativeModulePattern = /(?<=\bfrom\s+["']|\bimport\s+["'])(\.[^"']+\.js)(?=["'])/gu;
 const relativeJsonPattern = /(?<=\bfrom\s+["']|\bimport\s+["'])(\.[^"']+\.json)(?=["'])/gu;
+const workspaceModulePattern = /(?<=\bfrom\s+["']|\bimport\s+["'])(@xmatrix\/[^"']+)(?=["'])/gu;
 
 async function compileToDataUrl(sourceUrl) {
   const key = sourceUrl.href;
@@ -18,6 +19,10 @@ async function compileToDataUrl(sourceUrl) {
   for (const specifier of specifiers) {
     const dependency = new URL(specifier.replace(/\.js$/u, ".ts"), sourceUrl);
     output = output.replaceAll(specifier, await compileToDataUrl(dependency));
+  }
+  const workspaceSpecifiers = [...new Set(output.match(workspaceModulePattern) ?? [])];
+  for (const specifier of workspaceSpecifiers) {
+    output = output.replaceAll(specifier, import.meta.resolve(specifier));
   }
   const jsonSpecifiers = [...new Set(output.match(relativeJsonPattern) ?? [])];
   for (const specifier of jsonSpecifiers) {

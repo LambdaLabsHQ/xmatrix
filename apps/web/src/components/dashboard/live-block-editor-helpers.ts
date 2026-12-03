@@ -1,6 +1,7 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
+import { isImeKeyDown } from "../../lib/ime-keydown";
 import type { InlineMentionCandidate } from "./document-block-controls";
 
 /** True when the caret sits inside a code block or inline code mark where `@` / `/` completion must stay closed. */
@@ -20,6 +21,36 @@ export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 60;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
 export const LIVE_BLOCK_CRDT_ATTACH_QUIET_MS = 350;
 export const LIVE_BLOCK_CRDT_SYNC_WAIT_MS = 2_000;
+/** Post-`compositionend` settle window so ProseMirror finishes reading committed IME text before any flush or decoration refresh. */
+export const LIVE_BLOCK_IME_SETTLE_MS = 60;
+
+/** True when a `beforeinput`/`input` event carries active IME composition text (even if `compositionstart` fired before the editor mounted). */
+export function isLiveBlockImeInputEvent(input: {
+  readonly inputType?: string | null;
+  readonly isComposing?: boolean;
+}): boolean {
+  return Boolean(input.isComposing)
+    || input.inputType === "insertCompositionText"
+    || input.inputType === "deleteCompositionText";
+}
+
+/** True when a `keydown` belongs to an active or starting IME sequence (`isComposing`, `key === "Process"`, or WebKit `keyCode === 229`). */
+export function isLiveBlockImeKeyEvent(input: {
+  readonly isComposing?: boolean;
+  readonly key?: string;
+  readonly keyCode?: number;
+}): boolean {
+  return isImeKeyDown(input) || input.key === "Process";
+}
+
+/** True while an IME composition is active or settling and no auto-commit, blur flush, or live draft broadcast may persist intermediate pinyin. */
+export function shouldDeferLiveBlockCommit(input: {
+  readonly composing: boolean;
+  readonly viewComposing: boolean;
+  readonly settling: boolean;
+}): boolean {
+  return input.composing || input.viewComposing || input.settling;
+}
 
 export type CrdtAttachDecision =
   | { readonly action: "defer"; readonly reason: "composing" | "committing" | "awaiting_http_sync" }

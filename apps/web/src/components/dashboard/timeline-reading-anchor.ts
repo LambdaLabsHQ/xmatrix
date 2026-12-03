@@ -1,5 +1,6 @@
 "use client";
 
+import { scrollBoundedLayoutCorrection } from "@xmatrix/core-mbt";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { SCROLLING_MOVES_NO_ROWS } from "./timeline-scroll-rest";
@@ -93,9 +94,7 @@ function readingAnchorTop(root: HTMLElement, rowId: string): number | null {
    scrolls are never reverted; when layout shifts while the reader scrolls,
    correction never exceeds |docTopDelta| or reverses the reader's scroll. */
 function boundedLayoutCorrection(docTopDelta: number, relativeDrift: number): number {
-  if (Math.abs(docTopDelta) < 0.5) return 0;
-  if (docTopDelta > 0) return Math.max(0, Math.min(docTopDelta, relativeDrift));
-  return Math.min(0, Math.max(docTopDelta, relativeDrift));
+  return scrollBoundedLayoutCorrection(docTopDelta, relativeDrift);
 }
 
 /* Calls `onLayout` before paint after anything that can move the anchor row:

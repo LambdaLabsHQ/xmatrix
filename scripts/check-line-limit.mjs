@@ -19,6 +19,7 @@ const SKIP_DIRS = new Set([
   "artifacts",
   "vendor",
   "generated",
+  "_build",
 ]);
 const SOURCE_EXT = /\.(ts|tsx|js|mjs|cjs|rs)$/u;
 const over = [];

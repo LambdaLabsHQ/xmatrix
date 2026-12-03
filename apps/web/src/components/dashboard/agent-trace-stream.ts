@@ -32,23 +32,24 @@ type TraceEventRecord = {
   turnId: string;
 };
 
+type PendingDelta = {
+  channel: "output" | "runtime";
+  text: string;
+  startedAt: number;
+  position?: number;
+  segmentKey: string;
+  title: string;
+  kind: AgentTraceTimelineItem["kind"];
+  fields?: AgentTraceTimelineField[];
+};
+
 type AgentTraceTurn = {
   key: string;
   startedAt: number;
   updatedAt: number;
   sections: AgentTraceStreamSection[];
   toolCalls: Map<string, AgentTraceStreamSection>;
-  pendingOutputPosition?: number;
-  pendingOutput: string;
-  pendingOutputStartedAt: number;
-  pendingOutputSegmentKey: string;
-  pendingRuntimeDeltaPosition?: number;
-  pendingRuntimeDelta: string;
-  pendingRuntimeDeltaStartedAt: number;
-  pendingRuntimeDeltaSegmentKey: string;
-  pendingRuntimeDeltaTitle: string;
-  pendingRuntimeDeltaKind: AgentTraceTimelineItem["kind"];
-  pendingRuntimeDeltaFields?: AgentTraceTimelineField[];
+  pending: PendingDelta | null;
   connectionRetrySection: AgentTraceStreamSection | null;
   connectionRetryCount: number;
 };
@@ -183,31 +184,35 @@ function buildAgentTraceTurnsUncached(events: ObservabilityEvent[]): AgentTraceT
 
     const connectionRetry = connectionRetryTraceInfo(record);
     if (connectionRetry) {
-      flushTraceOutput(turn);
-      flushTraceRuntimeDelta(turn);
+      flushPendingDelta(turn);
       appendConnectionRetrySection(turn, record, connectionRetry);
       continue;
     }
     const failureConsumedByConnectionSection = resolveConnectionRetrySection(turn, record);
 
     if (isTraceDeltaPhase(record.phase)) {
-      flushTraceRuntimeDelta(turn);
-      const segmentKey = traceDeltaSegmentKey(record);
-      if (turn.pendingOutput && segmentKey && turn.pendingOutputSegmentKey && segmentKey !== turn.pendingOutputSegmentKey) {
-        flushTraceOutput(turn);
-      }
-      if (!turn.pendingOutputStartedAt) {
-        turn.pendingOutputStartedAt = record.timestamp;
-        turn.pendingOutputPosition = record.event.traceOrder?.sequence;
-      }
-      if (segmentKey) turn.pendingOutputSegmentKey = segmentKey;
-      turn.pendingOutput = appendTraceDelta(turn.pendingOutput, readableTraceDelta(traceDeltaValue(record.inner)));
+      appendPendingDelta(turn, {
+        channel: "output",
+        record,
+        segmentKey: traceDeltaSegmentKey(record),
+        chunk: readableTraceDelta(traceDeltaValue(record.inner)),
+        title: "Output",
+        kind: "output",
+      });
       continue;
     }
 
     if (isRuntimeDeltaRecord(record)) {
-      flushTraceOutput(turn);
-      appendTraceRuntimeDelta(turn, record);
+      const structured = structuredRuntimeDeltaTrace(record);
+      appendPendingDelta(turn, {
+        channel: "runtime",
+        record,
+        segmentKey: traceRuntimeDeltaSegmentKey(record),
+        chunk: structured.body,
+        title: tracePhaseTitle(record) || "Runtime update",
+        kind: traceRecordKind(record),
+        fields: structured.fields,
+      });
       continue;
     }
 
@@ -216,8 +221,7 @@ function buildAgentTraceTurnsUncached(events: ObservabilityEvent[]): AgentTraceT
     }
 
     if (record.phase === "turn_failed") {
-      flushTraceOutput(turn);
-      flushTraceRuntimeDelta(turn);
+      flushPendingDelta(turn);
       const error = normalizeTraceStreamText(readableTraceText(record.inner?.error));
       if (error && !failureConsumedByConnectionSection) {
         turn.sections.push({
@@ -232,8 +236,7 @@ function buildAgentTraceTurnsUncached(events: ObservabilityEvent[]): AgentTraceT
     }
 
     if (record.phase === "turn_cancelled") {
-      flushTraceOutput(turn);
-      flushTraceRuntimeDelta(turn);
+      flushPendingDelta(turn);
       const cancelled = normalizeTraceStreamText(readableTraceText(record.inner?.reason ?? record.inner?.error));
       if (cancelled) {
         turn.sections.push({
@@ -249,8 +252,7 @@ function buildAgentTraceTurnsUncached(events: ObservabilityEvent[]): AgentTraceT
 
     const section = cachedTraceRecordSection(record);
     if (section) {
-      flushTraceOutput(turn);
-      flushTraceRuntimeDelta(turn);
+      flushPendingDelta(turn);
       // ACP emits one tool_call plus repeated tool_call_update frames for a
       // single invocation. Coalesce them by call id so the timeline shows one
       // summarized card that accumulates arguments, output, and final status
@@ -268,10 +270,7 @@ function buildAgentTraceTurnsUncached(events: ObservabilityEvent[]): AgentTraceT
 
   const orderedTurns = Array.from(turns.values());
   if (!events.some((event) => event.traceOrder)) orderedTurns.sort((left, right) => left.startedAt - right.startedAt);
-  for (const turn of orderedTurns) {
-    flushTraceRuntimeDelta(turn);
-    flushTraceOutput(turn);
-  }
+  for (const turn of orderedTurns) flushPendingDelta(turn);
   return orderedTurns;
 }
 
@@ -284,14 +283,7 @@ function ensureTraceTurn(turns: Map<string, AgentTraceTurn>, key: string, timest
     updatedAt: timestamp,
     sections: [],
     toolCalls: new Map(),
-    pendingOutput: "",
-    pendingOutputStartedAt: 0,
-    pendingOutputSegmentKey: "",
-    pendingRuntimeDelta: "",
-    pendingRuntimeDeltaStartedAt: 0,
-    pendingRuntimeDeltaSegmentKey: "",
-    pendingRuntimeDeltaTitle: "",
-    pendingRuntimeDeltaKind: "runtime",
+    pending: null,
     connectionRetrySection: null,
     connectionRetryCount: 0,
   };
@@ -299,64 +291,54 @@ function ensureTraceTurn(turns: Map<string, AgentTraceTurn>, key: string, timest
   return turn;
 }
 
-function flushTraceOutput(turn: AgentTraceTurn): void {
-  const output = normalizeTraceStreamText(turn.pendingOutput);
-  if (output) {
-    turn.sections.push({
-      timestamp: turn.pendingOutputStartedAt || turn.updatedAt,
-      position: turn.pendingOutputPosition,
-      title: "Output",
-      body: output,
-      kind: "output",
-    });
-  }
-  turn.pendingOutput = "";
-  turn.pendingOutputStartedAt = 0;
-  turn.pendingOutputPosition = undefined;
-  turn.pendingOutputSegmentKey = "";
+function flushPendingDelta(turn: AgentTraceTurn): void {
+  const pending = turn.pending;
+  turn.pending = null;
+  if (!pending) return;
+  const body = normalizeTraceStreamText(pending.text);
+  if (!body) return;
+  turn.sections.push({
+    timestamp: pending.startedAt || turn.updatedAt,
+    position: pending.position,
+    title: pending.title,
+    body,
+    kind: pending.kind,
+    ...(pending.fields ? { fields: pending.fields } : {}),
+  });
 }
 
-function appendTraceRuntimeDelta(turn: AgentTraceTurn, record: TraceEventRecord): void {
-  const segmentKey = traceRuntimeDeltaSegmentKey(record);
-  if (
-    turn.pendingRuntimeDelta &&
-    segmentKey &&
-    turn.pendingRuntimeDeltaSegmentKey &&
-    segmentKey !== turn.pendingRuntimeDeltaSegmentKey
-  ) {
-    flushTraceRuntimeDelta(turn);
+function appendPendingDelta(turn: AgentTraceTurn, input: {
+  channel: "output" | "runtime";
+  record: TraceEventRecord;
+  segmentKey: string;
+  chunk: string;
+  title: string;
+  kind: AgentTraceTimelineItem["kind"];
+  fields?: AgentTraceTimelineField[];
+}): void {
+  const current = turn.pending;
+  if (current && (current.channel !== input.channel ||
+      (current.text && input.segmentKey && current.segmentKey && input.segmentKey !== current.segmentKey))) {
+    flushPendingDelta(turn);
   }
-  if (!turn.pendingRuntimeDeltaStartedAt) {
-    turn.pendingRuntimeDeltaStartedAt = record.timestamp;
-    turn.pendingRuntimeDeltaPosition = record.event.traceOrder?.sequence;
+  const active = turn.pending ?? {
+    channel: input.channel,
+    text: "",
+    startedAt: input.record.timestamp,
+    position: input.record.event.traceOrder?.sequence,
+    segmentKey: input.segmentKey,
+    title: input.title,
+    kind: input.kind,
+    fields: input.fields,
+  };
+  if (input.segmentKey) active.segmentKey = input.segmentKey;
+  if (input.channel === "runtime") {
+    active.title = input.title;
+    active.kind = input.kind;
+    active.fields = input.fields;
   }
-  if (segmentKey) turn.pendingRuntimeDeltaSegmentKey = segmentKey;
-  const structured = structuredRuntimeDeltaTrace(record);
-  turn.pendingRuntimeDeltaTitle = tracePhaseTitle(record);
-  turn.pendingRuntimeDeltaKind = traceRecordKind(record);
-  turn.pendingRuntimeDeltaFields = structured.fields;
-  turn.pendingRuntimeDelta = appendTraceDelta(turn.pendingRuntimeDelta, structured.body);
-}
-
-function flushTraceRuntimeDelta(turn: AgentTraceTurn): void {
-  const body = normalizeTraceStreamText(turn.pendingRuntimeDelta);
-  if (body) {
-    turn.sections.push({
-      timestamp: turn.pendingRuntimeDeltaStartedAt || turn.updatedAt,
-      position: turn.pendingRuntimeDeltaPosition,
-      title: turn.pendingRuntimeDeltaTitle || "Runtime update",
-      body,
-      kind: turn.pendingRuntimeDeltaKind,
-      fields: turn.pendingRuntimeDeltaFields,
-    });
-  }
-  turn.pendingRuntimeDelta = "";
-  turn.pendingRuntimeDeltaStartedAt = 0;
-  turn.pendingRuntimeDeltaPosition = undefined;
-  turn.pendingRuntimeDeltaSegmentKey = "";
-  turn.pendingRuntimeDeltaTitle = "";
-  turn.pendingRuntimeDeltaKind = "runtime";
-  turn.pendingRuntimeDeltaFields = undefined;
+  active.text = appendTraceDelta(active.text, input.chunk);
+  turn.pending = active;
 }
 
 function traceTurnKey(record: TraceEventRecord, currentUnkeyedTurn: string): string {
@@ -1047,15 +1029,24 @@ function readableTraceBlock(value: unknown): { text: string; format: "text" | "j
   }
 }
 
+const PHASE_TITLES: Record<string, string> = {
+  tool_call: "Tool call",
+  tool_call_started: "Tool call started",
+  tool_call_delta: "Tool call update",
+  tool_call_completed: "Tool call completed",
+  tool_result: "Tool result",
+};
+
+const TOOL_STATUS_TITLES: Record<string, string> = {
+  started: "Tool call started",
+  delta: "Tool call update",
+  completed: "Tool call completed",
+  failed: "Tool call failed",
+};
+
 function tracePhaseTitle(record: TraceEventRecord): string {
-  const phase = record.phase;
-  if (phase === "runtime_event") return runtimeTraceTitle(record.inner);
-  if (phase === "tool_call") return "Tool call";
-  if (phase === "tool_call_started") return "Tool call started";
-  if (phase === "tool_call_delta") return "Tool call update";
-  if (phase === "tool_call_completed") return "Tool call completed";
-  if (phase === "tool_result") return "Tool result";
-  return humanizeTracePhase(phase);
+  if (record.phase === "runtime_event") return runtimeTraceTitle(record.inner);
+  return PHASE_TITLES[record.phase] ?? humanizeTracePhase(record.phase);
 }
 
 function traceRecordKind(record: TraceEventRecord): AgentTraceTimelineItem["kind"] {
@@ -1069,20 +1060,13 @@ function traceRecordKind(record: TraceEventRecord): AgentTraceTimelineItem["kind
     if (category === "error" || status === "failed") return "error";
     return "runtime";
   }
-  if (isToolTracePhase(record.phase)) return "tool";
-  return "runtime";
+  return isToolTracePhase(record.phase) ? "tool" : "runtime";
 }
 
 function runtimeTraceTitle(inner: Record<string, unknown> | null): string {
   const category = stringTraceField(inner?.category);
   const status = stringTraceField(inner?.status);
-  if (category === "tool") {
-    if (status === "started") return "Tool call started";
-    if (status === "delta") return "Tool call update";
-    if (status === "completed") return "Tool call completed";
-    if (status === "failed") return "Tool call failed";
-    return "Tool call";
-  }
+  if (category === "tool") return TOOL_STATUS_TITLES[status] ?? "Tool call";
   if (category === "turn") {
     if (status === "completed") return "Runtime completed";
     if (status === "started") return "Runtime started";

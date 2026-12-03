@@ -12,9 +12,12 @@ const {
   editableMarkdownOf,
   isDeferrableImeDecorationTransaction,
   isIncompleteLiveTrigger,
+  isLiveBlockImeInputEvent,
+  isLiveBlockImeKeyEvent,
   mapMarkdownOffsetToPlain,
   mapPlainOffsetToMarkdown,
   proseMirrorPosOfMarkdownOffset,
+  shouldDeferLiveBlockCommit,
 } = require("./live-block-editor-helpers.ts");
 
 function editor() {
@@ -194,4 +197,26 @@ test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH 
     { action: "attach" },
     "attaches cleanly once the Y.Doc reflects the committed HTTP PATCH body",
   );
+});
+
+test("IME input/keydown/commit guards block uncommitted pinyin flushes across composing and post-compositionend settle", () => {
+  // Composition input signals (including when compositionstart fired before editor mount).
+  assert.equal(isLiveBlockImeInputEvent({ isComposing: true, inputType: "insertText" }), true);
+  assert.equal(isLiveBlockImeInputEvent({ isComposing: false, inputType: "insertCompositionText" }), true);
+  assert.equal(isLiveBlockImeInputEvent({ isComposing: false, inputType: "deleteCompositionText" }), true);
+  assert.equal(isLiveBlockImeInputEvent({ isComposing: false, inputType: "insertText" }), false);
+
+  // Keydown IME signals (isComposing, Process, and Safari/WebKit keyCode 229).
+  assert.equal(isLiveBlockImeKeyEvent({ isComposing: true, key: "Enter", keyCode: 13 }), true);
+  assert.equal(isLiveBlockImeKeyEvent({ isComposing: false, key: "Process", keyCode: 229 }), true);
+  assert.equal(isLiveBlockImeKeyEvent({ isComposing: false, key: "Process", keyCode: 0 }), true);
+  assert.equal(isLiveBlockImeKeyEvent({ isComposing: false, key: "Enter", keyCode: 229 }), true);
+  assert.equal(isLiveBlockImeKeyEvent({ isComposing: false, key: "Enter", keyCode: 13 }), false);
+
+  // Commit deferral stays active while composing, while ProseMirror reports view.composing,
+  // or during the post-compositionend settle window.
+  assert.equal(shouldDeferLiveBlockCommit({ composing: true, viewComposing: false, settling: false }), true);
+  assert.equal(shouldDeferLiveBlockCommit({ composing: false, viewComposing: true, settling: false }), true);
+  assert.equal(shouldDeferLiveBlockCommit({ composing: false, viewComposing: false, settling: true }), true);
+  assert.equal(shouldDeferLiveBlockCommit({ composing: false, viewComposing: false, settling: false }), false);
 });

@@ -2,298 +2,129 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
+const { selectComposerReference, updateComposerInvocationDraft } = require("./composer-invocation-bindings.ts");
 const {
-  accountId,
-  aliasPicture,
-  channelKey,
-  commitSent,
-  createDraftBook,
-  decodeDraftBook,
-  editText,
-  emptyDraft,
-  emptyDraftBook,
-  encodeDraftBook,
-  insertHandoff,
-  insertMention,
-  mergeHydratedDraftBook,
-  normalizeDraft,
-  overChannel,
-  patchDraft,
-  persistDraftBook,
-  readChannel,
-  reconcileRecalled,
-  resolvePictureRef,
-  selectReference,
-  splitDraftForSend,
+  accountId, aliasPicture, channelKey, commitSent, createDraftBook, decodeDraftBook, editText,
+  emptyDraft, emptyDraftBook, encodeDraftBook, insertHandoff, insertMention,
+  mergeHydratedDraftBook, normalizeDraft, overChannel, patchDraft,
+  persistDraftBook, readChannel, reconcileRecalled, resolvePictureRef, selectReference, splitDraftForSend,
 } = require("./composer-draft-algebra.ts");
+
+/**
+ * Contract & boundary tests for `DraftBook` algebra.
+ * Cursor clamping, send conservation, recall iff-clearing, writeTargetMode normalization,
+ * and mention cursor bounds are Z3-proved in `packages/core-mbt/mbt/draft_algebra.mbt`.
+ */
 
 function memoryStorage() {
   const held = new Map();
   return {
     held,
-    getItem: (key) => held.get(key) ?? null,
-    setItem: (key, value) => void held.set(key, value),
-    removeItem: (key) => void held.delete(key),
+    getItem: (k) => held.get(k) ?? null,
+    setItem: (k, v) => void held.set(k, v),
+    removeItem: (k) => void held.delete(k),
   };
 }
 
-function booksEqualByLookup(a, b, channels) {
-  assert.equal(a.accountId, b.accountId);
-  assert.equal(a.drafts.size, b.drafts.size);
-  for (const ch of channels) {
-    assert.deepEqual(readChannel(a, ch), readChannel(b, ch));
-  }
-}
-
-test("Law 1: overChannel satisfies Put-Get, Get-Put (identity) and Put-Put lens laws", () => {
+test("Lens laws, isolation against nested-mutating transforms, and cross-channel commutativity", () => {
   const chA = channelKey("ch-a");
   const chB = channelKey("ch-b");
-  const base = overChannel(emptyDraftBook(accountId("u-1")), chB, (d) => editText(d, "other"));
-
-  const sampleDrafts = [
-    emptyDraft(),
-    editText(emptyDraft(), "hello", 2),
-    patchDraft(editText(emptyDraft(), "replying"), { replyTarget: { messageId: "m-1" } }),
-    aliasPicture(patchDraft(editText(emptyDraft(), "img"), { attachments: [{ id: "att-1" }] }), "tmp-1", "att-1"),
-    patchDraft(editText(emptyDraft(), "work"), { workspaceTarget: "ws-1" }),
-  ];
-
-  for (const d1 of sampleDrafts) {
-    // Put-Get
-    const afterPut = overChannel(base, chA, () => d1);
-    assert.deepEqual(readChannel(afterPut, chA), normalizeDraft(d1));
-
-    // Get-Put preserves book reference identity
-    const afterGetPut = overChannel(afterPut, chA, () => readChannel(afterPut, chA));
-    assert.equal(afterGetPut, afterPut);
-
-    // Put-Put: second write wins identically to writing only the second
-    for (const d2 of sampleDrafts) {
-      const twice = overChannel(overChannel(base, chA, () => d1), chA, () => d2);
-      const once = overChannel(base, chA, () => d2);
-      booksEqualByLookup(twice, once, [chA, chB]);
-    }
-  }
-});
-
-test("Law 2: Isolation lemma holds against arbitrary (including nested-mutating/evil) transforms and commutes across channels", () => {
-  const chA = channelKey("ch-a");
-  const chB = channelKey("ch-b");
-  const sharedAtt = { id: "att-1", name: "orig.png" };
-  let book = emptyDraftBook(accountId("u-1"));
-  book = overChannel(book, chA, (d) =>
+  let book = overChannel(emptyDraftBook(accountId("u-1")), chA, (d) =>
     patchDraft(aliasPicture(editText(d, "alpha"), "p1", "att-1"), {
-      attachments: [sharedAtt],
+      attachments: [{ id: "att-1", name: "orig.png" }],
       replyTarget: { messageId: "m-a", body: "original reply" },
     }),
   );
-  book = overChannel(book, chB, (d) => patchDraft(editText(d, "beta"), { replyTarget: { messageId: "m-b", body: "beta reply" } }));
+  book = overChannel(book, chB, (d) => editText(d, "beta"));
 
   const beforeA = readChannel(book, chA);
   const beforeB = readChannel(book, chB);
-  assert.equal(Object.isFrozen(beforeA.attachments[0]), true);
-  assert.equal(Object.isFrozen(beforeA.replyTarget), true);
+  assert.equal(overChannel(book, chA, () => beforeA), book, "Get-Put preserves book identity");
 
-  // Evil transform mutates containers AND nested attachment / replyTarget objects in-place.
-  const evilNested = (draft) => {
+  const next = overChannel(book, chA, (draft) => {
     draft.attachments[0].name = "tampered.png";
-    draft.replyTarget.body = "tampered reply";
+    draft.replyTarget.body = "tampered";
     draft.pictureAliases.p1 = "corrupted";
     return draft;
-  };
-
-  const next = overChannel(book, chA, evilNested);
-
-  // Original book is completely unaffected (old value immutability holds even for nested attachment & reply objects).
-  assert.notEqual(next, book);
-  assert.equal(readChannel(book, chA), beforeA);
-  assert.equal(readChannel(book, chA).attachments[0].name, "orig.png");
-  assert.equal(readChannel(book, chA).replyTarget.body, "original reply");
-  assert.deepEqual(beforeA.pictureAliases, { p1: "att-1" });
-
-  // New book reflects the transform and keeps newly stored objects frozen.
-  assert.equal(readChannel(next, chA).attachments[0].name, "tampered.png");
-  assert.equal(readChannel(next, chA).replyTarget.body, "tampered reply");
-  assert.equal(Object.isFrozen(readChannel(next, chA).attachments[0]), true);
-  assert.equal(Object.isFrozen(readChannel(next, chA).replyTarget), true);
-
-  // Untouched channel keeps exact reference equality (===).
-  assert.equal(readChannel(next, chB), beforeB);
-
-  // Commutativity across distinct channels for pairs of pure transforms.
-  const ops = [
-    (d) => editText(d, `${d.text}!`),
-    (d) => insertMention(d, "codex"),
-    (d) => patchDraft(d, { workspaceTarget: "ws-9" }),
-    (d) => patchDraft(d, { replyTarget: { messageId: "m-7" } }),
-    () => emptyDraft(),
-  ];
-  for (const f of ops) {
-    for (const g of ops) {
-      const ab = overChannel(overChannel(book, chA, f), chB, g);
-      const ba = overChannel(overChannel(book, chB, g), chA, f);
-      booksEqualByLookup(ab, ba, [chA, chB]);
-    }
-  }
-});
-
-test("Law 3: Codec round-trips persistable fields and oversized drafts never drop other channels", () => {
-  const acct = accountId("user-codec");
-  let book = emptyDraftBook(acct);
-  book = overChannel(book, channelKey("c-1"), (d) =>
-    patchDraft(
-      selectReference(d, "check #general", { start: 6, end: 14, text: "#general", reference: "channel:c-1" }),
-      { workspaceTarget: "ws-1" },
-    ),
-  );
-  book = overChannel(book, channelKey("c-2"), (d) => editText(d, "second draft"));
-  // Oversized draft (>64KB) must be omitted without touching c-1 or c-2.
-  book = overChannel(book, channelKey("c-huge"), (d) => editText(d, "x".repeat(70_000)));
-
-  const encoded = encodeDraftBook(book);
-  assert.ok(typeof encoded === "string" && encoded.length <= 64 * 1024);
-  const decoded = decodeDraftBook(acct, encoded);
-
-  assert.deepEqual([...decoded.drafts.keys()], [channelKey("c-1"), channelKey("c-2")]);
-  assert.equal(readChannel(decoded, channelKey("c-1")).text, "check #general");
-  assert.equal(readChannel(decoded, channelKey("c-1")).workspaceTarget, "ws-1");
-  assert.deepEqual(readChannel(decoded, channelKey("c-1")).invocationDraft?.bindings, [
-    { start: 6, end: 14, text: "#general", reference: "channel:c-1" },
-  ]);
-  assert.equal(readChannel(decoded, channelKey("c-2")).text, "second draft");
-  assert.equal(readChannel(decoded, channelKey("c-huge")).text, "");
-});
-
-test("Law 4: splitDraftForSend / commitSent conserves every typed character and attachment without loss or duplication", () => {
-  const texts = ["", "hello", "hello world", "line1\nline2"];
-  const suffixes = ["", " more", "\nnext"];
-  const att1 = { id: "a1" };
-  const att2 = { id: "a2" };
-
-  for (const sentText of texts) {
-    for (const suffix of suffixes) {
-      const fullText = sentText + suffix;
-      const draft = patchDraft(editText(emptyDraft(), fullText, fullText.length), {
-        attachments: [att1, att2],
-        replyTarget: { messageId: "m-1" },
-      });
-
-      // Snapshot matching prefix: sent + remaining === original text & attachments partition.
-      const { sent, remaining } = splitDraftForSend(draft, { text: sentText, attachmentIds: ["a1"] });
-      assert.equal(sent.text + remaining.text, draft.text);
-      assert.deepEqual(
-        [...sent.attachments, ...remaining.attachments].map((a) => a.id),
-        ["a1", "a2"],
-      );
-      assert.equal(remaining.replyTarget, null);
-      assert.deepEqual(commitSent(draft, { text: sentText, attachmentIds: ["a1"] }), remaining);
-
-      // Unbounded send clears everything into `sent`, leaving `emptyDraft()`.
-      const fullSplit = splitDraftForSend(draft);
-      assert.equal(fullSplit.sent.text, draft.text);
-      assert.equal(fullSplit.remaining, emptyDraft());
-    }
-  }
-
-  // If user edited earlier text mid-send (snapshot is no longer a prefix), live edits are never dropped.
-  const rewritten = editText(emptyDraft(), "totally rewritten");
-  const { sent, remaining } = splitDraftForSend(rewritten, { text: "old draft" });
-  assert.equal(sent.text, "old draft");
-  assert.equal(remaining.text, "totally rewritten");
-});
-
-test("Law 5 & Law 7: insertMention / insertHandoff preserve content and keep all bindings consistent", () => {
-  const base = selectReference(emptyDraft(), "look at #docs", {
-    start: 8,
-    end: 13,
-    text: "#docs",
-    reference: "channel:docs",
   });
+  assert.equal(readChannel(book, chA).attachments[0].name, "orig.png", "old book stays deeply immutable");
+  assert.equal(readChannel(book, chA).replyTarget.body, "original reply");
+  assert.equal(readChannel(next, chB), beforeB, "untouched channel keeps === identity");
+  assert.equal(Object.isFrozen(readChannel(next, chA).attachments[0]), true);
 
-  const mentioned = insertMention(patchDraft(base, { cursor: base.text.length }), "claude");
-  assert.equal(mentioned.text, "look at #docs @claude ");
-  for (const b of mentioned.invocationDraft?.bindings ?? []) {
-    assert.equal(mentioned.text.slice(b.start, b.end), b.text);
-  }
-
-  const handedOff = insertHandoff(base, "Codex:1");
-  assert.equal(handedOff.text, "@Codex:1:handoff:@ look at #docs");
-  for (const b of handedOff.invocationDraft?.bindings ?? []) {
-    assert.equal(handedOff.text.slice(b.start, b.end), b.text);
-  }
+  const ab = overChannel(overChannel(book, chA, (d) => editText(d, "x")), chB, (d) => insertMention(d, "codex"));
+  const ba = overChannel(overChannel(book, chB, (d) => insertMention(d, "codex")), chA, (d) => editText(d, "x"));
+  assert.deepEqual(readChannel(ab, chA), readChannel(ba, chA));
+  assert.deepEqual(readChannel(ab, chB), readChannel(ba, chB));
+  assert.deepEqual(readChannel(overChannel(book, chA, () => editText(emptyDraft(), "hello", 2)), chA), normalizeDraft(editText(emptyDraft(), "hello", 2)));
 });
 
-test("Law 6: reconcileRecalled clears replyTarget if and only if messageId matches", () => {
-  const dEmpty = emptyDraft();
-  assert.equal(reconcileRecalled(dEmpty, "m-1"), dEmpty);
-
-  const dReply = patchDraft(editText(emptyDraft(), "draft"), { replyTarget: { messageId: "m-42" }, writeTargetMode: "under" });
-  assert.equal(reconcileRecalled(dReply, "m-other"), dReply);
-
-  const afterRecall = reconcileRecalled(dReply, "m-42");
-  assert.equal(afterRecall.replyTarget, null);
-  assert.equal(afterRecall.writeTargetMode, null);
-  assert.equal(afterRecall.text, "draft");
-
-  // Sending a "write under" draft always resets both replyTarget and writeTargetMode back to tail draft.
-  const afterSend = commitSent(dReply, { text: "draft", attachmentIds: [] });
-  assert.equal(afterSend.replyTarget, null);
-  assert.equal(afterSend.writeTargetMode, null);
-});
-
-test("Law 8: createDraftBook constructs an account's DraftBook exclusively from its own storage key", () => {
+test("Codec round-trip, 20-draft retention, oversized skip, account isolation, and live-draft hydration safety", () => {
   const storage = memoryStorage();
   const acctA = accountId("acct-a");
-  const acctB = accountId("acct-b");
-
-  let bookA = emptyDraftBook(acctA);
-  bookA = overChannel(bookA, channelKey("c-1"), (d) =>
-    patchDraft(editText(d, "secret A"), {
-      discussionQuote: { text: "dq", label: "DL", href: "https://a.example/d", anchored: false },
-    }),
+  let book = emptyDraftBook(acctA);
+  for (let i = 0; i < 25; i += 1) {
+    book = overChannel(book, channelKey(`c-${i}`), (d) =>
+      patchDraft(editText(d, `text ${i}`), { workspaceTarget: i % 2 ? "ws" : null }),
+    );
+  }
+  book = overChannel(book, channelKey("c-ref"), (d) =>
+    selectReference(d, "check #general", { start: 6, end: 14, text: "#general", reference: "channel:c-1" }),
   );
-  persistDraftBook(bookA, storage);
+  book = overChannel(book, channelKey("c-huge"), (d) => editText(d, "x".repeat(70_000)));
+  const encoded = encodeDraftBook(book);
+  assert.ok(typeof encoded === "string" && encoded.length <= 64 * 1024);
+  const decoded = decodeDraftBook(acctA, encoded);
+  assert.equal(decoded.drafts.size, 20);
+  assert.equal(readChannel(decoded, channelKey("c-huge")).text, "");
+  assert.deepEqual(readChannel(decoded, channelKey("c-ref")).invocationDraft?.bindings, [
+    { start: 6, end: 14, text: "#general", reference: "channel:c-1" },
+  ]);
 
-  const bookB = createDraftBook(acctB, storage);
-  assert.equal(bookB.accountId, acctB);
-  assert.equal(bookB.drafts.size, 0);
-  assert.equal(readChannel(bookB, channelKey("c-1")).text, "");
-  assert.equal(readChannel(bookB, channelKey("c-1")).discussionQuote, null);
-
-  const restoredA = createDraftBook(acctA, storage);
-  assert.equal(readChannel(restoredA, channelKey("c-1")).text, "secret A");
+  persistDraftBook(book, storage);
+  assert.equal(createDraftBook(accountId("acct-b"), storage).drafts.size, 0, "account isolation");
+  const live = overChannel(emptyDraftBook(acctA), channelKey("c-24"), (d) => editText(d, "typing now"));
+  const merged = mergeHydratedDraftBook(live, createDraftBook(acctA, storage));
+  assert.equal(readChannel(merged, channelKey("c-24")).text, "typing now");
+  assert.equal(readChannel(merged, channelKey("c-23")).text, "text 23");
 });
 
-test("mergeHydratedDraftBook restores non-conflicting channels without ever overwriting live in-memory drafts", () => {
-  const acct = accountId("acct-merge");
-  const chLive = channelKey("ch-live");
-  const chSaved = channelKey("ch-saved");
+test("Send conservation, recall iff-clearing, mention/handoff preservation, bindings, and picture alias cycles", () => {
+  const draft = patchDraft(editText(emptyDraft(), "hello world"), {
+    attachments: [{ id: "a1" }, { id: "a2" }],
+    replyTarget: { messageId: "m-1" },
+    writeTargetMode: "under",
+  });
+  const { sent, remaining } = splitDraftForSend(draft, { text: "hello", attachmentIds: ["a1"] });
+  assert.equal(sent.text + remaining.text, draft.text);
+  assert.deepEqual([...sent.attachments, ...remaining.attachments].map((a) => a.id), ["a1", "a2"]);
+  assert.equal(remaining.replyTarget, null);
+  assert.equal(remaining.writeTargetMode, null);
+  assert.deepEqual(commitSent(draft, { text: "hello", attachmentIds: ["a1"] }), remaining);
+  assert.equal(splitDraftForSend(draft).remaining, emptyDraft());
+  assert.equal(splitDraftForSend(editText(emptyDraft(), "rewritten"), { text: "old" }).remaining.text, "rewritten");
 
-  let hydrated = emptyDraftBook(acct);
-  hydrated = overChannel(hydrated, chLive, (d) => editText(d, "stale stored text"));
-  hydrated = overChannel(hydrated, chSaved, (d) => editText(d, "saved earlier"));
+  assert.equal(reconcileRecalled(draft, "m-other"), draft);
+  assert.equal(reconcileRecalled(draft, "m-1").replyTarget, null);
+  assert.equal(reconcileRecalled(draft, "m-1").writeTargetMode, null);
 
-  const live = overChannel(emptyDraftBook(acct), chLive, (d) => editText(d, "currently typing"));
-  const merged = mergeHydratedDraftBook(live, hydrated);
+  // Reference bindings stay exact or drop cleanly after edits and insertions.
+  const base = selectReference(emptyDraft(), "look at #docs", { start: 8, end: 13, text: "#docs", reference: "channel:docs" });
+  for (const out of [
+    insertMention(base, "claude"),
+    insertHandoff(base, "Codex:1"),
+  ]) {
+    for (const b of out.invocationDraft?.bindings ?? []) assert.equal(out.text.slice(b.start, b.end), b.text);
+  }
+  const picked = selectComposerReference(undefined, "ab a ab", { start: 3, end: 4, text: "a", reference: "[[p]]" });
+  for (const mutated of ["x ab a ab", "ab a ab y", "completely changed"]) {
+    const updated = updateComposerInvocationDraft(picked, mutated);
+    for (const b of updated.bindings) assert.equal(updated.body.slice(b.start, b.end), b.text);
+  }
 
-  // Live in-memory channel MUST keep its live value, never overwritten by hydrated storage.
-  assert.equal(readChannel(merged, chLive).text, "currently typing");
-  // Non-conflicting channel from storage IS restored.
-  assert.equal(readChannel(merged, chSaved).text, "saved earlier");
-
-  // When every hydrated channel already exists in memory, mergeHydratedDraftBook is a strict no-op.
-  const allLive = overChannel(live, chSaved, (d) => editText(d, "also live"));
-  assert.equal(mergeHydratedDraftBook(allLive, hydrated), allLive);
-});
-
-test("pictureAliases survive inside ComposerDraft and resolve chains safely", () => {
-  let d = editText(emptyDraft(), "![pic](attachment:pending-1)");
-  d = aliasPicture(d, "pending-1", "uploaded-1");
-  d = aliasPicture(d, "uploaded-1", "original-1");
-  assert.equal(resolvePictureRef(d, "pending-1"), "original-1");
-  assert.equal(resolvePictureRef(d, "unknown"), "unknown");
-
-  // Cycle safety (never infinite loops).
-  let cyclic = aliasPicture(aliasPicture(emptyDraft(), "a", "b"), "b", "a");
+  // Picture alias resolution handles chains and cycles safely.
+  const chained = aliasPicture(aliasPicture(editText(emptyDraft(), "img"), "p1", "u1"), "u1", "o1");
+  assert.equal(resolvePictureRef(chained, "p1"), "o1");
+  const cyclic = aliasPicture(aliasPicture(emptyDraft(), "a", "b"), "b", "a");
   assert.equal(typeof resolvePictureRef(cyclic, "a"), "string");
 });

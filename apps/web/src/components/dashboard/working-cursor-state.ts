@@ -1,6 +1,11 @@
 import {
   attentionIsPresenceAlive,
   attentionShouldKeepChannelPresence,
+  cursorClampAnchorX,
+  cursorInkSpanBounds,
+  cursorIsOffscreenNotable,
+  cursorOffscreenPriority,
+  cursorViewportBucket,
 } from "@xmatrix/core-mbt";
 import {
   filterRecords,
@@ -267,12 +272,8 @@ export function collaborativeInkRange(previousBody: string | undefined, currentB
     if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
   }
 
-  const start = prefix >= 4 ? prefix : 0;
-  const end = suffix >= 4 && currentBody.length - suffix >= start
-    ? currentBody.length - suffix
-    : currentBody.length;
   // If an in-place edit only deleted characters (empty span), place the caret at `start`.
-  return { start, end };
+  return cursorInkSpanBounds(currentBody.length, prefix, suffix);
 }
 
 /**
@@ -430,10 +431,7 @@ export interface RecentOffscreenUpdate {
 
 /** True when a presence record represents an update/work worth surfacing at the viewport edge. */
 export function isOffscreenNotablePresence(record: WorkingPresenceRecord): boolean {
-  if (!isActiveWorkingPresenceVerb(record.verb)) return false;
-  // Passive human reading is not an off-viewport update; editing/writing/working is.
-  if (record.actor.kind === "user" && record.verb === "reading") return false;
-  return true;
+  return cursorIsOffscreenNotable(record.verb, record.actor.kind === "user");
 }
 
 export interface OffscreenCursorLayoutItem {
@@ -473,8 +471,7 @@ export function layoutOffscreenCursorOffsets(
 
   const entries = items.map((item, priority) => {
     const width = Math.max(0, item.width);
-    const maxX = Math.max(0, availableWidth - width);
-    const desiredX = Number.isFinite(item.anchorX) ? Math.max(0, Math.min(maxX, item.anchorX)) : 0;
+    const desiredX = cursorClampAnchorX(item.anchorX, width, availableWidth);
     return { key: item.key, width, desiredX, priority, x: desiredX };
   });
 
@@ -507,11 +504,7 @@ export function layoutOffscreenCursorOffsets(
 }
 
 function offscreenActorPriority(item: { waitingOnViewer: boolean; verb?: string; active: boolean }): number {
-  if (item.waitingOnViewer) return 5;
-  if (item.verb === "editing" || item.verb === "writing") return 4;
-  if (item.verb === "tool" || item.verb === "thinking") return 3;
-  if (item.active) return 2;
-  return 1;
+  return cursorOffscreenPriority(item.waitingOnViewer, item.verb, item.active);
 }
 
 /**
@@ -647,15 +640,16 @@ export function partitionWorkingCursorsByViewport(
       inView.push(record);
       continue;
     }
-    if (bounds.bottom < viewportTop) {
+    const bucket = cursorViewportBucket(bounds.top, bounds.bottom, viewportTop, viewportBottom);
+    if (bucket === "above") {
       above.push(record);
       if (record.blockId) aboveBlocks.add(record.blockId);
-    } else if (bounds.top > viewportBottom) {
+    } else if (bucket === "below") {
       below.push(record);
       if (record.blockId) belowBlocks.add(record.blockId);
     } else {
       inView.push(record);
-      if (record.blockId && bounds.top < viewportTop - 2 && bounds.bottom > viewportTop + 4) {
+      if (bucket === "in_view_top_clipped" && record.blockId) {
         topClippedBlocks.add(record.blockId);
       }
     }

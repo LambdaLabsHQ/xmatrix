@@ -322,6 +322,7 @@ export class ChannelLiveOutput {
   private readonly agentStreams = new Map<string, AgentAttentionStreamHandle>();
   private scopedExtraRecipients: readonly string[] | undefined;
   private scopedEmittedCount = 0;
+  private scopedPushAt = 0;
   private dropped = { wrongChannel: 0, invalid: 0 };
   private dropsReportedAt = 0;
 
@@ -523,7 +524,7 @@ export class ChannelLiveOutput {
         this.scopedEmittedCount += 1;
         if (event.container.kind !== "channel") return;
         const recipients = this.mergeRecipients(
-          this.watches.watchers(event.container.id, event.record.since),
+          this.watches.watchers(event.container.id, this.scopedPushAt || Date.now()),
           this.scopedExtraRecipients,
         );
         if (recipients.length > 0) {
@@ -538,8 +539,10 @@ export class ChannelLiveOutput {
     }
     const prevExtra = this.scopedExtraRecipients;
     const prevCount = this.scopedEmittedCount;
+    const prevAt = this.scopedPushAt;
     this.scopedExtraRecipients = extraRecipients;
     this.scopedEmittedCount = 0;
+    this.scopedPushAt = input.at;
     let emitted = false;
     try {
       stream.push(input);
@@ -547,6 +550,7 @@ export class ChannelLiveOutput {
     } finally {
       this.scopedExtraRecipients = prevExtra;
       this.scopedEmittedCount = prevCount;
+      this.scopedPushAt = prevAt;
     }
     const current = stream.current();
     if (current === null) this.agentStreams.delete(instanceId);
@@ -630,6 +634,11 @@ export class ChannelLiveOutput {
       containerId: locus.container.id,
       ...(locus.blockId ? { blockId: locus.blockId } : {}),
     };
+  }
+
+  /** Returns the current attention verb for an Agent Instance, if any. */
+  agentAttentionVerb(instanceId: string): WorkingPresenceRecord["verb"] | undefined {
+    return this.agentStreams.get(instanceId)?.current()?.verb;
   }
 
   /**

@@ -58,11 +58,19 @@ export function parseAgentChannelLiveDelivery(value: unknown): AgentChannelLiveD
           .map((id) => id.trim().slice(0, 200)),
       )).slice(0, 64)
     : undefined;
+  const attentionTargetInstanceIds = Array.isArray(input.attentionTargetInstanceIds)
+    ? Array.from(new Set(
+        input.attentionTargetInstanceIds
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          .map((id) => id.trim().slice(0, 200)),
+      )).slice(0, 64)
+    : undefined;
   return {
     ...core,
     ...(plainObject(input.replyTo) ? { replyTo: plainObject(input.replyTo)! } : {}),
     ...(Array.isArray(input.appMentions) ? { appMentions: input.appMentions } : {}),
     ...(wakeSubscriberInstanceIds !== undefined ? { wakeSubscriberInstanceIds } : {}),
+    ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),
     ...(input.wakeAllLiveAgents === true ? { wakeAllLiveAgents: true } : {}),
     ...(input.wakeOnlyTargetedSubscribers === true ? { wakeOnlyTargetedSubscribers: true } : {}),
     ...(input.reportLiveDeliveryInventory === true ? { reportLiveDeliveryInventory: true } : {}),

@@ -28,7 +28,7 @@ for (const terminal of ["refused", "unanswered"]) {
     for (const email of ["alice@example.com", "bob@example.com", undefined]) {
       await t.test(email ?? "no session", async (t) => {
         signInService(t, { attempts: terminal === "refused" ? [503, 400] : [503, 503, 503], email });
-        const result = verifyBetterAuthOtpWithRetry(" Alice@Example.com ", "123456");
+        const result = verifyBetterAuthOtpWithRetry(" Alice@Example.com ", "123456", [0, 0, 0]);
         if (email === "alice@example.com") assert.equal(await result, "signed_in");
         else await assert.rejects(result, terminal === "refused"
           ? (error) => error.code === "INVALID_OTP" : isTransientAuthSessionError);
@@ -39,13 +39,13 @@ for (const terminal of ["refused", "unanswered"]) {
 
 test("a refused first attempt is not recovered by an existing session", async (t) => {
   const requests = signInService(t, { attempts: [400], email: "alice@example.com" });
-  await assert.rejects(verifyBetterAuthOtpWithRetry("alice@example.com", "123456"),
+  await assert.rejects(verifyBetterAuthOtpWithRetry("alice@example.com", "123456", [0, 0, 0]),
     (error) => error.code === "INVALID_OTP");
   assert.equal(requests.some((path) => path.endsWith("/get-session")), false);
 });
 
 test("unavailable session evidence preserves the verification refusal", async (t) => {
   signInService(t, { attempts: [503, 400], sessionStatus: 503 });
-  await assert.rejects(verifyBetterAuthOtpWithRetry("alice@example.com", "123456"),
+  await assert.rejects(verifyBetterAuthOtpWithRetry("alice@example.com", "123456", [0, 0, 0]),
     (error) => error.code === "INVALID_OTP");
 });
