@@ -1,11 +1,10 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-
-const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const { EditorState } = require("prosemirror-state");
 const Y = require("yjs");
 const { setMeta, yCursorPluginKey, ySyncPlugin, ySyncPluginKey } = require("y-prosemirror");
+const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const { applyLiveBlockTransaction } = require("./live-block-editor-helpers.ts");
 
 function editor() {
