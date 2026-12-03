@@ -1,0 +1,443 @@
+import {
+  collaboratorFactsFromPresence,
+  diffCollaboratorDeclarations,
+  parseCollaboratorDeclaration,
+  type AutoLaunchTags,
+  type ChannelMemberPresence,
+  type CollaboratorFact,
+  type CollaboratorMachineInfo,
+  type CollaboratorReconcileActionResult,
+  type CollaboratorReconcileResponse,
+} from "@xmatrix/protocol";
+import { launchHandoffSuccessor } from "./handoff-successor";
+import { listOwnerMachineDaemons, machineRepository } from "./machines";
+import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
+import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
+import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
+import { dispatchProductMessageAppend } from "./product-message-append";
+import { dispatchRegistrationInput } from "./registration-launch-dispatch";
+import { getChannel } from "./spaces";
+import type { Env } from "./types";
+
+const MAX_DECLARATION_CHARS = 16_000;
+
+export interface ChannelCollaboratorReconcilePort {
+  readCurrentFacts(): Promise<{ canWrite: boolean; facts: readonly CollaboratorFact[] }>;
+  spawn(spec: CollaboratorFact, index: number): Promise<CollaboratorReconcileActionResult>;
+  switchControl(input: {
+    target: string;
+    kind: "model" | "effort";
+    value: string;
+  }): Promise<CollaboratorReconcileActionResult>;
+  setGoal(input: {
+    target: string;
+    goal: string | null;
+  }): Promise<CollaboratorReconcileActionResult>;
+  handoff(input: {
+    target: string;
+    ordinal: number;
+    to: CollaboratorFact;
+  }): Promise<CollaboratorReconcileActionResult>;
+  stop(input: {
+    target: string;
+    ordinal: number;
+    instanceId?: string;
+  }): Promise<CollaboratorReconcileActionResult>;
+}
+
+export interface ReconcileChannelCollaboratorsResult {
+  readonly status: 200 | 400 | 403;
+  readonly body: CollaboratorReconcileResponse & { readonly error?: string; readonly code?: string };
+}
+
+/**
+ * Pure-functional reconciler for a Channel's single Collaborator Declaration
+ * Block (`Runtime = f(Doc)`).
+ *
+ * Parses `declaration`, computes `diff(currentRuntimeFacts, nextFacts)`, and
+ * applies atomic `stop` / `handoff` / `reconfigure` / `spawn` actions without
+ * emitting imperative chat commands. Fails closed on syntax or slot errors.
+ */
+export async function reconcileChannelCollaborators(input: {
+  declaration: string;
+  port: ChannelCollaboratorReconcilePort;
+}): Promise<ReconcileChannelCollaboratorsResult> {
+  if (input.declaration.length > MAX_DECLARATION_CHARS) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        applied: [],
+        error: `Collaborator declaration exceeds ${MAX_DECLARATION_CHARS} characters`,
+      },
+    };
+  }
+
+  const parsed = parseCollaboratorDeclaration(input.declaration);
+  if (parsed.errors.length > 0) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        applied: [],
+        errors: parsed.errors,
+        error: parsed.errors[0]!.message,
+      },
+    };
+  }
+
+  const current = await input.port.readCurrentFacts();
+  if (!current.canWrite) {
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        applied: [],
+        error: "Write permission is required to edit channel collaborators",
+        code: "channel_write_forbidden",
+      },
+    };
+  }
+
+  const diff = diffCollaboratorDeclarations(current.facts, parsed.facts);
+  if (diff.errors.length > 0) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        applied: [],
+        errors: diff.errors,
+        error: diff.errors[0]!.message,
+      },
+    };
+  }
+
+  if (diff.actions.length === 0) {
+    return {
+      status: 200,
+      body: { ok: true, applied: [] },
+    };
+  }
+
+  const applied: CollaboratorReconcileActionResult[] = [];
+  let spawnIndex = 0;
+
+  for (const action of diff.actions) {
+    switch (action.kind) {
+      case "stop":
+        applied.push(await input.port.stop({
+          target: action.target,
+          ordinal: action.ordinal,
+          ...(action.instanceId ? { instanceId: action.instanceId } : {}),
+        }));
+        break;
+      case "handoff":
+        applied.push(await input.port.handoff({
+          target: action.target,
+          ordinal: action.ordinal,
+          to: action.to,
+        }));
+        break;
+      case "reconfigure": {
+        if (action.model) {
+          applied.push(await input.port.switchControl({
+            target: action.target,
+            kind: "model",
+            value: action.model,
+          }));
+        }
+        if (action.effort) {
+          applied.push(await input.port.switchControl({
+            target: action.target,
+            kind: "effort",
+            value: action.effort,
+          }));
+        }
+        if (action.goal !== undefined) {
+          applied.push(await input.port.setGoal({
+            target: action.target,
+            goal: action.goal,
+          }));
+        }
+        break;
+      }
+      case "spawn":
+        applied.push(await input.port.spawn(action.spec, spawnIndex));
+        spawnIndex += 1;
+        break;
+    }
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: applied.every((item) => item.status !== "error"),
+      applied,
+    },
+  };
+}
+
+function launchTagsFromFact(spec: CollaboratorFact): AutoLaunchTags {
+  const tags: AutoLaunchTags = {};
+  if (spec.agent && spec.agent.toLowerCase() !== "auto") {
+    tags.harness = spec.agent;
+  }
+  if (spec.machine) tags.machine = spec.machine;
+  if (spec.model) tags.model = spec.model;
+  if (spec.effort) tags.effort = spec.effort;
+  if (spec.repo) tags.repo = spec.repo;
+  if (spec.pwd) tags.pwd = spec.pwd;
+  return tags;
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message.trim() ? error.message.trim() : fallback;
+}
+
+/** Hub Authority adapter wiring pure collaborator diffs to existing Runtime primitives. */
+export function createChannelCollaboratorReconcilePort(input: {
+  env: Env;
+  channelId: string;
+  actorUserId: string;
+  requestId: string;
+}): ChannelCollaboratorReconcilePort {
+  const { env, channelId, actorUserId, requestId } = input;
+  const sourceMessageId = `collaborators-reconcile:${requestId}`.slice(0, 180);
+  const principal = { kind: "user" as const, id: actorUserId };
+
+  return {
+    async readCurrentFacts() {
+      const [{ channel }, daemons] = await Promise.all([
+        getChannel(env, { channelId, principal, includeQuota: false, purpose: "collaborators.reconcile" }),
+        listOwnerMachineDaemons(machineRepository(env), actorUserId).catch(() => []),
+      ]);
+      const record = channel as Record<string, unknown>;
+      const canWrite = record.canWrite !== false;
+      const memberPresence = record.memberPresence as Record<string, ChannelMemberPresence> | undefined;
+      const machines: CollaboratorMachineInfo[] = Array.isArray(daemons)
+        ? (daemons as Array<Record<string, unknown>>).map((daemon) => ({
+            machineId: typeof daemon.machineId === "string" ? daemon.machineId : undefined,
+            displayName: typeof daemon.displayName === "string" ? daemon.displayName : undefined,
+            name: typeof daemon.hostname === "string" ? daemon.hostname : undefined,
+          }))
+        : [];
+      return {
+        canWrite,
+        facts: collaboratorFactsFromPresence(memberPresence, machines),
+      };
+    },
+
+    async spawn(spec, index) {
+      const target = `@${spec.agent}`;
+      try {
+        const tags = launchTagsFromFact(spec);
+        const body = spec.goal
+          ? `/goal ${spec.goal}`
+          : "Joined Channel via Collaborator Declaration Block. Read Channel context and stand by or assist as needed.";
+        const launched = await dispatchRegistrationInput({
+          env,
+          channelId,
+          actorUserId,
+          commandId: `collab-spawn:${requestId}:${index}`.slice(0, 200),
+          body,
+          tags,
+        });
+        return {
+          kind: "spawn",
+          target,
+          status: "queued",
+          instanceId: launched.instanceId,
+          detail: launched.agentName,
+        };
+      } catch (error) {
+        return {
+          kind: "spawn",
+          target,
+          status: "error",
+          detail: errorMessage(error, `Could not launch ${target}`),
+        };
+      }
+    },
+
+    async switchControl({ target, kind, value }) {
+      try {
+        const controlPort = createProductAgentControlAuthorityPort({
+          env,
+          actorUserId,
+          sourceMessageId: `${sourceMessageId}:${kind}:${target}`.slice(0, 200),
+        });
+        const outcome = await controlPort.switchControl({ channelId, target, kind, value });
+        if (outcome.status === "switched") {
+          return {
+            kind: "reconfigure",
+            target,
+            status: outcome.nextTurn || outcome.onWake ? "queued" : "applied",
+            ...(outcome.instanceId ? { instanceId: outcome.instanceId } : {}),
+            detail: outcome.summary || `${kind} -> ${outcome.selected}`,
+          };
+        }
+        return {
+          kind: "reconfigure",
+          target,
+          status: "error",
+          detail: outcome.status === "error"
+            ? outcome.message
+            : outcome.status === "no_instance"
+              ? `No live instance @${target} found`
+              : `Could not set ${kind} to ${value}`,
+        };
+      } catch (error) {
+        return {
+          kind: "reconfigure",
+          target,
+          status: "error",
+          detail: errorMessage(error, `Failed to update ${kind} on @${target}`),
+        };
+      }
+    },
+
+    async setGoal({ target, goal }) {
+      try {
+        const messageId = `collab-goal:${requestId}:${target}`.slice(0, 200);
+        const body = goal === null ? `@${target} /goal clear` : `@${target} /goal ${goal}`;
+        const response = await dispatchProductMessageAppend(env, channelId, {
+          commandId: `product:collab-goal:${messageId}`.slice(0, 200),
+          messageId,
+          channelId,
+          body,
+          messageKind: "xmatrix.message.text",
+          principal,
+          residual: {
+            appMetadata: {
+              xmatrixCollaboratorGoalSync: true,
+              target,
+              goal: goal ?? null,
+            },
+          },
+        });
+        if (!response.ok) {
+          return { kind: "reconfigure", target, status: "error", detail: `Goal update failed (${response.status})` };
+        }
+        return {
+          kind: "reconfigure",
+          target,
+          status: "applied",
+          detail: goal === null ? "goal cleared" : `goal -> ${goal}`,
+        };
+      } catch (error) {
+        return {
+          kind: "reconfigure",
+          target,
+          status: "error",
+          detail: errorMessage(error, `Failed to update goal on @${target}`),
+        };
+      }
+    },
+
+    async handoff({ target, ordinal, to }) {
+      try {
+        const agentName = target.replace(/:[1-9]\d*$/u, "");
+        const mentionPort = createProductAgentMentionAuthorityPort({
+          env,
+          actorUserId,
+          sourceMessageId: `${sourceMessageId}:handoff:${ordinal}`.slice(0, 200),
+        });
+        const source = await mentionPort.getHandoffTarget?.({
+          channelId,
+          agentName,
+          channelInstanceId: ordinal,
+        });
+        if (!source) {
+          return { kind: "handoff", target, status: "error", detail: `No handoff source found for @${target}` };
+        }
+        const tags = launchTagsFromFact(to);
+        delete tags.harness;
+        const result = await launchHandoffSuccessor(env, {
+          commandId: `collab-handoff:${requestId}:${ordinal}`.slice(0, 200),
+          actorUserId,
+          channelId,
+          sourceMessageId: `${sourceMessageId}:handoff:${ordinal}`.slice(0, 200),
+          sourceRunId: source.runId,
+          sourceInstanceId: source.instanceId,
+          sourceAddress: `@${target}`,
+          ...(to.agent.toLowerCase() !== "auto" ? { harness: to.agent } : {}),
+          request: to.goal ? `/goal ${to.goal}` : "",
+          ...(to.repo ? { repository: to.repo } : {}),
+          ...(to.pwd ? { directory: to.pwd } : {}),
+          ...(Object.keys(tags).length > 0 ? { tags } : {}),
+        });
+        return {
+          kind: "handoff",
+          target,
+          status: "queued",
+          instanceId: source.instanceId,
+          detail: result.agentName,
+        };
+      } catch (error) {
+        return {
+          kind: "handoff",
+          target,
+          status: "error",
+          detail: errorMessage(error, `Failed to hand off @${target}`),
+        };
+      }
+    },
+
+    async stop({ target, ordinal, instanceId }) {
+      try {
+        const intervention = createProductAgentInterventionAuthorityPort({
+          env,
+          actorUserId,
+          sourceMessageId: `${sourceMessageId}:stop:${ordinal}`.slice(0, 200),
+        });
+        const liveTargets = await intervention.listKillTargets(channelId);
+        const normalized = target.toLowerCase();
+        const match = liveTargets.find(
+          (candidate) =>
+            (instanceId && candidate.instanceId === instanceId) ||
+            candidate.mentionTarget.toLowerCase() === normalized,
+        );
+        if (match) {
+          const controlId = `collab-stop:${requestId}:${match.instanceId}`.slice(0, 200);
+          await intervention.issueStop(
+            match,
+            controlId,
+            "Removed from Channel Collaborator Declaration Block",
+            channelId,
+            false,
+          );
+          return {
+            kind: "stop",
+            target,
+            status: "applied",
+            instanceId: match.instanceId,
+          };
+        }
+        if (intervention.stopResting) {
+          const stopped = await intervention.stopResting(channelId, { mention: target, exclude: [] });
+          if (stopped.length > 0) {
+            return {
+              kind: "stop",
+              target,
+              status: "applied",
+              instanceId: stopped[0]!.instanceId,
+            };
+          }
+        }
+        return {
+          kind: "stop",
+          target,
+          status: "skipped",
+          detail: `@${target} is already offline`,
+        };
+      } catch (error) {
+        return {
+          kind: "stop",
+          target,
+          status: "error",
+          detail: errorMessage(error, `Failed to stop @${target}`),
+        };
+      }
+    },
+  };
+}

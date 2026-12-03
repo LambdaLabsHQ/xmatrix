@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { reconcileChannelCollaborators } from "../src/channel-collaborators-reconcile.ts";
+
+function createFakePort({ canWrite = true, facts = [] } = {}) {
+  const calls = [];
+  const port = {
+    async readCurrentFacts() {
+      return { canWrite, facts };
+    },
+    async spawn(spec, index) {
+      calls.push({ op: "spawn", spec, index });
+      return { kind: "spawn", target: `@${spec.agent}`, status: "queued", instanceId: `ch:${10 + index}` };
+    },
+    async switchControl(input) {
+      calls.push({ op: "switchControl", ...input });
+      return { kind: "reconfigure", target: input.target, status: "applied", detail: `${input.kind} -> ${input.value}` };
+    },
+    async setGoal(input) {
+      calls.push({ op: "setGoal", ...input });
+      return { kind: "reconfigure", target: input.target, status: "applied", detail: input.goal ?? "cleared" };
+    },
+    async handoff(input) {
+      calls.push({ op: "handoff", ...input });
+      return { kind: "handoff", target: input.target, status: "queued" };
+    },
+    async stop(input) {
+      calls.push({ op: "stop", ...input });
+      return { kind: "stop", target: input.target, status: "applied", instanceId: input.instanceId };
+    },
+  };
+  return { port, calls };
+}
+
+test("reconcileChannelCollaborators applies stop, handoff, reconfigure (model/effort/goal), and spawn atomically", async () => {
+  const { port, calls } = createFakePort({
+    facts: [
+      { agent: "antigravity", ordinal: 5, instanceId: "ch:5", machine: "Mac", model: "opus", goal: "old goal" },
+      { agent: "antigravity", ordinal: 6, instanceId: "ch:6", machine: "srv-a", model: "opus" },
+      { agent: "codex", ordinal: 7, instanceId: "ch:7", machine: "srv-a", model: "gpt-5.4" },
+    ],
+  });
+
+  const result = await reconcileChannelCollaborators({
+    declaration: [
+      "@antigravity:5  machine:Mac  model:sonnet  effort:high",
+      "@antigravity:6  machine:srv-b  model:opus",
+      '@claude  machine:srv-a  goal:"build tests"',
+    ].join("\n"),
+    port,
+  });
+
+  assert.equal(result.status, 200);
+  assert.equal(result.body.ok, true);
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    ["stop", "handoff", "switchControl", "switchControl", "setGoal", "spawn"],
+  );
+  assert.equal(calls[0].target, "codex:7");
+  assert.equal(calls[1].target, "antigravity:6");
+  assert.equal(calls[1].to.machine, "srv-b");
+  assert.equal(calls[2].kind, "model");
+  assert.equal(calls[2].value, "sonnet");
+  assert.equal(calls[3].kind, "effort");
+  assert.equal(calls[3].value, "high");
+  assert.equal(calls[4].goal, null);
+  assert.equal(calls[5].spec.agent, "claude");
+  assert.equal(calls[5].spec.goal, "build tests");
+});
+
+test("reconcileChannelCollaborators fails closed on syntax errors, unknown ordinals, and read-only callers with zero side effects", async () => {
+  const { port, calls } = createFakePort({
+    facts: [{ agent: "antigravity", ordinal: 1, instanceId: "ch:1", model: "opus" }],
+  });
+
+  const syntaxErr = await reconcileChannelCollaborators({
+    declaration: "@antigravity:1 bogus:123",
+    port,
+  });
+  assert.equal(syntaxErr.status, 400);
+  assert.equal(syntaxErr.body.ok, false);
+  assert.equal(calls.length, 0);
+
+  const unknownSlot = await reconcileChannelCollaborators({
+    declaration: "@antigravity:42 model:opus",
+    port,
+  });
+  assert.equal(unknownSlot.status, 400);
+  assert.equal(unknownSlot.body.ok, false);
+  assert.equal(calls.length, 0);
+
+  const ro = createFakePort({ canWrite: false });
+  const forbidden = await reconcileChannelCollaborators({
+    declaration: "@antigravity",
+    port: ro.port,
+  });
+  assert.equal(forbidden.status, 403);
+  assert.equal(forbidden.body.code, "channel_write_forbidden");
+  assert.equal(ro.calls.length, 0);
+});
+
+test("reconcileChannelCollaborators is an idempotent zero-side-effect no-op when declaration matches live runtime", async () => {
+  const { port, calls } = createFakePort({
+    facts: [{ agent: "antigravity", ordinal: 8, instanceId: "ch:8", machine: "srv-a", model: "gemini-3-pro" }],
+  });
+
+  const res = await reconcileChannelCollaborators({
+    declaration: "@antigravity:8  machine:srv-a  model:gemini-3-pro",
+    port,
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, true);
+  assert.deepEqual(res.body.applied, []);
+  assert.equal(calls.length, 0);
+});
