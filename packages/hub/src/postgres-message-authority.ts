@@ -22,7 +22,7 @@ import {
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, isNornAskProgramMessage, mergePagePreservingConflicts, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, isNornAskProgramMessage, mergePagePreservingConflicts, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, sha256Hex, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -1197,6 +1197,10 @@ export async function postgresMessageMutation(
             !Array.isArray(input.actorSnapshot)
           ? input.actorSnapshot as Record<string, unknown>
           : undefined;
+        const existingAppMetadata = bundle.residual?.appMetadata &&
+          typeof bundle.residual.appMetadata === "object" && !Array.isArray(bundle.residual.appMetadata)
+          ? bundle.residual.appMetadata as Record<string, unknown>
+          : undefined;
         let body = incomingBody;
         if (family === "edit-message") {
           const effectiveBaseBody = typeof input.baseBody === "string"
@@ -1209,27 +1213,36 @@ export async function postgresMessageMutation(
             const normalizedCurrent = normalizeMessageBodyForMerge(bundle.body);
             const normalizedIncoming = normalizeMessageBodyForMerge(incomingBody);
             if (normalizedBase !== normalizedCurrent && normalizedIncoming !== normalizedCurrent) {
-              const actorLabel =
-                (typeof actorSnapshot?.label === "string" && actorSnapshot.label.trim()) ||
-                (typeof actorSnapshot?.agentName === "string" && actorSnapshot.agentName.trim()) ||
-                (actor.kind === "agent" ? actor.id : "collaborator");
-              const merged = mergePagePreservingConflicts(
-                `${normalizedBase}\n`,
-                `${normalizedCurrent}\n`,
-                `${normalizedIncoming}\n`,
-                actorLabel,
-              );
-              body = normalizeMessageBodyForMerge(merged.text);
+              const sameAuthorSoleWriter = isOriginalAuthor &&
+                !Object.prototype.hasOwnProperty.call(existingAppMetadata ?? {}, LAST_EDITED_BY_METADATA_KEY);
+              if (sameAuthorSoleWriter) {
+                const wordMerge = mergePageWords(
+                  `${normalizedBase}\n`,
+                  `${normalizedCurrent}\n`,
+                  `${normalizedIncoming}\n`,
+                );
+                body = wordMerge.ok
+                  ? normalizeMessageBodyForMerge(wordMerge.text)
+                  : incomingBody;
+              } else {
+                const actorLabel =
+                  (typeof actorSnapshot?.label === "string" && actorSnapshot.label.trim()) ||
+                  (typeof actorSnapshot?.agentName === "string" && actorSnapshot.agentName.trim()) ||
+                  (actor.kind === "agent" ? actor.id : "collaborator");
+                const merged = mergePagePreservingConflicts(
+                  `${normalizedBase}\n`,
+                  `${normalizedCurrent}\n`,
+                  `${normalizedIncoming}\n`,
+                  actorLabel,
+                );
+                body = normalizeMessageBodyForMerge(merged.text);
+              }
               if (utf8ByteLength(body) > 64 * 1024) {
                 throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
               }
             }
           }
         }
-        const existingAppMetadata = bundle.residual?.appMetadata &&
-          typeof bundle.residual.appMetadata === "object" && !Array.isArray(bundle.residual.appMetadata)
-          ? bundle.residual.appMetadata as Record<string, unknown>
-          : undefined;
         const existingWorkTarget = existingAppMetadata?.[WORK_TARGET_INSTANCE_KEY];
         const nextAppMetadata = input.appMetadata !== undefined &&
           input.appMetadata && typeof input.appMetadata === "object" && !Array.isArray(input.appMetadata)
