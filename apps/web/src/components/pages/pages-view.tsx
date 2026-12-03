@@ -10,7 +10,7 @@ import type { PageDocBlock } from "@xmatrix/protocol/page-document";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronLeft, History, Lock, MessageSquare, Play, Share, Trash2, Undo2, X } from "lucide-react";
+import { Check, ChevronLeft, History, ImagePlus, Lock, MessageSquare, Play, Share, Trash2, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { noticeClass } from "@/components/ui/status-tone";
@@ -506,6 +506,7 @@ function PagesView({
   const [suggesting, setSuggesting] = useState<SuggestionsReport>({ count: 0, current: 0, author: null, through: 0 });
   waitingRefetch.current = waiting.refetch;
   const suggestionControl = useRef<SuggestionControl | null>(null);
+  const insertMediaRef = useRef<(() => void) | null>(null);
   const reviewed = useRef(0);
   useEffect(() => {
     if (!spaceId || !pageId || !canEdit || waiting.through === 0 || suggesting.through !== waiting.through
@@ -933,6 +934,12 @@ function PagesView({
           containerTitle={pageTitleLine(document.data?.body ?? "")?.title || page.title || "Page"}
         />
       )}
+      {mode === "page" && canEdit && drawn && (
+        <Button variant="ghost" size="sm" data-testid="page-insert-media" aria-label="Insert photo or video"
+          title="Insert photo or video" onClick={() => insertMediaRef.current?.()}>
+          <ImagePlus />{!phone && " Media"}
+        </Button>
+      )}
       {mode === "page" && drawn && changeList.length > 0 && (
         <Button variant="ghost" size="sm" aria-pressed={changesOpen} title="Changes since you opened this page" onClick={() => setChangesOpen((o) => !o)}>
           <Undo2 /> Changes
@@ -1090,7 +1097,7 @@ function PagesView({
                             const p = state as PagePresenceState;
                             return p.user ? presentFace(p) : null;
                           }}
-                          readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia} onChanges={setSessionChanges}
+                          readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia} insertMediaRef={insertMediaRef} onChanges={setSessionChanges}
                           blame={blame} writing={writingNow} />
                       )}
                       {pending && drawn && (
@@ -1114,7 +1121,7 @@ function PagesView({
                             </button>
                           ))}
                           <span className="ml-auto text-[11px] text-muted-foreground/70">
-                            Type to create · @ to summon · ⌘V to paste images
+                            Type to create · @ to summon · / to insert media
                           </span>
                         </div>
                       )}

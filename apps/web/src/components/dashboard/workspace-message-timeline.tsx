@@ -66,6 +66,7 @@ import {
   FileText,
   Globe,
   Hash,
+  ImagePlus,
   Loader2,
   Maximize2,
   MessageSquare,
@@ -79,6 +80,8 @@ import {
 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { openWebPageLink } from "@/lib/extension-embed";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
 import { isSupportableFailureNotice, supportHandoffCardOf, useSupportAccessNoteRefresh } from "@/lib/support-handoff";
@@ -478,6 +481,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   desktopDocumentFlow = false,
   tailSlot,
   onOpenTailDraft,
+  onAttachTailFiles,
   onInlineDraftOpenChange,
   onFocusTailComposer,
   timelineEditBridgeRef,
@@ -523,6 +527,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   desktopDocumentFlow?: boolean;
   tailSlot?: ReactNode;
   onOpenTailDraft?: () => void;
+  onAttachTailFiles?: (files: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
   onFocusTailComposer?: () => void;
   timelineEditBridgeRef?: React.MutableRefObject<{
@@ -2252,6 +2257,25 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const hasDesktopTailDraftFlow = desktopDocumentFlow || Boolean(effectiveTailSlot);
   const stableOnOpenTailDraft = useStableCallback(() => onOpenTailDraft?.());
+  const stableOnAttachTailFiles = useStableCallback((files: readonly File[]) => {
+    if (files.length > 0) onAttachTailFiles?.(files);
+  });
+  const tailAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const [tailAttachOwnerId] = useState(() => `tail-attach:${crypto.randomUUID()}`);
+  const openTailMediaPicker = useStableCallback(() => {
+    if (!onAttachTailFiles) return;
+    if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
+      openNativeAttachmentPanel({
+        multiple: true,
+        origin: { ownerId: tailAttachOwnerId, draftRevision: 0, scope: channel?.id ?? null },
+        deliver: (files) => {
+          if (files && files.length > 0) stableOnAttachTailFiles(Array.from(files));
+        },
+      });
+      return;
+    }
+    tailAttachInputRef.current?.click();
+  });
   const stableOnFocusTailComposer = useStableCallback(() => {
     if (effectiveTailSlot) onFocusTailComposer?.();
   });
@@ -2479,20 +2503,55 @@ export const MessageTimeline = memo(function MessageTimeline({
           className={cn(
             !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
             compactLayout ? "px-4 pt-2" : "px-[var(--mobile-content-inset,1.75rem)] pt-3 md:px-[var(--app-doc-inset,1.25rem)]",
+            "flex items-center justify-between gap-2",
           )}
         >
           <span
             className={cn(
-              "block text-[15px] leading-[1.68] text-muted-foreground/45 select-none",
+              "block min-w-0 flex-1 text-[15px] leading-[1.68] text-muted-foreground/45 select-none",
               !quietTailCueVisibleOnAll && "hidden [@media(hover:none)]:block",
             )}
           >
             Write, or @agent…
           </span>
+          {onAttachTailFiles && (
+            <>
+              <input
+                ref={tailAttachInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                data-testid="document-tail-file-input"
+                onClick={(event) => event.stopPropagation()}
+                onChange={(event) => {
+                  const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
+                  event.currentTarget.value = "";
+                  if (picked.length > 0) stableOnAttachTailFiles(picked);
+                }}
+              />
+              <button
+                type="button"
+                aria-label="Attach photo or video"
+                title="Attach photo, video, or file"
+                data-testid="document-tail-attach"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openTailMediaPicker();
+                }}
+                className={cn(
+                  "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground/75 transition-colors hover:bg-muted hover:text-foreground",
+                  !quietTailCueVisibleOnAll && "hidden [@media(hover:none)]:inline-flex",
+                )}
+              >
+                <ImagePlus className="size-4" aria-hidden="true" />
+                <span>Photo / Video</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     ) : null
-  ), [compactLayout, inPageMargin, quietTailCueVisibleOnAll, showDesktopTailTrigger, stableOnOpenTailDraft]);
+  ), [compactLayout, inPageMargin, onAttachTailFiles, openTailMediaPicker, quietTailCueVisibleOnAll, showDesktopTailTrigger, stableOnAttachTailFiles, stableOnOpenTailDraft]);
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingComplete

@@ -7,7 +7,7 @@ import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
-import { spaceRoleFor as transferSpaceRole, uploadChannelAttachment } from "./workspace-shell-recovered";
+import { spaceRoleFor as transferSpaceRole, uploadDocumentAttachment } from "./workspace-shell-recovered";
 
 import type {
 } from "@/lib/desktop/bridge";
@@ -1473,7 +1473,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       channelId: selectedChannel.id,
       spaceId: selectedChannel.spaceId,
     });
-    return await uploadChannelAttachment(scope, token, file);
+    return await uploadDocumentAttachment(scope, token, file);
   }, [selectedChannel, token, canUseSelectedChannel]);
   const inlineMentionCandidates = useMemo(() => {
     if (!selectedChannel) return [];
@@ -1691,6 +1691,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
 
   const handleOpenSelectedTailDraft = useStableCallback(() => {
     if (selectedChannel?.id) openTailDraft({ channelId: selectedChannel.id });
+  });
+  const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
+    if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
   const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
   const showTailSlot = Boolean(unifiedDocumentTail && unifiedTailDraftOpen);
@@ -2113,6 +2116,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         timelineEditBridgeRef={timelineEditBridgeRef}
         tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
         onOpenTailDraft={unifiedDocumentTail && selectedChannel ? handleOpenSelectedTailDraft : undefined}
+        onAttachTailFiles={unifiedDocumentTail && selectedChannel ? handleAttachSelectedTailFiles : undefined}
         onInlineDraftOpenChange={unifiedDocumentTail ? setInlineDraftActive : undefined}
         onFocusTailComposer={unifiedDocumentTail && selectedChannel ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}

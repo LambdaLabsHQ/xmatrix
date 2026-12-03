@@ -6,7 +6,7 @@ import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
 import {
-  BetweenHorizontalEnd, BetweenVerticalEnd, Code2, Columns3, FileCode2, Rows3, Trash2, Heading1, Heading2, Heading3, Link2,
+  BetweenHorizontalEnd, BetweenVerticalEnd, Code2, Columns3, FileCode2, ImagePlus, Rows3, Trash2, Heading1, Heading2, Heading3, Link2,
   FileText, Hash, List, ListChecks, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Table,
   Bold, Italic, Strikethrough,
 } from "lucide-react";
@@ -21,7 +21,9 @@ import {
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
 import { useComposerCompletion } from "@/components/dashboard/composer-completion";
+import { openNativeAttachmentPanel } from "@/components/dashboard/composer-attachment-picker";
 import { keyEvent, type ComposerField } from "@/components/dashboard/composer-editor";
+import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { Face, FaceSpaceContext } from "@/components/dashboard/face";
 import {
   buildCaretPopoverStyle,
@@ -44,7 +46,9 @@ import type { PageLiveSession } from "@/lib/pages/page-client";
 import { programsKey } from "./page-program-chips";
 import { PageFactsStrip } from "./page-facts-strip";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
-import type { LocalMedia, PageMediaUrl, UploadPageMedia } from "./page-media";
+import {
+  insertPageMediaFiles, PAGE_MEDIA_ACCEPT, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
+} from "./page-media";
 import { referencesKey, type PageReferenceTargets } from "./page-reference-chips";
 import { PageCommentBox, type PageCommentComposerContext, type PageCommentText } from "./page-comment-box";
 import type { MarginAgent } from "./page-margin-model";
@@ -130,9 +134,15 @@ function readToolbar(view: EditorView): Toolbar {
   };
 }
 
-interface InsertItem { label: string; hint: string; keywords: string; icon: ReactNode; run: Command }
+interface InsertItem { label: string; hint: string; keywords: string; icon: ReactNode; requiresMediaUpload?: boolean; run: Command }
 
 const INSERT_ITEMS: InsertItem[] = [
+  { label: "Photo or video", hint: "Upload", keywords: "image video photo media upload picture clip mp4 mov webm file 视频 图片 上传", icon: <ImagePlus />,
+    requiresMediaUpload: true,
+    run: (_state, dispatch, editor) => {
+      if (dispatch) editor?.dom.dispatchEvent(new CustomEvent("xmatrix-insert-media", { bubbles: true }));
+      return true;
+    } },
   { label: "Text", hint: "Plain paragraph", keywords: "text paragraph normal", icon: <Pilcrow />, run: setBlockKind("paragraph") },
   { label: "Heading 1", hint: "#", keywords: "heading title h1", icon: <Heading1 />, run: setBlockKind("h1") },
   { label: "Heading 2", hint: "##", keywords: "heading section h2", icon: <Heading2 />, run: setBlockKind("h2") },
@@ -216,9 +226,9 @@ function referenceItem(trigger: PageTrigger, candidate: ReferenceCandidate): Men
 
 function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefined,
   sections: ReadonlyMap<string, PageSections>, fragment: PageLiveSession["fragment"],
-  space: SerializedSpace | null = null): MenuItem[] {
+  space: SerializedSpace | null = null, canUploadMedia = false): MenuItem[] {
   if (trigger.kind === "insert") {
-    return matchingItems(trigger.query).map((item) => ({ key: item.label, label: item.label, hint: item.hint, icon: item.icon,
+    return matchingItems(trigger.query, canUploadMedia).map((item) => ({ key: item.label, label: item.label, hint: item.hint, icon: item.icon,
       run: (view) => {
         view.dispatch(view.state.tr.delete(trigger.from, trigger.to).setMeta(triggersKey, "close"));
         item.run(view.state, view.dispatch, view);
@@ -327,10 +337,11 @@ function triggerKey(trigger: PageTrigger | null): string {
   return `${trigger.kind}:${trigger.from}:${trigger.query}:${trigger.kind === "page" ? trigger.section ?? "" : ""}`;
 }
 
-function matchingItems(query: string): InsertItem[] {
+function matchingItems(query: string, canUploadMedia: boolean): InsertItem[] {
+  const available = canUploadMedia ? INSERT_ITEMS : INSERT_ITEMS.filter((item) => !item.requiresMediaUpload);
   const needle = query.toLowerCase();
-  return needle ? INSERT_ITEMS.filter((item) => item.keywords.includes(needle) || item.label.toLowerCase().includes(needle))
-    : INSERT_ITEMS;
+  return needle ? available.filter((item) => item.keywords.includes(needle) || item.label.toLowerCase().includes(needle))
+    : available;
 }
 
 function ToolButton({ label, active = false, disabled = false, onRun, children }: {
@@ -371,7 +382,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   onFocusConversation,
   onAnchorOffsets, cursorPresence, cursorFace, onReady, commentInMargin = false, onCommentBox,
   suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
-  uploadMedia, onChanges, blame, writing, summons }: {
+  uploadMedia, insertMediaRef, onChanges, blame, writing, summons }: {
   session: PageLiveSession;
   /** Who wrote what, shown where the reader rests or selects and under the title; without it the page does not say. */
   blame?: PageBlameSource;
@@ -441,6 +452,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   mediaUrl?: PageMediaUrl;
   /** Uploads an image or video pasted or dropped into the page. */
   uploadMedia?: UploadPageMedia;
+  /** Imperative handle for toolbar buttons to open the inline photo/video picker at the caret or trailing paragraph. */
+  insertMediaRef?: MutableRefObject<(() => void) | null>;
 }) {
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
@@ -541,6 +554,42 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     localMedia.clear();
   }, [localMedia]);
   const [mediaFailure, setMediaFailure] = useState<string | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingMediaInsertAtRef = useRef<PageMediaInsertAt>(null);
+  const [mediaPickerOwnerId] = useState(() => `page-media:${crypto.randomUUID()}`);
+  const deliverPickedMedia = useCallback((files: readonly File[], at: PageMediaInsertAt) => {
+    const editor = view.current;
+    if (!editor || editor.isDestroyed || !editable.current || files.length === 0) return;
+    void insertPageMediaFiles(editor, files, at, {
+      upload: () => media.current.upload,
+      local: localMedia,
+      onFailure: setMediaFailure,
+      reportUnsupported: true,
+    }).catch(() => setMediaFailure("The file could not be read."));
+  }, [localMedia]);
+  const openMediaPicker = useCallback((mode: "caret" | "auto") => {
+    const editor = view.current;
+    if (!editor || editor.isDestroyed || !editable.current || !media.current.upload) return;
+    let targetAt: PageMediaInsertAt = null;
+    if (mode === "auto") {
+      const { $from } = editor.state.selection;
+      const isLeadingHeading = $from.parent.type === pageSchema.nodes.heading && $from.index(0) === 0;
+      targetAt = !editor.hasFocus() || $from.parent.type.spec.code || isLeadingHeading ? "end" : null;
+    }
+    if (getDesktopBridge()?.nativeAttachmentOpenPanel) {
+      openNativeAttachmentPanel({
+        multiple: true,
+        accept: PAGE_MEDIA_ACCEPT,
+        origin: { ownerId: mediaPickerOwnerId, draftRevision: 0, scope: session.doc.guid },
+        deliver: (files) => {
+          if (files && files.length > 0) deliverPickedMedia(Array.from(files), targetAt);
+        },
+      });
+      return;
+    }
+    pendingMediaInsertAtRef.current = targetAt;
+    mediaInputRef.current?.click();
+  }, [deliverPickedMedia, mediaPickerOwnerId, session.doc.guid]);
   const passageActions = useRef(actions);
   passageActions.current = actions;
   const inMargin = useRef(commentInMargin);
@@ -966,6 +1015,12 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   }, [focusedConversationId, readCard]);
 
   useEffect(() => {
+    if (!insertMediaRef) return;
+    insertMediaRef.current = canEdit && uploadMedia ? () => openMediaPicker("auto") : null;
+    return () => { insertMediaRef.current = null; };
+  }, [canEdit, insertMediaRef, openMediaPicker, uploadMedia]);
+
+  useEffect(() => {
     const node = frame.current;
     if (!node) return;
     const onEdit = (event: Event) => {
@@ -975,13 +1030,18 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       setFileDraft("");
       setFileDraftError(false);
     };
+    const onInsertMedia = () => {
+      openMediaPicker("caret");
+    };
     node.addEventListener("xmatrix-edit-link", onEdit);
     node.addEventListener("xmatrix-embed-github-file", onEmbed);
+    node.addEventListener("xmatrix-insert-media", onInsertMedia);
     return () => {
       node.removeEventListener("xmatrix-edit-link", onEdit);
       node.removeEventListener("xmatrix-embed-github-file", onEmbed);
+      node.removeEventListener("xmatrix-insert-media", onInsertMedia);
     };
-  }, []);
+  }, [openMediaPicker]);
 
   useEffect(() => {
     // `editable` is read on every update; this makes the view re-read it now.
@@ -1019,7 +1079,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const fileAtPos = fileDraft !== null && current ? place(current.state.selection.from) : null;
   const trigger = canEdit && toolbar?.trigger && toolbar.focused ? toolbar.trigger : null;
   const menuItems = trigger && current
-    ? triggerItems(trigger, completion, sectionsRead, session.fragment, pageComposerContext?.space ?? null) : [];
+    ? triggerItems(trigger, completion, sectionsRead, session.fragment, pageComposerContext?.space ?? null, Boolean(uploadMedia)) : [];
   menu.current.items = menuItems;
   const menuAt = trigger && menuItems.length ? place(trigger.from) : null;
   const composerCompletionOpen = Boolean(
@@ -1050,6 +1110,23 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
 
   return (
     <div ref={frame} className="relative" data-testid="page-editor">
+      {canEdit && uploadMedia && (
+        <input
+          ref={mediaInputRef}
+          type="file"
+          multiple
+          accept={PAGE_MEDIA_ACCEPT}
+          className="hidden"
+          data-testid="page-media-file-input"
+          onChange={(event) => {
+            const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : [];
+            const targetAt = pendingMediaInsertAtRef.current;
+            pendingMediaInsertAtRef.current = null;
+            event.currentTarget.value = "";
+            if (files.length > 0) deliverPickedMedia(files, targetAt);
+          }}
+        />
+      )}
       <SectionAgentsInPage />
       {summons && <PageMentionSummons summons={summons} />}
       {/* Surfaces are slips of the page's paper (PaperPopover); the wrappers place them. */}

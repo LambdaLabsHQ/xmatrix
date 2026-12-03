@@ -18,6 +18,15 @@ const summary = (pageId: string, parentPageId: string | null, title: string) => 
   publishedAt: null });
 const PAGE_TREE_PATTERN = /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u;
 
+async function installPageMediaUploadFixtures(page: Page, created: ReturnType<typeof summary>) {
+  await fixtureJson(page, `${created.pageId}-tree`, PAGE_TREE_PATTERN,
+    { pages: [summary("p-lambda", null, "Lambda Labs"), created] }, { method: "GET" });
+  await fixtureRule(page, { id: "page-media-intent", pattern: "**/relay-v2/private-r2/upload-intents", method: "POST",
+    responder: { kind: "relayV2UploadIntent" } });
+  await fixtureJson(page, "page-media-bytes", "**/relay-v2/private-r2/uploads/**", { verified: true }, { method: "PUT" });
+  await fixtureJson(page, "page-media-ref", "**/relay-v2/private-r2/blob-refs", { version: 1 }, { method: "POST" });
+}
+
 // A first paste makes the Page asynchronously. Media must use that permanent
 // identity rather than capture the empty Page's null id before creation ends.
 test("a first image paste waits for its new Page before binding media", async ({ page }) => {
@@ -25,12 +34,7 @@ test("a first image paste waits for its new Page before binding media", async ({
   const created = summary("p-image", null, "Untitled");
   await fixtureRule(page, { id: "image-page-create", pattern: PAGE_TREE_PATTERN, method: "POST",
     responder: { kind: "deferred", json: { page: created, seeded: true } } });
-  await fixtureJson(page, "image-page-tree", PAGE_TREE_PATTERN,
-    { pages: [summary("p-lambda", null, "Lambda Labs"), created] }, { method: "GET" });
-  await fixtureRule(page, { id: "page-media-intent", pattern: "**/relay-v2/private-r2/upload-intents", method: "POST",
-    responder: { kind: "relayV2UploadIntent" } });
-  await fixtureJson(page, "page-media-bytes", "**/relay-v2/private-r2/uploads/**", { verified: true }, { method: "PUT" });
-  await fixtureJson(page, "page-media-ref", "**/relay-v2/private-r2/blob-refs", { version: 1 }, { method: "POST" });
+  await installPageMediaUploadFixtures(page, created);
   await openMobilePages(page);
   await page.locator(".app-mobile-create-fab").tap();
   const editor = page.getByTestId("page-editor").locator(".page-document");
@@ -230,4 +234,30 @@ test("a phone shows why a page could not be made, and writing on it tries again"
   expect(retried).toHaveLength(1);
   expect(retried[0]).toMatchObject({ parentPageId: null });
   expect(startedMarkdown(retried[0]!.document)).toMatch(/^# Retry\n\nN/u);
+});
+
+test("a phone inserts a video inline into a Page via the media button and slash menu", async ({ page }) => {
+  await installMobilePages(page, [summary("p-lambda", null, "Lambda Labs")]);
+  const created = summary("p-video", null, "Untitled");
+  await fixtureRule(page, { id: "video-page-create", pattern: PAGE_TREE_PATTERN, method: "POST",
+    responder: { kind: "json", json: { page: created, seeded: true } } });
+  await installPageMediaUploadFixtures(page, created);
+
+  await openMobilePages(page);
+  await page.locator(".app-mobile-create-fab").tap();
+  const editor = page.getByTestId("page-editor").locator(".page-document");
+  await expect(editor).toBeFocused();
+  await expect(page.getByTestId("page-insert-media")).toBeVisible();
+
+  await page.keyboard.type("/video");
+  await expect(page.getByTestId("page-insert-menu")).toContainText("Photo or video");
+  await page.keyboard.press("Escape");
+
+  const input = page.getByTestId("page-media-file-input");
+  await input.setInputFiles({ name: "clip.mp4", mimeType: "video/mp4", buffer: Buffer.from("00000018667479706d703432", "hex") });
+  await expect.poll(async () => (await fixtureRequestBodies(page, "page-media-ref")).length).toBe(1);
+  const [bound] = await fixtureRequestBodies(page, "page-media-ref");
+  expect(bound).toMatchObject({ ownerKind: "page_media", ownerId: "p-video", visibilityScopeId: `space:${E2E_SPACE.id}` });
+  await expect(page.getByTestId("page-media").locator("video")).toHaveCount(1);
+  await expect(page.getByTestId("page-media-failure")).toHaveCount(0);
 });
