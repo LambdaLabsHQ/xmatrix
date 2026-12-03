@@ -52,6 +52,14 @@ test("parseChannelBlockYjsFlushPayload validates notifyAgents and bounded reason
     parseChannelBlockYjsFlushPayload({ notifyAgents: false, reason: "blur" }),
     { notifyAgents: false, reason: "blur" },
   );
+  const selections = { version: 1, spaceId: "sp-1", selections: [] };
+  assert.deepEqual(
+    parseChannelBlockYjsFlushPayload({ notifyAgents: true, reason: "blur", invocationSelections: selections }),
+    { notifyAgents: true, reason: "blur", invocationSelections: selections },
+  );
+  assert.equal(parseChannelBlockYjsFlushPayload({ invocationSelections: null }), undefined);
+  assert.equal(parseChannelBlockYjsFlushPayload({ invocationSelections: [] }), undefined);
+  assert.equal(parseChannelBlockYjsFlushPayload({ invocationSelections: "bad" }), undefined);
   assert.equal(parseChannelBlockYjsFlushPayload(null), undefined);
   assert.equal(parseChannelBlockYjsFlushPayload([]), undefined);
   assert.equal(parseChannelBlockYjsFlushPayload({ notifyAgents: "yes" }), undefined);

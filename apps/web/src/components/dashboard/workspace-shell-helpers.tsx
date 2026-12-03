@@ -678,10 +678,11 @@ export type MessageRowProps = {
     body: string,
     options?: {
       notifyAgents?: boolean;
+      baseBody?: string;
       attachments?: readonly ChannelAttachment[];
       selections?: readonly AgentInvocationSelection[];
     },
-  ) => void;
+  ) => void | Promise<void>;
   onRecall: (message: TimelineItem) => void;
   onUndoBlock?: (
     message: TimelineItem,

@@ -70,6 +70,9 @@ export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): U
     JSON.stringify({
       notifyAgents: payload.notifyAgents,
       ...(payload.reason ? { reason: payload.reason } : {}),
+      ...(payload.invocationSelections !== undefined
+        ? { invocationSelections: payload.invocationSelections }
+        : {}),
     }),
   );
   return encoding.toUint8Array(encoder);

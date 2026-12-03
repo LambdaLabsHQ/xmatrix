@@ -685,6 +685,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     const { channelId, messageId, principal } = mutation;
     const body = (await c.req.json().catch(() => ({}))) as {
       body?: string;
+      baseBody?: unknown;
       sourceExecutionId?: string;
       notifyAgents?: unknown;
       invocationSelections?: unknown;
@@ -709,6 +710,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       messageId,
       channelId,
       body: body.body,
+      ...(typeof body.baseBody === "string" ? { baseBody: body.baseBody } : {}),
       actorSnapshot: moveActorSnapshot(mutation),
       ...(sourceExecutionId ? { sourceExecutionId } : {}),
       ...(body.notifyAgents === true && (principal.kind === "user" || principal.kind === "agent")
@@ -732,7 +734,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       ...(result.payload.editedBy ? { editedBy: result.payload.editedBy } : {}),
       ...(Array.isArray(result.payload.wokenInstanceIds)
         ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
-      body: typeof body.body === "string" ? body.body.trim() : "",
+      body: typeof result.payload.body === "string"
+        ? result.payload.body
+        : typeof body.body === "string"
+          ? body.body.trim()
+          : "",
       sentAt: typeof result.payload.sentAt === "string" ? result.payload.sentAt : result.payload.editedAt,
       editedAt: result.payload.editedAt,
     });
