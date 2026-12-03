@@ -3,9 +3,23 @@ import { Selection, TextSelection, type EditorState, type Transaction } from "pr
 import { pageDocToMarkdown } from "@xmatrix/protocol/page-document";
 import type { InlineMentionCandidate } from "./document-block-controls";
 
-export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_500;
+export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_200;
+export const LIVE_BLOCK_KEEPUP_MS = 3_500;
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 60;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
+
+/**
+ * Returns true when the text ends with a bare unfinished mention/reference/command
+ * trigger so pause/keep-up auto-commit waits for the user to finish picking.
+ */
+export function isIncompleteLiveTrigger(markdown: string): boolean {
+  const trimmedEnd = markdown.trimEnd();
+  if (!trimmedEnd) return false;
+  if (/(?:^|\s)[@＠]$/u.test(trimmedEnd)) return true;
+  if (/(?:^|\s)\[\[$/u.test(trimmedEnd)) return true;
+  if (trimmedEnd === "/") return true;
+  return false;
+}
 
 /**
  * The editor surface `dispatchTransaction` updates. A destroyed ProseMirror

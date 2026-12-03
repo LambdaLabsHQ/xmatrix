@@ -248,14 +248,13 @@ export function NewConversation({
                 autoFocus={autoFocus}
                 initialBody={seedState.body}
                 initialCaret={seedState.body ? { kind: "end" } : { kind: "start" }}
-                initialDirty={Boolean(seedState.body.trim())}
+                initialDirty={false}
                 uploadHandleRef={uploadHandleRef}
                 completion={completionContext}
                 onBodyChange={setDraftBody}
                 onUploadFile={uploadFile}
                 onUploadImage={uploadFile}
                 onCommit={commitDraft}
-                onSplitAfter={commitDraft}
                 onCancel={onCancel}
               />
               {!companion && isDraftEmpty && (

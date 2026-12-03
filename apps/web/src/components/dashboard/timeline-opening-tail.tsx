@@ -52,7 +52,8 @@ type ComposerFieldHostElement = HTMLElement & {
 export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void {
   if (host.parentElement === slot) return;
   const active = host.ownerDocument?.activeElement as ComposerFieldHostElement | null | undefined;
-  const activeComposer = active && typeof host.contains === "function" && host.contains(active) ? active.composerField : undefined;
+  const activeInHost = Boolean(active && typeof host.contains === "function" && host.contains(active));
+  const activeComposer = activeInHost ? active?.composerField : undefined;
   const savedSelection = activeComposer
     ? { start: activeComposer.selectionStart, end: activeComposer.selectionEnd }
     : null;
@@ -75,6 +76,8 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
   if (activeComposer && savedSelection) {
     activeComposer.focus({ preventScroll: true });
     activeComposer.setSelectionRange(savedSelection.start, savedSelection.end);
+  } else if (activeInHost && active instanceof HTMLElement && host.ownerDocument?.activeElement !== active) {
+    active.focus({ preventScroll: true });
   }
 }
 
