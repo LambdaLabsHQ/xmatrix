@@ -147,25 +147,39 @@ async function waitForTimeline(page) {
   await page.waitForTimeout(300);
 }
 
-async function ensureDesktopTailComposerOpen(page) {
+async function ensureDesktopTailComposerOpen(page, { waitForClose = false } = {}) {
+  const tailInsertEditor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]').first();
+  if (waitForClose) {
+    await tailInsertEditor.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => {});
+  }
   const editor = page
     .locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"], [data-testid="document-tail-slot"] .composer-textarea, [aria-label="Message composer"]')
     .first();
-  if (await editor.isVisible().catch(() => false)) {
-    return editor;
-  }
-  await scrollTimelineToLatest(page);
   const trigger = page.locator('[data-testid="document-tail-trigger"]').first();
-  await Promise.race([
-    editor.waitFor({ state: "visible", timeout: 15_000 }),
-    trigger.waitFor({ state: "visible", timeout: 15_000 }),
-  ]).catch(() => {});
-  if (!(await editor.isVisible().catch(() => false)) && (await trigger.isVisible().catch(() => false))) {
-    await trigger.scrollIntoViewIfNeeded().catch(() => {});
-    await trigger.click({ timeout: 10_000 });
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await scrollTimelineToLatest(page);
+      if (!(await editor.isVisible().catch(() => false))) {
+        await Promise.race([
+          editor.waitFor({ state: "visible", timeout: 15_000 }),
+          trigger.waitFor({ state: "visible", timeout: 15_000 }),
+        ]).catch(() => {});
+        if (!(await editor.isVisible().catch(() => false)) && (await trigger.isVisible().catch(() => false))) {
+          await trigger.scrollIntoViewIfNeeded().catch(() => {});
+          await trigger.click({ timeout: 10_000 });
+        }
+      }
+      await editor.waitFor({ state: "visible", timeout: 15_000 });
+      await editor.scrollIntoViewIfNeeded().catch(() => {});
+      await editor.click({ timeout: 10_000 });
+      return editor;
+    } catch (error) {
+      lastError = error;
+      await page.waitForTimeout(300);
+    }
   }
-  await editor.waitFor({ state: "visible", timeout: 20_000 });
-  return editor;
+  throw lastError;
 }
 
 async function fetchJsonInPage(page, url, init = {}, authHeader = "") {
@@ -463,11 +477,10 @@ async function runRealBetaWalkthrough({
 
       // Send a real anchor block through the borderless tail WYSIWYG editor.
       const anchorBody = `[beta-walkthrough ${runTag}] anchor block for live UI verification`;
-      const composer = await ensureDesktopTailComposerOpen(page);
-      await composer.click();
+      await ensureDesktopTailComposerOpen(page);
       await page.keyboard.type(anchorBody);
       await page.keyboard.press("ControlOrMeta+Enter");
-      await page.locator(".app-message-timeline").getByText(anchorBody).first().waitFor({
+      await page.locator('.app-message-timeline [id^="message:"]', { hasText: anchorBody }).first().waitFor({
         state: "visible",
         timeout: 25_000,
       });
@@ -477,13 +490,12 @@ async function runRealBetaWalkthrough({
         width: 1280,
       });
 
-      // Send a second probe block, re-opening the on-demand tail editor after the first commit dismisses it.
+      // Send a second probe block, waiting for the previous tail editor to unmount and scrolling past any trailing card.
       const editableBody = `[beta-walkthrough ${runTag}] editable block`;
-      const secondComposer = await ensureDesktopTailComposerOpen(page);
-      await secondComposer.click();
+      await ensureDesktopTailComposerOpen(page, { waitForClose: true });
       await page.keyboard.type(editableBody);
       await page.keyboard.press("ControlOrMeta+Enter");
-      await page.locator(".app-message-timeline").getByText(editableBody).first().waitFor({
+      await page.locator('.app-message-timeline [id^="message:"]', { hasText: editableBody }).first().waitFor({
         state: "visible",
         timeout: 25_000,
       });
