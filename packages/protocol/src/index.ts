@@ -18,6 +18,7 @@ export * from "./app-connector-manifests.js";
 export { GOOGLE_IDENTITY_SCOPES } from "./app-connector-event-manifests.js";
 export * from "./client-compatibility.js";
 export * from "./channel-message.js";
+export * from "./collaborator-declaration.js";
 export * from "./channel-activity.js";
 export * from "./github-pull-request-fact.js";
 export * from "./github-workflow-run-fact.js";
