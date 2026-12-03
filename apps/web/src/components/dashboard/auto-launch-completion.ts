@@ -22,20 +22,25 @@ import {
 } from "@xmatrix/protocol";
 import type { ActiveMention, MentionCandidate } from "./mention-complete";
 
-/** Field text is completion syntax only inside an unfinished summon, never in ordinary prose. */
+const HORIZONTAL_SPACE_RE = /[\t\p{Zs}]/u;
+const NON_HORIZONTAL_SPACE_RE = /[^\t\p{Zs}]/u;
+/** Matches a single-line horizontal space before the caret, matching protocol `CONDITION_BREAK`. */
+export const HORIZONTAL_SPACE_END_RE = /[\t\p{Zs}]$/u;
+
+/** Field text is completion syntax only inside an unfinished summon on the same line, never across a newline or in ordinary prose. */
 export function findLaunchFieldCompletion(body: string, cursor: number): ActiveMention | null {
   if (cursor < 0) return null;
   const before = body.slice(0, cursor);
-  const match = /(?:^|\s)([a-zA-Z][a-zA-Z0-9_.-]*)(?::("(?:[^"]|"")*"?|[^\s]*))?$/u.exec(before) ??
+  const match = /(?:^|[\t\p{Zs}])([a-zA-Z][a-zA-Z0-9_.-]*)(?::("(?:[^"]|"")*"?|[^\s]*))?$/u.exec(before) ??
     // A bare value (`Laptop`, `/work/app`, `高`) also continues a summon: the
     // field is implied by whichever condition the value names.
-    /(?:^|\s)([^\s@＠:"]+)$/u.exec(before);
+    /(?:^|[\t\p{Zs}])([^\s@＠:"]+)$/u.exec(before);
   if (!match) return null;
   const field = match[1]!;
   const hasColon = match[0].includes(":");
   if (hasColon && !field.startsWith("param.") && field !== "param" && field !== "fast" &&
       !AUTO_LAUNCH_FIELDS.some(key => key !== "parameters" && key === field)) return null;
-  const start = match.index + (/^\s/u.test(match[0]) ? 1 : 0);
+  const start = match.index + (HORIZONTAL_SPACE_RE.test(match[0][0]!) ? 1 : 0);
   const prefix = body.slice(0, start);
   if (!summonAtCompletion(prefix, start)) return null;
   let tokenEnd = cursor;
@@ -341,7 +346,7 @@ export function summonAtCompletion(body: string, tokenStart: number): Completion
   for (let index = candidates.length - 1; index >= 0; index--) {
     const summon = candidates[index]!;
     if (summon.end > tokenStart) continue;
-    return summon.error || /\S/u.test(body.slice(summon.end, tokenStart)) ? undefined : summon;
+    return summon.error || NON_HORIZONTAL_SPACE_RE.test(body.slice(summon.end, tokenStart)) ? undefined : summon;
   }
   return undefined;
 }

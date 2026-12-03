@@ -277,3 +277,46 @@ test("machine values stay visible while typing the colon and value", async ({ pa
   await input.press("Tab");
   await expectDraft(input, '@codex machine:"My Mac" model:test-model ');
 });
+
+test("pressing Enter after a summon retracts the dropdown and new-line prose never reopens it", async ({ page }) => {
+  const input = page.locator('[data-live-block-editor="insert"]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+  await input.click();
+  await input.pressSequentially("@cod");
+  await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, "@codex ");
+  await expect(overlay.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+
+  // Pressing Enter splits onto a new paragraph and immediately retracts the condition list.
+  await input.press("Enter");
+  await expect(overlay).toHaveCount(0);
+  await input.press("Enter");
+  await expect(overlay).toHaveCount(0);
+
+  // Words on later lines — even ones matching launch field names or values — never reopen it.
+  await input.pressSequentially("model");
+  await expect(overlay).toHaveCount(0);
+  await input.pressSequentially(" My Mac");
+  await expect(overlay).toHaveCount(0);
+});
+
+test("Escape stays dismissed while typing prose after a summon, and full-width ＠ opens completion", async ({ page }) => {
+  const input = page.locator('[data-live-block-editor="insert"]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+  await input.click();
+  await input.pressSequentially("@codex ");
+  await expect(overlay.getByRole("option").filter({ hasText: "model:test-model" })).toBeVisible();
+
+  // Escape dismisses condition completion even when the next typed word starts like a condition field.
+  await input.press("Escape");
+  await expect(overlay).toHaveCount(0);
+  await input.pressSequentially("model ");
+  await expect(overlay).toHaveCount(0);
+
+  // Starting a fresh full-width ＠ opens completion again and normalizes to ASCII `@codex `.
+  await input.pressSequentially("＠cod");
+  await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
+  await input.press("Tab");
+  await expectDraft(input, "@codex model @codex ");
+});

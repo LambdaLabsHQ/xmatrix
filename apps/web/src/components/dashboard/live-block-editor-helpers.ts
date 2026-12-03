@@ -1,7 +1,19 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
-import { pageDocToMarkdown } from "@xmatrix/protocol/page-document";
+import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import type { InlineMentionCandidate } from "./document-block-controls";
+
+/** True when the caret sits inside a code block or inline code mark where `@` / `/` completion must stay closed. */
+export function isLiveBlockCodeSelection(state: EditorState): boolean {
+  const { $from } = state.selection;
+  if (!$from.parent.isTextblock || $from.parent.type.spec.code) return true;
+  const codeMark = pageSchema.marks.code;
+  if (!codeMark) return false;
+  return Boolean(
+    state.storedMarks?.some((mark) => mark.type === codeMark)
+    || $from.marks().some((mark) => mark.type === codeMark),
+  );
+}
 
 export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_200;
 export const LIVE_BLOCK_KEEPUP_MS = 3_500;
@@ -165,20 +177,54 @@ function normalizeEditableMarkdown(markdown: string): string {
 
 export function editableMarkdownOf(doc: DocNode): string {
   const canonical = normalizeEditableMarkdown(pageDocToMarkdown(doc).replace(/\n+$/u, ""));
+  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
+  let result = canonical;
+  if (canonical.length === 0) {
+    const trailingSpaces = /[ \t]+$/u.exec(fullPlain)?.[0] ?? "";
+    result = trailingSpaces;
+  } else {
+    // Restore trailing horizontal spaces on paragraph textblocks that CommonMark
+    // trims during serialization so typing `@agent ` on any paragraph (not only
+    // the last one) keeps completion and caret offsets aligned.
+    const insertions: Array<{ at: number; text: string }> = [];
+    let plainCursor = 0;
+    for (let index = 0; index < doc.childCount; index += 1) {
+      const child = doc.child(index);
+      if (index > 0) plainCursor += 2;
+      const childPlain = child.textBetween(0, child.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
+      if (child.type.name === "paragraph" && childPlain.trim().length > 0) {
+        const trailing = /[ \t]+$/u.exec(childPlain)?.[0];
+        if (trailing) {
+          const nonSpacePlainEnd = plainCursor + childPlain.length - trailing.length;
+          let lineEnd = mapPlainOffsetToMarkdown(canonical, fullPlain, nonSpacePlainEnd);
+          while (lineEnd < canonical.length && canonical[lineEnd] !== "\n") {
+            lineEnd += 1;
+          }
+          let existing = 0;
+          while (existing < lineEnd && (canonical[lineEnd - 1 - existing] === " " || canonical[lineEnd - 1 - existing] === "\t")) {
+            existing += 1;
+          }
+          if (trailing.length > existing) {
+            insertions.push({ at: lineEnd, text: trailing.slice(existing) });
+          }
+        }
+      }
+      plainCursor += childPlain.length;
+    }
+    for (let index = insertions.length - 1; index >= 0; index -= 1) {
+      const insertion = insertions[index]!;
+      result = `${result.slice(0, insertion.at)}${insertion.text}${result.slice(insertion.at)}`;
+    }
+  }
   if (
-    canonical.length > 0 &&
+    result.length > 0 &&
     doc.childCount > 1 &&
     doc.lastChild?.type.name === "paragraph" &&
     doc.lastChild.content.size === 0
   ) {
-    return `${canonical}\n\n`;
+    return `${result}\n\n`;
   }
-  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
-  const trailingSpaces = /[ \t]+$/u.exec(fullPlain)?.[0] ?? "";
-  if (!trailingSpaces) return canonical;
-  const existingTrailing = /[ \t]+$/u.exec(canonical)?.[0] ?? "";
-  if (existingTrailing.length >= trailingSpaces.length) return canonical;
-  return canonical + trailingSpaces.slice(existingTrailing.length);
+  return result;
 }
 
 /**

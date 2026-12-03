@@ -33,7 +33,7 @@ const DEFAULT_GAP = 6;
 
 const WIKI_TRIGGER_RE = /(?:^|[\s([{"'“‘（【《「『])(\[\[[^\]\n]*)$/u;
 const TOKEN_TRIGGER_RE = /(?:^|[\s([{"'“‘（【《「『])([@＠#/][^\s\n]*)$/u;
-const LAUNCH_OPTION_MENTION_RE = /(?:^|[\s([{"'“‘（【《「『])([@＠][^\s\n]+(?:\s+(?:machine|model|effort|repo|pwd):[^\s\n]*|\s+[^\s\n]*)?)$/u;
+const LAUNCH_OPTION_MENTION_RE = /(?:^|[\s([{"'“‘（【《「『])([@＠][^\s\n]+(?:[\t\p{Zs}]+(?:(?:machine|model|effort|repo|pwd|harness|fast|param\.[^\s:]+):(?:"(?:[^"]|"")*"?|[^\s\n]*)|[^\s\n]*))*)[\t\p{Zs}]*$/u;
 
 /**
  * Finds the ProseMirror document position of the active completion trigger

@@ -3,6 +3,7 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
+const { EditorState, TextSelection } = require("prosemirror-state");
 const {
   createLiveBlockDraftStore,
   remoteEditDraftForBlock,
@@ -13,6 +14,7 @@ const {
   detectActiveMentionQuery,
   editableMarkdownOf,
   filterMentionCandidates,
+  isLiveBlockCodeSelection,
   mapMarkdownOffsetToPlain,
   markdownCursorOffsetsOf,
   minimalTextPatch,
@@ -170,4 +172,47 @@ test("editableMarkdownOf preserves trailing spaces and reverse offset mapping ro
     minimalTextPatch("hello @cod world", "hello @codex world"),
     { start: 10, oldEnd: 10, insert: "ex" },
   );
+});
+
+test("editableMarkdownOf preserves trailing spaces on earlier paragraphs and isLiveBlockCodeSelection detects code contexts", () => {
+  const multiParagraph = pageSchema.node("doc", null, [
+    pageSchema.node("paragraph", null, [pageSchema.text("@antigravity ")]),
+    pageSchema.node("paragraph", null, [pageSchema.text("world")]),
+  ]);
+  assert.equal(editableMarkdownOf(multiParagraph), "@antigravity \n\nworld");
+  // Pos 14 sits immediately after the trailing space of paragraph 1.
+  const offsets = markdownCursorOffsetsOf(multiParagraph, 14, 14, 14);
+  assert.equal(offsets.caretOffset, 13);
+  assert.equal(offsets.markdown.slice(0, offsets.caretOffset), "@antigravity ");
+
+  const codeBlockDoc = markdownToPageDoc("```\n@antigravity\n```");
+  const codeBlockState = EditorState.create({
+    schema: pageSchema,
+    doc: codeBlockDoc,
+    selection: TextSelection.create(codeBlockDoc, codeBlockDoc.content.size - 1),
+  });
+  assert.equal(isLiveBlockCodeSelection(codeBlockState), true);
+
+  const inlineCodeDoc = markdownToPageDoc("Use `@antigravity` here");
+  let codePos = -1;
+  inlineCodeDoc.descendants((node, pos) => {
+    if (node.isText && node.marks.some((mark) => mark.type === pageSchema.marks.code)) {
+      codePos = pos + 2;
+    }
+    return true;
+  });
+  assert.ok(codePos > 0);
+  const inlineCodeState = EditorState.create({
+    schema: pageSchema,
+    doc: inlineCodeDoc,
+    selection: TextSelection.create(inlineCodeDoc, codePos),
+  });
+  assert.equal(isLiveBlockCodeSelection(inlineCodeState), true);
+
+  const plainState = EditorState.create({
+    schema: pageSchema,
+    doc: inlineCodeDoc,
+    selection: TextSelection.create(inlineCodeDoc, 2),
+  });
+  assert.equal(isLiveBlockCodeSelection(plainState), false);
 });

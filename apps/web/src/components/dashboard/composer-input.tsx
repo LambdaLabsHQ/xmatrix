@@ -420,7 +420,21 @@ function ComposerInputSurface({
             onCompositionStart={onFieldCompositionStart}
             onCompositionEnd={onFieldCompositionEnd}
             onFocus={onFieldFocus}
-            onBlur={onFieldBlur}
+            onBlur={(field) => {
+              onFieldBlur?.(field);
+              window.setTimeout(() => {
+                if (!boxRef.current?.isConnected) return;
+                const activeEl = document.activeElement;
+                if (
+                  activeEl &&
+                  (boxRef.current.contains(activeEl)
+                    || activeEl.closest(".app-mention-suggestions, [data-testid='composer-reference-suggestions'], [role='listbox']"))
+                ) {
+                  return;
+                }
+                completion.setCursor(-1);
+              }, 0);
+            }}
             onTouchStart={onFieldTouchStart}
             onPointerDown={onFieldPointerDown}
             onPointerUp={onFieldPointerUp}
