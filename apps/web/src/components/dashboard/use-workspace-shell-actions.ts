@@ -338,17 +338,18 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     void toggleMessageReaction(message, emoji);
   });
 
+  type EditMessageOptions = {
+    notifyAgents?: boolean;
+    baseBody?: string;
+    attachments?: readonly ChannelAttachment[];
+    selections?: readonly AgentInvocationSelection[];
+  };
+
   const handleTimelineEdit = useStableCallback((
     message: TimelineItem,
     body: string,
-    options?: {
-      notifyAgents?: boolean;
-      attachments?: readonly ChannelAttachment[];
-      selections?: readonly AgentInvocationSelection[];
-    },
-  ) => {
-    void editMessage(message, body, options);
-  });
+    options?: EditMessageOptions,
+  ) => editMessage(message, body, options));
 
   const handleTimelineRecall = useStableCallback((message: TimelineItem) => {
     void recallMessage(message);
@@ -3274,11 +3275,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   async function editMessage(
     message: TimelineItem,
     body: string,
-    options?: {
-      notifyAgents?: boolean;
-      attachments?: readonly ChannelAttachment[];
-      selections?: readonly AgentInvocationSelection[];
-    },
+    options?: EditMessageOptions,
   ) {
     const channel = s.selectedChannel;
     await changeMessageInSelectedChannel(
@@ -3303,6 +3300,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           : undefined;
         return updateChannelMessage(accessToken, channelId, messageId, body, {
           notifyAgents: options?.notifyAgents,
+          ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
           ...(invocationSelections ? { invocationSelections } : {}),
         });
       },

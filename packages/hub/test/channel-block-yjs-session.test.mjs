@@ -120,7 +120,7 @@ function makeYjsPeer(id, principal, { canEdit = true } = {}) {
   return peer;
 }
 
-function createHarness({ initialBody = "Hello world", initialVersion = 1 } = {}) {
+function createHarness({ initialBody = "Hello world", initialVersion = 1, onCommit } = {}) {
   const peers = new Map();
   let loadCount = 0;
   let clearCount = 0;
@@ -136,6 +136,12 @@ function createHarness({ initialBody = "Hello world", initialVersion = 1 } = {})
       return { body: initialBody, entityVersion: version };
     },
     commitBlock: async (input) => {
+      if (onCommit) {
+        const result = await onCommit(input);
+        version = result.entityVersion;
+        commits.push({ ...input, entityVersion: version });
+        return result;
+      }
       version += 1;
       commits.push({ ...input, entityVersion: version });
       return {
@@ -593,4 +599,46 @@ test("no-op flush with notifyAgents: true skips spurious commit and double-wake 
   alice.destroy();
   assert.equal(h.commits.length, 2, "disconnecting cleanly after handoff must not emit another commit");
   assert.equal(h.session.loaded, false);
+});
+
+test("flush forwards baseBody and invocationSelections and reconciles server-merged body into live Y.Doc", async () => {
+  const baseBody = "Line 1\n\nLine 2";
+  const h = createHarness({
+    initialBody: baseBody,
+    initialVersion: 2,
+    onCommit: async (input) => ({
+      entityVersion: 4,
+      editedAt: "2026-12-03T12:00:00.000Z",
+      body: `${input.body}\n\nLine 3 added by Agent`,
+      wokenInstanceIds: ["chan-crdt:1"],
+    }),
+  });
+  const alice = makeYjsPeer("c-alice", { id: "u-alice", label: "Alice" });
+  await h.join(alice);
+  try {
+    const editUpdate = alice.mutate((_doc, frag) => {
+      const first = frag.get(0).get(0);
+      first.insert(first.length, " edited");
+    });
+    await h.session.receive(alice.id, editUpdate);
+
+    const selections = { version: 1, spaceId: "sp-1", selections: [] };
+    await h.session.receive(
+      alice.id,
+      encodeFlushFrame({ notifyAgents: true, reason: "blur", invocationSelections: selections }),
+    );
+
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].baseBody, baseBody);
+    assert.deepEqual(h.commits[0].invocationSelections, selections);
+    assert.equal(h.session.currentMarkdown(), "Line 1 edited\n\nLine 2\n\nLine 3 added by Agent");
+    assert.equal(readClientMarkdown(alice.doc), "Line 1 edited\n\nLine 2\n\nLine 3 added by Agent");
+    const committed = alice.notices.find((n) => n.type === "committed");
+    assert.equal(committed?.entityVersion, 4);
+    assert.equal(committed?.body, "Line 1 edited\n\nLine 2\n\nLine 3 added by Agent");
+  } finally {
+    await h.session.disconnect(alice.id);
+    h.peers.delete(alice.id);
+    alice.destroy();
+  }
 });

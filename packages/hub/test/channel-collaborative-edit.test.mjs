@@ -79,7 +79,7 @@ async function makeStoredBlock({
   };
 }
 
-function makeEditDb(row, { isAdmin = false, liveInstances = [] } = {}) {
+function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } = {}) {
   let currentRow = { ...row };
   const blockRevisionQueries = [];
   const placement = activePlacementRow("shard-0", "sp-1");
@@ -104,7 +104,11 @@ function makeEditDb(row, { isAdmin = false, liveInstances = [] } = {}) {
         spec.text?.includes("FROM data.channels")) {
       return [{ channel_id: "ch-1", space_id: "sp-1", mode: "open", metadata_json: {}, authorized: true }];
     }
-    if (spec.name === "message_mutation_candidate_read_v1" || spec.name === "message_mutation_candidate_lock_v1") {
+    if (spec.name === "message_mutation_candidate_read_v1") {
+      return [{ ...currentRow }];
+    }
+    if (spec.name === "message_mutation_candidate_lock_v1") {
+      if (onBeforeLock) currentRow = onBeforeLock(currentRow);
       return [{ ...currentRow }];
     }
     if (spec.name === "message_mutation_admin_v1") {
@@ -621,5 +625,62 @@ test("selectEditRestingWakePlan mirrors send-message resting wake rules on Human
     ),
     { mode: "none" },
     "reborn directives own their target instead of triggering resting wake",
+  );
+});
+
+test("edit-message retries version conflicts and three-way merges concurrent edits instead of failing 409", async () => {
+  const initialBody = "Line 1 original\n\nLine 2 original";
+  const row = await makeStoredBlock({ body: initialBody });
+  let lockCalls = 0;
+  const agentRow = await makeStoredBlock({
+    messageId: row.message_id,
+    body: "Line 1 original\n\nLine 2 refined by Agent",
+  });
+  const { db } = makeEditDb(row, {
+    onBeforeLock: (current) => {
+      lockCalls += 1;
+      return lockCalls === 1 ? { ...agentRow, entity_version: 2 } : current;
+    },
+  });
+  const editOpts = { database: db, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } };
+  const runEdit = (input) => postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      channelId: "ch-1",
+      messageId: row.message_id,
+      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+      principal: { kind: "user", id: "user-daniel" },
+      ...input,
+    },
+    editOpts,
+  );
+
+  const merged = await runEdit({
+    commandId: "cmd-concurrent-merge-1",
+    body: "Line 1 edited by Daniel\n\nLine 2 original",
+  });
+  assert.equal(lockCalls, 2, "retried once after concurrent version bump");
+  assert.equal(merged.entityVersion, 3);
+  assert.equal(merged.editedMessage.body, "Line 1 edited by Daniel\n\nLine 2 refined by Agent");
+
+  // Caller supplying an older baseBody against an already-committed edit also preserves both sides.
+  const overlapping = await runEdit({
+    commandId: "cmd-basebody-merge-2",
+    baseBody: "Line 1 edited by Daniel\n\nLine 2 original",
+    body: "Line 1 edited by Daniel\n\nLine 2 rewritten by Daniel",
+  });
+  assert.equal(overlapping.entityVersion, 4);
+  assert.match(overlapping.editedMessage.body, /Line 2 refined by Agent/u);
+  assert.match(overlapping.editedMessage.body, /Line 2 rewritten by Daniel/u);
+
+  // Explicit expectedEntityVersion keeps strict CAS 409 behavior.
+  await assert.rejects(
+    () => runEdit({
+      commandId: "cmd-strict-cas-3",
+      expectedEntityVersion: 1,
+      body: "Should fail strict CAS",
+    }),
+    (error) => error instanceof MessageAuthorityError && error.code === "message_version_conflict" && error.status === 409,
   );
 });

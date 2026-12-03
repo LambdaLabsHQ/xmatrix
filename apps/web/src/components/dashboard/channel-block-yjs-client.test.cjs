@@ -107,6 +107,19 @@ test("encodeChannelBlockFlush and decodeChannelBlockNotice round-trip protocol w
   const parsed = parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
   assert.deepEqual(parsed, { notifyAgents: true, reason: "pause" });
 
+  const selections = { version: 1, spaceId: "sp-1", selections: [] };
+  const selectionBytes = encodeChannelBlockFlush({
+    notifyAgents: true,
+    reason: "blur",
+    invocationSelections: selections,
+  });
+  const selDec = decoding.createDecoder(selectionBytes);
+  assert.equal(decoding.readVarUint(selDec), CHANNEL_BLOCK_YJS_MSG_FLUSH);
+  assert.deepEqual(
+    parseChannelBlockYjsFlushPayload(JSON.parse(decoding.readVarString(selDec))),
+    { notifyAgents: true, reason: "blur", invocationSelections: selections },
+  );
+
   const noticeBytes = encodeNotice({
     type: "external_sync",
     blockId: "blk-1",

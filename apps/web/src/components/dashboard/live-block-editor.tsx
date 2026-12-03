@@ -61,6 +61,7 @@ import {
 } from "./composer-editor";
 import {
   composerSendDraft,
+  invocationSelectionsEnvelope,
   isAgentBinding,
   selectComposerInvocation,
   selectComposerReference,
@@ -132,6 +133,7 @@ export type LiveBlockCaretTarget =
 export interface LiveBlockCommitMeta {
   readonly reason: "pause" | "keepup" | "blur" | "shortcut" | "navigate";
   readonly notifyAgents: boolean;
+  readonly baseBody?: string;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
   /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
@@ -699,6 +701,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let composing = false;
     let dismissed = false;
     let committing = false;
+    let queuedCommit: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let committedOnce = false;
     let autoCommitTimer: number | null = null;
     let keepUpTimer: number | null = null;
@@ -831,7 +834,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean): boolean => {
-      if (dismissed || committing || uploadingCountRef.current > 0) return false;
+      if (dismissed || uploadingCountRef.current > 0) return false;
+      if (committing) {
+        queuedCommit = {
+          reason,
+          closeAfter: closeAfter || Boolean(queuedCommit?.closeAfter),
+        };
+        return false;
+      }
       if (propsRef.current.mode === "insert" && committedOnce) {
         if (closeAfter) {
           dismissed = true;
@@ -869,10 +879,40 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         return false;
       }
 
+      const drainQueuedCommit = () => {
+        if (!queuedCommit || dismissed || view.isDestroyed) {
+          queuedCommit = null;
+          return;
+        }
+        const next = queuedCommit;
+        queuedCommit = null;
+        commitIfDirty(next.reason, next.closeAfter);
+      };
+
+      const rollbackFailedCommit = (
+        error: unknown,
+        prevBaseline: string,
+        prevDirty: boolean,
+        restoreAttachments?: readonly ChannelAttachment[],
+      ) => {
+        baselineMarkdown = prevBaseline;
+        hasUserDocChange = prevDirty || true;
+        dismissed = false;
+        if (propsRef.current.mode === "insert") committedOnce = false;
+        if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
+        setCommitError(userErrorMessage(error, "That didn't work"));
+        if (!view.isDestroyed) {
+          emitDraft(true, true);
+          view.focus();
+        }
+      };
+
       // Direct per-block Y.Doc CRDT flush path: persist on Hub via FLUSH without duplicate HTTP PATCH.
-      // Bypass CRDT-only flush when attachments or explicit agent invocation selections must travel via HTTP PATCH.
+      // Explicit agent invocation selections stay on the CRDT path (encoded inside FLUSH) so
+      // picking an @agent from autocomplete never races disconnect-flush against HTTP PATCH.
       const hasExplicitSelections = Boolean(picksRef.current?.bindings.some(isAgentBinding));
-      if (isCrdtActive() && attachments.length === 0 && !hasExplicitSelections) {
+      const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
+      if (isCrdtActive() && attachments.length === 0 && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
         if (!hasUserDocChange) {
           if (closeAfter) {
             dismissed = true;
@@ -883,19 +923,62 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return false;
         }
         const flushReason = reason === "keepup" ? "pause" : reason;
-        const sent = crdtSession!.flush({ notifyAgents: true, reason: flushReason });
-        if (sent) {
+        if (!hasExplicitSelections) {
+          const sent = crdtSession!.flush({ notifyAgents: true, reason: flushReason });
+          if (sent) {
+            baselineMarkdown = md;
+            hasUserDocChange = false;
+            setCommitError(null);
+            const { body, meta } = buildCommitPayload(md, reason, attachments);
+            if (closeAfter) {
+              flushedBeforeDestroy = true;
+              dismissed = true;
+              clearTimers();
+              emitDraft(false, true);
+              void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
+            }
+            return true;
+          }
+        } else if (selectionSpaceId) {
+          const prevBaseline = baselineMarkdown;
+          const prevDirty = hasUserDocChange;
+          const { body, meta } = buildCommitPayload(md, reason, attachments);
+          const selectedTargets = meta.selections ?? [];
           baselineMarkdown = md;
           hasUserDocChange = false;
+          committing = true;
           setCommitError(null);
-          const { body, meta } = buildCommitPayload(md, reason, attachments);
-          if (closeAfter) {
-            flushedBeforeDestroy = true;
-            dismissed = true;
-            clearTimers();
-            emitDraft(false, true);
-            void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
-          }
+          void invocationSelectionsEnvelope(body, selectedTargets, selectionSpaceId)
+            .then((invocationSelections) => {
+              if (!dismissed && isCrdtActive()) {
+                const sent = crdtSession!.flush({
+                  notifyAgents: true,
+                  reason: flushReason,
+                  invocationSelections,
+                });
+                if (sent) {
+                  if (closeAfter) {
+                    flushedBeforeDestroy = true;
+                    dismissed = true;
+                    clearTimers();
+                    emitDraft(false, true);
+                    return propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
+                  }
+                  return;
+                }
+              }
+              if (closeAfter) {
+                dismissed = true;
+                clearTimers();
+                emitDraft(false, true);
+              }
+              return propsRef.current.onCommit(body, { ...meta, baseBody: prevBaseline });
+            })
+            .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty))
+            .finally(() => {
+              committing = false;
+              drainQueuedCommit();
+            });
           return true;
         }
       }
@@ -913,8 +996,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         emitDraft(false, true);
       }
       const { body, meta } = buildCommitPayload(md, reason, attachments);
+      const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit"
+        ? { ...meta, baseBody: prevBaseline }
+        : meta;
       if (attachments.length > 0) setAttachedFiles([]);
-      void Promise.resolve(propsRef.current.onCommit(body, meta))
+      void Promise.resolve(propsRef.current.onCommit(body, commitMeta))
         .then((committedId) => {
           if (propsRef.current.mode === "insert" && !closeAfter && !dismissed) {
             if (typeof committedId === "string" && committedId && !view.isDestroyed && propsRef.current.onPromotedToBlock) {
@@ -938,20 +1024,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             }
           }
         })
-        .catch((error: unknown) => {
-          baselineMarkdown = prevBaseline;
-          hasUserDocChange = prevDirty || true;
-          dismissed = false;
-          if (propsRef.current.mode === "insert") committedOnce = false;
-          if (attachments.length > 0) setAttachedFiles([...attachments]);
-          setCommitError(userErrorMessage(error, "That didn't work"));
-          if (!view.isDestroyed) {
-            emitDraft(true, true);
-            view.focus();
-          }
-        })
+        .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments))
         .finally(() => {
           committing = false;
+          drainQueuedCommit();
         });
       return true;
     };
@@ -1684,6 +1760,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         pendingBlurCommit = false;
         commitIfDirty("blur", false);
       }
+      queuedCommit = null;
       clearTimers();
       crdtUnsubscribe?.();
       crdtUnsubscribe = null;
