@@ -545,3 +545,52 @@ test("postgresReadCollaborativeChannelBlock enforces channel_get_v5 canWrite and
     (err) => err instanceof MessageAuthorityError && err.status === 409 && err.code === "message_not_editable",
   );
 });
+
+test("no-op flush with notifyAgents: true skips spurious commit and double-wake on unchanged block, while still waking once after a silent flush", async () => {
+  const h = createHarness({ initialBody: "测试", initialVersion: 1 });
+  const alice = makeYjsPeer("c-alice", { id: "u-alice", label: "Alice" });
+  await h.join(alice);
+
+  // 1) Freshly opened/promoted unchanged block flushed with notifyAgents: true -> ZERO commits / ZERO double-wake.
+  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+  assert.equal(h.commits.length, 0, "unchanged block must not emit a spurious edit or double-wake");
+
+  // 2) Typing then reverting back to committedBody before flush -> still ZERO commits.
+  const typed = alice.mutate((_doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(text.length, "!");
+  });
+  const reverted = alice.mutate((_doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.delete(text.length - 1, 1);
+  });
+  await h.session.receive(alice.id, typed);
+  await h.session.receive(alice.id, reverted);
+  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+  assert.equal(h.commits.length, 0, "reverted block identical to committedBody must not commit or wake");
+  assert.equal(h.session.hasPendingEdits, false);
+
+  // 3) Real edit flushed silently (notifyAgents: false) followed by handoff flush (notifyAgents: true) wakes ONCE,
+  //    and a subsequent redundant notifyAgents: true flush with no further change produces ZERO extra commits.
+  const edited = alice.mutate((_doc, frag) => {
+    const text = frag.get(0).get(0);
+    text.insert(text.length, " 新内容");
+  });
+  await h.session.receive(alice.id, edited);
+  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+  assert.equal(h.commits.length, 1);
+  assert.equal(h.commits[0].notifyAgents, false);
+
+  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+  assert.equal(h.commits.length, 2, "unnotified silent commit still hands off once when notifyAgents: true arrives");
+  assert.equal(h.commits[1].notifyAgents, true);
+
+  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+  assert.equal(h.commits.length, 2, "redundant notifyAgents: true flush after handoff must not double-wake");
+
+  await h.session.disconnect(alice.id);
+  h.peers.delete(alice.id);
+  alice.destroy();
+  assert.equal(h.commits.length, 2, "disconnecting cleanly after handoff must not emit another commit");
+  assert.equal(h.session.loaded, false);
+});
