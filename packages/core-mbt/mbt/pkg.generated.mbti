@@ -1,0 +1,123 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/core"
+
+// Values
+pub fn attention_classify_locus_diff(Bool, Bool, Bool) -> Int32
+
+pub fn attention_decide_focus(Bool, Bool, Bool, Int32, Int64, Int32, Bool, Bool, Bool, Int64, Int64) -> AttentionFocusDecision
+
+pub fn attention_decide_rest(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn attention_is_active_verb(Int32) -> Bool
+
+pub fn attention_is_busy_verb(Int32) -> Bool
+
+pub fn attention_is_presence_alive(Bool, Int64, Int64, Int64) -> Bool
+
+pub fn attention_leave_keeps_prev(Bool, Bool, Bool) -> Bool
+
+pub fn attention_resolve_continuous_since(Bool, Int64, Bool, Bool, Int32, Int32, Int64, Int64) -> Int64
+
+pub fn attention_should_keep_channel_presence(Int32, Bool, Bool) -> Bool
+
+pub fn block_resolve_one_level_parent(Bool, Bool) -> OneLevelPlacementPlan
+
+pub fn block_resolve_reply_intent(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn draft_clamp_cursor(Int32, Int32) -> Int32
+
+pub fn draft_normalize_write_target_mode(Bool, Int32) -> Int32
+
+pub fn draft_plan_mention_insert(Int32, Int32, Int32, Bool) -> DraftMentionInsertPlan
+
+pub fn draft_plan_send_split(Int32, Int32, Bool, Int32, Bool) -> DraftSendSplitPlan
+
+pub fn draft_should_clear_reply_on_recall(Bool, Bool) -> Bool
+
+pub fn history_can_apply_edit(Bool, Bool, Int64, Bool, Int64) -> Bool
+
+pub fn history_merge_recall_winner(Bool, Bool) -> Int32
+
+pub fn history_plan_compaction(Int32, Bool, Int32, Bool) -> HistoryCompactionPlan
+
+pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
+
+pub fn live_draft_effective_expiry(Int64, Bool, Int64, Int64) -> Int64
+
+pub fn live_draft_is_expired(Int64, Int64, Bool, Int64, Int64) -> Bool
+
+pub fn live_draft_valid_anchors(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn live_draft_valid_offsets(Int32, Int32, Bool, Int32, Bool, Int32) -> Bool
+
+pub fn live_draft_valid_timestamps(Bool, Int64, Bool, Int64, Bool, Int64) -> Bool
+
+pub fn position_base62_rank(Int32) -> Int32
+
+pub fn position_clamp_max_len(Int32, Int32) -> Int32
+
+pub fn position_mid_digit(Int32, Int32) -> Int32
+
+pub fn quota_can_reconcile_handoff_retry(Bool, Int64, Int64, Bool, Int64, Int64, Int32) -> Bool
+
+pub fn quota_classify_handoff_precheck(Bool, Bool, Bool) -> HandoffPrecheckDecision
+
+pub fn quota_daemon_cache_hit(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn quota_daemon_probe_commit(Bool, Bool, Bool, Int32) -> Int32
+
+pub fn quota_detect_harness_account_delta(Bool, Bool, Bool, Int32, Int32, Bool, Bool) -> HarnessAccountDelta
+
+pub fn tail_begin_read_mark(Bool, Int64) -> Int64
+
+pub fn tail_claim_epoch(Int64, Int64) -> Int64
+
+pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
+
+pub fn tail_next_drop_epoch(Int64) -> Int64
+
+// Errors
+
+// Types and methods
+pub(all) struct AttentionFocusDecision {
+  action : Int32
+  since : Int64
+  keep_waiting_on : Bool
+}
+
+pub(all) struct DraftMentionInsertPlan {
+  split_at : Int32
+  next_cursor : Int32
+}
+
+pub(all) struct DraftSendSplitPlan {
+  remaining_offset : Int32
+  remaining_len : Int32
+  remaining_cursor : Int32
+}
+
+pub(all) struct HandoffPrecheckDecision {
+  keep_source : Bool
+  refusal_code : Int32
+  verify_quota : Bool
+}
+
+pub(all) struct HarnessAccountDelta {
+  changed : Bool
+  should_probe : Bool
+}
+
+pub(all) struct HistoryCompactionPlan {
+  drop_count : Int32
+  kept_len : Int32
+  next_has_older : Bool
+}
+
+pub(all) struct OneLevelPlacementPlan {
+  resolved_parent_kind : Int32
+  subtree_parent_kind : Int32
+}
+
+// Type aliases
+
+// Traits

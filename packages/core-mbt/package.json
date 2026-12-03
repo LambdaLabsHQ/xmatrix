@@ -1,0 +1,34 @@
+{
+  "name": "@xmatrix/core-mbt",
+  "version": "1.0.0",
+  "private": true,
+  "license": "FSL-1.1-ALv2",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "imports": {
+    "#mbt": {
+      "types": "./generated/core.d.ts",
+      "default": "./generated/core.js"
+    }
+  },
+  "files": [
+    "dist",
+    "generated"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "moon:build": "node ../../scripts/verify-moonbit.mjs --write",
+    "moon:check": "node ../../scripts/verify-moonbit.mjs --check"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

@@ -267,6 +267,8 @@ jobs:
         run: node scripts/ci-ledger.mjs lookup node-checks
       - uses: ./.github/actions/setup-pnpm-node
         if: steps.ledger.outputs.hit != 'true'
+      - uses: ./.github/actions/setup-moonbit-prover
+        if: steps.ledger.outputs.hit != 'true' && contains(matrix.partitions, 'node-checks')
       # The Chrome extension test packages apps/web through Babel's React
       # Compiler (~500 TSX modules, ~75s cold on hosted runners). Persist the
       # content-addressed transform cache outside node_modules and trim by LRU

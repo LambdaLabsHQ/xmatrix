@@ -1,3 +1,8 @@
+import {
+  liveDraftValidAnchors,
+  liveDraftValidOffsets,
+  liveDraftValidTimestamps,
+} from "@xmatrix/core-mbt";
 import { hasControlCharacter } from "./field-validation.js";
 import { utf8ByteLength } from "./hex.js";
 import { isPlainRecord } from "./plain-record.js";
@@ -86,8 +91,7 @@ export function parseLiveBlockDraftInput(value: unknown): LiveBlockDraftInput | 
   const active = value.active;
   if (!draftId || (mode !== "edit" && mode !== "insert") || typeof body !== "string" ||
       utf8ByteLength(body) > LIVE_BLOCK_DRAFT_MAX_BODY_BYTES || typeof active !== "boolean" ||
-      typeof caretOffset !== "number" || !Number.isSafeInteger(caretOffset) ||
-      caretOffset < 0 || caretOffset > body.length) {
+      typeof caretOffset !== "number" || !Number.isSafeInteger(caretOffset)) {
     return undefined;
   }
   const rawSelectionStart = value.selectionStart;
@@ -96,21 +100,26 @@ export function parseLiveBlockDraftInput(value: unknown): LiveBlockDraftInput | 
   let selectionEnd: number | undefined;
   if (rawSelectionStart !== undefined || rawSelectionEnd !== undefined) {
     if (typeof rawSelectionStart !== "number" || !Number.isSafeInteger(rawSelectionStart) ||
-        typeof rawSelectionEnd !== "number" || !Number.isSafeInteger(rawSelectionEnd) ||
-        rawSelectionStart < 0 || rawSelectionEnd < rawSelectionStart || rawSelectionEnd > body.length) {
+        typeof rawSelectionEnd !== "number" || !Number.isSafeInteger(rawSelectionEnd)) {
       return undefined;
     }
     selectionStart = rawSelectionStart;
     selectionEnd = rawSelectionEnd;
   }
+  if (!liveDraftValidOffsets({ bodyLen: body.length, caret: caretOffset, selectionStart, selectionEnd })) {
+    return undefined;
+  }
   const blockId = parseOptionalAnchor(value.blockId);
   const afterBlockId = parseOptionalAnchor(value.afterBlockId);
   const underBlockId = parseOptionalAnchor(value.underBlockId);
   if (blockId === null || afterBlockId === null || underBlockId === null) return undefined;
-  if (mode === "edit") {
-    if (!blockId || afterBlockId !== undefined || underBlockId !== undefined) return undefined;
-  } else {
-    if (blockId !== undefined || (afterBlockId !== undefined && underBlockId !== undefined)) return undefined;
+  if (!liveDraftValidAnchors({
+    isEdit: mode === "edit",
+    hasBlock: blockId !== undefined,
+    hasAfter: afterBlockId !== undefined,
+    hasUnder: underBlockId !== undefined,
+  })) {
+    return undefined;
   }
   return {
     draftId,
@@ -140,14 +149,13 @@ export function parseLiveBlockDraftRecord(value: unknown): LiveBlockDraftRecord 
   const input = parseLiveBlockDraftInput(value);
   if (!input) return undefined;
   const updatedAt = value.updatedAt;
-  if (typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt) || updatedAt < 0) {
+  if (typeof updatedAt !== "number" || !Number.isSafeInteger(updatedAt)) {
     return undefined;
   }
   const rawCreatedAt = value.createdAt;
   let createdAt: number | undefined;
   if (rawCreatedAt !== undefined) {
-    if (typeof rawCreatedAt !== "number" || !Number.isSafeInteger(rawCreatedAt) ||
-        rawCreatedAt < 0 || rawCreatedAt > updatedAt) {
+    if (typeof rawCreatedAt !== "number" || !Number.isSafeInteger(rawCreatedAt)) {
       return undefined;
     }
     createdAt = rawCreatedAt;
@@ -155,12 +163,14 @@ export function parseLiveBlockDraftRecord(value: unknown): LiveBlockDraftRecord 
   const rawExpiresAt = value.expiresAt;
   let expiresAt: number | undefined;
   if (rawExpiresAt !== undefined) {
-    if (typeof rawExpiresAt !== "number" || !Number.isSafeInteger(rawExpiresAt) || rawExpiresAt < updatedAt) {
+    if (typeof rawExpiresAt !== "number" || !Number.isSafeInteger(rawExpiresAt)) {
       return undefined;
     }
     expiresAt = rawExpiresAt;
   }
-  if (!input.active && expiresAt !== undefined) return undefined;
+  if (!liveDraftValidTimestamps({ active: input.active, updatedAt, createdAt, expiresAt })) {
+    return undefined;
+  }
   return {
     ...input,
     actor: { kind: "user", id: actorId, ...(actorName ? { name: actorName } : {}) },

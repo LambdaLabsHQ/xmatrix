@@ -47,6 +47,8 @@
     "check:line-limit": "node scripts/check-line-limit.mjs",
     "check:lifecycle": "node scripts/check-lifecycle-ratchet.mjs",
     "check:unused-imports": "node scripts/check-unused-imports.mjs",
+    "moon:build": "node scripts/verify-moonbit.mjs --write",
+    "moon:check": "node scripts/verify-moonbit.mjs --check",
     "lint:check": "oxlint --config .oxlintrc.json --deny-warnings .",
     "lint:clippy": "cargo clippy --manifest-path packages/cli-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings"
   },

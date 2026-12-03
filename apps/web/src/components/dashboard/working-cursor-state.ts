@@ -1,4 +1,8 @@
 import {
+  attentionIsPresenceAlive,
+  attentionShouldKeepChannelPresence,
+} from "@xmatrix/core-mbt";
+import {
   filterRecords,
   HUMAN_WORKING_PRESENCE_TTL_MS,
   isActiveWorkingPresenceVerb,
@@ -31,11 +35,11 @@ export type WorkingPresenceRecordWithSelection = WorkingPresenceRecord & {
 export const AUTO_FOLLOW_WORKING_CURSOR = false;
 
 function shouldKeepWorkingPresence(record: WorkingPresenceRecord): boolean {
-  return isActiveWorkingPresenceVerb(record.verb) || (record.actor.kind === "agent" && Boolean(record.blockId));
+  return attentionShouldKeepChannelPresence(record.verb, record.actor.kind === "agent", Boolean(record.blockId));
 }
 
 function isWorkingPresenceAlive(record: WorkingPresenceRecord, now: number): boolean {
-  return record.actor.kind !== "user" || now - record.since < HUMAN_WORKING_PRESENCE_TTL_MS;
+  return attentionIsPresenceAlive(record.actor.kind === "user", now, record.since, HUMAN_WORKING_PRESENCE_TTL_MS);
 }
 
 function parseWorkingPresenceFrame(value: unknown, channelId: string): WorkingPresenceRecordWithSelection | undefined {

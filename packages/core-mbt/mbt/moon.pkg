@@ -1,0 +1,10 @@
+pkgtype(kind: "foreign_library")
+
+options(
+  "proof-enabled": true,
+  link: {
+    "js": {
+      "format": "esm",
+    },
+  },
+)

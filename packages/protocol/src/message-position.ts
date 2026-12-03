@@ -1,3 +1,9 @@
+import {
+  positionBase62Rank,
+  positionClampMaxLen,
+  positionMidDigit,
+} from "@xmatrix/core-mbt";
+
 /**
  * Fractional document-order position keys for channel message blocks.
  *
@@ -89,7 +95,7 @@ export function messagePositionBetween(
   if (!isValidMessagePosition(lo) || !isValidMessagePosition(hi) || !(lo < hi)) {
     throw new RangeError("messagePositionBetween requires valid Base-62 keys with lo < hi");
   }
-  const limit = Math.min(Math.max(1, Math.trunc(maxLength)), MAX_MESSAGE_POSITION_LENGTH);
+  const limit = positionClampMaxLen(maxLength, MAX_MESSAGE_POSITION_LENGTH);
   const radix = MESSAGE_POSITION_DIGITS.length;
   let result = "";
   let diverged = false;
@@ -98,12 +104,13 @@ export function messagePositionBetween(
       // `lo` was a prefix of `hi` with trailing `'0'`s; no Base-62 key fits strictly between them.
       return { position: lo, saturated: true };
     }
-    const a = i < lo.length ? MESSAGE_POSITION_DIGITS.indexOf(lo[i]!) : 0;
+    const a = i < lo.length ? positionBase62Rank(lo.charCodeAt(i)) : 0;
     const b = diverged || i >= hi.length
       ? radix
-      : MESSAGE_POSITION_DIGITS.indexOf(hi[i]!);
-    if (b - a > 1) {
-      const candidate = result + MESSAGE_POSITION_DIGITS[a + 1]!;
+      : positionBase62Rank(hi.charCodeAt(i));
+    const mid = positionMidDigit(a, b);
+    if (mid >= 0) {
+      const candidate = result + MESSAGE_POSITION_DIGITS[mid]!;
       if (candidate > lo && candidate < hi) {
         return { position: candidate, saturated: false };
       }
