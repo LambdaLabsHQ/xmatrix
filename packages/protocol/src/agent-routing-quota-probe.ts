@@ -345,30 +345,46 @@ export function routingQuotaPace(quota: { remainingPercent: number; windows?: re
   return windowsPace === undefined || windowsPace === 0 ? quota.remainingPercent / 100 : windowsPace;
 }
 
-function record(value: unknown, allowed: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid quota probe object");
+type QuotaProbeValidationReason = "issued_request" | "clock" | "response" | "request_id" | "connection_epoch" |
+  "result_count" | "result" | "target_id" | "configuration_digest" | "unavailable" | "source" |
+  "observation_time" | "observation_in_future" | "window_count" | "window" | "window_percent" |
+  "window_reset" | "window_label" | "window_scope" | "account" | "credits";
+
+/** Fixed reasons can be reported across the authority boundary without the probe data. */
+export class QuotaProbeValidationError extends Error {
+  constructor(readonly reason: QuotaProbeValidationReason, message: string) {
+    super(message);
+  }
+}
+
+function record(value: unknown, allowed: readonly string[], reason: QuotaProbeValidationReason): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new QuotaProbeValidationError(reason, "Invalid quota probe object");
+  }
   const row = value as Record<string, unknown>;
-  if (Object.keys(row).some(key => !allowed.includes(key))) throw new Error("Unexpected quota probe field");
+  if (Object.keys(row).some(key => !allowed.includes(key))) {
+    throw new QuotaProbeValidationError(reason, "Unexpected quota probe field");
+  }
   return row;
 }
 
-function text(value: unknown, maximum: number): string {
+function text(value: unknown, maximum: number, reason: QuotaProbeValidationReason): string {
   if (typeof value !== "string" || !value.trim() || value !== value.trim() ||
-      utf8ByteLength(value) > maximum) throw new Error("Invalid quota probe text");
+      utf8ByteLength(value) > maximum) throw new QuotaProbeValidationError(reason, "Invalid quota probe text");
   return value;
 }
 
 function target(row: Record<string, unknown>): RoutingQuotaProbeTarget {
-  const targetId = text(row.targetId, 300);
+  const targetId = text(row.targetId, 300, "target_id");
   if (typeof row.configurationDigest !== "string" || !/^[a-f0-9]{64}$/u.test(row.configurationDigest)) {
-    throw new Error("Invalid quota probe configuration digest");
+    throw new QuotaProbeValidationError("configuration_digest", "Invalid quota probe configuration digest");
   }
   return { targetId, configurationDigest: row.configurationDigest };
 }
 
 export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbeRequest {
   const row = record(value, ["requestId", "connectionEpoch", "targets", "windowLabels", "quotaAccount", "fresh",
-    "accountBalance", "scopedQuotaUsages", "accessGrants"]);
+    "accountBalance", "scopedQuotaUsages", "accessGrants"], "issued_request");
   if (row.accountBalance !== undefined && (row.accountBalance !== true || row.quotaAccount !== true)) {
     throw new Error("Invalid quota probe balance request");
   }
@@ -379,14 +395,14 @@ export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbe
   if (row.scopedQuotaUsages !== undefined && row.scopedQuotaUsages !== true) {
     throw new Error("Invalid quota probe scoped windows request");
   }
-  const requestId = text(row.requestId, 200);
+  const requestId = text(row.requestId, 200, "request_id");
   if (!Number.isSafeInteger(row.connectionEpoch) || Number(row.connectionEpoch) < 1) {
     throw new Error("Invalid quota probe epoch");
   }
   if (!Array.isArray(row.targets) || !row.targets.length || row.targets.length > ROUTING_QUOTA_PROBE_MAX_TARGETS) {
     throw new Error("Invalid quota probe target count");
   }
-  const targets = row.targets.map(value => target(record(value, ["targetId", "configurationDigest"])));
+  const targets = row.targets.map(value => target(record(value, ["targetId", "configurationDigest"], "issued_request")));
   if (new Set(targets.map(item => item.targetId)).size !== targets.length) throw new Error("Duplicate quota probe target");
   return { requestId, connectionEpoch: Number(row.connectionEpoch), targets,
     ...(row.windowLabels === true ? { windowLabels: true as const } : {}),
@@ -400,15 +416,19 @@ export function parseRoutingQuotaProbeRequest(value: unknown): RoutingQuotaProbe
 /** Windows of one probe result: account windows, or (`scoped`) windows that
  * each name their scope. */
 function probeWindows(value: unknown, labels: boolean, scoped: boolean): RoutingQuotaProbeWindow[] {
-  if (!Array.isArray(value) || value.length > ROUTING_QUOTA_MAX_WINDOWS) throw new Error("Invalid quota probe window count");
+  if (!Array.isArray(value) || value.length > ROUTING_QUOTA_MAX_WINDOWS) {
+    throw new QuotaProbeValidationError("window_count", "Invalid quota probe window count");
+  }
   return value.map((item): RoutingQuotaProbeWindow => {
-    const window = record(item, ["percent", "resetAt", ...(labels || scoped ? ["label"] : []), ...(scoped ? ["scope"] : [])]);
+    const window = record(item, ["percent", "resetAt", ...(labels || scoped ? ["label"] : []), ...(scoped ? ["scope"] : [])], "window");
     if (typeof window.percent !== "number" || !Number.isFinite(window.percent) ||
-        window.percent < 0 || window.percent > 100) throw new Error("Invalid quota probe percentage");
+        window.percent < 0 || window.percent > 100) {
+      throw new QuotaProbeValidationError("window_percent", "Invalid quota probe percentage");
+    }
     return { percent: window.percent,
-      ...(window.resetAt === undefined ? {} : { resetAt: text(window.resetAt, 40) }),
-      ...(window.label === undefined ? {} : { label: text(window.label, 24) }),
-      ...(scoped ? { scope: text(window.scope, ROUTING_QUOTA_MAX_SCOPE_BYTES) } : {}) };
+      ...(window.resetAt === undefined ? {} : { resetAt: text(window.resetAt, 40, "window_reset") }),
+      ...(window.label === undefined ? {} : { label: text(window.label, 24, "window_label") }),
+      ...(scoped ? { scope: text(window.scope, ROUTING_QUOTA_MAX_SCOPE_BYTES, "window_scope") } : {}) };
   });
 }
 
@@ -416,39 +436,49 @@ function probeWindows(value: unknown, labels: boolean, scoped: boolean): Routing
 export function parseRoutingQuotaProbeResponse(value: unknown, expected: RoutingQuotaProbeRequest,
   now: number): RoutingQuotaProbeResponse {
   const request = parseRoutingQuotaProbeRequest(expected);
-  if (!Number.isFinite(now)) throw new Error("Invalid quota probe clock");
-  const row = record(value, ["requestId", "connectionEpoch", "results"]);
-  if (row.requestId !== request.requestId || row.connectionEpoch !== request.connectionEpoch) {
-    throw new Error("Quota probe request or epoch mismatch");
+  if (!Number.isFinite(now)) throw new QuotaProbeValidationError("clock", "Invalid quota probe clock");
+  const row = record(value, ["requestId", "connectionEpoch", "results"], "response");
+  if (row.requestId !== request.requestId) {
+    throw new QuotaProbeValidationError("request_id", "Quota probe request or epoch mismatch");
+  }
+  if (row.connectionEpoch !== request.connectionEpoch) {
+    throw new QuotaProbeValidationError("connection_epoch", "Quota probe request or epoch mismatch");
   }
   if (!Array.isArray(row.results) || row.results.length !== request.targets.length) {
-    throw new Error("Incomplete quota probe response");
+    throw new QuotaProbeValidationError("result_count", "Incomplete quota probe response");
   }
   const unseen = new Map(request.targets.map(item => [item.targetId, item.configurationDigest]));
   const results = row.results.map((value): RoutingQuotaProbeResult => {
     const result = record(value, ["targetId", "configurationDigest", "status", "reason",
       "quotaSource", "quotaObservedAt", "quotaUsages", ...(request.quotaAccount ? ["quotaAccount"] : []),
-      ...(request.scopedQuotaUsages ? ["scopedQuotaUsages"] : [])]);
+      ...(request.scopedQuotaUsages ? ["scopedQuotaUsages"] : [])], "result");
     const identity = target(result);
-    if (unseen.get(identity.targetId) !== identity.configurationDigest) throw new Error("Quota probe target mismatch");
+    const expectedDigest = unseen.get(identity.targetId);
+    if (expectedDigest === undefined) throw new QuotaProbeValidationError("target_id", "Quota probe target mismatch");
+    if (expectedDigest !== identity.configurationDigest) {
+      throw new QuotaProbeValidationError("configuration_digest", "Quota probe target mismatch");
+    }
     unseen.delete(identity.targetId);
     if (result.status === "unavailable") {
       if (!["unsupported", "configuration_unavailable", "provider_unavailable", "timeout",
         ...(request.accessGrants ? ["not_granted"] : [])].includes(String(result.reason)) ||
           "quotaSource" in result || "quotaObservedAt" in result || "quotaUsages" in result || "quotaAccount" in result ||
           "scopedQuotaUsages" in result) {
-        throw new Error("Invalid unavailable quota probe result");
+        throw new QuotaProbeValidationError("unavailable", "Invalid unavailable quota probe result");
       }
       return { ...identity, status: "unavailable", reason: result.reason as Extract<RoutingQuotaProbeResult,
         { status: "unavailable" }>["reason"] };
     }
     if (result.status !== "observed" || result.quotaSource !== "provider_api" || "reason" in result) {
-      throw new Error("Invalid quota probe source");
+      throw new QuotaProbeValidationError("source", "Invalid quota probe source");
     }
-    const rawQuotaObservedAt = text(result.quotaObservedAt, 40);
+    const rawQuotaObservedAt = text(result.quotaObservedAt, 40, "observation_time");
     const parsedObserved = Date.parse(rawQuotaObservedAt);
     const observed = clampRoutingQuotaObservedTime(parsedObserved, now);
-    if (observed === undefined) throw new Error("Invalid quota probe observation time");
+    if (observed === undefined) {
+      throw new QuotaProbeValidationError(Number.isFinite(parsedObserved) ? "observation_in_future" : "observation_time",
+        "Invalid quota probe observation time");
+    }
     const quotaObservedAt = observed < parsedObserved ? new Date(observed).toISOString() : rawQuotaObservedAt;
     const quotaAccount = result.quotaAccount === undefined ? undefined
       : quotaProbeAccount(result.quotaAccount, request.accountBalance === true);
@@ -460,7 +490,7 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
     // balance; each only when asked for.
     if (result.quotaUsages !== undefined ? !quotaUsages.length
       : !scopedQuotaUsages?.length && !quotaAccountBalance(quotaAccount)) {
-      throw new Error("Invalid quota probe window count");
+      throw new QuotaProbeValidationError("window_count", "Invalid quota probe window count");
     }
     // Preserve original observation time, including cached/expired readings.
     // Routing freshness policy, not transport receipt time, decides eligibility.
@@ -471,14 +501,16 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
 }
 
 function quotaProbeAccount(value: unknown, money: boolean): LlmQuotaAccount | undefined {
-  const row = record(value, ["allowed", "credits"]);
-  if (row.allowed !== undefined && typeof row.allowed !== "boolean") throw new Error("Invalid quota probe account");
+  const row = record(value, ["allowed", "credits"], "account");
+  if (row.allowed !== undefined && typeof row.allowed !== "boolean") {
+    throw new QuotaProbeValidationError("account", "Invalid quota probe account");
+  }
   if (row.credits !== undefined) {
-    const credits = record(row.credits, money ? ["balance", "unlimited", "currency"] : ["balance", "unlimited"]);
+    const credits = record(row.credits, money ? ["balance", "unlimited", "currency"] : ["balance", "unlimited"], "credits");
     if ((credits.currency !== undefined && (typeof credits.currency !== "string" || !/^[A-Z]{3}$/u.test(credits.currency))) ||
         (credits.balance !== undefined && (typeof credits.balance !== "number" || !Number.isFinite(credits.balance) ||
         credits.balance < 0)) || (credits.unlimited !== undefined && typeof credits.unlimited !== "boolean")) {
-      throw new Error("Invalid quota probe credits");
+      throw new QuotaProbeValidationError("credits", "Invalid quota probe credits");
     }
   }
   return parseLlmQuotaAccount(row);
