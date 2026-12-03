@@ -53,6 +53,10 @@ import { channelCatalogTimeoutResponse, createChannelCatalogDeadline, isChannelC
 import { registerChannelCatalogPagingRoutes } from "./channel-catalog-paging-routes";
 import { registerRelayStorageRoutes } from "./index-routes-relay-storage";
 import { registerChannelMessageRoutes } from "./index-routes-channel-messages";
+import {
+  createChannelCollaboratorReconcilePort,
+  reconcileChannelCollaborators,
+} from "./channel-collaborators-reconcile";
 import { registerObservabilityMemoryRoutes } from "./index-routes-observability-memory";
 
 /** Conversations are flat and never archived; pages say how work is organized. */
@@ -99,6 +103,31 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
   registerRelayStorageRoutes(app);
   registerChannelMessageRoutes(app);
   registerObservabilityMemoryRoutes(app);
+  app.post("/api/channels/:channelId/collaborators/reconcile", (c) => jsonErrors(c, async () => {
+    const authUser = await requireHumanCaller(c, {
+      error: "Collaborator declarations are reconciled by a Human member",
+      code: "forbidden",
+    });
+    if (authUser instanceof Response) return authUser;
+    const channelId = c.req.param("channelId");
+    const body = await c.req.json().catch(() => null) as { declaration?: unknown; requestId?: unknown } | null;
+    if (!body || typeof body.declaration !== "string") {
+      return c.json({ ok: false, applied: [], error: "declaration text is required" }, 400, NO_STORE);
+    }
+    const requestId = typeof body.requestId === "string" && body.requestId.trim() && body.requestId.length <= 128
+      ? body.requestId.trim()
+      : crypto.randomUUID();
+    const result = await reconcileChannelCollaborators({
+      declaration: body.declaration,
+      port: createChannelCollaboratorReconcilePort({
+        env: c.env,
+        channelId,
+        actorUserId: authUser.id,
+        requestId,
+      }),
+    });
+    return c.json(result.body, result.status, NO_STORE);
+  }));
   app.get("/api/space-invites/:token", (c) => jsonErrors(c, async () => {
     const tokenHash = await inviteTokenHash(c);
     if (!tokenHash) return c.json({ error: "Space invite token is invalid" }, 404);
