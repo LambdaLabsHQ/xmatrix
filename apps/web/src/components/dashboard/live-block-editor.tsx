@@ -67,6 +67,7 @@ import {
 import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
 import {
+  applyLiveBlockTransaction,
   detectActiveMentionQuery,
   editableMarkdownOf,
   filterMentionCandidates,
@@ -1192,9 +1193,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         },
       },
       dispatchTransaction(transaction: Transaction) {
-        const before = view.state;
-        const nextState = before.apply(transaction);
-        view.updateState(nextState);
+        const applied = applyLiveBlockTransaction(view, transaction);
+        if (!applied) return;
+        const { before, next: nextState } = applied;
         if (transaction.docChanged) {
           const ySyncMeta = transaction.getMeta(ySyncPluginKey) as
             | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }

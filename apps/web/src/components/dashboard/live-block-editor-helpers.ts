@@ -1,11 +1,42 @@
 import type { Node as DocNode } from "prosemirror-model";
-import { Selection, TextSelection } from "prosemirror-state";
+import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { pageDocToMarkdown } from "@xmatrix/protocol/page-document";
 import type { InlineMentionCandidate } from "./document-block-controls";
 
 export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_500;
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 60;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
+
+/**
+ * The editor surface `dispatchTransaction` updates. A destroyed ProseMirror
+ * view still exposes `state`, but `updateState` reads the document view that
+ * `destroy()` already cleared.
+ */
+export interface LiveBlockEditorSurface {
+  readonly isDestroyed: boolean;
+  readonly state: EditorState;
+  updateState(state: EditorState): void;
+}
+
+/**
+ * Applies one transaction, or does nothing when the editor is already gone.
+ *
+ * y-prosemirror flushes cursor awareness with `setTimeout(0)`. Its binding
+ * never sets `isDestroyed` (it only clears `prosemirrorView`), so that timer
+ * still dispatches after unmount. Updating a destroyed view throws because
+ * the document view is already null. The page editor ignores these
+ * transactions; a live view still applies and updates as before.
+ */
+export function applyLiveBlockTransaction(
+  view: LiveBlockEditorSurface,
+  transaction: Transaction,
+): { readonly before: EditorState; readonly next: EditorState } | null {
+  if (view.isDestroyed) return null;
+  const before = view.state;
+  const next = before.apply(transaction);
+  view.updateState(next);
+  return { before, next };
+}
 
 export interface MarkdownCursorOffsets {
   readonly markdown: string;
