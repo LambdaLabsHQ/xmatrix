@@ -698,6 +698,8 @@ pub enum HarnessAction {
     /// Hand the running sign-in the owner's code, if any, and wait for it.
     LoginFinish,
     LoginCancel,
+    /// Run the preset's official non-interactive sign-out command and re-probe.
+    Logout,
     /// Ask this one preset's program, now, whether it is installed and signed
     /// in, and answer with what it says. Nothing is changed or remembered.
     Check,
@@ -712,6 +714,7 @@ impl HarnessAction {
         LoginStart => "login_start",
         LoginFinish => "login_finish",
         LoginCancel => "login_cancel",
+        Logout => "logout",
         Check => "check",
         QuotaAccessOn => "quota_access_on",
         QuotaAccessOff => "quota_access_off",

@@ -59,6 +59,10 @@
           "command": "codex",
           "args": ["login", "status"],
           "signedInRegex": "(?im)^\\s*logged in"
+        },
+        "logout": {
+          "command": "codex",
+          "args": ["logout"]
         }
       },
       "autoUpdate": {
@@ -68,7 +72,7 @@
       },
       "latest": { "kind": "npm", "package": "@openai/codex" },
       "sources": ["https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex", "https://docs.npmjs.com/cli/commands/npm-uninstall"],
-      "checkedAt": "2026-09-30"
+      "checkedAt": "2026-12-03"
     }
   },
   {
@@ -133,6 +137,10 @@
           "signedInRegex": "\"loggedIn\"\\s*:\\s*true",
           "accountRegex": "\"email\"\\s*:\\s*\"([^\"]+)\""
         },
+        "logout": {
+          "command": "claude",
+          "args": ["auth", "logout"]
+        },
         "rejectedRegex": "(?i)invalid code"
       },
       "autoUpdate": {
@@ -164,7 +172,7 @@
       },
       "latest": { "kind": "npm", "package": "@anthropic-ai/claude-code" },
       "sources": ["https://code.claude.com/docs/en/setup"],
-      "checkedAt": "2026-09-30"
+      "checkedAt": "2026-12-03"
     }
   },
   {
@@ -216,7 +224,11 @@
           "args": ["login", "--device-auth"]
         },
         "urlRegex": "open this URL in your browser:\\s+(https://\\S+)",
-        "codeRegex": "(?:Confirm this code in your browser:|Then enter this code:)\\s+([A-Z0-9-]+)"
+        "codeRegex": "(?:Confirm this code in your browser:|Then enter this code:)\\s+([A-Z0-9-]+)",
+        "logout": {
+          "command": "grok",
+          "args": ["logout"]
+        }
       },
       "autoUpdate": {
         "behavior": "unknown",
@@ -232,7 +244,7 @@
       },
       "latest": { "kind": "npm", "package": "@xai-official/grok" },
       "sources": ["https://docs.x.ai/build/overview", "https://docs.x.ai/build/cli/reference", "https://docs.x.ai/build/settings/reference"],
-      "checkedAt": "2026-09-30"
+      "checkedAt": "2026-12-03"
     }
   },
   {
@@ -283,7 +295,11 @@
           "args": ["login", "--json"]
         },
         "urlRegex": "\"verification_url\"\\s*:\\s*\"(https://[^\"]+)\"",
-        "codeRegex": "\"user_code\"\\s*:\\s*\"([A-Za-z0-9-]+)\""
+        "codeRegex": "\"user_code\"\\s*:\\s*\"([A-Za-z0-9-]+)\"",
+        "logout": {
+          "command": "kimi",
+          "args": ["logout"]
+        }
       },
       "autoUpdate": {
         "behavior": "automatic",
@@ -299,8 +315,8 @@
         "notes": "Install-source dependent; native downloads swap on next start; package-manager installs use their own update command."
       },
       "latest": { "kind": "npm", "package": "@moonshot-ai/kimi-code" },
-      "sources": ["https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started.html", "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars"],
-      "checkedAt": "2026-09-30"
+      "sources": ["https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started.html", "https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars", "https://github.com/MoonshotAI/kimi-cli"],
+      "checkedAt": "2026-12-03"
     }
   },
   {
@@ -360,6 +376,10 @@
           "args": ["status"],
           "signedInRegex": "(?i)logged in",
           "accountRegex": "(?i)logged in as\\s+(\\S+)"
+        },
+        "logout": {
+          "command": "cursor-agent",
+          "args": ["logout"]
         }
       },
       "autoUpdate": {
@@ -370,7 +390,7 @@
       },
       "quotaRead": "sign_in_grant",
       "sources": ["https://cursor.com/docs/cli/installation", "https://docs.cursor.com/en/cli/installation", "https://cursor.com/docs/cli/changelog"],
-      "checkedAt": "2026-10-17",
+      "checkedAt": "2026-12-03",
       "notes": "Update runs as cursor-agent: every install xMatrix recognizes has it, builds older than the agent name have nothing else, and the daemon resolves either name to the same launcher."
     }
   },
@@ -954,6 +974,10 @@
           "args": ["whoami"],
           "signedInRegex": "Logged in with",
           "accountRegex": "(?i)(?:email|user|logged in with [^:\\n]+:)\\s*([^\\s,]+@[^\\s,]+)"
+        },
+        "logout": {
+          "command": "kiro-cli",
+          "args": ["logout"]
         }
       },
       "autoUpdate": {
@@ -974,8 +998,8 @@
         ],
         "notes": "Script installations auto-update; package-managed installations use their package manager and kiro-cli update only reports availability."
       },
-      "sources": ["https://kiro.dev/docs/getting-started/installation/", "https://kiro.dev/docs/cli/reference/settings/"],
-      "checkedAt": "2026-09-30"
+      "sources": ["https://kiro.dev/docs/getting-started/installation/", "https://kiro.dev/docs/cli/reference/settings/", "https://kiro.dev/docs/reference/cli-commands/"],
+      "checkedAt": "2026-12-03"
     }
   },
   {
@@ -1033,6 +1057,10 @@
           "args": ["auth", "status", "openai-codex"],
           "signedInRegex": "(?m)^openai-codex: logged in",
           "accountRegex": "(?i)(?:email|account)[:\\s]+([^\\s,]+@[^\\s,]+)"
+        },
+        "logout": {
+          "command": "hermes",
+          "args": ["auth", "logout", "openai-codex"]
         }
       },
       "autoUpdate": {
@@ -1041,7 +1069,7 @@
         "notes": "Source CLI uses hermes update; desktop/Store/Docker/Nix installs have separate update owners."
       },
       "sources": ["https://hermes-agent.nousresearch.com/docs/getting-started/installation/", "https://hermes-agent.nousresearch.com/docs/getting-started/updating/", "https://hermes-agent.nousresearch.com/docs/reference/cli-commands/"],
-      "checkedAt": "2026-09-30"
+      "checkedAt": "2026-12-03"
     }
   },
   {
@@ -1647,15 +1675,19 @@
           "command": "devin",
           "args": ["auth", "login", "--force-manual-token-flow"]
         },
-        "urlRegex": "Visit (https://app\\.devin\\.ai/auth/cli/\\S+)"
+        "urlRegex": "Visit (https://app\\.devin\\.ai/auth/cli/\\S+)",
+        "logout": {
+          "command": "devin",
+          "args": ["auth", "logout"]
+        }
       },
       "autoUpdate": {
         "behavior": "unknown",
         "controls": [],
         "notes": "`devin update` checks and installs; `devin uninstall` also removes data, so it is not offered."
       },
-      "sources": ["https://docs.devin.ai/cli", "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"],
-      "checkedAt": "2026-10-08"
+      "sources": ["https://docs.devin.ai/cli", "https://docs.devin.ai/cli/reference", "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"],
+      "checkedAt": "2026-12-03"
     }
   },
   {

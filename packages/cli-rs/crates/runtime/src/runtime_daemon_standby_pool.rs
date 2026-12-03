@@ -129,6 +129,35 @@ impl StandbyShape {
             env,
         })
     }
+
+    /// Whether a waiting slot of this shape runs `preset`'s harness.
+    fn matches_preset(&self, preset: &xmatrix_cli_agent::AgentPreset) -> bool {
+        if let Some(Some(id)) = self.env.get(std::ffi::OsStr::new("XMATRIX_AGENT_PRESET_ID")) {
+            return id == preset.id.as_str();
+        }
+        let has_env = |key: &str| {
+            self.env
+                .get(std::ffi::OsStr::new(key))
+                .is_some_and(Option::is_some)
+        };
+        if (preset.id == "codex" && has_env("XMATRIX_CODEX_APP"))
+            || (preset.id == "claude" && has_env("XMATRIX_CLAUDE_PRINT"))
+            || (preset.id == "grok" && has_env("XMATRIX_GROK_APP"))
+        {
+            return true;
+        }
+        self.args
+            .first()
+            .and_then(|arg| arg.to_str())
+            .map(xmatrix_cli_agent::launcher_stem)
+            .is_some_and(|stem| {
+                stem == xmatrix_cli_agent::launcher_stem(&preset.runtime)
+                    || preset
+                        .launcher_names
+                        .iter()
+                        .any(|name| stem == xmatrix_cli_agent::launcher_stem(name))
+            })
+    }
 }
 
 /// The `XMATRIX_*` environment a launch's command gives its Run: what a slot
@@ -167,6 +196,35 @@ struct ClaimedStandbySlot {
 }
 
 static STANDBY_SLOTS: std::sync::Mutex<Vec<StandbySlot>> = std::sync::Mutex::new(Vec::new());
+/// Bumped whenever slots are discarded for an account change, so a slot whose
+/// spawn raced with sign-in/sign-out never enters the pool with stale auth.
+static STANDBY_POOL_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Stop and remove every waiting standby slot running `preset`'s harness so
+/// the next fresh Run picks up newly signed-in (or signed-out) credentials.
+pub(crate) fn discard_standby_slots_for_preset(preset: &xmatrix_cli_agent::AgentPreset) -> usize {
+    STANDBY_POOL_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let mut removed = Vec::new();
+    {
+        let mut slots = STANDBY_SLOTS.lock_unpoisoned();
+        let mut index = 0;
+        while index < slots.len() {
+            if slots[index].shape.matches_preset(preset) {
+                removed.push(slots.swap_remove(index));
+            } else {
+                index += 1;
+            }
+        }
+    }
+    let count = removed.len();
+    for mut slot in removed {
+        let _ = slot.child.kill();
+        let _ = slot.child.wait();
+        let _ = std::fs::remove_dir_all(&slot.cwd);
+    }
+    count
+}
 
 /// The names of the managed directories waiting slots work in.
 fn standby_slot_dir_names() -> Vec<std::ffi::OsString> {
@@ -286,6 +344,7 @@ fn refill_standby_slot_later(shape: StandbyShape) {
 }
 
 fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
+    let generation = STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
     {
         let mut slots = STANDBY_SLOTS.lock_unpoisoned();
         prune_standby_slots(&mut slots);
@@ -354,17 +413,25 @@ fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
         let _ = child.wait();
         return Err(CliError::Launch("standby slot has no stdin".into()));
     };
-    STANDBY_SLOTS.lock_unpoisoned()
-        .push(StandbySlot {
-            shape,
-            cwd,
-            child,
-            stdin,
-            files,
-            started: Instant::now(),
-            #[cfg(windows)]
-            bootstrap,
-        });
+    let mut slots = STANDBY_SLOTS.lock_unpoisoned();
+    if STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
+        drop(slots);
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&cwd);
+        return Ok(());
+    }
+    slots.push(StandbySlot {
+        shape,
+        cwd,
+        child,
+        stdin,
+        files,
+        started: Instant::now(),
+        #[cfg(windows)]
+        bootstrap,
+    });
     Ok(())
 }
 
@@ -489,5 +556,32 @@ mod standby_pool_tests {
             "a claimed slot leaves the pool"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn standby_shape_matches_its_preset_by_preset_id_backend_or_launcher() {
+        let antigravity = xmatrix_cli_agent::agent_preset_by_id("antigravity").unwrap();
+        let claude = xmatrix_cli_agent::agent_preset_by_id("claude").unwrap();
+        let codex = xmatrix_cli_agent::agent_preset_by_id("codex").unwrap();
+
+        let mut agy_cmd = acp_command("run:1", "channel-a");
+        agy_cmd.env("XMATRIX_AGENT_PRESET_ID", "antigravity");
+        let agy_shape = StandbyShape::of(&agy_cmd).unwrap();
+        assert!(agy_shape.matches_preset(antigravity));
+        assert!(!agy_shape.matches_preset(claude));
+
+        let mut claude_cmd = std::process::Command::new("/bin/sh");
+        claude_cmd
+            .args(["claude"])
+            .env("XMATRIX_CLAUDE_PRINT", "1");
+        let claude_shape = StandbyShape::of(&claude_cmd).unwrap();
+        assert!(claude_shape.matches_preset(claude));
+        assert!(!claude_shape.matches_preset(codex));
+
+        let mut codex_cmd = std::process::Command::new("/bin/sh");
+        codex_cmd.args(["codex"]).env("XMATRIX_CODEX_APP", "1");
+        let codex_shape = StandbyShape::of(&codex_cmd).unwrap();
+        assert!(codex_shape.matches_preset(codex));
+        assert!(!codex_shape.matches_preset(claude));
     }
 }

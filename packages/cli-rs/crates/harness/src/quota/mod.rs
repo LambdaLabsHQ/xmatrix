@@ -120,6 +120,22 @@ pub struct ReadOptions {
     pub force: bool,
 }
 
+/// Drop cached provider quota readings for `preset_id` after its sign-in
+/// changed (signing in again or signing out) so a new account never inherits
+/// the previous account's cached snapshot.
+pub async fn invalidate_quota_cache(preset_id: &str) {
+    match preset_id {
+        "antigravity" => antigravity::invalidate_antigravity_quota_cache(),
+        "claude" => claude::invalidate_claude_quota_cache(),
+        "codex" => codex::invalidate_codex_quota_cache(),
+        "cursor" => cache::account_meter_cache(cache::AccountMeter::Cursor).clear(),
+        "deepseek" => deepseek::invalidate_deepseek_quota_cache(),
+        "grok" => grok::invalidate_grok_quota_cache(),
+        "opencode" => opencode::invalidate_opencode_quota_cache().await,
+        _ => {}
+    }
+}
+
 /// Read one provider's account quota.
 ///
 /// Returns `None` when the provider has no reading for that account, when

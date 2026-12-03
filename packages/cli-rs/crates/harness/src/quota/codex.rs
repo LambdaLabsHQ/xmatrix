@@ -57,6 +57,12 @@ const RATE_LIMITS_ID: u64 = 2;
 static CODEX_ACCOUNT_USAGE: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
 
+/// Drop cached Codex account quota readings so a newly signed-in (or signed-out)
+/// account never inherits the previous one.
+pub(crate) fn invalidate_codex_quota_cache() {
+    CODEX_ACCOUNT_USAGE.clear();
+}
+
 static LOGGED_UNSUPPORTED_VERSION: AtomicBool = AtomicBool::new(false);
 
 /// A Codex release as `(major, minor, patch)`.
