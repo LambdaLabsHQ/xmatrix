@@ -1,3 +1,9 @@
+import {
+  routingClampObservedMs,
+  routingQuotaVerdictState,
+  routingResolveHeadroomBp,
+  routingWindowExpiry,
+} from "@xmatrix/core-mbt";
 import { parseHarnessParameterValues } from "./harness-parameters.js";
 import { machineNetworkObservation } from "./machine-network.js";
 import { configurationFields } from "./configuration-fields.js";
@@ -543,9 +549,7 @@ export const ROUTING_QUOTA_MAX_CLOCK_SKEW_MS = 5 * 60_000;
 /** Accept a finite observation time up to `ROUTING_QUOTA_MAX_CLOCK_SKEW_MS`
  * ahead of `now`, clamping any ahead skew to `now`. */
 export function clampRoutingQuotaObservedTime(observed: number, now: number): number | undefined {
-  if (!Number.isFinite(observed) || !Number.isFinite(now)) return undefined;
-  if (observed > now + ROUTING_QUOTA_MAX_CLOCK_SKEW_MS) return undefined;
-  return Math.min(observed, now);
+  return routingClampObservedMs(observed, now, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS);
 }
 
 /** A provider reset as epoch milliseconds, NaN when it is not a time. */
@@ -602,12 +606,16 @@ function quotaWindowReadings(windows: unknown, observed: number, now: number, al
     if (typeof window.percent !== "number" || !Number.isFinite(window.percent) ||
         window.percent < 0 || window.percent > 100 || !applies(window)) return [];
     const reset = routingQuotaResetTime(window.resetAt ?? window.reset_at);
-    if (Number.isFinite(reset) && reset <= now) return [];
-    const hasReset = Number.isFinite(reset) && reset > observed;
-    const maxAge = window.percent === 100 && hasReset && allowed !== true
-      ? ROUTING_EXHAUSTED_MAX_AGE_MS : ROUTING_QUOTA_MAX_AGE_MS;
-    const expires = Math.min(observed + maxAge, hasReset ? reset : Infinity);
-    return expires > now ? [{ remaining: 100 - window.percent, expires }] : [];
+    const { counts, expiresMs } = routingWindowExpiry({
+      observed,
+      now,
+      isExhausted: window.percent === 100,
+      resetMs: reset,
+      allowed,
+      normalMaxAgeMs: ROUTING_QUOTA_MAX_AGE_MS,
+      exhaustedMaxAgeMs: ROUTING_EXHAUSTED_MAX_AGE_MS,
+    });
+    return counts ? [{ remaining: 100 - window.percent, expires: expiresMs }] : [];
   });
 }
 
@@ -704,11 +712,15 @@ export function routingQuotaObservation(usage: unknown, now: number,
   const exhausted = [...allowed === true ? [] : account, ...scoped, ...holds].filter(item => item.remaining === 0);
   const expires = exhausted.length ? Math.max(...exhausted.map(item => item.expires))
     : Math.min(...readings.map(item => item.expires));
-  const accountRemaining = account.length
-    ? (allowed === true ? Math.max(least(account), ROUTING_SERVED_PAST_LIMIT_REMAINING) : least(account))
-    : Infinity;
-  const value = allowed === false ? 0
-    : Math.min(accountRemaining, scoped.length ? least(scoped) : Infinity, holds.length ? least(holds) : Infinity);
+  const value = routingResolveHeadroomBp({
+    allowed,
+    hasAccount: account.length > 0,
+    accountMinBp: account.length ? Math.round(least(account) * 100) : 10000,
+    hasScoped: scoped.length > 0,
+    scopedMinBp: scoped.length ? Math.round(least(scoped) * 100) : 10000,
+    hasHold: holds.length > 0,
+    servedFloorBp: ROUTING_SERVED_PAST_LIMIT_REMAINING * 100,
+  }) / 100;
   return { value, observedAt: new Date(observed).toISOString(),
     expiresAt: new Date(expires).toISOString(), source: "provider" };
 }
@@ -731,9 +743,11 @@ export function routingQuotaVerdict(usage: unknown, now: number,
   options?: RoutingQuotaObservationOptions): RoutingQuotaVerdict {
   const quota = routingQuotaObservation(usage, now, options?.summon === "named"
     ? { ...options, ignoreBillingHolds: true } : options);
-  if (!quota || !(Date.parse(quota.expiresAt) > now)) return { state: "unknown" };
-  return quota.value > 0 ? { state: "open", observedAt: quota.observedAt, expiresAt: quota.expiresAt }
-    : { state: "usedUp", observedAt: quota.observedAt, until: quota.expiresAt };
+  const state = routingQuotaVerdictState(Boolean(quota), quota ? Date.parse(quota.expiresAt) : NaN, now, Boolean(quota && quota.value > 0));
+  if (state === "unknown") return { state: "unknown" };
+  return state === "open"
+    ? { state: "open", observedAt: quota!.observedAt, expiresAt: quota!.expiresAt }
+    : { state: "usedUp", observedAt: quota!.observedAt, until: quota!.expiresAt };
 }
 
 /** When the last scoped window of a reading stops counting, whichever model

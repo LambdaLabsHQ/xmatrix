@@ -1,3 +1,9 @@
+import {
+  prIsTerminalStatus,
+  prReviewBadgeKind,
+  prReviewNextState,
+  prStatusRank,
+} from "@xmatrix/core-mbt";
 import type { GitHubPullRequestPendingReview } from "@xmatrix/protocol";
 import {
   timelineItemGitHubFact,
@@ -78,15 +84,6 @@ const PR_STATUS_LABELS: Record<PrLifecycleStatus, string> = {
   released: "已发布",
 };
 
-const PR_STATUS_RANK: Record<PrLifecycleStatus, number> = {
-  opened: 1,
-  ci_failed: 2,
-  ci_passed: 2,
-  merged: 3,
-  closed: 3,
-  released: 4,
-};
-
 const PR_REF_IN_TEXT = /\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9]\d{0,7})\b/u;
 const PR_URL_IN_TEXT = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9]\d{0,7})\b/u;
 const RELEASE_TAG_IN_TEXT = /\b(v?\d+\.\d+\.\d+(?:-beta\.\d+)?|beta\.\d+)\b/iu;
@@ -134,24 +131,8 @@ export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyM
     if (fact?.event === "reviewed") {
       const key = prFactKey(fact);
       const verdict = fact.verdict.trim().toLowerCase().replace(/[\s-]+/gu, "_");
-      switch (verdict) {
-        case "approved":
-          states.set(key, "approved");
-          break;
-        case "changes_requested":
-          states.set(key, "changes_requested");
-          break;
-        case "dismissed":
-          states.set(key, "pending_review");
-          break;
-        case "commented":
-        case "reviewed":
-          // Comment-only reviews never overwrite an existing verdict.
-          break;
-        default:
-          // Unrecognized verdicts (e.g. "not approved", "dismissed approval") never promote to approved.
-          break;
-      }
+      const next = prReviewNextState(states.get(key), verdict);
+      if (next) states.set(key, next);
       return;
     }
     if (item.folded && item.folded.length > 0) {
@@ -167,23 +148,16 @@ export function prReviewBadgeCopy(
   reviewState: PrReviewState,
   pendingCount = 0,
 ): { label: string; tone: "attention" | "settled" } | null {
-  if (reviewState !== "settled" && pendingCount > 0) {
-    return { label: `待修改 · ${pendingCount} 项待定`, tone: "attention" };
-  }
-  switch (reviewState) {
-    case "pending_review":
-      return { label: "待评审", tone: "attention" };
-    case "changes_requested":
-      return { label: "待修改", tone: "attention" };
-    case "approved":
-      return { label: "已批准", tone: "settled" };
-    case "settled":
-      return null;
-  }
+  const kind = prReviewBadgeKind(reviewState, pendingCount);
+  if (kind === "changes_with_count") return { label: `待修改 · ${pendingCount} 项待定`, tone: "attention" };
+  if (kind === "pending_review") return { label: "待评审", tone: "attention" };
+  if (kind === "changes_requested") return { label: "待修改", tone: "attention" };
+  if (kind === "approved") return { label: "已批准", tone: "settled" };
+  return null;
 }
 
 function isTerminalPrStatus(status: PrLifecycleStatus): boolean {
-  return status === "merged" || status === "closed" || status === "released";
+  return prIsTerminalStatus(status);
 }
 
 function extractCommitSha(item: TimelineItem): string | undefined {
@@ -328,7 +302,7 @@ function prLifecycleEventOf(
 
 function nextPrStatus(current: PrLifecycleStatus, incoming: PrLifecycleStatus): PrLifecycleStatus {
   // Never regress a merged/released PR back to an earlier opened/follow event.
-  if (PR_STATUS_RANK[incoming] < PR_STATUS_RANK[current]) return current;
+  if (prStatusRank(incoming) < prStatusRank(current)) return current;
   return incoming;
 }
 
