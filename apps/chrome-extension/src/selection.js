@@ -7,8 +7,7 @@
 //   the right viewport edge so the person can always open the side panel back
 //   onto that conversation.
 // - When the side panel is already open for this tab: the right-edge dock
-//   hides, and selecting text offers a compact "Quote to side panel" pill so
-//   there are never two competing input boxes.
+//   and selection popups stay hidden so there are never competing surfaces.
 //
 // This script draws nothing of its own: it hands the extension the selected
 // text (background.js keeps it for this tab, in this browser), then places,
@@ -40,7 +39,7 @@
   let frameReady = false;
   /** Message queued until the extension frame reports ready. */
   let pendingMessage = null;
-  /** Current surface mode: hidden | ask | thread | dock | quote. */
+  /** Current surface mode: hidden | ask | thread | dock. */
   let mode = "hidden";
   let panelOpen = false;
   let hasThread = false;
@@ -228,7 +227,7 @@
    * - `dock`: flush to the right edge at ~42% viewport height so the user knows the right side panel can be opened.
    * - `ask`: fixed vertical runway (`top` + `height` constant) with `clip-path` hugging the visible capsule/list
    *   so opening/closing `@` completion never causes a cross-origin iframe resize or frame jump.
-   * - `quote` / `thread`: anchored beside the selection and clamped cleanly inside viewport bounds.
+   * - `thread`: anchored beside the selection and clamped cleanly inside viewport bounds.
    */
   function place(width, height, insets) {
     if (!frame || mode === "hidden") return;
@@ -245,7 +244,7 @@
       frame.style.visibility = "visible";
       return;
     }
-    if (!anchor || ((mode === "ask" || mode === "quote") && !shown)) return;
+    if (!anchor || (mode === "ask" && !shown)) return;
     const topInset = Number.isFinite(insets?.topInset) ? insets.topInset : DEFAULT_TOP_INSET;
     const bottomInset = Number.isFinite(insets?.bottomInset) ? insets.bottomInset : DEFAULT_BOTTOM_INSET;
     const leftInset = Number.isFinite(insets?.leftInset) ? insets.leftInset : DEFAULT_SIDE_INSET;
@@ -308,11 +307,15 @@
 
   /**
    * Opens the surface beside `rect` for selected `text`:
-   * - Side panel already open -> compact `quote` pill;
-   * - This page already has a conversation -> full inline `thread` card (existing chat + quoted composer);
+   * - Side panel already open -> stay hidden (no competing surface or quote pill);
+   * - This page already has a conversation -> full inline `thread` card;
    * - Brand-new page with no conversation yet -> floating `ask` composer capsule.
    */
   async function open(text, rect) {
+    if (panelOpen) {
+      dismiss();
+      return;
+    }
     pendingResetDraftAfterDrag = false;
     anchor = rect;
     shown = text;
@@ -320,15 +323,19 @@
       frame.style.visibility = "hidden";
       frame.style.clipPath = "none";
     }
-    mode = panelOpen ? "quote" : hasThread ? "thread" : "ask";
+    mode = hasThread ? "thread" : "ask";
     ensureFrame();
     const prepared = await chrome.runtime.sendMessage({ type: "askPrepare", text, title: document.title, url: location.href,
       referrer: document.referrer });
-    if (shown !== text || (mode !== "ask" && mode !== "quote" && mode !== "thread")) return;
+    if (shown !== text || (mode !== "ask" && mode !== "thread")) return;
     if (prepared?.ok && prepared.value) {
       if (typeof prepared.value.panelOpen === "boolean") panelOpen = prepared.value.panelOpen;
       if (typeof prepared.value.hasThread === "boolean") hasThread = prepared.value.hasThread;
-      mode = panelOpen ? "quote" : hasThread ? "thread" : "ask";
+      if (panelOpen) {
+        hide();
+        return;
+      }
+      mode = hasThread ? "thread" : "ask";
     }
     layout = chooseLayout(anchor, innerHeight, PREFERRED_ROOM);
     prepareAskFrameBox();
@@ -343,6 +350,10 @@
 
   function onSelection() {
     if (document.activeElement === frame) return;
+    if (panelOpen) {
+      if (mode !== "hidden") hide();
+      return;
+    }
     const text = String(globalThis.getSelection() ?? "").trim();
     const rect = selectionRect();
     if (mode === "thread") {
@@ -358,11 +369,11 @@
         pendingResetDraftAfterDrag = false;
         if (frame && frameReady) frame.contentWindow?.postMessage({ xmatrixAsk: "reset-draft" }, ORIGIN);
       }
-      if (mode === "ask" || mode === "quote") dismiss();
+      if (mode === "ask") dismiss();
       return;
     }
     pendingResetDraftAfterDrag = false;
-    if (text === shown && (mode === "ask" || mode === "quote")) return;
+    if (text === shown && mode === "ask") return;
     open(text, rect).catch(() => dismiss());
   }
 
@@ -416,7 +427,7 @@
       return;
     }
     if (!anchor) return;
-    if (mode === "ask" || mode === "quote") {
+    if (mode === "ask") {
       const next = chooseLayout(anchor, innerHeight);
       if (next.placement !== layout.placement || next.maxPanelHeight !== layout.maxPanelHeight) {
         layout = next;
@@ -430,14 +441,13 @@
     if (lastSize) place(lastSize.width, lastSize.height, lastSize);
   });
 
-  // D1: A click on the page hides a bare ask capsule or quote pill, while an active inline
+  // D1: A click on the page hides a bare ask capsule, while an active inline
   // conversation card stays open while the user reads/scrolls/copies (closed via ×, Escape, or ◫).
   // Item 6: On mousedown during `ask`, defer `reset-draft` until mouseup so dragging a new
   // selection on the webpage preserves whatever the user already typed in the capsule.
   listen(document, "mousedown", (event) => {
     if (event.target === frame) return;
     if (mode === "ask") hide({ resetDraft: false });
-    else if (mode === "quote") dismiss();
   }, true);
   listen(window, "blur", () => {
     if (pendingResetDraftAfterDrag) {
@@ -484,7 +494,7 @@
   });
   listen(document, "keyup", (event) => {
     if (event.key === "Escape") {
-      if (mode === "ask" || mode === "quote" || mode === "thread") dismiss();
+      if (mode === "ask" || mode === "thread") dismiss();
     } else if (event.shiftKey) {
       setTimeout(onSelection, 0);
     }
@@ -492,7 +502,7 @@
   // Scrolling moves the passage away from a selection capsule no one is writing in,
   // but NEVER closes an active inline conversation or the right-edge dock tab.
   listen(document, "scroll", () => {
-    if ((mode === "ask" || mode === "quote") && document.activeElement !== frame) dismiss();
+    if (mode === "ask" && document.activeElement !== frame) dismiss();
   }, { capture: true, passive: true });
 
   // Context menu "Ask about…" and side-panel open/close notifications from background.js.
@@ -505,7 +515,11 @@
         frame.style.visibility = "hidden";
         frame.style.clipPath = "none";
       }
-      mode = panelOpen ? "quote" : hasThread ? "thread" : "ask";
+      if (panelOpen) {
+        hide();
+        return;
+      }
+      mode = hasThread ? "thread" : "ask";
       ensureFrame();
       layout = chooseLayout(anchor, innerHeight, PREFERRED_ROOM);
       prepareAskFrameBox();
@@ -530,7 +544,7 @@
       if (panelOpen) {
         // Hide visually at once, but keep the inline App alive until `panel-release`
         // arrives from background.js once the side panel displays the conversation.
-        if (mode !== "quote") hide();
+        hide();
       } else if (hasThread && mode === "hidden") {
         showDock();
       } else if (!hasThread && mode === "dock") {

@@ -8,13 +8,6 @@ import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
 import { applyComposerLaunchToSend } from "./composer-launch-preview";
 import { useComposerLaunchPreview } from "./use-composer-launch-preview";
 import { ComposerLaunchBar } from "./composer-launch-bar";
-import {
-  COMPOSER_QUOTE_BLOCK_CLASS,
-  COMPOSER_QUOTE_BODY_CLASS,
-  COMPOSER_QUOTE_REMOVE_CLASS,
-  COMPOSER_QUOTE_SOURCE_CLASS,
-  COMPOSER_QUOTE_TEXT_CLASS,
-} from "./composer-blocks";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
 import { DESKTOP_DETAILS_DRAWER_CLASS_NAME } from "./row-frames";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
@@ -228,9 +221,7 @@ export type { ComposerChannelAttachment } from "./workspace-shell-message-model"
 
 export type { AgentTraceTarget } from "./workspace-shell-message-model";
 import type { AgentTraceTarget, ComposerSendSnapshot } from "./workspace-shell-message-model";
-import { InlineRowPreview } from "./inline-row-preview";
 import { foldedDiscussionBody, quotedMessage } from "./selection-discussion";
-import { messageHere } from "./cited-passage";
 import { draftPictures, insertPicturesIntoDraft, sentPictures } from "./inline-attachments";
 
 export type AgentTraceHistoryPanelState = {
@@ -378,7 +369,6 @@ const ComposerVisit = memo(function ComposerVisit({
   boxLead,
 }: ComposerProps) {
   const channel = useChannelForComposer(catalogChannel);
-  const quoteIsHere = useCallback((href: string) => Boolean(channel && messageHere(href, channel)), [channel]);
   const writable = isJoined && (Boolean(channel) || startsConversation);
   const writableRef = useRef(writable);
   writableRef.current = writable;
@@ -1843,7 +1833,6 @@ const ComposerVisit = memo(function ComposerVisit({
           onInvocationSelect={selectInvocation}
           onReferenceSelect={selectReference}
           referenceRanges={referenceRanges}
-          quoteIsHere={quoteIsHere}
           renderPicture={renderPicture}
           channel={channel}
           space={space}
@@ -1982,35 +1971,6 @@ const ComposerVisit = memo(function ComposerVisit({
                 onUpdateOverrides={launchPreview.updateOverrides}
                 onRestoreFocus={focusComposerTextarea}
               />
-              {replyTarget && writeTargetMode !== "under" && (
-                /* The message replied to is quoted whole: the same slip as a quoted passage in the draft. */
-                <div className="px-3 pt-3">
-                  <div className={COMPOSER_QUOTE_BLOCK_CLASS} data-testid="composer-reply">
-                    <div className={COMPOSER_QUOTE_BODY_CLASS}>
-                      <div className={COMPOSER_QUOTE_TEXT_CLASS}>
-                        <InlineRowPreview text={foldedDiscussionBody(replyTarget.body) || "Attachment"} />
-                      </div>
-                      <div className={COMPOSER_QUOTE_SOURCE_CLASS}>{replyTarget.author}</div>
-                      {replyTarget.linkOrigin?.kind === "link" && (
-                        <div className={COMPOSER_QUOTE_SOURCE_CLASS}>
-                          {replyTarget.linkOrigin.channelName
-                            ? `Your reply will also be posted in #${replyTarget.linkOrigin.channelName}.`
-                            : "Your reply will also be posted in the Channel this Agent works in."}
-                        </div>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      title="Cancel reply"
-                      aria-label="Cancel reply"
-                      onClick={handleCancelReply}
-                      className={COMPOSER_QUOTE_REMOVE_CLASS}
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                </div>
-              )}
               {browserPage && !isExtensionInlinePopover() && (
                 /* The page this message goes with: not a file, a page the Agent reads (`xmatrix browse`). It is
                    drawn as the conversation's page bookmarks are (conversation-page-cards.tsx). */
@@ -2027,7 +1987,7 @@ const ComposerVisit = memo(function ComposerVisit({
                     </span>
                     <button type="button" title="Don't send this page" aria-label="Don't send this page"
                       onClick={leaveOutEmbedBrowserPage}
-                      className={`${COMPOSER_QUOTE_REMOVE_CLASS} shrink-0 self-center`}>
+                      className="-my-0.5 -mr-1.5 flex size-6 flex-none shrink-0 self-center items-center justify-center rounded-[6px] text-muted-foreground hover:text-foreground">
                       <X className="size-3.5" />
                     </button>
                   </div>

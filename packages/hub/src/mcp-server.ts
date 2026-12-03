@@ -110,7 +110,7 @@ const WRITE_TOOLS: McpTool[] = [
       "launch: true. Without it, address an existing Instance as @agent:instance; a bare summon is refused.",
     inputSchema: { type: "object", properties: { channelId: id("The channel, from list_channels."),
       body: { type: "string", minLength: 1, maxLength: 20_000 },
-      replyToMessageId: id("A message to reply to."),
+      replyToMessageId: id("Cross-Channel request messageId to route the answer back to (not for in-Channel quoting)."),
       launch: { type: "boolean", description: "Start the Agents this message summons." } },
     required: ["channelId", "body"], additionalProperties: false },
   },

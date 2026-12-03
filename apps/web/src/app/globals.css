@@ -1299,35 +1299,7 @@ html[data-app-theme] .xmatrix-app .app-search-panel .app-search-panel-input.app-
   border-radius: var(--app-field-shell-radius) !important;
 }
 
-.xmatrix-app {
-  --app-quote-wood: var(--app-wood-panel-base, oklch(0.83 0.07 76));
-  --app-quote-tint: color-mix(in oklch, var(--app-quote-wood) 35%, var(--app-panel-paper, oklch(0.976 0.005 85)));
-}
-
-/* Every quote slip opens with a drawn curly quotation mark in the slip's wood. */
-.xmatrix-app :is(.rich-message .message-citation, .message-reply-citation, .message-citation-composer)::before {
-  --app-quote-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 14'%3E%3Cpath d='M0.5 9.5C0.5 4.8 3.8 1.2 9 0.5L9.5 2.3C7 3 5.4 4 5 5A4.5 4.5 0 1 1 0.5 9.5Z'/%3E%3Cpath transform='translate(12 0)' d='M0.5 9.5C0.5 4.8 3.8 1.2 9 0.5L9.5 2.3C7 3 5.4 4 5 5A4.5 4.5 0 1 1 0.5 9.5Z'/%3E%3C/svg%3E");
-  content: "";
-  position: absolute;
-  left: 14px;
-  top: 11px;
-  width: 26px;
-  height: 16.5px;
-  background: color-mix(in oklch, var(--app-quote-wood) 75%, var(--foreground));
-  opacity: 0.6;
-  -webkit-mask: var(--app-quote-mark) no-repeat center / contain;
-  mask: var(--app-quote-mark) no-repeat center / contain;
-  pointer-events: none;
-}
-.xmatrix-app .message-citation-composer::before { left: 12px; top: 10px; width: 22px; height: 14px; }
-/* Where highlights inherit, on the elements that set the colours they mix; on
-   every element elsewhere (highlight-inheritance-mode.ts). */
-html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(cited-passage),
-html:not([data-highlight-inherit]) ::highlight(cited-passage) {
-  background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 55%, transparent);
-}
-
-/* Find in page (PageFind): every match washed in the cited passage's wood, the current one in full. */
+/* Find in page (PageFind): every match washed in the page's wood, the current one in full. */
 html[data-highlight-inherit] :is(body, .xmatrix-app, .public-page)::highlight(page-find),
 html:not([data-highlight-inherit]) ::highlight(page-find) {
   background-color: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 45%, transparent);

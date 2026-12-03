@@ -1,6 +1,6 @@
 /**
- * Inline thread popover, right-edge dock tab, and quote-to-side-panel pill for
- * the Chrome extension's on-page surface (apps/chrome-extension/app/ask.html).
+ * Inline thread popover and right-edge dock tab for the Chrome extension's
+ * on-page surface (apps/chrome-extension/app/ask.html).
  *
  * Architecture:
  * - One real App (`./index.html?inline=1`) from Frame 0: zero hand-written
@@ -15,7 +15,7 @@
  *   or after idle.
  */
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, CornerDownRight, Hash, Loader2, PanelRightOpen, Plus, X } from "lucide-react";
+import { Check, ChevronLeft, Hash, Loader2, PanelRightOpen, Plus, X } from "lucide-react";
 import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
 import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
@@ -42,7 +42,6 @@ export function InlineThreadCard({
   morphStartHeight = 52,
   pendingStart = null,
   pendingMessage,
-  quotePassage,
   passage,
   token,
   user,
@@ -62,7 +61,6 @@ export function InlineThreadCard({
   morphStartHeight?: number;
   pendingStart?: EmbedStartConversation | null;
   pendingMessage: EmbedPendingMessage | null;
-  quotePassage?: { text: string; label: string; href: string; round: number } | null;
   passage: { text: string; label: string; href: string } | null;
   token: string;
   user: AuthUser;
@@ -80,7 +78,6 @@ export function InlineThreadCard({
   const openedPathRef = useRef<string | null>(null);
   const startedIdRef = useRef<string | null>(null);
   const lastSentPageRef = useRef<string | null>(null);
-  const quotedRoundRef = useRef<number | null>(null);
   const [appReady, setAppReady] = useState(false);
 
   const latestRef = useRef({
@@ -299,34 +296,6 @@ export function InlineThreadCard({
     }, appOrigin);
   }, [appReady, channelPath, thread?.snapshot, pendingMessage]);
 
-  // Hand the newly selected passage to the live inline conversation as an implicit quote (#2004:
-  // the selection on the page IS the quote, so the composer stays clean with no quote card and
-  // prepends the quote + link automatically when the message is sent).
-  useEffect(() => {
-    if (!appReady) return;
-    const appOrigin = window.location.origin;
-    if (!visible || !quotePassage?.text?.trim()) {
-      quotedRoundRef.current = null;
-      iframeRef.current?.contentWindow?.postMessage({
-        protocol: EMBED_PROTOCOL,
-        type: "clear-passage",
-      }, appOrigin);
-      return;
-    }
-    if (quotedRoundRef.current === quotePassage.round) return;
-    quotedRoundRef.current = quotePassage.round;
-    iframeRef.current?.contentWindow?.postMessage({
-      protocol: EMBED_PROTOCOL,
-      type: "passage",
-      text: quotePassage.text,
-      label: quotePassage.label,
-      href: quotePassage.href,
-      target: "current",
-      focus: false,
-      implicit: true,
-    }, appOrigin);
-  }, [appReady, visible, quotePassage]);
-
   const morphStyle = {
     ["--ask-morph-start-h" as string]: `${morphStartHeight}px`,
     ["--ask-morph-end-h" as string]: "min(30.5rem, max(16rem, calc(100vh - 48px)))",
@@ -522,27 +491,5 @@ export function AskDestinationPicker({
         );
       })}
     </div>
-  );
-}
-
-/**
- * Lightweight pill shown when the side panel is already open for this tab,
- * avoiding a second competing input box on the page.
- */
-export function QuoteToPanelPill({
-  onQuote,
-}: {
-  onQuote: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      data-ask-box="true"
-      onClick={onQuote}
-      className="ask-quote-pill inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-white px-3.5 text-[13px] font-medium tracking-[-0.01em] text-foreground shadow-[0_8px_24px_rgba(32,24,16,0.15),0_1px_4px_rgba(32,24,16,0.07)] transition-colors hover:bg-[oklch(0.965_0.010_80)]"
-    >
-      <CornerDownRight className="size-3.5 text-foreground/65" strokeWidth={2.1} />
-      <span>Quote to side panel</span>
-    </button>
   );
 }

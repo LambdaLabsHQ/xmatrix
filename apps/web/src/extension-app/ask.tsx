@@ -2,7 +2,7 @@
  * The extension's on-page surface (apps/chrome-extension src/selection.js frames
  * this page beside a selection or docked flush to the right viewport edge).
  *
- * Four coherent states (Daniel 2026-11-24):
+ * Three coherent states:
  * 1. `ask`: the App's floating glass composer capsule under selected text.
  * 2. `thread`: pressing Enter expands on Frame 0 straight into the real
  *    packaged xMatrix App (`./index.html?inline=1`) via its own 0ms optimistic
@@ -10,9 +10,6 @@
  * 3. `dock`: minimizing the card (or closing the side panel on a page that
  *    already has a thread) docks a quiet warm-paper tab on the right edge with
  *    zero background fetches or eager App boot.
- * 4. `quote`: when Chrome's side panel is already open for this tab, selecting
- *    text offers a compact "Quote to side panel" pill instead of a second
- *    competing input box.
  */
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -29,7 +26,6 @@ import {
   AskDestinationPicker,
   EdgeDockTab,
   InlineThreadCard,
-  QuoteToPanelPill,
   type ContinuableThread,
   type InlineThreadTarget,
 } from "./ask-thread";
@@ -117,7 +113,7 @@ function AskCompletionCacheBridge({ userId, spaceId }: { userId: string; spaceId
   return null;
 }
 
-type SurfaceMode = "ask" | "thread" | "dock" | "quote";
+type SurfaceMode = "ask" | "thread" | "dock";
 
 type OutboxFailure = {
   clientMessageId: string;
@@ -297,7 +293,7 @@ function Surface() {
         if (data.xmatrixAsk === "prepared") {
           setLivePage(null);
           setExpandingFromAsk(false);
-          const nextMode: SurfaceMode = data.mode === "quote" ? "quote" : data.mode === "thread" ? "thread" : "ask";
+          const nextMode: SurfaceMode = data.mode === "thread" ? "thread" : "ask";
           if (nextMode === "thread") {
             setPendingStart(null);
             setPendingMessage(null);
@@ -692,12 +688,6 @@ function Surface() {
     }
   }, [context?.passage?.text, resetAskDraft]);
 
-  const quoteToSidePanel = useCallback(() => {
-    if (!context?.passage) return;
-    void ask("askQuoteToPanel", context.passage).catch(() => undefined);
-    tellFrame({ type: "close" });
-  }, [context?.passage]);
-
   const dismissOutboxFailures = useCallback(() => {
     setOutboxFailures([]);
     void ask("dismissOutboxFailures").catch(() => undefined);
@@ -724,18 +714,16 @@ function Surface() {
   }, [livePage, passage]);
 
   const mountThreadFrame = Boolean(context && (mode === "thread" || warmApp));
-  const frameClassName = mode === "dock" || mode === "quote"
+  const frameClassName = mode === "dock"
     ? "xmatrix-app box-content w-max"
     : "xmatrix-app box-content w-[30rem]";
   const frameStyle = mode === "dock"
     ? { padding: "16px 0 20px 24px" }
-    : mode === "quote"
-      ? { padding: "12px 18px 20px" }
-      : mode === "thread"
-        ? { padding: "12px 24px 36px 24px" }
-        : maxPanelHeight
-          ? { padding: "12px 24px 36px 24px", ["--app-composer-panel-max-height" as string]: `${maxPanelHeight}px` }
-          : { padding: "12px 24px 36px 24px" };
+    : mode === "thread"
+      ? { padding: "12px 24px 36px 24px" }
+      : maxPanelHeight
+        ? { padding: "12px 24px 36px 24px", ["--app-composer-panel-max-height" as string]: `${maxPanelHeight}px` }
+        : { padding: "12px 24px 36px 24px" };
 
   const stageStyle = mode === "ask" || mode === "thread"
     ? {
@@ -780,8 +768,6 @@ function Surface() {
         ) : null}
         {mode === "dock" ? (
           <EdgeDockTab onOpenSidePanel={dockToSidePanel} />
-        ) : mode === "quote" ? (
-          context && passage ? <QuoteToPanelPill onQuote={quoteToSidePanel} /> : null
         ) : mode === "ask" && context && passage ? (
           <GrantedAuthProvider token={context.token} user={context.user}>
             <AskCompletionCacheBridge userId={context.user.id} spaceId={effectiveSpace?.id} />
@@ -833,9 +819,6 @@ function Surface() {
             morphStartHeight={morphStartHeight}
             pendingStart={pendingStart}
             pendingMessage={pendingMessage}
-            quotePassage={mode === "thread" && !expandingFromAsk && passage?.text?.trim()
-              ? { ...passage, round: context.round ?? round }
-              : null}
             passage={effectivePassage}
             token={context.token}
             user={context.user}

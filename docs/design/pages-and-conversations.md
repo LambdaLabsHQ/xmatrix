@@ -118,8 +118,8 @@ The production x-matrix Space on 2026-09-26:
 
 - A linear message stream whose participants are humans and Agent Instances.
 - Keeps everything today's Channel messages have: mentions and summons,
-  attachments, reactions, quote-replies within the line (never nested threads)
-  and the invocation status chip.
+  attachments, reactions, in-place block editing and placement (`Write here` /
+  `after:` / `under:`, replacing quote-replies) and the invocation status chip.
 - Has no parent, no children, no archive state and no view modes. Its only
   organizing property is its links to pages.
 - Its title is generated from its content and kept current.
@@ -135,22 +135,19 @@ The production x-matrix Space on 2026-09-26:
   from the shared GFM tree, restricted to the composer's whole-line picture
   syntax. Attachment-looking lines in code or HTML remain literal source;
   sending never resolves or removes those examples as uploads.
-- **"Discuss" on any selected passage** (on a message: "Discuss in new
-  channel"), of a page or of a message, starts a
+- **"Discuss" on a selected page passage** starts a
   new conversation named by what its first message says, as New conversation
   is, and by the passage only until something is written. Its first message opens with the
-  passage as a quote and a link back to where it came from, so every Agent in
-  it reads that context; a mention inside the quote stays quoted text, and
-  previews show what was written after it. People see the passage once: one
-  from a page is linked to the passage, which is its anchor (marked in the
+  passage and a link back to where it came from, so every Agent in
+  it reads that context; a mention inside the passage stays plain text, and
+  previews show what was written after it. People see the passage once: it is
+  linked to the page passage, which is its anchor (marked in the
   text, and the head of its margin thread), so neither its composer nor its
   first message in that thread shows it again, while the conversation opened
   anywhere else (Conversations, docked beside the page) shows its first
-  message whole, passage and link back included; one from a message is as open as its source
-  conversation and linked to the same pages, and its composer shows the quote
-  until it is sent. Its first sent message uses the same automatic summon and
-  author choice window as New conversation, despite its preset title; the
-  quoted passage and source link remain part of the message Jev reads.
+  message whole. Channel messages no longer offer quote/citation or "Discuss in
+  new channel" selection popups; in-place live-doc editing and block placement
+  (`Write here` / `after:` / `under:`) supersede quoting.
 
 ### 3.3 Link
 

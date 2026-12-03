@@ -50,19 +50,21 @@ test("a draft is still in its composer after New conversation is opened and left
   await expectDraft(composerOf(page), /^​?$/u);
 });
 
-// Recalling a message moves the revision every conversation's history is read at, and the reply being written
-// was good for one revision only: it went, and the message was sent answering nothing.
-test("a reply being written stays when a message is recalled in another conversation", async ({ page }) => {
+// Recalling a message moves the revision every conversation's history is read at, and an inline block being
+// written under another message must survive recalls in another conversation.
+test("an inline draft being written stays when a message is recalled in another conversation", async ({ page }) => {
   const messages = channelHistory(2, "reply-kept", (row) => `reply kept row ${row}`);
   const send = await openWorkingAgentsSpace(page, workingAgentsSpace(1, "reply-kept"), messages, "reply kept row 2");
   await page.locator("[data-message-body='reply-kept-1']").click({ button: "right" });
-  await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Reply" }).click();
-  const reply = page.locator('[data-live-insert-slot="reply-kept-1"]');
-  await expect(reply).toContainText("Replying to E2E Tester");
+  await expect(page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Reply" })).toHaveCount(0);
+  await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Write here" }).click();
+  const inlineSlot = page.locator('[data-live-insert-slot="reply-kept-1"]');
+  const inlineEditor = inlineSlot.getByRole("textbox", { name: "Write under block" });
+  await expect(inlineEditor).toBeVisible();
 
   send({ type: "channel_message_updated", channelId: "channel-elsewhere", message: {
     messageId: "elsewhere-1", channelId: "channel-elsewhere", sequence: 1, body: "", sentAt: E2E_NOW,
     from: E2E_USER_SENDER, reactions: [], annotations: [], attachments: [], recalledAt: E2E_NOW } });
   await page.waitForTimeout(1500);
-  await expect(reply).toContainText("Replying to E2E Tester");
+  await expect(inlineEditor).toBeVisible();
 });

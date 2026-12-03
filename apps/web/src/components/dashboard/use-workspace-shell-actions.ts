@@ -2,20 +2,19 @@
 import { announceCatalogChange } from "./channel-catalog-refresh";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, decodeChannelSnapshot, discussionHead, isAppSelectionView, presenceInstanceId, type ChannelAttachment, type SerializedChannel } from "@xmatrix/protocol";
+import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, decodeChannelSnapshot, isAppSelectionView, presenceInstanceId, type ChannelAttachment, type SerializedChannel } from "@xmatrix/protocol";
 import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-upload-client";
 import { messageAttachmentBindings } from "./workspace-shell-message-model";
 
 import { pageShellActions } from "./page-shell-actions";
 import { applyComposerLaunchToSend } from "./composer-launch-preview";
-import { invocationSelectionsEnvelope, prependQuotePreservingInvocations } from "./composer-invocation-bindings";
+import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
-import { discussionQuote, discussionTitle, type DiscussionQuote } from "./selection-discussion";
-import { announceEmbedClearPageThread, announceEmbedOutboxAck, announceEmbedOutboxRegister, announceEmbedPageThread, announceEmbedSpace, embedBrowserPage, isExtensionCompanion, subscribeEmbedClearPassage, subscribeEmbedOpen, subscribeEmbedPassages, subscribeEmbedStartConversation, type EmbedOutboxChannelCreate, type EmbedPassage, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
+import { type DiscussionQuote } from "./selection-discussion";
+import { announceEmbedClearPageThread, announceEmbedOutboxAck, announceEmbedOutboxRegister, announceEmbedPageThread, announceEmbedReady, announceEmbedSpace, embedBrowserPage, isExtensionCompanion, subscribeEmbedOpen, subscribeEmbedStartConversation, type EmbedOutboxChannelCreate, type EmbedPendingMessage, type EmbedStartConversation } from "@/lib/extension-embed";
 import { XMatrixApiError } from "@/lib/query/api-client";
 import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
-import { pageApi } from "@/lib/pages/page-client";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 
 import { isMessageSendDeadlineError } from "@/lib/relay-v2/message-send-deadline";
@@ -62,12 +61,9 @@ import {
 } from "@/components/dashboard/mention-complete";
 import {
   channelKey,
-  clearAllImplicitWebQuotes,
   commitSent,
-  editText,
   insertHandoff,
   insertMention,
-  insertQuote,
   patchDraft,
 } from "@/components/dashboard/composer-draft-algebra";
 import { useAgentTraceHistorySync } from "@/components/dashboard/use-agent-trace-history-sync";
@@ -367,20 +363,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     resolveUnsentMessage(message, action);
   });
 
-  const handleTimelineReply = useStableCallback((message: TimelineItem) => {
-    const targetChannelId = message.channelId ?? s.selectedChannelIdRef.current;
-    if (!targetChannelId) return;
-    composerDraftAtom.updateChannel(
-      channelKey(targetChannelId),
-      (draft) => patchDraft(draft, { replyTarget: message, writeTargetMode: "reply" }),
-      { persist: "none" },
-    );
-  });
-
-  /* Jumping to a quoted message inside the open channel arms the same intent a
-     cross-channel navigation does. A reply target always lives in the same
-     channel, so this never has to route; it only has to be an intent, or the
-     jump silently dies whenever the target is outside the loaded window. */
+  /* Jumping to a message inside the open channel arms the same intent a
+     cross-channel navigation does. */
   const handleTimelineJumpToMessage = useStableCallback((messageId: string, sequence?: number) => {
     const channelId = s.selectedChannelIdRef.current;
     if (!channelId || !messageId) return;
@@ -1591,130 +1575,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (seed.quote) seedQuote(conversationId, seed.quote);
   }
 
-  /** A passage of a message, quoted with a link back to the message. */
-  function messagePassageQuote(source: ChannelSnapshot, message: TimelineItem, messageId: string, quote: string): DiscussionQuote {
-    const href = `${absoluteChannelUrl(source, s.spacesRef.current)}#message:${encodeURIComponent(messageId)}`;
-    return discussionQuote(quote, { label: `${message.author} in #${channelTitle(source)}`, href }, false);
-  }
-
-  /** Puts a quote into a composer's draft as a block (composer-blocks.ts), where the next message carries it. */
-  function quoteIntoComposer(channelId: string, quote: DiscussionQuote) {
-    const key = channelKey(channelId);
-    const liveCursor = composerDraftAtom.readLiveCursor(key);
-    const next = composerDraftAtom.updateChannel(
-      key,
-      (draft) =>
-        insertQuote(
-          liveCursor !== undefined ? patchDraft(draft, { cursor: liveCursor }) : draft,
-          quote.text,
-          { label: quote.label, href: quote.href },
-        ),
-      { persist: "debounced" },
-    );
-    composerDraftAtom.syncSurfaceAfterInsert(key, {
-      cursor: next.cursor,
-      text: next.text,
-      completion: "dismiss",
-    });
-  }
-
-  /**
-   * A conversation started from a passage of a message (selection-discussion.ts).
-   * It opens holding the passage and a link back to the message, is as open as
-   * the conversation it came from, and is linked to the same pages, so it
-   * inherits their context as that conversation does. Its first message names
-   * it by what was written; until then the passage does.
-   */
-  async function discussMessagePassage(message: TimelineItem, quote: string) {
-    const sourceId = message.channelId ?? s.selectedChannelIdRef.current;
-    const source = s.channelsRef.current.find((channel) => channel.id === sourceId);
-    const token = s.token;
-    if (!token || !s.user || !source || !message.messageId) return;
-    const failed = (err: unknown) => setHistoryError(userErrorMessage(err, "Couldn't start the conversation"));
-    try {
-      const messageId = message.messageId;
-      const { channel, created } = await beginConversation({ spaceId: source.spaceId,
-        memberName: s.user.name || s.user.email || "Human", name: discussionTitle(quote), mode: source.mode,
-        metadata: { fromChannelId: source.id, fromMessageId: messageId, autoName: true } });
-      // The new conversation's draft opens holding the passage as its first block, to write after.
-      const passage = messagePassageQuote(source, message, messageId, quote);
-      composerDraftAtom.updateChannel(
-        channelKey(channel.id),
-        (draft) => editText(draft, discussionHead(passage.text, passage)),
-        { persist: "immediate" },
-      );
-      // Beside a page it opens beside the page, as a discussion of the page does.
-      if (s.viewRef.current === "pages" && s.selectedPageId) openPageConversation(channel.id, { focus: true });
-      else navigateToChannel(channel.id);
-      // It is linked to the pages the conversation it came from is about, once it exists.
-      void Promise.all([created, pageApi.links(source.spaceId, token, { conversationId: source.id })])
-        .then(([, { links }]) => {
-          const places = new Map(links.filter((link) => !link.resolvedAt)
-            .map((link) => [`${link.pageId}\u0000${link.blockId}`, link] as const));
-          return Promise.all([...places.values()].map((link) => pageApi.link(source.spaceId, token, {
-            conversationId: channel.id, pageId: link.pageId, ...(link.blockId ? { blockId: link.blockId } : {}) })));
-        }).catch(failed);
-    } catch (err) {
-      failed(err);
-    }
-  }
-
-  const handleTimelineDiscussPassage = useStableCallback((message: TimelineItem, quote: string) => {
-    void discussMessagePassage(message, quote);
-  });
-
-  /**
-   * A passage of the web page the person is reading, handed over by the
-   * extension's side panel (lib/extension-embed.ts). It is quoted in the open
-   * conversation, or opens a new conversation named by it whose draft holds
-   * it with a link back to the page, as a passage of a message does.
-   */
-  // Passages that came while the app was still signing in or choosing its Space.
-  const pendingWebPassagesRef = useRef<EmbedPassage[]>([]);
   // 0ms optimistic conversation starts queued if auth/space finishes hydrating a moment later.
   const pendingEmbedStartRef = useRef<EmbedStartConversation | null>(null);
-  // Raw user-typed text per pending send so 404 recovery restores only what they typed (never double-quoted).
+  // Raw user-typed text per pending send so 404 recovery restores only what they typed.
   const rawComposerBodyByClientIdRef = useRef(new Map<string, string>());
-  const webPassageTargetReady = Boolean(s.token && s.user && s.currentSpaceId);
-
-  const handleWebPassage = useStableCallback(async (passage: EmbedPassage) => {
-    // The side panel / inline thread often opens with the passage: wait for session, Space, and (for target="current") the open channel.
-    if (!s.token || !s.user || !s.currentSpaceId || (passage.target === "current" && !s.selectedChannelIdRef.current)) {
-      pendingWebPassagesRef.current = [...pendingWebPassagesRef.current.slice(-4), passage];
-      return;
-    }
-    const quote = discussionQuote(passage.text.trim() || passage.label,
-      { label: passage.label || new URL(passage.href).host, href: passage.href }, false);
-    const openChannelId = s.selectedChannelIdRef.current;
-    if (passage.target === "current" && openChannelId) {
-      const openKey = channelKey(openChannelId);
-      if (passage.implicit) {
-        composerDraftAtom.updateChannel(openKey, (draft) => patchDraft(draft, { implicitWebQuote: quote }), { persist: "none" });
-        return;
-      }
-      composerDraftAtom.updateChannel(openKey, (draft) => patchDraft(draft, { implicitWebQuote: null }), { persist: "none" });
-      quoteIntoComposer(openChannelId, quote);
-      // In the narrow panel the list may be showing: the quote is seen in its conversation.
-      navigateToChannel(openChannelId);
-      if (passage.focus !== false) composerDraftAtom.focusChannel(openKey);
-      return;
-    }
-    try {
-      const { channel } = await beginConversation({ spaceId: s.currentSpaceId,
-        memberName: s.user.name || s.user.email || "Human", name: discussionTitle(quote.text), mode: "open",
-        metadata: { autoName: true } });
-      const nextKey = channelKey(channel.id);
-      composerDraftAtom.updateChannel(
-        nextKey,
-        (draft) => editText(draft, discussionHead(quote.text, quote)),
-        { persist: "immediate" },
-      );
-      navigateToChannel(channel.id);
-      composerDraftAtom.focusChannel(nextKey);
-    } catch (err) {
-      setHistoryError(userErrorMessage(err, "Couldn't start the conversation"));
-    }
-  });
 
   const handleEmbedStartConversation = useStableCallback(async (start: EmbedStartConversation) => {
     const claimKey = ["embed-start-claimed", start.id] as const;
@@ -1785,11 +1649,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   });
 
-  useEffect(() => subscribeEmbedPassages((passage) => void handleWebPassage(passage)), [handleWebPassage]);
+  useEffect(() => { announceEmbedReady(); }, []);
   useEffect(() => subscribeEmbedStartConversation((start) => void handleEmbedStartConversation(start)), [handleEmbedStartConversation]);
-  useEffect(() => subscribeEmbedClearPassage(() => {
-    composerDraftAtom.update(clearAllImplicitWebQuotes, { persist: "none" });
-  }), [composerDraftAtom]);
   useEffect(() => {
     const queued = pendingEmbedStartRef.current;
     if (!queued) return;
@@ -1840,15 +1701,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }, 45_000);
   }
   useEffect(() => subscribeEmbedOpen(handleEmbedOpen), [handleEmbedOpen]);
-
-  useEffect(() => {
-    if (!webPassageTargetReady || pendingWebPassagesRef.current.length === 0) return;
-    const pending = pendingWebPassagesRef.current;
-    pendingWebPassagesRef.current = [];
-    void (async () => {
-      for (const passage of pending) await handleWebPassage(passage);
-    })();
-  }, [webPassageTargetReady, s.selectedChannelId, handleWebPassage]);
 
   function openInternalAppLink(href: string): boolean {
     const pageLink = internalPageLink(href, appAddressHref());
@@ -2770,7 +2622,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const targetKey = channelKey(composerSnapshot?.draftIdentity ?? channelId);
     const currentDraft = composerDraftAtom.read(targetKey);
 
-    let body = summon?.body ?? composerSnapshot?.body ?? currentDraft.text;
+    const body = summon?.body ?? composerSnapshot?.body ?? currentDraft.text;
     const sentRawText = composerSnapshot?.rawText ?? currentDraft.text;
     const attachments = fromComposer
       ? (composerSnapshot?.attachments ?? [...currentDraft.attachments])
@@ -2786,19 +2638,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
 
     const rawComposerBody = body;
-    let invocationSelections = fromComposer ? composerSnapshot?.invocationSelections : undefined;
-    const pendingQuote = fromComposer ? currentDraft.implicitWebQuote : null;
-    if (fromComposer && body.trim() && pendingQuote) {
-      try {
-        const quoted = await prependQuotePreservingInvocations(body, invocationSelections, pendingQuote, channel.spaceId);
-        composerDraftAtom.updateChannel(targetKey, (draft) => patchDraft(draft, { implicitWebQuote: null }), { persist: "none" });
-        body = quoted.body;
-        invocationSelections = quoted.invocationSelections;
-      } catch (err) {
-        setHistoryError(userErrorMessage(err, MESSAGE_SEND_FAILED_FALLBACK) ?? null);
-        return;
-      }
-    }
+    const invocationSelections = fromComposer ? composerSnapshot?.invocationSelections : undefined;
     const appMentions = parseAppMentions(body, APP_CONNECTORS);
     const underMessageId = fromComposer
       ? (composerSnapshot?.underMessageId
@@ -3344,10 +3184,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineRecall,
     handleTimelineUndoBlock,
     handleTimelineUnsentAction,
-    handleTimelineReply,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
-    handleTimelineDiscussPassage,
     desktopFrameClass,
     handleTimelineMentionSender,
     handleTimelineComposeMention,
