@@ -1,9 +1,11 @@
 "use client";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, Mic, MicOff, PhoneOff, Radio, ChevronUp, ChevronDown } from "lucide-react";
 import type { CodexVoiceAvailability } from "@xmatrix/protocol";
 import { useAuthToken } from "@/lib/auth-context";
+import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
@@ -30,19 +32,23 @@ import {
 } from "./viewport-bridge";
 
 type VoiceUiState = "idle" | "connecting" | "live" | "muted" | "error";
+type VoiceControlVariant = "header" | "mobile-topbar" | "compact";
 
 const MICROPHONE_BAR_HEIGHTS = ["h-1.5", "h-2", "h-2.5", "h-3", "h-3.5"];
+const DEFAULT_UNAVAILABLE_MESSAGE = "Codex Voice requires your own online machine with Codex signed in.";
 
 export const CodexVoiceControl = memo(function CodexVoiceControl({
   spaceId,
   containerKind,
   containerId,
   containerTitle,
+  variant = "header",
 }: {
   spaceId: string;
   containerKind: VoiceContainerKind;
   containerId: string;
   containerTitle: string;
+  variant?: VoiceControlVariant;
 }) {
   const token = useAuthToken();
   const [availability, setAvailability] = useState<CodexVoiceAvailability | null>(null);
@@ -51,9 +57,12 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
   const [microphoneLevel, setMicrophoneLevel] = useState<number | null>(null);
   const [lastAction, setLastAction] = useState<string | null>(null);
   const [unavailableOpen, setUnavailableOpen] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
 
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const sessionRef = useRef<CodexVoiceSession | null>(null);
   const viewportRef = useRef<ViewportController | null>(null);
   const focusedBlockIdRef = useRef<string | undefined>(undefined);
@@ -90,6 +99,38 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
       sessionRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!unavailableOpen) {
+      setPopoverPos(null);
+      return;
+    }
+    const updatePosition = () => {
+      const margin = 16;
+      const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 390;
+      const width = Math.min(288, Math.max(200, viewportWidth - margin * 2));
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (!rect) {
+        setPopoverPos({ top: 60, left: Math.max(margin, viewportWidth - width - margin), width });
+        return;
+      }
+      const left = Math.max(margin, Math.min(rect.right - width, viewportWidth - width - margin));
+      const top = Math.max(margin, rect.bottom + 8);
+      setPopoverPos({ top, left, width });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    const stopDismiss = listenForOverlayDismissal((event) => {
+      if (event.target instanceof Node) {
+        if (buttonRef.current?.contains(event.target) || popoverRef.current?.contains(event.target)) return;
+      }
+      setUnavailableOpen(false);
+    }, () => setUnavailableOpen(false));
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      stopDismiss();
+    };
+  }, [unavailableOpen]);
 
   // Keep viewport context synced to the live session when container or scroll changes.
   useEffect(() => {
@@ -279,51 +320,49 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     ? "Stop Codex Voice"
     : isAvailable
       ? `Start live Codex Voice (${availability.machineName})`
-      : availability?.message ?? "Codex Voice requires your own online machine with Codex signed in";
-
-  return (
-    <div className="relative inline-flex items-center">
-      <button
-        type="button"
-        data-testid="codex-voice-button"
-        title={buttonTitle}
-        aria-label={buttonTitle}
-        aria-pressed={isActive}
-        onClick={() => {
-          if (isActive) {
-            void stopVoice();
-          } else {
-            void startVoice();
-          }
-        }}
-        className={cn(
+      : availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE;
+  const iconClass = variant === "compact" ? "size-[15px]" : "size-4";
+  const buttonVariantClass = variant === "mobile-topbar"
+    ? cn(
+        "app-mobile-voice-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md transition-colors md:hidden",
+        isActive
+          ? "[--mobile-bar-btn-bg:var(--primary)] bg-primary text-primary-foreground hover:opacity-90"
+          : isAvailable
+            ? "text-muted-foreground hover:bg-card/10 hover:text-foreground"
+            : "text-muted-foreground/55 hover:bg-card/10 hover:text-muted-foreground",
+      )
+    : variant === "compact"
+      ? cn(
+          "flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors",
+          isActive
+            ? "bg-primary text-primary-foreground hover:opacity-90"
+            : isAvailable
+              ? "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+              : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
+        )
+      : cn(
           "relative flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors",
           isActive
             ? "bg-primary text-primary-foreground hover:opacity-90"
             : isAvailable
               ? "text-muted-foreground hover:bg-muted hover:text-foreground"
               : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
-        )}
-      >
-        {uiState === "connecting" ? (
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-        ) : isActive ? (
-          <Radio className="size-4" aria-hidden="true" />
-        ) : (
-          <Mic className="size-4" aria-hidden="true" />
-        )}
-        <span className="hidden sm:inline">{isActive ? "Live" : "Voice"}</span>
-      </button>
+        );
 
-      {unavailableOpen && availability && !availability.available && (
+  const unavailableDialog = unavailableOpen && !isAvailable && typeof document !== "undefined"
+    ? createPortal(
         <div
+          ref={popoverRef}
           role="dialog"
           aria-label="Codex Voice unavailable"
           data-testid="codex-voice-unavailable"
-          className="absolute top-10 right-0 z-50 w-72 rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg"
+          style={popoverPos ? { top: popoverPos.top, left: popoverPos.left, width: popoverPos.width } : undefined}
+          className="xmatrix-app fixed z-[var(--z-popover)] rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg"
         >
           <p className="font-semibold text-foreground">Codex Voice unavailable</p>
-          <p className="mt-1 leading-relaxed text-muted-foreground">{availability.message}</p>
+          <p className="mt-1 leading-relaxed text-muted-foreground">
+            {availability?.message ?? DEFAULT_UNAVAILABLE_MESSAGE}
+          </p>
           <div className="mt-2.5 flex items-center justify-end gap-2">
             <button
               type="button"
@@ -340,13 +379,16 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
               Close
             </button>
           </div>
-        </div>
-      )}
+        </div>,
+        document.body,
+      )
+    : null;
 
-      {(isActive || uiState === "error") && (
+  const voiceDock = (isActive || uiState === "error") && typeof document !== "undefined"
+    ? createPortal(
         <div
           data-testid="codex-voice-dock"
-          className="fixed right-5 bottom-5 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card text-card-foreground shadow-xl"
+          className="xmatrix-app fixed inset-x-4 bottom-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+0.75rem))] z-[var(--z-popover)] flex flex-col rounded-xl border border-border bg-card text-card-foreground shadow-xl sm:inset-x-auto sm:right-5 sm:w-80"
         >
           <div className="flex items-center gap-2 px-3 py-2.5">
             <span
@@ -438,8 +480,42 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
               ))}
             </div>
           )}
-        </div>
-      )}
-    </div>
+        </div>,
+        document.body,
+      )
+    : null;
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        data-testid="codex-voice-button"
+        title={buttonTitle}
+        aria-label={buttonTitle}
+        aria-pressed={isActive}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (isActive) {
+            void stopVoice();
+          } else {
+            void startVoice();
+          }
+        }}
+        className={buttonVariantClass}
+      >
+        {uiState === "connecting" ? (
+          <Loader2 className={cn(iconClass, "animate-spin")} aria-hidden="true" />
+        ) : isActive ? (
+          <Radio className={iconClass} aria-hidden="true" />
+        ) : (
+          <Mic className={iconClass} aria-hidden="true" />
+        )}
+        {variant === "header" && <span className="hidden sm:inline">{isActive ? "Live" : "Voice"}</span>}
+      </button>
+      {unavailableDialog}
+      {voiceDock}
+    </>
   );
 });
