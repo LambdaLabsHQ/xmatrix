@@ -72,9 +72,9 @@ final class WebFileChooser {
 
   /**
    * Normalizes HTML `<input accept>` entries into Android MIME types.
-   * Empty or wildcard inputs resolve to `["*/*"]`; specific types already
-   * covered by a wildcard category (e.g. `video/mp4` alongside `video/*`) are
-   * collapsed so Android pickers show the broadest matching media library.
+   * Empty or wildcard inputs resolve to {@link #ANY_MIME}; specific types
+   * already covered by a wildcard category (e.g. video/mp4 alongside video
+   * wildcards) are collapsed so Android pickers show the broadest media library.
    */
   static String[] normalizeAcceptTypes(String[] rawAcceptTypes) {
     if (rawAcceptTypes == null || rawAcceptTypes.length == 0) {
