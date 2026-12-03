@@ -22,7 +22,7 @@ test("analyzePageEditForDelivery detects changed sections, added lines, exact me
     "## Tasks",
     "- Already asked @codex earlier",
     "- @antigravity:2 please check the diff",
-    "- @claude machine:srv2006562 model:sonnet review security",
+    "- @claude machine:test-box model:sonnet review security",
     "- Ignore `@gemini` in inline code",
   ].join("\n");
 
@@ -30,9 +30,9 @@ test("analyzePageEditForDelivery detects changed sections, added lines, exact me
   assert.deepEqual(analysis.changedBlockIds, ["tasks"]);
   assert.equal(analysis.addedBroadcastMention, false);
   assert.deepEqual(analysis.addedExactMentions, ["@antigravity:2"]);
-  assert.deepEqual(analysis.addedSummons, ["@claude machine:srv2006562 model:sonnet"]);
+  assert.deepEqual(analysis.addedSummons, ["@claude machine:test-box model:sonnet"]);
   assert.ok(analysis.addedLines.some((line) => line.includes("@antigravity:2")));
-  assert.ok(analysis.addedLines.some((line) => line.includes("@claude machine:srv2006562")));
+  assert.ok(analysis.addedLines.some((line) => line.includes("@claude machine:test-box")));
 
   const formatted = formatPageEditUpdateBody({
     pageId: "page-arch",

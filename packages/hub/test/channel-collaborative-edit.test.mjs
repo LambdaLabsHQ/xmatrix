@@ -440,7 +440,7 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
-      { body: "Please launch @antigravity machine:srv2006562", from: { kind: "user", userId: "user-daniel" } },
+      { body: "Please launch @antigravity machine:test-box", from: { kind: "user", userId: "user-daniel" } },
       instances,
       { hasNewInstanceSummon: true },
     ),
@@ -466,9 +466,9 @@ test("addedSummonTexts extracts only newly introduced operational new-instance s
   assert.deepEqual(
     addedSummonTexts(
       "@codex fix bug",
-      "@codex fix bug\n\n@antigravity machine:srv2006562 model:gemini-4-neon-high check this",
+      "@codex fix bug\n\n@antigravity machine:test-box model:gemini-4-neon-high check this",
     ),
-    ["@antigravity machine:srv2006562 model:gemini-4-neon-high"],
+    ["@antigravity machine:test-box model:gemini-4-neon-high"],
   );
   assert.deepEqual(
     addedSummonTexts("Already mentioned @antigravity", "Already mentioned @antigravity and tweaked wording"),

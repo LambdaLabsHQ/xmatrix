@@ -18,6 +18,7 @@ import {
   withPostgresMessageRequestScope,
 } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
+import { dispatchRegistrationLaunchesAfterMessage } from "./registration-launch-dispatch";
 import { hasBroadcastMention } from "./runtime-transport/channel-message-frame";
 import { createChannel } from "./spaces";
 import type { Env } from "./types";
@@ -388,16 +389,12 @@ export async function deliverPageEditToLinkedAgents(
             launch: true,
           });
           if (response.ok) {
-            const { dispatchProductMessagePostCommit } = await import("./product-message-post-commit");
-            await dispatchProductMessagePostCommit({
+            await dispatchRegistrationLaunchesAfterMessage({
               env,
               channelId: targetConversationId,
               messageId,
               body: summonBody,
               actorUserId: input.principal.id,
-              senderKind: "user",
-              senderId: input.principal.id,
-              committedAt: input.updatedAt,
             });
             dispatchedSummons.push(...pendingSummons);
           }

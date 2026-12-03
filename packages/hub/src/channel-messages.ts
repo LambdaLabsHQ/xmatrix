@@ -7,6 +7,10 @@ import {
   summonMentions,
   type CommandResultInterrupt,
 } from "@xmatrix/protocol";
+import {
+  dispatchRegistrationLaunchAnyway,
+  dispatchRegistrationLaunchesAfterMessage,
+} from "./registration-launch-dispatch";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   hasBroadcastMention,
@@ -354,16 +358,12 @@ export async function channelMessageCommand(
       if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
         const hadPriorSummons = summonMentions(prevBody).length > 0;
         if (!hadPriorSummons) {
-          const { dispatchProductMessageLaunches } = await import("./product-message-post-commit");
-          await dispatchProductMessageLaunches({
+          await dispatchRegistrationLaunchesAfterMessage({
             env,
             channelId,
             messageId: edited.messageId,
             body: editedBody,
             actorUserId,
-            senderKind: "user",
-            senderId: actorUserId,
-            committedAt: typeof edited.editedAt === "string" ? edited.editedAt : new Date().toISOString(),
           }).catch((error: unknown) => {
             console.warn("Edit message agent launch dispatch failed", {
               channelId,
@@ -372,7 +372,6 @@ export async function channelMessageCommand(
             });
           });
         } else {
-          const { dispatchRegistrationLaunchAnyway } = await import("./registration-launch-dispatch");
           for (const sourceMention of newSummons) {
             await dispatchRegistrationLaunchAnyway({
               env,
