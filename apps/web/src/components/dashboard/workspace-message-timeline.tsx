@@ -88,6 +88,7 @@ import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
 import { AttachmentLightbox, ImageGalleryLightbox, LIGHTBOX_BUTTON_CLASS, type GalleryImage } from "./attachment-lightbox";
 import { BlockAuthorGutter } from "./block-author-gutter";
+import { ChannelCollaboratorDeclaration } from "./channel-collaborator-declaration";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
@@ -429,6 +430,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   inPageMargin = false,
   compactLayout = false,
   mobileHeaderSlot,
+  collaboratorMachines,
   desktopDocumentFlow = false,
   suppressedClientMessageIds,
   tailSlot,
@@ -474,6 +476,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   inPageMargin?: boolean;
   compactLayout?: boolean;
   mobileHeaderSlot?: ReactNode;
+  collaboratorMachines?: readonly { readonly id?: string; readonly machineId?: string; readonly name?: string; readonly displayName?: string }[];
   desktopDocumentFlow?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
   tailSlot?: ReactNode;
@@ -1360,6 +1363,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
       <div className={cn(TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+      {channel && !inPageMargin && !threadRootMessage && (
+        <ChannelCollaboratorDeclaration
+          channel={channel}
+          spaceId={space?.id ?? channel.spaceId}
+          token={token}
+          canEdit={isJoined}
+          machines={collaboratorMachines}
+          compactLayout={compactLayout}
+        />
+      )}
       {error && <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">{error}</div>}
       {hasOlderMessages && (
         <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"
@@ -1380,7 +1393,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       )}
       </div>
     </div>
-  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
+  ), [mobileHeaderSlot, compactLayout, inPageMargin, channel, space?.id, token, isJoined, collaboratorMachines, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -2488,6 +2501,18 @@ export const MessageTimeline = memo(function MessageTimeline({
                 {!loading && hasChannels && channel && !hasTimelineContent && (
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
+                    {!inPageMargin && !threadRootMessage && (
+                      <div className={cn(TIMELINE_TOP_PADDING_CLASS_NAME, !compactLayout && DOCUMENT_COLUMN_CLASS_NAME)}>
+                        <ChannelCollaboratorDeclaration
+                          channel={channel}
+                          spaceId={space?.id ?? channel.spaceId}
+                          token={token}
+                          canEdit={isJoined}
+                          machines={collaboratorMachines}
+                          compactLayout={compactLayout}
+                        />
+                      </div>
+                    )}
                     <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
                     {tailAttentionElement}
                     {tailTriggerElement}

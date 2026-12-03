@@ -104,6 +104,12 @@ const ROUTES: readonly RouteSpec[] = [
   ["agent-environments/commands", P, HUB_ROUTES.agent_environment_command],
   ["agent-environments/query", P, HUB_ROUTES.agent_environment_query],
   ["agent-instances", G, HUB_ROUTES.agent_instances],
+  ["agent-instances/:instanceId/interrupt", P, (p, url) => {
+    const spaceId = url.searchParams.get("spaceId")?.trim();
+    const channelId = url.searchParams.get("channelId")?.trim();
+    if (!spaceId || !channelId) return Response.json({ error: "spaceId and channelId are required" }, { status: 400 });
+    return `${HUB_ROUTES.agent_instance(spaceId, channelId, p.instanceId)}/interrupt`;
+  }],
   ["agent-instances/:instanceId", PaD, (p, url) => {
     const spaceId = url.searchParams.get("spaceId")?.trim();
     const channelId = url.searchParams.get("channelId")?.trim();
@@ -159,6 +165,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/messages/:messageId/revisions", G, picked((p) => HUB_ROUTES.channel_message_revisions(p.channelId, p.messageId), ["limit"])],
   ["channels/:channelId/messages/:messageId/undo", P, (p) => HUB_ROUTES.channel_message_undo(p.channelId, p.messageId)],
   ["channels/:channelId/blocks/:blockId/yjs", P, (p) => HUB_ROUTES.channel_block_yjs(p.channelId, p.blockId)],
+  ["channels/:channelId/collaborators/reconcile", P, (p) => HUB_ROUTES.channel_collaborators_reconcile(p.channelId)],
   ["channels/:channelId/norn-requests/:requestRef/answer", P, (p) => HUB_ROUTES.channel_norn_request_answer(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/delegate", P, (p) => HUB_ROUTES.channel_norn_request_delegate(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/reclaim", P, (p) => HUB_ROUTES.channel_norn_request_reclaim(p.channelId, p.requestRef)],

@@ -2216,6 +2216,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
         mobileHeaderSlot={placement !== "page-margin" ? memoizedMobileHeaderSlot : undefined}
+        collaboratorMachines={machines}
         desktopDocumentFlow={unifiedDocumentTail}
         timelineEditBridgeRef={timelineEditBridgeRef}
         suppressedClientMessageIds={suppressedTailClientIds}
