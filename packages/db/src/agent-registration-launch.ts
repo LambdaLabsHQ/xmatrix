@@ -338,6 +338,13 @@ const selectedParameters = (selected: Awaited<ReturnType<RegistrationLaunchChoos
  * then one Space transaction creating Run + binding + Instance + Launch. A lost
  * commit response keeps the exact intent/reservation for reconciliation. */
 
+/** A message that is only `@name`, with no task and no launch conditions, does
+ * not start another Instance of that harness when the same person already
+ * started one with the same text in this Channel inside this window. A message
+ * that adds a task or a condition, or the same tap after the window, still
+ * starts its own. */
+const BARE_SUMMON_BURST_SECONDS = 8;
+
 /** The executable is the machine owner's declared launch, else the harness
  * preset's runtime. A harness key (`claude_code`) is never an executable: a
  * declared one (copied from a legacy Profile) resolves to its preset's runtime,
@@ -412,7 +419,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     // recorded still replays. Where the launch is drawn is the same kind of
     // fact: a handoff staged before that link existed still recovers.
     const { runMetadata: callerMetadata, presentationMessageId: _shownOn, handoffContext: _carried, handoffPackage: _package, ...identity } = input;
-    const { sourceMention: _summon, handoffSourceInstanceId: _handoffSource, ...runMetadata } = callerMetadata ?? {};
+    const { sourceMention: summonText, handoffSourceInstanceId: handoffSource, ...runMetadata } = callerMetadata ?? {};
+    const bareSummonBurst = typeof summonText === "string" && summonText.length > 0
+      && input.sourceMessageId !== undefined && input.quotaRetry === undefined && handoffSource === undefined
+      && input.launchConditions === undefined
+      && input.body.trim() === summonText.trim();
     const requestDigest = await digestCanonicalCloneCborV1({ ...identity, body: bodyHash,
       ...(Object.keys(runMetadata).length ? { runMetadata } : {}) });
     // A `machine:` condition is checked against the Machine's name inside the
@@ -439,6 +450,20 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         if (prior[0].request_digest !== requestDigest) throw new RegistrationAccessError("idempotency_mismatch", 409);
         if (prior[0].state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
         return prior[0];
+      }
+      // After the command lock, so a retry of this exact launch still replays.
+      // The burst lock is held through the insert so two identical taps cannot
+      // both pass the check.
+      if (bareSummonBurst) {
+        await tx.query({ name: "registration_launch_burst_lock_v1", text: `SELECT pg_advisory_xact_lock(
+          hashtextextended(jsonb_build_array('registration-launch-burst',$1::text,$2::text,$3::text,$4::text)::text,0))`,
+          values: [input.channelId, input.actorUserId, key.harness, bodyHash], maxRows: 1 });
+        const burst = await tx.query({ name: "registration_launch_burst_v1", text: `SELECT 1 FROM data.registration_launch_intents
+          WHERE channel_id=$1 AND actor_user_id=$2 AND harness=$3 AND source_body_hash=$4
+            AND state<>'aborted' AND created_at>=clock_timestamp()-make_interval(secs => $5)
+          LIMIT 1`,
+          values: [input.channelId, input.actorUserId, key.harness, bodyHash, BARE_SUMMON_BURST_SECONDS], maxRows: 1 });
+        if (burst[0]) throw new RegistrationAccessError("registration_launch_burst_collapsed", 409);
       }
       const rows = await tx.query({ name: "registration_launch_configuration_v1", text: `SELECT display_name,configuration_json
         FROM data.space_agent_registrations WHERE ${REGISTRATION_KEY_SQL} FOR UPDATE`,
@@ -1032,6 +1057,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           ...(candidate.machineName ? { machineName: candidate.machineName } : {}),
           ...selectedParameters(selected, candidate.key.harness) }));
       } catch (error) {
+        // The message stays. No second Instance, and no refusal card: the tap
+        // already has the Instance started by the first of the burst.
+        if (error instanceof RegistrationAccessError && error.code === "registration_launch_burst_collapsed") continue;
         if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) {
           await refused(selectionIndex, selection, error.code, error);
           continue;
