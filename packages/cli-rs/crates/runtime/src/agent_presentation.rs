@@ -51,8 +51,27 @@ pub(crate) struct AgentPresentationSnapshot {
 /// same model/effort/command/chip/usage snapshot.
 impl AgentPresentationFacts {
     /// Keep the first model a created session reports as the one it started on.
+    /// When a session response carries both a base `configOptions[id=model]`
+    /// (e.g. `gemini-4-neon`) and a richer `models.availableModels` catalog
+    /// whose `currentModelId` carries the tier suffix (`gemini-4-neon-high`),
+    /// the earlier base id does not match any row in the active catalog; update
+    /// `starting_model` to the catalog's own starting id so `is_default` marks
+    /// the row the session actually opened on.
     fn note_starting_model(&mut self, model: &str) {
-        if !self.session_resumed && self.starting_model.is_none() {
+        if self.session_resumed {
+            return;
+        }
+        let matches_catalog = |candidate: &str| {
+            self.models.iter().any(|row| {
+                row.id.eq_ignore_ascii_case(candidate) || row.model.eq_ignore_ascii_case(candidate)
+            })
+        };
+        let stale_for_catalog = self
+            .starting_model
+            .as_deref()
+            .is_some_and(|existing| !matches_catalog(existing))
+            && matches_catalog(model);
+        if self.starting_model.is_none() || stale_for_catalog {
             self.starting_model = Some(model.to_string());
         }
     }
