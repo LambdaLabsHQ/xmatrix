@@ -220,3 +220,64 @@ test("IME input/keydown/commit guards block uncommitted pinyin flushes across co
   assert.equal(shouldDeferLiveBlockCommit({ composing: false, viewComposing: false, settling: true }), true);
   assert.equal(shouldDeferLiveBlockCommit({ composing: false, viewComposing: false, settling: false }), false);
 });
+
+test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rendering and keydown hijack", () => {
+  const {
+    liveInsertAcceptsBodyChange,
+    liveInsertCommitResolvedAction,
+    liveInsertCommitStart,
+    liveInsertWindowKeydownEligible,
+  } = require("@xmatrix/core-mbt");
+  const { isTimelineItemSuppressedByLiveInsert } = require("./document-block-controls.tsx");
+
+  // Explicit shortcut/blur commit dismisses the insert editor synchronously BEFORE await.
+  assert.deepEqual(liveInsertCommitStart(false), {
+    phase: 2,
+    dismissEditorNow: true,
+    suppressTimelineRow: false,
+    silentPending: false,
+  });
+
+  // Seamless pause/keepup promotion keeps editor mounted while suppressing the timeline row
+  // so WS channel_message_received beating HTTP POST never draws the line twice.
+  assert.deepEqual(liveInsertCommitStart(true), {
+    phase: 1,
+    dismissEditorNow: false,
+    suppressTimelineRow: true,
+    silentPending: true,
+  });
+
+  // Timeline row suppression matches both client:<id> keys and messageId === clientMessageId.
+  const suppressed = new Set(["cid-1"]);
+  assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, suppressed), true);
+  assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "message:cid-1", messageId: "cid-1" }, suppressed), true);
+  assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-2", messageId: "msg-2" }, suppressed), false);
+  assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, undefined, suppressed), true);
+  assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, new Set()), false);
+
+  // Commit resolution: IME defers promotion, queued closeAfter cleanly dismisses instead of reopening edit.
+  assert.equal(liveInsertCommitResolvedAction({
+    isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: false,
+    hasBlockId: true, hasPromoteHandler: true, imeBusy: true,
+  }), "defer_ime");
+  assert.equal(liveInsertCommitResolvedAction({
+    isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: false,
+    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
+  }), "promote");
+  assert.equal(liveInsertCommitResolvedAction({
+    isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: true,
+    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
+  }), "dismiss");
+  assert.equal(liveInsertCommitResolvedAction({
+    isInsert: true, closeAfter: false, dismissed: true, queuedCloseAfter: false,
+    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
+  }), "noop");
+
+  // Dismissed editors reject trailing onBodyChange; window keydown capture is blocked during handoff.
+  assert.equal(liveInsertAcceptsBodyChange(false), true);
+  assert.equal(liveInsertAcceptsBodyChange(true), false);
+  assert.equal(liveInsertWindowKeydownEligible(false, false, false), true);
+  assert.equal(liveInsertWindowKeydownEligible(true, false, false), false);
+  assert.equal(liveInsertWindowKeydownEligible(false, true, false), false);
+  assert.equal(liveInsertWindowKeydownEligible(false, false, true), false);
+});

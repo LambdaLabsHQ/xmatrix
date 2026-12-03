@@ -102,6 +102,8 @@ import {
   DocumentComposeContext,
   DocumentJumpToTail,
   GoalCommandReceiptBar,
+  isTimelineItemSuppressedByLiveInsert,
+  useLiveInsertCommitOwner,
   type DocumentInlinePlacement,
 } from "./document-block-controls";
 import {
@@ -268,8 +270,10 @@ import {
   attachmentCopyLabel,
   collectVisibleRowScopes,
   computeExposedHighWater,
+  estimateTimelineRowHeight,
   expandInvocationScope,
   groupBySourceMessageId,
+  hasNonTailRowStructureChange,
   heldScope,
   isStopCommand,
   messageAnchorId,
@@ -426,6 +430,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout = false,
   mobileHeaderSlot,
   desktopDocumentFlow = false,
+  suppressedClientMessageIds,
   tailSlot,
   onOpenTailDraft,
   onAttachTailFiles,
@@ -470,6 +475,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout?: boolean;
   mobileHeaderSlot?: ReactNode;
   desktopDocumentFlow?: boolean;
+  suppressedClientMessageIds?: ReadonlySet<string>;
   tailSlot?: ReactNode;
   onOpenTailDraft?: () => void;
   onAttachTailFiles?: (files: readonly File[]) => void;
@@ -692,6 +698,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert);
   const inlineSeedRef = useRef(0);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
+  const inlineInsertOwner = useLiveInsertCommitOwner(`${channel?.id ?? ""}:${unifiedDocumentFlow ? 1 : 0}`);
   useEffect(() => {
     setActiveLiveEdit(null);
     setActiveLiveInsert(null);
@@ -738,20 +745,30 @@ export const MessageTimeline = memo(function MessageTimeline({
       seed,
     });
   });
-  const closeLiveInsert = useStableCallback(() => setActiveLiveInsert(null));
+  const closeLiveInsert = useStableCallback(() => {
+    inlineInsertOwner.release();
+    setActiveLiveInsert(null);
+  });
   const commitActiveInsert = useStableCallback(async (
     insert: { placement: DocumentInlinePlacement },
     anchorId: string,
     body: string,
     meta: LiveBlockCommitMeta,
   ): Promise<string | null> => (
-    (await composeContext?.commitInlineBlock?.({
-      body,
-      ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
-      selections: meta.selections,
-      attachments: meta.attachments,
-      ...(meta.reason === "pause" || meta.reason === "keepup" ? { silentPending: true } : {}),
-    })) ?? null
+    await inlineInsertOwner.runCommit(
+      meta.reason === "pause" || meta.reason === "keepup",
+      closeLiveInsert,
+      ({ clientMessageId, silentPending }) => (
+        composeContext?.commitInlineBlock?.({
+          body,
+          ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
+          selections: meta.selections,
+          attachments: meta.attachments,
+          ...(clientMessageId ? { clientMessageId } : {}),
+          ...(silentPending ? { silentPending: true } : {}),
+        }) ?? Promise.resolve(null)
+      ),
+    )
   ));
   const stableOnWriteAtBlock = useStableCallback((message: TimelineItem) => {
     if (!message.messageId) return;
@@ -983,6 +1000,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   } = useMemo(() => {
     const baseRows = buildConversationRows(
       timeline.filter((m) => {
+        if (isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)) {
+          return false;
+        }
         const repliedId = m.replyToMessageId ?? m.replyTo?.messageId;
         return !(onboardingStageOf(m.metadata) === "connect-agents" && repliedId && asksByMessage.has(repliedId));
       }),
@@ -1020,6 +1040,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
   }, [
     timeline,
+    suppressedClientMessageIds,
+    inlineInsertOwner.suppressedIds,
     asksByMessage,
     inPageMargin,
     workingCursors,
@@ -1258,10 +1280,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   const { prependedCount, nextFirstItemIndex: nextTimelineFirstItemIndex } = resolveNextFirstItemIndex(
     previousTimelineRef.current, channel?.id, rows, timelineFirstItemIndex,
   );
-  const sameChannelRowCountChanged = previousTimelineRef.current.channelId === channel?.id
-    && previousTimelineRef.current.itemIds.length > 0
-    && rows.length !== previousTimelineRef.current.itemIds.length;
-  if (prependedCount > 0 || (sameChannelRowCountChanged && !opening && !wasNearBottomRef.current)) {
+  const nonTailStructureChanged = hasNonTailRowStructureChange(
+    previousTimelineRef.current, channel?.id, rows,
+  );
+  if (prependedCount > 0 || (nonTailStructureChanged && !opening && !wasNearBottomRef.current)) {
     readingAnchor.snapshot(rows);
   }
   useLayoutEffect(() => {
@@ -1825,23 +1847,21 @@ export const MessageTimeline = memo(function MessageTimeline({
                 mentionCandidates={composeContext?.mentionCandidates}
                 onUploadFile={composeContext?.uploadInlineImage}
                 onUploadImage={composeContext?.uploadInlineImage}
-                onCommit={async (body, meta) => {
-                  const committedId = await commitActiveInsert(activeLiveInsert, activeLiveInsert.anchorBlockId, body, meta);
-                  if (meta.reason !== "pause" && meta.reason !== "keepup") {
-                    closeLiveInsert();
-                  }
-                  return committedId;
-                }}
+                onCommit={async (body, meta) => (
+                  await commitActiveInsert(activeLiveInsert, activeLiveInsert.anchorBlockId, body, meta)
+                )}
                 onPromotedToBlock={(blockId, handoff) => {
-                  closeLiveInsert();
-                  if (handoff.hadFocus) {
-                    openLiveEditBlock(
-                      blockId,
-                      { kind: "offset", offset: handoff.caretOffset },
-                      handoff.unsyncedBody,
-                      handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
-                    );
-                  }
+                  flushSync(() => {
+                    closeLiveInsert();
+                    if (handoff.hadFocus) {
+                      openLiveEditBlock(
+                        blockId,
+                        { kind: "offset", offset: handoff.caretOffset },
+                        handoff.unsyncedBody,
+                        handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
+                      );
+                    }
+                  });
                 }}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
@@ -2384,6 +2404,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
+  const timelineHeightEstimates = useMemo(
+    () => rows.map((row) => openingMeasure?.rowHeights.get(row.id) ?? estimateTimelineRowHeight(row)),
+    [openingMeasure?.rowHeights, rows],
+  );
   const renderVirtuosoItem = (index: number, message: TimelineItem) => {
     const host = openingHosts.get(message.id);
     if (opening && (host || !settling)) return <div style={{ height: openingRowHeights?.get(message.id) ?? openingFallbackRowHeight }} />;
@@ -2516,6 +2540,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
                     initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+                    heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={240}
                     atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}

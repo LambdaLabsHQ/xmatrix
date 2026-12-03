@@ -55,6 +55,8 @@ export type ComposerSendSnapshot = {
   afterMessageId?: string;
   /** Structural parent block id when written under a specific block (`under:<messageId>`). */
   underMessageId?: string;
+  /** Pre-allocated client message id for single-owner live insert visual suppression across WS/HTTP arrival. */
+  clientMessageId?: string;
   /** Suppresses rendering a duplicate optimistic `pending` row while the live insert editor stays visible until promotion. */
   silentPending?: boolean;
 };
