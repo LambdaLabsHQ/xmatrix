@@ -150,7 +150,24 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
       if (path === "/compressed") {
         return new Response(stream("abcdefghij"), {
           status: 200,
-          headers: { "content-encoding": "gzip", "content-length": "5" },
+          headers: { "content-encoding": "gzip", "content-length": "5", "content-disposition": 'attachment; filename="a.gz"' },
+        });
+      }
+      if (path === "/api-json") {
+        return new Response(stream('{"ok":true}'), {
+          status: 200,
+          headers: { "content-type": "application/json", "content-length": "11" },
+        });
+      }
+      if (path === "/slow-download") {
+        const stalled = new ReadableStream({ start() {} });
+        return new Response(stalled, {
+          status: 200,
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": "100",
+            "content-disposition": 'attachment; filename="slow.bin"',
+          },
         });
       }
       return new Response(stream("chunked"), { status: 200 });
@@ -198,12 +215,24 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
     const compressed = await worker.fetch(new Request("https://xmatrix.sh/compressed"), env, ctx);
     assert.equal(await compressed.text(), "abcdefghij");
 
+    const apiJson = await worker.fetch(new Request("https://xmatrix.sh/api-json"), env, ctx);
+    assert.equal(await apiJson.text(), '{"ok":true}');
+
+    const abortController = new AbortController();
+    const abortedDownload = await worker.fetch(
+      new Request("https://xmatrix.sh/slow-download", { signal: abortController.signal }),
+      env,
+      ctx,
+    );
+    abortController.abort();
+    void abortedDownload.body?.cancel().catch(() => {});
+
     const chunked = await worker.fetch(new Request("https://xmatrix.sh/chunked"), env, ctx);
     assert.equal(await chunked.text(), "chunked");
 
     await Promise.all(pending);
-    assert.deepEqual(wrappedLengths, [10, 4]);
-    assert.equal(pending.length, 2);
+    assert.deepEqual(wrappedLengths, [10, 4, 100]);
+    assert.equal(pending.length, 3);
   } finally {
     if (previousFixedLength === undefined) delete globalThis.FixedLengthStream;
     else globalThis.FixedLengthStream = previousFixedLength;

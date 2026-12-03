@@ -16,7 +16,6 @@ import { getRelayRuntime, requestErrorResponse, requireAuth } from "./index-shar
 import { channelCatalogPage, resolveChannelCatalog } from "./spaces";
 import { readAttentionSnapshotForUser } from "./channel-catalog-read";
 import {
-  loadLiveHumanPresenceFromRuntime,
   tryLoadLiveHumanPresenceFromRuntime,
   overlayChannelsWithLiveHumanPresence,
 } from "./runtime-transport/human-presence-fanout";
@@ -280,9 +279,9 @@ export function registerChannelCatalogPagingRoutes(
       return c.json({ error: "Known Instance ids are invalid" }, 400);
     }
     const includeParticipants = body?.includeParticipants !== false;
-    const sessionsPromise = includeParticipants ? loadLiveHumanPresenceFromRuntime(
-      boundary.getRelayRuntime(c.env), c.req.url,
-    ) : Promise.resolve([]);
+    const sessionsPromise = includeParticipants
+      ? tryLoadLiveHumanPresenceFromRuntime(boundary.getRelayRuntime(c.env), c.req.url, 250)
+      : Promise.resolve([] as LiveHumanSessionSnapshot[]);
     const result = await boundary.resolveChannelCatalog(c.env, {
       spaceId, principal: { kind: "user", id: userId }, channelIds, ...(routeToken ? { routeToken } : {}),
       includeParticipants,
@@ -294,12 +293,18 @@ export function registerChannelCatalogPagingRoutes(
     } = result as unknown as ChannelCatalogResolveResult & {
       openChannelHumanMemberIdsBySpace?: OpenChannelHumanMemberIdsBySpace;
     };
+    const sessions = await sessionsPromise;
     return c.json({
       ...resolved,
-      channels: includeParticipants ? channelsWithLiveHumanPresence(resolved.channels ?? [], {
-        sessions: await sessionsPromise,
-        openChannelHumanMemberIdsBySpace,
-      }) : resolved.channels ?? [],
+      channels: !includeParticipants ? (resolved.channels ?? [])
+        : sessions === null ? (resolved.channels ?? []).map((channel) => {
+            const { memberPresence: _unavailable, ...rest } = channel;
+            return rest;
+          })
+        : channelsWithLiveHumanPresence(resolved.channels ?? [], {
+            sessions,
+            openChannelHumanMemberIdsBySpace,
+          }),
     }, 200, { "cache-control": "private, no-store" });
   }));
 }
