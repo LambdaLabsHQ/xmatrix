@@ -19,6 +19,10 @@ import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirro
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import {
+  CHANNEL_BLOCK_IDLE_COMMIT_MS,
+  ChannelBlockDoHost,
+} from "../src/channel-block-do-host.ts";
 import { ChannelBlockSession } from "../src/channel-block-session.ts";
 import { channelBlockSessionId, pageSessionId } from "../src/page-session-id.ts";
 import { postgresReadCollaborativeChannelBlock } from "../src/postgres-message-authority.ts";
@@ -743,5 +747,112 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
     await h2.session.disconnect(daniel2.id);
     h2.peers.delete(daniel2.id);
     daniel2.destroy();
+  }
+});
+
+test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async () => {
+  const seedDoc = new Y.Doc();
+  const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  const seedNode = markdownToPageDoc("不是命令");
+  updateYFragment(seedDoc, seedFrag, seedNode, { mapping: new Map(), isOMark: new Map() });
+  const initialUpdate = Y.encodeStateAsUpdate(seedDoc);
+
+  const storageMap = new Map([
+    ["channelBlockIdentity", { channelId: "chan-debounce", blockId: "blk-debounce" }],
+    ["channelBlockState", {
+      update: initialUpdate,
+      committedBody: "不是命令",
+      entityVersion: 1,
+      dirty: false,
+    }],
+  ]);
+  let scheduledAlarm = null;
+  let deleteAlarmCalls = 0;
+
+  const attachment = {
+    kind: "channel-block",
+    connectionId: "conn-1",
+    channelId: "chan-debounce",
+    blockId: "blk-debounce",
+    principal: { id: "u-daniel", label: "Daniel" },
+    canEdit: true,
+  };
+  const fakeSocket = {
+    deserializeAttachment: () => attachment,
+    send: () => {},
+    close: () => {},
+  };
+  const fakeCtx = {
+    storage: {
+      get: async (key) => storageMap.get(key),
+      put: async (key, value) => { storageMap.set(key, value); },
+      getAlarm: async () => scheduledAlarm,
+      setAlarm: async (at) => { scheduledAlarm = at; },
+      deleteAlarm: async () => {
+        deleteAlarmCalls += 1;
+        scheduledAlarm = null;
+      },
+      deleteAll: async () => { storageMap.clear(); },
+    },
+    getWebSockets: () => [fakeSocket],
+  };
+
+  const host = new ChannelBlockDoHost(fakeCtx, {});
+  const peer = makeYjsPeer("conn-1", attachment.principal);
+  Y.applyUpdate(peer.doc, initialUpdate, "server");
+
+  const origNow = Date.now;
+  let fakeNow = 1_700_000_000_000;
+  Date.now = () => fakeNow;
+  try {
+    // First edit arms the idle commit alarm at T0 + CHANNEL_BLOCK_IDLE_COMMIT_MS.
+    const edit1 = peer.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, "式");
+    });
+    await host.onSocketMessage(fakeSocket, edit1.buffer.slice(edit1.byteOffset, edit1.byteOffset + edit1.byteLength));
+    const alarmAfterEdit1 = scheduledAlarm;
+    assert.equal(alarmAfterEdit1, fakeNow + CHANNEL_BLOCK_IDLE_COMMIT_MS);
+
+    // Awareness-only cursor update 3s later does NOT reset the edit idle deadline.
+    fakeNow += 3_000;
+    const awareness = peer.setAwareness({ user: { name: "Daniel" }, cursor: { anchor: 1, head: 1 } });
+    await host.onSocketMessage(
+      fakeSocket,
+      awareness.buffer.slice(awareness.byteOffset, awareness.byteOffset + awareness.byteLength),
+    );
+    assert.equal(scheduledAlarm, alarmAfterEdit1, "awareness frames must not starve idle commit");
+
+    // Second real edit 4s later DOES push the alarm forward (true debounce, no 5s guillotine).
+    fakeNow += 4_000;
+    const edit2 = peer.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, "吗");
+    });
+    await host.onSocketMessage(fakeSocket, edit2.buffer.slice(edit2.byteOffset, edit2.byteOffset + edit2.byteLength));
+    assert.equal(scheduledAlarm, fakeNow + CHANNEL_BLOCK_IDLE_COMMIT_MS);
+    assert.ok(scheduledAlarm > alarmAfterEdit1, "subsequent edit must push idle alarm forward");
+
+    // External sync matching live content clears pending edits and cancels the armed alarm.
+    const syncRes = await host.onRequest(new Request("https://hub.internal/internal/channel-block/sync", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        channelId: "chan-debounce",
+        blockId: "blk-debounce",
+        entityVersion: 2,
+        body: "不是命令式吗",
+        authorLabel: "Daniel",
+        authorId: "u-daniel",
+      }),
+    }));
+    assert.equal(syncRes.status, 200);
+    assert.equal(scheduledAlarm, null, "clean session must cancel stale idle commit alarm");
+    assert.ok(deleteAlarmCalls >= 1);
+  } finally {
+    Date.now = origNow;
+    await host.onSocketClose(fakeSocket);
+    peer.destroy();
+    seedDoc.destroy();
   }
 });
