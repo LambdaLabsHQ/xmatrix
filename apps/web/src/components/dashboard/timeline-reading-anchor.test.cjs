@@ -99,6 +99,7 @@ function timeline({ userAgent = DESKTOP } = {}) {
     exports,
     require: (name) => {
       if (name === "./timeline-scroll-rest") return loadScrollRest(userAgent).exports;
+      if (name === "@xmatrix/core-mbt") return require("@xmatrix/core-mbt");
       assert.equal(name, "react");
       return {
         useCallback: (callback) => callback,

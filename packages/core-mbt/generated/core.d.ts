@@ -59,6 +59,41 @@ export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
 export function block_resolve_one_level_parent(is_under: MoonBit.Bool,
                                                target_has_parent: MoonBit.Bool): any;
 
+export function compat_admit_client(identity_valid: MoonBit.Bool,
+                                    protocol_matches: MoonBit.Bool,
+                                    version_cmp_valid: MoonBit.Bool,
+                                    version_cmp: MoonBit.Int): MoonBit.Int;
+
+export function compat_compare_prerelease_presence(a_has_pre: MoonBit.Bool,
+                                                   b_has_pre: MoonBit.Bool): MoonBit.Int;
+
+export function compat_compare_core(a_maj: MoonBit.Int64,
+                                    a_min: MoonBit.Int64,
+                                    a_pat: MoonBit.Int64,
+                                    b_maj: MoonBit.Int64,
+                                    b_min: MoonBit.Int64,
+                                    b_pat: MoonBit.Int64): MoonBit.Int;
+
+export function cursor_clamp_anchor_x(desired: MoonBit.Int,
+                                      width: MoonBit.Int,
+                                      avail_width: MoonBit.Int): MoonBit.Int;
+
+export function cursor_ink_span_bounds(cur_len: MoonBit.Int,
+                                       prefix: MoonBit.Int,
+                                       suffix: MoonBit.Int): any;
+
+export function cursor_viewport_bucket(top: MoonBit.Int,
+                                       bottom: MoonBit.Int,
+                                       vp_top: MoonBit.Int,
+                                       vp_bottom: MoonBit.Int): MoonBit.Int;
+
+export function cursor_offscreen_priority(waiting_on_viewer: MoonBit.Bool,
+                                          verb: MoonBit.Int,
+                                          active: MoonBit.Bool): MoonBit.Int;
+
+export function cursor_is_offscreen_notable(verb: MoonBit.Int,
+                                            is_user: MoonBit.Bool): MoonBit.Bool;
+
 export function draft_plan_mention_insert(draft_len: MoonBit.Int,
                                           cursor: MoonBit.Int,
                                           target_len: MoonBit.Int,
@@ -137,6 +172,16 @@ export function position_base62_rank(code: MoonBit.Int): MoonBit.Int;
 export function position_clamp_max_len(requested: MoonBit.Int,
                                        hard_max: MoonBit.Int): MoonBit.Int;
 
+export function pr_status_rank(status_code: MoonBit.Int): MoonBit.Int;
+
+export function pr_is_terminal_status(status_code: MoonBit.Int): MoonBit.Bool;
+
+export function pr_review_badge_kind(review_state: MoonBit.Int,
+                                     pending_count: MoonBit.Int): MoonBit.Int;
+
+export function pr_review_next_state(prev_state: MoonBit.Int,
+                                     verdict_code: MoonBit.Int): MoonBit.Int;
+
 export function quota_can_reconcile_handoff_retry(is_verifying: MoonBit.Bool,
                                                   now: MoonBit.Int64,
                                                   verify_until: MoonBit.Int64,
@@ -166,6 +211,35 @@ export function quota_detect_harness_account_delta(prev_has_acct: MoonBit.Bool,
 export function quota_classify_handoff_precheck(is_usage_limit: MoonBit.Bool,
                                                 is_quota_exhausted: MoonBit.Bool,
                                                 has_explicit_placement: MoonBit.Bool): any;
+
+export function routing_quota_verdict_state(has_obs: MoonBit.Bool,
+                                            expires_ms: MoonBit.Int64,
+                                            now_ms: MoonBit.Int64,
+                                            value_bp: MoonBit.Int): MoonBit.Int;
+
+export function routing_resolve_headroom_bp(allowed_code: MoonBit.Int,
+                                            has_account: MoonBit.Bool,
+                                            account_min_bp: MoonBit.Int,
+                                            has_scoped: MoonBit.Bool,
+                                            scoped_min_bp: MoonBit.Int,
+                                            has_hold: MoonBit.Bool,
+                                            served_floor_bp: MoonBit.Int): MoonBit.Int;
+
+export function routing_window_expiry(observed_ms: MoonBit.Int64,
+                                      now_ms: MoonBit.Int64,
+                                      is_exhausted: MoonBit.Bool,
+                                      has_reset: MoonBit.Bool,
+                                      reset_ms: MoonBit.Int64,
+                                      allowed_code: MoonBit.Int,
+                                      normal_max_age_ms: MoonBit.Int64,
+                                      exhausted_max_age_ms: MoonBit.Int64): any;
+
+export function routing_clamp_observed_ms(observed_ms: MoonBit.Int64,
+                                          now_ms: MoonBit.Int64,
+                                          max_skew_ms: MoonBit.Int64): any;
+
+export function scroll_bounded_layout_correction_x10(doc_top_delta_x10: MoonBit.Int,
+                                                     relative_drift_x10: MoonBit.Int): MoonBit.Int;
 
 export function tail_is_contiguous(live: MoonBit.Bool,
                                    claimed_epoch: MoonBit.Int64,
