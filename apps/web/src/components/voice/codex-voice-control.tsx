@@ -2,21 +2,28 @@
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Mic, MicOff, PhoneOff, Radio, ChevronUp, ChevronDown } from "lucide-react";
-import type { CodexVoiceAvailability } from "@xmatrix/protocol";
+import type { CodexVoiceAvailability, CodexVoicePreference } from "@xmatrix/protocol";
 import { useAuth, useAuthToken } from "@/lib/auth-context";
-import { useCodexVoicePreference } from "@/components/dashboard/codex-voice-setting";
+import {
+  codexVoicePreferenceQueryKey,
+  useCodexVoicePreference,
+  useSaveCodexVoicePreference,
+} from "@/components/dashboard/codex-voice-setting";
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import {
   CodexVoiceSession,
+  fetchCodexVoicePreference,
   fetchCodexVoiceStatus,
   sendVoiceMessageToChannel,
   type VoiceTranscriptEntry,
 } from "./codex-voice-client";
-import { formatCodexVoiceLabel } from "./codex-voice-protocol";
+import { CodexVoiceFirstRunDialog } from "./codex-voice-first-run-dialog";
+import { formatCodexVoiceLabel, shouldPromptForFirstVoice } from "./codex-voice-protocol";
 import { MICROPHONE_LEVEL_STEPS } from "./microphone-level";
 import {
   buildVoiceSystemInstructions,
@@ -54,9 +61,11 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
 }) {
   const token = useAuthToken();
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const voicePreferenceQuery = useCodexVoicePreference(user?.id ?? null, token);
-  const preferredVoice = voicePreferenceQuery.data?.voice ?? null;
+  const saveVoicePreference = useSaveCodexVoicePreference(user?.id ?? null, token);
   const [availability, setAvailability] = useState<CodexVoiceAvailability | null>(null);
+  const [firstRunMachine, setFirstRunMachine] = useState<{ machineId: string; machineName: string } | null>(null);
   const [uiState, setUiState] = useState<VoiceUiState>("idle");
   const [detail, setDetail] = useState<string | null>(null);
   const [microphoneLevel, setMicrophoneLevel] = useState<number | null>(null);
@@ -228,20 +237,15 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     if (active) await active.stop();
   }, []);
 
-  const startVoice = useCallback(async () => {
+  const launchVoiceSession = useCallback(async (
+    machine: { machineId: string; machineName: string },
+    selectedVoice: string | null,
+  ) => {
     if (!token) return;
-    setUnavailableOpen(false);
-    const current = availability?.available ? availability : await refreshAvailability();
-    if (!current || !current.available) {
-      setUnavailableOpen(true);
-      return;
-    }
-
     await stopVoice();
     setTranscripts([]);
-    const selectedVoice = preferredVoice;
     const voiceSuffix = selectedVoice ? ` · ${formatCodexVoiceLabel(selectedVoice)}` : "";
-    setDetail(`Connecting via ${current.machineName}${voiceSuffix}…`);
+    setDetail(`Connecting via ${machine.machineName}${voiceSuffix}…`);
     viewportRef.current = createViewportController(containerKind);
 
     const snapshot = captureViewportSnapshot(containerKind, containerId, containerTitle);
@@ -250,7 +254,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
 
     const session = new CodexVoiceSession({
       spaceId,
-      machineId: current.machineId,
+      machineId: machine.machineId,
       token,
       callbacks: {
         onStateChange(next, message) {
@@ -263,9 +267,9 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
           setDetail(
             message ??
               (next === "live"
-                ? `Live · ${current.machineName}${voiceSuffix}`
+                ? `Live · ${machine.machineName}${voiceSuffix}`
                 : next === "muted"
-                  ? `Muted · ${current.machineName}${voiceSuffix}`
+                  ? `Muted · ${machine.machineName}${voiceSuffix}`
                   : null),
           );
         },
@@ -325,7 +329,48 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     });
     sessionRef.current = session;
     await session.start({ instructions, ...(selectedVoice ? { voice: selectedVoice } : {}) });
-  }, [appendTranscript, availability, containerId, containerKind, containerTitle, executeDirectives, handleDirectives, preferredVoice, refreshAvailability, spaceId, stopVoice, token]);
+  }, [appendTranscript, containerId, containerKind, containerTitle, executeDirectives, handleDirectives, spaceId, stopVoice, token]);
+
+  const startVoice = useCallback(async () => {
+    if (!token) return;
+    setUnavailableOpen(false);
+    const current = availability?.available ? availability : await refreshAvailability();
+    if (!current || !current.available) {
+      setUnavailableOpen(true);
+      return;
+    }
+
+    let preferenceLoaded = voicePreferenceQuery.data !== undefined;
+    let selectedVoice = voicePreferenceQuery.data?.voice ?? null;
+    if (!preferenceLoaded && user?.id) {
+      try {
+        const fetched = await fetchCodexVoicePreference(token);
+        queryClient.setQueryData<CodexVoicePreference>(codexVoicePreferenceQueryKey(user.id), fetched);
+        preferenceLoaded = true;
+        selectedVoice = fetched.voice;
+      } catch {
+        // Fail open when preference read fails so the user can still start voice.
+      }
+    }
+
+    if (shouldPromptForFirstVoice({ preferenceLoaded, preferredVoice: selectedVoice })) {
+      setFirstRunMachine({ machineId: current.machineId, machineName: current.machineName });
+      return;
+    }
+
+    await launchVoiceSession({ machineId: current.machineId, machineName: current.machineName }, selectedVoice);
+  }, [availability, launchVoiceSession, queryClient, refreshAvailability, token, user?.id, voicePreferenceQuery.data]);
+
+  const confirmFirstRunVoice = useCallback((chosenVoice: string | null) => {
+    const machine = firstRunMachine;
+    setFirstRunMachine(null);
+    if (!machine) return;
+    if (chosenVoice && user?.id && token) {
+      queryClient.setQueryData<CodexVoicePreference>(codexVoicePreferenceQueryKey(user.id), { voice: chosenVoice });
+      saveVoicePreference.mutate(chosenVoice);
+    }
+    void launchVoiceSession(machine, chosenVoice);
+  }, [firstRunMachine, launchVoiceSession, queryClient, saveVoicePreference, token, user?.id]);
 
   if (!token || !spaceId) return null;
 
@@ -535,6 +580,16 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         {variant === "header" && <span className="hidden sm:inline">{isActive ? "Live" : "Voice"}</span>}
       </button>
       {unavailableDialog}
+      <CodexVoiceFirstRunDialog
+        open={firstRunMachine !== null}
+        userId={user?.id ?? null}
+        token={token}
+        spaceId={spaceId}
+        machineId={firstRunMachine?.machineId ?? null}
+        machineName={firstRunMachine?.machineName ?? ""}
+        onCancel={() => setFirstRunMachine(null)}
+        onConfirm={confirmFirstRunVoice}
+      />
       {voiceDock}
     </>
   );

@@ -8,6 +8,8 @@ const {
   chunkVoiceContextUtf8,
   formatCodexVoiceLabel,
   parseVoiceServerEvent,
+  resolveInitialVoiceSelection,
+  shouldPromptForFirstVoice,
 } = require("./codex-voice-protocol.ts");
 
 const encoder = new TextEncoder();
@@ -108,4 +110,15 @@ test("formats voice labels and builds Settings options without inventing unavail
     }),
     [{ value: "", label: "Default" }],
   );
+});
+
+test("resolves first-run voice preselection and prompts only when preference is loaded and unset", () => {
+  assert.equal(resolveInitialVoiceSelection({ voices: ["juniper", "cove"], defaultVoice: "cove" }), "cove");
+  assert.equal(resolveInitialVoiceSelection({ voices: ["juniper", "maple"], defaultVoice: "cove" }), "juniper");
+  assert.equal(resolveInitialVoiceSelection({ voices: [], defaultVoice: "cove" }), "cove");
+  assert.equal(resolveInitialVoiceSelection({ voices: null }), null);
+
+  assert.equal(shouldPromptForFirstVoice({ preferenceLoaded: true, preferredVoice: null }), true);
+  assert.equal(shouldPromptForFirstVoice({ preferenceLoaded: true, preferredVoice: "cove" }), false);
+  assert.equal(shouldPromptForFirstVoice({ preferenceLoaded: false, preferredVoice: null }), false);
 });
