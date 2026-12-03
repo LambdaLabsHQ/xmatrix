@@ -31,7 +31,7 @@ import {
   readCaretViewportRect,
   subscribeViewportReposition,
 } from "@/components/dashboard/live-block-completion-position";
-import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
+import { isDeferrableImeDecorationTransaction, minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
@@ -827,6 +827,26 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       lastBlocks = key;
       blocksChange.current?.(blocks);
     };
+    let imeComposing = false;
+    let imeFlushTimer: number | null = null;
+    const deferredImeMetas = new Map<unknown, unknown>();
+    const flushDeferredImeMetas = () => {
+      imeFlushTimer = null;
+      if (editor.isDestroyed || imeComposing || editor.composing) return;
+      if (deferredImeMetas.size > 0) {
+        let tr = editor.state.tr;
+        for (const [key, value] of deferredImeMetas) {
+          tr = tr.setMeta(key as Parameters<typeof tr.setMeta>[0], value);
+        }
+        deferredImeMetas.clear();
+        editor.dispatch(tr);
+      }
+      if (pageFieldRef.current) {
+        if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+        else pageComposerCompletionRef.current.setCursor(-1);
+      }
+    };
+
     const editor = new EditorView(host.current, {
       state: EditorState.create({ schema: pageSchema, plugins: [...editorPlugins({
         fragment: session.fragment, awareness: session.awareness, session, handleKeyDown,
@@ -853,6 +873,22 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       dispatchTransaction(this: EditorView, tr) {
         // Collaboration can still deliver a transaction after the page unmounted the editor.
         if (this.isDestroyed) return;
+        // Remote readers, presence ticks, and overlay refreshes mutate decoration DOM inside
+        // contenteditable and abort active CJK IME composition; defer until compositionend.
+        if (isDeferrableImeDecorationTransaction(tr, imeComposing || this.composing)) {
+          const deferrableKeys: readonly unknown[] = [
+            yCursorPluginKey, discussionsKey, programsKey, referencesKey, sectionsKey, "placeholder",
+          ];
+          let captured = false;
+          for (const key of deferrableKeys) {
+            const value = tr.getMeta(key as Parameters<typeof tr.getMeta>[0]);
+            if (value !== undefined) {
+              deferredImeMetas.set(key, value);
+              captured = true;
+            }
+          }
+          if (captured) return;
+        }
         this.updateState(this.state.apply(tr));
         if (tr.docChanged) {
           readBlocks(this);
@@ -868,7 +904,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
         setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
-        if (pageFieldRef.current) {
+        if (!imeComposing && !this.composing && pageFieldRef.current) {
           if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
           else pageComposerCompletionRef.current.setCursor(-1);
         }
@@ -878,6 +914,20 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         measure();
       },
       handleDOMEvents: {
+        compositionstart: () => {
+          imeComposing = true;
+          if (imeFlushTimer !== null) {
+            window.clearTimeout(imeFlushTimer);
+            imeFlushTimer = null;
+          }
+          return false;
+        },
+        compositionend: () => {
+          imeComposing = false;
+          if (imeFlushTimer !== null) window.clearTimeout(imeFlushTimer);
+          imeFlushTimer = window.setTimeout(flushDeferredImeMetas, 40);
+          return false;
+        },
         focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused)); return false; },
         blur: (blurred, event) => {
           // Leaving for the page's own menus keeps them open.
@@ -945,6 +995,11 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     measure();
     ready.current?.();
     return () => {
+      if (imeFlushTimer !== null) {
+        window.clearTimeout(imeFlushTimer);
+        imeFlushTimer = null;
+      }
+      deferredImeMetas.clear();
       resized.disconnect();
       session.awareness.off("change", measure);
       cancelAnimationFrame(measureFrame.current);

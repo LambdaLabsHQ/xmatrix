@@ -15,10 +15,26 @@ export function isLiveBlockCodeSelection(state: EditorState): boolean {
   );
 }
 
-export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_200;
-export const LIVE_BLOCK_KEEPUP_MS = 3_500;
+export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_500;
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 60;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
+export const LIVE_BLOCK_CRDT_ATTACH_QUIET_MS = 350;
+
+/**
+ * Returns true when a ProseMirror transaction only updates non-content
+ * decorations/metadata (such as `yCursorPlugin` remote reading/cursor awareness
+ * updates) and must be deferred while an IME composition is active so mutating
+ * widget decorations inside `contenteditable` never aborts CJK composition.
+ */
+export function isDeferrableImeDecorationTransaction(
+  transaction: Pick<Transaction, "docChanged" | "selectionSet" | "storedMarksSet">,
+  isComposing: boolean,
+): boolean {
+  return isComposing
+    && !transaction.docChanged
+    && !transaction.selectionSet
+    && !transaction.storedMarksSet;
+}
 
 /**
  * Returns true when the text ends with a bare unfinished mention/reference/command
