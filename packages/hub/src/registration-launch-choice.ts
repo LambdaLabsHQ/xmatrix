@@ -1,5 +1,5 @@
 import { launchHarnessParameters, launchRefusal, validateHarnessParameterValues,
-  routingModelOptionNamed, routingQuotaObservation, routingQuotaVerdict, routingQuotaPace,
+  routingModelOptionNamed, routingQuotaScopeConstrains, routingQuotaVerdict, routingQuotaPace,
   MACHINE_NETWORK_FRESH_MS, machineNetworkObservation,
   type EndpointNetworkObservation, type MachineNetworkObservation, type QuotaRetryModel, type QuotaRetryRegistration,
   type RoutingModelOption } from "@xmatrix/protocol";
@@ -156,39 +156,23 @@ export function quotaRecoveryModel(facts: RegistrationModelFacts, now: number, u
 
 /** How fast the environment's account (or target/default model for a
  * scoped-only provider) may spend against its provider's pace
- * (`routingQuotaPace`); without a reading, the policy default of on pace. */
+ * (`routingQuotaPace`); without a reading, the policy default of on pace.
+ * Exhaustion is always decided by `routingQuotaVerdict` (`providerQuotaExhausted`). */
 export function environmentQuotaPace(
   candidate: RegistrationLaunchCandidate,
   now: number,
   model?: RoutingModelOption,
-  ignoreBillingHolds?: boolean,
+  summon: "automatic" | "named" = "automatic",
 ): number {
+  const target = model ?? defaultCatalogRow(candidate);
+  if (target && providerQuotaExhausted(candidate, now, target, summon)) return 0;
   const quota = candidate.observations?.quota;
-  if (!quota) return 1;
-  if (model && quota.usage) {
-    const observation = routingQuotaObservation(quota.usage, now, {
-      model,
-      ...(ignoreBillingHolds ? { ignoreBillingHolds: true } : {}),
-    });
-    if (!observation) return 1;
-    if (!(observation.value > 0)) return 0;
-    if (!quota.assumed && quota.windows?.some(window => !window.scope)) {
-      return routingQuotaPace(quota, now);
-    }
-    return observation.value / 100;
+  if (!quota || quota.assumed) return 1;
+  if (target && quota.windows?.length &&
+      !quota.windows.some(window => !window.scope || routingQuotaScopeConstrains(window.scope, target))) {
+    return 1;
   }
-  if (!quota.assumed) return routingQuotaPace(quota, now);
-  if (quota.usage) {
-    const row = defaultCatalogRow(candidate);
-    const observation = row
-      ? routingQuotaObservation(quota.usage, now, {
-          model: row,
-          ...(ignoreBillingHolds ? { ignoreBillingHolds: true } : {}),
-        })
-      : undefined;
-    if (observation) return observation.value > 0 ? observation.value / 100 : 0;
-  }
-  return 1;
+  return routingQuotaPace(quota, now);
 }
 
 /**
@@ -203,7 +187,7 @@ export function environmentHeadroom(
   candidate: RegistrationLaunchCandidate,
   now = Date.now(),
   model?: RoutingModelOption,
-  ignoreBillingHolds?: boolean,
+  summon: "automatic" | "named" = "automatic",
 ): number | undefined {
   const machine = candidate.observations?.machineResources;
   const cores = machine?.cpuLogicalCount;
@@ -214,7 +198,7 @@ export function environmentHeadroom(
       ? machine.memoryAvailableBytes / machine.memoryTotalBytes : undefined,
   ].filter(value => value !== undefined);
   if (!measured.length) return undefined;
-  return Math.min(...measured, Math.min(1, environmentQuotaPace(candidate, now, model, ignoreBillingHolds)));
+  return Math.min(...measured, Math.min(1, environmentQuotaPace(candidate, now, model, summon)));
 }
 
 /** The levels Jev scores each harness on, lowest first. A name alone is
@@ -330,7 +314,7 @@ function computeNetworkQualities<T extends RegistrationLaunchCandidate>(
 
 export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: readonly T[],
   fitOf: (candidate: T) => number, now = Date.now(),
-  options?: { modelOf?: (candidate: T) => RoutingModelOption | undefined; ignoreBillingHolds?: boolean }): PlacedEnvironment<T>[] {
+  options?: { modelOf?: (candidate: T) => RoutingModelOption | undefined; summon?: "automatic" | "named" }): PlacedEnvironment<T>[] {
   const networks = candidates.map(candidate => machineNetworkObservation(candidate.observations?.machineResources?.network, now));
   const { anyMeasured, scores: networkQualities } = computeNetworkQualities(candidates, networks, now);
   const bandwidth = (network: MachineNetworkObservation | undefined) => {
@@ -342,10 +326,12 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
   for (const { key: { harness }, startupLatencyMs } of candidates) {
     if (startupLatencyMs !== undefined) quickest.set(harness, Math.min(quickest.get(harness) ?? Infinity, startupLatencyMs));
   }
+  const summon = options?.summon ?? "automatic";
   const weighed = candidates.map((candidate, index) => {
     const targetModel = options?.modelOf?.(candidate);
-    const fit = fitOf(candidate), headroom = environmentHeadroom(candidate, now, targetModel, options?.ignoreBillingHolds);
-    const room = headroom ?? 0, quotaPace = environmentQuotaPace(candidate, now, targetModel, options?.ignoreBillingHolds);
+    const fit = fitOf(candidate), headroom = environmentHeadroom(candidate, now, targetModel, summon);
+    const room = headroom ?? 0, quotaPace = environmentQuotaPace(candidate, now, targetModel, summon);
+    const exhausted = providerQuotaExhausted(candidate, now, targetModel ?? defaultCatalogRow(candidate), summon);
     const network = networks[index], rate = bandwidth(network);
     const networkQuality = networkQualities[index]!;
     const transferQuality = rate !== undefined && highestBandwidth > 0 ? rate / highestBandwidth : 1;
@@ -355,7 +341,7 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
     // Weakest side first: level on it, the next-weakest decides (leximin).
     const sides = [Math.min(1, fit), Math.min(1, room), networkQuality, startupQuality].sort((left, right) => left - right);
     const balance = sides[0]!;
-    return { candidate, index, fit, headroom, room, quotaPace, network, networkQuality, startupQuality, transferQuality,
+    return { candidate, index, fit, headroom, room, quotaPace, exhausted, network, networkQuality, startupQuality, transferQuality,
       sides, balance, utility: balance + 0.001 * (fit + room) };
   });
   // The breakers: an environment that just failed to start, is unavailable, whose last summons all ended
@@ -363,10 +349,9 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
   const tripped = (candidate: T) => candidate.startupFailedAt !== undefined || candidate.unansweredAt !== undefined
     || candidate.machineUnansweredAt !== undefined || candidate.textTaskFailedAt !== undefined
     || candidate.uninstalled === true || candidate.signedOut === true || candidate.accountBillingRefusal === true;
-  // A measured zero quota pace (for example a scoped-only harness whose default
-  // pool is used up while another pool remains open) ranks behind candidates
-  // that still have quota, even when another candidate has no CPU/memory sample.
-  const quotaOut = (item: typeof weighed[number]) => item.quotaPace === 0;
+  // A candidate whose target/default quota is verdicted usedUp ranks behind
+  // candidates that still have quota, even when another candidate lacks CPU/memory telemetry.
+  const quotaOut = (item: typeof weighed[number]) => item.exhausted;
   const dominated = (item: typeof weighed[number]) => weighed.some(other =>
     tripped(other.candidate) === tripped(item.candidate) && quotaOut(other) === quotaOut(item) && other.fit >= item.fit &&
     other.room >= item.room && other.quotaPace >= item.quotaPace && other.networkQuality >= item.networkQuality &&
@@ -672,7 +657,7 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
       ? scores[candidate.key.harness]!.score / (HARNESS_FIT_LEVELS.length - 1) : 1 / (HARNESS_FIT_LEVELS.length - 1),
     now, {
       modelOf: candidate => tags.model ? catalogRow(candidate, { model: tags.model }) : defaultCatalogRow(candidate),
-      ignoreBillingHolds: quotaSummon === "named",
+      summon: quotaSummon,
     });
     if (!ranking.length) throw new RegistrationAccessError("registration_selection_invalid", 409);
     const best = ranking[0]!.candidate;

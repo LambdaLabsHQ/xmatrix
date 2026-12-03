@@ -1237,15 +1237,15 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
       },
     ),
   };
-  // srv2006562 has 86% Gemini left, no CPU/RAM/network sample (room = 0, unmeasured network).
+  // linux-server has 86% Gemini left, no CPU/RAM/network sample (room = 0, unmeasured network).
   const server = {
     ...candidates[1],
-    key: { ...candidates[1].key, machineId: 'machine:srv2006562', harness: 'antigravity' },
-    machineName: 'srv2006562',
+    key: { ...candidates[1].key, machineId: 'machine:linux-server', harness: 'antigravity' },
+    machineName: 'linux-server',
     models: [],
     supportsNativeModel: true,
     supportsRepoCheckout: true,
-    workspaces: candidates[1].workspaces.map(workspace => ({ ...workspace, machineId: 'machine:srv2006562' })),
+    workspaces: candidates[1].workspaces.map(workspace => ({ ...workspace, machineId: 'machine:linux-server' })),
     parameterModel: 'gemini-4-neon',
     modelCatalog: [
       { model: 'gemini-4-neon', description: '', efforts: [], names: ['Gemini 4 Neon'], isDefault: true, quotaScopes: ['Gemini'] },
@@ -1256,7 +1256,7 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
     ]),
   };
 
-  // 1. Unnamed @antigravity must route to srv2006562 (86% Gemini), never Workstation (0% Gemini).
+  // 1. Unnamed @antigravity must route to linux-server (86% Gemini), never Workstation (0% Gemini).
   const chosen = await registrationLaunchChooser(async input => answer(input))({
     message: '@antigravity what is the status?',
     tags: { harness: 'antigravity' },
@@ -1264,7 +1264,7 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
     managedWorkspace: true,
     candidates: [workstation, server],
   });
-  assert.equal(chosen.key.machineId, 'machine:srv2006562');
+  assert.equal(chosen.key.machineId, 'machine:linux-server');
   assert.deepEqual([chosen.useRuntimeDefaultModel, chosen.preferredModel], [true, undefined]);
 
   // 2. Explicitly targeting Workstation must NOT offer runtime default ("", 0% Gemini);
@@ -1317,7 +1317,7 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
     managedWorkspace: true,
     candidates: [workstation, serverWithClaude],
   });
-  assert.equal(chosenWithSamePairs.key.machineId, 'machine:srv2006562');
+  assert.equal(chosenWithSamePairs.key.machineId, 'machine:linux-server');
   assert.deepEqual([chosenWithSamePairs.useRuntimeDefaultModel, chosenWithSamePairs.preferredModel], [true, undefined]);
   const samePairOffered = Object.values(upFrontCalls.at(-1).questions.modelEffort.criteria).map(value => JSON.parse(value).model);
   assert.equal(samePairOffered[0], '');
@@ -1325,7 +1325,7 @@ test('scoped-only default model uses parameterModel fallback when isDefault is a
   // 5. Automatic text tasks exclude scoped-only candidates whose default model (via parameterModel) is at 0%.
   const { rankAutomaticTextTaskCandidates } = await import('../src/registration-launch-choice.ts');
   const textRanked = rankAutomaticTextTaskCandidates([workstation, server], now);
-  assert.deepEqual(textRanked.map(item => item.key.machineId), ['machine:srv2006562']);
+  assert.deepEqual(textRanked.map(item => item.key.machineId), ['machine:linux-server']);
 
   // 6. quotaRecoveryModel skips the parameterModel default when isDefault is absent.
   assert.equal(

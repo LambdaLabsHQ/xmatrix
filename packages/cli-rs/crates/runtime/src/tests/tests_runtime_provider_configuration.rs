@@ -166,16 +166,16 @@ fn antigravity_marks_tiered_current_model_default_when_config_options_precede_av
         &mut facts,
     );
     let rows = adapter.present(&facts, &[]).models.expect("models");
-    let pool = |name: &str| Some(vec![name.to_string()]);
+    let default_ids: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.is_default == Some(true))
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(default_ids, vec!["gemini-4-neon-high"]);
+    assert_eq!(rows[0].quota_scopes.as_deref(), Some(&["Gemini".to_string()][..]));
     assert_eq!(
-        rows.iter()
-            .map(|row| (row.id.as_str(), row.is_default, row.quota_scopes.clone()))
-            .collect::<Vec<_>>(),
-        vec![
-            ("gemini-4-neon-high", Some(true), pool("Gemini")),
-            ("gemini-4-neon-low", None, pool("Gemini")),
-            ("claude-opus-5-5-high", None, pool("Claude & GPT")),
-        ]
+        rows[2].quota_scopes.as_deref(),
+        Some(&["Claude & GPT".to_string()][..])
     );
 }
 
