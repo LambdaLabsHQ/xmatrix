@@ -937,7 +937,6 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             // straight to its own store, which checks it, and never flushes the batch of reports below.
             if (claimedType === "instance_live") {
               channelLive.store.receive(decoded);
-              channelLive.presence.receiveLive(decoded);
               continue;
             }
             if (claimedType === "working_presence") {

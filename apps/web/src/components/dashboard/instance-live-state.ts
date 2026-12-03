@@ -92,17 +92,6 @@ export type InstanceLiveState = Readonly<{
 
 export const NO_INSTANCE_LIVE: InstanceLiveState = { instances: new Map(), settling: [] };
 
-/** An Instance at work and not writing a reply: what the timeline needs to place its work row. */
-export type LiveWorkRef = Readonly<{
-  instanceId: string;
-  /** The message the stretch becomes, from a runtime that records it; else the row is the Instance's alone. */
-  workMessageId?: string;
-  /** Channel block/message id this live work anchors to (e.g. a block being edited in place). */
-  anchorMessageId?: string;
-  channelId: string;
-  since: number;
-}>;
-
 /** A tool summary is a line, never a paragraph: the runtime bounds it and a reader still does. */
 export const LIVE_TOOL_DETAIL_MAX_CHARS = 160;
 
@@ -116,8 +105,6 @@ export type LiveReplyRef = Readonly<{
   replyUnderMessageId?: string;
   anchorMessageId?: string;
   since: number;
-  /** True once the reply finished streaming (or its Instance moved on / went idle) and is only awaiting commit. */
-  settling?: true;
 }>;
 
 /** An Agent's live in-place edit stream (`edit:<id>` or coalesced progress append) onto an existing committed block. */
@@ -370,7 +357,6 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
       ...(entry.replyAfterMessageId ? { replyAfterMessageId: entry.replyAfterMessageId } : {}),
       ...(entry.replyUnderMessageId ? { replyUnderMessageId: entry.replyUnderMessageId } : {}),
       ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}),
-      ...(entry.state === "idle" ? { settling: true as const } : {}),
     });
   }
   for (const reply of state.settling) {
@@ -382,26 +368,9 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
       ...(reply.replyAfterMessageId ? { replyAfterMessageId: reply.replyAfterMessageId } : {}),
       ...(reply.replyUnderMessageId ? { replyUnderMessageId: reply.replyUnderMessageId } : {}),
       ...(reply.anchorMessageId ? { anchorMessageId: reply.anchorMessageId } : {}),
-      settling: true as const,
     });
   }
   return replies.sort((left, right) => left.since - right.since);
-}
-
-/**
- * The Instances at work that are not writing a reply, oldest stretch first:
- * each has a work row under everything said. One writing a reply has that
- * reply's row instead, so it never stands twice.
- */
-export function liveWork(state: InstanceLiveState): LiveWorkRef[] {
-  const work: LiveWorkRef[] = [];
-  for (const entry of state.instances.values()) {
-    if (entry.replyMessageId || entry.state === "idle") continue;
-    work.push({ instanceId: entry.instanceId, channelId: entry.channelId, since: entry.workSince,
-      ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}),
-      ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}) });
-  }
-  return work.sort((left, right) => left.since - right.since || left.instanceId.localeCompare(right.instanceId));
 }
 
 /** What an Instance's work row says now: the step, then how far the stretch has come. */

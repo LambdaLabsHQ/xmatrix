@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import { isLiveAgentStatus, type ChannelSnapshot, type LiveChannel } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
-import type { InstanceLiveProgress, LiveBlockEditView, LiveReplyRef, LiveWorkRef } from "./instance-live-state";
+import type { InstanceLiveProgress, LiveBlockEditView, LiveReplyRef } from "./instance-live-state";
 import type { InstanceLiveStore } from "./instance-live-store";
 import { useRealtimeChannelValue, type LiveChannelSource } from "./realtime-channels";
 
@@ -11,7 +11,6 @@ import { useRealtimeChannelValue, type LiveChannelSource } from "./realtime-chan
 export const InstanceLiveContext = createContext<InstanceLiveStore | null>(null);
 
 const noSubscription = () => () => {};
-const NO_LIVE_REPLIES: readonly LiveReplyRef[] = [];
 
 function liveInstanceDirectoryKey(channel: LiveChannel | null): string {
   return [...(channel?.presence?.instances.values() ?? [])]
@@ -62,20 +61,7 @@ export function useLiveReplies(store: InstanceLiveStore): readonly LiveReplyRef[
   return useSyncExternalStore(store.subscribe, store.replies, store.replies);
 }
 
-/** Context-backed live replies (active + settling) for the focused Channel, or `[]` outside the shell. */
-export function useChannelLiveReplies(): readonly LiveReplyRef[] {
-  const store = useContext(InstanceLiveContext);
-  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
-  const snapshot = useCallback(() => (store ? store.replies() : NO_LIVE_REPLIES), [store]);
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
-/** The Instances at work in the open Channel that are not writing a reply. The same array until that changes. */
-export function useLiveWork(store: InstanceLiveStore): readonly LiveWorkRef[] {
-  return useSyncExternalStore(store.subscribe, store.work, store.work);
-}
-
-/** What an Instance's work row says now: its step and how far the stretch has come. */
+/** What an Instance's work popover says now: its step and how far the stretch has come. */
 export function useInstanceLiveProgress(instanceId: string | undefined): InstanceLiveProgress | undefined {
   const store = useContext(InstanceLiveContext);
   const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);

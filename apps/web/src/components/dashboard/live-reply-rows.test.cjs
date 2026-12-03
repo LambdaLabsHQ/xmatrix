@@ -66,40 +66,12 @@ test("the provisional row and the committed message's row are the same row", () 
   assert.deepEqual(liveReplyMessages([reply()], "channel-1", [...history, committed], instances), []);
 });
 
-const { liveWorkOf, liveWorkRowId, LIVE_WORK_ROWS_SHOWN } = require("./live-reply-rows.ts");
-
 function instanceNamed(n) {
   return [`instance-${n}`, {
     id: `instance-${n}`, channelId: "channel-1", channelInstanceId: String(n), label: `agent${n}:1`, agentName: `agent${n}`,
     registration, status: "busy", connectedAt: "2026-12-01T10:00:00.000Z", lastSeenAt: "2026-12-01T10:00:00.000Z",
   }];
 }
-
-test("work rows stand under the replies being written, each the Instance's own, without words", () => {
-  const work = [{ instanceId: "instance-1", channelId: "channel-1", since: Date.parse("2026-12-01T10:04:00.000Z") }];
-  const rows = liveReplyMessages([reply()], "channel-1", [], instances, work);
-  assert.deepEqual(rows.map((row) => row.messageId), ["reply-1", "live-work:instance-1"]);
-  assert.ok(Date.parse(rows[1].sentAt) > Date.parse(rows[0].sentAt));
-  assert.equal(rows[1].body, "");
-  assert.deepEqual(liveWorkOf(rows[1].metadata), { instanceId: "instance-1" });
-  assert.equal(liveWorkOf(rows[0].metadata), undefined);
-});
-
-test("a stretch that names its message is drawn as that message, and has no row once the history holds it", () => {
-  const entry = { instanceId: "instance-1", channelId: "channel-1", since: 1, workMessageId: "work-1" };
-  assert.equal(liveWorkRowId(entry), "work-1");
-  assert.deepEqual(liveReplyMessages([], "channel-1", [], instances, [entry]).map((row) => row.messageId), ["work-1"]);
-  assert.deepEqual(liveReplyMessages([], "channel-1", [said("work-1", "2026-12-01T10:05:00.000Z", human)], instances, [entry]), []);
-});
-
-test("beyond the rows shown, the others at work are named on the first", () => {
-  const many = new Map([1, 2, 3, 4, 5].map(instanceNamed));
-  const work = [1, 2, 3, 4, 5].map((n) => ({ instanceId: `instance-${n}`, channelId: "channel-1", since: n }));
-  const rows = liveReplyMessages([], "channel-1", [], many, work);
-  assert.equal(rows.length, LIVE_WORK_ROWS_SHOWN);
-  assert.deepEqual(rows.map((row) => liveWorkOf(row.metadata).instanceId), ["instance-3", "instance-4", "instance-5"]);
-  assert.deepEqual(liveWorkOf(rows[0].metadata).others, ["agent1:agent1:1", "agent2:agent2:1"]);
-});
 
 test("explicitly placed streaming replies sit at their commit slot while attention/quote-only replies stay at the tail", () => {
   const many = new Map([1, 2, 3, 4].map(instanceNamed));
@@ -114,20 +86,14 @@ test("explicitly placed streaming replies sit at their commit slot while attenti
     // Attention cursor (`anchorMessageId`) and quote (`replyToMessageId`) without explicit placement stay at tail.
     { replyMessageId: "reply-tail-quote", instanceId: "instance-4", channelId: "channel-1", since: Date.parse("2026-12-01T10:05:04.000Z"), replyToMessageId: "m-1", anchorMessageId: "m-1" },
   ];
-  const liveWork = [
-    { instanceId: "instance-2", channelId: "channel-1", since: Date.parse("2026-12-01T10:05:01.000Z"), anchorMessageId: "m-1" },
-    { instanceId: "instance-3", channelId: "channel-1", since: Date.parse("2026-12-01T10:05:02.000Z"), anchorMessageId: "m-2" },
-  ];
-  const synthesized = liveReplyMessages(liveReplies, "channel-1", history, many, liveWork);
+  const synthesized = liveReplyMessages(liveReplies, "channel-1", history, many);
   const timeline = buildTimeline([...history, ...synthesized], channel, [channel]);
   assert.deepEqual(
     timeline.map((item) => item.messageId),
-    ["m-1", "reply-under-1", "live-work:instance-2", "m-2", "live-work:instance-3", "m-3", "reply-tail-quote"],
+    ["m-1", "reply-under-1", "m-2", "m-3", "reply-tail-quote"],
   );
   // Explicitly anchored reply carries fractional position & parentMessageId matching DB commit; tail quote has no fake position.
   assert.equal(synthesized.find((m) => m.messageId === "reply-under-1").parentMessageId, "m-1");
   assert.ok(synthesized.find((m) => m.messageId === "reply-under-1").position);
   assert.equal(synthesized.find((m) => m.messageId === "reply-tail-quote").position, undefined);
-  assert.equal(synthesized.find((m) => m.messageId === "live-work:instance-2").afterMessageId, "m-1");
-  assert.equal(synthesized.find((m) => m.messageId === "live-work:instance-3").afterMessageId, "m-2");
 });

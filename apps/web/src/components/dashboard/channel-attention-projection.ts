@@ -1,0 +1,377 @@
+/**
+ * Pure functional timeline projection for Channel collaborative cursors.
+ *
+ * Input: ONE authoritative `working_presence` stream (already guaranteed <= 1 record
+ * per `(actor.kind, actor.id)` by Hub's per-Instance `createAgentAttentionPipe` and
+ * Web's `createChannelFrameStream`).
+ *
+ * Output: 1:1 placement onto rendered content blocks (or the single timeline tail slot
+ * when a brand-new empty Channel has no content blocks yet). Zero priority arbiters,
+ * zero client-side history parking guesses, zero synthetic `liveWork` rows.
+ */
+
+import {
+  isActiveWorkingPresenceVerb,
+  pipeValue,
+  workingPresenceActorKey,
+  type AgentInstancePresence,
+  type ChannelActivity,
+  type FaceOf,
+  type WorkingPresenceRecord,
+} from "@xmatrix/protocol";
+import { timelineItemActivity } from "./conversation-activity-rows";
+import { extractWorkingPresenceSelection } from "./collaborative-selection";
+import {
+  formatWorkingCursorAction,
+  isOpaqueWorkingActorId,
+  resolveWorkingActorDisplayName,
+  resolveWorkingCursorColor,
+} from "./working-cursor-state";
+import type { TimelineItem } from "./workspace-shell-message-model";
+
+export interface CursorDirectoryLike {
+  readonly names: ReadonlyMap<string, string>;
+  readonly faces: ReadonlyMap<string, FaceOf>;
+}
+
+export interface InlineRowCursorDescriptor {
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly color: string;
+  readonly label: string;
+  readonly verbText: string;
+  readonly showCaret: boolean;
+  readonly face?: FaceOf;
+  readonly liveInstanceId?: string;
+  readonly persistedWorkStartedAt?: string;
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
+}
+
+export interface PlacedAgentCursor {
+  readonly instanceId: string;
+  readonly blockId?: string;
+  readonly descriptor: InlineRowCursorDescriptor;
+  readonly record: WorkingPresenceRecord;
+  readonly resting: boolean;
+}
+
+export interface PersistedLiveWorkMeta {
+  readonly activity: Extract<ChannelActivity, { kind: "work" }>;
+  readonly messageId?: string;
+}
+
+export interface ChannelAttentionProjection {
+  /** Timeline rows with online Agents' in-progress persisted work rows hidden (folded into their cursor). */
+  readonly visibleRows: readonly TimelineItem[];
+  /** Agent cursors placed on rendered content blocks (`blockId -> list`, every instanceId <= 1 globally). */
+  readonly agentCursorsByBlock: ReadonlyMap<string, readonly PlacedAgentCursor[]>;
+  /** Unanchored active Agent cursors when the Channel has no content blocks yet. */
+  readonly tailAgentCursors: readonly PlacedAgentCursor[];
+  /** Authoritative working_presence records remapped to rendered host blocks (for viewport edge counters). */
+  readonly effectiveWorkingCursors: readonly WorkingPresenceRecord[];
+  /** Latest persisted in-progress work start timestamp per Agent (purely for popover/pill elapsed time). */
+  readonly persistedWorkStartedAtByInstance: ReadonlyMap<string, string>;
+  /** Latest persisted in-progress work activity per Agent (for CursorInstancePopover details on click). */
+  readonly persistedWorkByInstance: ReadonlyMap<string, PersistedLiveWorkMeta>;
+}
+
+export interface BlockCursorAssignment {
+  readonly hasWorkingCursor: boolean;
+  readonly primaryWorkingCursor?: InlineRowCursorDescriptor;
+  readonly extraActiveCursors?: readonly InlineRowCursorDescriptor[];
+  readonly parkedCursors?: readonly InlineRowCursorDescriptor[];
+  readonly readingAgentRecord?: WorkingPresenceRecord;
+  readonly blockPresenceRecords: readonly WorkingPresenceRecord[];
+}
+
+function isRenderableHostBlock(row: TimelineItem): boolean {
+  if (row.autoFold || row.recalledAt) return false;
+  if (timelineItemActivity(row)?.kind === "work") return false;
+  return Boolean(row.messageId || row.id);
+}
+
+function rowBlockKey(row: TimelineItem): string {
+  return row.messageId || row.id;
+}
+
+function cleanLabel(value: string | undefined): string | undefined {
+  const trimmed = value?.trim().replace(/^@+/, "");
+  return trimmed && !isOpaqueWorkingActorId(trimmed) ? trimmed : undefined;
+}
+
+function resolveAgentDisplay(
+  instanceId: string,
+  record: WorkingPresenceRecord,
+  onlineById: ReadonlyMap<string, AgentInstancePresence>,
+  cursorDirectory: CursorDirectoryLike,
+  workingCursorColors: ReadonlyMap<string, string>,
+): { readonly label: string; readonly color: string; readonly face: FaceOf } {
+  const actorKey = `agent:${instanceId}`;
+  const online = onlineById.get(instanceId);
+  const onlineName = online?.channelInstanceId
+    ? `${online.agentName}:${online.channelInstanceId}`
+    : (online?.label || online?.agentName);
+  const label =
+    cleanLabel(cursorDirectory.names.get(actorKey))
+    ?? cleanLabel(onlineName)
+    ?? cleanLabel(record.actor.name)
+    ?? "Agent";
+  const face = cursorDirectory.faces.get(actorKey) ?? { kind: "agent", id: instanceId, name: label };
+  const color = resolveWorkingCursorColor({ kind: "agent", id: instanceId, name: label }, workingCursorColors);
+  return { label, color, face };
+}
+
+interface TimelineHostIndex {
+  readonly hostBlockIds: ReadonlySet<string>;
+  readonly workRowToHostBlock: ReadonlyMap<string, string>;
+  readonly lastHostBlockId?: string;
+  readonly persistedWorkStartedAtByInstance: ReadonlyMap<string, string>;
+  readonly persistedWorkByInstance: ReadonlyMap<string, PersistedLiveWorkMeta>;
+}
+
+function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
+  const hostBlockIds = new Set<string>();
+  const workRowToHostBlock = new Map<string, string>();
+  const persistedWorkStartedAtByInstance = new Map<string, string>();
+  const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>();
+  let lastHostBlockId: string | undefined;
+
+  for (const row of rows) {
+    if (isRenderableHostBlock(row)) {
+      const key = rowBlockKey(row);
+      hostBlockIds.add(key);
+      if (row.id !== key) hostBlockIds.add(row.id);
+      lastHostBlockId = key;
+      continue;
+    }
+    const activity = row.recalledAt ? undefined : timelineItemActivity(row);
+    if (activity?.kind === "work") {
+      if (activity.inProgress && row.senderInstanceId) {
+        if (activity.startedAt) persistedWorkStartedAtByInstance.set(row.senderInstanceId, activity.startedAt);
+        persistedWorkByInstance.set(row.senderInstanceId, {
+          activity,
+          ...(row.messageId ? { messageId: row.messageId } : {}),
+        });
+      }
+      if (lastHostBlockId) {
+        const key = rowBlockKey(row);
+        workRowToHostBlock.set(key, lastHostBlockId);
+        if (row.id !== key) workRowToHostBlock.set(row.id, lastHostBlockId);
+      }
+    }
+  }
+  // If a work row appeared before any host block, map it to the last host block once known.
+  if (lastHostBlockId) {
+    for (const row of rows) {
+      const activity = row.recalledAt ? undefined : timelineItemActivity(row);
+      if (activity?.kind !== "work") continue;
+      const key = rowBlockKey(row);
+      if (!workRowToHostBlock.has(key)) workRowToHostBlock.set(key, lastHostBlockId);
+    }
+  }
+
+  return { hostBlockIds, workRowToHostBlock, lastHostBlockId, persistedWorkStartedAtByInstance, persistedWorkByInstance };
+}
+
+/**
+ * Pure `pipeValue` projection from the single `working_presence` stream onto rendered
+ * timeline blocks. Every Agent Instance maps to at most ONE block (or tail slot).
+ */
+export function projectChannelAttention(params: {
+  readonly foldedRows: readonly TimelineItem[];
+  readonly workingCursors: readonly WorkingPresenceRecord[];
+  readonly onlineInstances: readonly AgentInstancePresence[];
+  readonly cursorDirectory: CursorDirectoryLike;
+  readonly workingCursorColors: ReadonlyMap<string, string>;
+  readonly viewerUserId?: string | null;
+}): ChannelAttentionProjection {
+  const {
+    foldedRows,
+    workingCursors,
+    onlineInstances,
+    cursorDirectory,
+    workingCursorColors,
+    viewerUserId,
+  } = params;
+
+  const index = indexTimelineHosts(foldedRows);
+  const onlineById = new Map<string, AgentInstancePresence>();
+  for (const inst of onlineInstances) onlineById.set(inst.id, inst);
+
+  const agentCursorsByBlock = new Map<string, PlacedAgentCursor[]>();
+  const tailAgentCursors: PlacedAgentCursor[] = [];
+  const effectiveWorkingCursors: WorkingPresenceRecord[] = [];
+  const seenAgentIds = new Set<string>();
+
+  pipeValue(
+    workingCursors,
+    // 1. Keep only remote humans and online Agents (1:1 from authoritative stream).
+    (records) =>
+      records.filter((record) => {
+        if (record.actor.kind === "user") {
+          return !viewerUserId || record.actor.id !== viewerUserId;
+        }
+        return onlineById.size === 0 || onlineById.has(record.actor.id);
+      }),
+    // 2. Place each record onto at most one block (or tail slot on an empty channel).
+    (records) => {
+      for (const record of records) {
+        if (record.actor.kind === "user") {
+          effectiveWorkingCursors.push(record);
+          continue;
+        }
+        const instanceId = record.actor.id;
+        if (seenAgentIds.has(instanceId)) continue;
+        seenAgentIds.add(instanceId);
+
+        const active = isActiveWorkingPresenceVerb(record.verb);
+        const rawBlockId = record.blockId;
+        const resolvedBlockId = rawBlockId
+          ? (index.hostBlockIds.has(rawBlockId)
+            ? rawBlockId
+            : (index.workRowToHostBlock.get(rawBlockId) ?? rawBlockId))
+          : (active ? index.lastHostBlockId : undefined);
+
+        const effectiveRecord: WorkingPresenceRecord =
+          resolvedBlockId && resolvedBlockId !== record.blockId
+            ? { ...record, blockId: resolvedBlockId }
+            : record;
+        if (effectiveRecord.blockId) {
+          effectiveWorkingCursors.push(effectiveRecord);
+        }
+
+        const display = resolveAgentDisplay(instanceId, record, onlineById, cursorDirectory, workingCursorColors);
+        const persistedStartedAt = index.persistedWorkStartedAtByInstance.get(instanceId);
+        const isReading = record.verb === "reading";
+        const showCaret = active && !isReading;
+        const verbText = !active
+          ? ""
+          : record.verb === "writing"
+            ? "正在写"
+            : record.verb === "editing"
+              ? "正在改"
+              : formatWorkingCursorAction(record, viewerUserId);
+
+        const descriptor: InlineRowCursorDescriptor = {
+          actorKind: "agent",
+          actorId: instanceId,
+          color: display.color,
+          label: display.label,
+          verbText,
+          showCaret,
+          face: display.face,
+          ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
+          ...(showCaret && persistedStartedAt ? { persistedWorkStartedAt: persistedStartedAt } : {}),
+        };
+
+        const placed: PlacedAgentCursor = {
+          instanceId,
+          ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
+          descriptor,
+          record: effectiveRecord,
+          resting: !active,
+        };
+
+        if (resolvedBlockId && index.hostBlockIds.has(resolvedBlockId)) {
+          const list = agentCursorsByBlock.get(resolvedBlockId);
+          if (list) list.push(placed);
+          else agentCursorsByBlock.set(resolvedBlockId, [placed]);
+        } else if (!rawBlockId && active && !index.lastHostBlockId) {
+          // Brand-new empty channel with no content blocks yet: render in the single tail slot.
+          tailAgentCursors.push(placed);
+        }
+      }
+      return undefined;
+    },
+  );
+
+  const visibleRows = foldedRows.filter((row) => {
+    const activity = row.recalledAt ? undefined : timelineItemActivity(row);
+    if (activity?.kind === "work" && activity.inProgress && row.senderInstanceId) {
+      return !(onlineById.size === 0 || onlineById.has(row.senderInstanceId));
+    }
+    return true;
+  });
+
+  return {
+    visibleRows,
+    agentCursorsByBlock,
+    tailAgentCursors,
+    effectiveWorkingCursors,
+    persistedWorkStartedAtByInstance: index.persistedWorkStartedAtByInstance,
+    persistedWorkByInstance: index.persistedWorkByInstance,
+  };
+}
+
+/**
+ * Pure per-block projection turning a block's placed Agent cursors and remote Human
+ * records into `MessageRow`'s render props.
+ */
+export function resolveBlockCursorAssignment(params: {
+  readonly row: TimelineItem;
+  readonly agentCursors: readonly PlacedAgentCursor[] | undefined;
+  readonly humanRecords: readonly WorkingPresenceRecord[] | undefined;
+  readonly viewerUserId?: string | null;
+  readonly workingCursorColors: ReadonlyMap<string, string>;
+  readonly cursorDirectory: CursorDirectoryLike;
+}): BlockCursorAssignment {
+  const { row, agentCursors, humanRecords, viewerUserId, workingCursorColors, cursorDirectory } = params;
+  const activeAgentSlots = (agentCursors ?? []).filter((slot) => !slot.resting);
+  const restingAgentSlots = (agentCursors ?? []).filter((slot) => slot.resting);
+  const humans = (humanRecords ?? []).filter(
+    (record) => record.actor.kind === "user" && (!viewerUserId || record.actor.id !== viewerUserId),
+  );
+
+  const humanDescriptors: InlineRowCursorDescriptor[] = humans.map((record) => {
+    const actorKey = workingPresenceActorKey(record.actor);
+    const label = resolveWorkingActorDisplayName(record, (r) => cursorDirectory.names.get(workingPresenceActorKey(r.actor)));
+    const showCaret = record.verb === "editing" || record.verb === "writing";
+    const selection = extractWorkingPresenceSelection(record);
+    return {
+      actorKind: "user",
+      actorId: record.actor.id,
+      color: resolveWorkingCursorColor({ kind: "user", id: record.actor.id, name: label }, workingCursorColors),
+      label,
+      verbText: formatWorkingCursorAction(record, viewerUserId),
+      showCaret,
+      face: cursorDirectory.faces.get(actorKey) ?? { kind: "user", id: record.actor.id, name: label },
+      ...selection,
+    };
+  });
+
+  // Primary cursor: active agent (writing/editing/tool/thinking/waiting/reading) > active human > resting agent.
+  const activeDescriptors: InlineRowCursorDescriptor[] = [
+    ...activeAgentSlots.map((slot) => slot.descriptor),
+    ...humanDescriptors,
+  ];
+  const restingDescriptors: InlineRowCursorDescriptor[] = restingAgentSlots.map((slot) => slot.descriptor);
+  const readingAgentRecord = activeAgentSlots.find((slot) => slot.record.verb === "reading")?.record;
+
+  const blockPresenceRecords: WorkingPresenceRecord[] = [
+    ...humans,
+    ...(agentCursors ?? []).map((slot) => slot.record),
+  ];
+
+  // If this row is actively streaming text (`row.writing`) and its author Agent is placed here, prefer that Agent first.
+  const orderedActive = row.writing && row.senderInstanceId
+    ? [
+        ...activeDescriptors.filter((d) => d.actorKind === "agent" && d.actorId === row.senderInstanceId),
+        ...activeDescriptors.filter((d) => !(d.actorKind === "agent" && d.actorId === row.senderInstanceId)),
+      ]
+    : activeDescriptors;
+
+  const [primaryActive, ...restActive] = orderedActive;
+  const primaryWorkingCursor = primaryActive ?? restingDescriptors[0];
+  const extraActiveCursors = primaryActive ? restActive : undefined;
+  const parkedCursors = primaryActive ? restingDescriptors : restingDescriptors.slice(1);
+
+  return {
+    hasWorkingCursor: orderedActive.length > 0,
+    ...(primaryWorkingCursor ? { primaryWorkingCursor } : {}),
+    ...(extraActiveCursors && extraActiveCursors.length > 0 ? { extraActiveCursors } : {}),
+    ...(parkedCursors.length > 0 ? { parkedCursors } : {}),
+    ...(readingAgentRecord ? { readingAgentRecord } : {}),
+    blockPresenceRecords,
+  };
+}

@@ -7,58 +7,19 @@ import {
   type LiveBlockDraftRecord,
 } from "@xmatrix/protocol";
 import type { HumanLiveBlockDraftMessage } from "@xmatrix/protocol/connections/human";
+import { createChannelFrameStream } from "./channel-frame-stream";
 
 export const TAIL_INSERT_ANCHOR_KEY = "__tail__";
 
-interface LiveBlockDraftState {
-  readonly records: ReadonlyMap<string, LiveBlockDraftRecord>;
-}
-
-const NO_DRAFTS_STATE: LiveBlockDraftState = { records: new Map() };
-const NO_DRAFT_RECORDS: readonly LiveBlockDraftRecord[] = [];
-
-function isLiveBlockDraftFrame(value: unknown): value is HumanLiveBlockDraftMessage {
-  if (!value || typeof value !== "object") return false;
+function parseLiveBlockDraftFrame(value: unknown, channelId: string): LiveBlockDraftRecord | undefined {
+  if (!value || typeof value !== "object") return undefined;
   const frame = value as Partial<HumanLiveBlockDraftMessage>;
-  if (frame.type !== "channel_live_block_draft" || typeof frame.channelId !== "string" || frame.channelId.length === 0) {
-    return false;
-  }
-  return parseLiveBlockDraftRecord(frame.draft) !== undefined;
+  if (frame.type !== "channel_live_block_draft" || frame.channelId !== channelId) return undefined;
+  return parseLiveBlockDraftRecord(frame.draft);
 }
 
-/** Applies a single `LiveBlockDraftRecord` delta (`active: false` removes it immediately). */
-export function applyLiveBlockDraftRecord(
-  state: LiveBlockDraftState,
-  draft: LiveBlockDraftRecord,
-): LiveBlockDraftState {
-  const key = liveBlockDraftKey(draft.actor.id, draft.draftId);
-  if (!draft.active && !state.records.has(key)) return state;
-  const next = new Map(state.records);
-  if (draft.active) next.set(key, draft);
-  else next.delete(key);
-  return { records: next };
-}
-
-/** Drops transient live drafts whose `expiresAt` (or TTL fallback) has elapsed. */
-export function pruneExpiredLiveBlockDrafts(
-  state: LiveBlockDraftState,
-  now: number,
-): LiveBlockDraftState {
-  let dropped = false;
-  for (const draft of state.records.values()) {
-    const expiry = draft.expiresAt ?? (draft.updatedAt + LIVE_BLOCK_DRAFT_TTL_MS);
-    if (now >= expiry) {
-      dropped = true;
-      break;
-    }
-  }
-  if (!dropped) return state;
-  const records = new Map<string, LiveBlockDraftRecord>();
-  for (const [key, draft] of state.records) {
-    const expiry = draft.expiresAt ?? (draft.updatedAt + LIVE_BLOCK_DRAFT_TTL_MS);
-    if (now < expiry) records.set(key, draft);
-  }
-  return { records };
+function draftExpiry(draft: LiveBlockDraftRecord): number {
+  return draft.expiresAt ?? (draft.updatedAt + LIVE_BLOCK_DRAFT_TTL_MS);
 }
 
 /**
@@ -117,72 +78,26 @@ interface LiveBlockDraftStoreOptions {
 }
 
 /**
- * Lightweight store holding transient `channel_live_block_draft` frames for the
- * focused Channel. Keeps zero DB persistence and never triggers React shell re-renders.
+ * Functional channel frame stream holding transient `channel_live_block_draft` frames
+ * for the focused Channel. Zero DB persistence, zero imperative store boilerplate.
  */
 export function createLiveBlockDraftStore(options: LiveBlockDraftStoreOptions = {}) {
-  const now = options.now ?? Date.now;
-  const listeners = new Set<() => void>();
-  let state: LiveBlockDraftState = NO_DRAFTS_STATE;
-  let snapshot: readonly LiveBlockDraftRecord[] = NO_DRAFT_RECORDS;
-  let focusedChannelId: string | null = null;
-  let pruneTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function schedulePrune(): void {
-    if (pruneTimer !== null) {
-      clearTimeout(pruneTimer);
-      pruneTimer = null;
-    }
-    if (state.records.size === 0) return;
-    let soonest = Number.POSITIVE_INFINITY;
-    for (const draft of state.records.values()) {
-      const expiry = draft.expiresAt ?? (draft.updatedAt + LIVE_BLOCK_DRAFT_TTL_MS);
-      if (expiry < soonest) soonest = expiry;
-    }
-    if (!Number.isFinite(soonest)) return;
-    const delay = Math.max(50, soonest - now() + 25);
-    pruneTimer = setTimeout(() => {
-      pruneTimer = null;
-      commit(state);
-    }, delay);
-  }
-
-  function commit(next: LiveBlockDraftState): void {
-    const pruned = pruneExpiredLiveBlockDrafts(next, now());
-    if (pruned === state) {
-      schedulePrune();
-      return;
-    }
-    state = pruned;
-    snapshot = pruned.records.size === 0 ? NO_DRAFT_RECORDS : [...pruned.records.values()];
-    schedulePrune();
-    for (const notify of listeners) notify();
-  }
+  const stream = createChannelFrameStream<LiveBlockDraftRecord>({
+    parse: parseLiveBlockDraftFrame,
+    keyOf: (draft) => liveBlockDraftKey(draft.actor.id, draft.draftId),
+    shouldKeep: (draft) => draft.active,
+    isAlive: (draft, at) => at < draftExpiry(draft),
+    nextExpiry: (records) => records.reduce((min, draft) => Math.min(min, draftExpiry(draft)), Number.POSITIVE_INFINITY),
+    now: options.now,
+  });
 
   return {
-    receive(frame: unknown): void {
-      if (focusedChannelId === null || !isLiveBlockDraftFrame(frame) || frame.channelId !== focusedChannelId) return;
-      const draft = parseLiveBlockDraftRecord(frame.draft);
-      if (!draft) return;
-      commit(applyLiveBlockDraftRecord(state, draft));
-    },
-    focus(channelId: string | null): void {
-      if (channelId === focusedChannelId) return;
-      focusedChannelId = channelId;
-      commit(NO_DRAFTS_STATE);
-    },
-    clear(): void {
-      focusedChannelId = null;
-      commit(NO_DRAFTS_STATE);
-    },
-    prune(): void {
-      commit(state);
-    },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    records: (): readonly LiveBlockDraftRecord[] => snapshot,
+    receive: stream.receive,
+    focus: stream.focus,
+    clear: stream.clear,
+    prune: stream.prune,
+    subscribe: stream.subscribe,
+    records: stream.records,
   };
 }
 
