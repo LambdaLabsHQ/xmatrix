@@ -1,0 +1,386 @@
+"use client";
+
+import { memo, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  channelPresenceInstances,
+  collaboratorFactsFromInstances,
+  describeCollaboratorAction,
+  diffCollaboratorDeclarations,
+  formatCollaboratorDeclaration,
+  parseCollaboratorDeclaration,
+  WEB_PROXY_ROUTES,
+  type CollaboratorDeclarationParseError,
+  type CollaboratorFact,
+  type CollaboratorMachineInfo,
+  type CollaboratorReconcileAction,
+  type CollaboratorReconcileResponse,
+  type LiveChannel,
+} from "@xmatrix/protocol";
+import { Loader2, Plus, Square } from "lucide-react";
+import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
+import { userErrorMessage } from "@/lib/user-facing-error";
+import { cn } from "@/lib/utils";
+
+export interface CollaboratorDraftPreview {
+  readonly dirty: boolean;
+  readonly actions: readonly CollaboratorReconcileAction[];
+  readonly errors: readonly CollaboratorDeclarationParseError[];
+  readonly summaries: readonly string[];
+}
+
+/** Pure diff preview for the Collaborator Declaration Block while editing. */
+export function collaboratorDraftPreview(
+  currentFacts: readonly CollaboratorFact[],
+  draftText: string,
+): CollaboratorDraftPreview {
+  const parsed = parseCollaboratorDeclaration(draftText);
+  if (parsed.errors.length > 0) {
+    return { dirty: true, actions: [], errors: parsed.errors, summaries: [] };
+  }
+  const diff = diffCollaboratorDeclarations(currentFacts, parsed.facts);
+  if (diff.errors.length > 0) {
+    return { dirty: true, actions: [], errors: diff.errors, summaries: [] };
+  }
+  return {
+    dirty: diff.actions.length > 0,
+    actions: diff.actions,
+    errors: [],
+    summaries: diff.actions.map(describeCollaboratorAction),
+  };
+}
+
+function statusDotClass(fact: CollaboratorFact): string {
+  if (fact.working) return "bg-foreground animate-pulse";
+  if (fact.status === "online" || fact.status === "idle") return "bg-foreground/70";
+  if (fact.rest === "waking") return "bg-[var(--m-ink-attention,var(--accent))] animate-pulse";
+  return "bg-muted-foreground/45";
+}
+
+function statusTitle(fact: CollaboratorFact): string {
+  if (fact.working) return "Working";
+  if (fact.rest) return `Resting (${fact.rest})`;
+  return fact.status || "online";
+}
+
+export interface ChannelCollaboratorDeclarationProps {
+  readonly channel: LiveChannel;
+  readonly spaceId?: string | null;
+  readonly token: string | null;
+  readonly canEdit: boolean;
+  readonly machines?: readonly CollaboratorMachineInfo[];
+  readonly compactLayout?: boolean;
+}
+
+/**
+ * Pure-functional Collaborator Declaration Block (`Runtime = f(Doc)`).
+ *
+ * Renders the Channel's single authoritative collaborator slot list at the top
+ * of the document. Clicking opens inline declaration editing; blur or `⌘/Ctrl+Enter`
+ * evaluates `diff(prevFacts, nextFacts)` atomically against Hub. Interrupt stays
+ * a direct instantaneous action that never mutates the declaration text.
+ */
+export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorDeclaration({
+  channel,
+  spaceId,
+  token,
+  canEdit,
+  machines,
+  compactLayout = false,
+}: ChannelCollaboratorDeclarationProps) {
+  const liveInstances = channelPresenceInstances(channel.presence);
+  const currentFacts = useMemo(
+    () => collaboratorFactsFromInstances(liveInstances, machines),
+    [liveInstances, machines],
+  );
+  const canonicalText = useMemo(
+    () => formatCollaboratorDeclaration(currentFacts),
+    [currentFacts],
+  );
+
+  const [editing, setEditing] = useState(false);
+  const [draftText, setDraftText] = useState("");
+  const [reconciling, setReconciling] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [interruptingId, setInterruptingId] = useState<string | null>(null);
+  const composingRef = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const preview = useMemo(
+    () => (editing ? collaboratorDraftPreview(currentFacts, draftText) : null),
+    [editing, currentFacts, draftText],
+  );
+
+  const openEditor = () => {
+    if (!canEdit || reconciling) return;
+    setDraftText(canonicalText);
+    setSubmitError(null);
+    setEditing(true);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+
+  const cancelEditor = () => {
+    setEditing(false);
+    setSubmitError(null);
+  };
+
+  const commitDeclaration = async () => {
+    if (!editing || reconciling || !token) return;
+    const evaluation = collaboratorDraftPreview(currentFacts, draftText);
+    if (evaluation.errors.length > 0) {
+      setSubmitError(evaluation.errors[0]!.message);
+      return;
+    }
+    if (!evaluation.dirty) {
+      setEditing(false);
+      setSubmitError(null);
+      return;
+    }
+    setReconciling(true);
+    setSubmitError(null);
+    try {
+      const response = await xmatrixRawResponse(
+        WEB_PROXY_ROUTES.channel_collaborators_reconcile(channel.id),
+        {
+          method: "POST",
+          cache: "no-store",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            declaration: draftText,
+            requestId: crypto.randomUUID(),
+          }),
+        },
+      );
+      const payload = (await response.json().catch(() => null)) as
+        | (CollaboratorReconcileResponse & { error?: string })
+        | null;
+      if (!response.ok) {
+        setSubmitError(payload?.error || (await errorFromResponse(response)).message);
+        return;
+      }
+      const failed = payload?.applied?.find((item) => item.status === "error");
+      if (failed) {
+        setSubmitError(failed.detail || `${failed.kind} ${failed.target} failed`);
+        return;
+      }
+      setEditing(false);
+      setSubmitError(null);
+    } catch (error: unknown) {
+      setSubmitError(userErrorMessage(error, "Could not reconcile collaborators"));
+    } finally {
+      setReconciling(false);
+    }
+  };
+
+  const handleInterrupt = async (fact: CollaboratorFact) => {
+    if (!token || !spaceId || !fact.instanceId || interruptingId === fact.instanceId) return;
+    setInterruptingId(fact.instanceId);
+    setSubmitError(null);
+    try {
+      const url = `/api/xmatrix/agent-instances/${encodeURIComponent(fact.instanceId)}/interrupt?spaceId=${encodeURIComponent(spaceId)}&channelId=${encodeURIComponent(channel.id)}`;
+      const response = await xmatrixRawResponse(url, {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
+      if (!response.ok) {
+        setSubmitError((await errorFromResponse(response)).message);
+      }
+    } catch (error: unknown) {
+      setSubmitError(userErrorMessage(error, "Could not interrupt instance"));
+    } finally {
+      setInterruptingId((prev) => (prev === fact.instanceId ? null : prev));
+    }
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelEditor();
+      return;
+    }
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      void commitDeclaration();
+    }
+  };
+
+  if (currentFacts.length === 0 && !canEdit && !editing) {
+    return null;
+  }
+
+  const insetClass = compactLayout
+    ? "px-4"
+    : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
+  const rowCount = Math.max(2, draftText.split(/\r?\n/u).length);
+
+  return (
+    <section
+      aria-label="Collaborators declaration"
+      data-testid="channel-collaborator-declaration"
+      className={cn(insetClass, "mb-4")}
+    >
+      <div className="rounded-lg border border-border/55 bg-muted/25 px-3 py-2 text-xs transition-colors hover:border-border/80">
+        <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80">
+          <span className="font-medium tracking-wide uppercase">Collaborators</span>
+          {reconciling ? (
+            <span className="inline-flex items-center gap-1 text-muted-foreground">
+              <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+              Reconciling…
+            </span>
+          ) : editing ? (
+            <span className="text-[11px] text-muted-foreground/75">
+              Blur or ⌘↵ to apply · Esc to cancel
+            </span>
+          ) : canEdit ? (
+            <button
+              type="button"
+              onClick={openEditor}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+              data-testid="channel-collaborators-edit-trigger"
+            >
+              {currentFacts.length === 0 ? (
+                <>
+                  <Plus className="size-3" aria-hidden="true" />
+                  Add collaborator
+                </>
+              ) : (
+                "Edit"
+              )}
+            </button>
+          ) : null}
+        </div>
+
+        {editing ? (
+          <div>
+            <textarea
+              ref={textareaRef}
+              value={draftText}
+              rows={rowCount}
+              spellCheck={false}
+              disabled={reconciling}
+              placeholder='@antigravity  machine:srv  model:opus  goal:"..."'
+              data-testid="channel-collaborators-textarea"
+              className="w-full resize-none bg-transparent font-mono text-[12px] leading-5 text-foreground outline-none placeholder:text-muted-foreground/50"
+              onChange={(event) => {
+                setDraftText(event.target.value);
+                if (submitError) setSubmitError(null);
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onKeyDown={handleKeyDown}
+              onBlur={() => {
+                if (composingRef.current || reconciling) return;
+                void commitDeclaration();
+              }}
+            />
+            {preview && preview.summaries.length > 0 && (
+              <div
+                className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-border/40 pt-1.5"
+                data-testid="channel-collaborators-diff-preview"
+              >
+                {preview.summaries.map((summary, idx) => (
+                  <span
+                    key={`${idx}:${summary}`}
+                    className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground/85 ring-1 ring-border/50"
+                  >
+                    {summary}
+                  </span>
+                ))}
+              </div>
+            )}
+            {preview && preview.errors.length > 0 && (
+              <p className="mt-1.5 text-[11px] text-destructive" role="alert">
+                Line {preview.errors[0]!.line}: {preview.errors[0]!.message}
+              </p>
+            )}
+          </div>
+        ) : currentFacts.length > 0 ? (
+          <div
+            role={canEdit ? "button" : undefined}
+            tabIndex={canEdit ? 0 : undefined}
+            onClick={canEdit ? openEditor : undefined}
+            onKeyDown={canEdit ? (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                openEditor();
+              }
+            } : undefined}
+            className={cn("space-y-0.5 font-mono text-[12px] leading-5", canEdit && "cursor-text")}
+          >
+            {currentFacts.map((fact) => {
+              const line = formatCollaboratorDeclaration([fact]);
+              const showInterrupt = Boolean(canEdit && fact.working && fact.instanceId && spaceId);
+              const isInterrupting = interruptingId === fact.instanceId;
+              return (
+                <div
+                  key={fact.instanceId || `${fact.agent}:${fact.ordinal}`}
+                  className="group flex items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-muted/60"
+                  data-collaborator-slot={`${fact.agent}:${fact.ordinal}`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      title={statusTitle(fact)}
+                      className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(fact))}
+                    />
+                    <span className="truncate whitespace-pre text-foreground/90">{line}</span>
+                  </div>
+                  {showInterrupt && (
+                    <button
+                      type="button"
+                      disabled={isInterrupting}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void handleInterrupt(fact);
+                      }}
+                      title={`Interrupt @${fact.agent}:${fact.ordinal}`}
+                      aria-label={`Interrupt @${fact.agent}:${fact.ordinal}`}
+                      data-testid="channel-collaborator-interrupt"
+                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                    >
+                      {isInterrupting
+                        ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+                        : <Square className="size-2.5 fill-current" aria-hidden="true" />}
+                      <span>Interrupt</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={openEditor}
+            className="w-full text-left font-mono text-[12px] text-muted-foreground/65 hover:text-muted-foreground"
+          >
+            No active collaborators — click to declare @antigravity, @codex, or @claude…
+          </button>
+        )}
+
+        {submitError && (
+          <p className="mt-1.5 text-[11px] text-destructive" role="alert" data-testid="channel-collaborators-error">
+            {submitError}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+});
