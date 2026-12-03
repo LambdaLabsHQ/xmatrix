@@ -36,7 +36,6 @@ import { StartupFailureProblem } from "./startup-failure-problem";
 import { BranchBadge, tagClass } from "./status-tag";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE } from "./timeline-send-rise";
 import { reactionReactorsSummary } from "./timeline-view-model";
-import { QUICK_REACTION_EMOJIS } from "./workspace-shell-constants";
 import { attachmentSource, loadAttachmentBlob } from "./workspace-shell-helpers";
 import type { TimelineItem } from "./workspace-shell-message-model";
 import { formatFileSize, GoalStatusBadge, goalStatusBadgeLabel, MachineRunFailureNotice, StatusChipBadge } from "./workspace-shell-recovered";
@@ -362,21 +361,6 @@ export function MessageReactions({ message, currentUserIdentityId, onReact }: {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-1.5">
       {reactions.map((r) => <ReactionChip key={r.emoji} reaction={r} currentUserIdentityId={currentUserIdentityId} onReact={onReact} />)}
-    </div>
-  );
-}
-
-export function QuickReactionPicker({ className, itemClassName = "size-7 text-sm", onReact }: {
-  className?: string; itemClassName?: string; onReact: (emoji: string) => void;
-}) {
-  return (
-    <div role="group" aria-label="Quick reactions" className={cn("flex gap-1", className)}>
-      {QUICK_REACTION_EMOJIS.map((emoji) => (
-        <button key={emoji} type="button" aria-label={`React ${emoji}`} onClick={() => onReact(emoji)}
-          className={cn("flex items-center justify-center rounded-full hover:bg-muted", itemClassName)}>
-          {emoji}
-        </button>
-      ))}
     </div>
   );
 }

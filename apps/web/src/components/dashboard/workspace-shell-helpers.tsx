@@ -726,12 +726,6 @@ export function canRebornMessageSender(message: TimelineItem, status?: string): 
   return Boolean(rebornBodyForMessageSender(message, status));
 }
 
-export function isMessageActionBypassTarget(target: EventTarget): boolean {
-  return target instanceof Element && Boolean(
-    target.closest("a, button, audio, video, input, textarea, select, [role='button'], [contenteditable='true']")
-  );
-}
-
 /**
  * The durable tail cache keeps storage locators off disk, so rows restored
  * after a restart carry no `objectKey`. It is derived from `contentHash` and
