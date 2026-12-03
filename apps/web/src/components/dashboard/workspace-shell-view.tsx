@@ -54,7 +54,7 @@ import { DocumentComposeContext, type DocumentComposeContextValue, type InlineBl
 import { invocationSelectionsEnvelope, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { channelKey, editText, patchDraft } from "./composer-draft-algebra";
 import { sentPictures } from "./inline-attachments";
-import { LiveBlockEditor, type LiveBlockCaretTarget, type LiveBlockCompletionContext } from "./live-block-editor";
+import { LiveBlockEditor, type LiveBlockCaretTarget, type LiveBlockCompletionContext, type LiveBlockPromotionHandoff } from "./live-block-editor";
 import { channelPresenceInstances, channelVisibilityScope, presenceInstanceId, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
@@ -1740,9 +1740,20 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
-  const promoteNewConversationFirstBlock = useStableCallback((_channelId: string, blockId: string) => {
+  const promoteNewConversationFirstBlock = useStableCallback((
+    channelId: string,
+    blockId: string,
+    handoff?: LiveBlockPromotionHandoff,
+  ) => {
+    if (handoff && !handoff.hadFocus) return;
     requestAnimationFrame(() => {
-      timelineEditBridgeRef.current?.openBlockEdit(blockId, { kind: "end" });
+      if (selectedChannelIdRef.current !== channelId) return;
+      timelineEditBridgeRef.current?.openBlockEdit(
+        blockId,
+        handoff ? { kind: "offset", offset: handoff.caretOffset } : { kind: "end" },
+        handoff?.unsyncedBody,
+        handoff?.unsyncedBody !== undefined ? handoff.committedBody : undefined,
+      );
     });
   });
   const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
@@ -2280,6 +2291,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
       onPrefillCommand={canUseSelectedChannel ? handleDocumentPrefillCommand : undefined}
       onManageApps={manageSelectedApps}
+      onRenameChannel={currentSpace && selectedChannel && transferSpaceRole(currentSpace, user.id) !== "viewer" ? renameSelectedChannel : undefined}
+      renamingChannel={renamingChannelId === selectedChannel?.id}
+      onVisibilityChange={currentSpace && selectedChannel && (selectedChannel.createdBy === user.id || transferSpaceRole(currentSpace, user.id) === "owner" || transferSpaceRole(currentSpace, user.id) === "admin") ? changeSelectedVisibility : undefined}
+      updatingVisibility={updatingChannelVisibilityId === selectedChannel?.id}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}
       mobileOverlayOpen={mobileChannelDetailsOpen}

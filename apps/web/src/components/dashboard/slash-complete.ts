@@ -101,37 +101,62 @@ export function normalizeSlashToken(token: string): string {
   return token.trim().replace(/^\/+/, "").toLowerCase();
 }
 
+/** True when `prefix` ends inside an unclosed fenced code block (` ``` ` or `~~~`). */
+function isInsideOpenCodeFence(prefix: string): boolean {
+  let openFence: { char: string; len: number } | null = null;
+  for (const line of prefix.split("\n")) {
+    const match = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (!match) continue;
+    const token = match[1]!;
+    if (!openFence) {
+      openFence = { char: token[0]!, len: token.length };
+    } else if (token[0] === openFence.char && token.length >= openFence.len && /^[ \t]*$/.test(line.slice(match[0].length))) {
+      openFence = null;
+    }
+  }
+  return openFence !== null;
+}
+
 /**
- * The slash expression the caret sits in, or `null` when the draft is not a
- * slash command. Only a draft whose first non-whitespace character is `/`
- * qualifies, so ordinary prose containing a slash never opens the palette.
+ * The slash expression the caret sits in, or `null` when the current line is not
+ * a slash command. Only a line whose first non-whitespace character is `/`
+ * (outside a fenced code block) qualifies, so ordinary prose containing a slash
+ * never opens the palette, while multi-paragraph blocks still support `/` on
+ * subsequent lines.
  */
 export function findActiveSlashCommand(
   draft: string,
   cursor: number
 ): ActiveSlashCommand | null {
-  const beforeCursor = draft.slice(0, Math.max(0, cursor));
-  const slashIndex = beforeCursor.search(/\S/);
-  if (slashIndex < 0 || beforeCursor.charAt(slashIndex) !== "/") return null;
+  const clamped = Math.max(0, cursor);
+  const beforeCursor = draft.slice(0, clamped);
+  const lineStart = beforeCursor.lastIndexOf("\n") + 1;
+  if (lineStart > 0 && isInsideOpenCodeFence(beforeCursor.slice(0, lineStart - 1))) {
+    return null;
+  }
+  const currentLine = beforeCursor.slice(lineStart);
+  const localSlashIndex = currentLine.search(/\S/);
+  if (localSlashIndex < 0 || currentLine.charAt(localSlashIndex) !== "/") return null;
+  const slashIndex = lineStart + localSlashIndex;
 
-  const targetMatch = beforeCursor.match(SLASH_TARGET_QUERY_RE);
+  const targetMatch = currentLine.match(SLASH_TARGET_QUERY_RE);
   if (targetMatch) {
     return {
       start: slashIndex,
-      end: cursor,
-      tokenEnd: slashExpressionEnd(draft, cursor),
+      end: clamped,
+      tokenEnd: slashExpressionEnd(draft, clamped),
       stage: "target",
       token: `/${normalizeSlashToken(targetMatch[1])}`,
       query: targetMatch[2],
     };
   }
 
-  const commandMatch = beforeCursor.match(SLASH_COMMAND_QUERY_RE);
+  const commandMatch = currentLine.match(SLASH_COMMAND_QUERY_RE);
   if (!commandMatch) return null;
   return {
     start: slashIndex,
-    end: cursor,
-    tokenEnd: slashExpressionEnd(draft, cursor),
+    end: clamped,
+    tokenEnd: slashExpressionEnd(draft, clamped),
     stage: "command",
     query: commandMatch[1],
   };

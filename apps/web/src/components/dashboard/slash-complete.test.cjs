@@ -114,6 +114,27 @@ test("findActiveSlashCommand only claims a draft that starts with a slash", () =
   assert.equal(findActiveSlashCommand("@claude-code:1 /mod", 19), null);
 });
 
+test("findActiveSlashCommand supports slash commands on subsequent lines outside fenced code blocks", () => {
+  const multi = "Notes first\n/mod";
+  const active = findActiveSlashCommand(multi, multi.length);
+  assert.equal(active?.stage, "command");
+  assert.equal(active?.start, "Notes first\n".length);
+  assert.equal(active?.query, "mod");
+
+  const targetDraft = "Notes first\n/model @cl";
+  const rewritten = completeSlashCommandTarget(targetDraft, targetDraft.length, "/model", "claude-code:1");
+  assert.equal(rewritten.value, "Notes first\n@claude-code:1 /model ");
+  assert.equal(rewritten.cursor, rewritten.value.length);
+
+  // Inside an open fenced code block, `/` must stay literal.
+  const inFence = "```sh\n/mod";
+  assert.equal(findActiveSlashCommand(inFence, inFence.length), null);
+
+  // After the fence closes, line-start `/` works again.
+  const afterFence = "```sh\necho hi\n```\n/mod";
+  assert.equal(findActiveSlashCommand(afterFence, afterFence.length)?.stage, "command");
+});
+
 test("findActiveSlashCommand parses the target stage after a chosen command", () => {
   const active = findActiveSlashCommand("/model @cl", 10);
   assert.equal(active.stage, "target");

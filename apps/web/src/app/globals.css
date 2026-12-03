@@ -2975,9 +2975,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     position: absolute !important;
     inset-inline: 0 !important;
     top: auto !important;
-    /* The composer itself floats 0.875rem above the safe area. Include that
-       offset plus a visible gutter so approvals never sit on the pill. */
-    bottom: calc(var(--app-composer-height, 8rem) + var(--mobile-bottom-safe) + 1.625rem) !important;
+    /* Rest cleanly above the mobile safe area now that the floating pill composer is gone. */
+    bottom: calc(var(--mobile-bottom-safe) + 0.75rem) !important;
     z-index: 19 !important;
     display: block !important;
     flex: 0 0 auto !important;

@@ -129,6 +129,7 @@ import {
   type DesktopUpdateStatus,
 } from "@/lib/desktop/bridge";
 
+import { isImeKeyDown } from "@/lib/ime-keydown";
 import { cn } from "@/lib/utils";
 
 import {
@@ -1197,12 +1198,31 @@ export function ChannelVisibilityGlyph({
   updatingVisibility: boolean;
   onVisibilityChange: (mode: ChannelCreateMode) => void;
 }) {
+  const [confirmingPrivate, setConfirmingPrivate] = useState(false);
   const title = channelTitle(channel);
   const isPublic = channel.mode === "open";
   const Glyph = isPublic ? Hash : Lock;
   const glyph = updatingVisibility
     ? <AnimatedIcon icon={Loader2} className="size-5 animate-spin" />
     : <Glyph className="size-5" />;
+
+  useEffect(() => {
+    if (!confirmingPrivate) return;
+    const timer = window.setTimeout(() => setConfirmingPrivate(false), 5000);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setConfirmingPrivate(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [confirmingPrivate]);
+
+  useEffect(() => {
+    setConfirmingPrivate(false);
+  }, [channel.id, channel.mode]);
+
   if (!canManageVisibility) {
     return (
       <span title={isPublic ? "Public" : "Private"} aria-label={`#${title} is ${isPublic ? "public" : "private"}`}
@@ -1211,11 +1231,46 @@ export function ChannelVisibilityGlyph({
   }
   const label = isPublic ? `Make #${title} private` : `Make #${title} public`;
   return (
-    <button type="button" title={label} aria-label={label} disabled={updatingVisibility}
-      onClick={() => onVisibilityChange(isPublic ? "closed" : "open")}
-      className={cn(channelTitleIconClassName, "-ml-1")}>
-      {glyph}
-    </button>
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <button type="button" title={label} aria-label={label} disabled={updatingVisibility}
+        onClick={() => {
+          if (isPublic) {
+            setConfirmingPrivate((open) => !open);
+            return;
+          }
+          onVisibilityChange("open");
+        }}
+        className={cn(channelTitleIconClassName, "-ml-1")}>
+        {glyph}
+      </button>
+      {isPublic && confirmingPrivate && (
+        <span
+          role="group"
+          aria-label={`Confirm making #${title} private`}
+          data-testid="channel-visibility-confirm"
+          className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-popover px-1.5 py-0.5 text-[11px] font-medium text-foreground shadow-sm"
+        >
+          <button
+            type="button"
+            disabled={updatingVisibility}
+            onClick={() => {
+              setConfirmingPrivate(false);
+              onVisibilityChange("closed");
+            }}
+            className="rounded bg-foreground px-1.5 py-0.5 text-[11px] font-semibold text-background hover:opacity-90 disabled:opacity-50"
+          >
+            Confirm private
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmingPrivate(false)}
+            className="rounded px-1 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            Cancel
+          </button>
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -1299,6 +1354,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   const channel = catalogChannel;
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
+  const [optimisticName, setOptimisticName] = useState<string | null>(null);
   const channelSpace = channel
     ? spaces.find((space) => space.id === channel.spaceId) || null
     : null;
@@ -1310,8 +1366,10 @@ export const ChannelHeader = memo(function ChannelHeader({
   const presenceLabel = useRealtimeChannelValue(channel, humanPresenceLabel);
   const agentAttentionCount = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const channelHeading = channel ? channelTitle(channel) : "channels";
+  const displayedHeading = renaming && optimisticName ? optimisticName : channelHeading;
   const editableName = channel ? channelHeading : null;
   const currentUserRole = channelSpace ? spaceRoleFor(channelSpace, currentUserId) : "viewer";
+  const canRenameChannel = Boolean(channel && currentUserRole !== "viewer");
   const canManageVisibility = Boolean(
     channel &&
       (channel.createdBy === currentUserId || currentUserRole === "owner" || currentUserRole === "admin")
@@ -1323,6 +1381,16 @@ export const ChannelHeader = memo(function ChannelHeader({
     }
   }, [editableName, editingName]);
 
+  useEffect(() => {
+    if (!renaming) setOptimisticName(null);
+  }, [renaming, channel?.id]);
+
+  function startRename() {
+    if (!channel || !canRenameChannel || renaming) return;
+    setDraftName(channelTitle(channel));
+    setEditingName(true);
+  }
+
   function submitRename() {
     if (!channel || renaming) return;
     const nextName = draftName.trim();
@@ -1331,6 +1399,7 @@ export const ChannelHeader = memo(function ChannelHeader({
       setDraftName(channelTitle(channel));
       return;
     }
+    setOptimisticName(nextName);
     onRename(nextName);
     setEditingName(false);
   }
@@ -1349,14 +1418,18 @@ export const ChannelHeader = memo(function ChannelHeader({
               submitRename();
             }}
           >
-            <Hash className="size-5 shrink-0 text-muted-foreground" />
+            {channel.mode === "closed"
+              ? <Lock className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              : <Hash className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />}
             <input
               autoFocus
+              aria-label="Channel name"
               value={draftName}
               disabled={renaming}
               onChange={(event) => setDraftName(event.target.value)}
               onBlur={submitRename}
               onKeyDown={(event) => {
+                if (isImeKeyDown(event.nativeEvent)) return;
                 if (event.key === "Escape") {
                   event.preventDefault();
                   setEditingName(false);
@@ -1368,6 +1441,7 @@ export const ChannelHeader = memo(function ChannelHeader({
             <button
               type="submit"
               title="Save channel name"
+              aria-label="Save channel name"
               disabled={renaming || draftName.trim().length === 0}
               className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
             >
@@ -1386,8 +1460,11 @@ export const ChannelHeader = memo(function ChannelHeader({
             ) : (
               <Hash className="size-5 shrink-0 text-muted-foreground" />
             )}
-            <span className="truncate">
-              {channelHeading}
+            <span
+              onClick={canRenameChannel ? startRename : undefined}
+              className={cn("truncate", canRenameChannel && "cursor-text rounded-sm px-0.5 hover:bg-muted/60")}
+            >
+              {displayedHeading}
             </span>
             {channel && (
               <div className="ml-2 flex shrink-0 items-center gap-1.5 font-normal">
@@ -1398,16 +1475,14 @@ export const ChannelHeader = memo(function ChannelHeader({
                 />
               </div>
             )}
-            {channel && (
+            {channel && canRenameChannel && (
               <button
                 type="button"
                 title={`Rename #${channelTitle(channel)}`}
-                onClick={() => {
-                  setDraftName(channelTitle(channel));
-                  setEditingName(true);
-                }}
+                aria-label={`Rename #${channelTitle(channel)}`}
+                onClick={startRename}
                 disabled={renaming}
-                className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
+                className="flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100 disabled:pointer-events-none disabled:opacity-50 md:opacity-0 md:group-hover:opacity-100"
               >
                 {renaming ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Pencil className="size-4" />}
               </button>

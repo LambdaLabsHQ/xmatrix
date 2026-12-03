@@ -53,7 +53,7 @@ export function ChannelApprovalsDock({ summaries, status, mobileSheet = false, c
       <>
         <section
           aria-label="Pending approvals"
-          className="app-channel-approvals pointer-events-auto mx-[1.375rem] rounded-2xl px-3.5 py-2.5"
+          className="app-channel-approvals pointer-events-auto rounded-2xl px-3.5 py-2.5"
         >
           <button
             type="button"
