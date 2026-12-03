@@ -811,7 +811,7 @@ impl AgentRuntimeStateTracker {
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         if marked_replies {
             return Some(format!(
-                "xMatrix execution reference: {execution_id}. Text outside `⟦say …⟧ … ⟦/say⟧` is invisible in the Channel (never write bare narration for people). Proactively sync concrete progress and milestones in `⟦say⟧ … ⟦/say⟧` as you work (skip empty acks; rewrite stale blocks with `⟦say edit:<messageId>⟧`), and mark only the final reply with `⟦say final⟧ … ⟦/say⟧`. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
+                "xMatrix execution reference: {execution_id}. Text outside `⟦say …⟧ … ⟦/say⟧` is invisible in the Channel (never write bare narration for people). Post a concrete status in `⟦say⟧ … ⟦/say⟧` right after your first 1–2 inspection steps and keep syncing every ~1–2 min / milestone during tool loops (skip empty acks; rewrite stale blocks with `⟦say edit:<messageId>⟧`), and mark only the final reply with `⟦say final⟧ … ⟦/say⟧`. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
             ));
         }
         Some(format!(
@@ -1484,6 +1484,10 @@ impl CodexAppInterrupter {
         for request_id in self.questions.drain_with_reason(reason) {
             let _ = write_codex_question_answer(&self.write, request_id, &Default::default()).await;
         }
+    }
+
+    pub(crate) fn has_parked_questions(&self) -> bool {
+        self.questions.any()
     }
 
     fn current_turn(&self) -> Option<CodexActiveTurn> {
