@@ -106,6 +106,7 @@ test("a new conversation opens at once, its first message pending while the Hub 
   await expect(composer).toBeHidden({ timeout: 2_000 });
   await expect(page).toHaveURL(new RegExp(`check-the-deploy--${CREATED_CHANNEL_ID}`, "u"), { timeout: 2_000 });
   await expect(page.locator(".app-main").getByText("@auto check the deploy").first()).toBeVisible({ timeout: 2_000 });
+  await expect(page.locator(".app-message-sending")).toHaveCount(0);
   // The message goes once the conversation exists, and not before.
   expect(await fixtureRequestBodies(page, "conversation-first-message")).toEqual([]);
   await releaseFixture(page, "conversation-create");

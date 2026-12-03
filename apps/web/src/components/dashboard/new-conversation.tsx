@@ -317,7 +317,7 @@ export function NewConversation({
                       </button>
                     )}
                     <span className="ml-auto text-[11px] text-muted-foreground/70">
-                      ⌘↵ to start · ⌘V to paste images
+                      ⌘V to paste images
                     </span>
                   </div>
                 )}
