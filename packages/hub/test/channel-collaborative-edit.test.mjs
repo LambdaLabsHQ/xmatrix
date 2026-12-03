@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageAuthorityError } from "@xmatrix/db";
 import { postgresMessageMutation, postgresProductMessage } from "../src/postgres-message-authority.ts";
-import { selectEditNotifyInstanceIds } from "../src/channel-messages.ts";
+import { addedSummonTexts, selectEditNotifyInstanceIds } from "../src/channel-messages.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
 import {
@@ -437,5 +437,45 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     ),
     [],
     "empty label/agentName never match a live instance by accident",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Please launch @antigravity machine:srv2006562", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+      { hasNewInstanceSummon: true },
+    ),
+    [],
+    "newly summoned new-instance mention does not mis-wake an unrelated idlest live peer",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "@codex:2 also launch @antigravity", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+      { hasNewInstanceSummon: true },
+    ),
+    ["inst-2"],
+    "explicit @name:N still wakes that exact live peer alongside a new-instance summon",
+  );
+});
+
+test("addedSummonTexts extracts only newly introduced operational new-instance summons across edits", () => {
+  assert.deepEqual(
+    addedSummonTexts("Initial draft", "Initial draft @antigravity"),
+    ["@antigravity"],
+  );
+  assert.deepEqual(
+    addedSummonTexts(
+      "@codex fix bug",
+      "@codex fix bug\n\n@antigravity machine:srv2006562 model:gemini-4-neon-high check this",
+    ),
+    ["@antigravity machine:srv2006562 model:gemini-4-neon-high"],
+  );
+  assert.deepEqual(
+    addedSummonTexts("Already mentioned @antigravity", "Already mentioned @antigravity and tweaked wording"),
+    [],
+  );
+  assert.deepEqual(
+    addedSummonTexts("Normal text", "In code: `@antigravity` and quoted:\n> @claude"),
+    [],
   );
 });

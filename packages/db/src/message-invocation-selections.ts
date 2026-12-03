@@ -166,9 +166,16 @@ export async function readMessageInvocationSelections(tx: DatabaseTransaction, i
       AND deleted_at IS NULL AND recalled_at IS NULL FOR SHARE`,
   values: [input.spaceId, input.channelId, input.messageId], maxRows: 1 });
   const row = rows[0];
-  if (!row || !await messageAuthoredForActor(tx, { spaceId: input.spaceId, channelId: input.channelId,
+  const editedByActor = Boolean(
+    row?.agent_invocation_targets_json &&
+    typeof row.agent_invocation_targets_json === "object" &&
+    row.agent_invocation_targets_json.editorUserId === input.actorUserId &&
+    row.agent_invocation_targets_json.bodyHash === row.body_hash &&
+    Number(row.agent_invocation_targets_json.entityVersion) === Number(row.input_version),
+  );
+  if (!row || (!editedByActor && !await messageAuthoredForActor(tx, { spaceId: input.spaceId, channelId: input.channelId,
       messageId: input.messageId, authorKind: row.author_kind,
-      authorId: row.author_id, actorUserId: input.actorUserId })) {
+      authorId: row.author_id, actorUserId: input.actorUserId }))) {
     throw new MessageAuthorityError("invocation_source_unavailable", 409, "Invocation source is unavailable");
   }
   const envelope = row.agent_invocation_targets_json?.selections;

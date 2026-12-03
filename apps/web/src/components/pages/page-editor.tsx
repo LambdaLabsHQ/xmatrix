@@ -16,7 +16,7 @@ import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
 import {
   channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
-  staticFace, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
+  staticFace, type AgentInvocationSelection, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { PlugZap } from "lucide-react";
 import { useComposerCompletion } from "@/components/dashboard/composer-completion";
@@ -175,7 +175,12 @@ export interface PageCompletion {
    * `@` picked an Agent: it comes to co-write the page from where it was mentioned, told nothing more. `at` is
    * where the `@` is, as a Yjs relative position, so the `@` can show how the call goes.
    */
-  summonAgent: (harness: string, blockId: string, at: unknown) => void;
+  summonAgent: (
+    harness: string,
+    blockId: string,
+    at: unknown,
+    options?: { mentionText?: string; selection?: AgentInvocationSelection },
+  ) => void;
   /** `@` picked a live Instance: it is told in its own conversation to co-write the page from where it was mentioned. */
   summonInstance: (instance: PageInstance, blockId: string, at: unknown) => void;
 }
@@ -264,7 +269,11 @@ function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefin
       key: "agent:auto", label: "auto", hint: "Auto route",
       icon: <Face of={{ kind: "agent", name: "auto" }} size="xs" shape="circle" glass={false}
         className="pointer-events-none rounded-full" />,
-      run: (view) => { insertReference(trigger, "@auto")(view.state, view.dispatch, view); },
+      run: (view) => {
+        const blockId = pageDocBlockAt(view.state.doc, trigger.from);
+        insertReference(trigger, "@auto")(view.state, view.dispatch, view);
+        completion.summonAgent("auto", blockId, sharedPosition(view.state, fragment, trigger.from));
+      },
     });
   }
   const humanRows: MenuItem[] = matching(space?.members ?? [], (m) => m.name || m.handle || m.userId)
@@ -623,9 +632,23 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       setBlockDraftText(next);
       applyPageBlockDraft(next);
     },
-    onInvocationSelect: (next) => {
+    onInvocationSelect: (next, selected) => {
       setBlockDraftText(next);
       applyPageBlockDraft(next);
+      const current = view.current;
+      if (!current || current.isDestroyed || !completion) return;
+      const latest = activeTextblockSnapshot(current.state);
+      const pos = latest ? Math.min(latest.blockStart + selected.start, current.state.doc.content.size) : current.state.selection.from;
+      const blockId = pageDocBlockAt(current.state.doc, pos);
+      const harness = selected.target.kind === "registration"
+        ? selected.target.key.harness
+        : selected.target.kind === "capability"
+          ? selected.target.harness
+          : "auto";
+      completion.summonAgent(harness, blockId, sharedPosition(current.state, session.fragment, pos), {
+        mentionText: selected.text,
+        selection: selected,
+      });
     },
     onReferenceSelect: (next) => {
       setBlockDraftText(next);

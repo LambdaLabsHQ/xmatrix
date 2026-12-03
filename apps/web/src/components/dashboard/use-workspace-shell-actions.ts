@@ -2,7 +2,9 @@
 import { announceCatalogChange } from "./channel-catalog-refresh";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { appViewSelectionQuery, browserPageMetadata, decodeChannelSnapshot, discussionHead, isAppSelectionView, presenceInstanceId, type SerializedChannel } from "@xmatrix/protocol";
+import { appViewSelectionQuery, browserPageMetadata, channelVisibilityScope, decodeChannelSnapshot, discussionHead, isAppSelectionView, presenceInstanceId, type ChannelAttachment, type SerializedChannel } from "@xmatrix/protocol";
+import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-upload-client";
+import { messageAttachmentBindings } from "./workspace-shell-message-model";
 
 import { pageShellActions } from "./page-shell-actions";
 import { applyComposerLaunchToSend } from "./composer-launch-preview";
@@ -172,6 +174,7 @@ import {
   sortProjects,
   threadChannelForMessage,
   timelineBelongsToChannel,
+  attachChannelMessageAttachments,
   updateChannelMessage,
   useStableCallback,
   viewLabels,
@@ -338,7 +341,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const handleTimelineEdit = useStableCallback((
     message: TimelineItem,
     body: string,
-    options?: { notifyAgents?: boolean },
+    options?: {
+      notifyAgents?: boolean;
+      attachments?: readonly ChannelAttachment[];
+      selections?: readonly AgentInvocationSelection[];
+    },
   ) => {
     void editMessage(message, body, options);
   });
@@ -3273,11 +3280,38 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   async function editMessage(
     message: TimelineItem,
     body: string,
-    options?: { notifyAgents?: boolean },
+    options?: {
+      notifyAgents?: boolean;
+      attachments?: readonly ChannelAttachment[];
+      selections?: readonly AgentInvocationSelection[];
+    },
   ) {
+    const channel = s.selectedChannel;
     await changeMessageInSelectedChannel(
       message,
-      (accessToken, channelId, messageId) => updateChannelMessage(accessToken, channelId, messageId, body, options),
+      async (accessToken, channelId, messageId) => {
+        if (options?.attachments?.length && channel) {
+          const bindings = messageAttachmentBindings(options.attachments);
+          const committed = await commitMessageAttachmentRefs({
+            token: accessToken,
+            messageId,
+            visibilityScopeId: channelVisibilityScope({
+              mode: channel.mode,
+              channelId: channel.id,
+              spaceId: channel.spaceId,
+            }),
+            attachments: bindings,
+          });
+          await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
+        }
+        const invocationSelections = options?.selections?.length && channel
+          ? await invocationSelectionsEnvelope(body, options.selections, channel.spaceId)
+          : undefined;
+        return updateChannelMessage(accessToken, channelId, messageId, body, {
+          notifyAgents: options?.notifyAgents,
+          ...(invocationSelections ? { invocationSelections } : {}),
+        });
+      },
     );
   }
 

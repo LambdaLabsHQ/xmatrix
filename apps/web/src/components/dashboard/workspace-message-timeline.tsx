@@ -4134,10 +4134,22 @@ const MessageRow = memo(function MessageRow({
               onUploadImage={composeContext?.uploadInlineImage}
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
+                const hasEditAttachments = Boolean(meta.attachments?.length);
+                const hasEditSelections = Boolean(meta.selections?.length);
                 if (meta.crdtFlushed) {
                   if (trimmed) setCrdtCommittedBody({ base: message.body, body: trimmed });
-                } else if (trimmed && trimmed !== (liveEditInitialBody ?? optimisticCrdtBody ?? message.body)) {
-                  onEdit(message, trimmed, { notifyAgents: meta.notifyAgents });
+                } else if (
+                  trimmed && (
+                    trimmed !== (liveEditInitialBody ?? optimisticCrdtBody ?? message.body)
+                    || hasEditAttachments
+                    || hasEditSelections
+                  )
+                ) {
+                  onEdit(message, trimmed, {
+                    notifyAgents: meta.notifyAgents,
+                    ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
+                    ...(hasEditSelections ? { selections: meta.selections } : {}),
+                  });
                 }
                 if (meta.reason !== "pause" && meta.reason !== "navigate") {
                   onCancelLiveEdit?.(message.messageId);
