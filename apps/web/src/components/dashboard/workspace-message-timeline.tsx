@@ -791,6 +791,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       ...(insert.replyTarget ? { replyTarget: insert.replyTarget } : {}),
       selections: meta.selections,
       attachments: meta.attachments,
+      ...(meta.reason === "pause" || meta.reason === "keepup" ? { silentPending: true } : {}),
     })) ?? null
   ));
   const stableOnWriteAtBlock = useStableCallback((message: TimelineItem) => {
@@ -4158,8 +4159,12 @@ const MessageRow = memo(function MessageRow({
           )}
         />
       )}
-      <div className={MESSAGE_COLUMN_CLASS_NAME}>
-        {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
+      <div className={cn("relative", MESSAGE_COLUMN_CLASS_NAME)}>
+        {message.sendStatus === "pending" && (
+          <div className="pointer-events-none absolute -top-4 left-0">
+            <MessageSendingMark label />
+          </div>
+        )}
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {foldsDiscussionHead && !workActivity && !liveWork && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>

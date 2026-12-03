@@ -2859,7 +2859,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ...(afterMessageId ? { afterMessageId } : {}),
       ...(underMessageId ? { underMessageId } : {}),
       attachments, uploads, replyToMessageId, replyTo, appMentions,
-    }, fromComposer ? rawComposerBody : undefined);
+    }, fromComposer ? rawComposerBody : undefined, fromComposer && composerSnapshot?.silentPending ? { silentPending: true } : undefined);
   }
 
   /** Shows the message as pending in its channel at once, then appends it. */
@@ -2868,7 +2868,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     { body, invocationSelections, launch, pendingLaunch, attachments, uploads, replyToMessageId, replyTo, afterMessageId, underMessageId, appMentions }:
       Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "pendingLaunch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "afterMessageId" | "underMessageId" | "appMentions">,
     rawComposerBody?: string,
-    options?: { clientMessageId?: string },
+    options?: { clientMessageId?: string; silentPending?: boolean },
   ): Promise<string | null> {
     if (!s.token) return null;
     const channelId = channel.id;
@@ -2888,7 +2888,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.timelinePinnedToBottomRef.current = false;
       s.timelineBottomStickUntilRef.current = 0;
       s.timelineBottomStickCleanupRef.current?.();
-    } else {
+    } else if (!options?.silentPending) {
       queueChannelTimelineScroll(channelId);
     }
 
@@ -2933,16 +2933,23 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         ...(browserPage?.href ? { href: browserPage.href } : {}),
       });
     }
-    setOutgoingMessages((current) => [...current, outgoing]);
-    s.broadcastOutgoingUpsert(outgoing);
-    return attemptOutgoingSend(s.token, channel, outgoing);
+    if (!options?.silentPending) {
+      setOutgoingMessages((current) => [...current, outgoing]);
+      s.broadcastOutgoingUpsert(outgoing);
+    }
+    return attemptOutgoingSend(s.token, channel, outgoing, options?.silentPending ? { silentPending: true } : undefined);
   }
 
   /**
    * One attempt at appending a pending row. Sending again runs it under the same clientMessageId.
    * Answers the stored message's id, or null when the row stayed unsent or unconfirmed.
    */
-  async function attemptOutgoingSend(token: string, channel: ChannelSnapshot, outgoing: OutgoingMessage): Promise<string | null> {
+  async function attemptOutgoingSend(
+    token: string,
+    channel: ChannelSnapshot,
+    outgoing: OutgoingMessage,
+    options?: { silentPending?: boolean },
+  ): Promise<string | null> {
     const { clientMessageId, replyToMessageId, afterMessageId, underMessageId, sentAt, uploads, pendingLaunch, metadata } = outgoing;
     let { body, invocationSelections, launch, attachments, appMentions } = outgoing;
     const channelId = channel.id;
@@ -3081,7 +3088,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return isValidChannelMessage(payload.message) ? payload.message.messageId : null;
     } catch (err) {
       // Discarded while its files were still uploading: nothing is left to mark.
-      if (!s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
+      if (!options?.silentPending && !s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
       // A deadline says the result is unknown, not that the write failed: the
       // POST may have committed. Only a determinate error is a failure, and an
       // unknown result is carried by the row rather than the channel banner.
@@ -3094,14 +3101,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         announceEmbedOutboxAck(clientMessageId);
       }
       const failedStatus = unknownResult ? "unconfirmed" : "failed";
+      const failedOutgoing: OutgoingMessage = { ...outgoing, status: failedStatus, error: message };
       setOutgoingMessages((current) =>
-        current.map((item) =>
-          item.clientMessageId === clientMessageId
-            ? { ...item, status: failedStatus, error: message }
-            : item
-        )
+        current.some((item) => item.clientMessageId === clientMessageId)
+          ? current.map((item) => (item.clientMessageId === clientMessageId ? failedOutgoing : item))
+          : [...current, failedOutgoing]
       );
-      s.broadcastOutgoingUpsert({ ...outgoing, status: failedStatus, error: message });
+      s.broadcastOutgoingUpsert(failedOutgoing);
       if (unknownResult) {
         void reconcileUnconfirmedSend(channelId, clientMessageId);
       } else {
