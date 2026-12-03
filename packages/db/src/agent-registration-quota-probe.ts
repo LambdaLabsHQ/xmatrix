@@ -1,6 +1,6 @@
 import { ACCOUNT_QUOTA_SCOPE, parseRoutingQuotaProbeResponse, attributeRoutingQuotaRefusal, clampRoutingQuotaObservedTime, currentRoutingQuotaWindows,
-  digestCanonicalCloneCborV1, mergeRoutingQuotaWindows, parseLlmQuotaAccount, quotaAccountBalance, routingModelOptionNamed,
-  routingModelOptions, routingQuotaAccountPartExpiry, routingQuotaObservation, routingQuotaProbeObservations,
+  digestCanonicalCloneCborV1, mergeRoutingQuotaWindows, parseLlmQuotaAccount, quotaAccountBalance, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS,
+  routingModelOptionNamed, routingModelOptions, routingQuotaAccountPartExpiry, routingQuotaObservation, routingQuotaProbeObservations,
   routingQuotaVerdict, routingScopedQuotaExpiry, type RoutingBillingHolds, type RoutingQuotaVerdict, routingQuotaRecord,
   routingQuotaUsageWindows, UNRESOLVED_QUOTA_SCOPE, type AgentRegistrationLiveState, type LlmQuotaAccount,
   type LlmQuotaUsage, type LlmUsage, type RoutingModelOption, type RoutingQuotaProbeRequest, type RoutingQuotaRecord,
@@ -559,13 +559,13 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
   let effectiveAccountRemaining = incoming.account?.value ?? 100;
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const inserted = await tx.query<QueryResultRow>({ name: "registration_quota_observe_insert_v1", text: `INSERT INTO
+    const inserted = await tx.query<QueryResultRow>({ name: "registration_quota_observe_insert_v2", text: `INSERT INTO
         control.registration_quota_observations
         (owner_user_id,quota_pool_id,remaining,observed_at,expires_at,source,windows_json,account_json,
           scoped_windows_json,scoped_observed_at,scoped_expires_at)
       SELECT $1,$2,$3,LEAST($4::timestamptz,statement_timestamp()),$5::timestamptz,'provider',$6::jsonb,$7::jsonb,$8::jsonb,
         CASE WHEN $9::timestamptz IS NULL THEN NULL ELSE LEAST($9::timestamptz,statement_timestamp()) END,$10::timestamptz
-      WHERE $4::timestamptz<=statement_timestamp()+interval '5 seconds'
+      WHERE $4::timestamptz<=statement_timestamp()+($11::integer*interval '1 millisecond')
         AND GREATEST($5::timestamptz,$10::timestamptz)>statement_timestamp()
       ON CONFLICT (owner_user_id,quota_pool_id) DO NOTHING
       RETURNING 1 AS inserted`,
@@ -573,7 +573,7 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
       incomingAccountExpiry, incoming.windows.length ? JSON.stringify(incoming.windows) : null,
       incoming.quotaAccount ? JSON.stringify(incoming.quotaAccount) : null,
       incoming.scoped ? JSON.stringify(incoming.scoped.windows) : null, incoming.scoped ? incoming.observedAt : null,
-      incomingScopedExpiry], maxRows: 1 });
+      incomingScopedExpiry, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS], maxRows: 1 });
     if (inserted.length > 0) break;
 
     const [existing] = await tx.query<QueryResultRow>({ name: "registration_quota_observe_lock_v1", text: `SELECT

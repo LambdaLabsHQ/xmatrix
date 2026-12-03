@@ -352,7 +352,11 @@ type QuotaProbeValidationReason = "issued_request" | "clock" | "response" | "req
 
 /** Fixed reasons can be reported across the authority boundary without the probe data. */
 export class QuotaProbeValidationError extends Error {
-  constructor(readonly reason: QuotaProbeValidationReason, message: string) {
+  constructor(
+    readonly reason: QuotaProbeValidationReason,
+    message: string,
+    readonly futureSkewSec?: number,
+  ) {
     super(message);
   }
 }
@@ -476,8 +480,14 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
     const parsedObserved = Date.parse(rawQuotaObservedAt);
     const observed = clampRoutingQuotaObservedTime(parsedObserved, now);
     if (observed === undefined) {
-      throw new QuotaProbeValidationError(Number.isFinite(parsedObserved) ? "observation_in_future" : "observation_time",
-        "Invalid quota probe observation time");
+      const futureSkewSec = Number.isFinite(parsedObserved) && parsedObserved > now
+        ? Math.min(604_800, Math.max(0, Math.ceil((parsedObserved - now) / 1_000)))
+        : undefined;
+      throw new QuotaProbeValidationError(
+        Number.isFinite(parsedObserved) ? "observation_in_future" : "observation_time",
+        "Invalid quota probe observation time",
+        futureSkewSec,
+      );
     }
     const quotaObservedAt = observed < parsedObserved ? new Date(observed).toISOString() : rawQuotaObservedAt;
     const quotaAccount = result.quotaAccount === undefined ? undefined

@@ -392,7 +392,12 @@ function validatePrincipal(principal: Record<string, unknown>, action: string, o
  * (XMATRIX-HUB-7S logged neither). `replay.*` answers a command that is
  * already settled; `complete.*` is the first answer under its lease. */
 class MachineResultMismatchError extends MachineControlError {
-  constructor(message: string, readonly reason: string, readonly commandType: string) {
+  constructor(
+    message: string,
+    readonly reason: string,
+    readonly commandType: string,
+    readonly futureSkewSec?: number,
+  ) {
     super("machine_command_result_mismatch", 409, message);
   }
 }
@@ -471,8 +476,8 @@ async function requireOnlineDaemonCapability(
 
 function exactResult(commandType: string, issued: Record<string, unknown>, eventType: string,
   payload: Record<string, unknown>, controlId: string, phase: "complete" | "replay") {
-  const mismatch = (message: string, check: string) =>
-    new MachineResultMismatchError(message, `${phase}.${check}`, commandType);
+  const mismatch = (message: string, check: string, futureSkewSec?: number) =>
+    new MachineResultMismatchError(message, `${phase}.${check}`, commandType, futureSkewSec);
   if (eventType !== RESULT_TYPES[commandType]) throw mismatch("Machine result does not match the leased command", "type");
   if (payload.requestId !== controlId) throw mismatch("Machine result does not match the leased command", "request_id");
   const parsed = PARSED_RESULTS[commandType];
@@ -481,7 +486,8 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
       parsed.parse(issued, payload);
     } catch (error) {
       const check = error instanceof QuotaProbeValidationError ? `${commandType}.${error.reason}` : commandType;
-      throw mismatch(parsed.message, check);
+      const futureSkewSec = error instanceof QuotaProbeValidationError ? error.futureSkewSec : undefined;
+      throw mismatch(parsed.message, check, futureSkewSec);
     }
     if (Object.keys(payload).some(key => !parsed.keys.includes(key))) {
       throw mismatch(parsed.message, commandType === "quota_probe" ? "quota_probe.envelope" : commandType);

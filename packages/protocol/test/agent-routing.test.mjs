@@ -79,6 +79,8 @@ test('quota readings require a provider source, a valid observation time and a u
   assert.equal(routingQuotaObservation({ quotaSource: 'session', quotaObservedAt: '2026-09-19T19:59:00Z',
     quotaUsages: [{ percent: 10 }] }, now), undefined);
   assert.equal(routingQuotaObservation({ quotaSource: 'provider_api', quotaObservedAt: '2026-09-19T20:00:30Z',
+    quotaUsages: [{ percent: 10 }] }, now)?.observedAt, '2026-09-19T20:00:00.000Z');
+  assert.equal(routingQuotaObservation({ quotaSource: 'provider_api', quotaObservedAt: '2026-09-19T20:05:01Z',
     quotaUsages: [{ percent: 10 }] }, now), undefined);
   assert.equal(routingQuotaObservation({ quotaSource: 'provider_api', quotaObservedAt: '2026-09-19T19:59:00Z',
     quotaUsages: [{ percent: 120 }, { percent: 'unknown' }] }, now), undefined);

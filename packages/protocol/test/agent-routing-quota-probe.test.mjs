@@ -57,7 +57,7 @@ test('quota probe rejects partial, duplicate and oversized target sets', () => {
   assert.throws(() => parseRoutingQuotaProbeResponse({ ...response(observed), results: [observed, observed] }, two, now));
 });
 
-test('quota probe clamps small forward clock skew and still rejects far-future observations', () => {
+test('quota probe clamps bounded forward clock skew and still rejects far-future observations', () => {
   const slightFuture = { ...observed, quotaObservedAt: new Date(now + 46).toISOString(),
     quotaUsages: [{ percent: 100, resetAt: '1790423712' }] };
   const clamped = parse(response(slightFuture));
@@ -65,11 +65,16 @@ test('quota probe clamps small forward clock skew and still rejects far-future o
   const [fact] = routingQuotaProbeObservations(response(slightFuture), request, now);
   assert.equal(fact.record.observedAt, new Date(now).toISOString());
 
-  const atLimit = { ...observed, quotaObservedAt: new Date(now + 5_000).toISOString() };
+  const atLimit = { ...observed, quotaObservedAt: new Date(now + 300_000).toISOString() };
   assert.equal(parse(response(atLimit)).results[0].quotaObservedAt, new Date(now).toISOString());
 
-  const pastLimit = { ...observed, quotaObservedAt: new Date(now + 5_001).toISOString() };
-  assert.throws(() => parse(response(pastLimit)));
+  const pastLimit = { ...observed, quotaObservedAt: new Date(now + 300_001).toISOString() };
+  assert.throws(() => parse(response(pastLimit)),
+    error => error.reason === 'observation_in_future' && error.futureSkewSec === 301);
+
+  const farFuture = { ...observed, quotaObservedAt: '2999-01-01T00:00:00Z' };
+  assert.throws(() => parse(response(farFuture)),
+    error => error.reason === 'observation_in_future' && error.futureSkewSec === 604_800);
 });
 
 test('quota probe rejects non-provider, future, malformed and out-of-range observations', () => {
