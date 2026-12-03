@@ -207,6 +207,42 @@ test("Edited block adding @antigravity:1 wakes ONLY targeted Agent with editedBy
   assert.equal(active[0].verb, "reading");
   assert.equal(active[0].blockId, "msg-edited-42");
   assert.ok(delivered.some((d) => d.frames.some((f) => f.type === "working_presence" && f.record.actor.id === "inst-ag1")));
+
+  // Decoupled push/wake: unmentioned wake-all message and unmentioned wake-all block edit
+  // wake BOTH live Agents as work without moving either cursor (only explicit @ pulls cursor).
+  live.clearAgent("inst-ag1", "ch-1", Date.now() + 20, { preserveRestingTrace: false });
+  delivered.length = 0;
+  sockTarget.sent.length = 0;
+  sockBystander.sent.length = 0;
+
+  adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-unmentioned-all-1",
+    sequence: 13,
+    body: "Unmentioned message wakes everyone with zero cursor trace",
+    sentAt: SENT_AT,
+    from: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    metadata: { xmatrixWorkTargetInstanceId: "all_live" },
+  });
+  assert.equal(sockTarget.sent.filter((f) => f.type === "channel_message_received" && f.deliveryIntent !== "context").length, 1);
+  assert.equal(sockBystander.sent.filter((f) => f.type === "channel_message_received" && f.deliveryIntent !== "context").length, 1);
+  assert.deepEqual(live.activeWorkingPresence("ch-1", Date.now() + 30), [], "unmentioned new message emits zero attention trace");
+
+  adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-unmentioned-edit-2",
+    sequence: 14,
+    entityVersion: 2,
+    body: "Unmentioned edit wakes everyone with zero cursor trace",
+    sentAt: SENT_AT,
+    editedAt: SENT_AT,
+    from: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    deliveryKind: "update",
+    wakeAllLiveAgents: true,
+  });
+  assert.equal(sockTarget.sent.filter((f) => f.type === "channel_message_received" && f.deliveryIntent !== "context").length, 2);
+  assert.equal(sockBystander.sent.filter((f) => f.type === "channel_message_received" && f.deliveryIntent !== "context").length, 2);
+  assert.deepEqual(live.activeWorkingPresence("ch-1", Date.now() + 40), [], "unmentioned edit wake emits zero attention trace");
 });
 
 test("HTTP read/write attention routes emit trace ONLY after permission check succeeds (403 emits zero trace)", async () => {
