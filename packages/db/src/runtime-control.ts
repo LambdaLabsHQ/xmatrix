@@ -3,7 +3,7 @@ import { modelQuotaScopes } from "./agent-registration-quota-probe.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { readFirstMessageLaunchChoices } from "./first-message-launch-choice.js";
 import { readMessageAsks } from "./message-asks.js";
-import { initialMessageSource } from "./runtime-initial-input.js";
+import { readInitialMessageSource } from "./runtime-initial-input.js";
 import { publicLaunchFailureCode, publicLaunchFailureMessage, publicRuntimeErrorCode } from "./runtime-public-failure.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import type { QueryResultRow } from "pg";
@@ -540,19 +540,42 @@ export class PostgresRuntimeRepository {
     });
     const placement = await this.channelPlacement(commandId, channelId,
       "runtime.routing-rejections.locate", "runtime.routing-rejections.placement");
-    // Evidence varies across retries. The first committed outcome stays immutable.
-    const requestDigest = await digest({ channelId, sourceMessageId, actorUserId: input.actorUserId });
+    // Evidence varies across retries. The first committed outcome for a given
+    // source revision stays immutable; a newer edited revision replaces it.
+    const legacyRequestDigest = await digest({ channelId, sourceMessageId, actorUserId: input.actorUserId });
     return this.spaces.transaction(commandId, "runtime.routing-rejections.record", placement, async tx => {
       const channel = await runtimeChannelCapability(tx, channelId, input.actorUserId, "runtime_new_work");
       if (channel.spaceId !== placement.spaceId) throw new RuntimeControlError("conflict", 409, "Space changed");
-      const source = await initialMessageSource(tx, { spaceId: channel.spaceId, channelId, messageId: sourceMessageId, actorUserId: input.actorUserId });
-      if (!source) throw new RuntimeControlError("conflict", 409, "Source message changed or unavailable");
+      const sourceRecord = await readInitialMessageSource(tx, { spaceId: channel.spaceId, channelId, messageId: sourceMessageId, actorUserId: input.actorUserId });
+      if (!sourceRecord) throw new RuntimeControlError("conflict", 409, "Source message changed or unavailable");
+      const sourceInputVersion = sourceRecord.inputVersion;
+      const sourceBodyHash = sourceRecord.source.bodyHash;
+      const requestDigest = await digest({ channelId, sourceMessageId, actorUserId: input.actorUserId, sourceInputVersion, sourceBodyHash });
       await tx.query({ name: "routing_command_lock_v1", text: "SELECT pg_advisory_xact_lock(hashtextextended('routing-command:'||$1||':'||$2,0))",
         values: [channelId, commandId], maxRows: 1 });
-      const prior = await replay(tx, channel.spaceId, commandId, "routing_preflight_rejections_v1", requestDigest);
-      if (prior) return prior;
-      const result = { channelId, sourceMessageId, rejected };
-      await storeReplay(tx, channel.spaceId, commandId, "routing_preflight_rejections_v1", requestDigest, result, new Date().toISOString());
+      const prior = await readScopedCommandReplay(tx, "runtime_replay_read_v1", {
+        scopeKind: "space", scopeId: channel.spaceId, commandId, commandKind: "routing_preflight_rejections_v1", requestDigest,
+      }, () => new RuntimeControlError("idempotency_mismatch", 409, "command id was reused"), {
+        alternateRequestDigest: legacyRequestDigest,
+        tolerateDigestMismatch: true,
+      });
+      if (prior) {
+        const priorVersion = typeof prior.sourceInputVersion === "number" ? prior.sourceInputVersion : 1;
+        const priorHash = typeof prior.sourceBodyHash === "string" ? prior.sourceBodyHash : undefined;
+        if (priorVersion === sourceInputVersion && (!priorHash || priorHash === sourceBodyHash)) {
+          return { ...prior, reused: true };
+        }
+      }
+      const result = { channelId, sourceMessageId, sourceInputVersion, sourceBodyHash, rejected };
+      const at = new Date().toISOString();
+      await tx.query({ name: "runtime_replay_upsert_v1", text: `INSERT INTO control.scoped_control_command_replays
+        (scope_kind,scope_id,command_id,command_kind,request_digest,result_json,created_at,expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8)
+        ON CONFLICT (scope_kind,scope_id,command_id) DO UPDATE
+        SET command_kind=EXCLUDED.command_kind,request_digest=EXCLUDED.request_digest,
+            result_json=EXCLUDED.result_json,created_at=EXCLUDED.created_at,expires_at=EXCLUDED.expires_at`,
+        values: ["space", channel.spaceId, commandId, "routing_preflight_rejections_v1",
+          requestDigest, JSON.stringify(result), at, new Date(Date.parse(at) + REPLAY_TTL_MS).toISOString()], maxRows: 0 });
       return result;
     });
   }
@@ -1216,7 +1239,7 @@ export class PostgresRuntimeRepository {
       // These are bounded recent command outcomes, not a substitute Run or a
       // replay-based authorization decision. Current Channel access was checked above.
       const outcomes = position.rejection === null || runFilter ? [] : await tx.query<QueryResultRow>({
-        name: "runtime_invocation_rejections_v4", text: `SELECT replay.command_id,
+        name: "runtime_invocation_rejections_v5", text: `SELECT replay.command_id,
           replay.created_at,to_char(replay.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,replay.expires_at,
           item.ordinality AS rejection_ordinal,
           jsonb_build_object('channelId',replay.result_json->'channelId',
@@ -1228,9 +1251,13 @@ export class PostgresRuntimeRepository {
         WHERE replay.scope_kind='space' AND replay.scope_id=$1 AND replay.command_kind IN ('summon_prepare_resolved_batch_v2','routing_preflight_rejections_v1')
           AND (replay.command_kind<>'routing_preflight_rejections_v1' OR EXISTS (SELECT 1 FROM data.messages source
             WHERE source.space_id=$1 AND source.channel_id=$3 AND source.message_id=replay.result_json->>'sourceMessageId'
-              AND COALESCE(source.invocation_input_version,source.entity_version)=1
-              AND source.edited_at IS NULL
-              AND source.deleted_at IS NULL AND source.recalled_at IS NULL))
+              AND source.deleted_at IS NULL AND source.recalled_at IS NULL
+              AND (CASE WHEN replay.result_json ? 'sourceInputVersion'
+                THEN COALESCE(source.invocation_input_version,source.entity_version)::text=replay.result_json->>'sourceInputVersion'
+                  AND (NOT (replay.result_json ? 'sourceBodyHash') OR source.body_hash=replay.result_json->>'sourceBodyHash')
+                  AND (COALESCE(source.invocation_input_version,source.entity_version)>1 OR source.edited_at IS NULL)
+                ELSE COALESCE(source.invocation_input_version,source.entity_version)=1
+                  AND source.edited_at IS NULL END)))
           AND replay.command_id=ANY($2::text[]) AND replay.expires_at>clock_timestamp()
           AND replay.result_json->>'channelId'=$3 AND replay.result_json->>'sourceMessageId'=ANY($4::text[])
           AND item.ordinality<=50

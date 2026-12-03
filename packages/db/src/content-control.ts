@@ -925,8 +925,12 @@ export class PostgresContentRepository {
         await requireAgentChannelAccess(tx, { spaceId: scope.spaceId, channelId,
           agentId: input.principal.id, runProof: input.runProof!, capability: "content_history_read" });
         // Derive the restricted root from the persisted source, never request metadata.
-        const source = (await tx.query({ name: "content_decision_source_owner_v4", text: `SELECT
-            CASE WHEN m.author_kind='user' THEN m.author_id WHEN m.author_kind='system' THEN choice.author_user_id
+        const source = (await tx.query({ name: "content_decision_source_owner_v5", text: `SELECT
+            CASE WHEN m.agent_invocation_targets_json->>'editorUserId' IS NOT NULL
+              AND m.agent_invocation_targets_json->>'bodyHash'=m.body_hash
+              AND m.agent_invocation_targets_json->>'entityVersion'=COALESCE(m.invocation_input_version,m.entity_version)::text
+              THEN m.agent_invocation_targets_json->>'editorUserId'
+              WHEN m.author_kind='user' THEN m.author_id WHEN m.author_kind='system' THEN choice.author_user_id
               ELSE binding.owner_user_id END AS owner_user_id
           FROM data.messages m
           LEFT JOIN data.instances author ON m.author_kind='agent' AND author.instance_id=m.author_id

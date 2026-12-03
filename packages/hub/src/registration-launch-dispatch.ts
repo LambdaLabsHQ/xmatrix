@@ -96,6 +96,7 @@ function launchStageTiming(env: PostgresObservabilityEnv | undefined, startedAt 
 export async function executeRegistrationLaunchDispatch(input: {
   quotaRetry?: import("@xmatrix/protocol").AgentQuotaRetryAdmission;
   onlySelectionIndex?: number;
+  allowedSummonTexts?: readonly string[];
   env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase; evaluatorFor?: LaunchEvaluator;
   commandId: string; actorUserId: string; channelId: string; sourceMessageId: string; body: string;
   /** "Start" on one summon its send did not launch. */
@@ -820,7 +821,7 @@ export async function executeRegistrationUsageLimitHold(input: {
 
 interface MessageLaunch {
   env: Env; channelId: string; messageId: string; body: string; actorUserId: string;
-  commandId: string; forceMention?: string;
+  commandId: string; forceMention?: string; allowedSummonTexts?: readonly string[];
 }
 
 interface MessageLaunchResult {
@@ -876,10 +877,15 @@ export async function boundedMessageCommandId(prefix: string, messageId: string)
 
 export async function dispatchRegistrationLaunchesAfterMessage(input: {
   env: Env; channelId: string; messageId: string; body: string; actorUserId: string;
+  sourceRevision?: number;
+  allowedSummonTexts?: readonly string[];
   scheduleBackground?: (task: Promise<unknown>) => void;
 }, dependencies: MessageLaunchDependencies = {},
 ): Promise<{ selectionCount: number; prepared: Array<{ launchId: string }>; rejected?: MessageLaunchRejection[] }> {
-  const result = await dispatchFromMessage({ ...input, commandId: await boundedMessageCommandId("registration-launch", input.messageId) }, dependencies);
+  const { sourceRevision, ...launchInput } = input;
+  const commandKey = sourceRevision !== undefined && sourceRevision > 1
+    ? `${input.messageId}:v${sourceRevision}` : input.messageId;
+  const result = await dispatchFromMessage({ ...launchInput, commandId: await boundedMessageCommandId("registration-launch", commandKey) }, dependencies);
   if (result.selectionCount > 0) {
     // Jev chose from persisted quota facts; refresh them (including the
     // Space's registrations) after this launch was dispatched, never before

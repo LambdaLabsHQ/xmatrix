@@ -9,11 +9,11 @@ import {
   type CommandResultInterrupt,
 } from "@xmatrix/protocol";
 import {
-  dispatchRegistrationLaunchAnyway,
   dispatchRegistrationLaunchesAfterMessage,
   wakeRestingInstances,
   type MessageLaunchRejection,
 } from "./registration-launch-dispatch";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   hasBroadcastMention,
@@ -534,44 +534,24 @@ export async function channelMessageCommand(
       }
       const launchRejections: MessageLaunchRejection[] = [];
       if (hasNewInstanceSummon && actorUserId && typeof edited.messageId === "string") {
-        const hadPriorSummons = summonMentions(prevBody).length > 0;
-        if (!hadPriorSummons) {
-          const dispatched = await dispatchRegistrationLaunchesAfterMessage({
-            env,
+        const editedMessageId = edited.messageId;
+        const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
+        const dispatched = await dispatchRegistrationLaunchesAfterMessage({
+          env,
+          channelId,
+          messageId: editedMessageId,
+          body: editedBody,
+          actorUserId,
+          sourceRevision: entityVersion,
+          ...(newSummons.length > 0 ? { allowedSummonTexts: newSummons } : {}),
+        }).catch((error: unknown) => {
+          captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
             channelId,
-            messageId: edited.messageId,
-            body: editedBody,
-            actorUserId,
-          }).catch((error: unknown) => {
-            console.warn("Edit message agent launch dispatch failed", {
-              channelId,
-              messageId: edited.messageId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            return undefined;
+            messageId: editedMessageId,
           });
-          if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
-        } else {
-          for (const sourceMention of newSummons) {
-            const dispatched = await dispatchRegistrationLaunchAnyway({
-              env,
-              channelId,
-              messageId: edited.messageId,
-              body: editedBody,
-              actorUserId,
-              sourceMention,
-            }).catch((error: unknown) => {
-              console.warn("Edit message incremental agent launch failed", {
-                channelId,
-                messageId: edited.messageId,
-                sourceMention,
-                error: error instanceof Error ? error.message : String(error),
-              });
-              return undefined;
-            });
-            if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
-          }
-        }
+          return undefined;
+        });
+        if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
       }
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
       if (

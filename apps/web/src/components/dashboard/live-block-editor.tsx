@@ -993,17 +993,26 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         commitIfDirty(next.reason, next.closeAfter);
       };
 
+      const clearCommittedAgentPicks = () => {
+        const current = picksRef.current;
+        if (!current?.bindings.some(isAgentBinding)) return;
+        const remaining = current.bindings.filter((binding) => !isAgentBinding(binding));
+        updatePicks(remaining.length > 0 ? { body: current.body, bindings: remaining } : undefined);
+      };
+
       const rollbackFailedCommit = (
         error: unknown,
         prevBaseline: string,
         prevDirty: boolean,
         restoreAttachments?: readonly ChannelAttachment[],
+        restorePicks?: ComposerInvocationDraft,
       ) => {
         baselineMarkdown = prevBaseline;
         hasUserDocChange = prevDirty || true;
         dismissed = false;
         if (propsRef.current.mode === "insert") committedOnce = false;
         if (restoreAttachments && restoreAttachments.length > 0) setAttachedFiles([...restoreAttachments]);
+        if (restorePicks) updatePicks(restorePicks);
         setCommitError(userErrorMessage(error, "That didn't work"));
         if (!view.isDestroyed) {
           emitDraft(true, true);
@@ -1050,6 +1059,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         } else if (selectionSpaceId) {
           const prevBaseline = baselineMarkdown;
           const prevDirty = hasUserDocChange;
+          const prevPicks = picksRef.current;
           const { body, meta } = buildCommitPayload(md, reason, attachments);
           const selectedTargets = meta.selections ?? [];
           baselineMarkdown = md;
@@ -1065,6 +1075,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   invocationSelections,
                 });
                 if (sent) {
+                  clearCommittedAgentPicks();
                   if (closeAfter) {
                     flushedBeforeDestroy = true;
                     dismissed = true;
@@ -1080,9 +1091,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 clearTimers();
                 emitDraft(false, true);
               }
-              return propsRef.current.onCommit(body, { ...meta, baseBody: prevBaseline });
+              return Promise.resolve(propsRef.current.onCommit(body, { ...meta, baseBody: prevBaseline })).then(() => {
+                clearCommittedAgentPicks();
+              });
             })
-            .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty))
+            .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, undefined, prevPicks))
             .finally(() => {
               committing = false;
               drainQueuedCommit();
@@ -1093,6 +1106,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
       const prevBaseline = baselineMarkdown;
       const prevDirty = hasUserDocChange;
+      const prevPicks = picksRef.current;
       baselineMarkdown = md;
       hasUserDocChange = false;
       committing = true;
@@ -1110,6 +1124,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (attachments.length > 0) setAttachedFiles([]);
       void Promise.resolve(propsRef.current.onCommit(body, commitMeta))
         .then((committedId) => {
+          clearCommittedAgentPicks();
           if (propsRef.current.mode === "insert" && !closeAfter && !dismissed) {
             if (typeof committedId === "string" && committedId && !view.isDestroyed && propsRef.current.onPromotedToBlock) {
               // Never unmount & remount the editor while the user is mid-IME composition;
@@ -1127,7 +1142,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             }
           }
         })
-        .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments))
+        .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks))
         .finally(() => {
           committing = false;
           drainQueuedCommit();
