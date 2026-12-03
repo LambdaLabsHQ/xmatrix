@@ -1,14 +1,18 @@
 import {
+  createAgentAttentionStream,
   HUMAN_WORKING_PRESENCE_TTL_MS,
   isActiveWorkingPresenceVerb,
   isBoundedMultiLineDiff,
   isPlainRecord,
   LIVE_BLOCK_DRAFT_TTL_MS,
   liveBlockDraftKey,
+  locusToWorkingPresenceRecord,
   parseWorkingPresenceInput,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
   workingPresenceFromRuntimeWaiting,
+  type AgentAttentionInput,
+  type AgentAttentionStreamHandle,
   type AgentRuntimeWaiting,
   type LiveBlockDraftInput,
   type LiveBlockDraftRecord,
@@ -306,22 +310,18 @@ function resolveWorkingSince(
   return previous.since;
 }
 
-/** One cell's live output: the watches it holds, active working presence, and the frames it forwards. */
+/** One cell's live output: watches, per-Instance attention streams, Human presence, and forwarded frames. */
 export class ChannelLiveOutput {
   private readonly watches: ChannelLiveWatches;
-  private readonly workingPresence = new Map<string, Map<string, HeldWorkingPresence>>();
+  private readonly humanWorkingPresence = new Map<string, Map<string, HeldWorkingPresence>>();
   private readonly liveBlockDrafts = new Map<string, Map<string, HeldLiveBlockDraft>>();
   /**
-   * Single-stream authoritative trace location per Agent Instance across Channels and Pages:
-   * moving an Agent to a new container atomically evicts it from its old Channel so one
-   * linear Agent stream never splits across two places at once.
+   * Independent functional attention stream per live Agent Instance (`scan |> dedup |> pairwise |> diffContainer`).
+   * Zero global singleton, zero dual-table sync: cross-container eviction and resting trace flow from one pipe.
    */
-  private readonly agentTraceLocation = new Map<string, {
-    containerKind: "channel" | "page";
-    containerId: string;
-    blockId?: string;
-    actor: WorkingPresenceRecord["actor"];
-  }>();
+  private readonly agentStreams = new Map<string, AgentAttentionStreamHandle>();
+  private scopedExtraRecipients: readonly string[] | undefined;
+  private scopedEmittedCount = 0;
   private dropped = { wrongChannel: 0, invalid: 0 };
   private dropsReportedAt = 0;
 
@@ -387,20 +387,28 @@ export class ChannelLiveOutput {
 
   /**
    * Current active working-presence records held in this cell for `channelId`.
-   * Prunes expired Human records (`HUMAN_WORKING_PRESENCE_TTL_MS`); never expires Agent records.
+   * Prunes expired Human records (`HUMAN_WORKING_PRESENCE_TTL_MS`); derives Agent records
+   * directly from each live Instance's single attention stream.
    */
   activeWorkingPresence(channelId: string, now = Date.now()): WorkingPresenceRecord[] {
-    const channelRecords = this.workingPresence.get(channelId);
-    if (!channelRecords) return [];
     const active: WorkingPresenceRecord[] = [];
-    for (const [key, held] of channelRecords) {
-      if (held.expiresAt !== undefined && held.expiresAt <= now) {
-        channelRecords.delete(key);
-        continue;
+    for (const stream of this.agentStreams.values()) {
+      const locus = stream.current();
+      if (locus && locus.container.kind === "channel" && locus.container.id === channelId) {
+        active.push(locusToWorkingPresenceRecord(locus));
       }
-      active.push(held.record);
     }
-    if (channelRecords.size === 0) this.workingPresence.delete(channelId);
+    const humanRecords = this.humanWorkingPresence.get(channelId);
+    if (humanRecords) {
+      for (const [key, held] of humanRecords) {
+        if (held.expiresAt !== undefined && held.expiresAt <= now) {
+          humanRecords.delete(key);
+          continue;
+        }
+        active.push(held.record);
+      }
+      if (humanRecords.size === 0) this.humanWorkingPresence.delete(channelId);
+    }
     return active;
   }
 
@@ -436,41 +444,53 @@ export class ChannelLiveOutput {
   }
 
   /**
-   * One `live_output` frame of an authenticated Instance. `source` comes from
-   * its session, never from the frame: a frame names no Instance, and one for
-   * another Channel than its Run's is dropped. Updates this cell's active
-   * working-presence state for late-joiner snapshots even before forwarding.
+   * One `live_output` frame of an authenticated Instance. Feeds the Instance's
+   * single attention stream (emitting deduplicated authoritative `working_presence`
+   * frames on locus/verb changes) and forwards content/telemetry as `instance_live`.
    */
   frame(source: { instanceId: string; channelId: string; actorName?: string; activeMessageId?: string }, value: unknown, now = Date.now()): void {
     const frame = parseLiveOutputFrame(value);
     if (!frame) return this.drop("invalid", now);
     if (frame.channelId !== source.channelId) return this.drop("wrongChannel", now);
-    const key = workingPresenceActorKey({ kind: "agent", id: source.instanceId });
-    const prevTrace = this.agentTraceLocation.get(key);
-    const attentionAnchor = prevTrace &&
-        prevTrace.containerKind === "channel" &&
-        prevTrace.containerId === source.channelId
-      ? prevTrace.blockId
+    const prevLocus = this.agentStreams.get(source.instanceId)?.current();
+    const attentionAnchor = prevLocus &&
+        prevLocus.container.kind === "channel" &&
+        prevLocus.container.id === source.channelId
+      ? prevLocus.blockId
       : undefined;
-    const hasExplicitTarget = Boolean(
-      frame.anchorMessageId || frame.replyMessageId || frame.editMessageId || frame.replyToMessageId,
-    );
+    const rawExplicitTarget =
+      frame.workingPresence?.blockId
+      ?? frame.editMessageId
+      ?? (frame.state === "writing" && frame.replyMessageId ? frame.replyMessageId : undefined)
+      ?? frame.anchorMessageId
+      ?? frame.replyMessageId;
+    // Never let an ephemeral workMessageId clobber a real content block already attended in this Channel.
+    const explicitTarget =
+      rawExplicitTarget && frame.workMessageId && rawExplicitTarget === frame.workMessageId && attentionAnchor
+        ? undefined
+        : rawExplicitTarget;
+    const hasExplicitTarget = Boolean(explicitTarget || frame.replyToMessageId);
     const inferredAnchor = !hasExplicitTarget
       ? (attentionAnchor ?? source.activeMessageId)
       : undefined;
     const effectiveFrame = inferredAnchor ? { ...frame, anchorMessageId: inferredAnchor } : frame;
     const derived = workingPresenceFromLiveFrame({ ...effectiveFrame, instanceId: source.instanceId }, now, source.actorName);
-    const previous = this.workingPresence.get(source.channelId)?.get(key)?.record;
-    const record: WorkingPresenceRecord = {
-      ...derived,
-      since: resolveWorkingSince(previous, derived.verb, frame.workingPresence?.since, now),
-    };
-    const traceBlockId =
-      record.blockId && frame.workMessageId && record.blockId === frame.workMessageId && attentionAnchor
-        ? attentionAnchor
-        : record.blockId;
-    this.migrateAgentTrace(key, record.actor, "channel", source.channelId, traceBlockId, now);
-    this.storeRecord(source.channelId, record, undefined);
+    const fallbackBlockId = frame.workMessageId ?? frame.replyToMessageId ?? source.activeMessageId;
+    this.pushAgentAttention(
+      source.instanceId,
+      {
+        kind: "focus",
+        actor: derived.actor,
+        container: { kind: "channel", id: source.channelId },
+        ...(explicitTarget ? { blockId: explicitTarget } : {}),
+        ...(fallbackBlockId ? { fallbackBlockId } : {}),
+        verb: derived.verb,
+        ...(derived.object ? { object: derived.object } : {}),
+        ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
+        ...(frame.workingPresence?.since !== undefined ? { explicitSince: frame.workingPresence.since } : {}),
+        at: now,
+      },
+    );
 
     const watchers = this.watches.watchers(source.channelId, now);
     if (watchers.length === 0) return;
@@ -483,16 +503,54 @@ export class ChannelLiveOutput {
     this.broadcastToWatchers(watchers, message);
   }
 
-  private agentActorOf(source: { instanceId: string; actorName?: string }): {
-    actor: WorkingPresenceRecord["actor"];
-    key: string;
-  } {
-    const actor: WorkingPresenceRecord["actor"] = {
+  private agentActorOf(source: { instanceId: string; actorName?: string }): WorkingPresenceRecord["actor"] {
+    return {
       kind: "agent",
       id: source.instanceId,
       ...(source.actorName ? { name: source.actorName } : {}),
     };
-    return { actor, key: workingPresenceActorKey(actor) };
+  }
+
+  private pushAgentAttention(
+    instanceId: string,
+    input: AgentAttentionInput,
+    extraRecipients?: readonly string[],
+  ): { readonly emitted: boolean; readonly current: ReturnType<AgentAttentionStreamHandle["current"]> } {
+    let stream = this.agentStreams.get(instanceId);
+    if (!stream) {
+      if (input.kind === "leave") return { emitted: false, current: null };
+      stream = createAgentAttentionStream((event) => {
+        this.scopedEmittedCount += 1;
+        if (event.container.kind !== "channel") return;
+        const recipients = this.mergeRecipients(
+          this.watches.watchers(event.container.id, event.record.since),
+          this.scopedExtraRecipients,
+        );
+        if (recipients.length > 0) {
+          this.broadcastToWatchers(recipients, {
+            type: "working_presence",
+            channelId: event.container.id,
+            record: event.record,
+          });
+        }
+      });
+      this.agentStreams.set(instanceId, stream);
+    }
+    const prevExtra = this.scopedExtraRecipients;
+    const prevCount = this.scopedEmittedCount;
+    this.scopedExtraRecipients = extraRecipients;
+    this.scopedEmittedCount = 0;
+    let emitted = false;
+    try {
+      stream.push(input);
+      emitted = this.scopedEmittedCount > 0;
+    } finally {
+      this.scopedExtraRecipients = prevExtra;
+      this.scopedEmittedCount = prevCount;
+    }
+    const current = stream.current();
+    if (current === null) this.agentStreams.delete(instanceId);
+    return { emitted, current };
   }
 
   /** Records an Agent's structured `waiting` state (never expires on Human TTL) and notifies watchers. */
@@ -502,10 +560,20 @@ export class ChannelLiveOutput {
     options?: { blockId?: string; waitingOn?: WorkingPresenceWaitingOn; object?: string },
     now = Date.now(),
   ): WorkingPresenceRecord {
-    const { actor, key } = this.agentActorOf(source);
+    const actor = this.agentActorOf(source);
     const record = workingPresenceFromRuntimeWaiting(actor, waiting, options);
-    this.migrateAgentTrace(key, actor, "channel", source.channelId, record.blockId, now);
-    return this.publishRecord(source.channelId, record, undefined, now);
+    const { current } = this.pushAgentAttention(source.instanceId, {
+      kind: "focus",
+      actor,
+      container: { kind: "channel", id: source.channelId },
+      ...(record.blockId ? { blockId: record.blockId } : {}),
+      verb: "waiting",
+      ...(record.object ? { object: record.object } : {}),
+      ...(record.waitingOn ? { waitingOn: record.waitingOn } : {}),
+      explicitSince: record.since,
+      at: now,
+    });
+    return current ? locusToWorkingPresenceRecord(current) : record;
   }
 
   /**
@@ -534,45 +602,33 @@ export class ChannelLiveOutput {
     const containerKind = source.containerKind ?? "channel";
     const containerId = source.containerId ?? source.channelId ?? "";
     if (!containerId) return undefined;
-    const { actor, key } = this.agentActorOf(source);
-    const buildAttentionRecord = (since: number): WorkingPresenceRecord => ({
-      actor,
-      blockId: input.blockId,
-      verb: input.verb,
-      ...(input.object ? { object: input.object } : {}),
-      since,
-    });
-    if (containerKind === "page") {
-      // Single linear attention stream: entering a Page leaves any prior Channel cleanly.
-      this.migrateAgentTrace(key, actor, "page", containerId, input.blockId, now);
-      return buildAttentionRecord(now);
-    }
-    const previous = this.workingPresence.get(containerId)?.get(key)?.record;
-    const prevBusy = previous !== undefined &&
-      (previous.verb === "writing" || previous.verb === "editing" ||
-        previous.verb === "tool" || previous.verb === "waiting");
-    if (input.verb === "reading" && prevBusy && previous.blockId === input.blockId) {
-      return undefined;
-    }
-    this.migrateAgentTrace(key, actor, "channel", containerId, input.blockId, now);
-    const record = buildAttentionRecord(resolveWorkingSince(previous, input.verb, undefined, now));
-    return this.publishRecord(
-      containerId,
-      record,
-      undefined,
-      now,
+    const actor = this.agentActorOf(source);
+    const { emitted, current } = this.pushAgentAttention(
+      source.instanceId,
+      {
+        kind: "focus",
+        actor,
+        container: { kind: containerKind, id: containerId },
+        blockId: input.blockId,
+        verb: input.verb,
+        ...(input.object ? { object: input.object } : {}),
+        softRead: input.verb === "reading",
+        at: now,
+      },
       extraRecipients,
     );
+    if (!emitted || !current) return undefined;
+    return locusToWorkingPresenceRecord(current);
   }
 
   /** Returns the single authoritative trace location currently held for an Agent Instance. */
   agentTrace(instanceId: string): { containerKind: "channel" | "page"; containerId: string; blockId?: string } | undefined {
-    const held = this.agentTraceLocation.get(workingPresenceActorKey({ kind: "agent", id: instanceId }));
-    if (!held) return undefined;
+    const locus = this.agentStreams.get(instanceId)?.current();
+    if (!locus) return undefined;
     return {
-      containerKind: held.containerKind,
-      containerId: held.containerId,
-      ...(held.blockId ? { blockId: held.blockId } : {}),
+      containerKind: locus.container.kind,
+      containerId: locus.container.id,
+      ...(locus.blockId ? { blockId: locus.blockId } : {}),
     };
   }
 
@@ -588,49 +644,17 @@ export class ChannelLiveOutput {
     now = Date.now(),
     options?: { preserveRestingTrace?: boolean },
   ): void {
-    const key = workingPresenceActorKey({ kind: "agent", id: instanceId });
-    const channelRecords = this.workingPresence.get(channelId);
-    const existing = channelRecords?.get(key);
-    const trace = this.agentTraceLocation.get(key);
-    const lastBlockId = existing?.record.blockId ??
-      (trace?.containerKind === "channel" && trace.containerId === channelId ? trace.blockId : undefined);
-    const actor = existing?.record.actor ?? trace?.actor;
-    if (!actor) return;
-    if (options?.preserveRestingTrace && lastBlockId) {
-      const restingRecord: WorkingPresenceRecord = {
-        actor,
-        blockId: lastBlockId,
-        verb: "idle",
-        since: now,
-      };
-      this.storeRecord(channelId, restingRecord, undefined);
-      const watchers = this.watches.watchers(channelId, now);
-      if (watchers.length > 0) {
-        this.broadcastToWatchers(watchers, { type: "working_presence", channelId, record: restingRecord });
-      }
-      return;
-    }
-    channelRecords?.delete(key);
-    if (channelRecords && channelRecords.size === 0) this.workingPresence.delete(channelId);
-    if (trace?.containerKind === "channel" && trace.containerId === channelId) {
-      this.agentTraceLocation.delete(key);
-    }
-    const watchers = this.watches.watchers(channelId, now);
-    if (watchers.length === 0) return;
-    const record: WorkingPresenceRecord = {
-      actor,
-      verb: "idle",
-      since: now,
-    };
-    this.broadcastToWatchers(watchers, { type: "working_presence", channelId, record });
+    this.pushAgentAttention(
+      instanceId,
+      options?.preserveRestingTrace
+        ? { kind: "rest", container: { kind: "channel", id: channelId }, at: now }
+        : { kind: "leave", container: { kind: "channel", id: channelId }, at: now },
+    );
   }
 
-  /** Clears an Agent across every Channel where this cell held presence for it (e.g. daemon stop). */
+  /** Clears an Agent across whichever container its stream currently occupies (e.g. daemon stop). */
   clearAgentByInstanceId(instanceId: string, now = Date.now()): void {
-    const key = workingPresenceActorKey({ kind: "agent", id: instanceId });
-    for (const [channelId, channelRecords] of this.workingPresence) {
-      if (channelRecords.has(key)) this.clearAgent(instanceId, channelId, now);
-    }
+    this.pushAgentAttention(instanceId, { kind: "leave", at: now });
   }
 
   /**
@@ -645,7 +669,7 @@ export class ChannelLiveOutput {
   ): WorkingPresenceRecord {
     const actor = humanActor(source);
     const key = workingPresenceActorKey(actor);
-    const previous = this.workingPresence.get(source.channelId)?.get(key)?.record;
+    const previous = this.humanWorkingPresence.get(source.channelId)?.get(key)?.record;
     const active = isActiveWorkingPresenceVerb(input.verb);
     const record: WorkingPresenceRecord = {
       actor,
@@ -655,7 +679,7 @@ export class ChannelLiveOutput {
       ...(active && input.object ? { object: input.object } : {}),
       ...(active && input.verb === "waiting" && input.waitingOn ? { waitingOn: input.waitingOn } : {}),
     };
-    return this.publishRecord(
+    return this.publishHumanRecord(
       source.channelId,
       record,
       active ? now + HUMAN_WORKING_PRESENCE_TTL_MS : undefined,
@@ -821,7 +845,7 @@ export class ChannelLiveOutput {
   ): void {
     if (!blockId) return;
     const key = workingPresenceActorKey({ kind: "user", id: source.userId });
-    const current = this.workingPresence.get(source.channelId)?.get(key)?.record;
+    const current = this.humanWorkingPresence.get(source.channelId)?.get(key)?.record;
     if (!current || current.verb !== "editing" || current.blockId !== blockId) return;
     const stillEditingSameBlock = this.activeLiveBlockDrafts(source.channelId, now).some(
       (draft) => draft.actor.id === source.userId && draft.mode === "edit" && draft.blockId === blockId,
@@ -831,43 +855,19 @@ export class ChannelLiveOutput {
     }
   }
 
-  private migrateAgentTrace(
-    key: string,
-    actor: WorkingPresenceRecord["actor"],
-    nextKind: "channel" | "page",
-    nextContainerId: string,
-    nextBlockId: string | undefined,
-    now: number,
-  ): void {
-    const previous = this.agentTraceLocation.get(key);
-    if (previous && previous.containerKind === "channel" &&
-        (nextKind !== "channel" || previous.containerId !== nextContainerId)) {
-      this.clearAgent(actor.id, previous.containerId, now, { preserveRestingTrace: false });
-    }
-    const keptBlockId = nextBlockId ?? (previous?.containerKind === nextKind && previous.containerId === nextContainerId
-      ? previous.blockId
-      : undefined);
-    this.agentTraceLocation.set(key, {
-      containerKind: nextKind,
-      containerId: nextContainerId,
-      ...(keptBlockId ? { blockId: keptBlockId } : {}),
-      actor,
-    });
-  }
-
   private mergeRecipients(watchers: readonly string[], extra?: readonly string[]): string[] {
     if (!extra || extra.length === 0) return [...watchers];
     return [...new Set([...watchers, ...extra])];
   }
 
-  private publishRecord(
+  private publishHumanRecord(
     channelId: string,
     record: WorkingPresenceRecord,
     expiresAt: number | undefined,
     now: number,
     extraRecipients?: readonly string[],
   ): WorkingPresenceRecord {
-    this.storeRecord(channelId, record, expiresAt);
+    this.storeHumanRecord(channelId, record, expiresAt);
     const recipients = this.mergeRecipients(this.watches.watchers(channelId, now), extraRecipients);
     if (recipients.length > 0) {
       this.broadcastToWatchers(recipients, { type: "working_presence", channelId, record });
@@ -875,20 +875,18 @@ export class ChannelLiveOutput {
     return record;
   }
 
-  private storeRecord(channelId: string, record: WorkingPresenceRecord, expiresAt: number | undefined): void {
+  private storeHumanRecord(channelId: string, record: WorkingPresenceRecord, expiresAt: number | undefined): void {
     const key = workingPresenceActorKey(record.actor);
-    const keepRestingAgent = !isActiveWorkingPresenceVerb(record.verb) &&
-      record.actor.kind === "agent" && Boolean(record.blockId);
-    if (!isActiveWorkingPresenceVerb(record.verb) && !keepRestingAgent) {
-      const existing = this.workingPresence.get(channelId);
+    if (!isActiveWorkingPresenceVerb(record.verb)) {
+      const existing = this.humanWorkingPresence.get(channelId);
       existing?.delete(key);
-      if (existing && existing.size === 0) this.workingPresence.delete(channelId);
+      if (existing && existing.size === 0) this.humanWorkingPresence.delete(channelId);
       return;
     }
-    let channelRecords = this.workingPresence.get(channelId);
+    let channelRecords = this.humanWorkingPresence.get(channelId);
     if (!channelRecords) {
-      if (this.workingPresence.size >= LIVE_WATCHED_CHANNELS) return;
-      this.workingPresence.set(channelId, channelRecords = new Map());
+      if (this.humanWorkingPresence.size >= LIVE_WATCHED_CHANNELS) return;
+      this.humanWorkingPresence.set(channelId, channelRecords = new Map());
     }
     if (!channelRecords.has(key) && channelRecords.size >= WORKING_PRESENCE_PER_CHANNEL) return;
     channelRecords.set(key, { record, ...(expiresAt !== undefined ? { expiresAt } : {}) });

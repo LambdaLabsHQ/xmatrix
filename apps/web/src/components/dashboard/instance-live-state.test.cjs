@@ -195,16 +195,15 @@ test("a frame that is not what the protocol says is refused", () => {
   ]) assert.equal(isInstanceLiveFrame(bad), false, JSON.stringify(bad)?.slice(0, 80));
 });
 
-const { liveWork, instanceLiveProgress } = require("./instance-live-state.ts");
+const { instanceLiveProgress } = require("./instance-live-state.ts");
 
-test("an Instance thinking or using tools has a work row; one writing a reply has its reply's row instead", () => {
+test("an Instance thinking or using tools reports live progress telemetry and steps", () => {
   const working = after([{ seq: 1, state: "thinking" }, { seq: 2, state: "tool", toolName: "Bash", toolDetail: "pnpm test" }]);
-  assert.deepEqual(liveWork(working), [{ instanceId: "instance-1", channelId: "channel-1", since: 1_000 }]);
   const progress = instanceLiveProgress(working.instances.get("instance-1"));
   assert.deepEqual(progress, { label: "Bash", detail: "pnpm test", actions: 1, since: 1_000,
     steps: [{ tool: "Bash", detail: "pnpm test", at: 1_001 }] });
   const replying = applyInstanceLive(working, frame({ seq: 3, replyMessageId: "reply-1", append: "Hi" }), 1_010);
-  assert.deepEqual(liveWork(replying), []);
+  assert.equal(instanceLiveProgress(replying.instances.get("instance-1"))?.reply, "reply-1");
 });
 
 test("each tool begun counts once, however many frames it reports, and the count runs on through a reply", () => {
@@ -253,7 +252,7 @@ test("a stretch's message ends the stretch, keeps a reply being written, and the
     { seq: 1, state: "tool", toolName: "Read", workMessageId: "work-1" },
     { seq: 2, state: "tool", toolName: "Edit", workMessageId: "work-1" },
   ]);
-  assert.equal(liveWork(state)[0].workMessageId, "work-1");
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.workMessageId, "work-1");
   state = applyInstanceLive(state, frame({ seq: 3, replyMessageId: "reply-1", append: "Hi", workMessageId: "work-1" }), 1_100);
   state = commitLiveReply(state, "work-1");
   const entry = state.instances.get("instance-1");
@@ -266,7 +265,7 @@ test("a stretch's message ends the stretch, keeps a reply being written, and the
   assert.equal(state.instances.get("instance-1").workMessageId, undefined);
   state = commitLiveReply(state, "reply-1");
   state = applyInstanceLive(state, frame({ seq: 5, state: "tool", toolName: "Bash", workMessageId: "work-2" }), 2_000);
-  assert.deepEqual(liveWork(state), [{ instanceId: "instance-1", channelId: "channel-1", since: 2_000, workMessageId: "work-2" }]);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.workMessageId, "work-2");
   assert.equal(state.instances.get("instance-1").actions, 1);
 });
 
@@ -278,14 +277,14 @@ test("a frame whose tool summary or stretch name is not text is refused", () => 
   assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolName: "Edit", toolDetail: "a.ts", toolDiff: "-a\n+b", workMessageId: "w", anchorMessageId: "m-1" })), true);
 });
 
-test("liveWork preserves anchorMessageId across frames and clears it on a new stretch", () => {
+test("instanceLiveProgress preserves anchorMessageId across frames and clears it on a new stretch", () => {
   let state = after([
     { seq: 1, state: "thinking", workMessageId: "work-1", anchorMessageId: "block-7" },
     { seq: 2, state: "tool", toolName: "Read", toolDetail: "doc.md", workMessageId: "work-1" },
   ]);
-  assert.equal(liveWork(state)[0].anchorMessageId, "block-7");
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.anchorMessageId, "block-7");
   state = applyInstanceLive(state, frame({ seq: 3, state: "thinking", workMessageId: "work-2" }), 2_000);
-  assert.equal(liveWork(state)[0].anchorMessageId, undefined);
+  assert.equal(instanceLiveProgress(state.instances.get("instance-1"))?.anchorMessageId, undefined);
 });
 
 test("a tool step learns its file diff live and clears toolDiff outside tool state", () => {
@@ -312,10 +311,8 @@ test("committing an interim reply while still active transitions back to thinkin
   assert.equal(active.state, "thinking");
   assert.equal(active.replyMessageId, undefined);
   assert.equal(active.text, "");
-  assert.equal(liveWork(committed).length, 1);
-  assert.equal(liveWork(committed)[0].instanceId, "instance-1");
+  assert.equal(instanceLiveProgress(active)?.label, "Thinking");
   // Once the turn actually ends, idle clears it cleanly.
   const ended = applyInstanceLive(committed, frame({ seq: 2, state: "idle" }), 2_000);
   assert.equal(ended.instances.size, 0);
-  assert.deepEqual(liveWork(ended), []);
 });

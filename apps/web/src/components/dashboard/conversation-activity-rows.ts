@@ -4,7 +4,6 @@ import {
   parseLegacyGitHubWorkflowRunBody,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
-import { liveWorkOf } from "./live-reply-rows";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 
 function exhaustive(value: never): never {
@@ -268,7 +267,7 @@ function connectorCallsStretch(items: TimelineItem[]): TimelineItem {
 }
 
 function isWorkBlock(item: TimelineItem): boolean {
-  return (timelineItemActivity(item)?.kind === "work" && !item.recalledAt) || Boolean(liveWorkOf(item.metadata));
+  return timelineItemActivity(item)?.kind === "work" && !item.recalledAt;
 }
 
 /**

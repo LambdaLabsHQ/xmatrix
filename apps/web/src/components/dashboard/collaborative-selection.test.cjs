@@ -19,7 +19,6 @@ const {
   collaborativeSelectionsForBlock,
   createWorkingCursorStore,
   mapRawRangeToRendered,
-  workingCursorBlockPresentation,
 } = require("./working-cursor-state.ts");
 
 function textOf(node) {
@@ -158,10 +157,6 @@ test("working cursor store preserves optional selectionStart/selectionEnd for Ch
   });
 
   const records = store.records();
-  const presentation = workingCursorBlockPresentation(records, "user-me");
-  assert.equal(presentation?.selectionStart, 6);
-  assert.equal(presentation?.selectionEnd, 18);
-
   const selections = collaborativeSelectionsForBlock(records);
   assert.equal(selections.length, 1);
   assert.equal(selections[0].actorId, "user-bob");

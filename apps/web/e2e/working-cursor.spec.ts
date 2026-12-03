@@ -549,17 +549,17 @@ test.describe("mobile narrow live work row", () => {
       },
     });
 
-    // Live work is unified into a single pure solid-color cursor pill (zero LiveWorkFold, zero inline Trace/Stop clutter).
+    // Live work is unified into a single pure solid-color cursor pill on the host block (zero .app-work-fold, zero inline Trace/Stop clutter).
     await expect(page.locator(".app-work-fold")).toHaveCount(0);
     await expect(page.locator('button[data-action="trace"], button[data-action="stop"]')).toHaveCount(0);
-    const workRow = page.locator(`[id="message:${workMessageId}"]`);
-    const flag = workRow.locator('[data-working-cursor-flag="true"]');
+    const hostRow = page.locator('[id="message:pre-2"]');
+    const flag = hostRow.locator('[data-working-cursor-flag="true"]');
     await expect(flag).toBeVisible();
     await expect(flag.locator(".identity-avatar")).toHaveCount(1);
     await expect(flag).toContainText(inst.label);
     await expect(flag).toContainText("1m 02s");
-    await expect(workRow).not.toContainText(/edited\s+\d/i);
-    await expect(workRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
+    await expect(hostRow).not.toContainText(/edited\s+\d/i);
+    await expect(hostRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
     const flagStyle = await flag.evaluate((el) => {
       const cs = getComputedStyle(el);
@@ -602,16 +602,7 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
     "Seed block 2",
   );
 
-  let seq = 0;
-  const live = (fields: Record<string, unknown>) => send({
-    type: "instance_live",
-    instanceId: inst.id,
-    channelId: E2E_CHANNEL.id,
-    seq: ++seq,
-    segmentId: "seg-caret",
-    state: "writing",
-    ...fields,
-  });
+  const live = createLiveEmitter(send, inst, "seg-caret");
 
   // Helper verifies the caret is literally the last visible element in the message body and sits on the final line.
   const inspectCaretTail = async (rowLocator: ReturnType<typeof page.locator>) => rowLocator.evaluate((row) => {
@@ -690,7 +681,7 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
       body: "第一段正在流出，继续补全。\n\n第二段换行后的末尾文字。",
     }),
   });
-  live({ state: "idle" });
+  live({ state: "idle", anchorMessageId: "stream-caret-1" });
   await expect(row).toContainText("第二段换行后的末尾文字。");
   // Active blinking ends, zero text highlights exist, and the online Agent parks its pure solid-color idle cursor (white text, zero inline avatar).
   await expect(row.locator('[data-working-cursor-caret="true"][data-cursor-state="active"]')).toHaveCount(0);
@@ -769,7 +760,17 @@ test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUI
   ];
 
   const send = await openWorkingAgentsSpace(page, space, history, "暂无需额外改动。");
-  // Emit a live frame carrying ONLY the raw channel-UUID instanceId (no actor.name) anchored on the code block.
+  // Emit authoritative working_presence carrying ONLY the raw channel-UUID instanceId (no actor.name) anchored on the code block.
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: uuidInstanceId },
+      blockId: "code-block-1",
+      verb: "editing",
+      since: Date.now(),
+    },
+  });
   send({
     type: "instance_live",
     instanceId: uuidInstanceId,
@@ -832,6 +833,16 @@ test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUI
 
   // Switching to thinking folds live status straight into the pure solid-color cursor (ZERO standalone LiveWorkFold).
   send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: uuidInstanceId },
+      blockId: "code-block-1",
+      verb: "thinking",
+      since: Date.now(),
+    },
+  });
+  send({
     type: "instance_live",
     instanceId: uuidInstanceId,
     channelId: E2E_CHANNEL.id,
@@ -846,6 +857,38 @@ test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUI
   await expect(liveSolidFlag).toContainText(/Thinking \d+s/);
   await expect(liveSolidFlag.locator(".identity-avatar")).toHaveCount(1);
 });
+
+function createLiveEmitter(
+  send: (frame: Record<string, unknown>) => void,
+  inst: { id: string; label: string },
+  segmentId: string,
+) {
+  let seq = 0;
+  const since = Date.now();
+  return (fields: Record<string, unknown>) => {
+    const state = (fields.state as string | undefined) ?? "writing";
+    const blockId = (fields.replyMessageId as string | undefined) ?? (fields.anchorMessageId as string | undefined);
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: inst.id, name: inst.label },
+        ...(blockId ? { blockId } : {}),
+        verb: state,
+        since,
+      },
+    });
+    send({
+      type: "instance_live",
+      instanceId: inst.id,
+      channelId: E2E_CHANNEL.id,
+      seq: ++seq,
+      segmentId,
+      state: "writing",
+      ...fields,
+    });
+  };
+}
 
 function buildAgentSocketMessage(
   agent: { id: string; name: string; email: string },
@@ -889,17 +932,7 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
   const send = await openWorkingAgentsSpace(page, space, history, "Paragraph three stays completely untouched.");
 
   // 1. Streaming multi-paragraph reply preserves settled paragraph 1 DOM node identity across tail updates.
-  let seq = 0;
-  const live = (fields: Record<string, unknown>) =>
-    send({
-      type: "instance_live",
-      instanceId: inst.id,
-      channelId: E2E_CHANNEL.id,
-      seq: ++seq,
-      segmentId: "seg-inc",
-      state: "writing",
-      ...fields,
-    });
+  const live = createLiveEmitter(send, inst, "seg-inc");
 
   live({ replyMessageId: "stream-inc-1", append: "Settled first paragraph.\n\nSecond paragraph starts" });
   const streamRow = page.locator('[data-timeline-row-id="message:stream-inc-1"]');
@@ -922,7 +955,7 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
     return firstP !== null && firstP === (window as unknown as { __settledParagraphRef?: Element }).__settledParagraphRef;
   });
   expect(preservedIdentity).toBe(true);
-  live({ state: "idle" });
+  live({ state: "idle", anchorMessageId: "stream-caret-1" });
 
   // 2. Mid-block in-place edit places the caret inside paragraph 2 with zero text background highlighting.
   send({
@@ -1043,6 +1076,16 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
       blockId: "unify-active-block",
       verb: "thinking",
       since: now - 65_000,
+    },
+  });
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: i2.id, name: i2.label },
+      blockId: "unify-cjk-block",
+      verb: "idle",
+      since: now - 30_000,
     },
   });
   send({
@@ -1251,6 +1294,17 @@ test("off-viewport folded live work pill reuses in-document LiveAgentCursorStatu
   ];
 
   const send = await openWorkingAgentsSpace(page, space, history, "Filler paragraph 24:");
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId: workMessageId,
+      verb: "tool",
+      object: "Read · working-cursor-row.tsx",
+      since: now - 45_000,
+    },
+  });
 
   // 1. Before any live socket frame arrives, the off-viewport pill shows the concrete persisted step + elapsed, never "在干活".
   const aboveEdge = page.getByTestId("working-cursor-edge-above");
@@ -1392,6 +1446,16 @@ test("adjacent Channel cursors stay in order as the leading cursor's status upda
   });
 
   sendPresence("writing");
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: reader.id, name: reader.label },
+      blockId,
+      verb: "idle",
+      since: Date.now() - 5_000,
+    },
+  });
   await expect(caret(writer.id)).toContainText("正在写");
   await expect(caret(reader.id)).toHaveAttribute("data-cursor-state", "idle");
 
@@ -1707,18 +1771,27 @@ test("single-attention invariant: one Agent Instance never renders two cursors a
   await expect(actorCarets).toHaveCount(1);
   await expect(page.locator(`[id="message:${block1Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
 
-  // 2. Agent starts streaming reply-1 while working_presence still targets Block 1 -> single cursor moves to reply-1.
-  send({
-    type: "instance_live",
-    channelId: E2E_CHANNEL.id,
-    instanceId: inst.id,
-    actorName: inst.label,
-    seq: 1,
-    segmentId: "seg-reply-1",
-    state: "writing",
-    replyMessageId: "reply-live-1",
-    append: "First streaming progress update.",
-  });
+  const emitStreamReply = (replyMessageId: string, segmentId: string, seq: number, append: string) => {
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: { actor: { kind: "agent", id: inst.id, name: inst.label }, blockId: replyMessageId, verb: "writing", since: Date.now() },
+    });
+    send({
+      type: "instance_live",
+      channelId: E2E_CHANNEL.id,
+      instanceId: inst.id,
+      actorName: inst.label,
+      seq,
+      segmentId,
+      state: "writing",
+      replyMessageId,
+      append,
+    });
+  };
+
+  // 2. Agent starts streaming reply-1 -> Hub moves authoritative working_presence to reply-1; single cursor moves to reply-1.
+  emitStreamReply("reply-live-1", "seg-reply-1", 1, "First streaming progress update.");
   await expect(page.locator('[id="message:reply-live-1"]')).toBeVisible();
   await expect(actorCarets).toHaveCount(1);
   await expect(page.locator(`[id="message:reply-live-1"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
@@ -1754,17 +1827,7 @@ test("single-attention invariant: one Agent Instance never renders two cursors a
   await expect(actorCarets).toHaveCount(1);
 
   // 4. Agent starts a second streaming reply-2 while reply-1 is STILL settling -> 1 cursor on reply-2, 0 on reply-1 and Block 2.
-  send({
-    type: "instance_live",
-    channelId: E2E_CHANNEL.id,
-    instanceId: inst.id,
-    actorName: inst.label,
-    seq: 3,
-    segmentId: "seg-reply-2",
-    state: "writing",
-    replyMessageId: "reply-live-2",
-    append: "Second streaming reply.",
-  });
+  emitStreamReply("reply-live-2", "seg-reply-2", 3, "Second streaming reply.");
   await expect(page.locator('[id="message:reply-live-2"]')).toBeVisible();
   await expect(page.locator(`[id="message:reply-live-2"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(1);
   await expect(page.locator(`[id="message:reply-live-1"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
