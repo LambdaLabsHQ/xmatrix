@@ -554,7 +554,7 @@ export class ChannelBlockSession {
       if (this.dirty) {
         await this.flush({
           principal: leaving?.principal ?? this.lastEditor,
-          notifyAgents: false,
+          notifyAgents: true,
           reason: "blur",
         });
       }
