@@ -8,6 +8,7 @@ const { setMeta, yCursorPluginKey, ySyncPlugin, ySyncPluginKey } = require("y-pr
 const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const {
   applyLiveBlockTransaction,
+  decideCrdtAttach,
   editableMarkdownOf,
   isDeferrableImeDecorationTransaction,
   isIncompleteLiveTrigger,
@@ -150,4 +151,47 @@ test("isIncompleteLiveTrigger guards bare mention, page, channel, and slash trig
   for (const ready of ["", "hello", "# Heading", "word#fragment", "a/b", "hello world"]) {
     assert.equal(isIncompleteLiveTrigger(ready), false, `expected ready for ${JSON.stringify(ready)}`);
   }
+});
+
+test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH Y.Doc snapshots", () => {
+  const base = {
+    composing: false,
+    committing: false,
+    lastUserInputAt: 0,
+    now: 10_000,
+    quietMs: 350,
+    hasLocalHttpCommit: false,
+    preHttpCommitServerBody: "当前",
+    lastConfirmedServerBody: "当前",
+    syncedMd: "当前",
+    hasReceivedPostCommitSync: false,
+  };
+  assert.deepEqual(decideCrdtAttach(base), { action: "attach" });
+  assert.deepEqual(
+    decideCrdtAttach({ ...base, committing: true }),
+    { action: "defer", reason: "committing" },
+    "must not attach a pre-PATCH Y.Doc while HTTP PATCH is in flight",
+  );
+  assert.deepEqual(
+    decideCrdtAttach({
+      ...base,
+      hasLocalHttpCommit: true,
+      lastConfirmedServerBody: "当前 web/hub",
+      syncedMd: "当前",
+      hasReceivedPostCommitSync: false,
+    }),
+    { action: "defer", reason: "awaiting_http_sync" },
+    "must wait for external_sync when Y.Doc still holds the stale pre-PATCH body",
+  );
+  assert.deepEqual(
+    decideCrdtAttach({
+      ...base,
+      hasLocalHttpCommit: true,
+      lastConfirmedServerBody: "当前 web/hub",
+      syncedMd: "当前 web/hub",
+      hasReceivedPostCommitSync: true,
+    }),
+    { action: "attach" },
+    "attaches cleanly once the Y.Doc reflects the committed HTTP PATCH body",
+  );
 });
