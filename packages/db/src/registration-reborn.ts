@@ -638,9 +638,24 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     return this.database.transaction({ requestId: input.commandId, operation: `registration.${kind}.prepare`,
       placement: this.placement }, async tx => {
       const { source, successor } = await this.resumeSuccessor(tx, input, located, physical, at, returning || chosen !== undefined);
+      // Read the current invocation_input_version of the source message (e.g. a
+      // birthplace message that was updated in place) so the continuation binds cleanly.
+      const sourceVersionRow = kind === "reborn" && input.sourceMessageId
+        ? (await tx.query<QueryResultRow>({
+          name: "registration_reborn_source_message_version_v1",
+          text: `SELECT COALESCE(invocation_input_version, entity_version) AS input_version
+            FROM data.messages
+            WHERE space_id=$1 AND channel_id=$2 AND container_kind='channel' AND message_id=$3
+              AND deleted_at IS NULL AND recalled_at IS NULL
+            LIMIT 1`,
+          values: [spaceId, input.channelId, input.sourceMessageId],
+          maxRows: 1,
+        }))[0]
+        : undefined;
+      const sourceMessageVersion = Math.max(1, Number(sourceVersionRow?.input_version ?? 1) || 1);
       // The written mention binds this reborn's status to its source message.
       const invocationSource = kind === "reborn" ? readContinuationSource({ schemaVersion: 1, kind: "reborn",
-        sourceMessageId: input.sourceMessageId, sourceMessageVersion: 1, sourceMention: input.sourceMention,
+        sourceMessageId: input.sourceMessageId, sourceMessageVersion, sourceMention: input.sourceMention,
         sourceInstanceId: input.sourceInstanceId, sourceRunId: source.runId,
         sourceName: /^[@＠](.+):[1-9]\d*(?::reborn)?$/iu.exec(input.sourceMention ?? "")?.[1],
         sourceOrdinal: source.channelInstanceId, targetInstanceId: input.sourceInstanceId }) : undefined;
