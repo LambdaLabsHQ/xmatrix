@@ -722,7 +722,19 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (!result.ok) return result.response;
     const editPostCommit = committedEditPostCommit(result.payload);
     if (editPostCommit) {
-      await dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit });
+      const postCommitTask = dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit }).catch(() => {
+        /* best-effort post-commit reconciliation */
+      });
+      let scheduled = false;
+      try {
+        if (typeof c.executionCtx?.waitUntil === "function") {
+          c.executionCtx.waitUntil(postCommitTask);
+          scheduled = true;
+        }
+      } catch {
+        /* Hono throws when executionCtx is unavailable in unit tests */
+      }
+      if (!scheduled) await postCommitTask;
     }
     recordChannelBlockAttention(c, mutation.run, channelId, messageId, "editing");
     return mutationMessageResponse(c, mutation, result.payload, {

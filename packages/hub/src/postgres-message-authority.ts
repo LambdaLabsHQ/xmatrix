@@ -1398,24 +1398,26 @@ export async function postgresMessageMutation(
           recordBlockRevision,
           previousBody: bundle.body,
           nextBody: body,
+          includeLiveRouting: family === "edit-message",
           ...(recordBlockRevision && sourceExecutionId ? { sourceExecutionId } : {}),
           ...(launchOnEdit ? { launch: true } : {}),
           ...(launchOnEdit && selectionMatchesBody && input.invocationSelections !== undefined
             ? { invocationSelections: input.invocationSelections } : {}),
         });
         if (family !== "edit-message") return result;
+        const { liveRouting, ...editResult } = result;
         // The edited message as every reader of the Channel now sees it, for the
         // live update the commit path delivers (channel-messages.ts).
         const editedMessage: Record<string, unknown> = {
           ...postgresProductMessage({
             ...candidate, payloadBundleBase64: stored.payloadBundleBase64, bodyHash: stored.bodyHash,
             senderSnapshotDigest: stored.senderSnapshotDigest, recordDigest: stored.recordDigest,
-            editedAt: result.editedAt,
+            editedAt: editResult.editedAt,
           }),
-          entityVersion: result.entityVersion,
+          entityVersion: editResult.entityVersion,
         };
         return {
-          ...result,
+          ...editResult,
           sentAt: String(candidate.sentAt),
           ...(typeof candidate.position === "string" && candidate.position.length > 0 ? { position: candidate.position } : {}),
           ...(typeof candidate.parentMessageId === "string" && candidate.parentMessageId.length > 0
@@ -1424,6 +1426,7 @@ export async function postgresMessageMutation(
           ...(editedMessage.editedBy ? { editedBy: editedMessage.editedBy } : {}),
           fanoutSpaceId: spaceId,
           previousBody: bundle.body,
+          ...(liveRouting !== undefined ? { liveRouting } : {}),
           editedMessage,
         };
       }

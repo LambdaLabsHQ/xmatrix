@@ -1038,9 +1038,27 @@ async function messageLiveRouting(
   spaceId: string,
   channelId: string,
   attention: readonly { subject_id: string; kind: string }[],
-): Promise<MessageLiveRouting> {
-  // Read live recipients, active Run owners, and notified attention summaries in
-  // one statement so every append delivers immediately without three tail round trips.
+  holderUserId?: string,
+): Promise<MessageLiveRouting>;
+async function messageLiveRouting(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  attention: readonly { subject_id: string; kind: string }[],
+  holderUserId: string | undefined,
+  options: { optionalOnEmptyRow: true },
+): Promise<MessageLiveRouting | undefined>;
+async function messageLiveRouting(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  attention: readonly { subject_id: string; kind: string }[],
+  holderUserId?: string,
+  options?: { optionalOnEmptyRow?: boolean },
+): Promise<MessageLiveRouting | undefined> {
+  // Read live recipients, active Run owners, notified attention summaries, and
+  // any open question cards waiting on the sending/editing Human in one
+  // statement so every append/edit delivers immediately with zero extra DB RTTs.
   const row = (await transaction.query<QueryResultRow & {
     recipient_count: string | number;
     recipient_user_ids: string[] | null;
@@ -1048,6 +1066,9 @@ async function messageLiveRouting(
     attention_summaries: Array<{
       subject_id: string; unread_count: string | number; message_id: string; kind: string;
       timeline_sequence: string | number; created_at: Date | string; kinds: string[];
+    }> | null;
+    open_questions?: Array<{
+      request_ref: string; asker_instance_id: string; text: string | null;
     }> | null;
   }>({
     name: "message_live_routing_v1",
@@ -1076,6 +1097,16 @@ async function messageLiveRouting(
         WHERE (${declaredWaitStandsSql("a")} OR a.timeline_sequence>COALESCE((SELECT acknowledged_sequence FROM data.delivery_cursors cursor_row
           WHERE cursor_row.space_id=$1 AND cursor_row.channel_id=$2 AND cursor_row.subject_id=subject.subject_id), 0))
         GROUP BY subject.subject_id
+      ), open_questions AS (
+        SELECT r.request_ref, p.author_id AS asker_instance_id,
+          p.ledger_json->'requests'->r.request_id->>'text' AS text
+        FROM data.norn_requests r
+        JOIN data.norn_programs p ON p.space_id = r.space_id AND p.program_id = r.program_id
+        WHERE $4::text IS NOT NULL AND EXISTS (SELECT 1 FROM owners)
+          AND r.space_id = $1 AND r.channel_id = $2 AND r.holder_user_id = $4
+          AND r.settled_at IS NULL AND p.author_kind = 'agent'
+          AND p.program_id LIKE 'norn-ask:%'
+        ORDER BY r.created_at DESC LIMIT 20
       )
       SELECT
         COALESCE((SELECT MAX(recipient_count) FROM recipients), 0) AS recipient_count,
@@ -1085,10 +1116,14 @@ async function messageLiveRouting(
           'subject_id', s.subject_id, 'unread_count', s.unread_count, 'message_id', s.message_id,
           'kind', s.kind, 'timeline_sequence', s.timeline_sequence,
           'created_at', s.created_at, 'kinds', s.kinds
-        )) FROM summaries s), '[]'::jsonb) AS attention_summaries`,
-    values: [spaceId, channelId, attention.map((item) => item.subject_id)],
+        )) FROM summaries s), '[]'::jsonb) AS attention_summaries,
+        COALESCE((SELECT jsonb_agg(jsonb_build_object(
+          'request_ref', q.request_ref, 'asker_instance_id', q.asker_instance_id, 'text', q.text
+        )) FROM open_questions q), '[]'::jsonb) AS open_questions`,
+    values: [spaceId, channelId, attention.map((item) => item.subject_id), holderUserId ?? null],
     maxRows: 1,
   }))[0];
+  if (!row && options?.optionalOnEmptyRow) return undefined;
   if (Number(row?.recipient_count ?? 0) > 10_000) throw new MessageAuthorityError(
     "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000",
   );
@@ -1114,10 +1149,27 @@ async function messageLiveRouting(
     notifications.set(item.subject_id.slice("user:".length), { userId: item.subject_id.slice("user:".length),
       notification: { reason: item.kind, ...(attentionSummary ? { attention: attentionSummary } : {}) } });
   }
+  const openQuestionsByInstance: Record<string, { requestRef: string; text: string }[]> | undefined =
+    holderUserId && instanceOwnerUserIds.length > 0 && Array.isArray(row?.open_questions)
+      ? (() => {
+          const byAsker: Record<string, { requestRef: string; text: string }[]> = {};
+          for (const q of row.open_questions) {
+            const asker = typeof q?.asker_instance_id === "string" ? q.asker_instance_id.trim() : "";
+            const requestRef = typeof q?.request_ref === "string" ? q.request_ref.trim() : "";
+            if (!asker || !requestRef) continue;
+            const list = (byAsker[asker] ??= []);
+            if (list.length < 5) {
+              list.push({ requestRef, text: String(q.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 120) });
+            }
+          }
+          return byAsker;
+        })()
+      : undefined;
   return {
     recipientUserIds,
     recipientNotifications: [...notifications.values()],
     instanceOwnerUserIds,
+    ...(openQuestionsByInstance !== undefined ? { openQuestionsByInstance } : {}),
   };
 }
 
@@ -1126,6 +1178,8 @@ export interface MessageLiveRouting {
   recipientNotifications: Record<string, unknown>[];
   /** Owners of the Channel's active Runs: the cells its Agent Instances are reached in. */
   instanceOwnerUserIds: string[];
+  /** Open question cards waiting on the sending/editing Human, read in the same transaction when available. */
+  openQuestionsByInstance?: Record<string, { requestRef: string; text: string }[]>;
 }
 
 /** Who a live delivery about a Channel is for: its readers and the owners of its active Runs. */
@@ -2374,7 +2428,8 @@ export class PostgresMessageRepository {
       // stored receipt; a replay reads it again (liveDeliveryRouting).
       const liveRouting = await messageLiveRouting(transaction, spaceId, channelId,
         [...targets].filter(([subjectId]) => subjectId.startsWith("user:")).sort(([left], [right]) =>
-          left < right ? -1 : left > right ? 1 : 0).map(([subject_id, kind]) => ({ subject_id, kind })));
+          left < right ? -1 : left > right ? 1 : 0).map(([subject_id, kind]) => ({ subject_id, kind })),
+        principal.kind === "user" ? principal.id : undefined);
       return { ...published, liveRouting };
     });
   }
@@ -2629,6 +2684,7 @@ export class PostgresMessageRepository {
     launch?: boolean;
     invocationSelections?: unknown;
     bumpContentRevision?: boolean;
+    includeLiveRouting?: boolean;
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
@@ -2709,7 +2765,18 @@ export class PostgresMessageRepository {
         entityVersion, mutationKind: "edit", mutation: { recordDigest }, principal, result, now,
         ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
       });
-      return contentRevision !== undefined ? { ...result, contentRevision } : result;
+      const liveRouting = input.includeLiveRouting === true
+        ? await messageLiveRouting(
+            transaction, spaceId, channelId, [],
+            principal.kind === "user" ? principal.id : undefined,
+            { optionalOnEmptyRow: true },
+          )
+        : undefined;
+      return {
+        ...result,
+        ...(contentRevision !== undefined ? { contentRevision } : {}),
+        ...(liveRouting !== undefined ? { liveRouting } : {}),
+      };
     });
   }
 
@@ -4094,7 +4161,10 @@ export class PostgresMessageRepository {
           ORDER BY subject_id LIMIT 10000`,
         values: [spaceId, channelId, messageId], maxRows: 10_000,
       });
-      return messageLiveRouting(transaction, spaceId, channelId, attention);
+      return messageLiveRouting(
+        transaction, spaceId, channelId, attention,
+        messages[0].author_kind === "user" ? messages[0].author_id : undefined,
+      );
     });
   }
 
