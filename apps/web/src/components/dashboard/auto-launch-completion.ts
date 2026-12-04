@@ -166,6 +166,7 @@ export const AUTO_LAUNCH_FIELD_LABEL: Record<AutoLaunchField, string> = {
   harness: "Agent",
   launch: "Launch",
   parameters: "Harness parameter",
+  goal: "Goal",
 };
 
 /** Suggestions use visible catalog facts. Selecting a label never grants access. */
@@ -395,33 +396,4 @@ export function summonAtCompletion(body: string, tokenStart: number): Completion
     return summon.error || NON_HORIZONTAL_SPACE_RE.test(body.slice(summon.end, tokenStart)) ? undefined : summon;
   }
   return undefined;
-}
-
-/**
- * Inserts `@<source>:handoff:@` at the start of the composer draft so the
- * completion panel opens immediately for targets and launch parameters while
- * preserving any message text the author already typed.
- */
-export function insertHandoffIntoDraft(
-  draft: string,
-  source: string,
-): { value: string; cursor: number } {
-  const target = source.trim().replace(/^[@＠]/u, "");
-  if (!target) return { value: draft, cursor: draft.length };
-  const token = `@${target}:handoff:@`;
-  const trimmed = draft.trimStart();
-  let remainder = trimmed;
-  const parsed = parseHandoffInstanceMentions(trimmed);
-  if (parsed[0] && parsed[0].start === 0) {
-    remainder = trimmed.slice(parsed[0].end).trimStart();
-  } else {
-    const partial = /^[@＠][^\s:]+:[1-9]\d*:handoff:(?:[@＠][^\s]*)?/u.exec(trimmed);
-    if (partial) {
-      remainder = trimmed.slice(partial[0].length).trimStart();
-    }
-  }
-  if (!remainder) {
-    return { value: token, cursor: token.length };
-  }
-  return { value: `${token} ${remainder}`, cursor: token.length };
 }

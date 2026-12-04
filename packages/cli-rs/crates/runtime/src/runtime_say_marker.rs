@@ -694,6 +694,8 @@ fn try_control_attrs(trimmed: &str) -> Option<Option<(MarkedControl, ControlPlac
         "channel" => parse_channel_control(rest)?,
         "page" => parse_page_control(rest)?,
         "goal" => parse_goal_control(rest)?,
+        "collaborators" => parse_collaborators_control(rest)?,
+        "agent" => parse_agent_control(rest)?,
         _ if first.starts_with("delete:") => {
             parse_delete_control(first.strip_prefix("delete:")?, rest)?
         }
@@ -1064,6 +1066,117 @@ fn parse_goal_control(rest: &str) -> Option<MarkedControl> {
         "clear" => Some(MarkedControl::GoalClear),
         _ => None,
     }
+}
+
+fn parse_collaborators_control(rest: &str) -> Option<MarkedControl> {
+    Some(MarkedControl::CollaboratorsReconcile {
+        channel: parse_optional_channel(rest.split_ascii_whitespace())?,
+    })
+}
+
+fn parse_agent_control(rest: &str) -> Option<MarkedControl> {
+    let (head, mut tail) = next_word(rest)?;
+    let (action, target) = head.split_once(':')?;
+    if !matches!(action, "stop" | "interrupt" | "reborn" | "handoff" | "reconfigure") {
+        return None;
+    }
+    let clean_target = target.trim_start_matches(['@', '＠']);
+    if clean_target.is_empty() || clean_target.len() > 160 || clean_target.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut to_agent = None;
+    let mut machine = None;
+    let mut model = None;
+    let mut effort = None;
+    let mut repo = None;
+    let mut pwd = None;
+    let mut channel = None;
+    while !tail.trim_start_matches([' ', '\t']).is_empty() {
+        tail = tail.trim_start_matches([' ', '\t']);
+        if let Some(after) = tail.strip_prefix("to:") {
+            if action != "handoff" || to_agent.is_some() {
+                return None;
+            }
+            let (val, next) = parse_attach_value(after)?;
+            if val.is_empty() {
+                return None;
+            }
+            to_agent = Some(val);
+            tail = next;
+        } else if let Some(after) = tail.strip_prefix("machine:") {
+            if action != "handoff" || machine.is_some() {
+                return None;
+            }
+            let (val, next) = parse_attach_value(after)?;
+            if val.is_empty() {
+                return None;
+            }
+            machine = Some(val);
+            tail = next;
+        } else if let Some(after) = tail.strip_prefix("model:") {
+            if !matches!(action, "handoff" | "reconfigure") || model.is_some() {
+                return None;
+            }
+            let (val, next) = parse_attach_value(after)?;
+            if val.is_empty() {
+                return None;
+            }
+            model = Some(val);
+            tail = next;
+        } else if let Some(after) = tail.strip_prefix("effort:") {
+            if !matches!(action, "handoff" | "reconfigure") || effort.is_some() {
+                return None;
+            }
+            let (val, next) = parse_attach_value(after)?;
+            if val.is_empty() {
+                return None;
+            }
+            effort = Some(val);
+            tail = next;
+        } else if let Some(after) = tail.strip_prefix("repo:") {
+            if action != "handoff" || repo.is_some() {
+                return None;
+            }
+            let (val, next) = parse_attach_value(after)?;
+            if val.is_empty() {
+                return None;
+            }
+            repo = Some(val);
+            tail = next;
+        } else if let Some(after) = tail.strip_prefix("pwd:") {
+            if action != "handoff" || pwd.is_some() {
+                return None;
+            }
+            let (val, next) = parse_attach_value(after)?;
+            if val.is_empty() {
+                return None;
+            }
+            pwd = Some(val);
+            tail = next;
+        } else {
+            let after = tail.strip_prefix("channel:")?;
+            if channel.is_some() {
+                return None;
+            }
+            let (val, next) = parse_attach_value(after)?;
+            if !is_identifier(&val, MAX_CHANNEL_ID) {
+                return None;
+            }
+            channel = Some(val);
+            tail = next;
+        }
+    }
+    Some(MarkedControl::AgentAction {
+        action: action.to_string(),
+        target: target.to_string(),
+        to_agent,
+        machine,
+        model,
+        effort,
+        repo,
+        pwd,
+        channel,
+    })
 }
 
 fn question_attrs(
@@ -2089,6 +2202,74 @@ mod tests {
         // Unclosed `⟦status⟧` at EOF flushes cleanly instead of dropping.
         let (_, eof_events) = parse_finish("⟦status⟧Done");
         assert_eq!(eof_events, [SayEvent::Status("Done".into())]);
+    }
+
+    #[test]
+    fn doc_collaborators_and_agent_controls_parse_across_arbitrary_chunks() {
+        assert_however_cut(
+            "⟦doc collaborators channel:ch-9⟧@claude:1(machine:Mac, model:opus)⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::CollaboratorsReconcile {
+                        channel: Some("ch-9".into()),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("@claude:1(machine:Mac, model:opus)"),
+                ReplyClosed,
+            ],
+        );
+
+        assert_however_cut(
+            "⟦doc agent handoff:@claude:1 to:@codex machine:\"Mac Studio\" model:gpt-5.4 effort:high repo:LambdaLabsHQ/xmatrix⟧finish PR⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::AgentAction {
+                        action: "handoff".into(),
+                        target: "@claude:1".into(),
+                        to_agent: Some("@codex".into()),
+                        machine: Some("Mac Studio".into()),
+                        model: Some("gpt-5.4".into()),
+                        effort: Some("high".into()),
+                        repo: Some("LambdaLabsHQ/xmatrix".into()),
+                        pwd: None,
+                        channel: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("finish PR"),
+                ReplyClosed,
+            ],
+        );
+
+        let simple_agent_action = |action: &str, target: &str| {
+            ReplyOpened(SayAttrs {
+                control: Some(Box::new(MarkedControl::AgentAction {
+                    action: action.into(),
+                    target: target.into(),
+                    to_agent: None,
+                    machine: None,
+                    model: None,
+                    effort: None,
+                    repo: None,
+                    pwd: None,
+                    channel: None,
+                })),
+                ..SayAttrs::default()
+            })
+        };
+        assert_however_cut(
+            "⟦doc agent stop:@codex:2⟧done⟦/doc⟧⟦doc agent interrupt:@claude:1⟧⟦/doc⟧⟦doc agent reborn:@claude:1⟧⟦/doc⟧",
+            &[
+                simple_agent_action("stop", "@codex:2"),
+                reply("done"),
+                ReplyClosed,
+                simple_agent_action("interrupt", "@claude:1"),
+                ReplyClosed,
+                simple_agent_action("reborn", "@claude:1"),
+                ReplyClosed,
+            ],
+        );
     }
 
     #[test]

@@ -668,17 +668,21 @@ const fence = (body: string): string => {
   return `${ticks}text\n${body}\n${ticks}`;
 };
 /** What a program may ask of the participant a request starts: where it runs and with what. */
-const CONDITIONS = ["repo", "pwd", "machine", "harness", "model", "effort"];
+const CONDITIONS = ["repo", "pwd", "machine", "harness", "model", "effort", "goal", "fast"];
+const PARAM_CONDITION = /^param\.[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/u;
 /**
- * The conditions a program put on its participant (`@auto(~repo="acme/app")`),
- * as a summon writes them (`repo:acme/app`), or why they cannot be written.
+ * The conditions a program put on its participant (`@auto(repo:acme/app)` or
+ * legacy `@auto(~repo="acme/app")`), as a summon writes them (`repo:acme/app`),
+ * or why they cannot be written.
  */
 function summonConditions(request: LedgerRequest): { words: string[]; refusal?: string } {
   const words: string[] = [];
   for (const [label, value] of Object.entries(request.conditions ?? {})) {
-    if (!CONDITIONS.includes(label)) return { words, refusal: `This host does not know the condition ~${label}; it knows ${CONDITIONS.map(each => `~${each}`).join(", ")}` };
-    if (!value || /["\n]/u.test(value)) return { words, refusal: `The condition ~${label} cannot be written in a summon` };
-    words.push(`${label}:${/\s/u.test(value) ? `"${value}"` : value}`);
+    if (!CONDITIONS.includes(label) && !PARAM_CONDITION.test(label)) {
+      return { words, refusal: `This host does not know the condition ${label}; it knows ${CONDITIONS.join(", ")}, param.<id>` };
+    }
+    if (!value || /[\n]/u.test(value)) return { words, refusal: `The condition ${label} cannot be written in a summon` };
+    words.push(`${label}:${/[\s"]/u.test(value) ? `"${value.replaceAll("\"", "\"\"")}"` : value}`);
   }
   return { words };
 }

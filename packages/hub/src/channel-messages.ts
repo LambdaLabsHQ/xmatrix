@@ -442,6 +442,7 @@ export function selectEditRestingWakePlan(
     interaction.interrupt ||
     interaction.blockRevision ||
     interaction.controls.length > 0 ||
+    interaction.collaborators.wholeMessage ||
     interaction.reborn.length > 0 ||
     interaction.handoff.length > 0
   ) {

@@ -5,7 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const { selectComposerReference, updateComposerInvocationDraft } = require("./composer-invocation-bindings.ts");
 const {
   accountId, aliasPicture, channelKey, commitSent, createDraftBook, decodeDraftBook, editText,
-  emptyDraft, emptyDraftBook, encodeDraftBook, insertHandoff, insertMention,
+  emptyDraft, emptyDraftBook, encodeDraftBook, insertMention,
   mergeHydratedDraftBook, normalizeDraft, overChannel, patchDraft,
   persistDraftBook, readChannel, reconcileRecalled, resolvePictureRef, selectReference, splitDraftForSend,
 } = require("./composer-draft-algebra.ts");
@@ -112,7 +112,6 @@ test("Send conservation, recall iff-clearing, mention/handoff preservation, bind
   const base = selectReference(emptyDraft(), "look at #docs", { start: 8, end: 13, text: "#docs", reference: "channel:docs" });
   for (const out of [
     insertMention(base, "claude"),
-    insertHandoff(base, "Codex:1"),
   ]) {
     for (const b of out.invocationDraft?.bindings ?? []) assert.equal(out.text.slice(b.start, b.end), b.text);
   }

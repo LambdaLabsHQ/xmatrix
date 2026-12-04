@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@a5fa3d268e29846ea4a9027e3b989a974d0aa8f8; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@8d817a3509d674c14a4ba11843ea898a40030aa7; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * The Norn parser: tokens to the syntax tree of ast.ts.
  *
@@ -614,14 +614,43 @@ class Parser {
     const token = this.next() as Token & { kind: "Participant" };
     const args: A.LabelledArg[] = [];
     if (this.atArguments()) {
-      for (const arg of this.parseArguments()) {
-        if (arg.kind !== "LabelledArg") {
-          this.fail(`arguments of a participant must be labelled, as in @auto(~repo="acme/api")`, arg.span);
-        }
-        args.push(arg);
+      const open = this.next();
+      while (!this.atListEnd(")")) {
+        args.push(this.parseParticipantArgument());
+        if (!this.eat(",")) break;
       }
+      this.closeList(")", open, "a participant attribute");
     }
     return { kind: "ParticipantLiteral", name: token.name, instance: token.instance, args, span: this.spanFrom(token) };
+  }
+
+  private parseParticipantArgument(): A.LabelledArg {
+    const start = this.peek();
+    if (start.kind === "~") {
+      return this.parseArgument() as A.LabelledArg;
+    }
+    if (start.kind === "Ident" && this.peek(1).kind === ":") {
+      const label = this.next();
+      this.next(); // ':'
+      const valTok = this.peek();
+      let value: A.Expression;
+      if (valTok.kind === "BareValue") {
+        this.next();
+        value = { kind: "StringLiteral", value: valTok.value, span: spanOf(valTok) };
+      } else if (valTok.kind === "String" || valTok.kind === "TemplateFull" || valTok.kind === "TemplateHead") {
+        value = this.parseAtom();
+      } else if (valTok.kind === "(") {
+        value = this.parseParenthesized();
+      } else {
+        this.fail(`expected a value after '${label.text}:', as in ${label.text}:value or ${label.text}:"..."`, valTok.span);
+      }
+      return { kind: "LabelledArg", label: label.text, value, span: this.spanFrom(start) };
+    }
+    const arg = this.parseArgument();
+    if (arg.kind !== "LabelledArg") {
+      this.fail(`arguments of a participant must be labelled, as in @auto(~repo="acme/api")`, arg.span);
+    }
+    return arg;
   }
 
   private parseConstructor(): A.Constructor | A.QualifiedIdentifier {

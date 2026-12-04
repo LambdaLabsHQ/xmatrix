@@ -134,6 +134,9 @@ export function runtimeMessages(
             ? { replyOrigin: crossChannelReplyOrigin(payload.replyOrigin) } : {}),
           ...(committedWorkTarget(payload)
             ? { workTarget: committedWorkTarget(payload) } : {}),
+          ...(isRecord(input.residual) && isRecord(input.residual.appMetadata) &&
+            input.residual.appMetadata.xmatrixUsageLimitHandoff === true
+            ? { internalUsageLimitHandoff: true } : {}),
         })
         : Promise.resolve();
       const logged = postCommit.catch((error: unknown) => {

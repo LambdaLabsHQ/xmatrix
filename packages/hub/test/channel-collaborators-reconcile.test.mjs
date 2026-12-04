@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   applyResolvedLaunchConditionsToBody,
   reconcileBirthplaceSummonEditDelta,
+  reconcileChannelCollaboratorAction,
   reconcileChannelCollaborators,
   reconcileInlineCollaboratorBlockDelta,
 } from "../src/channel-collaborators-reconcile.ts";
@@ -32,6 +33,14 @@ function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} 
     async stop(input) {
       calls.push({ op: "stop", ...input });
       return { kind: "stop", target: input.target, status: "applied", instanceId: input.instanceId };
+    },
+    async interrupt(input) {
+      calls.push({ op: "interrupt", ...input });
+      return { kind: "interrupt", target: input.target, status: "applied", instanceId: input.instanceId };
+    },
+    async reborn(input) {
+      calls.push({ op: "reborn", ...input });
+      return { kind: "reborn", target: input.target, status: "queued", instanceId: input.instanceId };
     },
     async syncBirthplace(input) {
       calls.push({ op: "syncBirthplace", ...input });
@@ -282,4 +291,80 @@ test("applyResolvedLaunchConditionsToBody materializes inferred launch parameter
     ]),
     null,
   );
+});
+
+test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, handoff, and reconfigure declaratively", async () => {
+  const { port, calls } = createFakePort({
+    facts: [
+      { agent: "claude", ordinal: 1, instanceId: "ch:1", machine: "Mac", model: "opus", effort: "high", goal: "ship" },
+    ],
+  });
+
+  const stopped = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop", target: "@claude:1" },
+    port,
+  });
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.body.ok, true);
+
+  const interrupted = await reconcileChannelCollaboratorAction({
+    action: { kind: "interrupt", target: "claude:1" },
+    port,
+  });
+  assert.equal(interrupted.status, 200);
+
+  const reborn = await reconcileChannelCollaboratorAction({
+    action: { kind: "reborn", target: "claude:1" },
+    port,
+  });
+  assert.equal(reborn.status, 200);
+
+  const handedOff = await reconcileChannelCollaboratorAction({
+    action: { kind: "handoff", target: "claude:1", to: { agent: "codex", machine: "srv-b", model: "gpt-5.4" } },
+    port,
+  });
+  assert.equal(handedOff.status, 200);
+
+  const reconfigured = await reconcileChannelCollaboratorAction({
+    action: { kind: "reconfigure", target: "claude:1", model: "sonnet", effort: null, goal: null },
+    port,
+  });
+  assert.equal(reconfigured.status, 200);
+
+  assert.deepEqual(
+    calls.map((c) => c.op),
+    [
+      "stop",
+      "syncBirthplace",
+      "interrupt",
+      "reborn",
+      "syncBirthplace",
+      "handoff",
+      "syncBirthplace",
+      "switchControl",
+      "setGoal",
+      "syncBirthplace",
+    ],
+  );
+  assert.deepEqual(calls[1].mode, { kind: "remove" });
+  assert.deepEqual(calls[4].mode, { kind: "restore" });
+  assert.deepEqual(calls[6].mode, { kind: "update", agent: "codex", machine: "srv-b", model: "gpt-5.4" });
+  assert.equal(calls[7].kind, "model");
+  assert.equal(calls[7].value, "sonnet");
+  assert.equal(calls[8].goal, null);
+  assert.deepEqual(calls[9].mode, { kind: "update", model: "sonnet", effort: null, goal: null });
+
+  const missingOrdinal = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop", target: "claude" },
+    port,
+  });
+  assert.equal(missingOrdinal.status, 400);
+  assert.equal(missingOrdinal.body.ok, false);
+
+  const ro = createFakePort({ canWrite: false });
+  const forbidden = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop", target: "claude:1" },
+    port: ro.port,
+  });
+  assert.equal(forbidden.status, 403);
 });
