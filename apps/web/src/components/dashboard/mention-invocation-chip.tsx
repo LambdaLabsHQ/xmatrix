@@ -8,7 +8,7 @@ import { LiquidGlassCard } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { Check, CircleHelp, Clock3, LoaderCircle, TriangleAlert, X, Zap } from "lucide-react";
-import { launchRejectionCause, lifecycleRefusalCode, lifecycleRefusalWords, rejectionCause, STARTUP_FAILURES, startupFailureWords, type FaceOf, type LifecycleKind } from "@xmatrix/protocol";
+import { detailsErrorCodeText, errorCodeEquals, errorCodeStartsWith, failureReasonCopy, launchFailureCopy, launchRejectionCause, lifecycleRefusalCode, lifecycleRefusalWords, rejectionCause, STARTUP_FAILURES, startupFailureWords, toDetailsErrorCode, type DetailsErrorCode, type FaceOf, type LifecycleKind, type OpaqueErrorCode } from "@xmatrix/protocol";
 import { noteJevReading } from "./jev-filled-tags";
 import type { AgentControlInvocation, AgentControlOutcomeRecord, AgentInterruptInvocation, AgentStopInvocation, LaunchParameterEvidence, SerializedAgentMessageExecution, SerializedAgentStop, AgentLaunchActivity, SerializedAgentContinuation, SerializedAgentInvocationRejection, SerializedAgentLaunch } from "@xmatrix/protocol";
 import { summonView, instanceCallView, invocationChipStatus, addressedAgentFace, continuationFaces, launchFace, operationFailureStageLabel, continuationView, handoffView, stopView, STOP_RECEIPT_PENDING_MS, turnInterruptView, TURN_INTERRUPT_RECEIPT_PENDING_MS, controlView, controlNextStep, CONTROL_RECEIPT_PENDING_MS, lifecycleRefusalView, type InvocationView, type InvocationStep } from "./mention-invocation-state";
@@ -85,7 +85,8 @@ export function MentionContinuationChip({ record, unavailable, launch }: {
   /** The successor's launch on a handoff, whose picks the card keeps showing. */
   launch?: SerializedAgentLaunch;
 }) {
-  const view = continuationView(record, unavailable);
+  const locale = useReaderLocale();
+  const view = continuationView(record, unavailable, locale);
   const label = record.sourceName + record.sourceMention.slice(record.sourceName.length + 1);
   const handoff = record.kind === "handoff";
   const faces = continuationFaces(record);
@@ -153,18 +154,20 @@ export function MentionInvocationRejectionChip({ rejection, unavailable, labelCo
 }) {
   const decision = parsePresentedRoutingDecision(rejection.routingDecision);
   const ordinal = rejection.invocationId.split(":").at(-1);
-  const decisionInvocationId = rejection.code === "routing_parameter_selection_failed" && ordinal !== undefined
+  const decisionInvocationId = errorCodeEquals(rejection.code, "routing_parameter_selection_failed") && ordinal !== undefined
     ? `auto:${rejection.sourceMessageId}:${ordinal}` : undefined;
   // English keeps the Hub's own sentence, which names machines and versions; another language words the code.
   const locale = useReaderLocale();
-  const cause = locale === "en" ? rejectionCause(rejection.message)
-    : launchRejectionCause(rejection.code, locale) ?? rejectionCause(rejection.message);
+  const rawCause = rejectionCause(rejection.message);
+  const cause = locale === "en"
+    ? failureReasonCopy(rawCause, locale).primary
+    : launchRejectionCause(rejection.code, locale) ?? launchFailureCopy(rejection.code, locale);
   return <InvocationChip label={rejection.sourceMention.replace(/^[@＠]/u, "")} name={rejection.targetRef}
     labelContent={labelContent} announcement={announcement} sourceAddress={rejection.sourceMention}
     face={addressedAgentFace({ name: rejection.targetRef, address: rejection.sourceMention,
       routingDecision: rejection.routingDecision })}
-    subtitle={rejection.code === "registration_daemon_offline" ? "This machine is offline"
-      : rejection.code.startsWith("routing_") ? "Rejected before launch allocation" : "No new process was started"}
+    subtitle={errorCodeEquals(rejection.code, "registration_daemon_offline") ? "This machine is offline"
+      : errorCodeStartsWith(rejection.code, "routing_") ? "Rejected before launch allocation" : "No new process was started"}
     invocationId={rejection.invocationId} errorCode={rejection.code}
     jev={{ channelId: rejection.channelId, messageId: rejection.sourceMessageId, sourceMention: rejection.sourceMention,
       invocationId: decisionInvocationId, rejectedAt: rejection.rejectedAt }}
@@ -315,11 +318,20 @@ export function MentionStopChip({ invocation, receipts, sentAt, pending, unavail
 /** What the Hub said, in its words; a failed start that recorded its code is
  * worded from it in the reader's language, with the machine's own error as the
  * cause (the paragraphs after the Hub's title line). */
+function cleanNoticeBody(body: string, locale: ReturnType<typeof useReaderLocale>): string {
+  const withoutTrailingCode = body
+    .replace(/\s*\[[a-z][a-z0-9_.-]{1,79}\]\s*$/u, "")
+    .replace(/\s*\([a-z][a-z0-9_.-]{1,79}\)\s*$/u, "")
+    .replace(/^Reborn failed \[[a-z][a-z0-9_.-]{1,79}\]\.\s*/u, "")
+    .trim();
+  return failureReasonCopy(withoutTrailingCode || body, locale).primary;
+}
+
 function NoticeLines({ notices, agent }: { notices: readonly CommandNotice[]; agent?: string }) {
   const locale = useReaderLocale();
   return <>{notices.map(notice => {
     if (!agent || !notice.code || !Object.hasOwn(STARTUP_FAILURES, notice.code)) {
-      return <p key={notice.messageId} className={INVOCATION_DESC_CLASS}>{notice.body}</p>;
+      return <p key={notice.messageId} className={INVOCATION_DESC_CLASS}>{cleanNoticeBody(notice.body, locale)}</p>;
     }
     const words = startupFailureWords(notice.code, locale, { agent });
     const cause = notice.body.split(/\n\s*\n/u).slice(1).join("\n").trim();
@@ -478,8 +490,13 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
   rejection: SerializedAgentInvocationRejection; labelContent?: ReactNode;
 }) {
   const card = useInvocationPopover();
-  const title = LAUNCH_HINT_TITLES[rejection.code] ?? "How to start";
-  const detail = launchRejectionCause(rejection.code, useReaderLocale()) ?? rejection.message;
+  const locale = useReaderLocale();
+  const title = errorCodeEquals(rejection.code, "registration_machine_not_auto_assigned")
+    ? LAUNCH_HINT_TITLES.registration_machine_not_auto_assigned
+    : errorCodeEquals(rejection.code, "registration_machine_ambiguous")
+      ? LAUNCH_HINT_TITLES.registration_machine_ambiguous
+      : "How to start";
+  const detail = launchFailureCopy(rejection.code, locale);
   return <MentionProseCard card={card} sourceMention={rejection.sourceMention} labelContent={labelContent} title={title}
     className={`${INTENT_DECLINED_CLASS} app-mention-launch-hint`}
     ariaLabel={`${rejection.sourceMention}: ${title}. Show details`}>
@@ -538,7 +555,7 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
   label: string; labelContent?: ReactNode; announcement?: string; name: string; instanceOrdinal?: string; destinationName?: string;
   /** Whose face leads the chip (protocol faces.ts). */
   face: FaceOf; sourceAddress: string; subtitle: string;
-  invocationId?: string; errorCode?: string; diagnosticId?: string; view: InvocationView;
+  invocationId?: string; errorCode?: OpaqueErrorCode | DetailsErrorCode | string; diagnosticId?: string; view: InvocationView;
   lead?: ReactNode; context?: ReactNode;
   /** Evidence behind the answer, folded away with the address and diagnostic IDs. */
   details?: ReactNode; onRetry?: () => Promise<void>;
@@ -626,7 +643,7 @@ type JevSource = { channelId: string; messageId: string; sourceMention?: string;
  *  answer it gave, then the machine and the process. */
 function InvocationPanelBody({ jev, view, lead, context, details, sourceAddress, errorCode, diagnosticId, invocationId }: {
   jev?: JevSource; view: InvocationView; lead?: ReactNode; context?: ReactNode; details?: ReactNode;
-  sourceAddress: string; errorCode?: string; diagnosticId?: string; invocationId?: string;
+  sourceAddress: string; errorCode?: OpaqueErrorCode | DetailsErrorCode | string; diagnosticId?: string; invocationId?: string;
 }) {
   const state = useJevDecisions({ channelId: jev?.channelId ?? "", messageId: jev?.messageId ?? "",
     sourceMention: jev?.sourceMention, invocationId: jev?.invocationId, rejectedAt: jev?.rejectedAt, enabled: !!jev });
@@ -649,7 +666,7 @@ function InvocationPanelBody({ jev, view, lead, context, details, sourceAddress,
       {details}
       {jev && <JevDecisionFiles state={state} />}
       <p className={INVOCATION_DESC_CLASS}>Invocation address</p><code>{sourceAddress}</code>
-      {errorCode && <p className={INVOCATION_CODE_CLASS}>{errorCode}</p>}
+      {errorCode && <p className={INVOCATION_CODE_CLASS}>{detailsErrorCodeText(toDetailsErrorCode(errorCode))}</p>}
       {diagnosticId && <p className={INVOCATION_CODE_CLASS}>{diagnosticId}</p>}
       {invocationId && <p className={INVOCATION_CODE_CLASS}>Invocation {invocationId.slice(-12)}</p>}
     </details>

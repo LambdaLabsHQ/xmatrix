@@ -114,10 +114,12 @@ const app = new Hono<{ Bindings: Env }>();
 // outage as a retryable 503, anything else as a reported JSON 500. Hono's
 // default is a plain-text 500 that no client can tell from a defect.
 app.onError((error, c) => error instanceof HTTPException ? error.getResponse() : requestErrorResponse(c, error));
+// Direct-read CORS runs before rate limiting and the compatibility gate so
+// CORS OPTIONS preflights answer immediately with zero Durable Object RPCs,
+// while actual GET/POST/PUT direct reads still pass through every gate below.
+registerDirectReadCors(app);
 registerRequestRateLimit(app);
 registerRequestBodyLimit(app);
-// Before the compatibility gate, so its refusal of a direct read reaches the app too.
-registerDirectReadCors(app);
 registerClientCompatibilityGate(app);
 registerIndexRoutesPostgresReadiness(app);
 registerIndexRoutesAdmin(app);

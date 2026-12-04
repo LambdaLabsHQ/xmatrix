@@ -4,13 +4,15 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
-  wakeFailureCopy,
+  detailsErrorCodeText,
+  failureReasonCopy,
   type AgentRuntimeIssue,
   type AgentRuntimeNotice as RuntimeNotice,
   type AgentRuntimeWaiting,
   type FaceOf,
   type LiveChannel,
   type ObservabilityEvent,
+  type OpaqueFailureReason,
   type SerializedAgentInstance,
   type SerializedAgentLaunch,
   type SerializedSpace,
@@ -20,6 +22,7 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { useReaderLocale } from "@/lib/onboarding-locale";
+import { PROBLEM_COPY } from "@/lib/problem-copy";
 import { cn } from "@/lib/utils";
 import { AgentIdentityLabels } from "./agent-identity-labels";
 import { ownerHarnessLoginAccount } from "./harness-login-account";
@@ -59,6 +62,7 @@ import {
   channelOnlineAgentAvatarItems,
   formatMember,
   memberPresence,
+  presenceStatusLabel,
 } from "./workspace-shell-recovered";
 
 const NO_LAUNCHES: readonly SerializedAgentLaunch[] = [];
@@ -293,7 +297,7 @@ const PendingLaunchRow = memo(function PendingLaunchRow({
           "min-w-0 flex-1 truncate text-[12px]",
           displayStatus === "offline" ? "text-destructive" : "text-muted-foreground",
         )}>
-          {item.activity || item.label || displayStatus}
+          {item.activity || item.label || presenceStatusLabel({ status: displayStatus })}
         </span>
       </button>
     </div>
@@ -348,7 +352,7 @@ const RailAgentRow = memo(function RailAgentRow({
   waiting?: AgentRuntimeWaiting;
   issue?: AgentRuntimeIssue;
   notice?: RuntimeNotice;
-  wakeFailureReason?: string;
+  wakeFailureReason?: OpaqueFailureReason;
   intent?: string;
   intentSince?: number;
   now: number;
@@ -376,6 +380,8 @@ const RailAgentRow = memo(function RailAgentRow({
   onHandoff?: () => void;
 }) {
   const locale = useReaderLocale();
+  const wakeFailure = wakeFailureReason ? failureReasonCopy(wakeFailureReason, locale) : undefined;
+  const problemCopy = PROBLEM_COPY[locale];
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [armedAction, setArmedAction] = useState<"reborn" | "stop" | null>(null);
@@ -627,9 +633,9 @@ const RailAgentRow = memo(function RailAgentRow({
               <AgentRuntimeNotice issue={issue} notice={notice} now={now} onOpenTrace={onOpenTrace} />
             </div>
           )}
-          {wakeFailureReason && (
-            <p className="text-[11px] leading-4 text-destructive" role="note" title={wakeFailureReason}>
-              {wakeFailureCopy(wakeFailureReason, locale)}
+          {wakeFailure && (
+            <p className="text-[11px] leading-4 text-destructive" role="note" title={wakeFailure.primary}>
+              {wakeFailure.primary}
             </p>
           )}
         </div>
@@ -713,6 +719,16 @@ const RailAgentRow = memo(function RailAgentRow({
             workspace={workspaceTag}
             wrap
           />
+
+          {wakeFailure && (wakeFailure.code || wakeFailure.detail) && (
+            <details className="text-[11px] text-muted-foreground [&_summary]:cursor-pointer">
+              <summary>{problemCopy.detailsLabel}</summary>
+              <div className="mt-1 space-y-0.5 font-mono text-[10.5px] [overflow-wrap:anywhere]">
+                {wakeFailure.code && <p>{problemCopy.errorCode(detailsErrorCodeText(wakeFailure.code))}</p>}
+                {wakeFailure.detail && <p>{wakeFailure.detail}</p>}
+              </div>
+            </details>
+          )}
 
           <div className="flex min-w-0 overflow-hidden">{renderChips(() => setDetailsOpen(false))}</div>
 

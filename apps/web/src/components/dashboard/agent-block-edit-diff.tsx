@@ -51,9 +51,15 @@ export interface BlockUndoOptions {
 }
 
 /**
- * Resolves the latest Agent in-place edit and its pre-Agent human baseline
- * from `data.block_revisions` history. Returns `null` when no restorable
- * pre-Agent snapshot exists (e.g. recalled/redacted or no agent edit).
+ * Resolves the latest in-place edit (whether by a Human or an Agent) and its
+ * pre-edit baseline from `data.block_revisions` history.
+ *
+ * - For chained Agent edits, walks back to the last non-agent baseline when
+ *   present so a human reader sees the full cumulative Agent revision.
+ * - For Human edits (or any other editor), compares against the immediate
+ *   preceding revision so Human and Agent edits share identical diff visibility.
+ * - Returns `null` when the latest revision is a restore/redaction or has no
+ *   restorable prior snapshot.
  */
 export function resolveAgentEditDiffPair(
   payload: Pick<ChannelBlockRevisionsPayload, "currentVersion" | "revisions"> | null | undefined,
@@ -62,16 +68,15 @@ export function resolveAgentEditDiffPair(
   if (!payload || !Array.isArray(payload.revisions) || payload.revisions.length === 0) return null;
   const sorted = [...payload.revisions].sort((a, b) => b.revision - a.revision);
   const latest = sorted[0];
-  if (!latest) return null;
+  if (!latest || latest.kind !== "edit") return null;
   const latestByAgent = latest.authors.some((author: ChannelBlockRevisionAuthor) => author.kind === "agent");
-  if (!latestByAgent || latest.kind !== "edit") return null;
 
   const byRevision = new Map(sorted.map((entry) => [entry.revision, entry]));
   let baseline: ChannelBlockRevisionEntry | undefined;
   let cursor: ChannelBlockRevisionEntry | undefined = latest;
   const visited = new Set<number>();
 
-  // Walk back past coalesced or chained Agent edits to the last non-agent baseline when available.
+  // Walk back past coalesced/chained Agent edits; for Human edits, step once to the prior revision.
   while (cursor && !visited.has(cursor.revision)) {
     visited.add(cursor.revision);
     const prev = cursor.basedOnRevision !== null
@@ -79,6 +84,7 @@ export function resolveAgentEditDiffPair(
       : sorted.find((entry) => entry.revision < cursor!.revision);
     if (!prev || prev.body === null) break;
     baseline = prev;
+    if (!latestByAgent) break;
     const prevIsAgentEdit = prev.kind === "edit" && prev.authors.some((author: ChannelBlockRevisionAuthor) => author.kind === "agent");
     if (!prevIsAgentEdit) break;
     cursor = prev;
@@ -95,9 +101,9 @@ export function resolveAgentEditDiffPair(
   };
 }
 
-function editorDisplayName(editedBy: MessageSender): string {
+function editorDisplayName(editedBy: Pick<MessageSender, "kind" | "label" | "agentName">): string {
   const candidate = editedBy.label?.trim() || editedBy.agentName?.trim();
-  return candidate || "Agent";
+  return candidate || (editedBy.kind === "agent" ? "Agent" : "Editor");
 }
 
 function renderDiffSegments(segments: readonly PageEditSegment[]) {
@@ -127,13 +133,16 @@ function renderDiffSegments(segments: readonly PageEditSegment[]) {
 }
 
 /**
- * Lightweight pure-paper inline diff and one-click undo shown ONLY when an Agent
- * edited a human-authored block in place. Keeps normal writing 100% chrome-free.
+ * Lightweight pure-paper inline diff and one-click undo shown for any edited
+ * block (Human or Agent alike). Uses live broadcast `livePreviousBody` for
+ * instant zero-latency diffing and enriches with `/revisions` history when open.
  */
 export function AgentBlockEditDiff({
   channelId,
   messageId,
   currentBody,
+  livePreviousBody,
+  entityVersion,
   editedBy,
   token,
   canUndo,
@@ -142,7 +151,9 @@ export function AgentBlockEditDiff({
   channelId: string;
   messageId: string;
   currentBody: string;
-  editedBy: MessageSender;
+  livePreviousBody?: string;
+  entityVersion?: number;
+  editedBy: Pick<MessageSender, "kind" | "label" | "agentName">;
   token: string | null;
   canUndo: boolean;
   onUndo?: (options?: BlockUndoOptions) => Promise<void>;
@@ -190,10 +201,25 @@ export function AgentBlockEditDiff({
     });
   }, []);
 
-  const diffPair = useMemo(
+  const revisionDiffPair = useMemo(
     () => resolveAgentEditDiffPair(revisions, currentBody),
     [currentBody, revisions],
   );
+  const diffPair = useMemo<AgentEditDiffPair | null>(() => {
+    if (revisionDiffPair) return revisionDiffPair;
+    if (typeof livePreviousBody === "string" && livePreviousBody !== currentBody) {
+      const afterRev = typeof entityVersion === "number" && entityVersion > 1 ? entityVersion : 2;
+      return {
+        beforeBody: livePreviousBody,
+        afterBody: currentBody,
+        beforeRevision: Math.max(1, afterRev - 1),
+        afterRevision: afterRev,
+        targetRevision: Math.max(1, afterRev - 1),
+        expectedEntityVersion: afterRev,
+      };
+    }
+    return null;
+  }, [currentBody, entityVersion, livePreviousBody, revisionDiffPair]);
   const glimpses = useMemo(
     () => (diffPair ? pageEditGlimpses(diffPair.beforeBody, diffPair.afterBody) : []),
     [diffPair],
@@ -254,7 +280,7 @@ export function AgentBlockEditDiff({
           </>
         )}
       </div>
-      {error && (
+      {error && !diffPair && (
         <p role="alert" className="mt-1 text-[12px] text-destructive">
           {error}
         </p>
@@ -264,7 +290,7 @@ export function AgentBlockEditDiff({
           data-testid="agent-block-edit-diff"
           className="mt-1.5 border-l-2 border-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_45%,transparent)] pl-3 text-[13.5px] leading-[1.6] select-text"
         >
-          {loading ? (
+          {loading && !diffPair ? (
             <p className="text-[12px] text-muted-foreground">Loading revision diff…</p>
           ) : diffPair ? (
             <>

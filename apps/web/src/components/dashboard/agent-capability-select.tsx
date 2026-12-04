@@ -2,9 +2,9 @@
 
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { WEB_PROXY_ROUTES, type AgentCapabilitySummary, type AgentRegistrationSummary } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES, type AgentCapabilitySummary, type AgentRegistrationSummary } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { AGENT_USAGE_REFRESH_MS } from "./agent-quota-usage";
 
@@ -26,8 +26,11 @@ export function useAgentRegistrationCatalog(spaceId: string, token: string, enab
     queryFn: async ({ signal }) => {
       const refreshQuota = live && readQuota.current;
       readQuota.current = false;
-      const result = await xmatrixApiRequest<{ capabilities: AgentCapabilitySummary[]; registrations: AgentRegistrationSummary[] }>({
-        url: `${WEB_PROXY_ROUTES.space_agent_registrations(spaceId)}${refreshQuota ? "?quota=refresh" : ""}`, token,
+      const query = refreshQuota ? "?quota=refresh" : "";
+      const result = await xmatrixHubRead<{ capabilities: AgentCapabilitySummary[]; registrations: AgentRegistrationSummary[] }>({
+        hubPath: `${HUB_ROUTES.space_agent_registrations(spaceId)}${query}`,
+        webUrl: `${WEB_PROXY_ROUTES.space_agent_registrations(spaceId)}${query}`,
+        token,
         signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
       });
       if (!Array.isArray(result.capabilities) || !Array.isArray(result.registrations)) throw new Error("Invalid registration catalog");

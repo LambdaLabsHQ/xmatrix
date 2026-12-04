@@ -17,6 +17,26 @@ import type { Env } from "./types";
  * bearer exactly as it does through the Web.
  */
 const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT"; path: RegExp }> = [
+  // Startup & navigation bootstrap reads (skip Web Worker proxy hop).
+  { method: "GET", path: /^\/api\/auth\/me$/u },
+  { method: "GET", path: /^\/api\/spaces$/u },
+  { method: "GET", path: /^\/api\/channels\/page$/u },
+  { method: "POST", path: /^\/api\/channels\/resolve$/u },
+  { method: "GET", path: /^\/api\/shared-memory$/u },
+  { method: "GET", path: /^\/api\/machine-daemons$/u },
+  { method: "GET", path: /^\/api\/workspaces$/u },
+  { method: "GET", path: /^\/api\/observable\/events$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/channel-view-preference$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/locale-preference$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/agent-registrations$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/launch-targets$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/billing$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/norn-requests$/u },
+  { method: "GET", path: /^\/api\/spaces\/[^/]+\/channel-transfers$/u },
+  { method: "GET", path: /^\/api\/channels\/[^/]+\/cross-space-read-grants\/pending$/u },
+  { method: "GET", path: /^\/api\/channels\/[^/]+\/connector-action-requests$/u },
+  { method: "POST", path: /^\/api\/channels\/[^/]+\/agent-launches\/query$/u },
+  // Pages, timeline history, faces & live tickets.
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/recent-changes$/u },
   { method: "GET", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u },

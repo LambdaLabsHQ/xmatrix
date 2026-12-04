@@ -305,6 +305,7 @@ export type ChannelMessageFrameInput = {
   thread?: unknown;
   editedAt?: unknown;
   editedBy?: unknown;
+  previousBody?: unknown;
   movedAt?: unknown;
   movedBy?: unknown;
   recalledAt?: unknown;
@@ -377,6 +378,15 @@ export function channelMessage(
   const movedAt = boundedId(input.movedAt);
   const recalledAt = boundedId(input.recalledAt);
   const deletedAt = boundedId(input.deletedAt);
+  const previousBody =
+    !recalledAt &&
+    !deletedAt &&
+    editedAt &&
+    typeof input.previousBody === "string" &&
+    input.previousBody !== body &&
+    input.previousBody.length <= 16_384
+      ? input.previousBody
+      : undefined;
   const thread = normalizedThreadSummary(input.thread);
   // Only the Hub's own judgment crosses; other annotations stay out of frames.
   const questionnaireState = recalledAt ? undefined : questionnaireStateOf(input.annotations);
@@ -423,6 +433,7 @@ export function channelMessage(
     ...(editedAt && plainRecord(input.editedBy)
       ? { editedBy: input.editedBy as ChannelMessage["editedBy"] }
       : {}),
+    ...(previousBody !== undefined ? { previousBody } : {}),
     ...(movedAt ? { movedAt } : {}),
     ...(movedAt && plainRecord(input.movedBy)
       ? { movedBy: input.movedBy as ChannelMessage["movedBy"] }

@@ -51,6 +51,7 @@ export * from "./operational-mention-context.js";
 export * from "./agent-stop-command.js";
 export * from "./agent-launch.js";
 export * from "./invocation-failure.js";
+export * from "./opaque-error-code.js";
 export * from "./problem-catalog.js";
 export * from "./agent-routing.js";
 export * from "./machine-resource-history.js";

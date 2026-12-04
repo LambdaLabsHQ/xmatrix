@@ -29,7 +29,6 @@ import {
   desktopPermissionCheckDecision,
   desktopPermissionDecision,
 } from "./media-permissions";
-import { autoUpdater } from "electron-updater";
 import {
   commandLooksLikeXmatrixDaemon,
   daemonLockReadRefused,
@@ -363,9 +362,31 @@ function newWindowPosition(openedFrom: BrowserWindow | null) {
 
 /** Longest a new window stays hidden waiting for its first paint. */
 const WINDOW_SHOW_DEADLINE_MS = 1_500;
+const DEFAULT_HUB_PRECONNECT_ORIGIN = "https://xmatrix-hub.xmatrix.sh";
+
+function preconnectStartupOrigins(startUrl: string): void {
+  const origins = new Set<string>([DEFAULT_HUB_PRECONNECT_ORIGIN]);
+  try {
+    const parsed = new URL(startUrl);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      origins.add(parsed.origin);
+    }
+  } catch {
+    // Ignore malformed startUrl; loadURL handles fallback.
+  }
+  for (const url of origins) {
+    try {
+      session.defaultSession.preconnect({ url, numSockets: 4 });
+    } catch {
+      // Preconnect is a best-effort warm-up hint.
+    }
+  }
+}
 
 function createWindow(targetUrl?: string): BrowserWindow {
   applyDesktopNativeTheme();
+  const startUrl = targetUrl || getStartUrl();
+  preconnectStartupOrigins(startUrl);
   const openedFrom = primaryWindow();
   const { x, y } = newWindowPosition(openedFrom);
   const window = new BrowserWindow({
@@ -381,6 +402,7 @@ function createWindow(targetUrl?: string): BrowserWindow {
     backgroundColor: DEFAULT_SHELL_BACKGROUND_COLOR,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
+      additionalArguments: [`--xmatrix-app-version=${app.getVersion()}`],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -391,7 +413,6 @@ function createWindow(targetUrl?: string): BrowserWindow {
   });
   appWindows.push(window);
 
-  const startUrl = targetUrl || getStartUrl();
   // A failed load is not handled by the page, which never arrived: the window
   // shows what happened in the app's paper and tries again on its own.
   window.loadURL(startUrl).catch(() => undefined);
@@ -1367,8 +1388,24 @@ function showUpdateNotification(payload?: DesktopNotificationPayload) {
 }
 
 let cancelIdleUpdateInstall: (() => void) | undefined;
+let autoUpdatesConfigured = false;
 
-function configureAutoUpdates() {
+async function loadAutoUpdater() {
+  const mod = await import("electron-updater");
+  return mod.autoUpdater;
+}
+
+async function configureAutoUpdates() {
+  if (autoUpdatesConfigured) return;
+  autoUpdatesConfigured = true;
+  if (!updateChecksEnabled()) {
+    setUpdateStatus("disabled", {
+      message: automaticUpdateUnavailableMessage(),
+    });
+    return;
+  }
+  const autoUpdater = await loadAutoUpdater();
+  if (appIsQuitting) return;
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
   // The packaged app-update.yml names the stable feed; a beta build follows dev.
@@ -1472,13 +1509,6 @@ function configureAutoUpdates() {
     manualUpdateCheck = false;
   });
 
-  if (!updateChecksEnabled()) {
-    setUpdateStatus("disabled", {
-      message: automaticUpdateUnavailableMessage(),
-    });
-    return;
-  }
-
   setUpdateStatus("idle", {
     message: "xMatrix checks for updates automatically in the background.",
   });
@@ -1560,6 +1590,8 @@ async function checkForUpdates(manual = false) {
   setUpdateStatus("checking", { message: "Checking for updates." });
 
   try {
+    await configureAutoUpdates();
+    const autoUpdater = await loadAutoUpdater();
     await autoUpdater.checkForUpdates();
   } catch (error) {
     checkingForUpdates = false;
@@ -1589,6 +1621,7 @@ async function installDownloadedUpdate() {
       message: "Downloading update.",
     });
     try {
+      const autoUpdater = await loadAutoUpdater();
       await autoUpdater.downloadUpdate();
     } catch (error) {
       const message = readableUpdateErrorMessage(error);
@@ -1608,6 +1641,7 @@ async function installDownloadedUpdate() {
     message: "Restarting xMatrix to install the downloaded update.",
   });
 
+  const autoUpdater = await loadAutoUpdater();
   setImmediate(() => {
     try {
       // The updater closes every window before it quits; say so first, or a
@@ -1799,10 +1833,24 @@ async function refreshCliContext(): Promise<void> {
     return;
   }
   const env = cliRunEnv();
+  const explicitProfileId = explicitDesktopProfileId();
+  if (!explicitProfileId) {
+    // Follow-default mode: selected and default profiles are identical, so
+    // spawn a single CLI process instead of two parallel cold launches.
+    const resolved = await readCliContext({
+      executable,
+      withToken: true,
+      env,
+      run: defaultCliRunner,
+    });
+    selectedCliContext = resolved;
+    defaultCliContext = resolved;
+    return;
+  }
   const [selected, fallback] = await Promise.all([
     readCliContext({
       executable,
-      profileId: explicitDesktopProfileId(),
+      profileId: explicitProfileId,
       withToken: true,
       env,
       run: defaultCliRunner,
@@ -3096,7 +3144,7 @@ app.whenReady().then(async () => {
   startProfileRegistryWatcher();
   buildMenu();
   void startDaemonBestEffort();
-  configureAutoUpdates();
+  void configureAutoUpdates();
   powerMonitor.on("resume", dropStaleRendererConnections);
   powerMonitor.on("unlock-screen", dropStaleRendererConnections);
 

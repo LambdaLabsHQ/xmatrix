@@ -230,13 +230,6 @@
     color: var(--foreground);
   }
 
-  .xmatrix-app input:not([type="file"]):focus,
-  .xmatrix-app textarea:focus {
-    box-shadow:
-      inset 0 1px 0 oklch(1 0 0 / 0.1),
-      0 0 0 3px oklch(0.85 0 0 / 0.16);
-  }
-
   .xmatrix-app button:not(:disabled) {
     transition:
       background-color 160ms ease,
@@ -431,7 +424,7 @@
 
   /* Not pre: a bare pre is often a scroll box (overflow: auto), and a radius there clips its first glyph
      (user 2026-10-27: 莫名其妙的遮罩 on a private connector result). A framed pre declares its own corners. */
-  .xmatrix-app :is(input:not([type="file"]), textarea, code) {
+  .xmatrix-app code {
     border-radius: 1.25rem;
   }
 
@@ -448,7 +441,7 @@
      element but avatars, which cannot be selected and have animated dots. */
   .light[data-highlight-inherit] .xmatrix-app::selection,
   .light:not([data-highlight-inherit]) .xmatrix-app :not(:where(.identity-avatar, .identity-avatar *))::selection {
-    background: oklch(0.3 0 0 / 0.18);
+    background: var(--local-human-selection-bg, oklch(0.3 0 0 / 0.18));
   }
 
   .light .xmatrix-app :is(.rounded.bg-muted, code.rounded, span.rounded),
@@ -1154,11 +1147,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   color: var(--foreground);
 }
 
-.xmatrix-app input:not([type="file"]):not([type="checkbox"]):not([type="radio"]),
-.xmatrix-app textarea,
-.xmatrix-app select,
-.xmatrix-app [data-slot="input"],
-.xmatrix-app [data-slot="textarea"] {
+.xmatrix-app select {
   border-radius: var(--app-field-radius) !important;
 }
 
@@ -1507,33 +1496,22 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
   background-color: var(--app-action-fill-hover) !important;
 }
 
-/* light input wells: paper recess, never muddy black */
-html[data-app-theme="wood"] .xmatrix-app :is(input:not([type="file"]), textarea) {
-  background-color: oklch(0 0 0 / 0.045) !important;
-  border-color: transparent !important;
-  box-shadow:
-    inset 0 1px 2px oklch(0 0 0 / 0.1),
-    inset 0 -1px 0 oklch(1 0 0 / 0.6) !important;
-}
-
-html[data-app-theme="wood"] .xmatrix-app :is(input:not([type="file"]), textarea):focus {
-  box-shadow:
-    inset 0 1px 2px oklch(0 0 0 / 0.1),
-    0 0 0 3px oklch(0.3 0 0 / 0.12) !important;
-}
-
-/* the composer textarea is BORDERLESS — the liquid-glass composer box is its
-   field shell. Exempt it from the global input-well treatment (sunken top
-   recess + bright bottom lip): that bottom lip drew a weird divider between
-   the text area and the toolbar, especially on focus. Wins over the general
-   and per-theme input rules by specificity. */
+/* Composer / paper inline editors stay borderless ink; kept for specificity
+   against any leftover field-radius or shell rules. */
 html[data-app-theme] .xmatrix-app .app-composer-box .composer-textarea,
 html[data-app-theme] .xmatrix-app .app-composer-box .composer-textarea:hover,
 html[data-app-theme] .xmatrix-app .app-composer-box .composer-textarea:focus,
-html[data-app-theme] .xmatrix-app .app-composer-box .composer-textarea:focus-visible {
+html[data-app-theme] .xmatrix-app .app-composer-box .composer-textarea:focus-visible,
+html[data-app-theme] .xmatrix-app .app-paper-inline-field.app-paper-inline-field,
+html[data-app-theme] .xmatrix-app .app-paper-inline-field.app-paper-inline-field:hover,
+html[data-app-theme] .xmatrix-app .app-paper-inline-field.app-paper-inline-field:focus,
+html[data-app-theme] .xmatrix-app .app-paper-inline-field.app-paper-inline-field:focus-visible {
   background: transparent !important;
   background-color: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
   box-shadow: none !important;
+  outline: none !important;
 }
 
 /* Unify the two glass systems: cards/buttons get the same soft caustic overlay
