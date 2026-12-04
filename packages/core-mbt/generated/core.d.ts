@@ -771,3 +771,23 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
                                      current_epoch: MoonBit.Int64): MoonBit.Int64;
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
+
+export function norn_split_next_token(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                      start: MoonBit.Int,
+                                      allow_newline: MoonBit.Bool,
+                                      allow_ideographic_comma: MoonBit.Bool): any;
+
+export function norn_strip_trailing_recommended_end(codes: MoonBit.FixedArray<MoonBit.Int>): any;
+
+export function trim_horizontal_ws_bounds(codes: MoonBit.FixedArray<MoonBit.Int>): any;
+
+export function collaborator_fence_step(open_kind: MoonBit.Int,
+                                        open_len: MoonBit.Int,
+                                        active_start: MoonBit.Int,
+                                        line_index: MoonBit.Int,
+                                        line_kind: MoonBit.Int,
+                                        line_marker_len: MoonBit.Int,
+                                        line_is_close_only: MoonBit.Bool,
+                                        line_is_collab_info: MoonBit.Bool): any;
+
+export function markdown_parse_fence_line(codes: MoonBit.FixedArray<MoonBit.Int>): any;
