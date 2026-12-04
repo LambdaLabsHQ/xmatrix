@@ -4,12 +4,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 
 import {
+  createFileScopedHubWorker,
   prepareFreshCodexRun,
 } from "./e2e-utils.mjs";
 import { startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 const MOCK_TOKEN = "persistent-agent-run-permissions-token";
 const PERMISSION = "channel.attachments.write";
+const sharedWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({
+    id: `persistent-agent-permission-${randomUUID()}`,
+    email: "persistent-agent-permission@example.com",
+    name: "Persistent Agent Permission",
+    token: MOCK_TOKEN,
+  }));
 
 function tokenPermissions(token) {
   const [, payload] = token.split(".");
@@ -29,9 +37,8 @@ function intentBody(channelId, contentHash = "a".repeat(64), encodedSize = 12, v
 }
 
 test("a registered Run uploads into any Channel it may write to, and only there", async () => {
-  const userId = `persistent-agent-permission-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "persistent-agent-permission@example.com", name: "Persistent Agent Permission", token: MOCK_TOKEN });
-  try {
+  const worker = await sharedWorker.get();
+  {
     const { prepared, channelId, agentHeaders } = await prepareAttachmentAgentRun(worker, `permission-agent-${randomUUID()}`, MOCK_TOKEN);
 
     assert.deepEqual(tokenPermissions(prepared.token), [PERMISSION]);
@@ -124,16 +131,12 @@ test("a registered Run uploads into any Channel it may write to, and only there"
     const machines = await worker.fetch("/api/machine-daemons", { headers: agentHeaders });
     assert.equal(machines.status, 200, await machines.clone().text());
     assert.ok(Array.isArray((await machines.json()).daemons));
-
-  } finally {
-    await worker.stop();
   }
 });
 
 test("an Agent Run reads open Channels across its Space and writes where it and its owner have access", async () => {
-  const userId = `agent-open-channel-history-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "agent-open-channel-history@example.com", name: "Agent Open Channel History", token: MOCK_TOKEN });
-  try {
+  const worker = await sharedWorker.get();
+  {
     const prepared = await prepareFreshCodexRun(worker, `open-history-agent-${randomUUID()}`, MOCK_TOKEN);
     const birthChannelId = prepared.body.metadata.autoJoinChannelId;
     const ownerHeaders = {
@@ -265,7 +268,5 @@ test("an Agent Run reads open Channels across its Space and writes where it and 
       { headers: agentHeaders },
     );
     assert.equal(otherHistoryResponse.status, 403, await otherHistoryResponse.text());
-  } finally {
-    await worker.stop();
   }
 });

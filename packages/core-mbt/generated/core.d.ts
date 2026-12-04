@@ -202,6 +202,32 @@ export function cursor_offscreen_priority(waiting_on_viewer: MoonBit.Bool,
 export function cursor_is_offscreen_notable(verb: MoonBit.Int,
                                             is_user: MoonBit.Bool): MoonBit.Bool;
 
+export function workspace_launch_target_allowed(is_xmatrix_owned_dir: MoonBit.Bool): MoonBit.Bool;
+
+export function page_publish_gate_status(is_admin_or_owner: MoonBit.Bool,
+                                         page_exists: MoonBit.Bool,
+                                         requested_publish: MoonBit.Bool,
+                                         open_to_every_member: MoonBit.Bool): MoonBit.Int;
+
+export function setup_intent_phase_code(has_machine: MoonBit.Bool,
+                                        daemon_found: MoonBit.Bool,
+                                        has_terminal: MoonBit.Bool,
+                                        terminal_approved: MoonBit.Bool): MoonBit.Int;
+
+export function setup_intent_attach_status(intent_exists: MoonBit.Bool,
+                                           has_pending_terminal: MoonBit.Bool): MoonBit.Int;
+
+export function device_approve_gate_status(session_exists: MoonBit.Bool,
+                                           expired: MoonBit.Bool,
+                                           code_matches: MoonBit.Bool,
+                                           owner_matches: MoonBit.Bool,
+                                           other_user_approved: MoonBit.Bool): MoonBit.Int;
+
+export function device_waiting_request_status(session_exists: MoonBit.Bool,
+                                              expired: MoonBit.Bool,
+                                              code_matches: MoonBit.Bool,
+                                              is_pending: MoonBit.Bool): MoonBit.Int;
+
 export function draft_plan_mention_insert(draft_len: MoonBit.Int,
                                           cursor: MoonBit.Int,
                                           target_len: MoonBit.Int,

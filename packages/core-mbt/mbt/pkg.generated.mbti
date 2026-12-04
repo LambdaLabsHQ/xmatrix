@@ -68,6 +68,10 @@ pub fn cursor_viewport_bucket(Int32, Int32, Int32, Int32) -> Int32
 
 pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn device_approve_gate_status(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn device_waiting_request_status(Bool, Bool, Bool, Bool) -> Int32
+
 pub fn draft_clamp_cursor(Int32, Int32) -> Int32
 
 pub fn draft_normalize_write_target_mode(Bool, Int32) -> Int32
@@ -184,6 +188,8 @@ pub fn page_diff_word_share_meets_half(Int32, Int32) -> Bool
 
 pub fn page_pos_midpoint(Int32, Int32) -> Int32
 
+pub fn page_publish_gate_status(Bool, Bool, Bool, Bool) -> Int32
+
 pub fn personal_space_create_decision(Bool, Int32) -> Int32
 
 pub fn platform_admin_access_allowed(Bool, Bool, Bool, Bool) -> Bool
@@ -262,6 +268,10 @@ pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Int32) -> Scroll
 
 pub fn selection_normalize_span(Int32, Int32, Bool, Int32) -> NormalizedSelectionSpan
 
+pub fn setup_intent_attach_status(Bool, Bool) -> Int32
+
+pub fn setup_intent_phase_code(Bool, Bool, Bool, Bool) -> Int32
+
 pub fn space_agent_run_channel_create_allowed(Bool, Bool) -> Bool
 
 pub fn space_agent_run_channel_move_allowed(Bool, Bool) -> Bool
@@ -295,6 +305,8 @@ pub fn warmup_dispatch_count(Int32, Int32, Int32, Int32) -> Int32
 pub fn working_presence_block_anchor_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn working_presence_derived_verb(Int32, Bool, Bool, Bool) -> Int32
+
+pub fn workspace_launch_target_allowed(Bool) -> Bool
 
 // Errors
 

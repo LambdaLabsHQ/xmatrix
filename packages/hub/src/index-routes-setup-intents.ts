@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import { setupIntentPhase } from "@xmatrix/core-mbt";
 import {
   HUB_ROUTES, parseHarnessInventory, type AgentRegistrationSummary, type SetupIntentHarness, type SetupIntentStatus,
 } from "@xmatrix/protocol";
@@ -92,7 +93,12 @@ export async function setupIntentStatus(env: Env, ownerUserId: string, read: Set
     },
   } : {};
   if (!intent.machineId) {
-    const phase = !terminal ? "waiting" : terminal.approved ? "connecting" : "approval";
+    const phase = setupIntentPhase({
+      hasMachine: false,
+      daemonFound: false,
+      hasTerminal: Boolean(terminal),
+      terminalApproved: Boolean(terminal?.approved),
+    });
     return { ...base, phase, ...shownTerminal, registeredHarnesses: [] };
   }
   const machineId = intent.machineId;
@@ -107,7 +113,12 @@ export async function setupIntentStatus(env: Env, ownerUserId: string, read: Set
   }));
   return {
     ...base,
-    phase: daemon ? "connected" : "connecting",
+    phase: setupIntentPhase({
+      hasMachine: true,
+      daemonFound: Boolean(daemon),
+      hasTerminal: Boolean(terminal),
+      terminalApproved: Boolean(terminal?.approved),
+    }),
     ...shownTerminal,
     ...(daemon ? {
       machine: {

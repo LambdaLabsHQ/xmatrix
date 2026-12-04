@@ -28,9 +28,16 @@ async function historyPage(worker, channelId, params) {
 
 async function postMessages(worker, channelId, count, makeBody) {
   const posted = [];
-  for (let index = 1; index <= count; index += 1) {
-    posted.push((await postChannelMessage(worker, MOCK_TOKEN, channelId, makeBody(index))).message);
+  const batchSize = 16;
+  for (let start = 1; start <= count; start += batchSize) {
+    const end = Math.min(count, start + batchSize - 1);
+    const batch = [];
+    for (let index = start; index <= end; index += 1) {
+      batch.push(postChannelMessage(worker, MOCK_TOKEN, channelId, makeBody(index)).then((res) => res.message));
+    }
+    posted.push(...await Promise.all(batch));
   }
+  posted.sort((left, right) => left.sequence - right.sequence);
   return posted;
 }
 

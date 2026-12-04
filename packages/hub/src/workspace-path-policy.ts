@@ -1,3 +1,5 @@
+import { workspaceLaunchTargetAllowed } from "@xmatrix/core-mbt";
+
 /**
  * Directories xMatrix itself owns on a Machine, recognized by their layout:
  * `~/.xmatrix` (each Run's execution worktree and the managed repository
@@ -8,6 +10,7 @@
  */
 export function isXmatrixOwnedDirectory(canonicalCwd: string): boolean {
   const segments = canonicalCwd.split(/[\\/]+/u).map(segment => segment.toLowerCase());
-  return segments.some((segment, index) =>
+  const owned = segments.some((segment, index) =>
     segment === ".xmatrix" || (segment === ".config" && segments[index + 1] === "xmatrix"));
+  return !workspaceLaunchTargetAllowed(owned);
 }
