@@ -5,10 +5,13 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import {
   workingPresenceActorKey,
   type FaceOf,
@@ -175,6 +178,7 @@ function measureBlockSide(
   indexByBlockId: ReadonlyMap<string, number>,
   minVisibleIdx: number,
   maxVisibleIdx: number,
+  assumeUnloadedAbove = false,
 ): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
   const el = findBlockElement(scrollRoot, blockId);
   if (el) {
@@ -188,6 +192,11 @@ function measureBlockSide(
   if (idx !== undefined && maxVisibleIdx >= 0) {
     if (idx < minVisibleIdx) return { side: "above", bounds: { top: -100, bottom: -50 } };
     if (idx > maxVisibleIdx) return { side: "below", bounds: { top: hostRect.height + 50, bottom: hostRect.height + 100 } };
+  }
+  // When only the recent history window is loaded (`hasOlderMessages`), an existing blockId
+  // absent from `rows` belongs to older history above the viewport.
+  if (idx === undefined && assumeUnloadedAbove && maxVisibleIdx >= 0) {
+    return { side: "above", bounds: { top: -100, bottom: -50 } };
   }
   return { side: "inView" };
 }
@@ -238,14 +247,15 @@ export function useWorkingCursorViewportPartition(
   scrollRoot: HTMLElement | null,
   rows: readonly { id: string; messageId?: string }[],
   records: readonly WorkingPresenceRecord[],
-  options: { excludeUserId?: string } = {},
+  options: { excludeUserId?: string; hasOlderMessages?: boolean } = {},
 ): WorkingCursorViewportPartition {
   const [partition, setPartition] = useState<WorkingCursorViewportPartition>(NO_PARTITION);
   const excludeUserId = options.excludeUserId;
+  const hasOlderMessages = Boolean(options.hasOlderMessages);
   const anchorCacheRef = useRef<Map<string, { blockId: string; x: number }>>(new Map());
   const cachedScrollRootRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (cachedScrollRootRef.current !== scrollRoot) {
       cachedScrollRootRef.current = scrollRoot;
       anchorCacheRef.current.clear();
@@ -279,7 +289,16 @@ export function useWorkingCursorViewportPartition(
         if (!record.blockId) continue;
         if (!seen.has(record.blockId)) {
           seen.add(record.blockId);
-          const measured = measureBlockSide(scrollRoot, hostRect, record.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
+          const assumeUnloadedAbove = hasOlderMessages && record.verb !== "writing";
+          const measured = measureBlockSide(
+            scrollRoot,
+            hostRect,
+            record.blockId,
+            indexByBlockId,
+            minVisibleIdx,
+            maxVisibleIdx,
+            assumeUnloadedAbove,
+          );
           if (measured.bounds) bounds.set(record.blockId, measured.bounds);
         }
         const actorKey = workingPresenceActorKey(record.actor);
@@ -325,7 +344,7 @@ export function useWorkingCursorViewportPartition(
       observer?.disconnect();
       if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
     };
-  }, [scrollRoot, rows, records, excludeUserId]);
+  }, [scrollRoot, rows, records, excludeUserId, hasOlderMessages]);
 
   return partition;
 }

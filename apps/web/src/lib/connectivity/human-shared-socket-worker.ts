@@ -662,10 +662,22 @@ export function installHumanSharedSocketWorker(
       const switched = switchClientFocus(client, nextFocusKey);
       if (!switched) return;
       targetEntry = switched;
-      if (targetEntry.authState !== "authenticated") {
-        client.pendingBeforeAuth.push({ parsed, raw });
-        return;
+    }
+
+    // Queue any non-connect/non-ping client frame while the target pooled connection is
+    // still opening or authenticating (e.g. `user_focus_channel` + `user_watch_channel_live`
+    // sent back-to-back on focus) so watch/cursor frames are never silently dropped.
+    if (targetEntry.authState !== "authenticated") {
+      if (parsed.type === "user_watch_channel_live" && typeof parsed.channelId === "string") {
+        const idx = client.pendingBeforeAuth.findIndex(
+          (item) => item.parsed.type === "user_watch_channel_live" && item.parsed.channelId === parsed.channelId,
+        );
+        if (idx >= 0) client.pendingBeforeAuth.splice(idx, 1);
       }
+      if (client.pendingBeforeAuth.length < 32) {
+        client.pendingBeforeAuth.push({ parsed, raw });
+      }
+      return;
     }
 
     // 4. Request-scoped frames: prefix requestId so all reply frames return only to this client.

@@ -43,7 +43,7 @@ export interface InstanceLiveDelivery {
  * it: the reader sees the gap in `seq` and discards the text it holds.
  */
 export class InstanceLiveOutbox {
-  private readonly gathering = new Map<string, { frames: string[]; bytes: number }>();
+  private readonly gathering = new Map<string, { frames: string[]; bytes: number; cancelWait?: () => void }>();
   private readonly inFlight = new Map<string, Promise<void>>();
   private droppedFull = 0;
 
@@ -60,7 +60,7 @@ export class InstanceLiveOutbox {
     const bytes = utf8ByteLength(encodedFrame) + 1;
     const batch = this.gathering.get(userId);
     if (!batch) {
-      const opened = { frames: [encodedFrame], bytes };
+      const opened: { frames: string[]; bytes: number; cancelWait?: () => void } = { frames: [encodedFrame], bytes };
       this.gathering.set(userId, opened);
       this.keepAlive(this.sendAfterWindow(userId, opened));
       return true;
@@ -74,23 +74,78 @@ export class InstanceLiveOutbox {
     return true;
   }
 
-  private async sendAfterWindow(userId: string, batch: { frames: string[] }): Promise<void> {
-    await new Promise((resolve) => setTimeout(resolve, this.batchMs));
+  /**
+   * Sends an urgent snapshot batch (such as a late-joiner cursor replay on watch grant)
+   * without waiting for the `batchMs` coalescing window, while preserving per-user FIFO order.
+   */
+  flushImmediate(userId: string, encodedFrames: readonly string[]): boolean {
+    if (encodedFrames.length === 0) return false;
+    const existing = this.gathering.get(userId);
+    if (existing) {
+      this.gathering.delete(userId);
+      existing.cancelWait?.();
+    }
+    const frames: string[] = existing ? [...existing.frames] : [];
+    let bytes = existing ? existing.bytes : 0;
+    let accepted = false;
+    for (const encodedFrame of encodedFrames) {
+      const frameBytes = utf8ByteLength(encodedFrame) + 1;
+      if (frames.length >= INSTANCE_LIVE_BATCH_FRAMES || bytes + frameBytes > INSTANCE_LIVE_FRAME_BYTES) {
+        this.droppedFull += 1;
+        break;
+      }
+      frames.push(encodedFrame);
+      bytes += frameBytes;
+      accepted = true;
+    }
+    if (frames.length === 0) return false;
+    this.keepAlive(this.sendBatch(userId, frames));
+    return accepted;
+  }
+
+  private async sendAfterWindow(
+    userId: string,
+    batch: { frames: string[]; cancelWait?: () => void },
+  ): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        batch.cancelWait = undefined;
+        resolve();
+      }, this.batchMs);
+      batch.cancelWait = () => {
+        clearTimeout(timer);
+        batch.cancelWait = undefined;
+        resolve();
+      };
+    });
+    // An urgent flush may have already drained and dispatched this batch.
+    if (this.gathering.get(userId) !== batch) return;
     await this.inFlight.get(userId);
+    if (this.gathering.get(userId) !== batch) return;
     // From here a new frame opens the next batch, which waits for this one.
     this.gathering.delete(userId);
+    await this.sendBatch(userId, batch.frames);
+  }
+
+  private async sendBatch(userId: string, frames: readonly string[]): Promise<void> {
+    const previous = this.inFlight.get(userId);
+    const task = (previous ? previous.catch(() => undefined) : Promise.resolve())
+      .then(() => this.dispatchBatch(userId, frames));
+    this.inFlight.set(userId, task);
+    await task;
+    if (this.inFlight.get(userId) === task) this.inFlight.delete(userId);
+  }
+
+  private async dispatchBatch(userId: string, frames: readonly string[]): Promise<void> {
     if (this.droppedFull > 0) {
       // A full batch means a watcher's cell answers slower than frames arrive.
       console.warn("Live output frames dropped: a watcher's cell is behind", { frames: this.droppedFull });
       this.droppedFull = 0;
     }
-    const sent = this.send(userId, `{"userId":${JSON.stringify(userId)},"frames":[${batch.frames.join(",")}]}`)
+    await this.send(userId, `{"userId":${JSON.stringify(userId)},"frames":[${frames.join(",")}]}`)
       .then(() => undefined, (error: unknown) => {
         console.warn("Live output cross-cell delivery failed", { errorCode: error instanceof Error ? error.name : "unknown" });
       });
-    this.inFlight.set(userId, sent);
-    await sent;
-    if (this.inFlight.get(userId) === sent) this.inFlight.delete(userId);
   }
 }
 

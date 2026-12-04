@@ -172,7 +172,14 @@ export class HumanRuntimeTransport {
     spaceId: string;
     instanceOwnerUserIds: readonly string[];
     canWrite?: boolean;
+    send?: (message: HumanServerMessage) => void;
+    skipLocalReplay?: boolean;
   }) => void;
+  private readonly onFastFocusReplay?: (input: {
+    userId: string;
+    channelId: string;
+    send: (message: HumanServerMessage) => void;
+  }) => boolean;
   /** Each socket's latest focus: what a focus started is shown only while it is still the latest. */
   private readonly focuses = new WeakMap<WebSocket, object>();
   /** Sockets whose persisted hibernation attachment changed on the last frame. */
@@ -200,7 +207,14 @@ export class HumanRuntimeTransport {
       spaceId: string;
       instanceOwnerUserIds: readonly string[];
       canWrite?: boolean;
+      send?: (message: HumanServerMessage) => void;
+      skipLocalReplay?: boolean;
     }) => void;
+    onFastFocusReplay?: (input: {
+      userId: string;
+      channelId: string;
+      send: (message: HumanServerMessage) => void;
+    }) => boolean;
   }) {
     this.backend = backend;
     this.refusedSignInCloseDelayMs = options?.refusedSignInCloseDelayMs ?? REFUSED_SIGN_IN_CLOSE_DELAY_MS;
@@ -211,6 +225,7 @@ export class HumanRuntimeTransport {
     this.onHumanLiveBlockDraft = options?.onHumanLiveBlockDraft;
     this.onHumanDisconnected = options?.onHumanDisconnected;
     this.onFocusLiveWatch = options?.onFocusLiveWatch;
+    this.onFastFocusReplay = options?.onFastFocusReplay;
 
     this.sockets = new RuntimeSocketState(
       "Human",
@@ -515,28 +530,45 @@ export class HumanRuntimeTransport {
         message: "order must be sequence or position",
       });
     }
-    try {
-      const nextFocusedChannelId = message.channelId;
-      if (session.focusedChannelId === nextFocusedChannelId) {
-        this.sockets.sendOutput(ws, await this.backend.focusChannel(session, message));
-        return;
+    const nextFocusedChannelId = message.channelId;
+    const focus = {};
+    this.focuses.set(ws, focus);
+    const sameFocus = session.focusedChannelId === nextFocusedChannelId;
+    const wantsLive = Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft);
+    const sendIfCurrent = (outbound: HumanServerMessage) => {
+      const active = this.sockets.get(ws);
+      if (this.focuses.get(ws) === focus && active && humanSessionAcceptsFrame(active, outbound)) {
+        this.sockets.send(ws, outbound);
       }
-      const output = await this.backend.focusChannel(session, message);
-      session.focusedChannelId = nextFocusedChannelId;
-      this.dirtyAttachments.add(ws);
-      this.sockets.sendOutput(ws, output);
-      const focus = {};
-      this.focuses.set(ws, focus);
-      if (nextFocusedChannelId !== null) {
+    };
+    try {
+      // 0ms fast-path: if this cell already holds an unexpired, non-invalidated local
+      // authorization for `(userId, nextFocusedChannelId)`, replay in-memory cursor
+      // snapshots immediately before awaiting PostgreSQL history.
+      const replayedLocally = nextFocusedChannelId !== null && wantsLive && this.onFastFocusReplay
+        ? this.onFastFocusReplay({ userId: session.user.id, channelId: nextFocusedChannelId, send: sendIfCurrent })
+        : false;
+      // Start agent/watch authorization in parallel with history instead of serially
+      // after it; on same-channel re-focus (e.g. SharedWorker reuse on reload), still
+      // replay when the local fast-path did not already satisfy it.
+      if (nextFocusedChannelId !== null && (!sameFocus || !replayedLocally)) {
         this.showChannelAgents(
           ws,
           focus,
           session.user.id,
           nextFocusedChannelId,
-          Boolean(session.instanceLive || session.workingPresence || session.liveBlockDraft),
+          wantsLive,
+          replayedLocally,
         );
       }
+      const output = await this.backend.focusChannel(session, message);
+      if (!sameFocus) {
+        session.focusedChannelId = nextFocusedChannelId;
+        this.dirtyAttachments.add(ws);
+      }
+      this.sockets.sendOutput(ws, output);
     } catch (error) {
+      if (this.focuses.get(ws) === focus) this.focuses.delete(ws);
       this.sockets.sendFailure(ws, message.requestId, error, "Could not open this Channel");
     }
   }
@@ -629,16 +661,24 @@ export class HumanRuntimeTransport {
    * The Channel just opened on `ws`, its Agents as they are now. A card that
    * arrives once the socket has moved on (another focus, or closed) is dropped.
    */
-  private showChannelAgents(ws: WebSocket, focus: object, userId: string, channelId: string, instanceLive: boolean): void {
+  private showChannelAgents(
+    ws: WebSocket,
+    focus: object,
+    userId: string,
+    channelId: string,
+    instanceLive: boolean,
+    skipLocalReplay = false,
+  ): void {
     if (!this.onChannelFocus) return;
     const current = () => this.focuses.get(ws) === focus && this.sockets.get(ws) !== undefined;
+    const send = (message: HumanServerMessage) => {
+      const session = this.sockets.get(ws);
+      if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
+    };
     void this.onChannelFocus({
       userId,
       channelId,
-      send: (message) => {
-        const session = this.sockets.get(ws);
-        if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
-      },
+      send,
       ...(instanceLive && this.onFocusLiveWatch ? {
         grantLiveWatch: ({ spaceId, instanceOwnerUserIds, canWrite }) => {
           if (current()) {
@@ -648,6 +688,8 @@ export class HumanRuntimeTransport {
               spaceId,
               instanceOwnerUserIds,
               ...(canWrite !== undefined ? { canWrite } : {}),
+              send,
+              ...(skipLocalReplay ? { skipLocalReplay: true } : {}),
             });
           }
         },

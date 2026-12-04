@@ -1551,7 +1551,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     timelineScrollRoot,
     rows,
     effectiveWorkingCursors,
-    { excludeUserId: viewerUserId },
+    { excludeUserId: viewerUserId, hasOlderMessages },
   );
   const recentOffscreenUpdates = useRecentOffscreenUpdates({
     channelId: channel?.id,

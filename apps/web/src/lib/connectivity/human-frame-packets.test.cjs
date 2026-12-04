@@ -37,6 +37,9 @@ test("messages, digests and malformed frames are immediate ordered barriers", (t
   assert.equal(isDeferredHumanFrame({ type: "observable_event" }), true);
   // An Instance's live output comes many times a second: it rides the same short window.
   assert.equal(isDeferredHumanFrame({ type: "instance_live" }), true);
+  // Collaborative cursors and live block drafts flush immediately with zero 16ms deferral.
+  assert.equal(isDeferredHumanFrame({ type: "working_presence" }), false);
+  assert.equal(isDeferredHumanFrame({ type: "channel_live_block_draft" }), false);
   assert.equal(isDeferredHumanFrame({ type: "future_authority_change" }), false);
 });
 
