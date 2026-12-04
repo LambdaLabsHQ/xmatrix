@@ -3,7 +3,10 @@ import {
   collaboratorChatControlPolicy,
   collaboratorFenceStep,
   collaboratorSlotTransition,
+  findTrailingConditionSummonField,
+  hasTrailingHandoffIncomplete,
   markdownParseFenceLine,
+  scanTrailingFieldPrefixWord,
   trimHorizontalWhitespaceEnd,
   trimHorizontalWhitespaceStart,
   type RetiredChatControlKind,
@@ -1253,11 +1256,32 @@ export function diffBirthplaceSummonDelta(
   };
 }
 
-const TRAILING_CONDITION_SUMMON_PREFIX_RE =
-  /(?:^|[\s([{])[@＠](?:repo|pwd|machine|model|effort|harness|fast|param(?:\.[A-Za-z0-9_-]*)?):(?:"(?:[^"]|"")*)?$/u;
-const TRAILING_HANDOFF_INCOMPLETE_RE =
-  /(?:^|[\s([{])[@＠][^\s:]+:[1-9]\d*:handoff:(?:[@＠][^\s]*)?$/u;
-const TRAILING_FIELD_PREFIX_WORD_RE = /^[\t\p{Zs}]+([A-Za-z][A-Za-z0-9_.-]*)$/u;
+const CONDITION_SUMMON_PREFIX_FIELDS: ReadonlySet<string> = new Set([
+  "repo",
+  "pwd",
+  "machine",
+  "model",
+  "effort",
+  "harness",
+  "fast",
+  "param",
+]);
+
+function isConditionSummonPrefixField(field: string): boolean {
+  if (CONDITION_SUMMON_PREFIX_FIELDS.has(field)) return true;
+  if (!field.startsWith("param.")) return false;
+  for (let i = 6; i < field.length; i += 1) {
+    const c = field.charCodeAt(i);
+    const ok =
+      (c >= 0x41 && c <= 0x5a) ||
+      (c >= 0x61 && c <= 0x7a) ||
+      (c >= 0x30 && c <= 0x39) ||
+      c === 0x5f ||
+      c === 0x2d;
+    if (!ok) return false;
+  }
+  return true;
+}
 
 function isLaunchFieldPrefixWord(word: string): boolean {
   const lower = word.toLowerCase();
@@ -1265,6 +1289,12 @@ function isLaunchFieldPrefixWord(word: string): boolean {
     return true;
   }
   return AUTO_LAUNCH_FIELDS.some((key) => key !== "parameters" && key.startsWith(lower));
+}
+
+function hasTrailingIncompleteFieldWord(markdown: string, mentionEnd: number): boolean {
+  if (mentionEnd >= markdown.length) return false;
+  const word = scanTrailingFieldPrefixWord(markdown.slice(mentionEnd));
+  return word !== null && isLaunchFieldPrefixWord(word);
 }
 
 function hasUnclosedOrMalformedCollaboratorFence(markdown: string): boolean {
@@ -1288,8 +1318,9 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
   if (hasUnclosedOrMalformedCollaboratorFence(markdown)) return true;
 
   const trimmedEnd = markdown.trimEnd();
-  if (TRAILING_CONDITION_SUMMON_PREFIX_RE.test(trimmedEnd)) return true;
-  if (TRAILING_HANDOFF_INCOMPLETE_RE.test(trimmedEnd)) {
+  const conditionField = findTrailingConditionSummonField(trimmedEnd);
+  if (conditionField !== null && isConditionSummonPrefixField(conditionField)) return true;
+  if (hasTrailingHandoffIncomplete(trimmedEnd)) {
     const handoffs = parseHandoffInstanceMentions(trimmedEnd);
     const completeAtEnd = handoffs.some((item) => item.end === trimmedEnd.length && !item.error);
     if (!completeAtEnd) return true;
@@ -1297,26 +1328,12 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
 
   const autoMentions = parseAutoLaunchMentions(markdown);
   for (const mention of autoMentions) {
-    if (mention.error) return true;
-    if (mention.end < markdown.length) {
-      const tail = markdown.slice(mention.end);
-      const wordMatch = TRAILING_FIELD_PREFIX_WORD_RE.exec(tail);
-      if (wordMatch && isLaunchFieldPrefixWord(wordMatch[1]!)) {
-        return true;
-      }
-    }
+    if (mention.error || hasTrailingIncompleteFieldWord(markdown, mention.end)) return true;
   }
 
   const handoffMentions = parseHandoffInstanceMentions(markdown);
   for (const handoff of handoffMentions) {
-    if (handoff.error) return true;
-    if (handoff.end < markdown.length) {
-      const tail = markdown.slice(handoff.end);
-      const wordMatch = TRAILING_FIELD_PREFIX_WORD_RE.exec(tail);
-      if (wordMatch && isLaunchFieldPrefixWord(wordMatch[1]!)) {
-        return true;
-      }
-    }
+    if (handoff.error || hasTrailingIncompleteFieldWord(markdown, handoff.end)) return true;
   }
 
   return false;
