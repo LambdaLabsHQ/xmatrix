@@ -33,27 +33,35 @@ for (const mobile of [false, true]) {
     const history = channelHistory(1, "kickoff", () => "Kickoff document paragraph.");
     await openWorkingAgentsSpace(page, space, history, "Kickoff document paragraph.");
 
-    const section = page.getByTestId("channel-collaborator-declaration");
-    await expect(section).toBeVisible();
-    const face = section.locator(".identity-avatar-face");
-    await expect(face).toBeVisible();
-    const alignInfo = await section.evaluate((root) => {
-      const heading = root.querySelector("span");
-      const faceEl = root.querySelector(".identity-avatar-face");
-      return {
-        headingX: heading?.getBoundingClientRect().x ?? 0,
-        faceX: faceEl?.getBoundingClientRect().x ?? 0,
-      };
-    });
-    expect(Math.abs(alignInfo.faceX - alignInfo.headingX)).toBeLessThanOrEqual(1);
+    // Top of the document timeline must NOT render a redundant collaborator declaration block.
+    await expect(page.getByTestId("channel-collaborator-declaration")).toHaveCount(0);
+
+    if (mobile) {
+      const mobileButton = page.getByTestId("mobile-collaborators-button");
+      await expect(mobileButton).toBeVisible();
+      await mobileButton.click();
+      await expect(page.getByRole("dialog", { name: "Collaborators" })).toBeVisible();
+    } else {
+      const detailsButton = page.locator('button[aria-label="Channel details"]:visible').first();
+      if (await detailsButton.isVisible()) {
+        const expanded = await detailsButton.getAttribute("aria-expanded");
+        if (expanded !== "true") {
+          await detailsButton.click();
+        }
+      }
+      await expect(page.getByText("Collaborators", { exact: true }).first()).toBeVisible();
+    }
 
     await page.screenshot({
-      path: testInfo.outputPath(`collaborator-declaration-view-${mobile ? "mobile" : "desktop"}.png`),
+      path: testInfo.outputPath(`collaborator-rail-view-${mobile ? "mobile" : "desktop"}.png`),
     });
 
-    const trigger = page.getByTestId("channel-collaborators-edit-trigger");
+    const trigger = page.getByTestId("channel-collaborators-edit-trigger").first();
+    await expect(trigger).toBeVisible();
     await trigger.click();
 
+    const section = page.getByTestId("channel-collaborator-declaration");
+    await expect(section).toBeVisible();
     const textarea = page.getByTestId("channel-collaborators-textarea");
     await expect(textarea).toBeVisible();
     await expect(textarea).toBeFocused();
@@ -98,7 +106,7 @@ for (const mobile of [false, true]) {
     }
 
     await page.screenshot({
-      path: testInfo.outputPath(`collaborator-declaration-edit-${mobile ? "mobile" : "desktop"}.png`),
+      path: testInfo.outputPath(`collaborator-rail-edit-${mobile ? "mobile" : "desktop"}.png`),
     });
   });
 }

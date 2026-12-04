@@ -97,6 +97,11 @@ export interface ChannelCollaboratorDeclarationProps {
   readonly machines?: readonly CollaboratorMachineInfo[];
   readonly registrations?: readonly AgentRegistrationSummary[];
   readonly compactLayout?: boolean;
+  /** "rail" embeds the buffered declarative editor inside the Collaborators side rail / mobile sheet. */
+  readonly variant?: "document" | "rail";
+  readonly startEditing?: boolean;
+  readonly initialAppendNewLine?: boolean;
+  readonly onEditingDone?: () => void;
 }
 
 /**
@@ -115,6 +120,10 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
   machines,
   registrations,
   compactLayout = false,
+  variant = "document",
+  startEditing = false,
+  initialAppendNewLine = false,
+  onEditingDone,
 }: ChannelCollaboratorDeclarationProps) {
   const liveInstances = channelPresenceInstances(channel.presence);
   const currentFacts = useMemo(
@@ -126,9 +135,12 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     [currentFacts],
   );
 
-  const [editing, setEditing] = useState(false);
-  const [draftText, setDraftText] = useState("");
-  const [cursorPos, setCursorPos] = useState(0);
+  const initialDraft = startEditing
+    ? (initialAppendNewLine && canonicalText.length > 0 ? `${canonicalText}\n` : canonicalText)
+    : "";
+  const [editing, setEditing] = useState(startEditing);
+  const [draftText, setDraftText] = useState(initialDraft);
+  const [cursorPos, setCursorPos] = useState(initialDraft.length);
   const [completionDismissed, setCompletionDismissed] = useState(false);
   const [activeCompletionIndex, setActiveCompletionIndex] = useState(0);
   const [reconciling, setReconciling] = useState(false);
@@ -136,6 +148,16 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
   const [interruptingId, setInterruptingId] = useState<string | null>(null);
   const composingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const initialFocusDoneRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!startEditing || initialFocusDoneRef.current) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    initialFocusDoneRef.current = true;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [startEditing]);
 
   const preview = useMemo(
     () => (editing ? collaboratorDraftPreview(currentFacts, draftText) : null),
@@ -205,6 +227,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
   const cancelEditor = () => {
     setEditing(false);
     setSubmitError(null);
+    onEditingDone?.();
   };
 
   const commitDeclaration = async () => {
@@ -217,6 +240,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     if (!evaluation.dirty) {
       setEditing(false);
       setSubmitError(null);
+      onEditingDone?.();
       return;
     }
     setReconciling(true);
@@ -251,6 +275,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
       }
       setEditing(false);
       setSubmitError(null);
+      onEditingDone?.();
     } catch (error: unknown) {
       setSubmitError(userErrorMessage(error, "That didn't work"));
     } finally {
@@ -325,9 +350,12 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     return null;
   }
 
-  const insetClass = compactLayout
-    ? "px-4"
-    : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
+  const isRail = variant === "rail";
+  const insetClass = isRail
+    ? ""
+    : compactLayout
+      ? "px-4"
+      : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
   // Grow with the declaration; never jump from a fixed 2-row well.
   const rowCount = Math.max(1, draftText.split(/\r?\n/u).length);
 
@@ -335,29 +363,31 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     <section
       aria-label="Collaborators declaration"
       data-testid="channel-collaborator-declaration"
-      className={cn(insetClass, "mb-3")}
+      className={cn(insetClass, !isRail && "mb-3")}
     >
       <div className="text-xs">
-        <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/70">
-          <span className="font-medium">Collaborators</span>
-          {reconciling ? (
-            <span className="inline-flex items-center gap-1 text-muted-foreground">
-              <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
-              Reconciling…
-            </span>
-          ) : !editing && canEdit && currentFacts.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => openEditor({ appendNewLine: true })}
-              title="Add collaborator"
-              aria-label="Add collaborator"
-              data-testid="channel-collaborators-add-trigger"
-              className="inline-flex items-center gap-0.5 text-muted-foreground/75 transition-colors hover:text-foreground"
-            >
-              <Plus className="size-3" aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
+        {!isRail && (
+          <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/70">
+            <span className="font-medium">Collaborators</span>
+            {reconciling ? (
+              <span className="inline-flex items-center gap-1 text-muted-foreground">
+                <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+                Reconciling…
+              </span>
+            ) : !editing && canEdit && currentFacts.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => openEditor({ appendNewLine: true })}
+                title="Add collaborator"
+                aria-label="Add collaborator"
+                data-testid="channel-collaborators-add-trigger"
+                className="inline-flex items-center gap-0.5 text-muted-foreground/75 transition-colors hover:text-foreground"
+              >
+                <Plus className="size-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        )}
 
         {editing ? (
           <div>
@@ -444,6 +474,38 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
                     {summary}
                   </span>
                 ))}
+              </div>
+            )}
+            {isRail && (
+              <div className="mt-1.5 flex items-center justify-end gap-2.5 text-[11px] text-muted-foreground">
+                {reconciling && (
+                  <span className="mr-auto inline-flex items-center gap-1">
+                    <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+                    Reconciling…
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={reconciling}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    cancelEditor();
+                  }}
+                  className="text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={reconciling}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    void commitDeclaration();
+                  }}
+                  className="font-medium text-foreground transition-colors hover:text-primary disabled:opacity-50"
+                >
+                  Apply
+                </button>
               </div>
             )}
             {preview && preview.errors.length > 0 && !(completion && completion.candidates.length > 0) && (
