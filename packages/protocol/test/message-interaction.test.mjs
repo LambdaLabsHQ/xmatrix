@@ -11,16 +11,41 @@ for (const { rule, body, matches } of vectors) {
   test(`${rule}: ${body}`, () => assert.deepEqual(matchInteractionGrammar(rule, body), matches));
 }
 
-test("whole-message control, lifecycle and launch plans are disjoint", () => {
+test("imperative control commands are retired in parseMessageInteraction while launches and collaborators remain declarative", () => {
   const control = parseMessageInteraction("@codex /model test-model");
-  assert.equal(control.controls.length, 1);
+  assert.equal(control.refused, "retired_control_syntax");
+  assert.equal(control.retiredControl, "model");
+  assert.deepEqual(control.controls, []);
   assert.deepEqual(control.launches, []);
+  const effort = parseMessageInteraction("@codex:1 /effort high");
+  assert.equal(effort.refused, "retired_control_syntax");
+  assert.equal(effort.retiredControl, "effort");
+  const goal = parseMessageInteraction("@codex:1 /goal ship it");
+  assert.equal(goal.refused, "retired_control_syntax");
+  assert.equal(goal.retiredControl, "goal");
   const handoff = parseMessageInteraction("@codex:3:handoff:@auto", ["codex", "auto"]);
-  assert.equal(handoff.handoff.length, 1);
+  assert.equal(handoff.refused, "retired_control_syntax");
+  assert.equal(handoff.retiredControl, "handoff");
   assert.deepEqual(handoff.launches, []);
   assert.deepEqual(handoff.mentions, []);
+  const reborn = parseMessageInteraction("@codex:3:reborn");
+  assert.equal(reborn.refused, "retired_control_syntax");
+  assert.equal(reborn.retiredControl, "reborn");
   assert.equal(parseMessageInteraction("@codex:new").refused, "retired_launch_syntax");
-  assert.equal(parseMessageInteraction("/stop all").stop.all, true);
+  const stopped = parseMessageInteraction("/stop all");
+  assert.equal(stopped.refused, "retired_control_syntax");
+  assert.equal(stopped.retiredControl, "stop");
+
+  const collabOnly = parseMessageInteraction("```collaborators\n@claude:1(machine:Mac, model:opus, goal:\"修 bug\")\n```");
+  assert.equal(collabOnly.refused, undefined);
+  assert.equal(collabOnly.collaborators.wholeMessage, true);
+  assert.equal(collabOnly.collaborators.facts.length, 1);
+  assert.equal(collabOnly.collaborators.facts[0].model, "opus");
+  assert.equal(collabOnly.collaborators.facts[0].goal, "修 bug");
+
+  const mixed = parseMessageInteraction("请按下面协作：\n```collaborators\n@claude(model:opus)\n```");
+  assert.equal(mixed.collaborators.wholeMessage, false);
+  assert.equal(mixed.collaborators.facts.length, 1);
 });
 
 test("examples, escaped addresses and Markdown literals cannot execute controls", () => {
@@ -244,7 +269,8 @@ test("handoff mentions parse trailing and condition-first launch parameters clea
   assert.equal(hasOperationalAgentInvocation(condFirst), true);
 
   const plan = parseMessageInteraction(condFirst, ["claude"]);
-  assert.equal(plan.handoff.length, 1);
+  assert.equal(plan.refused, "retired_control_syntax");
+  assert.equal(plan.retiredControl, "handoff");
   assert.deepEqual(plan.launches, []);
   assert.deepEqual(plan.mentions, []);
 

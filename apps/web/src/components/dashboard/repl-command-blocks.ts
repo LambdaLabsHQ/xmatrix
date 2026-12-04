@@ -1,13 +1,16 @@
 import {
   parseAgentControlInvocations,
+  parseAgentGoalInvocations,
+  parseAgentInterruptInvocation,
   parseAgentStopInvocation,
   parseHandoffInstanceMentions,
   parseRebornInstanceMentions,
+  type AgentGoalAction,
 } from "@xmatrix/protocol";
 
-export type ReplCommandKind = "model" | "effort" | "goal" | "handoff" | "reborn" | "stop";
+export type ReplCommandKind = "model" | "effort" | "goal" | "handoff" | "reborn" | "stop" | "interrupt";
 
-export type GoalSubcommand = "set" | "replace" | "resume" | "pause" | "status" | "clear";
+export type GoalSubcommand = AgentGoalAction;
 
 export type ReplCommandStatement = Readonly<{
   kind: ReplCommandKind;
@@ -17,36 +20,22 @@ export type ReplCommandStatement = Readonly<{
   goalAction?: GoalSubcommand;
 }>;
 
-const GOAL_LINE_RE =
-  /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]*:[1-9]\d*)\s+\/goal(?:\s+(replace|resume|pause|status|clear)(?:\s+(.*))?|\s+(.+))?$/iu;
-
 export function parseGoalCommandStatement(line: string): ReplCommandStatement | undefined {
-  const trimmed = line.trim();
-  const match = GOAL_LINE_RE.exec(trimmed);
-  if (!match) return undefined;
-  const target = match[1]!;
-  const keyword = match[2]?.toLowerCase() as Exclude<GoalSubcommand, "set"> | undefined;
-  const afterKeyword = match[3]?.trim();
-  const freeform = match[4]?.trim();
-
-  if (keyword === "resume" || keyword === "pause" || keyword === "status" || keyword === "clear") {
-    if (afterKeyword) return undefined;
-    return { kind: "goal", target, goalAction: keyword, text: trimmed };
-  }
-  if (keyword === "replace") {
-    if (!afterKeyword) return undefined;
-    return { kind: "goal", target, goalAction: "replace", value: afterKeyword, text: trimmed };
-  }
-  if (freeform) {
-    return { kind: "goal", target, goalAction: "set", value: freeform, text: trimmed };
-  }
-  return { kind: "goal", target, goalAction: "status", text: trimmed };
+  const [goal] = parseAgentGoalInvocations(line.trim());
+  if (!goal) return undefined;
+  return {
+    kind: "goal",
+    target: goal.target,
+    goalAction: goal.action,
+    ...(goal.value ? { value: goal.value } : {}),
+    text: goal.text,
+  };
 }
 
 /**
- * Parses visible text-as-code REPL command statements (`/model`, `/effort`,
- * `/goal`, `:handoff:@...`, `:reborn`, `:stop`) when every non-empty line in
- * `body` is an operational command statement rather than mixed prose.
+ * Parses historical visible REPL command statements (`/model`, `/effort`,
+ * `/goal`, `:handoff:@...`, `:reborn`, `:stop`, `:interrupt`) when every
+ * non-empty line in `body` is a statement rather than mixed prose.
  */
 export function parseReplCommandStatements(body: string): ReplCommandStatement[] {
   const trimmed = body.trim();
@@ -68,6 +57,15 @@ export function parseReplCommandStatements(body: string): ReplCommandStatement[]
       kind: "stop",
       target: stop.all ? "all" : stop.target,
       text: stop.text,
+    }];
+  }
+
+  const interrupt = parseAgentInterruptInvocation(trimmed);
+  if (interrupt && interrupt.text === trimmed) {
+    return [{
+      kind: "interrupt",
+      target: interrupt.all ? "all" : interrupt.target,
+      text: interrupt.text,
     }];
   }
 
@@ -99,13 +97,17 @@ export function parseReplCommandStatements(body: string): ReplCommandStatement[]
     }));
   }
 
-  const goals: ReplCommandStatement[] = [];
-  for (const line of lines) {
-    const parsed = parseGoalCommandStatement(line);
-    if (!parsed) return [];
-    goals.push(parsed);
+  const goals = parseAgentGoalInvocations(trimmed);
+  if (goals.length === lines.length) {
+    return goals.map((goal) => ({
+      kind: "goal",
+      target: goal.target,
+      goalAction: goal.action,
+      ...(goal.value ? { value: goal.value } : {}),
+      text: goal.text,
+    }));
   }
-  return goals;
+  return [];
 }
 
 export function isReplCommandBlock(body: string): boolean {

@@ -443,6 +443,48 @@ test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace su
       modifiedSummonTexts: [],
     },
   );
+
+  // 5) Compact parenthesized birthplace supports in-place updates, clearing attributes to null, goal:, and restore.
+  assert.equal(
+    rewriteBirthplaceSummonExpression('请 @antigravity(machine:Mac, model:opus, effort:high, goal:"旧目标") 检查', {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "update", model: "sonnet", effort: null, goal: "新目标" },
+    }),
+    "请 @antigravity(machine:Mac, model:sonnet, goal:新目标) 检查",
+  );
+  assert.equal(
+    rewriteBirthplaceSummonExpression("请 @antigravity(effort:high) 检查", {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "update", effort: null },
+    }),
+    "请 @antigravity 检查",
+  );
+  assert.equal(
+    rewriteBirthplaceSummonExpression("@machine:Laptop effort:low 检查", {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "update", agent: "codex", goal: "查构建" },
+    }),
+    "@machine:Laptop effort:low harness:codex goal:查构建 检查",
+  );
+  assert.equal(
+    rewriteBirthplaceSummonExpression("`~~@antigravity(model:opus)~~`", {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "restore" },
+    }),
+    "@antigravity(model:opus)",
+  );
+  const cleared = diffBirthplaceSummonDelta(
+    '请 @antigravity(model:opus, effort:high, goal:"修 bug") 检查',
+    "请 @antigravity(model:opus) 检查",
+    [{ ...born[0], goal: "修 bug" }],
+  );
+  assert.deepEqual(cleared.actions, [
+    { kind: "reconfigure", target: "antigravity:6", ordinal: 6, instanceId: "ch:6", effort: null, goal: null },
+  ]);
 });
 
 test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression stay O(n) on adversarial inputs", () => {

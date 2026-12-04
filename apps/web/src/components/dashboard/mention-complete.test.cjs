@@ -134,13 +134,14 @@ test("same-name Agent members collapse without retired launch targets", () => {
   assert.equal(targets.launchTargetsRequest, undefined);
 });
 
-test("same-name Instances are addressed by their Channel slot for reply, reborn and commands", () => {
+test("same-name Instances are addressed by their Channel slot for reply and commands without retired suffixes", () => {
   const channel = decodeChannelSnapshot({ id: "channel", spaceId: "space", mode: "open", memberPresence: Object.fromEntries(
     [2, 3].map((slot) => [`channel:${slot}`, registeredMember(`channel:${slot}`, "codex",
       { machineId: `machine-${slot}`, instance: { capabilities: ["goal"] } })])) });
   const references = resolveEnd("@codex:3", channel);
   assert.ok(references.candidates.some(candidate => candidate.mention === "codex:3"));
-  assert.ok(references.candidates.some(candidate => candidate.mention === "codex:3:reborn"));
+  assert.equal(references.candidates.some(candidate => candidate.mention === "codex:3:reborn"), false);
+  assert.equal(references.candidates.some(candidate => candidate.mention === "codex:3:handoff"), false);
   assert.equal(references.candidates.some(candidate => candidate.mention === "codex:2"), false);
   const commands = resolveEnd("@codex:3 /", channel);
   assert.equal(commands.stage, "agent-command");
@@ -295,14 +296,14 @@ test("segmented completion uses channel-local instance labels for live reference
   assert.deepEqual(completeEnd("@cod", root.candidates[0]), { value: "@codex:2 ", cursor: 9 });
   assert.deepEqual(mentionsOf(resolveEnd("@", channel, null, [], null, {}, "none")), ["codex"]);
   assert.equal(references.stage, "agent-reference");
-  assert.deepEqual(mentionsOf(references), ["codex:2", "codex:2:reborn", "codex:2:handoff", "codex:1", "codex:1:reborn", "codex:1:handoff"]);
+  assert.deepEqual(mentionsOf(references), ["codex:2", "codex:1"]);
 });
 
-test("agent reference stage keeps offline instances without offering a bare mention", () => {
+test("agent reference stage keeps offline instances without offering a bare mention or retired control suffixes", () => {
   const channel = liveInstanceChannel("codex", "offline");
   assert.deepEqual(mentionsOf(resolveEnd("@", channel)), ["codex"]);
   const agents = [{ id: "agent:codex", name: "codex", kind: "agent", status: "offline" }];
-  assert.deepEqual(mentionsOf(resolveAtEnd("@codex:", channel, agents)), ["codex:1", "codex:1:reborn", "codex:1:handoff"]);
+  assert.deepEqual(mentionsOf(resolveAtEnd("@codex:", channel, agents)), ["codex:1"]);
 });
 
 function instancePresenceEntry(ordinal, label, status, rest) {
@@ -880,7 +881,7 @@ test("a pending thread draft offers no parent instances, instance commands, or c
   const channel = threadDraftParentChannel();
 
   // Same Channel, same presence: only the scope differs.
-  assert.deepEqual(mentionsOf(resolveEnd("@codex:", channel)), ["codex:1", "codex:1:reborn", "codex:1:handoff"]);
+  assert.deepEqual(mentionsOf(resolveEnd("@codex:", channel)), ["codex:1"]);
   assert.deepEqual(mentionsOf(resolveEnd("@codex:", channel, null, [], null, {}, "none")), []);
 
   const inChannelCmds = resolveEnd("@codex:1 /", channel);

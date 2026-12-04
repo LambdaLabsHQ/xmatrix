@@ -66,7 +66,7 @@ function selectionText(value: unknown): value is string {
 export function isOperationalInvocationSpan(body: string, start: number, end: number,
   ranges: readonly NonOperationalMentionRange[] = nonOperationalMentionRanges(body)): boolean {
   return (start === 0 || /[\s([{]/u.test(body[start - 1]!)) &&
-    (end === body.length || /[\s\]}).,!?;，。！？；]/u.test(body[end]!)) &&
+    (end === body.length || /[\s\]})(.!?;,，。！？；]/u.test(body[end]!)) &&
     isOperationalMentionStart(start, ranges);
 }
 

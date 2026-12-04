@@ -58,15 +58,22 @@ test("a registered Agent launches, authorizes and is heard end to end", async ()
     // then a registration successor resumes on the same Instance.
     const predecessorStop = daemon.inbox.waitFor(message => message.type === "machine_stop_agent"
       && message.runId === command.runId, "registered reborn predecessor stop");
-    const rebornPosted = await worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/messages`, {
+    const rebornRequestId = randomUUID();
+    const rebornPosted = await worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/collaborators/reconcile`, {
       method: "POST", headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ body: `@eevee:${ordinal}:reborn continue after restart` }),
+      body: JSON.stringify({
+        action: { kind: "reborn", target: `eevee:${ordinal}`, instanceId: command.instanceId },
+        requestId: rebornRequestId,
+      }),
     });
     assert.equal(rebornPosted.status, 200, await rebornPosted.clone().text());
-    const rebornMessageId = (await rebornPosted.clone().json()).message.messageId;
+    const summonMessage = await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
+      message => typeof message.body === "string" && message.body.includes("please check the build"),
+      "birthplace summon message");
+    const rebornMessageId = summonMessage.messageId;
     const stop = await predecessorStop;
     // The reborn is visible as soon as it is accepted: it waits on the stop,
-    // bound to the exact mention, before any successor Run exists.
+    // bound to the exact target, before any successor Run exists.
     const rebornStatus = async () => (await (await worker.fetch(
       `/api/channels/${encodeURIComponent(channel.id)}/agent-launches/query`, { method: "POST",
         headers: { ...auth, "content-type": "application/json" },
@@ -74,7 +81,7 @@ test("a registered Agent launches, authorizes and is heard end to end", async ()
     const accepted = await rebornStatus();
     assert.equal(accepted.length, 1, JSON.stringify(accepted));
     assert.equal(accepted[0].kind, "reborn");
-    assert.equal(accepted[0].sourceMention, `@eevee:${ordinal}:reborn`);
+    assert.equal(accepted[0].sourceMention, `@eevee:${ordinal}`);
     assert.equal(accepted[0].reborn.state, "waiting");
     assert.equal(accepted[0].activity, undefined);
     assert.equal(stop.agentId, command.instanceId, "a registered predecessor is stopped as its Instance");
