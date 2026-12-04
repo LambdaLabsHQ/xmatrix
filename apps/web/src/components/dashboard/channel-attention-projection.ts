@@ -86,9 +86,30 @@ export interface BlockCursorAssignment {
 }
 
 function isRenderableHostBlock(row: TimelineItem): boolean {
-  if (row.autoFold || row.recalledAt) return false;
+  if (row.recalledAt) return false;
   if (timelineItemActivity(row)?.kind === "work") return false;
   return Boolean(row.messageId || row.id);
+}
+
+function registerRowAliases(row: TimelineItem, hostKey: string, aliasToHostBlock: Map<string, string>): void {
+  aliasToHostBlock.set(hostKey, hostKey);
+  if (row.id !== hostKey) aliasToHostBlock.set(row.id, hostKey);
+  if (row.messageId && row.messageId !== hostKey) aliasToHostBlock.set(row.messageId, hostKey);
+  const registerChild = (child: TimelineItem) => {
+    if (child.messageId) aliasToHostBlock.set(child.messageId, hostKey);
+    if (child.id) aliasToHostBlock.set(child.id, hostKey);
+    for (const receipt of child.connectorResults ?? []) {
+      if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
+      if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
+    }
+  };
+  for (const child of row.folded ?? []) registerChild(child);
+  for (const child of row.autoFold?.items ?? []) registerChild(child);
+  for (const call of row.connectorCalls ?? []) registerChild(call);
+  for (const receipt of row.connectorResults ?? []) {
+    if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
+    if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
+  }
 }
 
 function rowBlockKey(row: TimelineItem): string {
@@ -124,7 +145,8 @@ function resolveAgentDisplay(
 
 interface TimelineHostIndex {
   readonly hostBlockIds: ReadonlySet<string>;
-  readonly workRowToHostBlock: ReadonlyMap<string, string>;
+  readonly aliasToHostBlock: ReadonlyMap<string, string>;
+  readonly knownNonHostIds: ReadonlySet<string>;
   readonly lastHostBlockId?: string;
   readonly persistedWorkStartedAtByInstance: ReadonlyMap<string, string>;
   readonly persistedWorkByInstance: ReadonlyMap<string, PersistedLiveWorkMeta>;
@@ -132,7 +154,8 @@ interface TimelineHostIndex {
 
 function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   const hostBlockIds = new Set<string>();
-  const workRowToHostBlock = new Map<string, string>();
+  const aliasToHostBlock = new Map<string, string>();
+  const knownNonHostIds = new Set<string>();
   const persistedWorkStartedAtByInstance = new Map<string, string>();
   const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>();
   let lastHostBlockId: string | undefined;
@@ -141,37 +164,41 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
     if (isRenderableHostBlock(row)) {
       const key = rowBlockKey(row);
       hostBlockIds.add(key);
-      if (row.id !== key) hostBlockIds.add(row.id);
+      registerRowAliases(row, key, aliasToHostBlock);
       lastHostBlockId = key;
       continue;
     }
+    const key = rowBlockKey(row);
+    knownNonHostIds.add(key);
+    if (row.id !== key) knownNonHostIds.add(row.id);
     const activity = row.recalledAt ? undefined : timelineItemActivity(row);
-    if (activity?.kind === "work") {
-      if (activity.inProgress && row.senderInstanceId) {
-        if (activity.startedAt) persistedWorkStartedAtByInstance.set(row.senderInstanceId, activity.startedAt);
-        persistedWorkByInstance.set(row.senderInstanceId, {
-          activity,
-          ...(row.messageId ? { messageId: row.messageId } : {}),
-        });
-      }
-      if (lastHostBlockId) {
-        const key = rowBlockKey(row);
-        workRowToHostBlock.set(key, lastHostBlockId);
-        if (row.id !== key) workRowToHostBlock.set(row.id, lastHostBlockId);
-      }
+    if (activity?.kind === "work" && activity.inProgress && row.senderInstanceId) {
+      if (activity.startedAt) persistedWorkStartedAtByInstance.set(row.senderInstanceId, activity.startedAt);
+      persistedWorkByInstance.set(row.senderInstanceId, {
+        activity,
+        ...(row.messageId ? { messageId: row.messageId } : {}),
+      });
+    }
+    if (lastHostBlockId) {
+      aliasToHostBlock.set(key, lastHostBlockId);
+      if (row.id !== key) aliasToHostBlock.set(row.id, lastHostBlockId);
     }
   }
-  // If a work row appeared before any host block, map it to the last host block once known.
+  // If a work/recalled row appeared before any host block, map it to the last host block once known.
   if (lastHostBlockId) {
-    for (const row of rows) {
-      const activity = row.recalledAt ? undefined : timelineItemActivity(row);
-      if (activity?.kind !== "work") continue;
-      const key = rowBlockKey(row);
-      if (!workRowToHostBlock.has(key)) workRowToHostBlock.set(key, lastHostBlockId);
+    for (const id of knownNonHostIds) {
+      if (!aliasToHostBlock.has(id)) aliasToHostBlock.set(id, lastHostBlockId);
     }
   }
 
-  return { hostBlockIds, workRowToHostBlock, lastHostBlockId, persistedWorkStartedAtByInstance, persistedWorkByInstance };
+  return {
+    hostBlockIds,
+    aliasToHostBlock,
+    knownNonHostIds,
+    lastHostBlockId,
+    persistedWorkStartedAtByInstance,
+    persistedWorkByInstance,
+  };
 }
 
 /**
@@ -185,6 +212,7 @@ export function projectChannelAttention(params: {
   readonly cursorDirectory: CursorDirectoryLike;
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly viewerUserId?: string | null;
+  readonly hasOlderMessages?: boolean;
 }): ChannelAttentionProjection {
   const {
     foldedRows,
@@ -193,6 +221,7 @@ export function projectChannelAttention(params: {
     cursorDirectory,
     workingCursorColors,
     viewerUserId,
+    hasOlderMessages = false,
   } = params;
 
   const index = indexTimelineHosts(foldedRows);
@@ -218,7 +247,14 @@ export function projectChannelAttention(params: {
     (records) => {
       for (const record of records) {
         if (record.actor.kind === "user") {
-          effectiveWorkingCursors.push(record);
+          const resolvedUserBlockId = record.blockId
+            ? (index.aliasToHostBlock.get(record.blockId) ?? record.blockId)
+            : undefined;
+          effectiveWorkingCursors.push(
+            resolvedUserBlockId && resolvedUserBlockId !== record.blockId
+              ? { ...record, blockId: resolvedUserBlockId }
+              : record,
+          );
           continue;
         }
         const instanceId = record.actor.id;
@@ -227,15 +263,27 @@ export function projectChannelAttention(params: {
 
         const active = isActiveWorkingPresenceVerb(record.verb);
         const rawBlockId = record.blockId;
-        const resolvedBlockId = rawBlockId
-          ? (index.hostBlockIds.has(rawBlockId)
-            ? rawBlockId
-            : (index.workRowToHostBlock.get(rawBlockId) ?? rawBlockId))
-          : (active ? index.lastHostBlockId : undefined);
+        let resolvedBlockId: string | undefined;
+        if (rawBlockId) {
+          resolvedBlockId = index.aliasToHostBlock.get(rawBlockId);
+          if (!resolvedBlockId) {
+            if (hasOlderMessages && !index.knownNonHostIds.has(rawBlockId)) {
+              // Unloaded older history block: preserve rawBlockId so offscreen viewport
+              // partitioning surfaces it at the top edge until older history is loaded.
+              resolvedBlockId = rawBlockId;
+            } else if (active) {
+              // All history is loaded (or rawBlockId was a hidden/recalled row): keep active
+              // cursors anchored to a visible host block instead of disappearing.
+              resolvedBlockId = index.lastHostBlockId;
+            }
+          }
+        } else if (active) {
+          resolvedBlockId = index.lastHostBlockId;
+        }
 
         const effectiveRecord: WorkingPresenceRecord =
-          resolvedBlockId && resolvedBlockId !== record.blockId
-            ? { ...record, blockId: resolvedBlockId }
+          resolvedBlockId !== record.blockId
+            ? (resolvedBlockId ? { ...record, blockId: resolvedBlockId } : { ...record, blockId: undefined })
             : record;
         if (effectiveRecord.blockId) {
           effectiveWorkingCursors.push(effectiveRecord);
@@ -277,8 +325,8 @@ export function projectChannelAttention(params: {
           const list = agentCursorsByBlock.get(resolvedBlockId);
           if (list) list.push(placed);
           else agentCursorsByBlock.set(resolvedBlockId, [placed]);
-        } else if (!rawBlockId && active && !index.lastHostBlockId) {
-          // Brand-new empty channel with no content blocks yet: render in the single tail slot.
+        } else if (active && !index.lastHostBlockId && (!rawBlockId || !hasOlderMessages || index.knownNonHostIds.has(rawBlockId))) {
+          // Brand-new empty channel (or only non-host rows): render in the single tail slot.
           tailAgentCursors.push(placed);
         }
       }

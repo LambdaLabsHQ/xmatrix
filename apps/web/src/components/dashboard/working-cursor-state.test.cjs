@@ -119,6 +119,24 @@ test("partitionWorkingCursorsByViewport counts distinct off-viewport blocks abov
   assert.equal(byBlock.get("b-top-1")?.length, 2);
 });
 
+test("partitionWorkingCursorsByViewport prefers exact rendered cursor bounds so tall blocks stay offscreen until the cursor enters view", () => {
+  const records = [
+    { actor: { kind: "agent", id: "a-tail" }, blockId: "b-tall-bottom", verb: "thinking", since: 1 },
+  ];
+  // Block top is already inside viewport [0, 600], but the cursor at the bottom of the block is still below 600.
+  const blockBounds = new Map([["b-tall-bottom", { top: 480, bottom: 760 }]]);
+  const actorBoundsBelow = new Map([["agent:a-tail", { top: 720, bottom: 744 }]]);
+  const whileCursorBelow = partitionWorkingCursorsByViewport(records, blockBounds, 0, 600, actorBoundsBelow);
+  assert.deepEqual(whileCursorBelow.belowBlockIds, ["b-tall-bottom"]);
+  assert.equal(whileCursorBelow.inView.length, 0);
+
+  // Once scrolled further down so the cursor itself enters [0, 600], the offscreen pill hands off to the in-document cursor.
+  const actorBoundsInView = new Map([["agent:a-tail", { top: 560, bottom: 584 }]]);
+  const whenCursorVisible = partitionWorkingCursorsByViewport(records, blockBounds, 0, 600, actorBoundsInView);
+  assert.deepEqual(whenCursorVisible.belowBlockIds, []);
+  assert.equal(whenCursorVisible.inView.length, 1);
+});
+
 test("single-stream working cursor store applies authoritative working_presence deltas, enforces 1-per-actor, and clears on focus/idle/clear", () => {
   const store = createWorkingCursorStore({ now: () => 10_000 });
   store.focus("channel-1");

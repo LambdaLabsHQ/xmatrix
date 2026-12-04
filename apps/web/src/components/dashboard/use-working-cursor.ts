@@ -142,6 +142,21 @@ function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement
   return el && scrollRoot.contains(el) ? el : null;
 }
 
+function findCursorElement(
+  scrollRoot: HTMLElement,
+  blockId: string,
+  actorKey: string,
+): { readonly blockEl: HTMLElement | null; readonly caretEl: HTMLElement | null } {
+  const escapedActor = escapeCssAttr(actorKey);
+  const blockEl = findBlockElement(scrollRoot, blockId);
+  const caretEl = blockEl?.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`)
+    ?? scrollRoot.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`);
+  return {
+    blockEl,
+    caretEl: caretEl && scrollRoot.contains(caretEl) ? caretEl : null,
+  };
+}
+
 /**
  * Measures the horizontal offset (px) of an actor's in-document cursor flag relative to the
  * document column's content left edge so off-viewport edge pills align with the exact X
@@ -152,12 +167,8 @@ function measureBlockCursorAnchorX(
   blockId: string,
   actorKey: string,
 ): number | undefined {
-  const escapedActor = escapeCssAttr(actorKey);
-  const blockEl = findBlockElement(scrollRoot, blockId);
-  const caretEl = blockEl
-    ? blockEl.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`)
-    : scrollRoot.querySelector<HTMLElement>(`[data-cursor-actor-key="${escapedActor}"]`);
-  if (!caretEl || !scrollRoot.contains(caretEl)) return undefined;
+  const { blockEl, caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
+  if (!caretEl) return undefined;
   const hostRow = blockEl?.querySelector<HTMLElement>(":scope > .app-message-row")
     ?? caretEl.closest<HTMLElement>(".app-message-row")
     ?? blockEl;
@@ -169,6 +180,19 @@ function measureBlockCursorAnchorX(
   const paddingLeft = Number.parseFloat(getComputedStyle(hostRow).paddingLeft || "0") || 0;
   const contentLeft = rowRect.left + paddingLeft;
   return Math.max(0, Math.round(flagRect.left - contentLeft));
+}
+
+function measureActorCursorBounds(
+  scrollRoot: HTMLElement,
+  hostRect: DOMRect,
+  blockId: string,
+  actorKey: string,
+): BlockVerticalBounds | undefined {
+  const { caretEl } = findCursorElement(scrollRoot, blockId, actorKey);
+  if (!caretEl) return undefined;
+  const rect = caretEl.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return undefined;
+  return { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
 }
 
 function measureBlockSide(
@@ -281,6 +305,7 @@ export function useWorkingCursorViewportPartition(
       rafId = null;
       const hostRect = scrollRoot.getBoundingClientRect();
       const bounds = new Map<string, BlockVerticalBounds>();
+      const actorBounds = new Map<string, BlockVerticalBounds>();
       const seen = new Set<string>();
       const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
       const anchorXByActor = new Map<string, number>();
@@ -302,6 +327,8 @@ export function useWorkingCursorViewportPartition(
           if (measured.bounds) bounds.set(record.blockId, measured.bounds);
         }
         const actorKey = workingPresenceActorKey(record.actor);
+        const exactCursorBounds = measureActorCursorBounds(scrollRoot, hostRect, record.blockId, actorKey);
+        if (exactCursorBounds) actorBounds.set(actorKey, exactCursorBounds);
         const measuredX = measureBlockCursorAnchorX(scrollRoot, record.blockId, actorKey);
         if (measuredX !== undefined) {
           anchorCacheRef.current.set(actorKey, { blockId: record.blockId, x: measuredX });
@@ -317,7 +344,7 @@ export function useWorkingCursorViewportPartition(
         }
       }
 
-      const base = partitionWorkingCursorsByViewport(relevant, bounds, 0, hostRect.height);
+      const base = partitionWorkingCursorsByViewport(relevant, bounds, 0, hostRect.height, actorBounds);
       const next: WorkingCursorViewportPartition = { ...base, anchorXByActor };
       if (AUTO_FOLLOW_WORKING_CURSOR) {
         const firstOffscreen = next.aboveBlockIds[0] ?? next.belowBlockIds[0];

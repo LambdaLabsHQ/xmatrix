@@ -172,3 +172,105 @@ test("Empty channel with unanchored active Agent renders in the single tail atte
   assert.equal(assignment.primaryWorkingCursor?.showCaret, false);
   assert.equal(assignment.primaryWorkingCursor?.verbText, "");
 });
+
+test("Folded children (githubSlip, autoFold PrLifecycleFoldRow, connectorCalls, connectorResults) and recalled rows keep active cursors placed on their rendered host block", () => {
+  const slipChildOld = makeRow("gh-commit-1", { senderKind: "app", author: "GitHub" });
+  const slipChildNew = makeRow("gh-branch-2", { senderKind: "app", author: "GitHub" });
+  const githubSlipRow = {
+    ...slipChildNew,
+    id: "pull:message:gh-commit-1",
+    folded: [slipChildOld, slipChildNew],
+    githubSlip: [{ kind: "workflow_run", item: slipChildNew }],
+  };
+  const prItem1 = makeRow("pr-ev-1", { senderKind: "app", author: "GitHub" });
+  const prItem2 = makeRow("pr-ev-2", { senderKind: "app", author: "GitHub" });
+  const autoFoldRow = {
+    ...prItem2,
+    id: "fold-pr:owner/repo#42",
+    folded: [prItem1, prItem2],
+    autoFold: {
+      kind: "pr_lifecycle",
+      id: "fold-pr:owner/repo#42",
+      collapsed: true,
+      needsAttention: false,
+      reviewState: "settled",
+      pendingReview: false,
+      ref: { repository: "owner/repo", number: 42, url: "https://github.com/owner/repo/pull/42" },
+      status: "merged",
+      statusLabel: "已合并",
+      latestItem: prItem2,
+      items: [prItem1, prItem2],
+    },
+  };
+  const call1 = makeRow("call-1");
+  const receipt2 = makeRow("receipt-2", { senderKind: "app", author: "Linear" });
+  const call2 = makeRow("call-2", { connectorResults: [receipt2] });
+  const connectorCallsRow = {
+    ...call1,
+    id: "connector-calls:message:call-1",
+    folded: [call1, call2],
+    connectorCalls: [call1, call2],
+  };
+  const recalledRow = makeRow("recalled-1", { recalledAt: "2026-12-03T20:05:00.000Z" });
+  const rows = [githubSlipRow, autoFoldRow, connectorCallsRow, recalledRow];
+
+  const projected = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-slip", name: "antigravity:4" }, blockId: "gh-commit-1", verb: "thinking", since: 1_000 },
+      { actor: { kind: "agent", id: "inst-fold", name: "claude:1" }, blockId: "pr-ev-1", verb: "tool", object: "Bash", since: 2_000 },
+      { actor: { kind: "agent", id: "inst-call", name: "codex:1" }, blockId: "receipt-2", verb: "thinking", since: 3_000 },
+      { actor: { kind: "agent", id: "inst-rec", name: "cursor:1" }, blockId: "recalled-1", verb: "thinking", since: 4_000 },
+    ],
+    onlineInstances: [
+      makeOnlineInstance("inst-slip", "antigravity:4"),
+      makeOnlineInstance("inst-fold", "claude:1"),
+      makeOnlineInstance("inst-call", "codex:1"),
+      makeOnlineInstance("inst-rec", "cursor:1"),
+    ],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  // 1. Earlier folded item inside githubSlip maps to the rendered githubSlip row's canonical key.
+  assert.equal(countAgentPlacements(projected, "inst-slip"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("gh-branch-2")?.some((p) => p.instanceId === "inst-slip"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-slip")?.blockId, "gh-branch-2");
+
+  // 2. Folded PR lifecycle item maps to the rendered PrLifecycleFoldRow.
+  assert.equal(countAgentPlacements(projected, "inst-fold"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("pr-ev-2")?.some((p) => p.instanceId === "inst-fold"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-fold")?.blockId, "pr-ev-2");
+
+  // 3. Nested connector receipt inside ConnectorCallsFoldRow maps to the fold row.
+  assert.equal(countAgentPlacements(projected, "inst-call"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("call-1")?.some((p) => p.instanceId === "inst-call"), true);
+
+  // 4. Recalled row remaps to the preceding renderable host block (call-1) instead of vanishing.
+  assert.equal(countAgentPlacements(projected, "inst-rec"), 1);
+  assert.equal(projected.agentCursorsByBlock.get("call-1")?.some((p) => p.instanceId === "inst-rec"), true);
+});
+
+test("Missing blockId falls back to latest host block when all history is loaded, but stays raw when older history is unloaded", () => {
+  const rows = [makeRow("msg-latest")];
+  const cursor = { actor: { kind: "agent", id: "inst-1", name: "antigravity:4" }, blockId: "older-or-filtered", verb: "thinking", since: 1_000 };
+  const projectWithOlderFlag = (hasOlderMessages) => projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [cursor],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:4")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    hasOlderMessages,
+  });
+
+  const allLoaded = projectWithOlderFlag(false);
+  assert.equal(countAgentPlacements(allLoaded, "inst-1"), 1);
+  assert.equal(allLoaded.agentCursorsByBlock.get("msg-latest")?.length, 1);
+  assert.equal(allLoaded.effectiveWorkingCursors[0]?.blockId, "msg-latest");
+
+  const hasOlder = projectWithOlderFlag(true);
+  assert.equal(countAgentPlacements(hasOlder, "inst-1"), 0);
+  assert.equal(hasOlder.effectiveWorkingCursors[0]?.blockId, "older-or-filtered");
+});

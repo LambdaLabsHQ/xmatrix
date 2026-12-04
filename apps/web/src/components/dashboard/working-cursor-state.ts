@@ -617,14 +617,16 @@ export interface BlockVerticalBounds {
 }
 
 /**
- * Splits active records into above / in-view / below buckets using each target block's
- * vertical bounds inside the scroll container, counting distinct blocks at each edge.
+ * Splits active records into above / in-view / below buckets using each actor's exact
+ * rendered cursor bounds when mounted (falling back to its target block's vertical bounds
+ * inside the scroll container), counting distinct blocks at each edge.
  */
 export function partitionWorkingCursorsByViewport(
   records: readonly WorkingPresenceRecord[],
   blockBounds: ReadonlyMap<string, BlockVerticalBounds>,
   viewportTop: number,
   viewportBottom: number,
+  actorBounds?: ReadonlyMap<string, BlockVerticalBounds>,
 ): WorkingCursorViewportPartition {
   const above: WorkingPresenceRecord[] = [];
   const inView: WorkingPresenceRecord[] = [];
@@ -635,12 +637,15 @@ export function partitionWorkingCursorsByViewport(
 
   for (const record of records) {
     if (!isActiveWorkingPresenceVerb(record.verb)) continue;
-    const bounds = record.blockId ? blockBounds.get(record.blockId) : undefined;
-    if (!bounds) {
+    const actorKey = workingPresenceActorKey(record.actor);
+    const exactBounds = actorBounds?.get(actorKey);
+    const rowBounds = record.blockId ? blockBounds.get(record.blockId) : undefined;
+    const effectiveBounds = exactBounds ?? rowBounds;
+    if (!effectiveBounds) {
       inView.push(record);
       continue;
     }
-    const bucket = cursorViewportBucket(bounds.top, bounds.bottom, viewportTop, viewportBottom);
+    const bucket = cursorViewportBucket(effectiveBounds.top, effectiveBounds.bottom, viewportTop, viewportBottom);
     if (bucket === "above") {
       above.push(record);
       if (record.blockId) aboveBlocks.add(record.blockId);
@@ -649,7 +654,10 @@ export function partitionWorkingCursorsByViewport(
       if (record.blockId) belowBlocks.add(record.blockId);
     } else {
       inView.push(record);
-      if (bucket === "in_view_top_clipped" && record.blockId) {
+      const blockBucket = rowBounds
+        ? cursorViewportBucket(rowBounds.top, rowBounds.bottom, viewportTop, viewportBottom)
+        : bucket;
+      if (blockBucket === "in_view_top_clipped" && record.blockId) {
         topClippedBlocks.add(record.blockId);
       }
     }

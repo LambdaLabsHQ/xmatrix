@@ -369,11 +369,17 @@ test("NornRequestCard renders Agent-held evaluating state with live AI cursor an
   assert.match(evaluatingHtml, /--app-ask-ink:#2563eb/u);
   assert.doesNotMatch(evaluatingHtml, /--app-ask-rail/u);
   assert.match(evaluatingHtml, /data-testid="norn-card-live-cursors"/u);
+  assert.match(evaluatingHtml, /data-cursor-actor-key="agent:ch-1:2"/u);
   assert.match(evaluatingHtml, /正在对照代码/u);
   assert.match(evaluatingHtml, /data-testid="norn-agent-evaluating-options"/u);
 
   const settledHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
     request: baseRequest, channelId: "ch-1", token: "tok", userId: "u1",
+    liveCursors: [{ actorKind: "agent", actorId: "ch-1:2", color: "#2563eb", label: "claude:2", verbText: "思考中", live: true }],
+    renderAttachedCursors: (remaining) => React.createElement("div", {
+      "data-testid": "settled-attached-cursors",
+      "data-count": String(remaining.length),
+    }),
     outcome: "@claude:2 answered: A",
     resolution: {
       status: "answered", actorKind: "agent", actorLabel: "@claude:2", actorId: "ch-1:2",
@@ -382,6 +388,7 @@ test("NornRequestCard renders Agent-held evaluating state with live AI cursor an
     onJumpToMessage: () => undefined,
   }));
   assert.match(settledHtml, /data-ask-card="settled"/u);
+  assert.match(settledHtml, /data-testid="settled-attached-cursors" data-count="1"/u);
   assert.match(settledHtml, /data-redex-option="chosen"/u);
   assert.match(settledHtml, /data-actor-kind="agent"/u);
   assert.match(settledHtml, /claude:2 \(AI\)/u);

@@ -7,6 +7,7 @@ import {
   NORN_DELEGATED_NOTE,
   parseNornRequestCardMetadata,
   WEB_PROXY_ROUTES,
+  type FaceOf,
   type NornRequestCardMetadata,
   type NornRequestFormQuestion,
   type NornRequestOption,
@@ -64,6 +65,9 @@ export interface NornCardLiveCursor {
   readonly color: string;
   readonly label: string;
   readonly verbText?: string;
+  readonly face?: FaceOf;
+  readonly liveInstanceId?: string;
+  readonly persistedWorkStartedAt?: string;
   readonly live: boolean;
   readonly onClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 }
@@ -162,6 +166,7 @@ export function NornRequestCard({
   outcome,
   resolution,
   liveCursors,
+  renderAttachedCursors,
   token,
   userId,
   render = (text) => text,
@@ -178,6 +183,8 @@ export function NornRequestCard({
   resolution?: NornRequestResolution;
   /** Active/parked collaborative cursors anchored to this card block. */
   liveCursors?: readonly NornCardLiveCursor[];
+  /** Renders any cursors not already displayed inside the open card header (e.g. settled or parked cursors). */
+  renderAttachedCursors?: (cursors: readonly NornCardLiveCursor[]) => ReactNode;
   token?: string | null;
   userId: string;
   /** When set (e.g. inline web-page popover card), renders read-only with one button to answer in the side panel. */
@@ -392,6 +399,10 @@ export function NornRequestCard({
   const activeCursors = !isSettled && liveCursors?.length
     ? liveCursors.filter((cursor) => cursor.live)
     : [];
+  const headerCursorKeys = new Set(activeCursors.map((cursor) => `${cursor.actorKind}:${cursor.actorId}`));
+  const footerCursors = (liveCursors ?? []).filter(
+    (cursor) => !headerCursorKeys.has(`${cursor.actorKind}:${cursor.actorId}`),
+  );
   const primaryActiveCursor = activeCursors[0];
   const visualState: AskCardVisualState = isSettled
     ? "settled"
@@ -403,20 +414,25 @@ export function NornRequestCard({
 
   const liveCursorSlot = !isSettled && activeCursors.length > 0 ? (
     <div className="flex flex-wrap items-center justify-end gap-1.5" data-testid="norn-card-live-cursors">
-      {activeCursors.map((cursor) => (
-        <button
-          key={`${cursor.actorKind}:${cursor.actorId}`}
-          type="button"
-          onClick={cursor.onClick}
-          className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold text-white shadow-none transition-opacity hover:opacity-90"
-          style={{ backgroundColor: cursor.color }}
-          title={cursor.verbText ? `${cursor.label} · ${cursor.verbText}` : cursor.label}
-        >
-          <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-white/90" aria-hidden="true" />
-          <span className="truncate">{cursor.label}</span>
-          {cursor.verbText ? <span className="truncate font-medium text-white/85">· {cursor.verbText}</span> : null}
-        </button>
-      ))}
+      {activeCursors.map((cursor) => {
+        const actorKey = `${cursor.actorKind}:${cursor.actorId}`;
+        return (
+          <button
+            key={actorKey}
+            type="button"
+            data-cursor-actor-key={actorKey}
+            data-working-cursor-flag="true"
+            onClick={cursor.onClick}
+            className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold text-white shadow-none transition-opacity hover:opacity-90"
+            style={{ backgroundColor: cursor.color }}
+            title={cursor.verbText ? `${cursor.label} · ${cursor.verbText}` : cursor.label}
+          >
+            <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-white/90" aria-hidden="true" />
+            <span className="truncate">{cursor.label}</span>
+            {cursor.verbText ? <span className="truncate font-medium text-white/85">· {cursor.verbText}</span> : null}
+          </button>
+        );
+      })}
     </div>
   ) : null;
 
@@ -496,7 +512,7 @@ export function NornRequestCard({
     />
   );
 
-  return (
+  const cardNode = (
     <AskCard
       who={request.asker ?? "A program"}
       kind={request.about ?? undefined}
@@ -940,6 +956,14 @@ export function NornRequestCard({
         </>
       )}
     </AskCard>
+  );
+
+  if (footerCursors.length === 0 || !renderAttachedCursors) return cardNode;
+  return (
+    <>
+      {cardNode}
+      {renderAttachedCursors(footerCursors)}
+    </>
   );
 }
 
