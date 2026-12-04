@@ -220,6 +220,7 @@ struct AgentSessionIoHandles {
     registered_author: Arc<Mutex<Option<RegisteredAuthor>>>,
     channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
     live_output: Arc<Mutex<LiveOutputLink>>,
+    live_output_notify: Arc<Notify>,
 }
 
 struct HandshakeFailure {
@@ -630,6 +631,7 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
             if let AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms } = server_msg
             {
                 note_live_output_wanted(&ctx.live_output, ctx.generation_id, channel_id, for_ms);
+                ctx.live_output_notify.notify_waiters();
                 continue;
             }
             if let AgentInstanceServerMessage::ChannelMessageUpdated {

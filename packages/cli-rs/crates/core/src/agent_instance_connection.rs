@@ -680,6 +680,7 @@ pub struct AgentInstanceConnectionClient {
     /// The channel messages this process handed to its runtime, across reconnects.
     channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
     live_output: Arc<Mutex<LiveOutputLink>>,
+    live_output_notify: Arc<Notify>,
 }
 
 impl AgentInstanceConnectionClient {
@@ -741,6 +742,7 @@ impl AgentInstanceConnectionClient {
             last_channel_acks: Arc::new(Mutex::new(HashMap::new())),
             channel_deliveries: Arc::default(),
             live_output: Arc::default(),
+            live_output_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -986,6 +988,7 @@ impl AgentInstanceConnectionClient {
             registered_author: self.registered_author.clone(),
             channel_deliveries: self.channel_deliveries.clone(),
             live_output: self.live_output.clone(),
+            live_output_notify: self.live_output_notify.clone(),
         }
     }
 
@@ -1755,6 +1758,12 @@ impl AgentInstanceConnectionClient {
             link.on_generation(generation)
                 .wanted(channel_id, std::time::Instant::now())
         })
+    }
+
+    /// Signaled immediately when the Hub announces `live_output_wanted`, so a
+    /// working runtime wakes at once instead of waiting for `UNWATCHED_POLL`.
+    pub fn live_output_wanted_notify(&self) -> Arc<Notify> {
+        self.live_output_notify.clone()
     }
 
     /// Write one live output frame, numbered after the last one written on
