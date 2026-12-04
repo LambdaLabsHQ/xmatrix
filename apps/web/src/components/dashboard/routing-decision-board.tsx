@@ -63,7 +63,7 @@ function RoutingRow({ row, rank }: { row: RoutingChoiceRow; rank?: number }) {
     `${row.activeRuns} active instances · machine total: ${row.machineActiveRuns ?? "unknown"}`,
   ].filter(Boolean).join(" · ");
   const excluded = Boolean(row.excluded?.length);
-  return <li className="app-routing-row grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2 gap-y-[1px] items-start p-2 rounded-[10px] data-[selected]:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)] data-[selected]:shadow-[inset_3px_0_0_var(--invocation-color)] data-[excluded]:text-muted-foreground"
+  return <li className="app-routing-row grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2 gap-y-[1px] items-start p-2 rounded-[10px] data-[selected]:bg-[color-mix(in_oklab,var(--invocation-color)_10%,transparent)] data-[excluded]:text-muted-foreground"
     data-selected={row.selected || undefined}
     data-excluded={excluded ? "true" : undefined} title={routingChoiceIdentity(row)}>
     <span className="app-routing-rank row-span-3 pt-[1px] text-[11px] tabular-nums text-muted-foreground">{rank ?? ""}</span>

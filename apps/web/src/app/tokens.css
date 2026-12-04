@@ -124,12 +124,8 @@
   --m-plan-pip-empty: oklch(0.4 0.03 60 / 0.4);
   --m-plan-stub: oklch(0.981 0.004 85);
 
-  /* Notice block: a flat neutral surface with an inset rail in the tone's ink.
-     A rail rather than a wash because the wash is what the sweep kills, and a
-     `::before` rail would lose — every bordered card's pseudo elements are
-     already spent on the liquid-glass fill and caustics. */
-  --m-notice-bg: oklch(0 0 0 / 0.05);
-  --m-notice-rail: 3px;
+  /* Notice block: flat tinted paper slip, no shadow or left highlight rail. */
+  --m-notice-bg: oklch(0 0 0 / 0.045);
 
   /* reading island */
   --m-island-bg: oklch(0.976 0.005 85);
