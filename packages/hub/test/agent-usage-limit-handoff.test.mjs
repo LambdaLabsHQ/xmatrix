@@ -245,15 +245,10 @@ test("account billing refusals flag billingRefusal on the hold; scoped payment r
 });
 
 test("a signed-out turn failure records turnSignedOutAt via recordSignedOutTurn", async () => {
-  const { PostgresAgentInstancePort } = await import("../src/runtime-transport/postgres-agent-instance-port.ts");
   let recorded = 0;
   const { session } = harness();
-  const port = new PostgresAgentInstancePort({
-    atomicInstanceConnect: true,
-    history: { async join() {}, async leave() {}, async replay() {}, async history() {} },
-    messages: { async append() { return { sequence: 7 }; }, async acknowledge() { return {}; } },
-    runtime: { async getRun() { return {}; }, async transition() { return {}; }, async holdUsageLimit() { return undefined; } },
-    signals: { async publish() {} },
+  const { port } = recordingAgentInstancePort({
+    respond: () => ({ sequence: 7 }),
     recordSignedOutTurn: async () => { recorded += 1; },
   });
   await port.execute(session, { ...limited, reason: "harness_signed_out", detail: "Antigravity is signed out" });
