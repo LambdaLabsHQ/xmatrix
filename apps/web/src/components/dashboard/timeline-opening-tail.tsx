@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -82,10 +82,19 @@ export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void
 }
 
 /** Where one row's host sits: in the tail, then in the virtual list's item. */
-export const TimelineRowSlot = memo(function TimelineRowSlot({ host, ...attributes }: { host: HTMLElement } & HTMLAttributes<HTMLDivElement>) {
+export const TimelineRowSlot = memo(function TimelineRowSlot({
+  host,
+  onRelease,
+  ...attributes
+}: { host: HTMLElement; onRelease?: () => void } & HTMLAttributes<HTMLDivElement>) {
+  const onReleaseRef = useRef(onRelease);
+  onReleaseRef.current = onRelease;
   const adopt = useCallback((slot: HTMLDivElement | null) => {
     if (!slot) return;
     adoptTimelineRowHost(slot, host);
+  }, [host]);
+  useEffect(() => () => {
+    onReleaseRef.current?.();
   }, [host]);
   return <div ref={adopt} {...attributes} />;
 });

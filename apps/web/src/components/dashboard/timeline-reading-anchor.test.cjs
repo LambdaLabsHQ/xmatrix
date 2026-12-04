@@ -85,6 +85,7 @@ function timeline({ userAgent = DESKTOP } = {}) {
       bottom: rootTop + contentTop + 100 - root.scrollTop,
     }),
   };
+  let querySelectorAllCount = 0;
   const row = { id: "message:reader", lastElementChild: content, children: [], hasAttribute: () => false };
   const { root, listeners } = listenedRoot({
     scrollTop: 0,
@@ -92,7 +93,10 @@ function timeline({ userAgent = DESKTOP } = {}) {
     ownerDocument: { getElementById: (id) => id === row.id ? row : null },
     contains: (element) => element === row,
     getBoundingClientRect: () => ({ top: rootTop, bottom: rootTop + 600 }),
-    querySelectorAll: () => [row],
+    querySelectorAll: () => {
+      querySelectorAllCount += 1;
+      return [row];
+    },
   });
   const exports = {};
   vm.runInNewContext(compiled, {
@@ -124,12 +128,13 @@ function timeline({ userAgent = DESKTOP } = {}) {
     resize() { for (const observer of observers) if (observer.connected) observer.callback(); },
     scrollDrift() { contentTop += 1; listeners.get("scroll")?.(); },
     /** Someone else scrolls the timeline: the reader, or the virtualizer. */
-    scrollBy(delta, { input = false, emit = true } = {}) {
-      if (input) listeners.get("wheel")?.({ type: "wheel" });
+    scrollBy(delta, { input = false, emit = true, deltaY } = {}) {
+      if (input) listeners.get("wheel")?.(deltaY === undefined ? { type: "wheel" } : { type: "wheel", deltaY });
       root.scrollTop += delta;
       flushInput();
       if (emit) listeners.get("scroll")?.();
     },
+    querySelectorAllCount: () => querySelectorAllCount,
     /** A row above grows; the next resize puts the reader's row back. */
     growAbove(delta) { contentTop += delta; },
     shiftRootTop(delta) { rootTop += delta; },
@@ -523,4 +528,76 @@ test("continuous reading mode settles cleanly when virtualizer atomically flushe
   view.resize();
   assert.equal(view.scrollTop(), -360);
   assert.equal(view.textTop(), 100);
+});
+
+test("desktop continuous reading mode defers upward-scroll compensation to virtualizer and skips per-frame DOM scans", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(1000);
+  view.anchor.setReadingMode(true);
+  const initialScans = view.querySelectorAllCount();
+
+  // Active upward wheel scrolling: tall unmeasured rows mount above the viewport.
+  // Stabilizer must not write scrollTop ahead of Virtuoso (preventing double-compensation)
+  // and must not re-scan querySelectorAll on every wheel/scroll frame.
+  for (let step = 1; step <= 6; step += 1) {
+    view.advance(step * 16);
+    view.scrollBy(-60, { input: true, deltaY: -60 });
+    // Unmeasured tall row grows above viewport before Virtuoso calls scrollBy.
+    view.growAbove(420);
+    view.resize();
+    // Virtuoso compensates the row itself with positive scrollBy; must not flip scrollingUp off.
+    view.scrollBy(420, { input: false });
+    view.resize();
+  }
+  assert.equal(view.querySelectorAllCount(), initialScans);
+  // Net scrollTop should reflect only the 6 wheel steps (-360) + 6 Virtuoso compensations (+2520), never double-compensated (+5040).
+  assert.equal(view.scrollTop(), 1000 - 6 * 60 + 6 * 420);
+
+  // Once scrolling settles past USER_SCROLL_TAIL_MS, stabilizer recaptures once and resumes compensating idle growth.
+  view.advance(6 * 16 + 250);
+  assert.equal(view.querySelectorAllCount(), initialScans + 1);
+  const settledTextTop = view.textTop();
+  view.growAbove(90);
+  view.resize();
+  assert.equal(view.textTop(), settledTextTop);
+});
+
+test("desktop prepend anchor defers to virtualizer during active upward wheel scrolling after initial prepend lands", () => {
+  const view = timeline({ userAgent: DESKTOP });
+  view.compensate(500);
+  view.start();
+  // Initial prepend shifts layout above and lands cleanly.
+  view.growAbove(1200);
+  view.resize();
+  assert.equal(view.scrollTop(), 1700);
+
+  // Reader keeps wheeling up while Virtuoso measures unmeasured rows above.
+  view.advance(16);
+  view.scrollBy(-120, { input: true, deltaY: -120 });
+  const beforeRowGrowth = view.scrollTop();
+  view.growAbove(580);
+  view.resize();
+  // Anchor must not write scrollTop ahead of Virtuoso during active upward wheeling.
+  assert.equal(view.scrollTop(), beforeRowGrowth);
+  // Virtuoso applies its single compensation cleanly with zero double-jump.
+  view.scrollBy(580, { input: false });
+  view.resize();
+  assert.equal(view.scrollTop(), beforeRowGrowth + 580);
+});
+
+test("prepend anchor never mistakes Virtuoso prepend scrollBy for downward reader input when header height changes", () => {
+  for (const marginBeforeInput of [false, true]) {
+    const view = timeline({ userAgent: DESKTOP });
+    view.start();
+    // Reader wheels up at the top boundary right as the last history page prepends:
+    // Virtuoso shifts scrollTop +12260 while the older-history loader shrinks -32px (net layout +12228).
+    if (marginBeforeInput) view.growAbove(12_228);
+    view.scrollBy(0, { input: true, deltaY: -420, emit: false });
+    if (!marginBeforeInput) view.growAbove(12_228);
+    view.scrollBy(12_260, { input: false });
+    view.resize();
+    // Anchor corrects only the 32px header shrink (12228), never double-jumping to ~24488.
+    assert.equal(view.scrollTop(), 12_228, `marginBeforeInput=${marginBeforeInput}`);
+    assert.equal(view.textTop(), 100, `marginBeforeInput=${marginBeforeInput}`);
+  }
 });
