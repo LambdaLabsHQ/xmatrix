@@ -141,7 +141,15 @@ test("an Agent continues after a PR progress reply and stops only when it choose
 
     const requested = daemon.inbox.waitFor(message => message.type === "machine_stop_agent" &&
       message.runId === spawn.runId, "Agent-authored self-stop");
-    await postChannelMessage(worker, runToken, channelId, `@${spawn.agentName}:${ordinal}:stop work complete`);
+    const stopRes = await worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/collaborators/reconcile`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${runToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        action: { kind: "stop", target: `${spawn.agentName}:${ordinal}`, instanceId, reason: "work complete" },
+        requestId: crypto.randomUUID(),
+      }),
+    });
+    assert.equal(stopRes.status, 200, await stopRes.clone().text());
     const stop = await requested;
     assert.equal(stop.instanceId, spawn.instanceId);
     assert.equal(stop.executionKey, spawn.executionKey);

@@ -239,12 +239,15 @@ test("a historical instance reborn mention reuses its durable session key after 
     sendSpawnResult(daemon, first, { ok: true, pid: 4241 });
     await sleep(300);
 
-    const reborn = await worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/messages`, {
+    const reborn = await worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/collaborators/reconcile`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ body: "@codex-reborn-route:1:reborn continue after restart" }),
+      body: JSON.stringify({
+        action: { kind: "reborn", target: "codex-reborn-route:1", instanceId: first.instanceId },
+        requestId: randomUUID(),
+      }),
     });
-    assert.equal(reborn.status, 200);
+    assert.equal(reborn.status, 200, await reborn.clone().text());
     const predecessorStop = await daemon.inbox.waitFor(
       (message) => message.type === "machine_stop_agent" && message.runId === first.runId,
       "reborn predecessor stop",

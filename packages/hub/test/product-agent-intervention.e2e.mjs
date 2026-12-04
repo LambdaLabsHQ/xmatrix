@@ -8,7 +8,6 @@ import {
   assert,
   json,
   makeInbox,
-  postChannelMessage,
   randomUUID,
   sleep,
   test,
@@ -129,27 +128,31 @@ test("a non-owner channel member's /kill all stops every live instance in that c
       (message) => message.type === "machine_stop_agent",
       "member machine stop",
     );
-    // The append fences Hub activity immediately, while physical stops await
-    // the independently authenticated results from both machine owners.
-    const posting = postChannelMessage(worker, memberToken, channel.id, "/kill all")
-      .then(result => ({ result }), error => ({ error }));
-    const stops = await Promise.all([ownerStopPromise, memberStopPromise]);
-    const killAll = await waitForChannelHistoryMessage(
-      worker, memberToken, channel.id,
-      (message) => message.body === "/kill all",
-      "kill-all command",
-    );
     const memberHeaders = { Authorization: `Bearer ${memberToken}`, "content-type": "application/json" };
+    // Empty collaborator declaration declaratively stops every live instance in the channel.
+    const reconcileRequestId = crypto.randomUUID();
+    const reconcilePromise = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/collaborators/reconcile`, {
+      method: "POST",
+      headers: memberHeaders,
+      body: JSON.stringify({ declaration: "", requestId: reconcileRequestId }),
+    });
+    const stops = await Promise.all([ownerStopPromise, memberStopPromise]);
+    const stopSourceIds = [
+      `collaborators-reconcile:${reconcileRequestId}:stop:1`,
+      `collaborators-reconcile:${reconcileRequestId}:stop:2`,
+    ];
     const stopReceipts = async () => {
       const page = await json(await worker.fetch(
         `/api/channels/${encodeURIComponent(channel.id)}/agent-launches/query`,
-        { method: "POST", headers: memberHeaders, body: JSON.stringify({ sourceMessageIds: [killAll.messageId] }) },
+        { method: "POST", headers: memberHeaders, body: JSON.stringify({ sourceMessageIds: stopSourceIds }) },
       ));
       return page.stops ?? [];
     };
+    const reconcileResp = await reconcilePromise;
+    assert.equal(reconcileResp.status, 200, await reconcileResp.clone().text());
     const accepted = await stopReceipts();
     assert.equal(accepted.length, 2, JSON.stringify(accepted));
-    assert.ok(accepted.every((stop) => stop.phase === "accepted" && stop.sourceMessageId === killAll.messageId));
+    assert.ok(accepted.every((stop) => stop.phase === "accepted"));
     for (const [daemon, stop] of [[ownerDaemon, stops[0]], [memberDaemon, stops[1]]]) {
       const response = await worker.fetch("/api/daemon/control-result", {
         method: "POST",
@@ -170,8 +173,6 @@ test("a non-owner channel member's /kill all stops every live instance in that c
       });
       assert.equal(response.status, 200, await response.text());
     }
-    const posted = await posting;
-    if (posted.error) throw posted.error;
     const deadline = Date.now() + 15_000;
     let confirmed = [];
     while (Date.now() < deadline) {

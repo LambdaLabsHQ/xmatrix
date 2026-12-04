@@ -747,10 +747,17 @@ export function createChannelCollaboratorReconcilePort(input: {
 
     async stop({ target, ordinal, instanceId, reason }) {
       try {
+        const birthplace = await runtimeRepository(env).findInstanceBirthplace({
+          requestId: `collab-stop-birthplace:${requestId}:${ordinal}`.slice(0, 200),
+          channelId,
+          ...(instanceId ? { instanceId } : {}),
+          ordinal,
+        }).catch(() => null);
+        const stopSourceMessageId = birthplace?.sourceMessageId ?? `${sourceMessageId}:stop:${ordinal}`.slice(0, 200);
         const intervention = createProductAgentInterventionAuthorityPort({
           env,
           actorUserId,
-          sourceMessageId: `${sourceMessageId}:stop:${ordinal}`.slice(0, 200),
+          sourceMessageId: stopSourceMessageId,
         });
         const liveTargets = await intervention.listKillTargets(channelId);
         const normalized = target.toLowerCase();
@@ -844,20 +851,28 @@ export function createChannelCollaboratorReconcilePort(input: {
 
     async reborn({ target, ordinal, instanceId }) {
       try {
-        const resolvedId = instanceId?.trim() || (ordinal !== undefined ? `${channelId}:${ordinal}` : "");
-        if (!resolvedId) {
-          return { kind: "spawn", target, status: "error", detail: `Could not resolve instance id for @${target}` };
-        }
+        const rebornSourceMessageId = `${sourceMessageId}:reborn:${ordinal ?? instanceId ?? target}`.slice(0, 200);
         const mentionPort = createProductAgentMentionAuthorityPort({
           env,
           actorUserId,
-          sourceMessageId: `${sourceMessageId}:reborn:${ordinal ?? resolvedId}`.slice(0, 200),
+          sourceMessageId: rebornSourceMessageId,
         });
+        let resolvedId = instanceId?.trim() || "";
+        if (!resolvedId && ordinal !== undefined) {
+          const agentName = target.replace(/:[1-9]\d*$/u, "");
+          const lookedUp = agentName
+            ? await mentionPort.getRebornTarget({ channelId, agentName, channelInstanceId: ordinal }).catch(() => null)
+            : null;
+          resolvedId = lookedUp?.instanceId || `${channelId}:${ordinal}`;
+        }
+        if (!resolvedId) {
+          return { kind: "spawn", target, status: "error", detail: `Could not resolve instance id for @${target}` };
+        }
         await mentionPort.prepareRegisteredReborn({
           channelId,
           sourceInstanceId: resolvedId,
-          sourceMessageId: `${sourceMessageId}:reborn:${ordinal ?? resolvedId}`.slice(0, 200),
-          sourceMention: "",
+          sourceMessageId: rebornSourceMessageId,
+          sourceMention: target ? `@${target}` : "",
           prompt: "",
         });
         return {
