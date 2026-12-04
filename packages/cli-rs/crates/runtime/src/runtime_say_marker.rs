@@ -173,10 +173,7 @@ impl SayParser {
             if !held.is_empty() && !STATUS_CLOSE.starts_with(held.as_str()) && buf.len() < 1_024 {
                 buf.push_str(&held);
             }
-            let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !collapsed.is_empty() {
-                events.push(SayEvent::Status(collapsed));
-            }
+            push_status_event(&mut events, &buf);
             self.code = Code::None;
             self.past_line_start = false;
             self.indent = 0;
@@ -188,19 +185,7 @@ impl SayParser {
     /// was never closed. The state returned is ready for the next text.
     pub(crate) fn finish(self) -> (Self, Vec<SayEvent>) {
         let (parser, mut events) = self.advance("", true);
-        match parser.active {
-            Some(ActiveMarker::Say | ActiveMarker::Doc) => events.push(SayEvent::ReplyUnclosed),
-            Some(ActiveMarker::InvalidDoc { header, reason }) => {
-                events.push(SayEvent::InvalidMarker { header, reason });
-            }
-            Some(ActiveMarker::Status(buf)) => {
-                let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !collapsed.is_empty() {
-                    events.push(SayEvent::Status(collapsed));
-                }
-            }
-            None => {}
-        }
+        finish_active_marker(parser.active, false, &mut events);
         (Self::default(), events)
     }
 
@@ -246,21 +231,7 @@ impl SayParser {
                     at += len;
                 }
                 Scan::Close(len) => {
-                    match self.active.take() {
-                        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
-                            events.push(SayEvent::ReplyClosed);
-                        }
-                        Some(ActiveMarker::Status(buf)) => {
-                            let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
-                            if !collapsed.is_empty() {
-                                events.push(SayEvent::Status(collapsed));
-                            }
-                        }
-                        Some(ActiveMarker::InvalidDoc { header, reason }) => {
-                            events.push(SayEvent::InvalidMarker { header, reason });
-                        }
-                        None => {}
-                    }
+                    finish_active_marker(self.active.take(), true, &mut events);
                     at += len;
                 }
             }
@@ -379,6 +350,30 @@ impl Code {
             }
             code => code,
         }
+    }
+}
+
+fn push_status_event(events: &mut Vec<SayEvent>, buf: &str) {
+    let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !collapsed.is_empty() {
+        events.push(SayEvent::Status(collapsed));
+    }
+}
+
+fn finish_active_marker(active: Option<ActiveMarker>, closed: bool, events: &mut Vec<SayEvent>) {
+    match active {
+        Some(ActiveMarker::Say | ActiveMarker::Doc) => {
+            events.push(if closed {
+                SayEvent::ReplyClosed
+            } else {
+                SayEvent::ReplyUnclosed
+            });
+        }
+        Some(ActiveMarker::Status(buf)) => push_status_event(events, &buf),
+        Some(ActiveMarker::InvalidDoc { header, reason }) => {
+            events.push(SayEvent::InvalidMarker { header, reason });
+        }
+        None => {}
     }
 }
 
