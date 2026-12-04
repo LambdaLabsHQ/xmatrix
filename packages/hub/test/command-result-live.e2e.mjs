@@ -27,7 +27,7 @@ test("retired imperative /effort message emits notice and declarative reconcile 
     const sent = await request(`/api/channels/${encodeURIComponent(channelId)}/messages`, {
       method: "POST", body: JSON.stringify({ body: "@claude:1 /effort", clientMessageId: randomUUID() }) });
     assert.equal(sent.response.status, 200, JSON.stringify(sent.payload));
-    assert.deepEqual(sent.payload.refusals, [RETIRED_AGENT_CONTROL_NOTICE]);
+    assert.deepEqual(sent.payload.commandRefusals, [RETIRED_AGENT_CONTROL_NOTICE]);
 
     const history = await request(`/api/channels/${encodeURIComponent(channelId)}/history?limit=20`);
     assert.ok(

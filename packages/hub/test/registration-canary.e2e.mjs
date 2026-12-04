@@ -67,7 +67,10 @@ test("a registered Agent launches, authorizes and is heard end to end", async ()
       }),
     });
     assert.equal(rebornPosted.status, 200, await rebornPosted.clone().text());
-    const rebornMessageId = `collaborators-reconcile:${rebornRequestId}:reborn:${ordinal}`.slice(0, 200);
+    const summonMessage = await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
+      message => typeof message.body === "string" && message.body.includes("@codex please check the build"),
+      "birthplace summon message");
+    const rebornMessageId = summonMessage.messageId;
     const stop = await predecessorStop;
     // The reborn is visible as soon as it is accepted: it waits on the stop,
     // bound to the exact target, before any successor Run exists.

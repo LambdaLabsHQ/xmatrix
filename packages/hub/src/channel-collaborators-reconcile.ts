@@ -408,6 +408,16 @@ export async function reconcileChannelCollaboratorAction(input: {
     return { status: 200, body: { ok: result.status !== "error", applied: [result] } };
   }
 
+  const syncBirthplace = async (resultInstanceId: string | undefined, mode: BirthplaceRewriteMode) => {
+    if (typeof input.port.syncBirthplace !== "function" || effectiveOrdinal === undefined) return;
+    await input.port.syncBirthplace({
+      instanceId: resultInstanceId ?? effectiveInstanceId,
+      target: effectiveTarget,
+      ordinal: effectiveOrdinal,
+      mode,
+    }).catch(() => null);
+  };
+
   if (input.action.kind === "reborn") {
     if (!input.port.reborn) {
       return { status: 400, body: { ok: false, applied: [], error: "Reborn is unavailable on this port" } };
@@ -417,14 +427,21 @@ export async function reconcileChannelCollaboratorAction(input: {
       ...(effectiveOrdinal !== undefined ? { ordinal: effectiveOrdinal } : {}),
       ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
     });
-    if (result.status !== "error" && typeof input.port.syncBirthplace === "function" && effectiveOrdinal !== undefined) {
-      await input.port.syncBirthplace({
-        instanceId: result.instanceId ?? effectiveInstanceId,
-        target: effectiveTarget,
-        ordinal: effectiveOrdinal,
-        mode: { kind: "restore" },
-      }).catch(() => null);
+    if (result.status !== "error") await syncBirthplace(result.instanceId, { kind: "restore" });
+    return { status: 200, body: { ok: result.status !== "error", applied: [result] } };
+  }
+
+  if (input.action.kind === "stop") {
+    if (effectiveOrdinal === undefined) {
+      return { status: 400, body: { ok: false, applied: [], error: "Instance ordinal is required for stop" } };
     }
+    const result = await input.port.stop({
+      target: effectiveTarget,
+      ordinal: effectiveOrdinal,
+      ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
+      ...(input.action.reason ? { reason: input.action.reason } : {}),
+    });
+    if (result.status === "applied") await syncBirthplace(result.instanceId, { kind: "remove" });
     return { status: 200, body: { ok: result.status !== "error", applied: [result] } };
   }
 
@@ -437,14 +454,6 @@ export async function reconcileChannelCollaboratorAction(input: {
 
   let reconcileAction: CollaboratorReconcileAction;
   switch (input.action.kind) {
-    case "stop":
-      reconcileAction = {
-        kind: "stop",
-        target: effectiveTarget,
-        ordinal: effectiveOrdinal,
-        ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
-      };
-      break;
     case "handoff":
       reconcileAction = {
         kind: "handoff",
@@ -768,6 +777,14 @@ export function createChannelCollaboratorReconcilePort(input: {
         );
         if (match) {
           const controlId = `collab-stop:${requestId}:${match.instanceId}`.slice(0, 200);
+          await runtimeRepository(env).fenceRunForStop({
+            requestId: `collab-stop-fence:${requestId}:${match.runId}`.slice(0, 200),
+            channelId,
+            actorUserId,
+            runId: match.runId,
+            sourceMessageId: stopSourceMessageId,
+            at: new Date().toISOString(),
+          }).catch(() => 0);
           await intervention.issueStop(
             match,
             controlId,
@@ -851,7 +868,14 @@ export function createChannelCollaboratorReconcilePort(input: {
 
     async reborn({ target, ordinal, instanceId }) {
       try {
-        const rebornSourceMessageId = `${sourceMessageId}:reborn:${ordinal ?? instanceId ?? target}`.slice(0, 200);
+        const birthplace = await runtimeRepository(env).findInstanceBirthplace({
+          requestId: `collab-reborn-birthplace:${requestId}:${ordinal ?? instanceId ?? target}`.slice(0, 200),
+          channelId,
+          ...(instanceId ? { instanceId } : {}),
+          ...(ordinal !== undefined ? { ordinal } : {}),
+        }).catch(() => null);
+        const rebornSourceMessageId = birthplace?.sourceMessageId
+          ?? `${sourceMessageId}:reborn:${ordinal ?? instanceId ?? target}`.slice(0, 200);
         const mentionPort = createProductAgentMentionAuthorityPort({
           env,
           actorUserId,

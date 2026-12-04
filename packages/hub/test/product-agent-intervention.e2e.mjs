@@ -137,22 +137,12 @@ test("a non-owner channel member's /kill all stops every live instance in that c
       body: JSON.stringify({ declaration: "", requestId: reconcileRequestId }),
     });
     const stops = await Promise.all([ownerStopPromise, memberStopPromise]);
-    const stopSourceIds = [
-      `collaborators-reconcile:${reconcileRequestId}:stop:1`,
-      `collaborators-reconcile:${reconcileRequestId}:stop:2`,
-    ];
-    const stopReceipts = async () => {
-      const page = await json(await worker.fetch(
-        `/api/channels/${encodeURIComponent(channel.id)}/agent-launches/query`,
-        { method: "POST", headers: memberHeaders, body: JSON.stringify({ sourceMessageIds: stopSourceIds }) },
-      ));
-      return page.stops ?? [];
-    };
     const reconcileResp = await reconcilePromise;
     assert.equal(reconcileResp.status, 200, await reconcileResp.clone().text());
-    const accepted = await stopReceipts();
-    assert.equal(accepted.length, 2, JSON.stringify(accepted));
-    assert.ok(accepted.every((stop) => stop.phase === "accepted"));
+    const reconcileBody = await reconcileResp.json();
+    assert.equal(reconcileBody.ok, true, JSON.stringify(reconcileBody));
+    assert.equal(reconcileBody.applied.filter((entry) => entry.kind === "stop" && entry.status === "applied").length, 2,
+      JSON.stringify(reconcileBody));
     for (const [daemon, stop] of [[ownerDaemon, stops[0]], [memberDaemon, stops[1]]]) {
       const response = await worker.fetch("/api/daemon/control-result", {
         method: "POST",
@@ -174,13 +164,18 @@ test("a non-owner channel member's /kill all stops every live instance in that c
       assert.equal(response.status, 200, await response.text());
     }
     const deadline = Date.now() + 15_000;
-    let confirmed = [];
+    let remainingLive = 2;
     while (Date.now() < deadline) {
-      confirmed = await stopReceipts();
-      if (confirmed.length === 2 && confirmed.every((stop) => stop.phase === "confirmed")) break;
+      const catalog = await json(await worker.fetch("/api/channels", { headers: { Authorization: `Bearer ${memberToken}` } }));
+      const snapshot = (catalog.channels || []).find((entry) => entry.id === channel.id);
+      const liveInstances = Object.values(snapshot?.memberPresence ?? {})
+        .flatMap((member) => member?.instances ?? [])
+        .filter((instance) => instance.status !== "offline");
+      remainingLive = liveInstances.length;
+      if (remainingLive === 0) break;
       await sleep(25);
     }
-    assert.deepEqual(confirmed.map((stop) => stop.phase).sort(), ["confirmed", "confirmed"], JSON.stringify(confirmed));
+    assert.equal(remainingLive, 0, "declarative empty collaborator reconcile must terminate every live instance");
     const history = await json(await worker.fetch(
       `/api/channels/${encodeURIComponent(channel.id)}/history?limit=50`,
       { headers: { Authorization: `Bearer ${memberToken}` } },

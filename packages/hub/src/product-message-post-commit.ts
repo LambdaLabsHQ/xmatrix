@@ -50,7 +50,8 @@ import { attachConversationToPage } from "./product-page-attachment";
  * The upload itself runs independently in its durable executor. */
 export function productMessageControlFinishesBeforeResponse(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !!plan.refused || !!plan.stop || !!plan.interrupt || !!plan.blockRevision ||
+  return plan.refused === "retired_control_syntax" || plan.refused === "retired_launch_syntax" ||
+    !!plan.stop || !!plan.interrupt || !!plan.blockRevision ||
     plan.controls.length > 0 || plan.collaborators.blocks.length > 0 || plan.launches.length > 0 ||
     plan.reborn.length > 0 || plan.handoff.length > 0 ||
     isXDurableAction("x", parseConnectorActionCommand("x", body)?.actionId ?? "");

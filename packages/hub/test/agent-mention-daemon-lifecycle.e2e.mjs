@@ -226,7 +226,8 @@ test("a historical instance reborn mention reuses its durable session key after 
 
     const registration = await registerTestAgent(worker, { token: MOCK_TOKEN,
       spaceId: await channelSpaceId(channelId), machineId, displayName: "codex-reborn-route", canonicalCwd });
-    await postAutoLaunch(worker, { channelId, machineId, canonicalCwd }, "preserve this session");
+    const launchPosted = await postAutoLaunch(worker, { channelId, machineId, canonicalCwd }, "preserve this session");
+    const birthplaceMessageId = launchPosted.message.messageId;
     const first = await daemon.inbox.waitFor(
       (message) => message.type === "machine_spawn_agent" && message.channelId === channelId &&
         isSpawnOf(message, registration),
@@ -239,14 +240,12 @@ test("a historical instance reborn mention reuses its durable session key after 
     sendSpawnResult(daemon, first, { ok: true, pid: 4241 });
     await sleep(300);
 
-    const reborn = await worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/collaborators/reconcile`, {
+    const reconcileAction = (action) => worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/collaborators/reconcile`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({
-        action: { kind: "reborn", target: "codex-reborn-route:1", instanceId: first.instanceId },
-        requestId: randomUUID(),
-      }),
+      body: JSON.stringify({ action, requestId: randomUUID() }),
     });
+    const reborn = await reconcileAction({ kind: "reborn", target: "codex-reborn-route:1", instanceId: first.instanceId });
     assert.equal(reborn.status, 200, await reborn.clone().text());
     const predecessorStop = await daemon.inbox.waitFor(
       (message) => message.type === "machine_stop_agent" && message.runId === first.runId,
@@ -458,27 +457,15 @@ test("a historical instance reborn mention reuses its durable session key after 
 
     daemon.ws.close();
     daemon = undefined;
-    const stopMessage = await postChannelMessage(
-      worker,
-      MOCK_TOKEN,
-      channelId,
-      "@codex-reborn-route:1:stop",
-    );
-    assert.equal(stopMessage.message.body, "@codex-reborn-route:1:stop");
-    await waitForChannelHistoryMessage(
-      worker,
-      MOCK_TOKEN,
-      channelId,
-      // The stop message fences the Run in its own append, and the answer is
-      // recorded on that command at once, not posted as another message. The
-      // daemon is offline, so it says the stop is queued, never that it
-      // happened; the host's termination is reported below.
-      (message) => message.messageId === stopMessage.message.messageId &&
-        (message.commandResult?.notes ?? []).some((note) => note.text ===
-          "Stop queued for @codex-reborn-route:1. Its machine's daemon is offline, " +
-          "so the process keeps running until the daemon reconnects and applies the stop."),
-      "stop command result",
-    );
+    const stopReconcile = await reconcileAction({
+      kind: "stop",
+      target: "codex-reborn-route:1",
+      instanceId: resumed.resumeInstanceId,
+      reason: "Stopped from xMatrix web",
+    });
+    assert.equal(stopReconcile.status, 200, await stopReconcile.clone().text());
+    const stopBody = await stopReconcile.json();
+    assert.equal(stopBody.ok, true, JSON.stringify(stopBody));
 
     // The reborn predecessor stop earlier in this test must not have produced a
     // terminal stop notice: it feeds the reborn flow, not chat feedback.
@@ -527,7 +514,7 @@ test("a historical instance reborn mention reuses its durable session key after 
       const page = await json(await worker.fetch(
         `/api/channels/${encodeURIComponent(channelId)}/agent-launches/query`,
         { method: "POST", headers: { ...auth, "content-type": "application/json" },
-          body: JSON.stringify({ sourceMessageIds: [stopMessage.message.messageId] }) },
+          body: JSON.stringify({ sourceMessageIds: [birthplaceMessageId] }) },
       ));
       confirmed = (page.stops || []).find((stop) => stop.runId === resumed.runId);
       if (confirmed?.phase === "confirmed") break;

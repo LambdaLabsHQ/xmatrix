@@ -241,11 +241,14 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
       status: "failed", reason: "usage_limited", detail: "You've hit your session limit · resets 10:20am (UTC)",
       resetsAt: new Date(Date.now() + 3_600_000).toISOString() }));
 
-    // The Channel gets the handoff itself, and nothing else.
-    const handoff = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
-      message => /^@claude:\d+:handoff:@auto$/u.test(message.body ?? ""), "handoff message", 30_000);
-    // Short ASCII ids: live delivery caps a message id at 160 characters.
-    if (!sleeping) assert.match(handoff.messageId, /^system:usage-limit-handoff:[0-9a-f]{32}$/u);
+    // Automatic usage-limit handoff posts an internal system-fact message;
+    // declarative sleeping handoff runs via collaborator reconcile with zero chat command.
+    if (!sleeping) {
+      const handoff = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
+        message => /^@claude:\d+:handoff:@auto$/u.test(message.body ?? ""), "handoff message", 30_000);
+      // Short ASCII ids: live delivery caps a message id at 160 characters.
+      assert.match(handoff.messageId, /^system:usage-limit-handoff:[0-9a-f]{32}$/u);
+    }
 
     // Machine A is asked to stop the source and push its checkout, keeping it.
     const stop = await stopA;
