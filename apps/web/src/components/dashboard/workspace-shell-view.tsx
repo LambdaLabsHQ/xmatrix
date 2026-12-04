@@ -1649,7 +1649,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   });
   const canDeleteSelectedChannel = Boolean(selectedChannel && spaces.some(space => space.id === selectedChannel.spaceId &&
     ["owner", "admin"].includes(transferSpaceRole(space, user?.id ?? "") ?? "")));
+  const [mobileDetailsOverlayMode, setMobileDetailsOverlayMode] = useState<"details" | "collaborators">("details");
   const openMobileDetailsOverlay = useStableCallback(() => {
+    setMobileDetailsOverlayMode("details");
+    openMobileChannelDetails();
+  });
+  const openMobileCollaboratorsOverlay = useStableCallback(() => {
+    setMobileDetailsOverlayMode("collaborators");
     openMobileChannelDetails();
   });
   const toggleSelectedMembers = useStableCallback(() => {
@@ -2298,8 +2304,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
         mobileHeaderSlot={placement !== "page-margin" ? memoizedMobileHeaderSlot : undefined}
-        collaboratorMachines={machines}
-        collaboratorRegistrations={registrationCatalog.data?.registrations}
         desktopDocumentFlow={unifiedDocumentTail}
         timelineEditBridgeRef={timelineEditBridgeRef}
         consumePendingBlockEdit={consumePendingBlockEdit}
@@ -2379,8 +2383,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}
       mobileOverlayOpen={mobileChannelDetailsOpen}
-      mobileOverlayMode="details"
+      mobileOverlayMode={mobileDetailsOverlayMode}
       onCloseMobileOverlay={closeDetailsOverlay}
+      canEditCollaborators={canUseSelectedChannel}
+      collaboratorMachines={machines}
       webPages={ownWebPages}
     />}
   </div>
@@ -2649,6 +2655,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   ? () => copyChannelLink(selectedChannel)
                   : undefined
               }
+              onOpenChannelCollaborators={openMobileCollaboratorsOverlay}
               onOpenChannelDetails={openMobileDetailsOverlay}
               onSelectSpace={selectSpace}
               showVoice={isMobileViewport}
