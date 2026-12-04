@@ -36,6 +36,7 @@ import {
   isSpawnOf,
   registerTestAgent,
 } from "./registration-launch.fixture.mjs";
+import { registerFileScopedWorkerStop, registerWorkerMockUsers } from "./e2e-utils.mjs";
 
 export { REGISTERED_DAEMON_CAPABILITIES, admitRegisteredSpawn, isSpawnOf, registerTestAgent };
 
@@ -255,8 +256,61 @@ export function inTestTransaction(body) {
   return inPostgresTransaction(testPostgresUrl(), body);
 }
 
+let sharedMockUserWorkerPromise = null;
+
+async function borrowSharedMockUserWorker({ id, email, name, token }) {
+  if (!sharedMockUserWorkerPromise) {
+    sharedMockUserWorkerPromise = startPgHubWorker({
+      vars: {
+        XMATRIX_MOCK_AUTH_TOKEN: token,
+        XMATRIX_MOCK_AUTH_USER_ID: id,
+        XMATRIX_MOCK_AUTH_EMAIL: email,
+        XMATRIX_MOCK_AUTH_NAME: name,
+      },
+    });
+    registerFileScopedWorkerStop(async () => {
+      const pending = sharedMockUserWorkerPromise;
+      sharedMockUserWorkerPromise = null;
+      if (pending) {
+        const active = await pending.catch(() => null);
+        if (active) await active.stop();
+      }
+    });
+  }
+  const real = await sharedMockUserWorkerPromise;
+  const switchResponse = await real.fetch("/__test/mock-auth-identity", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token, id, email, name }),
+  });
+  if (switchResponse.status !== 200) {
+    throw new Error(`Failed to switch shared mock user identity: ${switchResponse.status} ${await switchResponse.text()}`);
+  }
+  workerDatabaseUrl = real.postgresUrl;
+  let borrowedStop = async () => {};
+  const borrowed = new Proxy(real, {
+    get(target, prop) {
+      if (prop === "stop") return borrowedStop;
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    set(target, prop, value) {
+      if (prop === "stop") {
+        borrowedStop = value;
+        return true;
+      }
+      return Reflect.set(target, prop, value, target);
+    },
+  });
+  registerWorkerMockUsers(borrowed, new Map([[token, id]]));
+  return borrowed;
+}
+
 /** PostgreSQL worker with one explicit mock Human identity. */
 export function startMockUserHubWorker({ id, email, name, token = MOCK_TOKEN, vars = {} }) {
+  if (process.env.XMATRIX_HUB_SHARED_E2E_WORKER === "1" && Object.keys(vars).length === 0) {
+    return borrowSharedMockUserWorker({ id, email, name, token });
+  }
   return startPgHubWorker({ vars: {
     XMATRIX_MOCK_AUTH_TOKEN: token, XMATRIX_MOCK_AUTH_USER_ID: id,
     XMATRIX_MOCK_AUTH_EMAIL: email, XMATRIX_MOCK_AUTH_NAME: name,
