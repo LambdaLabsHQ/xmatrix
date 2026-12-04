@@ -31,6 +31,7 @@ import {
 } from "./composer-draft-algebra";
 import { createComposerDraftAtom, type ComposerDraftAtom } from "./composer-draft-atom";
 import {
+  agentModelEntry,
   agentModelLabel,
   type AgentInvocationSelection,
   type CollaboratorReconcileResponse,
@@ -2682,6 +2683,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   const verdict = { ...(usageLimit?.note ? { note: usageLimit.note } : {}), ...(noteTone ? { noteTone } : {}) };
   const withVerdict = (tag: Omit<Tag, "title">): Tag => ({ ...tag, title: usageLimit?.title ?? "", ...verdict });
   const existingModelChip = instance.statusChips?.find((chip) => chip.id?.toLowerCase() === "model")?.value;
+  const activeModel = agentModelEntry(instance.models, instance.model);
   const modelLabel = instance.model ? agentModelLabel(instance.model, instance.models, existingModelChip) : undefined;
   const statusChips = cleanStatusChips(instance.statusChips, modelLabel, instance.effort)
     ?.map((chip) => chip.id === limitChipId ? { ...chip, ...verdict } : chip);
@@ -2691,7 +2693,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   // Preserve reported quota/context meters here too, so a partial presentation
   // update cannot make the live instance card look as if it has no usage.
   const usageMeterTags = instance.usage
-    ? tagsFromUsage(instance.usage).filter((tag) => {
+    ? tagsFromUsage(instance.usage, activeModel).filter((tag) => {
         if (tag.key === BALANCE_TAG_KEY) return true;
         if (tag.percent === undefined) return false;
         const statusChipId = tag.key === "ctx" ? "ctx" : `quota:${tag.label.toLowerCase()}`;

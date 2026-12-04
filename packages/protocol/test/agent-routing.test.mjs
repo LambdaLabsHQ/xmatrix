@@ -140,6 +140,17 @@ test('Cursor pools are scoped windows; a reading of pools alone says nothing of 
   assert.equal(routingScopedQuotaExpiry({ ...usage, scopedQuotaUsages: [] }, now), undefined);
 });
 
+test('untouched Antigravity pools with proto3 epoch-zero resetAt stay open with 100% remaining', () => {
+  const observedAt = '2026-09-19T19:55:00Z';
+  const usage = { quotaSource: 'provider_api', quotaObservedAt: observedAt, scopedQuotaUsages: [
+    { label: '1w', percent: 100, resetAt: '2026-09-25T14:21:19Z', scope: 'Gemini' },
+    { label: '5h', percent: 0, resetAt: '1970-01-01T00:00:00Z', scope: 'Claude & GPT' },
+    { label: '1w', percent: 0, resetAt: '1970-01-01T00:00:00Z', scope: 'Claude & GPT' },
+  ] };
+  assert.equal(routingQuotaObservation(usage, now, { model: { quotaScopes: ['Gemini'] } }).value, 0);
+  assert.equal(routingQuotaObservation(usage, now, { model: { quotaScopes: ['Claude & GPT'] } }).value, 100);
+});
+
 test('a stored reading reads its scoped windows as of their own, earlier read', () => {
   // A partial read (a rate-limit verdict) renewed the account windows only.
   const usage = { quotaSource: 'provider_api', quotaObservedAt: new Date(now - 60_000).toISOString(),
