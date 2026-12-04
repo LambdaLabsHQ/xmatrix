@@ -10,7 +10,7 @@ for (const mobile of [false, true]) {
     space.agents[0]!.type = "antigravity";
     instance.label = "antigravity:1";
     instance.machineId = "machine-srv";
-    instance.machineName = "srv2006562";
+    instance.machineName = "dev-box";
     instance.currentModel = "gemini-4-neon";
     instance.reasoningEffort = "high";
     instance.models = [
@@ -73,7 +73,7 @@ for (const mobile of [false, true]) {
     expect(fieldStyle.borderRadius).toBe("0px");
 
     // Trigger effort completion so we verify PaperPopover styling and width on paper.
-    await textarea.fill("@antigravity:1  machine:srv2006562  model:gemini-4-neon  effort:");
+    await textarea.fill("@antigravity:1  machine:dev-box  model:gemini-4-neon  effort:");
     const completion = page.getByTestId("channel-collaborators-completion");
     await expect(completion).toBeVisible();
     await expect(section.getByRole("alert")).toHaveCount(0);
