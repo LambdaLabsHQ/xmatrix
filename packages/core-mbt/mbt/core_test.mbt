@@ -361,28 +361,46 @@ test "collaborator_reconcile: pure slot transitions, inline guards, and connecto
 }
 
 ///|
-test "problem_surface: catalog family wins and code-shaped reasons stay in Details" {
-  // Launch catalog membership chooses family 0 and always holds the code in Details.
-  let launch = @core.problem_surface_decide(true, true, true)
-  assert_eq(launch.family, 0)
-  assert_eq(launch.use_catalog, true)
+test "problem_surface: primary_kind, code-shape guard, and non-leakage" {
+  // Token classification: snake_case / UPPER / dotted / kebab are code-shaped.
+  assert_eq(@core.problem_reason_is_code_shaped(21, true, true, false, false, false, false), true)
+  assert_eq(@core.problem_reason_is_code_shaped(12, true, false, true, false, false, false), true)
+  // Lowercase prose prefixes (`error: ...`, `git: ...`) are NOT swallowed.
+  assert_eq(@core.problem_reason_is_code_shaped(5, true, false, false, true, true, false), false)
+  // Known single-word catalog codes (`forbidden`, `timeout`) still match even with `: detail`.
+  assert_eq(@core.problem_reason_is_code_shaped(9, true, false, false, true, true, true), true)
+  // Bare lowercase word without colon is treated as code-shaped.
+  assert_eq(@core.problem_reason_is_code_shaped(7, true, false, false, true, false, false), true)
+
+  // Strict catalog precedence: launch (0) > startup (1) > reborn (2) > routing (3).
+  let launch = @core.problem_surface_decide(true, true, true, true, true, true)
+  assert_eq(launch.primary_kind, 0)
   assert_eq(launch.details_hold_code, true)
 
-  // Reborn membership only when launch has no words.
-  let reborn = @core.problem_surface_decide(false, true, false)
-  assert_eq(reborn.family, 1)
-  assert_eq(reborn.use_catalog, true)
+  let startup = @core.problem_surface_decide(false, true, true, true, true, true)
+  assert_eq(startup.primary_kind, 1)
+  assert_eq(startup.details_hold_code, true)
+
+  let reborn = @core.problem_surface_decide(false, false, true, true, false, true)
+  assert_eq(reborn.primary_kind, 2)
   assert_eq(reborn.details_hold_code, true)
 
-  // Unknown code-shaped reason: generic sentence, code buried in Details.
-  let unknown_code = @core.problem_surface_decide(false, false, true)
-  assert_eq(unknown_code.family, 2)
-  assert_eq(unknown_code.use_catalog, false)
+  let routing = @core.problem_surface_decide(false, false, false, true, true, true)
+  assert_eq(routing.primary_kind, 3)
+  assert_eq(routing.details_hold_code, true)
+
+  // Unknown code-shaped reason: generic (4), never prose (5), code in Details.
+  let unknown_code = @core.problem_surface_decide(false, false, false, false, true, true)
+  assert_eq(unknown_code.primary_kind, 4)
   assert_eq(unknown_code.details_hold_code, true)
 
-  // Free-form prose without a code shape: generic, nothing forced into Details.
-  let prose = @core.problem_surface_decide(false, false, false)
-  assert_eq(prose.family, 2)
-  assert_eq(prose.use_catalog, false)
+  // Empty non-code input: generic (4), nothing in Details.
+  let empty = @core.problem_surface_decide(false, false, false, false, false, false)
+  assert_eq(empty.primary_kind, 4)
+  assert_eq(empty.details_hold_code, false)
+
+  // Free-form prose without a code shape: prose (5), nothing forced into Details.
+  let prose = @core.problem_surface_decide(false, false, false, false, false, true)
+  assert_eq(prose.primary_kind, 5)
   assert_eq(prose.details_hold_code, false)
 }

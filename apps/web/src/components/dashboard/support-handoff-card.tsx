@@ -4,7 +4,7 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bug, Loader2, Send, X } from "lucide-react";
-import type { ClientDefectAction, SupportHandoffPart } from "@xmatrix/protocol";
+import { detailsErrorCodeText, toDetailsErrorCode, type ClientDefectAction, type SupportHandoffPart } from "@xmatrix/protocol";
 
 import { HandleInSidePanelButton } from "./ask-card";
 import { Textarea } from "@/components/ui/textarea";
@@ -155,7 +155,7 @@ function SupportHandoffPartView({ read }: { read: { part: SupportHandoffPart; re
           <li key={index}>
             {new Date(event.createdAt).toISOString().slice(0, 16).replace("T", " ")}{" "}
             {event.kind === "launch"
-              ? `start ${event.state}${event.errorCode ? ` · ${event.errorCode}` : ""}${event.errorStage ? ` at ${event.errorStage}` : ""} · attempt ${event.attempt}`
+              ? `start ${event.state}${event.errorCode ? ` · ${detailsErrorCodeText(toDetailsErrorCode(event.errorCode))}` : ""}${event.errorStage ? ` at ${event.errorStage}` : ""} · attempt ${event.attempt}`
               : `run ${event.status}`}
           </li>
         ))}

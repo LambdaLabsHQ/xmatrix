@@ -50,7 +50,8 @@ test("a reading still waiting has options without an answer, and a failed one sa
   assert.equal(pending.questions[0].options.some(option => option.selected), false);
   const [failed] = jevReadings([started("f", NOW, {}), finished("f", LATER, undefined, "failed", { code: "timeout", reason: "no answer in 20s" })]);
   assert.equal(failed.status, "failed");
-  assert.equal(failed.failure, "timeout · no answer in 20s");
+  assert.equal(failed.failureCode, "timeout");
+  assert.equal(failed.failureReason, "no answer in 20s");
 });
 
 test("the two calls Jev makes about one mention read as one decision, oldest first", () => {

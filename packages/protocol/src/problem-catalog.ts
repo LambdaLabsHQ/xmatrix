@@ -1,7 +1,16 @@
-import { problemSurfaceDecide } from "@xmatrix/core-mbt";
-import { isKnownRebornFailureCode, rebornFailureReason } from "./agent-continuation.js";
+import { problemReasonIsCodeShaped, problemSurfaceDecide } from "@xmatrix/core-mbt";
+import { isKnownRebornFailureCode, rebornFailureReason, type RebornFailureCode } from "./agent-continuation.js";
+import { isKnownRoutingFailureCode, ROUTING_FAILURE_TEXT, type RoutingFailureCode } from "./agent-routing.js";
 import { MENTION_ONLY_REJECTION_CODES, preparationFailureSummary } from "./invocation-failure.js";
 import type { OnboardingLocale } from "./onboarding-message.js";
+import {
+  rawErrorCodeForTransport,
+  rawFailureReasonForTransport,
+  toDetailsErrorCode,
+  type DetailsErrorCode,
+  type OpaqueErrorCode,
+  type OpaqueFailureReason,
+} from "./opaque-error-code.js";
 
 /*
  * The words people read when xMatrix refuses or fails something, keyed by the
@@ -457,19 +466,21 @@ export const LAUNCH_REJECTION_CAUSES_ZH: Readonly<Record<string, string>> = {
 /** A launch rejection's cause in the reader's language. English keeps the
  * Hub's detail-specific wording (which machines, which versions); Chinese
  * words the code, and an unknown code falls back to the English. */
-export function launchRejectionCause(code: string, locale: ProblemLocale, detail?: unknown): string | undefined {
-  if (locale === "zh" && Object.hasOwn(LAUNCH_REJECTION_CAUSES_ZH, code)) return LAUNCH_REJECTION_CAUSES_ZH[code];
-  return preparationFailureSummary(code, detail);
+export function launchRejectionCause(code: OpaqueErrorCode | string, locale: ProblemLocale, detail?: unknown): string | undefined {
+  const raw = rawErrorCodeForTransport(code);
+  if (locale === "zh" && Object.hasOwn(LAUNCH_REJECTION_CAUSES_ZH, raw)) return LAUNCH_REJECTION_CAUSES_ZH[raw];
+  return preparationFailureSummary(raw, detail);
 }
 
 /* ---------------------------------------------------------------------------
- * Wake / preview / Jev failure surfaces: a stored reason may be a bare code,
- * `code: detail`, or free-form prose. The MoonBit problem-surface algebra
- * chooses the catalog family; the raw code never becomes the primary reading.
+ * Wake / startup / reborn / routing / preview failure surfaces: a stored
+ * reason may be a bare code, `code: detail`, or free-form prose. MoonBit
+ * `problem_reason_is_code_shaped` and `problem_surface_decide` classify it
+ * and prove that code-shaped reasons never reach prose primary output.
  * ------------------------------------------------------------------------- */
 
 /** Permanent wake refusals that are not launch-preparation codes. */
-const WAKE_EXTRA_CAUSES = {
+export const WAKE_EXTRA_CAUSES = {
   instance_not_found: {
     en: "This Agent Instance is gone.",
     zh: "这个 Agent 实例已经不在了。",
@@ -492,7 +503,27 @@ const WAKE_EXTRA_CAUSES = {
   },
 } as const satisfies Record<string, Record<ProblemLocale, string>>;
 
-const REBORN_FAILURE_CAUSES_ZH: Readonly<Record<string, string>> = {
+/** Single source of truth for permanent wake refusals (shared by DB and catalog tests). */
+export const PERMANENT_WAKE_REFUSAL_CODES = [
+  "instance_not_found",
+  "registration_not_found",
+  "registration_reborn_unregistered",
+  "registration_reborn_not_registered",
+  "registration_environment_missing",
+  "registration_reborn_repo_pool_invalid",
+  "reborn_source_fenced",
+  "handoff_source_transferred",
+  "forbidden",
+  "registration_not_granted",
+  "registration_revoked",
+  "registration_disabled",
+  "registration_membership",
+  "registration_caller",
+  "registration_resources",
+] as const;
+
+/** Compile-time exhaustive Chinese causes for every `RebornFailureCode` plus fallback. */
+export const REBORN_FAILURE_CAUSES_ZH = {
   reborn_source_changed: "原来的实例绑定变了（Run、频道编号、电脑、工作目录或会话）。",
   reborn_source_fenced: "原来的实例已被删除、转移或取消。",
   reborn_expired: "在原来的停止与恢复完成前，恢复已超时。",
@@ -509,7 +540,22 @@ const REBORN_FAILURE_CAUSES_ZH: Readonly<Record<string, string>> = {
   reborn_spawn_failed: "恢复原会话失败了。",
   reborn_internal_error: "xMatrix 没法记录后继，再试也会同样失败。",
   reborn_failed: "恢复没能完成。",
-};
+} as const satisfies Record<RebornFailureCode | "reborn_failed", string>;
+
+/** Compile-time exhaustive bilingual causes for every `RoutingFailureCode`. */
+export const ROUTING_FAILURE_CAUSES = {
+  timeout: { en: ROUTING_FAILURE_TEXT.timeout, zh: "xMatrix 在判定时限内没有响应。" },
+  jev_aborted: { en: ROUTING_FAILURE_TEXT.jev_aborted, zh: "xMatrix 在判定时限内没有响应。" },
+  jev_invalid_input: { en: ROUTING_FAILURE_TEXT.jev_invalid_input, zh: "xMatrix 拒绝了这次判定请求。" },
+  jev_customer_verification_required: { en: ROUTING_FAILURE_TEXT.jev_customer_verification_required, zh: "路由模型的服务商账号需要先完成验证。" },
+  jev_auth_failed: { en: ROUTING_FAILURE_TEXT.jev_auth_failed, zh: "路由模型的服务商认证失败。" },
+  jev_permission_denied: { en: ROUTING_FAILURE_TEXT.jev_permission_denied, zh: "xMatrix 拒绝了这次判定权限。" },
+  jev_rate_limited: { en: ROUTING_FAILURE_TEXT.jev_rate_limited, zh: "这次判定被服务商限流了。" },
+  jev_evaluation_failed: { en: ROUTING_FAILURE_TEXT.jev_evaluation_failed, zh: "xMatrix 在路由评估时失败了。" },
+  invalid_answer: { en: ROUTING_FAILURE_TEXT.invalid_answer, zh: "xMatrix 返回的结果不在候选运行环境中。" },
+  evaluator_unconfigured: { en: ROUTING_FAILURE_TEXT.evaluator_unconfigured, zh: "当前 Hub 没有配置路由模型。" },
+  internal_error: { en: ROUTING_FAILURE_TEXT.internal_error, zh: "Hub 在准备或读取判定结果时出错了。" },
+} as const satisfies Record<RoutingFailureCode, Record<ProblemLocale, string>>;
 
 const GENERIC_WAKE_CAUSE: Record<ProblemLocale, string> = {
   en: "This Agent couldn't wake. Send a reborn, or choose another Agent.",
@@ -521,17 +567,34 @@ const GENERIC_LAUNCH_CAUSE: Record<ProblemLocale, string> = {
   zh: "没法启动这个 Agent。换一个，或再试一次。",
 };
 
-const CODE_SHAPED = /^[a-z][a-z0-9_]{0,79}$/u;
+const GENERIC_REBORN_CAUSE: Record<ProblemLocale, string> = {
+  en: "Recovery could not complete.",
+  zh: REBORN_FAILURE_CAUSES_ZH.reborn_failed,
+};
 
-/** Split a stored reason into its stable code and optional detail after `:`. */
-export function parseStoredFailureReason(reason: string): { code: string; detail?: string } {
-  const trimmed = reason.trim();
-  if (!trimmed) return { code: "" };
+const GENERIC_ROUTING_CAUSE: Record<ProblemLocale, string> = {
+  en: "The environment selection service returned an unexpected error.",
+  zh: "环境选择服务返回了未预期的错误。",
+};
+
+const TOKEN_CHARS = /^[A-Za-z][A-Za-z0-9_.-]{1,79}$/u;
+const UPPER_CODE_TOKEN = /^[A-Z][A-Z0-9]{2,79}$/u;
+const LOWER_WORD_TOKEN = /^[a-z][a-z0-9]{1,79}$/u;
+const CODE_SEPARATOR = /[._-]/u;
+
+/** Split a stored reason into its leading token and optional detail after `:`. */
+export function parseStoredFailureReason(reason: OpaqueFailureReason | OpaqueErrorCode | string): {
+  code: string;
+  detail?: string;
+  hasColonDetail: boolean;
+} {
+  const trimmed = rawFailureReasonForTransport(reason as OpaqueFailureReason | string).trim();
+  if (!trimmed) return { code: "", hasColonDetail: false };
   const index = trimmed.indexOf(":");
-  if (index <= 0) return { code: trimmed };
+  if (index <= 0) return { code: trimmed, hasColonDetail: false };
   const code = trimmed.slice(0, index).trim();
   const detail = trimmed.slice(index + 1).trim();
-  return detail ? { code, detail } : { code };
+  return detail ? { code, detail, hasColonDetail: true } : { code, hasColonDetail: true };
 }
 
 function wakeExtraCause(code: string, locale: ProblemLocale): string | undefined {
@@ -540,47 +603,93 @@ function wakeExtraCause(code: string, locale: ProblemLocale): string | undefined
     : undefined;
 }
 
+function startupCause(code: string, locale: ProblemLocale): string | undefined {
+  if (!Object.hasOwn(STARTUP_FAILURES, code)) return undefined;
+  const words = startupFailureWords(code, locale, {
+    agent: locale === "zh" ? "这个 Agent" : "This Agent",
+  });
+  return words.title;
+}
+
 function rebornCause(code: string, locale: ProblemLocale): string | undefined {
   if (!isKnownRebornFailureCode(code) && code !== "reborn_failed") return undefined;
-  if (locale === "zh" && Object.hasOwn(REBORN_FAILURE_CAUSES_ZH, code)) return REBORN_FAILURE_CAUSES_ZH[code];
+  if (locale === "zh" && Object.hasOwn(REBORN_FAILURE_CAUSES_ZH, code)) {
+    return REBORN_FAILURE_CAUSES_ZH[code as keyof typeof REBORN_FAILURE_CAUSES_ZH];
+  }
   return rebornFailureReason(code).reason;
 }
 
-/** Words a person reads for a stored failure reason. The code stays for Details. */
-export function failureReasonCopy(reason: string, locale: ProblemLocale,
-  generic: Record<ProblemLocale, string> = GENERIC_WAKE_CAUSE): {
+function routingCause(code: string, locale: ProblemLocale): string | undefined {
+  return isKnownRoutingFailureCode(code) ? ROUTING_FAILURE_CAUSES[code][locale] : undefined;
+}
+
+/**
+ * Words a person reads for a stored failure reason.
+ * MoonBit proves that any code-shaped reason never selects `prose` and always
+ * puts its `DetailsErrorCode` in `code`.
+ */
+export function failureReasonCopy(
+  reason: OpaqueFailureReason | OpaqueErrorCode | string,
+  locale: ProblemLocale,
+  generic: Record<ProblemLocale, string> = GENERIC_WAKE_CAUSE,
+): {
   primary: string;
-  code?: string;
+  code?: DetailsErrorCode;
   detail?: string;
 } {
-  const { code, detail } = parseStoredFailureReason(reason);
-  const codeShaped = CODE_SHAPED.test(code);
-  const launchWords = codeShaped
-    ? (launchRejectionCause(code, locale) ?? wakeExtraCause(code, locale))
-    : undefined;
-  const rebornWords = codeShaped && !launchWords ? rebornCause(code, locale) : undefined;
+  const raw = rawFailureReasonForTransport(reason as OpaqueFailureReason | string).trim();
+  const { code, detail, hasColonDetail } = parseStoredFailureReason(raw);
+  const launchWords = code ? (launchRejectionCause(code, locale) ?? wakeExtraCause(code, locale)) : undefined;
+  const startupWords = code && !launchWords ? startupCause(code, locale) : undefined;
+  const rebornWords = code && !launchWords && !startupWords ? rebornCause(code, locale) : undefined;
+  const routingWords = code && !launchWords && !startupWords && !rebornWords ? routingCause(code, locale) : undefined;
+  const isKnownCode = Boolean(launchWords || startupWords || rebornWords || routingWords);
+  const codeShaped = problemReasonIsCodeShaped({
+    len: code.length,
+    allTokenChars: TOKEN_CHARS.test(code),
+    hasSeparator: CODE_SEPARATOR.test(code),
+    isUpperCode: UPPER_CODE_TOKEN.test(code),
+    isLowerWord: LOWER_WORD_TOKEN.test(code),
+    hasColonDetail,
+    isKnownCode,
+  });
   const surface = problemSurfaceDecide({
     hasLaunchWords: Boolean(launchWords),
+    hasStartupWords: Boolean(startupWords),
     hasRebornWords: Boolean(rebornWords),
+    hasRoutingWords: Boolean(routingWords),
     reasonIsCodeShaped: codeShaped,
+    hasProse: raw.length > 0,
   });
-  const primary = surface.family === "launch" ? launchWords!
-    : surface.family === "reborn" ? rebornWords!
-    : codeShaped ? generic[locale]
-      : reason.trim() || generic[locale];
+  let primary: string;
+  switch (surface.primaryKind) {
+    case "launch": primary = launchWords!; break;
+    case "startup": primary = startupWords!; break;
+    case "reborn": primary = rebornWords!; break;
+    case "routing": primary = routingWords!; break;
+    case "prose": primary = raw; break;
+    case "generic": primary = generic[locale]; break;
+  }
   return {
     primary,
-    ...(surface.detailsHoldCode && code ? { code } : {}),
-    ...(detail ? { detail } : {}),
+    ...(surface.detailsHoldCode && code ? { code: toDetailsErrorCode(code) } : {}),
+    ...(surface.detailsHoldCode && detail ? { detail } : {}),
   };
 }
 
-/** AGENTS rail / compact surfaces: one sentence, never a bare error code. */
-export function wakeFailureCopy(reason: string, locale: ProblemLocale): string {
-  return failureReasonCopy(reason, locale, GENERIC_WAKE_CAUSE).primary;
+/** Launch preview / Jev failure line: catalog words, or a generic sentence — never the code. */
+export function launchFailureCopy(code: OpaqueErrorCode | OpaqueFailureReason | string, locale: ProblemLocale): string {
+  return failureReasonCopy(code, locale, GENERIC_LAUNCH_CAUSE).primary;
 }
 
-/** Launch preview / Jev failure line: catalog words, or a generic sentence — never the code. */
-export function launchFailureCopy(code: string, locale: ProblemLocale): string {
-  return failureReasonCopy(code, locale, GENERIC_LAUNCH_CAUSE).primary;
+/** Reborn chip failure line: localized catalog sentence, never a bare code. */
+export function rebornFailureCopy(code: OpaqueErrorCode | string | undefined, locale: ProblemLocale): string {
+  if (!code) return GENERIC_REBORN_CAUSE[locale];
+  return failureReasonCopy(code, locale, GENERIC_REBORN_CAUSE).primary;
+}
+
+/** Routing decision failure line: localized catalog sentence, never a bare code. */
+export function routingFailureCopy(code: OpaqueErrorCode | string | undefined, locale: ProblemLocale): string {
+  if (!code) return locale === "zh" ? "未记录原因。" : "Cause: not recorded.";
+  return failureReasonCopy(code, locale, GENERIC_ROUTING_CAUSE).primary;
 }

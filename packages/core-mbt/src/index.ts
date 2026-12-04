@@ -837,25 +837,58 @@ export const connectorEditShouldReplay = (
 
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
 
-const PROBLEM_SURFACE_FAMILIES = ["launch", "reborn", "generic"] as const;
+const PROBLEM_SURFACE_PRIMARY_KINDS = [
+  "launch",
+  "startup",
+  "reborn",
+  "routing",
+  "generic",
+  "prose",
+] as const;
+
+export type ProblemSurfacePrimaryKind = (typeof PROBLEM_SURFACE_PRIMARY_KINDS)[number];
+
+export function problemReasonIsCodeShaped(i: {
+  readonly len: number;
+  readonly allTokenChars: boolean;
+  readonly hasSeparator: boolean;
+  readonly isUpperCode: boolean;
+  readonly isLowerWord: boolean;
+  readonly hasColonDetail: boolean;
+  readonly isKnownCode: boolean;
+}): boolean {
+  return mbt.problem_reason_is_code_shaped(
+    i.len,
+    i.allTokenChars,
+    i.hasSeparator,
+    i.isUpperCode,
+    i.isLowerWord,
+    i.hasColonDetail,
+    i.isKnownCode,
+  );
+}
 
 export function problemSurfaceDecide(i: {
   readonly hasLaunchWords: boolean;
+  readonly hasStartupWords: boolean;
   readonly hasRebornWords: boolean;
+  readonly hasRoutingWords: boolean;
   readonly reasonIsCodeShaped: boolean;
+  readonly hasProse: boolean;
 }): {
-  readonly useCatalog: boolean;
-  readonly family: (typeof PROBLEM_SURFACE_FAMILIES)[number];
+  readonly primaryKind: ProblemSurfacePrimaryKind;
   readonly detailsHoldCode: boolean;
 } {
   const raw = mbt.problem_surface_decide(
     i.hasLaunchWords,
+    i.hasStartupWords,
     i.hasRebornWords,
+    i.hasRoutingWords,
     i.reasonIsCodeShaped,
-  ) as { use_catalog: boolean; family: number; details_hold_code: boolean };
+    i.hasProse,
+  ) as { primary_kind: number; details_hold_code: boolean };
   return {
-    useCatalog: raw.use_catalog,
-    family: PROBLEM_SURFACE_FAMILIES[raw.family] ?? "generic",
+    primaryKind: PROBLEM_SURFACE_PRIMARY_KINDS[raw.primary_kind] ?? "generic",
     detailsHoldCode: raw.details_hold_code,
   };
 }

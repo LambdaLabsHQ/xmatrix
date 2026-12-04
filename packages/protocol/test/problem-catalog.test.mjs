@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HANDOFF_REFUSALS, REBORN_REFUSALS, STARTUP_FAILURES, startupFailureWords, LAUNCH_REJECTION_CAUSES_ZH, lifecycleRefusalCode, lifecycleRefusalRow,
-  lifecycleRefusalText, lifecycleRefusalWords, launchRejectionCause, failureReasonCopy, launchFailureCopy, parseStoredFailureReason, wakeFailureCopy,
+  lifecycleRefusalText, lifecycleRefusalWords, launchRejectionCause, failureReasonCopy, launchFailureCopy, parseStoredFailureReason,
+  rebornFailureCopy, routingFailureCopy, WAKE_EXTRA_CAUSES, PERMANENT_WAKE_REFUSAL_CODES, REBORN_FAILURE_CAUSES_ZH, ROUTING_FAILURE_CAUSES,
 } from "../dist/problem-catalog.js";
+import { REBORN_FAILURE_REASONS } from "../dist/agent-continuation.js";
+import { ROUTING_FAILURE_TEXT } from "../dist/agent-routing.js";
+import { detailsErrorCodeText } from "../dist/opaque-error-code.js";
 import { publicMachineStartupFailure } from "../dist/machine-startup-failure.js";
 import { PREPARATION_REJECTION_MESSAGES, REGISTRATION_PREPARATION_REJECTION_CODES } from "../dist/invocation-failure.js";
 
@@ -87,28 +91,100 @@ test("every startup failure code the classifier answers with has a row in both l
 });
 
 test("a stored wake reason is never shown as its bare error code", () => {
-  assert.deepEqual(parseStoredFailureReason("registration_disabled"), { code: "registration_disabled" });
+  assert.deepEqual(parseStoredFailureReason("registration_disabled"),
+    { code: "registration_disabled", hasColonDetail: false });
   assert.deepEqual(parseStoredFailureReason("reborn_spawn_failed: slot reclaimed"),
-    { code: "reborn_spawn_failed", detail: "slot reclaimed" });
+    { code: "reborn_spawn_failed", detail: "slot reclaimed", hasColonDetail: true });
 
   const disabled = failureReasonCopy("registration_disabled", "zh");
   assert.equal(disabled.primary, LAUNCH_REJECTION_CAUSES_ZH.registration_disabled);
-  assert.equal(disabled.code, "registration_disabled");
+  assert.equal(detailsErrorCodeText(disabled.code), "registration_disabled");
   assert.doesNotMatch(disabled.primary, /\b[a-z]+_[a-z_]+\b/u);
-  assert.equal(wakeFailureCopy("registration_disabled", "en"),
+  assert.equal(failureReasonCopy("registration_disabled", "en").primary,
     "This Agent is disabled in this Space. Enable it in Space settings or choose another Agent.");
+
+  // Startup failures written to rest_reason must hit STARTUP_FAILURES, never collapse to generic.
+  const missing = failureReasonCopy("harness_missing: codex", "zh");
+  assert.equal(missing.primary, "那台电脑 上没有装 这个 Agent 的程序");
+  assert.equal(detailsErrorCodeText(missing.code), "harness_missing");
+  assert.equal(missing.detail, "codex");
+  const repoDenied = failureReasonCopy("repository_access_unavailable: token denied", "en");
+  assert.equal(repoDenied.primary, "This Agent couldn't reach the repository");
+  assert.equal(detailsErrorCodeText(repoDenied.code), "repository_access_unavailable");
 
   const reborn = failureReasonCopy("reborn_spawn_failed: slot reclaimed", "zh");
   assert.equal(reborn.primary, "恢复原会话失败了。");
-  assert.equal(reborn.code, "reborn_spawn_failed");
+  assert.equal(detailsErrorCodeText(reborn.code), "reborn_spawn_failed");
   assert.equal(reborn.detail, "slot reclaimed");
+  assert.equal(rebornFailureCopy("reborn_spawn_failed", "zh"), "恢复原会话失败了。");
+  assert.equal(rebornFailureCopy("reborn_spawn_failed", "en"), "Resuming the original session failed.");
 
-  const unknown = failureReasonCopy("brand_new_internal_code", "en");
-  assert.equal(unknown.primary, "This Agent couldn't wake. Send a reborn, or choose another Agent.");
-  assert.equal(unknown.code, "brand_new_internal_code");
-  assert.doesNotMatch(unknown.primary, /brand_new_internal_code/);
+  // Routing failure codes map cleanly in both languages without leaking raw codes.
+  assert.equal(routingFailureCopy("jev_rate_limited", "zh"), ROUTING_FAILURE_CAUSES.jev_rate_limited.zh);
+  assert.equal(routingFailureCopy("timeout", "en"), ROUTING_FAILURE_TEXT.timeout);
+  assert.doesNotMatch(routingFailureCopy("brand_new_routing_code", "zh"), /brand_new_routing_code/);
+
+  // Unknown bare codes (snake_case, UPPER, dotted, kebab-case, single lowercase token) never leak.
+  for (const bare of ["brand_new_internal_code", "ECONNREFUSED", "INVALID_OTP", "relay.registration_timeout", "jev-unavailable", "aborted"]) {
+    const out = failureReasonCopy(bare, "en");
+    assert.equal(out.primary, "This Agent couldn't wake. Send a reborn, or choose another Agent.", bare);
+    assert.equal(detailsErrorCodeText(out.code), bare);
+    assert.doesNotMatch(out.primary, new RegExp(bare.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")));
+  }
+
+  // Ordinary lowercase prose prefixes with `:` are preserved rather than swallowed.
+  for (const prose of ["error: connection reset", "git: command not found", "codex: session expired"]) {
+    const out = failureReasonCopy(prose, "en");
+    assert.equal(out.primary, prose);
+    assert.equal(out.code, undefined);
+  }
+
+  // Known single-word catalog codes still match even with `: detail`.
+  const forbidden = failureReasonCopy("forbidden: denied by policy", "zh");
+  assert.equal(forbidden.primary, REBORN_FAILURE_CAUSES_ZH.forbidden);
+  assert.equal(detailsErrorCodeText(forbidden.code), "forbidden");
+  assert.equal(forbidden.detail, "denied by policy");
 
   assert.equal(launchFailureCopy("registration_quota_exhausted", "zh"),
     LAUNCH_REJECTION_CAUSES_ZH.registration_quota_exhausted);
   assert.doesNotMatch(launchFailureCopy("totally_unknown", "en"), /totally_unknown/);
+});
+
+test("every wake, reborn, and routing code has bilingual words with no bare error code leaks", () => {
+  const bareCode = /\b(?:[a-z]+_[a-z_]+|[A-Z]{3,}_[A-Z0-9_]+)\b/u;
+
+  // Every REBORN_FAILURE_REASONS key + reborn_failed has a Chinese cause and no stray keys.
+  const rebornCodes = new Set([...Object.keys(REBORN_FAILURE_REASONS), "reborn_failed"]);
+  for (const code of rebornCodes) assert.ok(Object.hasOwn(REBORN_FAILURE_CAUSES_ZH, code), `${code} missing zh reborn cause`);
+  for (const code of Object.keys(REBORN_FAILURE_CAUSES_ZH)) assert.ok(rebornCodes.has(code), `${code} stray zh reborn cause`);
+  for (const [code, text] of Object.entries(REBORN_FAILURE_CAUSES_ZH)) {
+    assert.match(text, /[一-鿿]/u, `${code} is Chinese`);
+    assert.doesNotMatch(text, bareCode, `${code} shows no error code`);
+  }
+
+  const assertBilingualCauseMap = (rows) => {
+    for (const [code, row] of Object.entries(rows)) {
+      assert.deepEqual(Object.keys(row).sort(), ["en", "zh"], code);
+      assert.match(row.zh, /[一-鿿]/u, `${code} is Chinese`);
+      for (const text of Object.values(row)) assert.doesNotMatch(text, bareCode, `${code} shows no error code`);
+    }
+  };
+
+  // Every ROUTING_FAILURE_TEXT key has bilingual words and no stray keys.
+  const routingCodes = new Set(Object.keys(ROUTING_FAILURE_TEXT));
+  for (const code of routingCodes) assert.ok(Object.hasOwn(ROUTING_FAILURE_CAUSES, code), `${code} missing routing cause`);
+  for (const code of Object.keys(ROUTING_FAILURE_CAUSES)) assert.ok(routingCodes.has(code), `${code} stray routing cause`);
+  assertBilingualCauseMap(ROUTING_FAILURE_CAUSES);
+  assertBilingualCauseMap(WAKE_EXTRA_CAUSES);
+
+  // Every PERMANENT_WAKE_REFUSAL_CODES entry resolves to a specific catalog sentence (not generic).
+  for (const code of PERMANENT_WAKE_REFUSAL_CODES) {
+    for (const locale of ["en", "zh"]) {
+      const res = failureReasonCopy(code, locale);
+      assert.notEqual(res.primary, locale === "zh"
+        ? "这个 Agent 没法唤醒。发送 reborn，或换一个 Agent。"
+        : "This Agent couldn't wake. Send a reborn, or choose another Agent.", `${code} (${locale}) fell back to generic`);
+      assert.doesNotMatch(res.primary, bareCode, `${code} (${locale}) leaked code`);
+    }
+  }
 });
