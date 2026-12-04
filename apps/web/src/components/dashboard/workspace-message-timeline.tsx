@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -65,6 +66,7 @@ import {
 import {
   Check,
   ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   FileText,
@@ -1325,12 +1327,31 @@ export const MessageTimeline = memo(function MessageTimeline({
     return () => { timelineJumpRef.current = null; };
   }, [scrollToMessage, timelineJumpRef]);
 
+  const olderPrefetchThresholdPx = Math.max(
+    1_200,
+    Math.round((timelineScrollRoot?.clientHeight ?? 800) * 1.6),
+  );
+  const lastObservedTimelineScrollTopRef = useRef(0);
+
   const handleTimelineScrollGesture = useStableCallback(() => {
     timelineUserGestureRef.current = true;
     stableOnScrollGesture();
-    if (timelineScrollRoot && timelineScrollRoot.scrollTop <= 240) stableOnNearTop();
+    if (timelineScrollRoot && timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) stableOnNearTop();
   });
   const handleTimelineScrollStart = useStableCallback(() => { if (settling) handleOpeningSettled(); });
+  const handleTimelineKeyDown = useStableCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home") {
+      handleTimelineScrollGesture();
+      handleTimelineScrollStart();
+    }
+  });
+  const handleTimelinePointerDown = useStableCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const target = event.currentTarget;
+    if (event.target === target && event.clientX >= target.getBoundingClientRect().left + target.clientWidth) {
+      handleTimelineScrollGesture();
+      handleTimelineScrollStart();
+    }
+  });
 
   const { prependedCount, nextFirstItemIndex: nextTimelineFirstItemIndex } = resolveNextFirstItemIndex(
     previousTimelineRef.current, channel?.id, rows, timelineFirstItemIndex,
@@ -1353,9 +1374,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
   const hasTimelineRows = timeline.length > 0;
   useEffect(() => {
-    if (!hasOlderMessages || loading || opening || !hasTimelineRows || !timelineScrollRoot || timelineScrollRoot.scrollTop > 240) return;
+    if (!hasOlderMessages || loading || olderLoading || opening || !hasTimelineRows || !timelineScrollRoot || timelineScrollRoot.scrollTop > olderPrefetchThresholdPx) return;
     requestOlderHistoryIfEligible();
-  }, [hasOlderMessages, hasTimelineRows, loading, opening, requestOlderHistoryIfEligible, timelineScrollRoot]);
+  }, [hasOlderMessages, hasTimelineRows, loading, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
 
   const handleTimelineAtTopStateChange = useStableCallback((atTop: boolean) => { if (atTop) requestOlderHistoryIfEligible(); });
 
@@ -1458,9 +1479,33 @@ export const MessageTimeline = memo(function MessageTimeline({
       )}
       {error && <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">{error}</div>}
       {hasOlderMessages && (
-        <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"
-          role={olderLoading ? "status" : undefined} aria-label={olderLoading ? "Loading older messages" : undefined}>
-          {olderLoading && <span className="app-content-skeleton-line" data-width="medium" aria-hidden="true" />}
+        <div
+          data-testid="older-history-loader"
+          className="mb-3 flex min-h-8 items-center gap-3 px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"
+          role={olderLoading ? "status" : undefined}
+          aria-label={olderLoading ? "Loading older messages" : undefined}
+        >
+          <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
+          {olderLoading ? (
+            <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              <span>Loading earlier messages…</span>
+              <span className="app-content-skeleton-line" data-width="short" aria-hidden="true" />
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                timelineUserGestureRef.current = true;
+                stableOnNearTop();
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/80 px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/60 hover:text-foreground"
+            >
+              <ChevronUp className="size-3.5" aria-hidden="true" />
+              <span>Earlier messages</span>
+            </button>
+          )}
+          <span className="h-px flex-1 bg-border/60" aria-hidden="true" />
         </div>
       )}
       {threadRootMessage && threadRootChannel && (
@@ -1476,7 +1521,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       )}
       </div>
     </div>
-  ), [mobileHeaderSlot, compactLayout, inPageMargin, channel, space?.id, token, isJoined, collaboratorMachines, collaboratorRegistrations, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
+  ), [mobileHeaderSlot, compactLayout, inPageMargin, channel, space?.id, token, isJoined, collaboratorMachines, collaboratorRegistrations, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -2557,16 +2602,23 @@ export const MessageTimeline = memo(function MessageTimeline({
                 ref={setTimelineScrollRoot}
                 data-document-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
                 onClick={handleTimelineCanvasClick}
+                onPointerDown={handleTimelinePointerDown}
+                onKeyDown={handleTimelineKeyDown}
                 onTouchStart={handleTimelineScrollGesture}
                 onTouchMove={handleTimelineScrollStart}
                 onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
                 onScroll={(event) => {
                   const scrollTop = event.currentTarget.scrollTop;
                   const nearBottom = isTimelineNearBottom(event.currentTarget);
+                  const movedUp = scrollTop < lastObservedTimelineScrollTopRef.current - 1;
+                  lastObservedTimelineScrollTopRef.current = scrollTop;
                   wasNearBottomRef.current = nearBottom;
+                  if (!opening && !settling && !nearBottom && movedUp) {
+                    timelineUserGestureRef.current = true;
+                  }
                   readingAnchor.setReadingMode(!opening && !settling && !nearBottom);
                   stableOnScrollPositionChange(nearBottom, scrollTop);
-                  if (scrollTop <= 240) requestOlderHistoryIfEligible();
+                  if (scrollTop <= olderPrefetchThresholdPx) requestOlderHistoryIfEligible();
                 }}
                 style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
                 className={cn(
@@ -2659,7 +2711,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     initialTopMostItemIndex={{ index: "LAST", align: "end" }}
                     heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
-                    minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={240}
+                    minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}
                     atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}
                     itemSize={exactTimelineRowHeight} itemsRendered={handleTimelineItemsRendered}
                     components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
