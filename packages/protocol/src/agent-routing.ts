@@ -12,6 +12,7 @@ import { canonicalRegistrationHarness } from "./agent-registration.js";
 import { cleanAgentModelCatalog } from "./agent-instance-catalogs.js";
 import { parseLlmQuotaAccount, quotaAccountBalance } from "./authority-runtime.js";
 import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
+import { asOpaqueErrorCode, rawErrorCodeForTransport, type OpaqueErrorCode } from "./opaque-error-code.js";
 
 /** Owner declarations describe an environment; they never grant access. */
 export interface AgentRoutingDeclaration {
@@ -322,12 +323,12 @@ export interface PresentedRoutingDecision {
   candidateCount?: number;
   fallbackReason?: "jev-abstained" | "jev-unavailable";
   /** Why the selection service failed; a failed decision never renders without its cause. */
-  failureCode?: string;
+  failureCode?: OpaqueErrorCode;
   /** Present once routing has bound a Machine. Absent on decisions recorded before that. */
   machine?: RoutingBoundMachine;
 }
 
-const ROUTING_FAILURE_TEXT: Record<string, string> = {
+export const ROUTING_FAILURE_TEXT = {
   timeout: "xMatrix did not answer within the decision budget.",
   jev_aborted: "xMatrix did not answer within the decision budget.",
   jev_invalid_input: "xMatrix rejected the decision input.",
@@ -339,18 +340,26 @@ const ROUTING_FAILURE_TEXT: Record<string, string> = {
   invalid_answer: "xMatrix returned an answer that did not name a listed environment.",
   evaluator_unconfigured: "No routing model is configured on this Hub.",
   internal_error: "The Hub failed while preparing or reading the decision.",
-};
+} as const;
 
-export function routingFailureText(code: string | undefined): string {
+export type RoutingFailureCode = keyof typeof ROUTING_FAILURE_TEXT;
+
+export function isKnownRoutingFailureCode(code: OpaqueErrorCode | string | undefined): code is RoutingFailureCode {
+  const raw = code === undefined ? undefined : rawErrorCodeForTransport(code);
+  return Boolean(raw && Object.hasOwn(ROUTING_FAILURE_TEXT, raw));
+}
+
+export function routingFailureText(code: OpaqueErrorCode | string | undefined): string {
   if (!code) return "Cause: not recorded.";
-  return `Cause (${code}): ${ROUTING_FAILURE_TEXT[code] ?? "unrecognized failure code."}`;
+  const raw = rawErrorCodeForTransport(code);
+  return `Cause: ${isKnownRoutingFailureCode(raw) ? ROUTING_FAILURE_TEXT[raw] : "The environment selection service returned an unexpected error."}`;
 }
 
-export function parseRoutingFailureCode(value: unknown): string | undefined {
-  return typeof value === "string" && /^[a-z_]{1,64}$/u.test(value) ? value : undefined;
+export function parseRoutingFailureCode(value: unknown): OpaqueErrorCode | undefined {
+  return typeof value === "string" && /^[a-z_]{1,64}$/u.test(value) ? asOpaqueErrorCode(value) : undefined;
 }
 
-export function routingDecisionCopy(decision: { source: string; rows?: readonly RoutingChoiceRow[]; failureCode?: string }): { verdict: string; rule: string } {
+export function routingDecisionCopy(decision: { source: string; rows?: readonly RoutingChoiceRow[]; failureCode?: OpaqueErrorCode | string }): { verdict: string; rule: string } {
   const rows = visibleRoutingChoiceRows(decision.rows ?? []);
   const selected = rows.find(row => row.selected);
   const rule = decision.source === "jev"

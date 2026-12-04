@@ -1,8 +1,10 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { useAuth } from "@/lib/auth-context";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { spacePlansAbsent, type SpacePlanBilling } from "./space-plan-mark";
 
@@ -75,11 +77,16 @@ export function useSpaceBilling(userId: string, spaceId: string | null, options?
   /** How soon to read again, from what was last read. */
   refetchInterval?: (billing: SpaceBilling | undefined) => number | false;
 }) {
+  const { session } = useAuth();
+  const token = session?.access_token;
   const refetchInterval = options?.refetchInterval;
   return useQuery({
     queryKey: spaceBillingKey(userId, spaceId ?? ""),
-    queryFn: ({ signal }) => xmatrixApiRequest<{ billing: SpaceBilling }>({
-      url: `/api/xmatrix/spaces/${encodeURIComponent(spaceId!)}/billing`, signal,
+    queryFn: ({ signal }) => xmatrixHubRead<{ billing: SpaceBilling }>({
+      hubPath: HUB_ROUTES.space_billing(spaceId!),
+      webUrl: WEB_PROXY_ROUTES.space_billing(spaceId!),
+      token: token ?? "",
+      signal,
     }).then((payload) => payload.billing),
     enabled: Boolean(spaceId),
     retry: (failures, error) => !spacePlansAbsent(error) && failures < 3,

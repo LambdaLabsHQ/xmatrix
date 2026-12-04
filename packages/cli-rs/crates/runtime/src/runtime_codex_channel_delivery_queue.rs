@@ -80,6 +80,7 @@ struct InboundChannelMessage {
     body_hash: Option<String>,
     from: protocol::MessageSender,
     body: String,
+    previous_body: Option<String>,
     reply_to_message_id: Option<String>,
     after_message_id: Option<String>,
     parent_message_id: Option<String>,
@@ -116,7 +117,7 @@ impl InboundChannelMessage {
             Some(&self.channel_id),
             default_under,
         );
-        let text = match &self.hub_prompt {
+        let mut text = match &self.hub_prompt {
             // The Hub wrote the message; this machine adds only where it put its files.
             Some(prompt) => format!(
                 "{prompt}{}",
@@ -140,6 +141,13 @@ impl InboundChannelMessage {
                 },
             ),
         };
+        if let Some(prev) = self.previous_body.as_deref()
+            && let Some(diff) =
+                runtime_channel_history_bootstrap::format_compact_edit_diff(prev, &self.body)
+        {
+            text.push_str("\n\n[Edit diff]\n");
+            text.push_str(&diff);
+        }
         // Exclude the waking message itself when a prior `channel_message_updated`
         // for the same in-place edited block landed right before this turn.
         let context: Vec<_> = agent_instance_connection::take_context_for_next_turn(&self.channel_id)
@@ -221,6 +229,7 @@ fn inbound_channel_message_from_event(
                 body_hash,
                 from,
                 body,
+                previous_body,
                 reply_to_message_id,
                 after_message_id,
                 parent_message_id,
@@ -247,6 +256,7 @@ fn inbound_channel_message_from_event(
                 body_hash,
                 from,
                 body,
+                previous_body,
                 reply_to_message_id,
                 after_message_id,
                 parent_message_id,

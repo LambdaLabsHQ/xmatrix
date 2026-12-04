@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
-import { WEB_PROXY_ROUTES, type SpaceLaunchTargetsResponse } from "@xmatrix/protocol";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { HUB_ROUTES, WEB_PROXY_ROUTES, type SpaceLaunchTargetsResponse } from "@xmatrix/protocol";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 
 /** One read on entering a Space, shared by every composer. GitHub/connection
@@ -10,8 +10,11 @@ export function spaceLaunchTargetsQuery(userId: string | null | undefined,
   return queryOptions({
     queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "space-launch-targets", [spaceId ?? null]),
     queryFn: async ({ signal }) => {
-      const payload = await xmatrixApiRequest<SpaceLaunchTargetsResponse>({
-        url: WEB_PROXY_ROUTES.space_launch_targets(spaceId!), token: token ?? undefined, signal,
+      const payload = await xmatrixHubRead<SpaceLaunchTargetsResponse>({
+        hubPath: HUB_ROUTES.space_launch_targets(spaceId!),
+        webUrl: WEB_PROXY_ROUTES.space_launch_targets(spaceId!),
+        token: token!,
+        signal,
       });
       if (payload.spaceId !== spaceId) throw new Error("Launch target response did not match the requested Space");
       return payload;

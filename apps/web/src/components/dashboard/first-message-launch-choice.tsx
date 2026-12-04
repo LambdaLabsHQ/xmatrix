@@ -3,14 +3,14 @@
 import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useReaderLocale } from "@/lib/onboarding-locale";
-import { launchFailureCopy, type ProblemLocale, type InteractionDecisionWindow, type InteractionLaunchOption } from "@xmatrix/protocol";
+import { errorCodeEquals, launchFailureCopy, type OpaqueErrorCode, type ProblemLocale, type InteractionDecisionWindow, type InteractionLaunchOption } from "@xmatrix/protocol";
 import { LaunchAgentMenu } from "./launch-agent-menu";
 import { launchChoiceRead, launchChoiceView } from "./first-message-launch-choice-state";
 import { HarnessMark, LAUNCH_ACTION_BUTTON_CLASS, ShimmerText } from "./composer-launch-bar";
 import { userErrorMessage } from "@/lib/user-facing-error";
 
 /** Why nothing could start, in words; never a bare error code. */
-const failureNote = (code: string, locale: ProblemLocale) => code === "message_ask_stopped"
+const failureNote = (code: OpaqueErrorCode, locale: ProblemLocale) => errorCodeEquals(code, "message_ask_stopped")
   ? (locale === "zh" ? "Agent 启动前就停下了" : "Stopped before the Agent started")
   : launchFailureCopy(code, locale);
 

@@ -3,6 +3,7 @@ import test from "node:test";
 import { Hono } from "hono";
 
 import { ALLOWANCE_RULES, TokenBucket, takeAllowance } from "../src/request-allowance.ts";
+import { registerDirectReadCors } from "../src/direct-read-cors.ts";
 import { registerRequestRateLimit } from "../src/request-rate-limit.ts";
 import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
 
@@ -151,4 +152,39 @@ test("an unreachable allowance admits the request; an overloaded one refuses its
     "credential", "k");
   t.mock.timers.tick(1_000);
   assert.equal(await pending, 0, "an allowance that does not answer within a second admits");
+});
+
+test("direct-read CORS OPTIONS preflight answers 204 without calling the rate-limit DO", async () => {
+  const allowance = allowances(1);
+  const env = {
+    RELAY_REQUEST_ALLOWANCE: allowance,
+    RATE_LIMIT_ENFORCED: "true",
+    APP_URL: "https://xmatrix.sh",
+  };
+  const app = new Hono();
+  registerDirectReadCors(app);
+  registerRequestRateLimit(app);
+  app.get("/api/spaces", (c) => c.json({ spaces: [] }));
+
+  const preflight = await app.request("https://xmatrix-hub.xmatrix.sh/api/spaces", {
+    method: "OPTIONS",
+    headers: {
+      Origin: "https://xmatrix.sh",
+      "Access-Control-Request-Method": "GET",
+    },
+  }, env);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("access-control-allow-origin"), "https://xmatrix.sh");
+  assert.equal(allowance.keys.length, 0, "OPTIONS preflight must not spend a Durable Object RPC");
+
+  const actual = await app.request("https://xmatrix-hub.xmatrix.sh/api/spaces", {
+    method: "GET",
+    headers: {
+      Origin: "https://xmatrix.sh",
+      Authorization: "Bearer token-cors",
+    },
+  }, env);
+  assert.equal(actual.status, 200);
+  assert.equal(actual.headers.get("access-control-allow-origin"), "https://xmatrix.sh");
+  assert.equal(allowance.keys.length, 1, "actual direct GET still passes through rate limiting");
 });

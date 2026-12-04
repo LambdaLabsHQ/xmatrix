@@ -5,7 +5,7 @@
  * decision id, so a reading is the pair.
  */
 
-import type { LaunchPlacementCandidate } from "@xmatrix/protocol";
+import { asOpaqueErrorCode, asOpaqueFailureReason, type LaunchPlacementCandidate, type OpaqueErrorCode, type OpaqueFailureReason } from "@xmatrix/protocol";
 
 type Json = Record<string, unknown>;
 
@@ -27,7 +27,8 @@ export type JevReading = {
   decisionId: string;
   at?: string;
   status: "pending" | "succeeded" | "failed";
-  failure?: string;
+  failureCode?: OpaqueErrorCode;
+  failureReason?: OpaqueFailureReason;
   /** The mention this reading is about, when Jev read a mention. */
   summon?: string;
   message?: string;
@@ -146,10 +147,13 @@ export function jevReadings(records: Array<{ refId: string; payload: unknown }>)
     const messages = Array.isArray(context?.messages) ? context.messages.map(object).flatMap(message =>
       text(message?.body) ? [{ body: String(message!.body), ...(text(message!.sentAt) ? { sentAt: String(message!.sentAt) } : {}) }] : []) : [];
     const status = finished?.status === "succeeded" ? "succeeded" : finished?.status === "failed" ? "failed" : "pending";
+    const failureCodeText = status === "failed" ? text(finished?.code) : undefined;
+    const failureReasonText = status === "failed" ? text(finished?.reason) : undefined;
     return {
       decisionId, status, refs,
       at: text(started?.at) ?? text(finished?.at),
-      ...(status === "failed" ? { failure: [text(finished?.code), text(finished?.reason)].filter(Boolean).join(" · ") || "failed" } : {}),
+      ...(failureCodeText ? { failureCode: asOpaqueErrorCode(failureCodeText) } : {}),
+      ...(failureReasonText ? { failureReason: asOpaqueFailureReason(failureReasonText) } : {}),
       summon: text(object(state?.summon)?.text),
       message: text(state?.message) ?? (typeof input?.state === "string" ? input.state : undefined),
       channel: text(channel?.name),
@@ -167,8 +171,10 @@ export function jevDecisions(readings: JevReading[]): JevReading[] {
   const decisions: JevReading[] = [];
   for (const reading of readings) {
     const previous = decisions.at(-1);
-    if (previous && previous.summon === reading.summon && previous.message === reading.message && !previous.failure) {
-      decisions[decisions.length - 1] = { ...previous, status: reading.status, failure: reading.failure,
+    if (previous && previous.summon === reading.summon && previous.message === reading.message && previous.status !== "failed") {
+      decisions[decisions.length - 1] = { ...previous, status: reading.status,
+        ...(reading.failureCode ? { failureCode: reading.failureCode } : {}),
+        ...(reading.failureReason ? { failureReason: reading.failureReason } : {}),
         context: previous.context.length ? previous.context : reading.context,
         questions: [...previous.questions, ...reading.questions], refs: [...previous.refs, ...reading.refs] };
     } else decisions.push(reading);

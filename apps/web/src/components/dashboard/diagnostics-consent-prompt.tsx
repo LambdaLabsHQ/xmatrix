@@ -61,15 +61,26 @@ export function DiagnosticsConsentPrompt({
       },
     });
     void refreshDiagnosticsConsent();
-    // Reconnecting can mean a new network, and so a new country: ask again.
+    // Reconnecting after a drop can mean a new network, and so a new country:
+    // ask again on reconnect or online, without repeating the initial mount read.
+    let sawDisconnect = false;
     const onPush = (event: Event) => {
-      if ((event as CustomEvent<{ connected?: boolean }>).detail?.connected === true) void refreshDiagnosticsConsent();
+      const connected = (event as CustomEvent<{ connected?: boolean }>).detail?.connected;
+      if (connected === false) {
+        sawDisconnect = true;
+        return;
+      }
+      if (connected === true && sawDisconnect) {
+        sawDisconnect = false;
+        void refreshDiagnosticsConsent();
+      }
     };
+    const onOnline = () => void refreshDiagnosticsConsent();
     window.addEventListener("xmatrix:human-push", onPush);
-    window.addEventListener("online", onPush as EventListener);
+    window.addEventListener("online", onOnline);
     return () => {
       window.removeEventListener("xmatrix:human-push", onPush);
-      window.removeEventListener("online", onPush as EventListener);
+      window.removeEventListener("online", onOnline);
       configureDiagnosticsConsent(null);
     };
   }, [token]);

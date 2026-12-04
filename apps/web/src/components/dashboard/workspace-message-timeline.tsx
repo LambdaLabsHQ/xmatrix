@@ -1,5 +1,6 @@
 "use client";
 
+import { liveInsertScopeEditAction } from "@xmatrix/core-mbt";
 import {
   memo,
   useCallback,
@@ -441,6 +442,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onInlineDraftOpenChange,
   onFocusTailComposer,
   timelineEditBridgeRef,
+  consumePendingBlockEdit,
   onHandleApprovalInSidePanel,
 }: {
   channel: ChannelSnapshot | null;
@@ -497,6 +499,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     ) => void;
     closeInlineDrafts: () => void;
   } | null>;
+  consumePendingBlockEdit?: (channelId: string) => {
+    blockId: string;
+    caret?: LiveBlockCaretTarget;
+    initialBodyOverride?: string;
+    initialBaselineBody?: string;
+  } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
@@ -685,13 +693,25 @@ export const MessageTimeline = memo(function MessageTimeline({
   const composeContext = useContext(DocumentComposeContext);
   const liveBlockDrafts = useLiveBlockDrafts();
   const unifiedDocumentFlow = !inPageMargin && !compactLayout;
+  const inlineSeedRef = useRef(0);
+  const nextPendingLiveEdit = useCallback((channelId: string | undefined) => {
+    const pending = channelId ? consumePendingBlockEdit?.(channelId) : null;
+    if (!pending) return null;
+    return {
+      blockId: pending.blockId,
+      caret: pending.caret,
+      ...(pending.initialBodyOverride !== undefined ? { initialBodyOverride: pending.initialBodyOverride } : {}),
+      ...(pending.initialBaselineBody !== undefined ? { initialBaselineBody: pending.initialBaselineBody } : {}),
+      seed: (inlineSeedRef.current += 1),
+    };
+  }, [consumePendingBlockEdit]);
   const [activeLiveEdit, setActiveLiveEdit] = useState<{
     blockId: string;
     caret?: LiveBlockCaretTarget;
     initialBodyOverride?: string;
     initialBaselineBody?: string;
     seed: number;
-  } | null>(null);
+  } | null>(() => nextPendingLiveEdit(channel?.id));
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
     anchorBlockId: string;
     placement: DocumentInlinePlacement;
@@ -702,13 +722,22 @@ export const MessageTimeline = memo(function MessageTimeline({
   } | null>(null);
   const inlineEditingActiveRef = useRef(false);
   inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert);
-  const inlineSeedRef = useRef(0);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
   const inlineInsertOwner = useLiveInsertCommitOwner(`${channel?.id ?? ""}:${unifiedDocumentFlow ? 1 : 0}`);
+  const prevChannelScopeRef = useRef<{ channelId: string | undefined; unified: boolean }>({
+    channelId: channel?.id,
+    unified: unifiedDocumentFlow,
+  });
   useEffect(() => {
-    setActiveLiveEdit(null);
+    const prev = prevChannelScopeRef.current;
+    const changed = prev.channelId !== channel?.id || prev.unified !== unifiedDocumentFlow;
+    prevChannelScopeRef.current = { channelId: channel?.id, unified: unifiedDocumentFlow };
+    if (liveInsertScopeEditAction(changed, false) === "keep_current") return;
+    const pending = nextPendingLiveEdit(channel?.id);
+    const action = liveInsertScopeEditAction(true, Boolean(pending));
     setActiveLiveInsert(null);
-  }, [channel?.id, unifiedDocumentFlow]);
+    setActiveLiveEdit(action === "adopt_pending" ? pending : null);
+  }, [channel?.id, unifiedDocumentFlow, nextPendingLiveEdit]);
   useEffect(() => {
     stableOnInlineDraftOpenChange(Boolean(activeLiveEdit || activeLiveInsert));
   }, [activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange]);
@@ -1862,6 +1891,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 ariaLabel={activeLiveInsert.placement === "under" ? "Write under block" : "Write after block"}
                 placeholder={activeLiveInsert.placement === "under" ? "Write under this block, or @agent…" : "Write a paragraph, or @agent…"}
                 completion={composeContext?.completion}
+                localCursorColor={localCrdtUserColor}
                 mentionCandidates={composeContext?.mentionCandidates}
                 onUploadFile={composeContext?.uploadInlineImage}
                 onUploadImage={composeContext?.uploadInlineImage}
@@ -4095,12 +4125,14 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {!recalled && !editing && !writing && !isOutboundPending && message.senderKind === "user" && message.editedAt && message.editedBy?.kind === "agent" && message.messageId && channel && (
+        {!recalled && !editing && !writing && !isOutboundPending && (message.senderKind === "user" || message.senderKind === "agent") && message.editedAt && (message.editedBy || message.previousBody) && message.messageId && channel && (
           <AgentBlockEditDiff
             channelId={channel.id}
             messageId={message.messageId}
             currentBody={message.body}
-            editedBy={message.editedBy}
+            livePreviousBody={message.previousBody}
+            entityVersion={message.entityVersion}
+            editedBy={message.editedBy ?? { kind: message.senderKind, label: message.author }}
             token={token}
             canUndo={Boolean(isJoined)}
             onUndo={onUndoBlock ? (options) => onUndoBlock(message, options) : undefined}

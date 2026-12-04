@@ -37,15 +37,14 @@ test("PostgreSQL channel-view reads enforce membership and current Channel visib
       space_id: "space-1", shard_id: "shard-0", placement_epoch: 1,
       state: "active", target_shard_id: null, plan_class: "shared",
     }];
-    if (query.name === "user_preference_membership_v1") return [{ role: "owner" }];
-    if (query.name === "user_space_channel_view_preference_read_v2") return [{
+    if (query.name === "user_space_channel_view_preference_read_v3") return [{
+      is_member: true,
+      has_pref: true,
       follow_up_review_schedule: "daily",
       pinned_channel_ids_json: ["channel-open", "channel-direct"],
       version: 3,
+      visible_pinned_channel_ids: ["channel-open"],
     }];
-    if (query.name === "user_preference_visible_channels_v3") {
-      return [{ channel_id: "channel-open" }];
-    }
     return [];
   });
   assert.deepEqual(await readChannelViewPreference(env, { spaceId: "space-1", userId: "user-1" }, { database: db }), {

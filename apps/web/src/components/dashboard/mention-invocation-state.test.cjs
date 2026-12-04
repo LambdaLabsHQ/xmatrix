@@ -203,6 +203,9 @@ test("a reborn reads like a summon from the moment it is accepted", () => {
   assert.equal(failed.terminal, true);
   assert.match(failed.detail, /^Resuming the original session failed\./);
   assert.doesNotMatch(failed.detail, /\[reborn_spawn_failed\]/);
+  const failedZh = continuationView({ ...accepted, reborn: { ...accepted.reborn, state: "failed", errorCode: "reborn_spawn_failed" } }, false, "zh");
+  assert.match(failedZh.detail, /^恢复原会话失败了。/);
+  assert.doesNotMatch(failedZh.detail, /reborn_spawn_failed/);
   assert.equal(step(failed, "Previous process stopped").state, "failed");
   assert.match(continuationView({ ...accepted, reborn: { ...accepted.reborn, state: "failed", errorCode: "internal_secret" } }).detail,
     /Recovery could not complete\./);

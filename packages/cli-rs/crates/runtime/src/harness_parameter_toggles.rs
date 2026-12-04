@@ -238,6 +238,7 @@ mod tests {
             )
             .unwrap(),
             body: "@codex:1 /fast".into(),
+            previous_body: None,
             reply_to_message_id: None,
             after_message_id: None,
             parent_message_id: None,

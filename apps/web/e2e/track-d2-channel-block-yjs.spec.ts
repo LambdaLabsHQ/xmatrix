@@ -280,9 +280,13 @@ test.describe("Track D2 Channel per-block Y.Doc CRDT client", () => {
     );
     expect(sameDomNode, "external_sync must update in-place without remounting EditorView").toBe(true);
 
-    // 6. After 1.5s pause, client sends FLUSH { notifyAgents: true, reason: "pause" } with ZERO duplicate HTTP PATCH.
-    await expect.poll(() => flushPayloads.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
-    expect(flushPayloads[0]).toEqual({ notifyAgents: true, reason: "pause" });
+    // 6. Progressive edit settling: 1.5s pause persists quietly (`notifyAgents: false`), then +2s settle wakes Agents
+    //    (`notifyAgents: true`), with ZERO duplicate HTTP PATCH.
+    await expect.poll(
+      () => flushPayloads.some((p) => p.reason === "pause" && p.notifyAgents === true),
+      { timeout: 8_000 },
+    ).toBe(true);
+    expect(flushPayloads[0]).toEqual({ notifyAgents: false, reason: "pause" });
     const patchRecords = await fixtureRequestRecords(page, "d2-block-1-patch-spy");
     expect(patchRecords.length, "active CRDT flush must never issue a duplicate HTTP PATCH").toBe(0);
 

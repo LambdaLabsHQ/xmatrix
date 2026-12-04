@@ -6,8 +6,9 @@ import { ChevronRight } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
-import { WEB_PROXY_ROUTES, parameterFailureCodeFromDecisionRecord, preparationFailureSummary,
+import { WEB_PROXY_ROUTES, launchFailureCopy, parameterFailureCodeFromDecisionRecord, preparationFailureSummary,
   type LaunchParameterEvidence } from "@xmatrix/protocol";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { formatZonedDateTime } from "./time-display";
 import { fitLevel, jevDecisions, jevReadings, placementReason, roomText, type JevReading } from "./jev-decision-trace";
 import { errorFromResponse } from "@/lib/query/api-client";
@@ -133,6 +134,7 @@ function RoutingChoice({ label, options, note, hint }: { label: string; options:
  *  rows of their own: with the launch's recorded placement they become one
  *  "Agent" row, the Agent and machine chosen from fit and room together. */
 export function JevDecisionSection({ decisions, parameters }: { decisions: JevReading[]; parameters?: LaunchParameterEvidence }) {
+  const locale = useReaderLocale();
   const ranking = parameters?.placement?.ranking;
   return <>{decisions.map(decision => {
     const fits = decision.questions.filter(question => question.key.startsWith("fit_"));
@@ -155,8 +157,10 @@ export function JevDecisionSection({ decisions, parameters }: { decisions: JevRe
             title: `${item.harness} · ${item.machineName || "unnamed machine"}`, chosen: index === 0,
             meta: `${fits.length > 0 ? `${fitLevel(item.fit)} · ` : ""}${roomText(item.headroom)}`,
             detail: machineNetworkText(item.network) }))} />}
-        {decision.failure && <li className="grid grid-cols-[4.75rem_minmax(0,1fr)] gap-x-2 py-1.5"><span className="text-muted-foreground">Failed</span>
-          <span className="truncate text-destructive">{decision.failure}</span></li>}
+        {decision.status === "failed" && <li className="grid grid-cols-[4.75rem_minmax(0,1fr)] gap-x-2 py-1.5"><span className="text-muted-foreground">Failed</span>
+          <span className="truncate text-destructive">
+            {launchFailureCopy(decision.failureCode ?? decision.failureReason ?? "", locale)}
+          </span></li>}
       </ol>
     </section>;
   })}</>;

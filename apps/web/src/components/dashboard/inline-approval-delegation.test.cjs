@@ -63,6 +63,10 @@ const commonStubs = {
   "@/components/ui/animated-icon": { AnimatedIcon: ({ icon: Icon, className }) => React.createElement(Icon, { className }) },
   "@/components/ui/error-notice": { ErrorNotice: () => null },
   "@/lib/query/use-query-fetch": { useXMatrixQueryFetch: () => async () => new Response("{}") },
+  "@/lib/query/hub-read": {
+    hubReadResponse: async () => new Response("{}"),
+    xmatrixHubRead: async () => ({}),
+  },
   "@/lib/query/api-client": { errorFromResponse: async () => new Error("err"), xmatrixApiRequest: async () => ({}) },
   "@/lib/user-facing-error": { userErrorMessage: (err) => (err ? String(err) : null) },
   "@/lib/desktop/bridge": { getDesktopBridge: () => null },
@@ -119,6 +123,7 @@ test("ConnectorActionApproval renders Handle in side panel instead of Allow once
     "@tanstack/react-query": stubQueryClient(null),
     "@xmatrix/protocol": {
       APP_CONNECTOR_PROVIDER_MANIFESTS: [{ id: "gmail", name: "Gmail" }],
+      HUB_ROUTES: { channel_connector_action_requests: () => "" },
       WEB_PROXY_ROUTES: { channel_connector_action_requests: () => "", channel_connector_action_request: () => "" },
     },
   });

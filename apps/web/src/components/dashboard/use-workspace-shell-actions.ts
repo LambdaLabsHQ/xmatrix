@@ -1947,16 +1947,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     return channel;
   }
 
-  /* The conversation opens as soon as it exists and its first message shows
-     there as pending, as any send does; the shell's own send reads the
-     selected conversation from React state, which has not settled in the tick
-     after a create, so the message is delivered to the created channel. */
-  async function sendNewConversationMessage(
-    channel: ChannelSnapshot,
-    snapshot: ComposerSendSnapshot,
-    options?: { clientMessageId?: string },
-  ) {
-    if (!s.token) throw new UserFacingProblem("Sign in again to send");
+  function activateCreatedConversation(channel: ChannelSnapshot) {
     setChannels((current) => replaceChannel(current, channel));
     setComposingConversation(false);
     setPendingExplicitSpaceId(channel.spaceId);
@@ -1966,6 +1957,25 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const nextPath = channelAppPath(channel, s.spaces);
     pushBrowserPath(nextPath);
     setBrowserPath(nextPath);
+  }
+
+  /* The conversation opens as soon as it exists and its first message shows
+     there as pending, as any send does; the shell's own send reads the
+     selected conversation from React state, which has not settled in the tick
+     after a create, so the message is delivered to the created channel.
+     When `deferChannelSwitch` is set (live pause auto-commit), keep the draft
+     editor mounted while creation and append finish so the caller can hand
+     focus straight into the confirmed block's edit mode with zero lost typing. */
+  async function sendNewConversationMessage(
+    channel: ChannelSnapshot,
+    snapshot: ComposerSendSnapshot,
+    options?: { clientMessageId?: string; deferChannelSwitch?: boolean; silentPending?: boolean },
+  ) {
+    if (!s.token) throw new UserFacingProblem("Sign in again to send");
+    setChannels((current) => replaceChannel(current, channel));
+    if (!options?.deferChannelSwitch) {
+      activateCreatedConversation(channel);
+    }
     return deliverOutgoingMessage(channel, {
       body: snapshot.body,
       attachments: snapshot.attachments,
@@ -1974,7 +1984,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ...(snapshot.launch === false ? { launch: false } : {}),
       ...(snapshot.pendingLaunch ? { pendingLaunch: snapshot.pendingLaunch } : {}),
       appMentions: parseAppMentions(snapshot.body, APP_CONNECTORS),
-    }, undefined, options);
+    }, undefined, {
+      ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+      ...(options?.silentPending ? { silentPending: true } : {}),
+    });
   }
 
 
@@ -3252,6 +3265,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     restoreSpace,
     openNewConversation,
     createNewConversation,
+    activateCreatedConversation,
     sendNewConversationMessage,
     updateChannelVisibility,
     createSpace,

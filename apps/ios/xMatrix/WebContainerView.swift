@@ -179,6 +179,25 @@ struct WebContainerView: UIViewRepresentable {
                     forMainFrameOnly: true
                 )
             )
+            // Apply known native dock and display corner metrics before first paint
+            // so the mobile layout never jumps after didFinish.
+            var initialMetrics: [String] = []
+            if DockBand.height > 0 {
+                initialMetrics.append("document.documentElement.style.setProperty('--app-native-tab-bar-height', '\(DockBand.height)px');")
+                initialMetrics.append("document.documentElement.style.setProperty('--app-native-dock-inset', '\(DockBand.inset)px');")
+            }
+            if DisplayCorner.radius > 0 {
+                initialMetrics.append("document.documentElement.style.setProperty('--app-native-display-radius', '\(DisplayCorner.radius)px');")
+            }
+            if !initialMetrics.isEmpty {
+                userContentController.addUserScript(
+                    WKUserScript(
+                        source: initialMetrics.joined(separator: "\n"),
+                        injectionTime: .atDocumentStart,
+                        forMainFrameOnly: true
+                    )
+                )
+            }
 
             let configuration = WKWebViewConfiguration()
             configuration.defaultWebpagePreferences.allowsContentJavaScript = true
