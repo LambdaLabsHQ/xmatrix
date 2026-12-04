@@ -1,21 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Hash, Lock, LockOpen, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Hash, Lock, LockOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { liveInsertCommitStart, liveInsertNewConversationCancelAction } from "@xmatrix/core-mbt";
 import {
+  automaticConversationName,
   spaceVisibilityScope,
   type ChannelAttachment,
   type ChannelSnapshot,
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
+import { SearchGlyph } from "@/components/ui/search-glyph";
 import { cn } from "@/lib/utils";
-import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import type { ComposerField } from "./composer-editor";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
-import { Face } from "./face";
 import { sentPictures } from "./inline-attachments";
 import {
   LiveBlockEditor,
@@ -38,14 +39,14 @@ import type { ComposerSendSnapshot } from "./workspace-shell-message-model";
 import { uploadDocumentAttachment, type DocumentAttachmentUploadOptions } from "./workspace-shell-recovered";
 
 /**
- * A new conversation is a blank WYSIWYG paper document with no boxed input bar.
- * Writing on the paper creates it on first commit (pause auto-commit or ⌘/Ctrl+Enter),
- * Jev routes that first block as usual, and xMatrix names and summarises the
- * conversation from what it is about.
+ * A new conversation opens as the exact same borderless WYSIWYG document page
+ * it becomes once written: no starter pills, no desktop media bar, and no
+ * layout jump on first commit. Pause auto-commit creates the channel in place
+ * while keeping focus unbroken, then promotes directly into live block edit mode.
  */
 export function NewConversation({
-  space, token, workspaces, localContext, autoFocus, onCreate, onSend, onPromoteFirstBlock, onCancel, onOpenAppsForSpace,
-  onEditHarnessProfile, initialDraft = "",
+  space, token, workspaces, localContext, autoFocus, onCreate, onSend, onPromoteFirstBlock, onActivateCreatedChannel, onCancel, onOpenAppsForSpace,
+  onEditHarnessProfile, onToggleDetails, onOpenSearch, detailsOpen = false, presenceLabel, initialDraft = "",
   error = null, allowance, companion = false,
 }: {
   /** What the blank paper opens holding, for the person to continue or commit. */
@@ -59,11 +60,20 @@ export function NewConversation({
   /** False on a phone: prevent auto-popping the soft keyboard on navigation. */
   autoFocus: boolean;
   onCreate: (body: string, mode: "open" | "closed") => Promise<ChannelSnapshot>;
-  onSend: (channel: ChannelSnapshot, snapshot: ComposerSendSnapshot) => Promise<string | null | void>;
-  onPromoteFirstBlock?: (channelId: string, blockId: string, handoff?: LiveBlockPromotionHandoff) => void;
+  onSend: (
+    channel: ChannelSnapshot,
+    snapshot: ComposerSendSnapshot,
+    options?: { clientMessageId?: string; deferChannelSwitch?: boolean; silentPending?: boolean },
+  ) => Promise<string | null | void>;
+  onPromoteFirstBlock?: (channel: ChannelSnapshot, blockId: string, handoff?: LiveBlockPromotionHandoff) => void;
+  onActivateCreatedChannel?: (channel: ChannelSnapshot) => void;
   onCancel: () => void;
   onOpenAppsForSpace: (spaceId: string) => void;
   onEditHarnessProfile?: (harness: string) => void;
+  onToggleDetails?: () => void;
+  onOpenSearch?: () => void;
+  detailsOpen?: boolean;
+  presenceLabel?: string;
   /** Says, under the conversation, how close this Space is to having its writes refused. */
   allowance?: { userId: string; onOpenBilling?: () => void };
   /** Rendered inside the Chrome extension side panel, which provides its own bar above this surface. */
@@ -72,35 +82,14 @@ export function NewConversation({
   const [mode, setMode] = useState<"open" | "closed">("open");
   const [sending, setSending] = useState(false);
   const [draftBody, setDraftBody] = useState(initialDraft);
-  const [hasAttachments, setHasAttachments] = useState(false);
   const editorWrapRef = useRef<HTMLDivElement | null>(null);
   const uploadHandleRef = useRef<((files: readonly File[]) => void) | null>(null);
-  const lastCreatedChannelIdRef = useRef<string | null>(null);
+  const lastCreatedChannelRef = useRef<ChannelSnapshot | null>(null);
   // Created once, by the first send or closed-channel file upload, so a retry
   // after a failed send never creates a second conversation.
   const created = useRef<Promise<ChannelSnapshot> | null>(null);
   const [locked, setLocked] = useState(false);
   useSystemBackDismiss(true, onCancel, sending);
-
-  const registrationCatalog = useAgentRegistrationCatalog(
-    space?.id ?? "",
-    token ?? "",
-    Boolean(space?.id && token),
-  );
-  const starterHarnesses = useMemo(() => {
-    const registrations = registrationCatalog.data?.registrations ?? [];
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const reg of registrations) {
-      if (reg.state === "disabled") continue;
-      const harness = reg.key?.harness?.trim();
-      if (!harness || seen.has(harness)) continue;
-      seen.add(harness);
-      list.push(harness);
-      if (list.length >= 4) break;
-    }
-    return list;
-  }, [registrationCatalog.data?.registrations]);
 
   const conversation = useCallback((body: string) => {
     if (!created.current) {
@@ -134,7 +123,6 @@ export function NewConversation({
     options?: DocumentAttachmentUploadOptions,
   ): Promise<ChannelAttachment | null> => {
     if (!token || !space) return null;
-    setHasAttachments(true);
     return await uploadDocumentAttachment(spaceVisibilityScope(space.id), token, file, options);
   }, [space, token]);
 
@@ -164,27 +152,41 @@ export function NewConversation({
     return () => window.removeEventListener("paste", onPaste);
   }, [space, token]);
 
-  const seedStarter = useCallback((tokenText: string) => {
-    const next = `${tokenText} `;
-    setDraftBody(next);
+  const focusEditorEnd = useCallback(() => {
     const el = editorWrapRef.current?.querySelector<HTMLElement & { composerField?: ComposerField }>(
       "[data-live-block-editor]",
     );
-    if (el?.composerField) {
-      el.composerField.value = next;
-      el.composerField.setSelectionRange(next.length, next.length);
-      el.composerField.focus();
+    if (!el) return;
+    el.focus();
+    const field = el.composerField;
+    if (field) {
+      const end = field.value.length;
+      field.setSelectionRange(end, end);
     }
   }, []);
+
+  const handlePaperCanvasClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (
+      target?.closest(
+        "[data-live-block-editor-wrap], a, button, input, textarea, select, [role='button'], [role='link'], [role='menu'], [role='listbox'], [role='dialog']",
+      )
+    ) {
+      return;
+    }
+    focusEditorEnd();
+  }, [focusEditorEnd]);
 
   const commitDraft = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     const trimmed = body.trim();
     const attachments = meta.attachments ? [...meta.attachments] : [];
     if (!trimmed && attachments.length === 0) return;
+    const seamlessPromote = meta.reason === "pause" || meta.reason === "keepup";
+    const commitPlan = liveInsertCommitStart(seamlessPromote);
     setSending(true);
     try {
       const ch = await conversation(trimmed || attachments[0]?.name || "New conversation");
-      lastCreatedChannelIdRef.current = ch.id;
+      lastCreatedChannelRef.current = ch;
       const normalized = attachments.length > 0 && body.includes("](attachment:")
         ? sentPictures(
             { body, selections: meta.selections ? [...meta.selections] : [] },
@@ -197,26 +199,39 @@ export function NewConversation({
       const invocationSelections = normalized.selections.length && space
         ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, space.id)
         : undefined;
-      const committedId = await onSend(ch, {
-        body: normalized.body,
-        rawText: normalized.body,
-        channelId: ch.id,
-        attachments,
-        ...(invocationSelections ? { invocationSelections } : {}),
-      });
+      const committedId = await onSend(
+        ch,
+        {
+          body: normalized.body,
+          rawText: normalized.body,
+          channelId: ch.id,
+          attachments,
+          ...(invocationSelections ? { invocationSelections } : {}),
+        },
+        !commitPlan.dismissEditorNow || commitPlan.silentPending
+          ? { deferChannelSwitch: !commitPlan.dismissEditorNow, silentPending: commitPlan.silentPending }
+          : undefined,
+      );
       return committedId ?? null;
     } finally {
       setSending(false);
     }
   }, [conversation, onSend, space]);
 
+  const handleEditorCancel = useCallback(() => {
+    const createdChannel = lastCreatedChannelRef.current;
+    if (liveInsertNewConversationCancelAction(Boolean(createdChannel)) === "activate_created" && createdChannel && onActivateCreatedChannel) {
+      onActivateCreatedChannel(createdChannel);
+      return;
+    }
+    onCancel();
+  }, [onActivateCreatedChannel, onCancel]);
+
   const modeLabel = mode === "closed"
     ? "Closed: only people you add can see it"
     : "Open: everyone in the Space can see it";
   const ModeIcon = mode === "closed" ? Lock : LockOpen;
-  const isDraftEmpty = draftBody.trim().length === 0 && !hasAttachments;
-  const isApplePlatform = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/iu.test(navigator.platform || navigator.userAgent);
-  const pasteHint = isApplePlatform ? "⌘V to paste images" : "Ctrl+V to paste images";
+  const headingLabel = draftBody.trim() ? automaticConversationName(draftBody) : "New conversation";
 
   return (
     <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card" data-testid="new-conversation">
@@ -238,35 +253,50 @@ export function NewConversation({
               >
                 {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
               </button>
-              <span className="truncate">New conversation</span>
+              <span className={cn("truncate", !draftBody.trim() && "text-muted-foreground/75")}>{headingLabel}</span>
             </div>
           </div>
-          <div className="app-channel-header-actions flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              disabled={locked || sending}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setMode(mode === "closed" ? "open" : "closed")}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            >
-              <span>{mode === "closed" ? "Private" : "Open"}</span>
-            </button>
-            <button
-              type="button"
-              title="Close"
-              aria-label="Close"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={onCancel}
-              disabled={sending}
-              className="flex size-8 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            >
-              <X className="size-4" />
-            </button>
+          <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
+            {onToggleDetails && (
+              <button
+                type="button"
+                title="Channel details"
+                aria-label="Channel details"
+                aria-expanded={detailsOpen}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onToggleDetails}
+                className={cn(
+                  "relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground",
+                  detailsOpen && "text-foreground",
+                )}
+              >
+                {detailsOpen
+                  ? <PanelRightClose className="size-4" aria-hidden="true" />
+                  : <PanelRightOpen className="size-4" aria-hidden="true" />}
+                {presenceLabel ?? "1"}
+              </button>
+            )}
+            {onOpenSearch && (
+              <button
+                type="button"
+                title="Search (⌘F / Ctrl+F)"
+                aria-label="Search"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={onOpenSearch}
+                data-search-anchor=""
+                className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
+              >
+                <SearchGlyph className="size-4" />
+              </button>
+            )}
           </div>
         </div>
       )}
       <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card">
-        <div className="app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card">
+        <div
+          className="app-message-timeline min-h-0 flex-1 cursor-text overflow-y-auto bg-card"
+          onClick={handlePaperCanvasClick}
+        >
           <div className={cn(!companion && TIMELINE_TOP_PADDING_CLASS_NAME, !companion && DOCUMENT_COLUMN_CLASS_NAME, companion && "pt-2")}>
             {companion && (
               <div className="mb-4 px-4">
@@ -315,7 +345,7 @@ export function NewConversation({
                   draftId="new-conversation"
                   mode="insert"
                   ariaLabel="What should happen"
-                  placeholder="Write to start, or @agent…"
+                  placeholder="Write, or @agent…"
                   autoFocus={autoFocus}
                   initialBody={initialDraft}
                   initialCaret={initialDraft ? { kind: "end" } : { kind: "start" }}
@@ -327,46 +357,11 @@ export function NewConversation({
                   onUploadImage={uploadFile}
                   onCommit={commitDraft}
                   onPromotedToBlock={(blockId, handoff) => {
-                    const chId = lastCreatedChannelIdRef.current;
-                    if (chId) onPromoteFirstBlock?.(chId, blockId, handoff);
+                    const ch = lastCreatedChannelRef.current;
+                    if (ch) onPromoteFirstBlock?.(ch, blockId, handoff);
                   }}
-                  onCancel={onCancel}
+                  onCancel={handleEditorCancel}
                 />
-                {!companion && isDraftEmpty && (
-                  <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" data-testid="new-conversation-starters">
-                    {starterHarnesses.map((harness) => (
-                      <button
-                        key={harness}
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => seedStarter(`@${harness}`)}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
-                      >
-                        <Face
-                          of={{ kind: "agent", name: harness, harness }}
-                          size="xs"
-                          shape="circle"
-                          glass={false}
-                          className="size-4! pointer-events-none rounded-full [&_.identity-avatar-face]:!size-4"
-                        />
-                        <span>@{harness}</span>
-                      </button>
-                    ))}
-                    {starterHarnesses.length > 0 && (
-                      <button
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => seedStarter("@auto")}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
-                      >
-                        <span>@auto</span>
-                      </button>
-                    )}
-                    <span className="ml-auto hidden text-[11px] text-muted-foreground/70 md:inline">
-                      {pasteHint}
-                    </span>
-                  </div>
-                )}
               </div>
             </div>
           </div>
