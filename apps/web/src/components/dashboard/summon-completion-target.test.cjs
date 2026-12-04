@@ -480,7 +480,7 @@ test("typing a field prefix like m after machine: ranks model: first instead of 
   const catalog = [
     {
       key: { ownerUserId: "u", machineId: "machine:srv", harness: "antigravity" },
-      machineName: "srv2006562",
+      machineName: "srv-demo",
       state: "enabled",
       routingReady: true,
       models: ["gemini-4-neon"],
@@ -494,19 +494,19 @@ test("typing a field prefix like m after machine: ranks model: first instead of 
   ];
   const spaceTargets = {
     repos: [
-      { value: "LambdaLabsHQ/xmatrix" },
-      { value: "LambdaLabsHQ/deepmarket" },
-      { value: "MadeByRobot/monorepo" },
+      { value: "org/xmatrix" },
+      { value: "org/deepmarket" },
+      { value: "org/monorepo" },
     ],
     workspaces: [
-      { canonicalCwd: "/home/daniel/work/xmatrix", ownerUserId: "u", machineId: "machine:srv", hostName: "srv2006562" },
+      { canonicalCwd: "/work/xmatrix", ownerUserId: "u", machineId: "machine:srv", hostName: "srv-demo" },
     ],
   };
-  const choices = autoLaunchCandidates(spaceTargets, { harness: "antigravity", machine: "srv2006562" }, catalog)
+  const choices = autoLaunchCandidates(spaceTargets, { harness: "antigravity", machine: "srv-demo" }, catalog)
     .filter(item => item.id !== "launch:auto");
   const forM = launchFieldCandidates(choices, "m").map(item => item.name);
   assert.equal(forM[0], "model:gemini-4-neon");
-  assert.ok(!forM.includes("repo:LambdaLabsHQ/xmatrix"), "substring m inside repo org must not bury model:");
+  assert.ok(!forM.includes("repo:org/xmatrix"), "substring m inside repo name must not bury model:");
   assert.ok(!forM.includes("param.thought_level:low"), "substring m inside param. prefix must not match thought_level");
   assert.ok(forM.includes("param.mode:default"), "param.mode matches m via its parameter id");
   assert.ok(forM.includes("effort:medium"), "effort:medium matches m via its value prefix");

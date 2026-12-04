@@ -151,15 +151,15 @@ test("syntax-aware markdown/plain offset mapping stays accurate across links, im
 test("isIncompleteLiveTrigger guards bare mention, page, channel, slash, and partial launch triggers including CJK fullwidth", () => {
   for (const trigger of [
     "@", "hello @", "＠", "[[", "see [[", "【【", "#", "看看＃", "/", "line 1\n/",
-    "@antigravity machine:srv2006562 model:",
-    "@antigravity machine:srv2006562 m",
+    "@antigravity machine:srv-demo model:",
+    "@antigravity machine:srv-demo m",
     "@antigravity machine:",
   ]) {
     assert.equal(isIncompleteLiveTrigger(trigger), true, `expected trigger for ${JSON.stringify(trigger)}`);
   }
   for (const ready of [
     "", "hello", "# Heading", "word#fragment", "a/b", "hello world",
-    "@antigravity machine:srv2006562 model:gemini-4-neon",
+    "@antigravity machine:srv-demo model:gemini-4-neon",
     "@antigravity fix this bug",
   ]) {
     assert.equal(isIncompleteLiveTrigger(ready), false, `expected ready for ${JSON.stringify(ready)}`);
@@ -170,16 +170,16 @@ test("isIncompleteLiveTrigger guards bare mention, page, channel, slash, and par
   assert.equal(
     shouldBufferLiveBlockAutoCommit(
       "edit",
-      "@antigravity machine:srv2006562 model:claude-opus-5-5",
-      "@antigravity machine:srv2006562 model:gemini-4-neon",
+      "@antigravity machine:srv-demo model:claude-opus-5-5",
+      "@antigravity machine:srv-demo model:gemini-4-neon",
     ),
     true,
   );
   assert.equal(
     shouldBufferLiveBlockAutoCommit(
       "edit",
-      "@antigravity machine:srv2006562 model:claude-opus-5-5 帮我看 bug",
-      "@antigravity machine:srv2006562 model:claude-opus-5-5 帮我看紧急 bug",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看 bug",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看紧急 bug",
     ),
     false,
   );
@@ -187,7 +187,7 @@ test("isIncompleteLiveTrigger guards bare mention, page, channel, slash, and par
     shouldBufferLiveBlockAutoCommit(
       "insert",
       "",
-      "@antigravity machine:srv2006562 model:gemini-4-neon",
+      "@antigravity machine:srv-demo model:gemini-4-neon",
     ),
     false,
   );

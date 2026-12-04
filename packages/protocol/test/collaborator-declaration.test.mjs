@@ -464,9 +464,9 @@ test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace su
 
 test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit buffer declaration edits while keeping prose live", () => {
   for (const incomplete of [
-    "@antigravity machine:srv2006562 model:",
-    "@antigravity machine:srv2006562 m",
-    "@antigravity machine:srv2006562 mo",
+    "@antigravity machine:srv-demo model:",
+    "@antigravity machine:srv-demo m",
+    "@antigravity machine:srv-demo mo",
     "@antigravity machine:",
     '@antigravity pwd:"/work/my',
     "@model:",
@@ -480,7 +480,7 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   for (const complete of [
     "",
     "hello world",
-    "@antigravity machine:srv2006562 model:gemini-4-neon",
+    "@antigravity machine:srv-demo model:gemini-4-neon",
     "@antigravity fix this bug",
     "@antigravity review the PR",
     "```collaborators\n@antigravity:1 model:gemini-4-neon\n```",
@@ -491,28 +491,28 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
   assert.equal(shouldBufferCollaborationDeclarationEdit("hello", "hello world"), false);
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
-      "@antigravity machine:srv2006562 model:opus 帮我看 bug",
-      "@antigravity machine:srv2006562 model:opus 帮我看紧急 bug",
+      "@antigravity machine:srv-demo model:opus 帮我看 bug",
+      "@antigravity machine:srv-demo model:opus 帮我看紧急 bug",
     ),
     false,
   );
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
-      "@antigravity machine:srv2006562 model:opus",
-      "@antigravity machine:srv2006562 model:gemini-4-neon",
+      "@antigravity machine:srv-demo model:opus",
+      "@antigravity machine:srv-demo model:gemini-4-neon",
     ),
     true,
   );
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
-      "@antigravity machine:srv2006562 model:opus",
-      "@antigravity machine:srv2006562 m",
+      "@antigravity machine:srv-demo model:opus",
+      "@antigravity machine:srv-demo m",
     ),
     true,
   );
   assert.equal(
     shouldBufferCollaborationDeclarationEdit(
-      "@antigravity machine:srv2006562 model:opus",
+      "@antigravity machine:srv-demo model:opus",
       "",
     ),
     true,
