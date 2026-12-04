@@ -873,6 +873,151 @@ export const connectorEditShouldReplay = (
   hasNextConnector: boolean,
 ): boolean => mbt.connector_edit_should_replay(hadPrevConnector, hasNextConnector);
 
+const COLLABORATOR_UI_SURFACES = [
+  "rail_popover",
+  "mobile_sheet",
+  "cursor_popover",
+  "trace_window",
+  "pending_badge",
+  "message_sender_menu",
+] as const;
+
+const COLLABORATOR_UI_ACTIONS = [
+  "model",
+  "effort",
+  "goal",
+  "stop",
+  "interrupt",
+  "reborn",
+  "handoff",
+  "spawn",
+] as const;
+
+const COLLABORATOR_UI_CHANNELS = ["denied", "reconcile_api"] as const;
+
+export type CollaboratorUiSurface = (typeof COLLABORATOR_UI_SURFACES)[number];
+export type CollaboratorUiAction = (typeof COLLABORATOR_UI_ACTIONS)[number];
+export type CollaboratorUiChannel = (typeof COLLABORATOR_UI_CHANNELS)[number];
+
+/** Z3-proved UI control dispatch channel (`reconcile_api` when writable, never chat/prefill). */
+export function collaboratorUiControlChannel(i: {
+  readonly surface: CollaboratorUiSurface;
+  readonly action: CollaboratorUiAction;
+  readonly canWrite: boolean;
+}): CollaboratorUiChannel {
+  const surfaceCode = COLLABORATOR_UI_SURFACES.indexOf(i.surface);
+  const actionCode = COLLABORATOR_UI_ACTIONS.indexOf(i.action);
+  return COLLABORATOR_UI_CHANNELS[
+    mbt.collaborator_ui_control_channel(surfaceCode, actionCode, i.canWrite)
+  ] ?? "denied";
+}
+
+const BIRTHPLACE_ORIGINS = ["reconcile_api", "doc_edit", "agent_message"] as const;
+const BIRTHPLACE_ACTION_KINDS = [
+  "noop",
+  "spawn",
+  "reconfigure",
+  "handoff",
+  "stop",
+  "interrupt",
+  "reborn",
+] as const;
+const BIRTHPLACE_REWRITE_MODES = ["none", "update", "remove", "restore"] as const;
+
+export type BirthplaceSyncOrigin = (typeof BIRTHPLACE_ORIGINS)[number];
+export type BirthplaceActionKind = (typeof BIRTHPLACE_ACTION_KINDS)[number];
+export type BirthplaceSyncRewriteMode = (typeof BIRTHPLACE_REWRITE_MODES)[number];
+
+/** Z3-proved birthplace sync & loop-freedom planner (`notifyAgents` and `runPostCommit` are always false). */
+export function collaboratorBirthplaceSyncPlan(i: {
+  readonly origin: BirthplaceSyncOrigin;
+  readonly actionKind: BirthplaceActionKind;
+  readonly actionSucceeded: boolean;
+  readonly hasBirthplace: boolean;
+}): {
+  readonly rewriteMode: BirthplaceSyncRewriteMode;
+  readonly notifyAgents: boolean;
+  readonly runPostCommit: boolean;
+} {
+  const raw = mbt.collaborator_birthplace_sync_plan(
+    BIRTHPLACE_ORIGINS.indexOf(i.origin),
+    BIRTHPLACE_ACTION_KINDS.indexOf(i.actionKind),
+    i.actionSucceeded,
+    i.hasBirthplace,
+  ) as { rewrite_mode: number; notify_agents: boolean; run_post_commit: boolean };
+  return {
+    rewriteMode: BIRTHPLACE_REWRITE_MODES[raw.rewrite_mode] ?? "none",
+    notifyAgents: raw.notify_agents,
+    runPostCommit: raw.run_post_commit,
+  };
+}
+
+const BIRTHPLACE_EDIT_ACTIONS: Record<number, "noop" | "reconfigure" | "handoff" | "stop"> = {
+  0: "noop",
+  2: "reconfigure",
+  3: "handoff",
+  4: "stop",
+};
+
+/** Z3-proved birthplace edit dispatcher guaranteeing mutual exclusion against double-launch. */
+export function collaboratorBirthplaceEditDispatch(i: {
+  readonly isHumanAuthor: boolean;
+  readonly isLiveBornInstance: boolean;
+  readonly summonRemoved: boolean;
+  readonly identityChanged: boolean;
+  readonly configChanged: boolean;
+  readonly isNewlyAddedSummon: boolean;
+}): {
+  readonly reconcileAction: "noop" | "reconfigure" | "handoff" | "stop";
+  readonly allowNewLaunch: boolean;
+} {
+  const raw = mbt.collaborator_birthplace_edit_dispatch(
+    i.isHumanAuthor,
+    i.isLiveBornInstance,
+    i.summonRemoved,
+    i.identityChanged,
+    i.configChanged,
+    i.isNewlyAddedSummon,
+  ) as { reconcile_action: number; allow_new_launch: boolean };
+  return {
+    reconcileAction: BIRTHPLACE_EDIT_ACTIONS[raw.reconcile_action] ?? "noop",
+    allowNewLaunch: raw.allow_new_launch,
+  };
+}
+
+const RETIRED_CHAT_CONTROL_KINDS = [
+  "none",
+  "stop",
+  "kill",
+  "reborn",
+  "handoff",
+  "interrupt",
+  "model",
+  "effort",
+  "reasoning",
+  "goal",
+] as const;
+
+const CHAT_CONTROL_VERDICTS = [
+  "not_a_control",
+  "refuse_retired_syntax",
+  "allow_internal_system_handoff",
+] as const;
+
+export type RetiredChatControlKind = (typeof RETIRED_CHAT_CONTROL_KINDS)[number];
+export type ChatControlPolicyVerdict = (typeof CHAT_CONTROL_VERDICTS)[number];
+
+/** Z3-proved retired imperative chat control policy (refuses all 9 user commands; only internal auto-handoff allowed). */
+export function collaboratorChatControlPolicy(i: {
+  readonly controlKind: RetiredChatControlKind;
+  readonly isInternalSystemAutoHandoff?: boolean;
+}): ChatControlPolicyVerdict {
+  const code = RETIRED_CHAT_CONTROL_KINDS.indexOf(i.controlKind);
+  return CHAT_CONTROL_VERDICTS[
+    mbt.collaborator_chat_control_policy(code < 0 ? 0 : code, i.isInternalSystemAutoHandoff === true)
+  ] ?? "not_a_control";
+}
+
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
 
 const PROBLEM_SURFACE_PRIMARY_KINDS = [

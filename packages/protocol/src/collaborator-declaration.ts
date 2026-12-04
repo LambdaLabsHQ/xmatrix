@@ -1,9 +1,12 @@
 import {
+  collaboratorBirthplaceEditDispatch,
+  collaboratorChatControlPolicy,
   collaboratorFenceStep,
   collaboratorSlotTransition,
   markdownParseFenceLine,
   trimHorizontalWhitespaceEnd,
   trimHorizontalWhitespaceStart,
+  type RetiredChatControlKind,
 } from "@xmatrix/core-mbt";
 import {
   isChannelResidentInstance,
@@ -250,6 +253,20 @@ function tokenizeAttributes(
   return { attrs };
 }
 
+function detectRetiredChatControlKind(line: string): RetiredChatControlKind {
+  const trimmed = line.trim();
+  if (/^\/stop\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:stop\b/iu.test(trimmed)) return "stop";
+  if (/^\/kill\b/iu.test(trimmed)) return "kill";
+  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:reborn\b/iu.test(trimmed)) return "reborn";
+  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:handoff:/iu.test(trimmed)) return "handoff";
+  if (/^\/interrupt\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:interrupt\b/iu.test(trimmed)) return "interrupt";
+  if (/(?:^|\s)\/model\b/iu.test(trimmed)) return "model";
+  if (/(?:^|\s)\/effort\b/iu.test(trimmed)) return "effort";
+  if (/(?:^|\s)\/reasoning\b/iu.test(trimmed)) return "reasoning";
+  if (/(?:^|\s)\/goal\b/iu.test(trimmed)) return "goal";
+  return "none";
+}
+
 /**
  * Parses a Collaborator Declaration Block into normalized `CollaboratorFact`
  * entries. Blank lines and `#` comment lines are ignored. Any malformed line
@@ -266,6 +283,16 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
     const rawLine = lines[i]!;
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const retiredKind = detectRetiredChatControlKind(trimmed);
+    if (collaboratorChatControlPolicy({ controlKind: retiredKind }) === "refuse_retired_syntax") {
+      errors.push({
+        line: lineNumber,
+        text: rawLine,
+        message: `Imperative control "${retiredKind}" is retired in declarative collaborator blocks; edit slot attributes directly`,
+      });
+      continue;
+    }
 
     if (!trimmed.startsWith("@") && !trimmed.startsWith("＠")) {
       errors.push({
@@ -1110,20 +1137,26 @@ export function diffBirthplaceSummonDelta(
 
     const target = `${inst.agent}:${inst.ordinal}`;
     if (!nextSpan) {
-      stops.push({
-        kind: "stop",
-        target,
-        ordinal: inst.ordinal,
-        instanceId: inst.instanceId,
+      const decision = collaboratorBirthplaceEditDispatch({
+        isHumanAuthor: true,
+        isLiveBornInstance: true,
+        summonRemoved: true,
+        identityChanged: false,
+        configChanged: false,
+        isNewlyAddedSummon: false,
       });
+      if (decision.reconcileAction === "stop") {
+        stops.push({
+          kind: "stop",
+          target,
+          ordinal: inst.ordinal,
+          instanceId: inst.instanceId,
+        });
+      }
       continue;
     }
 
     if (nextSpan.parsed.error) continue;
-
-    if (prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
-      modifiedSummonTexts.push(nextSpan.text.trim());
-    }
 
     const prevTags: AutoLaunchTags = prevSpan.parsed.tags;
     const nextTags: AutoLaunchTags = nextSpan.parsed.tags;
@@ -1147,7 +1180,29 @@ export function diffBirthplaceSummonDelta(
       !sameExact(prevTags.pwd, nextTags.pwd) &&
       !sameExact(inst.pwd, nextTags.pwd);
 
-    if (harnessChanged || machineChanged || repoChanged || pwdChanged) {
+    const modelChanged =
+      Boolean(nextTags.model) &&
+      !sameCaseInsensitive(prevTags.model, nextTags.model) &&
+      !sameCaseInsensitive(inst.model, nextTags.model);
+    const effortChanged =
+      Boolean(nextTags.effort) &&
+      !sameCaseInsensitive(prevTags.effort, nextTags.effort) &&
+      !sameCaseInsensitive(inst.effort, nextTags.effort);
+
+    const decision = collaboratorBirthplaceEditDispatch({
+      isHumanAuthor: true,
+      isLiveBornInstance: true,
+      summonRemoved: false,
+      identityChanged: harnessChanged || machineChanged || repoChanged || pwdChanged,
+      configChanged: modelChanged || effortChanged,
+      isNewlyAddedSummon: false,
+    });
+
+    if (!decision.allowNewLaunch && prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
+      modifiedSummonTexts.push(nextSpan.text.trim());
+    }
+
+    if (decision.reconcileAction === "handoff") {
       handoffs.push({
         kind: "handoff",
         target,
@@ -1163,19 +1218,7 @@ export function diffBirthplaceSummonDelta(
           ...(nextTags.pwd ?? inst.pwd ? { pwd: nextTags.pwd ?? inst.pwd } : {}),
         },
       });
-      continue;
-    }
-
-    const modelChanged =
-      Boolean(nextTags.model) &&
-      !sameCaseInsensitive(prevTags.model, nextTags.model) &&
-      !sameCaseInsensitive(inst.model, nextTags.model);
-    const effortChanged =
-      Boolean(nextTags.effort) &&
-      !sameCaseInsensitive(prevTags.effort, nextTags.effort) &&
-      !sameCaseInsensitive(inst.effort, nextTags.effort);
-
-    if (modelChanged || effortChanged) {
+    } else if (decision.reconcileAction === "reconfigure") {
       reconfigures.push({
         kind: "reconfigure",
         target,

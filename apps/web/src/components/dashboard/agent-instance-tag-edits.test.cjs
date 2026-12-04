@@ -7,7 +7,6 @@ const {
   agentInstancePendingModelSummary,
   agentInstancePendingTagValue,
   agentInstanceTagEdits,
-  agentInstanceTagPrefillCommand,
   buildCollaboratorAttributeUpdateDeclaration,
 } = require("./agent-instance-tag-edits.ts");
 
@@ -61,11 +60,10 @@ test("a tag with no catalog reports but does not offer an editor", () => {
   assert.deepEqual(agentInstanceTagEdits(instance({ commands: [] })), []);
 });
 
-test("clicking an editable tag produces the visible command prefix for composer completion", () => {
+test("editable tags expose model/effort catalogs without prefilling imperative chat commands", () => {
   const edits = agentInstanceTagEdits(instance({ model: "claude-sonnet-5" }));
-  assert.equal(agentInstanceTagPrefillCommand("@claude:2", edits[0]), "@claude:2 /model ");
-  assert.equal(agentInstanceTagPrefillCommand("claude:2", edits[1]), "@claude:2 /effort ");
-  assert.equal(agentInstanceTagPrefillCommand("", edits[0]), undefined);
+  assert.deepEqual(edits.map((edit) => edit.chipId), ["model", "effort"]);
+  assert.equal(edits[0].current, "claude-sonnet-5");
 });
 
 test("queued pendingModel and pendingEffort project as current → next until settled", () => {

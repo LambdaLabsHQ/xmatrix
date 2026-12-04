@@ -1075,6 +1075,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   } = useMemo(() => {
     const baseRows = buildConversationRows(
       timeline.filter((m) => {
+        // A recalled message leaves no trace: a "This message was recalled."
+        // stub only adds noise to the live document.
+        if (m.recalledAt) return false;
         if (isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)) {
           return false;
         }

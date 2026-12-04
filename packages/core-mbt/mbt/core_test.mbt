@@ -594,6 +594,71 @@ test "page_and_github_policy: page section edit and embedded github file read ga
 }
 
 ///|
+test "collaborator_reconcile: declarative UI channels, birthplace loop-freedom, zero double-launch, and retired chat refusal" {
+  // 1) Every valid UI surface (0..5) x control action (0..7) routes strictly to reconcile_api (1) when writable, denied (0) when read-only.
+  for surface in 0..<=5 {
+    for action in 0..<=7 {
+      assert_eq(@core.collaborator_ui_control_channel(surface, action, true), 1)
+      assert_eq(@core.collaborator_ui_control_channel(surface, action, false), 0)
+    }
+  }
+  assert_eq(@core.collaborator_ui_control_channel(6, 0, true), 0)
+  assert_eq(@core.collaborator_ui_control_channel(0, 8, true), 0)
+
+  // 2) Birthplace sync plan: loop-freedom (doc_edit -> 0), non-recursion (!notify && !post_commit), transient purity (interrupt -> 0).
+  let p_reconfig = @core.collaborator_birthplace_sync_plan(0, 2, true, true)
+  assert_eq(p_reconfig.rewrite_mode, 1)
+  assert_eq(p_reconfig.notify_agents, false)
+  assert_eq(p_reconfig.run_post_commit, false)
+
+  let p_stop = @core.collaborator_birthplace_sync_plan(0, 4, true, true)
+  assert_eq(p_stop.rewrite_mode, 2)
+  assert_eq(p_stop.notify_agents, false)
+  assert_eq(p_stop.run_post_commit, false)
+
+  let p_reborn = @core.collaborator_birthplace_sync_plan(0, 6, true, true)
+  assert_eq(p_reborn.rewrite_mode, 3)
+
+  assert_eq(@core.collaborator_birthplace_sync_plan(1, 2, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 5, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 1, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 2, false, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 2, true, false).rewrite_mode, 0)
+
+  // 3) Birthplace edit dispatch: mutual exclusion between reconcile and new launch.
+  let e_reconfig = @core.collaborator_birthplace_edit_dispatch(true, true, false, false, true, false)
+  assert_eq(e_reconfig.reconcile_action, 2)
+  assert_eq(e_reconfig.allow_new_launch, false)
+
+  let e_handoff = @core.collaborator_birthplace_edit_dispatch(true, true, false, true, true, false)
+  assert_eq(e_handoff.reconcile_action, 3)
+  assert_eq(e_handoff.allow_new_launch, false)
+
+  let e_stop = @core.collaborator_birthplace_edit_dispatch(true, true, true, false, false, false)
+  assert_eq(e_stop.reconcile_action, 4)
+  assert_eq(e_stop.allow_new_launch, false)
+
+  let e_prose = @core.collaborator_birthplace_edit_dispatch(true, true, false, false, false, false)
+  assert_eq(e_prose.reconcile_action, 0)
+  assert_eq(e_prose.allow_new_launch, false)
+
+  let e_added = @core.collaborator_birthplace_edit_dispatch(true, false, false, false, false, true)
+  assert_eq(e_added.reconcile_action, 0)
+  assert_eq(e_added.allow_new_launch, true)
+
+  let e_agent = @core.collaborator_birthplace_edit_dispatch(false, true, false, false, true, false)
+  assert_eq(e_agent.reconcile_action, 0)
+  assert_eq(e_agent.allow_new_launch, false)
+
+  // 4) Retired imperative chat control policy: ALL 9 retired controls refused for users; only internal auto-handoff permitted.
+  assert_eq(@core.collaborator_chat_control_policy(0, false), 0)
+  for kind in 1..<=9 {
+    assert_eq(@core.collaborator_chat_control_policy(kind, false), 1)
+    assert_eq(@core.collaborator_chat_control_policy(kind, true), if kind == 4 { 2 } else { 1 })
+  }
+}
+
+///|
 test "live_media_buffer & ime promotion gate: zero media disappearance and safe CJK handoff" {
   // Single-owner rendered copies across all 4 phases (0=Uploading, 1=UploadedLocal, 2=Committing, 3=HandedOff).
   assert_eq(@core.live_media_rendered_copies(0, true, false), 1)
