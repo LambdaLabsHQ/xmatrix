@@ -1,3 +1,4 @@
+import { collaboratorSlotTransition } from "@xmatrix/core-mbt";
 import {
   isChannelResidentInstance,
   type SerializedAgentInstance,
@@ -419,44 +420,22 @@ export function extractCollaboratorDeclarationBlocks(markdown: string): string[]
   return blocks;
 }
 
-function diffSingleSlot(
-  prevFact: CollaboratorFact,
-  nextFact: CollaboratorFact,
-): CollaboratorReconcileAction | null {
-  const ordinal = nextFact.ordinal!;
-  const target = `${prevFact.agent}:${ordinal}`;
-  const agentChanged = !sameCaseInsensitive(prevFact.agent, nextFact.agent);
-  const machineChanged = Boolean(nextFact.machine) && !sameCaseInsensitive(prevFact.machine, nextFact.machine);
-  const repoChanged = Boolean(nextFact.repo) && !sameExact(prevFact.repo, nextFact.repo);
-  const pwdChanged = Boolean(nextFact.pwd) && !sameExact(prevFact.pwd, nextFact.pwd);
-
-  if (agentChanged || machineChanged || repoChanged || pwdChanged) {
-    return {
-      kind: "handoff",
-      target,
-      ordinal,
-      ...(prevFact.instanceId ? { instanceId: prevFact.instanceId } : {}),
-      to: nextFact,
-    };
-  }
-
+function slotDeltaFields(prevFact: CollaboratorFact, nextFact: CollaboratorFact) {
+  const identityChanged =
+    !sameCaseInsensitive(prevFact.agent, nextFact.agent) ||
+    (Boolean(nextFact.machine) && !sameCaseInsensitive(prevFact.machine, nextFact.machine)) ||
+    (Boolean(nextFact.repo) && !sameExact(prevFact.repo, nextFact.repo)) ||
+    (Boolean(nextFact.pwd) && !sameExact(prevFact.pwd, nextFact.pwd));
   const modelChanged = Boolean(nextFact.model) && !sameCaseInsensitive(prevFact.model, nextFact.model);
   const effortChanged = Boolean(nextFact.effort) && !sameCaseInsensitive(prevFact.effort, nextFact.effort);
   const goalChanged = !sameExact(prevFact.goal, nextFact.goal);
-
-  if (modelChanged || effortChanged || goalChanged) {
-    return {
-      kind: "reconfigure",
-      target,
-      ordinal,
-      ...(prevFact.instanceId ? { instanceId: prevFact.instanceId } : {}),
-      ...(modelChanged ? { model: nextFact.model } : {}),
-      ...(effortChanged ? { effort: nextFact.effort } : {}),
-      ...(goalChanged ? { goal: nextFact.goal ? nextFact.goal : null } : {}),
-    };
-  }
-
-  return null;
+  return {
+    identityChanged,
+    configChanged: modelChanged || effortChanged || goalChanged,
+    modelChanged,
+    effortChanged,
+    goalChanged,
+  };
 }
 
 function indexFactsByOrdinal(facts: readonly CollaboratorFact[]): Map<number, CollaboratorFact> {
@@ -487,7 +466,18 @@ function reconcileScopedFacts(input: {
   const spawns: CollaboratorReconcileAction[] = [];
 
   for (const nextFact of input.nextFacts) {
-    if (nextFact.ordinal === undefined) {
+    const hasOrdinal = nextFact.ordinal !== undefined;
+    const baseFact = hasOrdinal ? input.baselineByOrdinal.get(nextFact.ordinal!) : undefined;
+    const delta = baseFact ? slotDeltaFields(baseFact, nextFact) : null;
+    const transition = collaboratorSlotTransition({
+      inPrevScope: Boolean(baseFact),
+      inNextScope: true,
+      hasOrdinal,
+      identityChanged: delta?.identityChanged ?? false,
+      configChanged: delta?.configChanged ?? false,
+    });
+
+    if (transition === "spawn") {
       if (input.prevSpawnCounts) {
         const sig = spawnSignature(nextFact);
         const alreadyDeclared = input.prevSpawnCounts.get(sig) ?? 0;
@@ -500,8 +490,7 @@ function reconcileScopedFacts(input: {
       continue;
     }
 
-    const baseFact = input.baselineByOrdinal.get(nextFact.ordinal);
-    if (!baseFact) {
+    if (transition === "error_unknown_slot") {
       errors.push({
         line: nextFact.sourceLine ?? 0,
         text: formatCollaboratorDeclaration([nextFact]),
@@ -510,14 +499,40 @@ function reconcileScopedFacts(input: {
       continue;
     }
 
+    if (!baseFact || !delta || nextFact.ordinal === undefined) continue;
     nextOrdinals.add(nextFact.ordinal);
-    const delta = diffSingleSlot(baseFact, nextFact);
-    if (delta?.kind === "handoff") handoffs.push(delta);
-    else if (delta?.kind === "reconfigure") reconfigures.push(delta);
+    const ordinal = nextFact.ordinal;
+    const target = `${baseFact.agent}:${ordinal}`;
+    if (transition === "handoff") {
+      handoffs.push({
+        kind: "handoff",
+        target,
+        ordinal,
+        ...(baseFact.instanceId ? { instanceId: baseFact.instanceId } : {}),
+        to: nextFact,
+      });
+    } else if (transition === "reconfigure") {
+      reconfigures.push({
+        kind: "reconfigure",
+        target,
+        ordinal,
+        ...(baseFact.instanceId ? { instanceId: baseFact.instanceId } : {}),
+        ...(delta.modelChanged ? { model: nextFact.model } : {}),
+        ...(delta.effortChanged ? { effort: nextFact.effort } : {}),
+        ...(delta.goalChanged ? { goal: nextFact.goal ? nextFact.goal : null } : {}),
+      });
+    }
   }
 
   for (const ordinal of input.removableOrdinals) {
-    if (nextOrdinals.has(ordinal)) continue;
+    const transition = collaboratorSlotTransition({
+      inPrevScope: true,
+      inNextScope: nextOrdinals.has(ordinal),
+      hasOrdinal: true,
+      identityChanged: false,
+      configChanged: false,
+    });
+    if (transition !== "stop") continue;
     const baseFact = input.baselineByOrdinal.get(ordinal);
     if (!baseFact) continue;
     stops.push({

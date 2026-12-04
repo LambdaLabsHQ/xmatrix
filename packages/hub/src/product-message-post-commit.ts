@@ -1,3 +1,4 @@
+import { connectorEditShouldReplay } from "@xmatrix/core-mbt";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
@@ -654,7 +655,7 @@ export async function dispatchProductMessageEditPostCommit(
   const prevConnector = prevInteraction.blockRevision ? undefined : connectorForCommand(input.previousBody);
   // Historical connector calls are immutable execution traces; editing a block
   // that already held a connector invocation must never replay it.
-  if (nextConnector?.commands && !prevConnector) {
+  if (connectorEditShouldReplay(Boolean(prevConnector), Boolean(nextConnector?.commands)) && nextConnector?.commands) {
     tasks.push(
       nextConnector.commands.run({ ...baseInput, senderKind: "user", senderId: input.actorUserId }).catch((error) => {
         logPostCommitFailure(`edit_post_commit.connector.${nextConnector.id}`, baseInput, error);

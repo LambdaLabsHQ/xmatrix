@@ -329,3 +329,33 @@ test "scroll_anchor: deviation conservation, vanishing-was fallback, and reading
   assert_eq(atomic_flush.action, 3)
   assert_eq(atomic_flush.correction_x10, 0)
 }
+
+///|
+test "collaborator_reconcile: pure slot transitions, inline guards, and connector replay" {
+  // New slot without :N spawns; referencing an unknown :N fails closed.
+  assert_eq(@core.collaborator_slot_transition(false, true, false, false, false), 1)
+  assert_eq(@core.collaborator_slot_transition(false, true, true, false, false), 5)
+
+  // Present in both scopes: identity change -> handoff; config change -> reconfigure; same -> noop.
+  assert_eq(@core.collaborator_slot_transition(true, true, true, true, false), 3)
+  assert_eq(@core.collaborator_slot_transition(true, true, true, true, true), 3)
+  assert_eq(@core.collaborator_slot_transition(true, true, true, false, true), 2)
+  assert_eq(@core.collaborator_slot_transition(true, true, true, false, false), 0)
+
+  // Removing a previously declared slot stops it; absent in both is noop.
+  assert_eq(@core.collaborator_slot_transition(true, false, true, false, false), 4)
+  assert_eq(@core.collaborator_slot_transition(false, false, false, false, false), 0)
+
+  // Inline block guard: human-only, non-empty, changed fences only.
+  assert_eq(@core.collaborator_inline_should_reconcile(false, true, true, false), false)
+  assert_eq(@core.collaborator_inline_should_reconcile(true, false, false, false), false)
+  assert_eq(@core.collaborator_inline_should_reconcile(true, true, true, true), false)
+  assert_eq(@core.collaborator_inline_should_reconcile(true, false, true, false), true)
+  assert_eq(@core.collaborator_inline_should_reconcile(true, true, false, false), true)
+
+  // Connector edit replay guard: never replays an already-settled connector block.
+  assert_eq(@core.connector_edit_should_replay(true, true), false)
+  assert_eq(@core.connector_edit_should_replay(true, false), false)
+  assert_eq(@core.connector_edit_should_replay(false, false), false)
+  assert_eq(@core.connector_edit_should_replay(false, true), true)
+}

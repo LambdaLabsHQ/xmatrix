@@ -130,6 +130,20 @@ export function compat_compare_core(a_maj: MoonBit.Int64,
                                     b_min: MoonBit.Int64,
                                     b_pat: MoonBit.Int64): MoonBit.Int;
 
+export function connector_edit_should_replay(had_prev_connector: MoonBit.Bool,
+                                             has_next_connector: MoonBit.Bool): MoonBit.Bool;
+
+export function collaborator_inline_should_reconcile(is_human_author: MoonBit.Bool,
+                                                     has_prev_blocks: MoonBit.Bool,
+                                                     has_next_blocks: MoonBit.Bool,
+                                                     blocks_equal: MoonBit.Bool): MoonBit.Bool;
+
+export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
+                                             in_next_scope: MoonBit.Bool,
+                                             has_ordinal: MoonBit.Bool,
+                                             identity_changed: MoonBit.Bool,
+                                             config_changed: MoonBit.Bool): MoonBit.Int;
+
 export function cursor_clamp_anchor_x(desired: MoonBit.Int,
                                       width: MoonBit.Int,
                                       avail_width: MoonBit.Int): MoonBit.Int;
