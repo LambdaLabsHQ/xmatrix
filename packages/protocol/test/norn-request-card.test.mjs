@@ -4,6 +4,7 @@ import {
   inferSelectedValuesFromAnswer,
   mergeCommandResult,
   parseNornCardPresentation,
+  parseNornFormAnswers,
   parseNornRequestCardMetadata,
   parseNornRequestOptionShorthand,
   parseNornRequestResolution,
@@ -100,4 +101,60 @@ test("inferSelectedValuesFromAnswer matches single, parameterized, and multi-sel
   assert.deepEqual(inferSelectedValuesFromAnswer("方案 A", options, "single"), ["A"]);
   assert.deepEqual(inferSelectedValuesFromAnswer('High("risky")', options, "single"), ["High(say why)"]);
   assert.deepEqual(inferSelectedValuesFromAnswer("方案 A, 方案 B", options, "multiple"), ["A", "B"]);
+});
+
+test("parseNornRequestCardMetadata and parseNornRequestResolution support multi-question harness forms and revisions", () => {
+  const formCard = parseNornRequestCardMetadata({
+    nornRequest: {
+      ref: "rform123456",
+      verb: "ask",
+      holder: "@Daniel",
+      holderKind: "person",
+      holderUserId: "u-daniel",
+      text: "确认发布方案",
+      about: "Claude Code",
+      context: null,
+      options: [],
+      by: null,
+      asker: "@claude:2",
+      otherwise: null,
+      delegatedBy: null,
+      questions: [
+        {
+          id: "q1",
+          header: "环境",
+          label: "发到哪个环境？",
+          selectionMode: "single",
+          allowOther: false,
+          options: [{ value: "beta", label: "Beta", recommended: true }, { value: "prod", label: "Prod" }],
+        },
+        {
+          id: "q2",
+          header: "组件",
+          label: "包含哪些组件？",
+          selectionMode: "multiple",
+          allowOther: true,
+          options: [{ value: "hub", label: "Hub" }, { value: "web", label: "Web" }],
+        },
+      ],
+      harnessBridge: { requestKey: "hq-1", harness: "claude", source: "ask_user_question" },
+    },
+  });
+  assert.equal(formCard?.questions?.length, 2);
+  assert.deepEqual(formCard?.harnessBridge, { requestKey: "hq-1", harness: "claude", source: "ask_user_question" });
+
+  const revisedResolution = parseNornRequestResolution({
+    status: "answered",
+    actorKind: "person",
+    actorLabel: "Daniel",
+    selectedValues: ["prod"],
+    text: "Prod",
+    revised: true,
+    previousText: "Beta",
+    formAnswers: { q1: ["prod"], q2: ["hub", "web"] },
+  });
+  assert.equal(revisedResolution?.revised, true);
+  assert.equal(revisedResolution?.previousText, "Beta");
+  assert.deepEqual(revisedResolution?.formAnswers, { q1: ["prod"], q2: ["hub", "web"] });
+  assert.deepEqual(parseNornFormAnswers("环境: prod\n组件: hub, web", formCard.questions), { q1: ["prod"], q2: ["hub", "web"] });
 });

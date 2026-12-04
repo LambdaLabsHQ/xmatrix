@@ -374,6 +374,94 @@ export class PostgresNornProgramRepository {
   }
 
   /**
+   * Starts a Norn program for a harness question (Claude AskUserQuestion,
+   * Codex request_user_input, ACP elicitation) whose card message `cardMessageId`
+   * is about to be committed, and marks its single open request as already
+   * delivered on that message so the unified Norn ledger tracks it without
+   * emitting a duplicate card.
+   */
+  async startHarnessQuestion<T>(input: Scope & {
+    authorId: string; authorityUserId: string; holderUserId: string; cardMessageId: string; source: string;
+    ledger: (nowMs: number) => unknown }, step: NornStep<T>): Promise<{ result: T; requestRef: string; ledgerRequestId: string } | undefined> {
+    return this.transaction(input.requestId, "start-harness-question", async tx => {
+      const [created] = await tx.query<QueryResultRow>({ name: "norn_harness_program_start_v1", text: `INSERT INTO data.norn_programs
+          (space_id,channel_id,program_id,author_kind,author_id,authority_user_id,source,ledger_json,state)
+        SELECT c.space_id,c.channel_id,$3,'agent',$4,$5,$6,'{}'::jsonb,'running'
+        FROM data.channels c WHERE c.space_id=$1 AND c.channel_id=$2
+        ON CONFLICT (space_id,program_id) DO NOTHING
+        RETURNING *,floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis`,
+        values: [this.placement.spaceId, input.channelId, input.programId, input.authorId,
+          input.authorityUserId, input.source], maxRows: 1 });
+      if (!created) return undefined;
+      const result = await this.pass(tx, { ...created, ledger_json: input.ledger(Number(created.now_millis)) }, step);
+      const [req] = await tx.query<QueryResultRow>({ name: "norn_harness_request_deliver_v1", text: `UPDATE data.norn_requests
+        SET delivery_message_id=$4,delivered_at=clock_timestamp(),holder_user_id=$5
+        WHERE space_id=$1 AND program_id=$2 AND channel_id=$3 AND settled_at IS NULL
+        RETURNING request_id,request_ref`,
+        values: [this.placement.spaceId, input.programId, input.channelId, input.cardMessageId, input.holderUserId], maxRows: 1 });
+      if (!req) return undefined;
+      return { result, requestRef: String(req.request_ref), ledgerRequestId: String(req.request_id) };
+    });
+  }
+
+  /** Marks a harness-bridged Norn question program to stop when its harness withdraws the card. */
+  async callOffHarnessQuestion(input: { requestId: string; channelId: string; programId: string; instanceId: string }): Promise<boolean> {
+    return this.transaction(input.requestId, "call-off-harness-question", async tx => (await tx.query({
+      name: "norn_harness_question_call_off_v1",
+      text: `UPDATE data.norn_programs SET stop_reason=$5,updated_at=clock_timestamp()
+        WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND author_kind='agent' AND author_id=$4
+          AND state='running' AND stop_reason IS NULL RETURNING program_id`,
+      values: [this.placement.spaceId, input.channelId, input.programId, input.instanceId, NORN_QUESTION_CALLED_OFF],
+      maxRows: 1,
+    })).length > 0);
+  }
+
+  /** Resolves a member's canonical `@handle` or display name in this Space for addressing a Norn request. */
+  async personMention(input: { requestId: string; userId: string }): Promise<string | undefined> {
+    return this.transaction(input.requestId, "person-mention", async tx => {
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_person_mention_v1", text: `SELECT
+          COALESCE(NULLIF(h.handle,''),NULLIF(h.name,''),NULLIF(m.display_name,'')) AS label
+        FROM data.space_members m LEFT JOIN control.auth_users h ON h.id=m.user_id
+        WHERE m.space_id=$1 AND m.user_id=$2 LIMIT 1`,
+        values: [this.placement.spaceId, input.userId], maxRows: 1 });
+      const label = typeof row?.label === "string" ? row.label.trim().replace(/^@+/u, "") : "";
+      if (!label || /\s|[:()]/u.test(label)) return undefined;
+      return `@${label}`;
+    });
+  }
+
+  /**
+   * A settled Norn request a reader can revise in place (Phase 3B): returns its
+   * delivery card message, prior reply, program source, and asking Agent mention.
+   */
+  async settledRequestForReopen(input: { requestId: string; channelId: string; requestRef: string; userId: string }) {
+    return this.transaction(input.requestId, "settled-request-reopen", async tx => {
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_settled_reopen_v1", text: `SELECT r.program_id,r.request_id,
+          r.holder,r.holder_user_id,r.delivery_message_id,p.source,p.authority_user_id,
+          p.ledger_json->'requests'->r.request_id->'reply' AS reply_json,
+          ${AUTHOR_MENTION_SQL} AS author_mention
+        FROM data.norn_requests r
+          JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
+          JOIN data.channels c ON c.space_id=r.space_id AND c.channel_id=r.channel_id
+        WHERE r.space_id=$1 AND r.channel_id=$2 AND r.request_ref=$3 AND r.settled_at IS NOT NULL
+          AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c", principalKindSql: "'user'",
+            principalIdSql: "$4" })}
+        LIMIT 1`, values: [this.placement.spaceId, input.channelId, input.requestRef, input.userId], maxRows: 1 });
+      return row ? {
+        programId: String(row.program_id),
+        ledgerRequestId: String(row.request_id),
+        holder: String(row.holder),
+        holderUserId: typeof row.holder_user_id === "string" ? row.holder_user_id : null,
+        deliveryMessageId: String(row.delivery_message_id),
+        source: String(row.source),
+        authorityUserId: String(row.authority_user_id),
+        reply: row.reply_json as unknown,
+        authorMention: typeof row.author_mention === "string" ? row.author_mention : null,
+      } : undefined;
+    });
+  }
+
+  /**
    * The program's text changed where it lives. The same ledger is evaluated
    * against the new text, as whoever changed it: what was already asked in the
    * same words stays asked, and nothing is asked twice.
@@ -738,8 +826,8 @@ export class PostgresNornProgramRepository {
    */
   async personRequest(input: { requestId: string; requestRef: string; userId: string }) {
     return this.transaction(input.requestId, "person-request", async tx => {
-      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_person_v3", text: `SELECT r.channel_id,r.program_id,
-          r.request_id,r.epoch,r.delivery_message_id,p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_person_v4", text: `SELECT r.channel_id,r.program_id,
+          r.request_id,r.epoch,r.delivery_message_id,r.holder,p.source,p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id
         FROM data.norn_requests r
           JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
           JOIN data.channels c ON c.space_id=r.space_id AND c.channel_id=r.channel_id
@@ -748,7 +836,8 @@ export class PostgresNornProgramRepository {
             principalIdSql: "$3" })}
         LIMIT 1`, values: [this.placement.spaceId, input.requestRef, input.userId], maxRows: 1 });
       return row ? { channelId: String(row.channel_id), programId: String(row.program_id), ledgerRequestId: String(row.request_id),
-        epoch: Number(row.epoch), deliveryMessageId: String(row.delivery_message_id), ...programBranchMeta(row) } : undefined;
+        epoch: Number(row.epoch), deliveryMessageId: String(row.delivery_message_id), holder: String(row.holder),
+        source: String(row.source), ...programBranchMeta(row) } : undefined;
     });
   }
 

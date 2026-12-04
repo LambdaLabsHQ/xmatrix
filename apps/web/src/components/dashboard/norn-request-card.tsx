@@ -8,6 +8,7 @@ import {
   parseNornRequestCardMetadata,
   WEB_PROXY_ROUTES,
   type NornRequestCardMetadata,
+  type NornRequestFormQuestion,
   type NornRequestOption,
   type NornRequestResolution,
 } from "@xmatrix/protocol";
@@ -25,6 +26,7 @@ import {
   Loader2,
   MessageCircleQuestion,
   Pencil,
+  RotateCcw,
   Sparkles,
   Square,
   SquareCheck,
@@ -183,6 +185,10 @@ export function NornRequestCard({
   const [multiSelected, setMultiSelected] = useState<string[]>([]);
   const [previewOpen, setPreviewOpen] = useState<string | null>(null);
   const [showUnselected, setShowUnselected] = useState(false);
+  const [revising, setRevising] = useState(false);
+  const [reviseSelected, setReviseSelected] = useState<string[]>([]);
+  const [reviseText, setReviseText] = useState("");
+  const [reviseReason, setReviseReason] = useState("");
 
   const reply = useMutation({
     mutationFn: async (asked: {
@@ -197,7 +203,11 @@ export function NornRequestCard({
       resolution: asked.resolution,
     }),
     onSuccess: (answered) => {
-      if (!answered.refusal) setSent({ note: answered.note, resolution: answered.resolution });
+      if (!answered.refusal) {
+        setSent({ note: answered.note, resolution: answered.resolution });
+        setRevising(false);
+        setReviseReason("");
+      }
     },
   });
 
@@ -206,11 +216,13 @@ export function NornRequestCard({
     ? userErrorMessage(reply.error, reply.variables.failure)
     : reply.data?.refusal || null;
 
-  const options = resolveCardOptions(request);
+  const formQuestions = request.questions && request.questions.length > 1 ? request.questions : [];
+  const isMultiQuestionForm = formQuestions.length > 1;
+  const options = isMultiQuestionForm ? [] : resolveCardOptions(request);
   const isAgentHolder = request.holderKind === "agent";
   const isHolder = !isAgentHolder && request.holderUserId === userId;
-  const effectiveResolution = resolution ?? sent?.resolution ?? inferLegacyResolution(outcome, request, options);
-  const settledLabel = outcome ?? sent?.note;
+  const effectiveResolution = sent?.resolution ?? resolution ?? inferLegacyResolution(outcome, request, options);
+  const settledLabel = sent?.note ?? outcome;
   const isSettled = Boolean(settledLabel || effectiveResolution);
   const open = isHolder && !isSettled;
   const isMultiple = request.selectionMode === "multiple";
@@ -220,7 +232,7 @@ export function NornRequestCard({
     || allowOther;
 
   const [picked, setPicked] = useState<string | null>(null);
-  const writing = options.length === 0 || picked !== null;
+  const writing = !isMultiQuestionForm && (options.length === 0 || picked !== null);
   const field = useRef<HTMLTextAreaElement>(null);
   const { asked, more } = nornRequestWords(request.text);
 
@@ -234,7 +246,12 @@ export function NornRequestCard({
   const [to, setTo] = useState("");
   const [why, setWhy] = useState("");
 
-  function send(result: "answered" | "refused", text: string, selectedValues?: string[]) {
+  function send(
+    result: "answered" | "refused",
+    text: string,
+    selectedValues?: string[],
+    answers?: Record<string, string[]>,
+  ) {
     const note = result === "answered"
       ? `You answered: ${text}`
       : request.delegatedBy
@@ -247,6 +264,7 @@ export function NornRequestCard({
           actorLabel: request.holder.replace(/^@/u, "") || "You",
           actorId: userId,
           ...(selectedValues?.length ? { selectedValues } : {}),
+          ...(answers ? { formAnswers: answers } : {}),
           text,
           ...(request.delegatedBy ? { delegatedBy: request.delegatedBy } : {}),
         }
@@ -260,9 +278,43 @@ export function NornRequestCard({
         };
     reply.mutate({
       url: WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, request.ref),
-      body: { outcome: result, text },
+      body: { outcome: result, text, ...(answers ? { answers } : {}) },
       note,
       resolution: optimisticResolution,
+      failure: "Couldn't send your answer",
+    });
+  }
+
+  function submitRevision(
+    answer: string,
+    selectedValues?: string[],
+    answers?: Record<string, string[]>,
+  ) {
+    const trimmed = answer.trim();
+    if (!trimmed) return;
+    const reason = reviseReason.trim();
+    const previousText = effectiveResolution?.text;
+    const actorLabel = request.holder.replace(/^@/u, "") || "You";
+    reply.mutate({
+      url: WEB_PROXY_ROUTES.channel_norn_request_reopen(channelId, request.ref),
+      body: {
+        answer: trimmed,
+        ...(selectedValues?.length ? { selectedValues } : {}),
+        ...(answers ? { answers } : {}),
+        ...(reason ? { reason } : {}),
+      },
+      note: `${actorLabel} answered: ${trimmed}`,
+      resolution: {
+        status: "answered",
+        actorKind: "person",
+        actorLabel,
+        actorId: userId,
+        ...(selectedValues?.length ? { selectedValues } : {}),
+        ...(answers ? { formAnswers: answers } : {}),
+        text: trimmed,
+        revised: true,
+        ...(previousText && previousText !== trimmed ? { previousText } : {}),
+      },
       failure: "Couldn't send your answer",
     });
   }
@@ -380,8 +432,43 @@ export function NornRequestCard({
   const actorDisplayLabel = effectiveResolution?.actorLabel.replace(/^@/u, "") ?? request.holder.replace(/^@/u, "");
   const isAiResolved = effectiveResolution?.actorKind === "agent";
   const isTimeoutDefault = effectiveResolution?.status === "no_reply" && Boolean(effectiveResolution.otherwise);
+  const canRevise = isSettled
+    && !onHandleInSidePanel
+    && Boolean(request.asker)
+    && effectiveResolution?.status === "answered";
 
   const canSubmitMulti = multiSelected.length > 0 || otherText.trim().length > 0;
+
+  function beginRevision() {
+    setReviseSelected(settledSelectedValues);
+    setReviseText(options.length > 0 ? "" : (effectiveResolution?.text ?? ""));
+    setReviseReason("");
+    setRevising(true);
+  }
+
+  const actorBadge = (
+    <ResolutionActorBadge
+      resolution={effectiveResolution}
+      fallbackKind={request.holderKind}
+      actorLabel={actorDisplayLabel}
+      isTimeoutDefault={isTimeoutDefault}
+    />
+  );
+
+  const settledFooter = (withCollapse = false) => (
+    <SettledFooter
+      previousText={effectiveResolution?.previousText}
+      currentText={effectiveResolution?.text}
+      collapseUnselected={withCollapse ? collapseUnselected : false}
+      unselectedCount={withCollapse ? unselectedSettledOptions.length : 0}
+      showUnselected={showUnselected}
+      onToggleUnselected={withCollapse ? () => setShowUnselected((shown) => !shown) : undefined}
+      canRevise={canRevise}
+      onRevise={beginRevision}
+      proofMessageId={isAiResolved ? effectiveResolution?.answerMessageId : undefined}
+      onJumpToMessage={onJumpToMessage}
+    />
+  );
 
   return (
     <AskCard
@@ -463,7 +550,17 @@ export function NornRequestCard({
           {/* Open Human controls */}
           {open && !delegating && (
             <div className="mt-3 flex flex-col gap-2">
-              {options.length > 0 && !hasRichDetails && (
+              {isMultiQuestionForm && (
+                <MultiQuestionForm
+                  questions={formQuestions}
+                  busy={busy}
+                  render={render}
+                  submitLabel="确认提交"
+                  onSubmit={(text, selectedValues, answers) => send("answered", text, selectedValues, answers)}
+                />
+              )}
+
+              {!isMultiQuestionForm && options.length > 0 && !hasRichDetails && (
                 <div className="flex flex-wrap items-center gap-2">
                   {options.map((option, index) => (
                     <button
@@ -480,77 +577,29 @@ export function NornRequestCard({
                 </div>
               )}
 
-              {options.length > 0 && hasRichDetails && (
+              {!isMultiQuestionForm && options.length > 0 && hasRichDetails && (
                 <div className="flex flex-col gap-1.5" role={isMultiple ? "group" : "radiogroup"} aria-label={asked}>
-                  {options.map((option) => {
-                    const isChecked = isMultiple
-                      ? multiSelected.includes(option.value)
-                      : picked === option.value;
-                    const Mark = isMultiple
-                      ? (isChecked ? SquareCheck : Square)
-                      : (isChecked ? CircleDot : Circle);
-                    const isPreviewShown = previewOpen === option.value;
-                    return (
-                      <div key={option.value} className="app-redex-option-wrap">
-                        <div className="flex min-w-0 items-stretch gap-1">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            role={isMultiple ? "checkbox" : "radio"}
-                            aria-checked={isChecked}
-                            onClick={() => {
-                              if (isMultiple) {
-                                toggleMulti(option.value);
-                              } else if (option.takesWords) {
-                                pickWordsOption(option);
-                              } else {
-                                void send("answered", option.value, [option.value]);
-                              }
-                            }}
-                            className={cn(
-                              isChecked ? REDEX_OPTION_CHOSEN : REDEX_OPTION_BASE,
-                              "flex min-w-0 flex-1 items-start gap-2.5 text-left transition-colors hover:bg-[var(--app-panel-paper,oklch(0.976_0.005_85))]",
-                            )}
-                          >
-                            <Mark className="mt-[2px] size-4 shrink-0 text-[var(--app-ask-ink)]" aria-hidden="true" />
-                            <span className="min-w-0 flex-1">
-                              <span className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[14px] font-bold leading-snug text-foreground">{option.label}</span>
-                                {option.recommended ? (
-                                  <span className="inline-flex items-center gap-0.5 rounded bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_14%,transparent)] px-1.5 py-[1px] text-[10.5px] font-bold text-[var(--m-ink-attention,var(--accent))]">
-                                    <Sparkles className="size-2.5" aria-hidden="true" />
-                                    推荐
-                                  </span>
-                                ) : null}
-                              </span>
-                              {option.description ? (
-                                <span className="mt-0.5 block text-[12.5px] leading-snug text-muted-foreground">
-                                  {option.description}
-                                </span>
-                              ) : null}
-                            </span>
-                          </button>
-                          {option.preview ? (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              aria-expanded={isPreviewShown}
-                              onClick={() => setPreviewOpen(isPreviewShown ? null : option.value)}
-                              className="shrink-0 self-start rounded px-2 py-1.5 text-[11.5px] font-semibold text-muted-foreground hover:text-foreground"
-                              title="Toggle preview"
-                            >
-                              <Eye className="size-3.5" />
-                            </button>
-                          ) : null}
-                        </div>
-                        {option.preview && isPreviewShown ? (
-                          <div className="mt-1 ml-6 rounded-md bg-foreground/[0.04] px-3 py-2 text-[12.5px] leading-relaxed ring-1 ring-inset ring-foreground/10">
-                            {render(option.preview)}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
+                  {options.map((option) => (
+                    <RedexOptionRow
+                      key={option.value}
+                      option={option}
+                      multiple={isMultiple}
+                      checked={isMultiple ? multiSelected.includes(option.value) : picked === option.value}
+                      busy={busy}
+                      previewShown={previewOpen === option.value}
+                      onTogglePreview={() => setPreviewOpen(previewOpen === option.value ? null : option.value)}
+                      render={render}
+                      onSelect={() => {
+                        if (isMultiple) {
+                          toggleMulti(option.value);
+                        } else if (option.takesWords) {
+                          pickWordsOption(option);
+                        } else {
+                          void send("answered", option.value, [option.value]);
+                        }
+                      }}
+                    />
+                  ))}
 
                   {allowOther && (
                     <div className="app-ask-answer mt-0.5 flex min-w-0 items-start gap-2.5 rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3">
@@ -604,7 +653,7 @@ export function NornRequestCard({
               )}
 
               {/* Quick suggestion chips for open `ask` questions */}
-              {options.length === 0 && request.suggestions?.length ? (
+              {!isMultiQuestionForm && options.length === 0 && request.suggestions?.length ? (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {request.suggestions.map((suggestion) => (
                     <button
@@ -656,17 +705,57 @@ export function NornRequestCard({
             </div>
           )}
 
-          {/* Evaluating (Agent holds this request): show options being weighed read-only */}
-          {!isSettled && isAgentHolder && options.length > 0 && (
-            <ul className="mt-2.5 flex flex-col gap-1" data-testid="norn-agent-evaluating-options">
-              {options.map((option) => (
-                <StaticOptionRow key={option.value} option={option} multiple={isMultiple} muted={false} />
-              ))}
-            </ul>
+          {/* Evaluating (Agent holds this request): show options or multi-question form being weighed read-only */}
+          {!isSettled && isAgentHolder && (options.length > 0 || isMultiQuestionForm) && (
+            <div className="mt-2.5 flex flex-col gap-2" data-testid="norn-agent-evaluating-options">
+              {isMultiQuestionForm ? formQuestions.map((question, idx) => (
+                <div key={question.id} className="flex flex-col gap-1">
+                  <div className="text-[12.5px] font-bold text-foreground/85">
+                    {question.header ? `${question.header} · ` : `${idx + 1}. `}{question.label}
+                  </div>
+                  <ul className="flex flex-col gap-1">
+                    {question.options.map((option) => (
+                      <StaticOptionRow key={option.value} option={option} multiple={question.selectionMode === "multiple"} muted={false} />
+                    ))}
+                  </ul>
+                </div>
+              )) : (
+                <ul className="flex flex-col gap-1">
+                  {options.map((option) => (
+                    <StaticOptionRow key={option.value} option={option} multiple={isMultiple} muted={false} />
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {/* Crystallized Normal Form (Multi-question settled view) */}
+          {isSettled && !revising && isMultiQuestionForm && effectiveResolution?.status === "answered" && (
+            <div className="mt-2.5 flex flex-col gap-2" data-testid="norn-card-settled-state">
+              {formQuestions.map((question, idx) => {
+                const chosenValues = effectiveResolution.formAnswers?.[question.id] ?? [];
+                return (
+                  <div key={question.id} className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 flex-col gap-1")}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[12px] font-semibold text-muted-foreground">
+                        {question.header ?? `Q${idx + 1}`}
+                      </span>
+                      <span className="text-[13px] font-bold text-foreground">{question.label}</span>
+                      {idx === 0 && actorBadge}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-foreground">
+                      <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                      <span>{chosenValues.length > 0 ? chosenValues.join(", ") : (effectiveResolution.text ?? "")}</span>
+                    </div>
+                  </div>
+                );
+              })}
+              {settledFooter()}
+            </div>
           )}
 
           {/* Crystallized Normal Form (Settled state with explicit Human vs AI attribution) */}
-          {showSettledComparison && (
+          {showSettledComparison && !revising && (
             <div className="mt-2.5 flex flex-col gap-1.5" data-testid="norn-card-settled-state">
               <ul className="flex flex-col gap-1">
                 {matchedSettledOptions.map((option) => (
@@ -681,27 +770,7 @@ export function NornRequestCard({
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="text-[13.5px] font-bold text-foreground">{option.label}</span>
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold",
-                            isAiResolved
-                              ? "bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_13%,transparent)] text-[var(--m-ink-attention,var(--accent))]"
-                              : "bg-foreground/[0.07] text-foreground",
-                          )}
-                          data-actor-kind={effectiveResolution?.actorKind ?? request.holderKind}
-                        >
-                          {isAiResolved
-                            ? <Bot className="size-3" aria-hidden="true" />
-                            : <User className="size-3" aria-hidden="true" />}
-                          {isTimeoutDefault
-                            ? "到期默认"
-                            : isAiResolved
-                              ? `${actorDisplayLabel} (AI)`
-                              : actorDisplayLabel}
-                          {effectiveResolution?.delegatedBy
-                            ? ` · 受 ${effectiveResolution.delegatedBy.replace(/^@/u, "")} 委托`
-                            : ""}
-                        </span>
+                        {actorBadge}
                       </span>
                       {option.description ? (
                         <span className="mt-0.5 block text-[12px] text-muted-foreground">{option.description}</span>
@@ -718,7 +787,10 @@ export function NornRequestCard({
                   >
                     <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
                     <span className="min-w-0 flex-1">
-                      <span className="text-[13.5px] font-bold text-foreground">{effectiveResolution.text}</span>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13.5px] font-bold text-foreground">{effectiveResolution.text}</span>
+                        {actorBadge}
+                      </span>
                     </span>
                   </li>
                 ) : null}
@@ -729,58 +801,112 @@ export function NornRequestCard({
                 ))}
               </ul>
 
-              {(collapseUnselected || (isAiResolved && effectiveResolution?.answerMessageId && onJumpToMessage)) && (
-                <div className="flex flex-wrap items-center gap-3 pt-0.5">
-                  {collapseUnselected && (
-                    <button
-                      type="button"
-                      onClick={() => setShowUnselected((shown) => !shown)}
-                      className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
-                    >
-                      {showUnselected ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-                      {showUnselected ? "收起备选" : `其余 ${unselectedSettledOptions.length} 个备选`}
-                    </button>
-                  )}
-                  {isAiResolved && effectiveResolution?.answerMessageId && onJumpToMessage && (
-                    <button
-                      type="button"
-                      onClick={() => onJumpToMessage(effectiveResolution.answerMessageId!)}
-                      className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
-                    >
-                      查看 AI 依据
-                      <ArrowUpRight className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-              )}
+              {settledFooter(true)}
             </div>
           )}
 
-          {/* Settled freeform answer resolved by an Agent: keep concise normal form + proof-term link */}
-          {isSettled && options.length === 0 && isAiResolved && effectiveResolution?.text && (
+          {/* Settled freeform answer (AI or revised/revisable Human): keep concise normal form + revise / proof-term link */}
+          {isSettled && !revising && !isMultiQuestionForm && options.length === 0 && effectiveResolution?.text && (isAiResolved || canRevise || effectiveResolution.revised) && (
             <div className="mt-2.5 flex flex-col gap-1.5" data-testid="norn-card-settled-state">
               <div className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}>
-                <Bot className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
+                {isAiResolved
+                  ? <Bot className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
+                  : <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />}
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_13%,transparent)] px-1.5 py-[1px] text-[11px] font-semibold text-[var(--m-ink-attention,var(--accent))]" data-actor-kind="agent">
-                      {actorDisplayLabel} (AI)
-                    </span>
-                  </div>
+                  <div className="flex flex-wrap items-center gap-2">{actorBadge}</div>
                   <div className="mt-1 line-clamp-3 text-[13.5px] leading-snug text-foreground">
                     {effectiveResolution.text}
                   </div>
                 </div>
               </div>
-              {effectiveResolution.answerMessageId && onJumpToMessage && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToMessage(effectiveResolution.answerMessageId!)}
-                  className="inline-flex w-fit items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
-                >
-                  查看 AI 依据
-                  <ArrowUpRight className="size-3.5" />
-                </button>
+              {settledFooter()}
+            </div>
+          )}
+
+          {/* In-place revision mode on settled cards */}
+          {revising && (
+            <div className="mt-3 flex flex-col gap-2" data-testid="norn-card-revise-panel">
+              {isMultiQuestionForm ? (
+                <MultiQuestionForm
+                  questions={formQuestions}
+                  initialSelections={effectiveResolution?.formAnswers}
+                  busy={busy}
+                  render={render}
+                  submitLabel="保存修订"
+                  onCancel={() => setRevising(false)}
+                  onSubmit={(text, selectedValues, answers) => submitRevision(text, selectedValues, answers)}
+                />
+              ) : (
+                <>
+                  {options.length > 0 && (
+                    <div className="flex flex-col gap-1.5" role={isMultiple ? "group" : "radiogroup"} aria-label={`修订：${asked}`}>
+                      {options.map((option) => (
+                        <RedexOptionRow
+                          key={option.value}
+                          option={option}
+                          multiple={isMultiple}
+                          checked={reviseSelected.includes(option.value)}
+                          busy={busy}
+                          previewShown={previewOpen === option.value}
+                          onTogglePreview={() => setPreviewOpen(previewOpen === option.value ? null : option.value)}
+                          render={render}
+                          onSelect={() => {
+                            if (isMultiple) {
+                              setReviseSelected((cur) => (cur.includes(option.value) ? cur.filter((item) => item !== option.value) : [...cur, option.value]));
+                            } else {
+                              setReviseSelected([option.value]);
+                            }
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {(options.length === 0 || allowOther) && (
+                    <textarea
+                      value={reviseText}
+                      disabled={busy}
+                      rows={2}
+                      onChange={(event) => setReviseText(event.target.value)}
+                      placeholder={options.length > 0 ? "其他回答（可选）" : "输入修订后的回答…"}
+                      aria-label="Revised answer"
+                      className="rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] px-3 py-2 text-[13.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={reviseReason}
+                    disabled={busy}
+                    onChange={(event) => setReviseReason(event.target.value)}
+                    placeholder="修订原因（可选，将同步通知提问的 Agent）"
+                    aria-label="Revision reason"
+                    className="h-8 rounded-md border border-border bg-transparent px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || (options.length > 0 ? (reviseSelected.length === 0 && !reviseText.trim()) : !reviseText.trim())}
+                      onClick={() => {
+                        const parts = [
+                          ...options.filter((opt) => reviseSelected.includes(opt.value)).map((opt) => opt.value),
+                          ...(reviseText.trim() ? [reviseText.trim()] : []),
+                        ];
+                        submitRevision(parts.join(", "), reviseSelected);
+                      }}
+                      className={actionClass({ variant: "primary", size: "sm" })}
+                    >
+                      {busy ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                      保存修订
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setRevising(false)}
+                      className={actionClass({ variant: "quiet", size: "sm" })}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -792,6 +918,332 @@ export function NornRequestCard({
 
 const REDEX_OPTION_BASE = "rounded-[8px] px-[11px] py-[9px] bg-[color-mix(in_oklch,var(--app-panel-paper,oklch(0.976_0.005_85))_72%,transparent)]";
 const REDEX_OPTION_CHOSEN = "rounded-[8px] px-[11px] py-[9px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-foreground/15";
+
+function RedexOptionRow({
+  option,
+  multiple,
+  checked,
+  busy,
+  previewShown,
+  onTogglePreview,
+  render,
+  onSelect,
+}: {
+  option: NornRequestOption;
+  multiple: boolean;
+  checked: boolean;
+  busy: boolean;
+  previewShown: boolean;
+  onTogglePreview: () => void;
+  render: (text: string) => ReactNode;
+  onSelect: () => void;
+}) {
+  const Mark = multiple
+    ? (checked ? SquareCheck : Square)
+    : (checked ? CircleDot : Circle);
+  return (
+    <div className="app-redex-option-wrap">
+      <div className="flex min-w-0 items-stretch gap-1">
+        <button
+          type="button"
+          disabled={busy}
+          role={multiple ? "checkbox" : "radio"}
+          aria-checked={checked}
+          onClick={onSelect}
+          className={cn(
+            checked ? REDEX_OPTION_CHOSEN : REDEX_OPTION_BASE,
+            "flex min-w-0 flex-1 items-start gap-2.5 text-left transition-colors hover:bg-[var(--app-panel-paper,oklch(0.976_0.005_85))]",
+          )}
+        >
+          <Mark className="mt-[2px] size-4 shrink-0 text-[var(--app-ask-ink)]" aria-hidden="true" />
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[14px] font-bold leading-snug text-foreground">{option.label}</span>
+              {option.recommended ? (
+                <span className="inline-flex items-center gap-0.5 rounded bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_14%,transparent)] px-1.5 py-[1px] text-[10.5px] font-bold text-[var(--m-ink-attention,var(--accent))]">
+                  <Sparkles className="size-2.5" aria-hidden="true" />
+                  推荐
+                </span>
+              ) : null}
+            </span>
+            {option.description ? (
+              <span className="mt-0.5 block text-[12.5px] leading-snug text-muted-foreground">
+                {option.description}
+              </span>
+            ) : null}
+          </span>
+        </button>
+        {option.preview ? (
+          <button
+            type="button"
+            disabled={busy}
+            aria-expanded={previewShown}
+            onClick={onTogglePreview}
+            className="shrink-0 self-start rounded px-2 py-1.5 text-[11.5px] font-semibold text-muted-foreground hover:text-foreground"
+            title="Toggle preview"
+          >
+            <Eye className="size-3.5" />
+          </button>
+        ) : null}
+      </div>
+      {option.preview && previewShown ? (
+        <div className="mt-1 ml-6 rounded-md bg-foreground/[0.04] px-3 py-2 text-[12.5px] leading-relaxed ring-1 ring-inset ring-foreground/10">
+          {render(option.preview)}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ResolutionActorBadge({
+  resolution,
+  fallbackKind,
+  actorLabel,
+  isTimeoutDefault,
+}: {
+  resolution?: NornRequestResolution;
+  fallbackKind: "person" | "agent";
+  actorLabel: string;
+  isTimeoutDefault: boolean;
+}) {
+  const actorKind = resolution?.actorKind ?? fallbackKind;
+  const isAi = actorKind === "agent";
+  return (
+    <>
+      <span
+        className={cn(
+          "inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold",
+          isAi
+            ? "bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_13%,transparent)] text-[var(--m-ink-attention,var(--accent))]"
+            : "bg-foreground/[0.07] text-foreground",
+        )}
+        data-actor-kind={actorKind}
+      >
+        {isAi ? <Bot className="size-3" aria-hidden="true" /> : <User className="size-3" aria-hidden="true" />}
+        {isTimeoutDefault ? "到期默认" : isAi ? `${actorLabel} (AI)` : actorLabel}
+        {resolution?.delegatedBy ? ` · 受 ${resolution.delegatedBy.replace(/^@/u, "")} 委托` : ""}
+      </span>
+      {resolution?.revised ? (
+        <span
+          className="inline-flex items-center gap-0.5 rounded bg-foreground/[0.06] px-1.5 py-[1px] text-[10.5px] font-semibold text-muted-foreground"
+          data-redex-revised="true"
+        >
+          已修订
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+function SettledFooter({
+  previousText,
+  currentText,
+  collapseUnselected,
+  unselectedCount = 0,
+  showUnselected = false,
+  onToggleUnselected,
+  canRevise,
+  onRevise,
+  proofMessageId,
+  onJumpToMessage,
+}: {
+  previousText?: string;
+  currentText?: string;
+  collapseUnselected?: boolean;
+  unselectedCount?: number;
+  showUnselected?: boolean;
+  onToggleUnselected?: () => void;
+  canRevise: boolean;
+  onRevise: () => void;
+  proofMessageId?: string;
+  onJumpToMessage?: (messageId: string) => void;
+}) {
+  const showPrevious = Boolean(previousText && previousText !== currentText);
+  const showProof = Boolean(proofMessageId && onJumpToMessage);
+  const showActions = Boolean(collapseUnselected || canRevise || showProof);
+  if (!showPrevious && !showActions) return null;
+  return (
+    <>
+      {showPrevious && <div className="text-[12px] text-muted-foreground">原选择：{previousText}</div>}
+      {showActions && (
+        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+          {collapseUnselected && onToggleUnselected && (
+            <button
+              type="button"
+              onClick={onToggleUnselected}
+              className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
+            >
+              {showUnselected ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+              {showUnselected ? "收起备选" : `其余 ${unselectedCount} 个备选`}
+            </button>
+          )}
+          {canRevise && (
+            <button
+              type="button"
+              onClick={onRevise}
+              className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
+            >
+              <RotateCcw className="size-3.5" />
+              修订选择
+            </button>
+          )}
+          {showProof && (
+            <button
+              type="button"
+              onClick={() => onJumpToMessage!(proofMessageId!)}
+              className="inline-flex items-center gap-1 text-[12px] font-semibold text-muted-foreground hover:text-foreground"
+            >
+              查看 AI 依据
+              <ArrowUpRight className="size-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function MultiQuestionForm({
+  questions,
+  initialSelections,
+  busy,
+  render,
+  submitLabel,
+  onCancel,
+  onSubmit,
+}: {
+  questions: readonly NornRequestFormQuestion[];
+  initialSelections?: Record<string, string[]>;
+  busy: boolean;
+  render: (text: string) => ReactNode;
+  submitLabel: string;
+  onCancel?: () => void;
+  onSubmit: (text: string, selectedValues: string[], answers: Record<string, string[]>) => void;
+}) {
+  const [selections, setSelections] = useState<Record<string, string[]>>(() => initialSelections ?? {});
+  const [others, setOthers] = useState<Record<string, string>>({});
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+
+  const valuesFor = (question: NornRequestFormQuestion): string[] => {
+    const picked = selections[question.id] ?? [];
+    const custom = others[question.id]?.trim();
+    return custom ? [...picked, custom] : picked;
+  };
+
+  const answeredCount = questions.filter((q) => valuesFor(q).length > 0).length;
+  const allAnswered = answeredCount === questions.length;
+
+  const submitForm = () => {
+    const answers: Record<string, string[]> = {};
+    const flatValues: string[] = [];
+    const summaryParts: string[] = [];
+    for (const question of questions) {
+      const vals = valuesFor(question);
+      if (vals.length === 0) return;
+      answers[question.id] = vals;
+      flatValues.push(...vals);
+      summaryParts.push(`${question.header ?? question.label}: ${vals.join(", ")}`);
+    }
+    onSubmit(summaryParts.join("\n"), flatValues, answers);
+  };
+
+  return (
+    <div className="flex flex-col gap-3" data-testid="norn-multi-question-form">
+      <div className="flex flex-wrap items-center gap-1.5" data-testid="norn-form-progress">
+        {questions.map((question, idx) => {
+          const done = valuesFor(question).length > 0;
+          return (
+            <span
+              key={question.id}
+              data-question-answered={done ? "true" : "false"}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                done
+                  ? "bg-foreground/10 text-foreground"
+                  : "bg-foreground/[0.04] text-muted-foreground",
+              )}
+            >
+              {done ? <Check className="size-3" aria-hidden="true" /> : null}
+              {question.header ?? `Q${idx + 1}`}
+            </span>
+          );
+        })}
+      </div>
+
+      {questions.map((question, idx) => {
+        const multiple = question.selectionMode === "multiple";
+        const picked = selections[question.id] ?? [];
+        return (
+          <div key={question.id} className="flex flex-col gap-1.5" role={multiple ? "group" : "radiogroup"} aria-label={question.label}>
+            <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-bold text-foreground">
+              <span className="rounded bg-foreground/[0.06] px-1.5 py-[1px] text-[11px] font-semibold text-muted-foreground">
+                {question.header ?? `Q${idx + 1}`}
+              </span>
+              <span>{question.label}</span>
+            </div>
+            {question.options.map((option) => {
+              const pKey = `${question.id}:${option.value}`;
+              return (
+                <RedexOptionRow
+                  key={option.value}
+                  option={option}
+                  multiple={multiple}
+                  checked={picked.includes(option.value)}
+                  busy={busy}
+                  previewShown={previewKey === pKey}
+                  onTogglePreview={() => setPreviewKey(previewKey === pKey ? null : pKey)}
+                  render={render}
+                  onSelect={() => {
+                    setSelections((cur) => {
+                      const prev = cur[question.id] ?? [];
+                      const next = multiple
+                        ? (prev.includes(option.value) ? prev.filter((item) => item !== option.value) : [...prev, option.value])
+                        : [option.value];
+                      return { ...cur, [question.id]: next };
+                    });
+                  }}
+                />
+              );
+            })}
+            {question.allowOther && (
+              <input
+                type="text"
+                value={others[question.id] ?? ""}
+                disabled={busy}
+                onChange={(event) => setOthers((cur) => ({ ...cur, [question.id]: event.target.value }))}
+                placeholder="其他，直接输入…"
+                aria-label={`${question.header ?? question.label} other`}
+                className="h-8 rounded-[8px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] px-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+              />
+            )}
+          </div>
+        );
+      })}
+
+      <div className="flex items-center gap-2 pt-0.5">
+        <button
+          type="button"
+          disabled={busy || !allAnswered}
+          onClick={submitForm}
+          className={actionClass({ variant: "primary", size: "sm" })}
+        >
+          {busy ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+          {`${submitLabel} (${answeredCount}/${questions.length})`}
+        </button>
+        {onCancel && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className={actionClass({ variant: "quiet", size: "sm" })}
+          >
+            取消
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function StaticOptionRow({ option, multiple, muted, dataState }: {
   option: NornRequestOption;

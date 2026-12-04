@@ -43,7 +43,7 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
-import { programsKey } from "./page-program-chips";
+import { programsKey, type AnswerPageProgramCard } from "./page-program-chips";
 import { PageFactsStrip } from "./page-facts-strip";
 import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
 import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
@@ -380,7 +380,7 @@ function activeTextblockSnapshot(state: EditorState): {
 }
 
 export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, sections, follow, writeOn,
-  onOpenConversation, discussions, programs, onProgramsPresent, headingActions, focusedConversationId = null, readCard = null,
+  onOpenConversation, discussions, programs, onProgramsPresent, onAnswerOpenCard, headingActions, focusedConversationId = null, readCard = null,
   onFocusConversation,
   onAnchorOffsets, cursorPresence, cursorFace, onReady, commentInMargin = false, onCommentBox,
   suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
@@ -416,6 +416,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   /** How each `norn run` block of the page stands, by its name. */
   programs?: Map<string, PageProgramStatus>;
   onProgramsPresent?: (present: boolean) => void;
+  /** Answers an open Norn request card rendered inline under a `norn run` block. */
+  onAnswerOpenCard?: AnswerPageProgramCard;
   /** What a heading offers: its conversations, and on a phone a menu to write it with an Agent. */
   headingActions?: HeadingActions;
   /** The conversation whose passage is marked, because its card is being read. */
@@ -521,6 +523,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   openConversation.current = onOpenConversation;
   const programsPresent = useRef(onProgramsPresent);
   programsPresent.current = onProgramsPresent;
+  const answerOpenCard = useRef(onAnswerOpenCard);
+  answerOpenCard.current = onAnswerOpenCard;
   const focusConversation = useRef(onFocusConversation);
   focusConversation.current = onFocusConversation;
   const heading = useRef<HeadingActions>(headingActions ?? { canEdit });
@@ -858,6 +862,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         onBlockChange: (blockId) => blockChange.current?.(blockId),
         openConversation: (conversationId) => openConversation.current?.(conversationId),
         onProgramsPresent: (present) => programsPresent.current?.(present),
+        onAnswerOpenCard: (input) => answerOpenCard.current?.(input) ?? Promise.resolve(undefined),
         focusConversation: (conversationId) => focusConversation.current?.(conversationId),
         headingActions: () => heading.current,
         cursorPresence: () => presenceOf.current,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nornFlow } from "../src/norn-plan.ts";
-import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, nornRequestResolution, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
+import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, nornRequestResolution, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
 
 const review = `type verdict = Sound | Flawed(string)
 let rec settle = draft =>
@@ -1302,5 +1302,47 @@ each(~key="services", Holds.kind("page", "Health.service"), h => switch Holds.sa
   })({ ...startState, source: srcV2, nowMs: 3_000, ledger: structuredClone(s1.write.ledger) });
   assert.equal((s2.write.notices ?? []).length, 0);
   assert.equal(s2.result.branches.length, 1);
+});
+
+test("nornHarnessQuestionSource and nornRequestCard bridge harness questionnaires into Norn ledger cards", () => {
+  const questions = [
+    {
+      id: "rollout", header: "发布策略", label: "先灰度还是全量？", selectionMode: "single", allowOther: false,
+      options: [{ value: "canary", label: "先发 Beta", recommended: true }, { value: "ga", label: "直接全量" }],
+    },
+    {
+      id: "checks", header: "校验项", label: "需要附带哪些校验？", selectionMode: "multiple", allowOther: true,
+      options: [{ value: "e2e", label: "端到端冒烟" }, { value: "perf", label: "性能基线" }],
+    },
+  ];
+  const built = nornHarnessQuestionSource({
+    who: "@Daniel",
+    questions,
+    harnessBridge: { requestKey: "hq-9", harness: "claude", source: "ask_user_question" },
+  });
+  assert.ok("source" in built);
+  const asking = nornAsking({ authorMention: "@claude:2", source: built.source, askedWithCommand: true });
+  const card = nornRequestCard(
+    { verb: "ask", holder: "@Daniel", text: "1. 先灰度还是全量？\n2. 需要附带哪些校验？", about: "Claude Code", context: null, options: null, by: null, delegatedBy: null },
+    "rharness123",
+    { kind: "person", userId: "u-daniel" },
+    asking,
+  );
+  assert.equal(card.questions?.length, 2);
+  assert.deepEqual(card.harnessBridge, { requestKey: "hq-9", harness: "claude", source: "ask_user_question" });
+  assert.equal(card.asker, "claude:2");
+
+  const resolved = nornRequestResolution({
+    holder: "@claude:3",
+    actorKind: "agent",
+    actorId: "ch:3",
+    reply: { tag: "Answered", value: { type: "string", value: "发布策略: 先发 Beta\n校验项: 端到端冒烟, 性能基线" } },
+    delegatedBy: "@Daniel",
+    source: built.source,
+    formAnswers: { rollout: ["canary"], checks: ["e2e", "perf"] },
+  });
+  assert.equal(resolved.actorKind, "agent");
+  assert.equal(resolved.delegatedBy, "@Daniel");
+  assert.deepEqual(resolved.formAnswers, { rollout: ["canary"], checks: ["e2e", "perf"] });
 });
 

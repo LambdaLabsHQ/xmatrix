@@ -228,6 +228,10 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
   
     channel_norn_request_reclaim: (channelId: string, requestRef: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/norn-requests/${encodeURIComponent(requestRef)}/reclaim`,
+    /** A person revises an already-settled Norn question card in place and wakes the asking Agent. */
+
+    channel_norn_request_reopen: (channelId: string, requestRef: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/norn-requests/${encodeURIComponent(requestRef)}/reopen`,
     space_admission_policy: (spaceId: string) => `${api}/spaces/${encodeURIComponent(spaceId)}/admission-policy`,
     /** A settings card's settings as its viewer sees them (GET), and one of them made on it (PUT). */
   
