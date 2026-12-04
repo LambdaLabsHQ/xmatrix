@@ -793,7 +793,7 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
   };
 }
 
-test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async () => {
+test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async (t) => {
   const seedDoc = new Y.Doc();
   const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
   const seedNode = markdownToPageDoc("不是命令");
@@ -814,9 +814,8 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
   const peer = makeYjsPeer("conn-1", attachment.principal);
   Y.applyUpdate(peer.doc, initialUpdate, "server");
 
-  const origNow = Date.now;
   let fakeNow = 1_700_000_000_000;
-  Date.now = () => fakeNow;
+  t.mock.method(Date, "now", () => fakeNow);
   try {
     // First edit arms the idle commit alarm at T0 + CHANNEL_BLOCK_IDLE_COMMIT_MS.
     const edit1 = peer.mutate((_doc, frag) => {
@@ -863,7 +862,6 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
     assert.equal(fixture.scheduledAlarm, null, "clean session must cancel stale idle commit alarm");
     assert.ok(fixture.deleteAlarmCalls >= 1);
   } finally {
-    Date.now = origNow;
     await host.onSocketClose(fakeSocket);
     peer.destroy();
     seedDoc.destroy();

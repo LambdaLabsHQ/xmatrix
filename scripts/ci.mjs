@@ -358,9 +358,11 @@ const nodeTestLanes = [
     parallelLane: "moonbit-prove",
   },
   {
+    // `nodeBuildStage` already built `@xmatrix/protocol` and `@xmatrix/core-mbt`,
+    // so run the protocol suite directly without re-entering Turbo.
     label: "Test protocol",
-    command: pnpm,
-    args: turboArgs(["test"], "@xmatrix/protocol"),
+    command: process.execPath,
+    args: ["packages/protocol/scripts/run-tests.mjs"],
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "protocol-test",
   },
