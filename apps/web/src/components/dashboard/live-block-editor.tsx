@@ -46,6 +46,7 @@ import {
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
 } from "../pages/page-cursor-dom";
+import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
 import { ListItemView, pasteLink, setBlockKind, taskShortcut } from "../pages/page-editor-setup";
 import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
@@ -213,6 +214,8 @@ export interface LiveBlockEditorProps {
   readonly autoCommitMs?: number;
   readonly completion?: LiveBlockCompletionContext;
   readonly crdtSession?: LiveBlockCrdtSessionConfig;
+  /** Optional collision-free collaborator color for the local human editing cursor when `crdtSession` is absent (e.g. `insert` mode). */
+  readonly localCursorColor?: string;
   readonly mentionCandidates?: readonly InlineMentionCandidate[];
   readonly onUploadImage?: (
     file: File,
@@ -501,9 +504,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const authUserRef = useRef(user);
   authUserRef.current = user;
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const editorHostWrapRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const localCursorSyncRef = useRef<(() => void) | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const composingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -2027,6 +2033,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const applied = applyLiveBlockTransaction(view, transaction);
         if (!applied) return;
+        if (transaction.docChanged || transaction.selectionSet) {
+          localCursorSyncRef.current?.();
+        }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
           const ySyncMeta = transaction.getMeta(ySyncPluginKey) as
@@ -2103,6 +2112,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       },
     });
     viewRef.current = view;
+    setEditorView(view);
 
     const fieldAdapter: ComposerField = {
       element: view.dom,
@@ -2342,6 +2352,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       fieldRef.current = null;
       viewRef.current = null;
+      setEditorView(null);
       view.destroy();
     };
   }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId, portals]);
@@ -2383,6 +2394,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     [picks],
   );
 
+  const localCursorIdentity = useMemo(() => {
+    const displayName = user?.name?.trim()
+      || user?.email?.split("@")[0]?.trim()
+      || "You";
+    const userId = user?.id ?? "me";
+    const color = props.crdtSession?.userColor
+      || props.localCursorColor
+      || resolveWorkingCursorColor({ kind: "user", id: userId, name: displayName });
+    const face = { kind: "user" as const, id: userId, name: displayName };
+    return { label: displayName, color, face };
+  }, [user?.id, user?.name, user?.email, props.crdtSession?.userColor, props.localCursorColor]);
+
   return (
     <div
       ref={wrapRef}
@@ -2412,7 +2435,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }}
         />
       )}
-      <div className="relative">
+      <div ref={editorHostWrapRef} className="relative">
         {props.placeholder && isEmptyDoc && (
           <div
             aria-hidden="true"
@@ -2422,6 +2445,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           </div>
         )}
         <div ref={hostRef} />
+        <LocalHumanEditorCursor
+          view={editorView}
+          containerRef={editorHostWrapRef}
+          syncRef={localCursorSyncRef}
+          label={localCursorIdentity.label}
+          color={localCursorIdentity.color}
+          face={localCursorIdentity.face}
+          hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
+          editable
+        />
       </div>
       {portalEntries.map((entry) => (
         entry.face ? createPortal(<MentionChipFace of={entry.face} />, entry.element, entry.key) : null

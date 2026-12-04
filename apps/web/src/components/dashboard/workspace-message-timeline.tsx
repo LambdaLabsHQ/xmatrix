@@ -1890,6 +1890,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 ariaLabel={activeLiveInsert.placement === "under" ? "Write under block" : "Write after block"}
                 placeholder={activeLiveInsert.placement === "under" ? "Write under this block, or @agent…" : "Write a paragraph, or @agent…"}
                 completion={composeContext?.completion}
+                localCursorColor={localCrdtUserColor}
                 mentionCandidates={composeContext?.mentionCandidates}
                 onUploadFile={composeContext?.uploadInlineImage}
                 onUploadImage={composeContext?.uploadInlineImage}

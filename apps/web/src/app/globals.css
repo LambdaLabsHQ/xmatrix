@@ -441,7 +441,7 @@
      element but avatars, which cannot be selected and have animated dots. */
   .light[data-highlight-inherit] .xmatrix-app::selection,
   .light:not([data-highlight-inherit]) .xmatrix-app :not(:where(.identity-avatar, .identity-avatar *))::selection {
-    background: oklch(0.3 0 0 / 0.18);
+    background: var(--local-human-selection-bg, oklch(0.3 0 0 / 0.18));
   }
 
   .light .xmatrix-app :is(.rounded.bg-muted, code.rounded, span.rounded),
