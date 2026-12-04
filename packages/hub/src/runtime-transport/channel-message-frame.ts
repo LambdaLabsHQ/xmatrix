@@ -375,16 +375,18 @@ export function channelMessage(
   const afterMessageId = boundedId(input.afterMessageId);
   const replyToMessageId = boundedId(input.replyToMessageId);
   const editedAt = boundedId(input.editedAt);
+  const movedAt = boundedId(input.movedAt);
+  const recalledAt = boundedId(input.recalledAt);
+  const deletedAt = boundedId(input.deletedAt);
   const previousBody =
+    !recalledAt &&
+    !deletedAt &&
     editedAt &&
     typeof input.previousBody === "string" &&
     input.previousBody !== body &&
     input.previousBody.length <= 16_384
       ? input.previousBody
       : undefined;
-  const movedAt = boundedId(input.movedAt);
-  const recalledAt = boundedId(input.recalledAt);
-  const deletedAt = boundedId(input.deletedAt);
   const thread = normalizedThreadSummary(input.thread);
   // Only the Hub's own judgment crosses; other annotations stay out of frames.
   const questionnaireState = recalledAt ? undefined : questionnaireStateOf(input.annotations);
