@@ -52,6 +52,7 @@ export function isMachineOfflineInstance(
 
 export function presenceStatusLabel(presence: {
   status?: string;
+  rest?: string;
   activity?: string;
   offlineReason?: string;
 }): string {
@@ -61,12 +62,12 @@ export function presenceStatusLabel(presence: {
   if (presence.activity) return presence.activity;
   if (presence.status === "busy") return "Busy";
   if (presence.status === "waiting") return "Waiting";
-  if (presence.status === "wake_failed") return "Wake failed";
+  if (presence.status === "wake_failed" || (presence.status === "offline" && presence.rest === "wake_failed")) return "Wake failed";
   return presence.status || "offline";
 }
 
 export function agentInstancePresenceLabel(
-  presence: { status?: string; activity?: string; offlineReason?: string },
+  presence: { status?: string; rest?: string; activity?: string; offlineReason?: string },
   usageLimit?: { severity: "limit" | "warning"; title: string },
 ): string {
   // The status column is one word wide; the full sentence is its hover title.

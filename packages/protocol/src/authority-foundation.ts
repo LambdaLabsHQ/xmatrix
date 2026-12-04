@@ -11,6 +11,7 @@ import type {
 
 import { AGENT_PRESETS, agentPresetForLauncher } from "./agent-presets.js";
 import type { AutoLaunchTags } from "./agent-auto-mention.js";
+import type { OpaqueErrorCode, OpaqueFailureReason } from "./opaque-error-code.js";
 import { agentFaceUrl } from "./faces.js";
 
 export {
@@ -1073,7 +1074,7 @@ export interface SerializedAgentInstance extends AgentInstancePresentation {
   /** An offline, resting Instance remains its Channel's and wakes on a message. */
   rest?: AgentInstanceRest;
   /** The failure reported with `rest: "wake_failed"`. */
-  restReason?: string;
+  restReason?: OpaqueFailureReason;
   /** A live Instance's Machine is unreachable. */
   offlineReason?: AgentInstanceOfflineReason;
   machineId?: string;
@@ -1388,4 +1389,4 @@ export interface SpaceLaunchPreviewSelection {
 export type SpaceLaunchPreviewResponse =
   | { spaceId: string; decision: "summon"; selection: SpaceLaunchPreviewSelection }
   | { spaceId: string; decision: "conversation" }
-  | { spaceId: string; decision: "unavailable"; code: string };
+  | { spaceId: string; decision: "unavailable"; code: OpaqueErrorCode };

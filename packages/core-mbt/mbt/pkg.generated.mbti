@@ -198,7 +198,9 @@ pub fn presence_keep_later_ts(Bool, Int64, Bool, Int64) -> Bool
 
 pub fn presence_report_applies(Bool, Bool, Int64, Bool, Int64) -> Bool
 
-pub fn problem_surface_decide(Bool, Bool, Bool) -> ProblemSurface
+pub fn problem_reason_is_code_shaped(Int32, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn problem_surface_decide(Bool, Bool, Bool, Bool, Bool, Bool) -> ProblemSurface
 
 pub fn quota_can_reconcile_handoff_retry(Bool, Int64, Int64, Bool, Int64, Int64, Int32) -> Bool
 
@@ -324,8 +326,7 @@ pub(all) struct OneLevelPlacementPlan {
 }
 
 pub(all) struct ProblemSurface {
-  use_catalog : Bool
-  family : Int32
+  primary_kind : Int32
   details_hold_code : Bool
 }
 

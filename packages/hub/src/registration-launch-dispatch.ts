@@ -4,7 +4,7 @@ import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
 import { registrationLaunchContextReader, registrationLaunchPreviewContextReader } from "./registration-launch-context";
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
-import { REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, utf8ByteLength } from "@xmatrix/protocol";
+import { asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
 import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse } from "@xmatrix/protocol";
 import {
@@ -215,7 +215,7 @@ export async function executeSpaceLaunchPreview(input: {
   channelId?: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean;
 }): Promise<SpaceLaunchPreviewResponse> {
   if (!input.evaluator) {
-    return { spaceId: input.spaceId, decision: "unavailable", code: "registration_selection_unconfigured" };
+    return { spaceId: input.spaceId, decision: "unavailable", code: asOpaqueErrorCode("registration_selection_unconfigured") };
   }
   const { placement, repository } = await spaceLaunchRepository(input);
   let readContext: ((sourceSequence: number) => Promise<Record<string, unknown>>) | undefined;
@@ -242,7 +242,7 @@ export async function executeSpaceLaunchPreview(input: {
   } catch (error) {
     if (error instanceof RegistrationAccessError) {
       if (error.code === START_INTENT_DECLINED) return { spaceId: placement.spaceId, decision: "conversation" };
-      return { spaceId: placement.spaceId, decision: "unavailable", code: error.code };
+      return { spaceId: placement.spaceId, decision: "unavailable", code: asOpaqueErrorCode(error.code) };
     }
     throw error;
   }

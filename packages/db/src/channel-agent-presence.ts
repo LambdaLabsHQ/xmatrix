@@ -1,5 +1,6 @@
 import { checkedStoredIso } from "./stored-values.js";
 import {
+  asOpaqueFailureReason,
   LIVE_AGENT_STATUS_SQL,
   localLlmUsage,
   AGENT_INSTANCE_DURABLE_KEYS,
@@ -599,7 +600,7 @@ function instanceRecord(row: InstanceRecordRow): AgentInstanceRecord {
     ...(checkedOutRepositories.length ? { checkedOutRepositories } : {}),
     ...(usage ? { usage } : {}),
     ...(rest ? { rest } : {}),
-    ...(rest === "wake_failed" && row.rest_reason ? { restReason: row.rest_reason } : {}),
+    ...(rest === "wake_failed" && row.rest_reason ? { restReason: asOpaqueFailureReason(row.rest_reason) } : {}),
     // A message could not wake it: its machine is offline, and wakes it on reconnect.
     ...((rest === "sleeping" || rest === "interrupted") && isAgentInstanceOfflineReason(row.rest_reason)
       ? { offlineReason: row.rest_reason } : {}),

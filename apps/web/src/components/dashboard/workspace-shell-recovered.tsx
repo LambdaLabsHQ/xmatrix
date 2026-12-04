@@ -6,7 +6,7 @@ import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
-import { attachmentKind, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, type AgentInvocationSelections, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
+import { attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, type AgentInvocationSelections, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
 import { matchClaimableOutgoing } from "./outgoing-message-claim";
@@ -1264,11 +1264,6 @@ export function MachineRunFailureNotice({ body, machineName, harness }: {
               </span>
             ) : null}
           </div>
-          {meta?.error ? (
-            <code className="mt-1.5 inline-block max-w-full rounded bg-background px-1.5 py-0.5 font-mono text-[11px] text-destructive [overflow-wrap:anywhere]">
-              {meta.error}
-            </code>
-          ) : null}
           {rest.length > 0 ? (
             <div className="mt-1.5 space-y-1 text-[13px] leading-relaxed text-muted-foreground">
               {rest.map((line) => (
@@ -1277,6 +1272,14 @@ export function MachineRunFailureNotice({ body, machineName, harness }: {
                 </p>
               ))}
             </div>
+          ) : null}
+          {meta?.error ? (
+            <details className="mt-1.5 text-[11px] text-muted-foreground [&_summary]:cursor-pointer">
+              <summary>Details</summary>
+              <p className="mt-1 font-mono text-[11px] [overflow-wrap:anywhere]">
+                {detailsErrorCodeText(toDetailsErrorCode(meta.error))}
+              </p>
+            </details>
           ) : null}
         </div>
       </div>

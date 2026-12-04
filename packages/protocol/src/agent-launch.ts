@@ -1,4 +1,5 @@
 import type { OfflineMachine } from "./invocation-failure.js";
+import type { OpaqueErrorCode } from "./opaque-error-code.js";
 
 export const AGENT_LAUNCH_STATES = [
   "prepared",
@@ -37,7 +38,7 @@ export interface SerializedAgentLaunch {
    * or fails as `machine_reconnect_expired`. Presentation only. */
   machineReconnecting?: boolean;
   errorStage?: string;
-  errorCode?: string;
+  errorCode?: OpaqueErrorCode;
   errorMessage?: string;
   createdAt: string;
   updatedAt: string;
@@ -71,7 +72,7 @@ export interface AgentLaunchActivity {
   /** Wrapper registered and joined its Channel, not model execution readiness. */
   wrapperReadyAt?: string;
   wrapperVersion?: string;
-  errorCode?: string;
+  errorCode?: OpaqueErrorCode;
   diagnosticId?: string;
 }
 
@@ -82,7 +83,7 @@ export interface SerializedAgentInvocationRejection {
   sourceMessageId: string;
   sourceMention: string;
   targetRef: string;
-  code: string;
+  code: OpaqueErrorCode;
   message: string;
   routingDecision?: RoutingDecisionEvidence;
   /** For `registration_daemon_offline`: the machines to bring back online. */
@@ -145,7 +146,7 @@ export interface SerializedFirstMessageLaunchChoice {
   /** The decision: the author's choice, or Jev's reading once the window closed. */
   choice?: { start: true; harness: string; by: "author" | "jev"; at: string } | { start: false; by: "author" | "jev"; at: string };
   /** Jev could not read the message, so nothing was decided. */
-  failureCode?: string;
+  failureCode?: OpaqueErrorCode;
 }
 
 export interface InvocationDiagnosticsReport {
