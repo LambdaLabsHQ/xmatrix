@@ -1,3 +1,4 @@
+import { Client } from "pg";
 import { createClosedChannel, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import {
@@ -26,25 +27,49 @@ async function historyPage(worker, channelId, params) {
   );
 }
 
-async function postMessages(worker, channelId, count, makeBody) {
-  const posted = [];
-  const batchSize = 16;
-  for (let start = 1; start <= count; start += batchSize) {
-    const end = Math.min(count, start + batchSize - 1);
-    const batch = [];
-    for (let index = start; index <= end; index += 1) {
-      batch.push(postChannelMessage(worker, MOCK_TOKEN, channelId, makeBody(index)).then((res) => res.message));
+// Post one real message through the Hub so its payload bundle and preview shape
+// are authoritative, then replicate it in one SQL pass to exercise multi-batch
+// and byte-budget pagination without 130+ HTTP+DO roundtrips.
+async function seedMessages(worker, channelId, count, body) {
+  const first = (await postChannelMessage(worker, MOCK_TOKEN, channelId, body)).message;
+  const seeded = [first];
+  if (count <= 1) return seeded;
+  const client = new Client({ connectionString: worker.postgresUrl });
+  await client.connect();
+  try {
+    const prefix = `seed-${randomUUID()}`;
+    const { rows } = await client.query(
+      `INSERT INTO data.messages
+       SELECT (jsonb_populate_record(
+         NULL::data.messages,
+         to_jsonb(source) || jsonb_build_object(
+           'message_id', $2::text || ':' || n::text,
+           'timeline_sequence', source.timeline_sequence + n,
+           'search_rank_sequence', $2::text || ':' || lpad(n::text, 6, '0'),
+           'created_at', source.created_at + (n * interval '1 millisecond'),
+           'updated_at', source.updated_at + (n * interval '1 millisecond'),
+           'sent_at', source.sent_at + (n * interval '1 millisecond')
+         )
+       )).*
+       FROM (SELECT * FROM data.messages WHERE channel_id = $1 AND message_id = $3 LIMIT 1) source
+       CROSS JOIN generate_series(1, $4) n
+       RETURNING message_id, timeline_sequence`,
+      [channelId, prefix, first.messageId, count - 1],
+    );
+    for (const row of rows) {
+      seeded.push({ messageId: row.message_id, sequence: Number(row.timeline_sequence) });
     }
-    posted.push(...await Promise.all(batch));
+  } finally {
+    await client.end();
   }
-  posted.sort((left, right) => left.sequence - right.sequence);
-  return posted;
+  seeded.sort((left, right) => left.sequence - right.sequence);
+  return seeded;
 }
 
 test("one history request serves more than one internal SQL batch", async () => {
   const worker = await sharedHistoryWorker.get();
   const channel = await createClosedChannel(worker, `history-window-${randomUUID()}`);
-  const posted = await postMessages(worker, channel.id, 60, (index) => `window ${index}`);
+  const posted = await seedMessages(worker, channel.id, 60, "window message");
 
   const full = await historyPage(worker, channel.id, { limit: "200" });
   assert.equal(full.hasMore, false, "60 messages fit one 200-row window");
@@ -79,7 +104,7 @@ test("a page of oversized payloads stops at the byte budget, not the row count",
   // the 4 MiB page byte budget near the sixty-eighth row — a 200-row
   // request must truncate early and report hasMore.
   const bigBody = "x".repeat(60 * 1024);
-  const posted = await postMessages(worker, channel.id, 72, (index) => `${index}:${bigBody}`);
+  const posted = await seedMessages(worker, channel.id, 72, `budget:${bigBody}`);
 
   const first = await historyPage(worker, channel.id, { limit: "200" });
   assert.equal(first.hasMore, true, "the byte budget must stop the page early");

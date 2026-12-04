@@ -7,7 +7,7 @@ const sharedRetryWorker = createFileScopedHubWorker({}, () =>
     id: `retry-${randomUUID()}`,
     email: "retry@example.com",
     name: "Retry",
-    vars: { XMATRIX_TEST_TURN_RETRY_DELAY_MS: "1500" },
+    vars: { XMATRIX_TEST_TURN_RETRY_DELAY_MS: "400" },
   }));
 
 const errorMessage = "Selected model is at capacity. Please try a different model.";

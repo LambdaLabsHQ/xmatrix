@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { describe, test } from "node:test";
 import { usageLimitedOnMachineA } from "./usage-limit-cross-machine-handoff.fixture.mjs";
 
+describe("usage-limit cross-machine handoff", { concurrency: 4 }, () => {
 test("a usage-limited Instance's checkout moves to another machine through one handoff:@auto", async () => {
   const commit = "d".repeat(40);
   const { branch, successor } = await usageLimitedOnMachineA(stop => ({
@@ -28,4 +29,5 @@ test("handing off a sleeping source stops it before the successor's reply can wa
   } }), { sleeping: true });
   assert.ok(successor.prompt.includes(`git fetch origin ${branch} && git checkout --detach FETCH_HEAD`));
   assert.match(successor.prompt, /including uncommitted and untracked work/);
+});
 });

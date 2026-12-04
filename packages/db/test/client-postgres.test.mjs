@@ -98,7 +98,7 @@ integration("writer lock failures retain the live blocker without identities or 
       ["available", "unavailable", "disconnect"].map(mode => [...writer, mode]))) {
       let diagnosticConnections = 0;
       const database = createAuthorityDatabase({ connectionString, shardId: "lock-diagnostic",
-        applicationName, lockTimeoutMs: 1500, clientFactory: config => {
+        applicationName, lockTimeoutMs: 300, clientFactory: config => {
           // A real driver owns the command. Only the independent diagnostic
           // connection is unavailable in the negative case.
           if (config.application_name === "xmatrix-lock-diagnostic") {
@@ -135,7 +135,7 @@ integration("writer lock failures retain the live blocker without identities or 
     }
     let samples = 0;
     const concurrent = createAuthorityDatabase({ connectionString, shardId: "lock-diagnostic",
-      lockTimeoutMs: 1500, clientFactory: config => {
+      lockTimeoutMs: 600, clientFactory: config => {
         const client = new Client(config);
         if (config.application_name !== "xmatrix-lock-diagnostic") return client;
         samples++;
@@ -177,7 +177,7 @@ integration("Agent message Channel lock failures retain either Channel's live bl
   const holder = isolated.client;
   let samples = 0;
   const database = createAuthorityDatabase({ connectionString: isolated.url.toString(), shardId: "shard-0",
-    applicationName: "xmatrix-hub-message-authority", lockTimeoutMs: 1500,
+    applicationName: "xmatrix-hub-message-authority", lockTimeoutMs: 300,
     clientFactory: config => {
       if (config.application_name === "xmatrix-lock-diagnostic") samples++;
       return new Client(config);
@@ -234,7 +234,7 @@ integration("placement read timeouts retain each attempt's live origin wait with
       let samples = 0;
       const prefixes = [];
       const database = createAuthorityDatabase({ connectionString, shardId: "shard-0",
-        statementTimeoutMs: 1300, lockTimeoutMs: 2000, clientFactory: config => {
+        statementTimeoutMs: 400, lockTimeoutMs: 1000, clientFactory: config => {
           if (config.application_name === "xmatrix-lock-diagnostic") {
             samples++;
             if (mode === "unavailable") throw new Error("private-diagnostic");

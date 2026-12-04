@@ -1,5 +1,6 @@
 import { describe } from "node:test";
-import { createSpace } from "./agent-launch-postgres.fixture.mjs";
+import { createSpace, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import {
   assert,
   json,
@@ -14,7 +15,25 @@ import { POSTGRES_ADMIN_OVERVIEW_QUERY } from "../src/postgres-admin-overview-qu
 import { rollUpAdminActivity } from "../src/postgres-admin-activity-rollup.ts";
 import { ADMIN_EMAIL, adminFixture, createOpenChannel } from "./platform-admin-overview.fixture.mjs";
 
-describe("platform admin overview", { concurrency: 2 }, () => {
+const DETAIL_USER_ID = `platform-admin-detail-${randomUUID()}`;
+const SPACE_USER_ID = `platform-admin-space-${randomUUID()}`;
+const DETAIL_TOKEN = `admin-detail-token-${randomUUID()}`;
+const SPACE_TOKEN = `admin-space-token-${randomUUID()}`;
+const DETAIL_EMAIL = "platform-admin-detail@example.com";
+const SPACE_EMAIL = "platform-admin-space@example.com";
+
+const sharedAdminDetailWorker = createFileScopedHubWorker({}, () =>
+  startPgHubWorker({
+    vars: {
+      PLATFORM_ADMIN_EMAILS: `${DETAIL_EMAIL},${SPACE_EMAIL}`,
+      XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
+        [DETAIL_TOKEN]: { id: DETAIL_USER_ID, email: DETAIL_EMAIL, name: "Platform Admin Detail" },
+        [SPACE_TOKEN]: { id: SPACE_USER_ID, email: SPACE_EMAIL, name: "Platform Admin Space" },
+      }),
+    },
+  }));
+
+describe("platform admin overview", { concurrency: 3 }, () => {
 test("platform admin reads a cross-Space overview of spaces, users, and message volume", async () => {
   const userId = `platform-admin-e2e-${randomUUID()}`;
   const { worker, auth, jsonAuth } = await adminFixture(userId);
@@ -228,17 +247,19 @@ test("settled activity reads the same as every message, and counts each day once
 });
 
 test("platform admin reads one user's metadata-only detail, and every read is audited", async () => {
-  const userId = `platform-admin-detail-${randomUUID()}`;
-  const { worker, auth, jsonAuth } = await adminFixture(userId);
-  try {
+  const userId = DETAIL_USER_ID;
+  const worker = await sharedAdminDetailWorker.get();
+  const auth = { Authorization: `Bearer ${DETAIL_TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  {
     const spaceName = `Admin Detail ${randomUUID()}`;
-    const space = await createSpace(worker, spaceName);
+    const space = await createSpace(worker, spaceName, DETAIL_TOKEN);
     const channel = await createOpenChannel(worker, jsonAuth, space.id, "detail");
-    await postChannelMessage(worker, MOCK_TOKEN, channel.id, "private detail message");
+    await postChannelMessage(worker, DETAIL_TOKEN, channel.id, "private detail message");
 
     // The owning read must aggregate real execution/message metadata without
     // mixing Spaces/providers or counting action receipts as incoming events.
-    const otherSpace = await createSpace(worker, `Other ${randomUUID()}`);
+    const otherSpace = await createSpace(worker, `Other ${randomUUID()}`, DETAIL_TOKEN);
     const client = new Client({ connectionString: worker.postgresUrl });
     await client.connect();
     const recent = new Date().toISOString();
@@ -339,20 +360,21 @@ test("platform admin reads one user's metadata-only detail, and every read is au
     assert.ok(userRead, "the detail read is in the audit trail");
     assert.equal(userRead.actorUserId, userId);
     assert.equal(userRead.targetKind, "user");
-    assert.equal(events[0].action, "audit.read", "reading the trail is itself recorded first");
-  } finally {
-    await worker.stop();
+    assert.equal(events.find((event) => event.actorUserId === userId)?.action, "audit.read",
+      "reading the trail is itself recorded first");
   }
 });
 
 test("platform admin reads one Space's metadata-only detail and platform operations, audited", async () => {
-  const userId = `platform-admin-space-${randomUUID()}`;
-  const { worker, auth, jsonAuth } = await adminFixture(userId);
-  try {
+  const userId = SPACE_USER_ID;
+  const worker = await sharedAdminDetailWorker.get();
+  const auth = { Authorization: `Bearer ${SPACE_TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  {
     const spaceName = `Admin Space ${randomUUID()}`;
-    const space = await createSpace(worker, spaceName);
+    const space = await createSpace(worker, spaceName, SPACE_TOKEN);
     const channel = await createOpenChannel(worker, jsonAuth, space.id, "space-detail");
-    await postChannelMessage(worker, MOCK_TOKEN, channel.id, "private space message");
+    await postChannelMessage(worker, SPACE_TOKEN, channel.id, "private space message");
 
     const { detail } = await json(await worker.fetch(
       `/api/admin/spaces/${encodeURIComponent(space.id)}`, { headers: auth }));
@@ -388,8 +410,6 @@ test("platform admin reads one Space's metadata-only detail and platform operati
     assert.ok(spaceRead, "the Space read is in the audit trail");
     assert.equal(spaceRead.targetKind, "space");
     assert.ok(events.some((event) => event.action === "operations.read"), "the operations read is audited");
-  } finally {
-    await worker.stop();
   }
 });
 });
