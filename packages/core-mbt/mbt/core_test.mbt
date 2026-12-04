@@ -448,3 +448,28 @@ test "live_insert & history_window: seamless first-block promotion and genesis h
   assert_eq(@core.history_resolve_has_older(false, false, true, false, true, 5), false)
   assert_eq(@core.history_resolve_has_older(true, true, true, false, true, 1), true)
 }
+
+///|
+test "agent_turn_retry: schedule delays, retry caps, and terminal transitions" {
+  assert_eq(@core.turn_retry_delay_ms(0), 5000L)
+  assert_eq(@core.turn_retry_delay_ms(1), 15000L)
+  assert_eq(@core.turn_retry_delay_ms(2), 30000L)
+  assert_eq(@core.turn_retry_delay_ms(3), 0L)
+  assert_eq(@core.turn_retry_is_active(0), true)
+  assert_eq(@core.turn_retry_is_active(1), true)
+  assert_eq(@core.turn_retry_is_active(4), false)
+
+  // Non-capacity -> ineligible (7); unsafe -> unsafe (5); exhausted -> 4; else waiting (0)
+  assert_eq(@core.turn_retry_failure_state(false, true, 0), 7)
+  assert_eq(@core.turn_retry_failure_state(true, false, 0), 5)
+  assert_eq(@core.turn_retry_failure_state(true, true, 3), 4)
+  assert_eq(@core.turn_retry_failure_state(true, true, 1), 0)
+  assert_eq(@core.turn_retry_next_attempt(0, 1), 2)
+  assert_eq(@core.turn_retry_next_attempt(4, 3), 3)
+
+  // Terminal action settles active matching operations only.
+  assert_eq(@core.turn_retry_terminal_action_state(0, true, 0), 2)
+  assert_eq(@core.turn_retry_terminal_action_state(1, true, 1), 3)
+  assert_eq(@core.turn_retry_terminal_action_state(0, false, 0), 0)
+  assert_eq(@core.turn_retry_terminal_action_state(4, true, 0), 4)
+}

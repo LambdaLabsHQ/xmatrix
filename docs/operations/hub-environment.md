@@ -176,3 +176,4 @@ Never set these in production.
 | `XMATRIX_MOCK_AUTH_TOKEN` | secret | Bearer token that signs in the mock user; never set in production. |
 | `XMATRIX_MOCK_AUTH_USER_ID` | var | Mock user id. |
 | `XMATRIX_MOCK_AUTH_USERS` | var | JSON map of mock tokens to users. |
+| `XMATRIX_TEST_TURN_RETRY_DELAY_MS` | var | Test-only override for model-capacity turn-retry alarm delay; ignored unless XMATRIX_MOCK_AUTH_TOKEN is set. |

@@ -1,5 +1,6 @@
-import { channelSpaceId, createPgSpawnableScenario, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createPgSpawnableScenario, createSpace, startMockUserHubWorker, testUserId } from "./agent-launch-postgres.fixture.mjs";
 import { assert, MOCK_TOKEN, randomUUID } from "./agent-mention-spawn.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 
 export const block = (source, tag = "norn run review") => `\`\`\`${tag}\n${source}\n\`\`\``;
 export const REVIEW = `type verdict = Sound | Flawed(string)
@@ -9,13 +10,20 @@ switch run(@codex, "Review the design")->wait {
 | other => fail(other)
 }`;
 
-/** A Hub worker with one person, a Machine that can start `codex`, and that person's calls to the Space's pages. */
+const sharedPageWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({
+    id: `norn-page-${randomUUID()}`,
+    email: "norn-page@example.com",
+    name: "Norn Page",
+  }));
+
+/** A Hub worker with one person, an isolated Space, a Machine that can start `codex`, and calls to that Space's pages. */
 export async function pageScene(name, body) {
-  const worker = await startPgHubWorker({ vars: { XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: `${name}-${randomUUID()}`,
-    XMATRIX_MOCK_AUTH_EMAIL: `${name}@example.com`, XMATRIX_MOCK_AUTH_NAME: "Norn Page" } });
+  const worker = await sharedPageWorker.get();
   let daemon;
   try {
-    const scenario = await createPgSpawnableScenario(worker, { agentName: "codex" });
+    const space = await createSpace(worker, `${name}-${randomUUID()}`);
+    const scenario = await createPgSpawnableScenario(worker, { agentName: "codex", spaceId: space.id });
     ({ daemon } = scenario);
     const call = async (path, method = "GET", payload) => {
       const response = await worker.fetch(path, { method, headers: { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" },
@@ -31,10 +39,9 @@ export async function pageScene(name, body) {
       }
       throw new Error(`timed out waiting for ${what}`);
     };
-    await body({ worker, scenario, daemon, call, until,
-      pages: `/api/spaces/${encodeURIComponent(await channelSpaceId(scenario.channelId))}/pages` });
+    await body({ worker, scenario, daemon, call, until, userId: await testUserId(worker),
+      pages: `/api/spaces/${encodeURIComponent(space.id)}/pages` });
   } finally {
     daemon?.ws.close();
-    await worker.stop();
   }
 }

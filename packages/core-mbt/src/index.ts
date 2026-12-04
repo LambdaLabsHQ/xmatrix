@@ -983,3 +983,55 @@ export const warmupDispatchCount = (i: {
     Math.max(1, int(i.maxConcurrency)),
     nat(i.maxChannels),
   );
+
+// --- 28. Agent turn capacity-retry state machine (Z3-proved backoff & budget) ---
+
+export const TURN_RETRY_STATES = [
+  "waiting",
+  "issued",
+  "completed",
+  "cancelled",
+  "exhausted",
+  "unsafe",
+  "expired",
+  "ineligible",
+] as const;
+
+export type TurnRetryState = (typeof TURN_RETRY_STATES)[number];
+
+export function turnRetryIsActive(state: TurnRetryState): boolean {
+  const code = TURN_RETRY_STATES.indexOf(state);
+  return code >= 0 ? mbt.turn_retry_is_active(code) : false;
+}
+
+export function turnRetryFailureTransition(i: {
+  readonly isCapacity: boolean;
+  readonly safeToContinue: boolean;
+  readonly used: number;
+}): {
+  readonly state: TurnRetryState;
+  readonly attempt: number;
+  readonly delayMs: number;
+} {
+  const clampedUsed = Number.isInteger(i.used) ? Math.max(0, Math.min(3, i.used)) : 3;
+  const stateCode = mbt.turn_retry_failure_state(i.isCapacity, i.safeToContinue, clampedUsed);
+  const attempt = mbt.turn_retry_next_attempt(stateCode, clampedUsed);
+  const delayMs = stateCode === 0 ? num(mbt.turn_retry_delay_ms(clampedUsed)) : 0;
+  return {
+    state: TURN_RETRY_STATES[stateCode] ?? "ineligible",
+    attempt,
+    delayMs,
+  };
+}
+
+export function turnRetryTerminalActionState(i: {
+  readonly prevState: TurnRetryState;
+  readonly sameOperation: boolean;
+  readonly action: "completed" | "cancelled";
+}): TurnRetryState {
+  const prevCode = TURN_RETRY_STATES.indexOf(i.prevState);
+  if (prevCode < 0) return i.prevState;
+  const actionCode = i.action === "completed" ? 0 : 1;
+  const nextCode = mbt.turn_retry_terminal_action_state(prevCode, i.sameOperation, actionCode);
+  return TURN_RETRY_STATES[nextCode] ?? i.prevState;
+}
