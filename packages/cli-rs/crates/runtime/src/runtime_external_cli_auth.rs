@@ -3438,6 +3438,8 @@ struct AcpSession {
     active_subagents: u32,
     /// Number of subagent report messages already marked read for this session.
     subagent_read_reports: usize,
+    /// Antigravity background commands still running, from local session files.
+    running_background_commands: u32,
     /// How long an in-turn tool call must stay open before reading as a wait.
     tool_wait_threshold: Duration,
     /// Quiet window after a reactive wakeup's `usage_update` before settling.

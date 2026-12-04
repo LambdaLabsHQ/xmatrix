@@ -62,7 +62,64 @@ function reportSubagent(brainDir, childId) {
   writeJson(path.join(parentMessages, "read.json"), { "rep-1": true });
 }
 
+async function finishTurn(req, text) {
+  notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+  await sleep(50);
+  respond(req, { stopReason: "end_turn" });
+}
+
 async function runPrompt(req) {
+  if (mode === "antigravity-background-command") {
+    // agy completes run_command once it moves to the background, then keeps
+    // the turn open, silent, until the task's "finished" message arrives.
+    const sys = path.join(antigravityBrainDir(), sessionId, ".system_generated");
+    notify({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-bg-cmd",
+      name: "run_command",
+      title: "xmatrix channel subscribe --wait",
+      status: "in_progress",
+      rawInput: { CommandLine: "xmatrix channel subscribe c pr --wait", WaitMsBeforeAsync: 500 },
+    });
+    fs.mkdirSync(path.join(sys, "tasks"), { recursive: true });
+    fs.writeFileSync(path.join(sys, "tasks", "task-7.log"), "");
+    notify({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "call-bg-cmd",
+      name: "run_command",
+      status: "completed",
+    });
+    await sleep(2600);
+    writeJson(path.join(sys, "messages", "task-7-done.json"), {
+      id: "task-7-done",
+      sender: `${sessionId}/task-7`,
+      recipient: sessionId,
+      timestamp: new Date().toISOString(),
+      content: `Task id "${sessionId}/task-7" finished with result:`,
+    });
+    await finishTurn(req, "CI finished.");
+    return;
+  }
+  if (mode === "long-open-tool") {
+    // Any ACP harness: a command whose tool call stays open, silent, longer
+    // than the turn timeout.
+    notify({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-long",
+      title: "bash",
+      status: "in_progress",
+      rawInput: { command: "gh pr checks 9 --watch" },
+    });
+    await sleep(2600);
+    notify({ sessionUpdate: "tool_call_update", toolCallId: "call-long", status: "completed" });
+    await finishTurn(req, "CI finished.");
+    return;
+  }
+  if (mode === "silent-no-tool") {
+    await sleep(2600);
+    respond(req, { stopReason: "end_turn" });
+    return;
+  }
   if (mode === "antigravity-subagent-in-turn") {
     // agy can keep the parent turn open, silent, until its subagent reports.
     const { brainDir, childId } = spawnSubagent();
