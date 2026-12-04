@@ -12,7 +12,22 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     private static let notificationChannelIDKey = "xmatrix.channelId"
     private static let pushedChannelIDKey = "channelId"
 
-    static let injectionScript = """
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+    }
+
+    private static func jsQuoted(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        return "\"\(escaped)\""
+    }
+
+    static var injectionScript: String {
+        let quotedVersion = jsQuoted(appVersion)
+        return """
     (() => {
       if (window.xmatrixDesktop || !window.webkit?.messageHandlers?.xmatrixNative) return;
 
@@ -41,7 +56,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
       const disabledUpdateStatus = () => ({
         state: "disabled",
         enabled: false,
-        currentVersion: "0.1.0",
+        currentVersion: \(quotedVersion),
         message: "Automatic updates are unavailable on iOS.",
         updatedAt: new Date().toISOString()
       });
@@ -66,6 +81,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
       window.xmatrixDesktop = {
         client: "ios",
         platform: "ios",
+        version: \(quotedVersion),
         getContext: () => invoke("getContext"),
         appleProducts: (productIds) => invoke("appleProducts", { productIds }),
         applePurchase: (payload) => invoke("applePurchase", payload),
@@ -112,6 +128,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
       };
     })();
     """
+    }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame,
@@ -156,7 +173,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             return [
                 "client": "ios",
                 "platform": "ios",
-                "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0",
+                "version": Self.appVersion,
                 "isPackaged": true,
                 "startUrl": AppConfiguration.startURL.absoluteString
             ]

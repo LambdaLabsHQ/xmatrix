@@ -74,6 +74,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
+        // Retain hashed web bundles across cold launches instead of evicting
+        // under iOS's tiny default URLCache (512 KB memory / 10 MB disk).
+        URLCache.shared = URLCache(
+            memoryCapacity: 32 * 1024 * 1024,
+            diskCapacity: 128 * 1024 * 1024
+        )
         UNUserNotificationCenter.current().delegate = self
         return true
     }

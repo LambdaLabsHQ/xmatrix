@@ -50,11 +50,17 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
   };
 }
 
+const APP_VERSION_ARG_PREFIX = "--xmatrix-app-version=";
+const appVersion = process.argv
+  .find((arg) => arg.startsWith(APP_VERSION_ARG_PREFIX))
+  ?.slice(APP_VERSION_ARG_PREFIX.length);
+
 contextBridge.exposeInMainWorld("xmatrixDesktop", {
   client: "desktop",
   /* This shell takes `xmatrix://connect/oauth`: a connect started here comes back here from the browser. */
   connectReturn: true,
   platform: process.platform,
+  ...(appVersion ? { version: appVersion } : {}),
   getContext: () => ipcRenderer.invoke("desktop:get-context"),
   setBadge: (state: DesktopBadgeState) => ipcRenderer.invoke("desktop:set-badge", state),
   setTitle: (title: string) => ipcRenderer.invoke("desktop:set-title", title),
