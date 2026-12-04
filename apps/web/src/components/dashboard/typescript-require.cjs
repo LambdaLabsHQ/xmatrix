@@ -1,21 +1,62 @@
+const { hash } = require("node:crypto");
 const fs = require("node:fs");
 const Module = require("node:module");
+const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
-const ts = require("typescript");
 
 let installed = false;
+let tsModule = null;
+const cacheDir = path.join(os.tmpdir(), "xmatrix-ts-require-cache-v1");
+let cacheDirReady = false;
+
+Module.enableCompileCache?.();
+
+function loadTypeScript() {
+  if (!tsModule) tsModule = require("typescript");
+  return tsModule;
+}
+
+function readCachedTranspile(cacheKey) {
+  try {
+    return fs.readFileSync(path.join(cacheDir, `${cacheKey}.cjs`), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedTranspile(cacheKey, outputText) {
+  try {
+    if (!cacheDirReady) {
+      fs.mkdirSync(cacheDir, { recursive: true });
+      cacheDirReady = true;
+    }
+    const target = path.join(cacheDir, `${cacheKey}.cjs`);
+    const tmp = `${target}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    fs.writeFileSync(tmp, outputText, "utf8");
+    fs.renameSync(tmp, target);
+  } catch {
+    // Disk cache is purely opportunistic; never fail a test on tmpdir contention.
+  }
+}
 
 function transpileTypeScript(source, { fileName, jsx } = {}) {
-  return ts.transpileModule(source, {
+  const useJsx = Boolean(jsx || fileName?.endsWith(".tsx"));
+  const cacheKey = hash("sha1", `${useJsx ? "1" : "0"}\0${source}`);
+  const cached = readCachedTranspile(cacheKey);
+  if (cached !== null) return cached;
+  const ts = loadTypeScript();
+  const outputText = ts.transpileModule(source, {
     fileName,
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2022,
       esModuleInterop: true,
-      ...(jsx || fileName?.endsWith(".tsx") ? { jsx: ts.JsxEmit.ReactJSX } : {}),
+      ...(useJsx ? { jsx: ts.JsxEmit.ReactJSX } : {}),
     },
   }).outputText;
+  writeCachedTranspile(cacheKey, outputText);
+  return outputText;
 }
 
 function installTypeScriptRequire() {
