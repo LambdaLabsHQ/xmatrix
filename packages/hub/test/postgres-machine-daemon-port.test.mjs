@@ -670,8 +670,9 @@ test("every claimed spawn carries official Hub prompts and its harness preset", 
   assert.match(withTexts.bootstrapPrompts.texts["session-recovery-input"], /\{message\}/);
   assert.match(withTexts.bootstrapPrompts.texts["reply-marker"], /⟦say⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["reply-marker-turn"], /⟦say final⟧/);
-  assert.match(withTexts.bootstrapPrompts.texts["question-marker"], /⟦say ask @person⟧/);
+  assert.match(withTexts.bootstrapPrompts.texts["question-marker"], /⟦doc ask @person⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /⟦doc edit:<#seq\|id>/);
+  assert.match(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /living progress block/);
   assert.doesNotMatch(withTexts.bootstrapPrompts.texts["channel-contract-marked"], /xmatrix send|xmatrix channel edit-message|xmatrix confirm\|choose\|ask/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦doc <target>⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["channel-turn-marked"], /⟦status⟧/);

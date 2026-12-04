@@ -612,7 +612,7 @@ async fn cmd_request_secrets(hub_url: &str, token: &str, json: bool) -> error::R
     }
     if response.secrets.is_empty() {
         println!(
-            "This Space has no secrets yet. Ask a Space admin for one with `⟦say card secret-add:<alias> env:<ENV_NAME>⟧<reason>⟦/say⟧`."
+            "This Space has no secrets yet. Ask a Space admin for one with `⟦doc card secret-add:<alias> env:<ENV_NAME>⟧<reason>⟦/doc⟧`."
         );
         return Ok(());
     }
