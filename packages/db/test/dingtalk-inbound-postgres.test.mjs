@@ -41,9 +41,17 @@ integration("DingTalk inbound stores private native IDs/text encrypted; conflict
 
 integration("DingTalk inbound scope, native provenance and member/company/app identity stay exact",async () => inboundFixture(async f => {
   await f.inbound(); const value = await f.message();
-  for (const extra of [{ corpId: 'dingOtherCompany' },{ appId: 1 },{ memberId: 'membercase' },{ robotId: 'WrongRobot' },
-    { conversationId: 'WrongConversation' },{ verifierDigest: 'c'.repeat(64) },{ createdAtMs: Date.now()-86400001 },{ createdAtMs: Date.now()+31000 }])
-    await assert.rejects(f.accept({ ...value,...extra }),changed);
+  for (const extra of [
+    () => ({ corpId: 'dingOtherCompany' }),
+    () => ({ appId: 1 }),
+    () => ({ memberId: 'membercase' }),
+    () => ({ robotId: 'WrongRobot' }),
+    () => ({ conversationId: 'WrongConversation' }),
+    () => ({ verifierDigest: 'c'.repeat(64) }),
+    () => ({ createdAtMs: Date.now() - 86400001 }),
+    () => ({ createdAtMs: Date.now() + 31000 }),
+  ])
+    await assert.rejects(f.accept({ ...value, ...extra() }), changed);
   assert.equal((await f.sql("SELECT count(*)::int n FROM data.app_dingtalk_inbound_receipts WHERE app_identity=$1",[f.identity])).rows[0].n,0);
   const grant = await f.inbound();await f.accept(await f.message());const [job] = await f.inbox.claim(f.request());
   await f.consent.revoke(f.request({ scopeDigest: grant.scopeDigest }));assert.equal(await f.current(job),null);
