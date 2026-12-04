@@ -1105,18 +1105,20 @@ test("pages written by hand and Agent edits in any markdown style merge as the s
 const summarySessionModule = await compileCommonJsSourceModule(new URL("../src/page-session-do.ts", import.meta.url));
 const summarySessionRequire = createRequire(new URL("../src/page-session-do.ts", import.meta.url));
 const pageOnlyChannelBlockHostStub = { ChannelBlockDoHost: class {}, isChannelBlockSocket: () => false };
+let activeStartPageSummary = null;
+const { RelayPageSession: SummarySession } = summarySessionModule(name => name === "./page-summary" ? {
+  startPageSummary: (env, input) => activeStartPageSummary(env, input),
+} : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
+  : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
 function summaryGateFixture({ sockets, stored, beforeStart } = {}) {
   const data = new Map(stored ? [["summary", stored]] : []);
   const issued = [];
-  const { RelayPageSession: SummarySession } = summarySessionModule(name => name === "./page-summary" ? {
-    async startPageSummary(_env, input) {
-      const requestId = `summary-${issued.length + 1}`;
-      issued.push({ ...input, requestId });
-      await beforeStart?.();
-      return { started: true, requestId, revision: 3 };
-    },
-  } : name === "./channel-block-do-host" ? pageOnlyChannelBlockHostStub
-    : name === "cloudflare:workers" ? { DurableObject } : summarySessionRequire(name));
+  activeStartPageSummary = async (_env, input) => {
+    const requestId = `summary-${issued.length + 1}`;
+    issued.push({ ...input, requestId });
+    await beforeStart?.();
+    return { started: true, requestId, revision: 3 };
+  };
   const socket = (kind) => ({ deserializeAttachment: () => ({ principal: { kind, id: kind, label: kind } }) });
   const connected = (sockets ?? []).map(socket);
   const object = Object.create(SummarySession.prototype);

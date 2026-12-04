@@ -226,17 +226,21 @@ const HUB_CAPTURE_ERROR_REPORTS_PATTERN = /\bcaptureErrorReports\b/u;
 
 const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)|Headers\.prototype|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
 
-const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b|\bwithHandoffFixture\b/u;
+const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b|\bwithHandoffFixture\b|\busageLimitedOnMachineA\b/u;
 const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartHubWorker\s*\(|\bunstable_dev\b|GOOGLE_CLIENT_ID|GITHUB_APP_CLIENT_ID|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)/u;
 // Pure HTTP + PostgreSQL E2Es that never open WebSockets or exercise Workerd
-// runtime specifics: run them in-process against the real Hono entrypoint and
-// real PostgreSQL instead of booting Wrangler/Workerd child processes.
+// runtime specifics: run them in-process against the real Hono entrypoint,
+// real in-process Durable Objects, and real PostgreSQL instead of booting
+// Wrangler/Workerd child processes.
 const HUB_IN_PROCESS_HTTP_E2E_FILES = new Set([
   "test/platform-admin-overview.e2e.mjs",
   "test/channel-family-authority.e2e.mjs",
   "test/authority-product-pagination.e2e.mjs",
   "test/channel-history-page-window.e2e.mjs",
   "test/secret-request-card.e2e.mjs",
+  "test/app-sign-in.e2e.mjs",
+  "test/mcp-server.e2e.mjs",
+  "test/page-awareness.e2e.mjs",
 ]);
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
