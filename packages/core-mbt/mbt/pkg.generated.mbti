@@ -42,9 +42,17 @@ pub fn cache_entry_alive(Int64, Int64) -> Bool
 
 pub fn cache_evict_count(Int32, Int32) -> Int32
 
+pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
+
+pub fn collaborator_birthplace_sync_plan(Int32, Int32, Bool, Bool) -> BirthplaceSyncPlan
+
+pub fn collaborator_chat_control_policy(Int32, Bool) -> Int32
+
 pub fn collaborator_inline_should_reconcile(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn collaborator_slot_transition(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn collaborator_ui_control_channel(Int32, Int32, Bool) -> Int32
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
@@ -333,6 +341,17 @@ pub(all) struct AttentionFocusDecision {
   action : Int32
   since : Int64
   keep_waiting_on : Bool
+}
+
+pub(all) struct BirthplaceEditDispatch {
+  reconcile_action : Int32
+  allow_new_launch : Bool
+}
+
+pub(all) struct BirthplaceSyncPlan {
+  rewrite_mode : Int32
+  notify_agents : Bool
+  run_post_commit : Bool
 }
 
 pub(all) struct ClampedObservedTime {
