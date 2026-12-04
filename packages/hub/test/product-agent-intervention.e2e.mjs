@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import {
   connectTestRuntime,
   createFileScopedHubWorker,
@@ -49,6 +50,7 @@ const sharedInterventionWorker = createFileScopedHubWorker({}, () =>
     },
   }));
 
+describe("product agent intervention", { concurrency: 2 }, () => {
 test("a non-owner channel member's /kill all stops every live instance in that channel", async () => {
   const unique = KILL_ALL_UNIQUE;
   const ownerToken = KILL_ALL_OWNER_TOKEN;
@@ -253,4 +255,5 @@ test("an Agent run leaving its own channel stops that run", async () => {
     agent?.ws.close();
     daemon?.ws.close();
   }
+});
 });

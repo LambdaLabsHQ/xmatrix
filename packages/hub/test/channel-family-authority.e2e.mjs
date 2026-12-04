@@ -1,7 +1,7 @@
 import { bearerJsonRequest } from "./support/bearer-json-request.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { startPgHubWorker, inTestTransaction } from "./agent-launch-postgres.fixture.mjs";
@@ -32,6 +32,7 @@ async function requestJson(worker, path, init = {}, token = TOKEN) {
   return bearerJsonRequest(worker, token, path, init);
 }
 
+describe("channel family authority", { concurrency: 2 }, () => {
 test("every fresh Channel uses PostgreSQL authority before its first append", async () => {
   const worker = await workerFixture.get();
   const createdSpace = await requestJson(worker, "/api/spaces", {
@@ -419,4 +420,5 @@ test("PostgreSQL serves Channel message mutations, attachments and membership re
   assert.equal(revokedWrite.response.status, 404, JSON.stringify(revokedWrite.payload));
   assert.equal(revokedWrite.payload.code, "channel_not_found");
 
+});
 });
