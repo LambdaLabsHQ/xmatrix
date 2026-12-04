@@ -788,3 +788,49 @@ export const liveInsertWindowKeydownEligible = (
   inlineActive: boolean,
   promotingHandoff: boolean,
 ): boolean => mbt.live_insert_window_keydown_eligible(tailOpen, inlineActive, promotingHandoff);
+
+// --- 25. Collaborator Declaration reconciliation & Connector replay-guard algebra ---
+
+const COLLABORATOR_SLOT_TRANSITIONS = [
+  "noop",
+  "spawn",
+  "reconfigure",
+  "handoff",
+  "stop",
+  "error_unknown_slot",
+] as const;
+
+export const collaboratorSlotTransition = (i: {
+  readonly inPrevScope: boolean;
+  readonly inNextScope: boolean;
+  readonly hasOrdinal: boolean;
+  readonly identityChanged: boolean;
+  readonly configChanged: boolean;
+}): (typeof COLLABORATOR_SLOT_TRANSITIONS)[number] =>
+  COLLABORATOR_SLOT_TRANSITIONS[
+    mbt.collaborator_slot_transition(
+      i.inPrevScope,
+      i.inNextScope,
+      i.hasOrdinal,
+      i.identityChanged,
+      i.configChanged,
+    )
+  ] ?? "noop";
+
+export const collaboratorInlineShouldReconcile = (i: {
+  readonly isHumanAuthor: boolean;
+  readonly hasPrevBlocks: boolean;
+  readonly hasNextBlocks: boolean;
+  readonly blocksEqual: boolean;
+}): boolean =>
+  mbt.collaborator_inline_should_reconcile(
+    i.isHumanAuthor,
+    i.hasPrevBlocks,
+    i.hasNextBlocks,
+    i.blocksEqual,
+  );
+
+export const connectorEditShouldReplay = (
+  hadPrevConnector: boolean,
+  hasNextConnector: boolean,
+): boolean => mbt.connector_edit_should_replay(hadPrevConnector, hasNextConnector);

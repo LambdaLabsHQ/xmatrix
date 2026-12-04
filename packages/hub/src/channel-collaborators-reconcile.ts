@@ -1,3 +1,4 @@
+import { collaboratorInlineShouldReconcile } from "@xmatrix/core-mbt";
 import {
   collaboratorFactsFromPresence,
   diffCollaboratorDeclarations,
@@ -118,10 +119,20 @@ export async function reconcileInlineCollaboratorBlockDelta(input: {
   previousBody: string;
   body: string;
   port: ChannelCollaboratorReconcilePort;
+  isHumanAuthor?: boolean;
 }): Promise<CollaboratorReconcileResponse> {
-  const prevJoined = extractCollaboratorDeclarationBlocks(input.previousBody).join("\n").trim();
-  const nextJoined = extractCollaboratorDeclarationBlocks(input.body).join("\n").trim();
-  if (prevJoined === nextJoined) {
+  const prevBlocks = extractCollaboratorDeclarationBlocks(input.previousBody);
+  const nextBlocks = extractCollaboratorDeclarationBlocks(input.body);
+  const prevJoined = prevBlocks.join("\n").trim();
+  const nextJoined = nextBlocks.join("\n").trim();
+  if (
+    !collaboratorInlineShouldReconcile({
+      isHumanAuthor: input.isHumanAuthor ?? true,
+      hasPrevBlocks: prevBlocks.length > 0,
+      hasNextBlocks: nextBlocks.length > 0,
+      blocksEqual: prevJoined === nextJoined,
+    })
+  ) {
     return { ok: true, applied: [] };
   }
   const current = await input.port.readCurrentFacts();

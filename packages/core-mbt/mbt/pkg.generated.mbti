@@ -42,11 +42,17 @@ pub fn cache_entry_alive(Int64, Int64) -> Bool
 
 pub fn cache_evict_count(Int32, Int32) -> Int32
 
+pub fn collaborator_inline_should_reconcile(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn collaborator_slot_transition(Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
 pub fn compat_compare_core(Int64, Int64, Int64, Int64, Int64, Int64) -> Int32
 
 pub fn compat_compare_prerelease_presence(Bool, Bool) -> Int32
+
+pub fn connector_edit_should_replay(Bool, Bool) -> Bool
 
 pub fn cursor_clamp_anchor_x(Int32, Int32, Int32) -> Int32
 

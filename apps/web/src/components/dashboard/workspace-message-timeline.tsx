@@ -18,6 +18,7 @@ import { createPortal, flushSync } from "react-dom";
 import { Virtuoso, type Components as VirtuosoComponents, type ListItem, type VirtuosoHandle } from "react-virtuoso";
 import {
   attachmentKind,
+  type AgentRegistrationSummary,
   browserPageOf,
   channelPresenceInstances,
   connectorReceiptFixesOf,
@@ -431,6 +432,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout = false,
   mobileHeaderSlot,
   collaboratorMachines,
+  collaboratorRegistrations,
   desktopDocumentFlow = false,
   suppressedClientMessageIds,
   tailSlot,
@@ -477,6 +479,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout?: boolean;
   mobileHeaderSlot?: ReactNode;
   collaboratorMachines?: readonly { readonly id?: string; readonly machineId?: string; readonly name?: string; readonly displayName?: string }[];
+  collaboratorRegistrations?: readonly AgentRegistrationSummary[];
   desktopDocumentFlow?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
   tailSlot?: ReactNode;
@@ -1370,6 +1373,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           token={token}
           canEdit={isJoined}
           machines={collaboratorMachines}
+          registrations={collaboratorRegistrations}
           compactLayout={compactLayout}
         />
       )}
@@ -1393,7 +1397,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       )}
       </div>
     </div>
-  ), [mobileHeaderSlot, compactLayout, inPageMargin, channel, space?.id, token, isJoined, collaboratorMachines, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
+  ), [mobileHeaderSlot, compactLayout, inPageMargin, channel, space?.id, token, isJoined, collaboratorMachines, collaboratorRegistrations, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
 
   const handleCursorFlagClick = useStableCallback(
     (
@@ -2509,6 +2513,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                           token={token}
                           canEdit={isJoined}
                           machines={collaboratorMachines}
+                          registrations={collaboratorRegistrations}
                           compactLayout={compactLayout}
                         />
                       </div>
