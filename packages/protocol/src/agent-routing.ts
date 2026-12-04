@@ -561,16 +561,19 @@ export function clampRoutingQuotaObservedTime(observed: number, now: number): nu
   return routingClampObservedMs(observed, now, ROUTING_QUOTA_MAX_CLOCK_SKEW_MS);
 }
 
-/** A provider reset as epoch milliseconds, NaN when it is not a time. */
+/** A provider reset as epoch milliseconds, NaN when it is not a time.
+ * Zero/negative epoch (e.g. proto3 zero Timestamp `1970-01-01T00:00:00Z` on
+ * an untouched Antigravity pool) means no reset is scheduled, not expired. */
 export function routingQuotaResetTime(value: unknown): number {
   if (typeof value !== "string" && typeof value !== "number") return NaN;
   const numeric = Number(value);
   if (String(value).trim() && Number.isFinite(numeric)) {
     // LlmQuotaUsage.resetAt uses provider Unix seconds; accept ISO timestamps
     // too, as supplied by other provider adapters.
-    return numeric * 1000;
+    return numeric > 0 ? numeric * 1000 : NaN;
   }
-  return typeof value === "string" ? Date.parse(value) : NaN;
+  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : NaN;
 }
 
 /** Whether a scoped window constrains the model of this catalog row. */
