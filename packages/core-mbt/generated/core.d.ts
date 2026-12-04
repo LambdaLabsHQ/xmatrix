@@ -426,6 +426,10 @@ export function presence_report_applies(update_offline_no_rest: MoonBit.Bool,
                                         update_last_seen_valid: MoonBit.Bool,
                                         update_last_seen_ms: MoonBit.Int64): MoonBit.Bool;
 
+export function problem_surface_decide(has_launch_words: MoonBit.Bool,
+                                       has_reborn_words: MoonBit.Bool,
+                                       reason_is_code_shaped: MoonBit.Bool): any;
+
 export function quota_can_reconcile_handoff_retry(is_verifying: MoonBit.Bool,
                                                   now: MoonBit.Int64,
                                                   verify_until: MoonBit.Int64,

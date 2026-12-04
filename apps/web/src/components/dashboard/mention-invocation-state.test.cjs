@@ -201,9 +201,12 @@ test("a reborn reads like a summon from the moment it is accepted", () => {
   const failed = continuationView({ ...accepted, reborn: { ...accepted.reborn, state: "failed", errorCode: "reborn_spawn_failed" } });
   assert.equal(failed.label, "Failed");
   assert.equal(failed.terminal, true);
-  assert.match(failed.detail, /Resuming the original session failed\. \[reborn_spawn_failed\]/);
+  assert.match(failed.detail, /^Resuming the original session failed\./);
+  assert.doesNotMatch(failed.detail, /\[reborn_spawn_failed\]/);
   assert.equal(step(failed, "Previous process stopped").state, "failed");
   assert.match(continuationView({ ...accepted, reborn: { ...accepted.reborn, state: "failed", errorCode: "internal_secret" } }).detail,
+    /Recovery could not complete\./);
+  assert.doesNotMatch(continuationView({ ...accepted, reborn: { ...accepted.reborn, state: "failed", errorCode: "internal_secret" } }).detail,
     /\[reborn_failed\]/);
 });
 

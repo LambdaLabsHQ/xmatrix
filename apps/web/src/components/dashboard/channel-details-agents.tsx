@@ -4,6 +4,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
+  wakeFailureCopy,
   type AgentRuntimeIssue,
   type AgentRuntimeNotice as RuntimeNotice,
   type AgentRuntimeWaiting,
@@ -18,6 +19,7 @@ import {
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
 import { AgentIdentityLabels } from "./agent-identity-labels";
 import { ownerHarnessLoginAccount } from "./harness-login-account";
@@ -187,7 +189,9 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
           const waiting = displayStatus === "waiting" ? instance.runtimeState?.waiting : undefined;
           const issue = instance.runtimeState?.issue;
           const notice = instance.runtimeState?.notice;
-          const wakeFailureReason = instance.rest === "wake_failed" ? instance.restReason : undefined;
+          const wakeFailureReason = instance.rest === "wake_failed" && instance.restReason
+            ? instance.restReason
+            : undefined;
           const canReborn = workItem ? agentWorkCanReborn(workItem) : Boolean(
             instance.channelInstanceId && /^[1-9]\d*$/.test(instance.channelInstanceId.trim()),
           );
@@ -371,6 +375,7 @@ const RailAgentRow = memo(function RailAgentRow({
   onReborn?: () => void;
   onHandoff?: () => void;
 }) {
+  const locale = useReaderLocale();
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [armedAction, setArmedAction] = useState<"reborn" | "stop" | null>(null);
@@ -623,8 +628,8 @@ const RailAgentRow = memo(function RailAgentRow({
             </div>
           )}
           {wakeFailureReason && (
-            <p className="text-[11px] leading-4 text-destructive" role="note">
-              {wakeFailureReason}
+            <p className="text-[11px] leading-4 text-destructive" role="note" title={wakeFailureReason}>
+              {wakeFailureCopy(wakeFailureReason, locale)}
             </p>
           )}
         </div>
