@@ -71,6 +71,7 @@ impl AcpSession {
             activity: crate::runtime_channel_activity::AcpActivityObserver::default(),
             active_subagents: 0,
             subagent_read_reports: 0,
+            running_background_commands: 0,
             tool_wait_threshold: crate::runtime_waiting::TOOL_WAIT_THRESHOLD,
             reactive_wakeup_settle: ACP_REACTIVE_WAKEUP_SETTLE,
             subagent_poll_interval: ACP_SUBAGENT_POLL_INTERVAL,
@@ -86,7 +87,8 @@ impl AcpSession {
             write_current_run_background_tasks(Some(
                 self.background_tasks
                     .count()
-                    .saturating_add(self.active_subagents),
+                    .saturating_add(self.active_subagents)
+                    .saturating_add(self.running_background_commands),
             ));
         }
     }
@@ -161,6 +163,30 @@ impl AcpSession {
         self.active_subagents > 0
     }
 
+    /// Subagents plus background commands the silent turn waits on.
+    fn background_work_count(&self) -> u32 {
+        self.active_subagents
+            .saturating_add(self.running_background_commands)
+    }
+
+    /// Re-read Antigravity's running background commands for this session.
+    fn refresh_running_background_commands(&mut self) {
+        if !self.config.supports_background_tasks {
+            return;
+        }
+        self.running_background_commands = self
+            .session_id
+            .as_deref()
+            .and_then(|session_id| {
+                crate::runtime_waiting::antigravity_brain_dir().map(|brain_dir| {
+                    crate::runtime_waiting::read_antigravity_running_task_count(
+                        &brain_dir, session_id,
+                    )
+                })
+            })
+            .unwrap_or(0);
+    }
+
     fn refresh_active_subagents(&mut self) -> AcpSubagentRefresh {
         if !self.config.supports_background_tasks {
             return AcpSubagentRefresh::default();
@@ -188,10 +214,13 @@ impl AcpSession {
     }
 
     fn clear_background_tasks(&mut self) {
-        let had_any = !self.background_tasks.is_empty() || self.active_subagents > 0;
+        let had_any = !self.background_tasks.is_empty()
+            || self.active_subagents > 0
+            || self.running_background_commands > 0;
         self.background_tasks.clear();
         self.active_subagents = 0;
         self.subagent_read_reports = 0;
+        self.running_background_commands = 0;
         if had_any {
             self.publish_background_tasks();
         }
@@ -992,13 +1021,21 @@ impl AcpSession {
             // silence reports as a wait on them rather than as no progress.
             let quiet_long =
                 now.saturating_duration_since(quiet_since.0) >= self.tool_wait_threshold;
+            // The same holds for background commands: their tool call ends
+            // when they move to the background, and the turn stays silent
+            // until they finish.
             if self.config.supports_background_tasks && quiet_long && now >= next_subagent_poll {
                 self.refresh_active_subagents();
+                self.refresh_running_background_commands();
                 next_subagent_poll = now + self.subagent_poll_interval;
             }
-            let subagent_wait = (quiet_long && self.has_active_subagents())
+            let subagent_wait = (quiet_long && self.background_work_count() > 0)
                 .then(|| {
-                    crate::runtime_waiting::background_wait(self.active_subagents, &[], quiet_since.1)
+                    crate::runtime_waiting::background_wait(
+                        self.background_work_count(),
+                        &[],
+                        quiet_since.1,
+                    )
                 })
                 .flatten();
             report_runtime_waiting(
@@ -1062,6 +1099,26 @@ impl AcpSession {
                 // The agent is silent because it waits on its person, or on
                 // subagents still working for this turn.
                 Err(_) if self.questions.any() || self.has_active_subagents() => {
+                    last_event_at = Instant::now();
+                    continue;
+                }
+                // The agent is silent because a command it started is still
+                // running: a tool call the harness keeps open (any ACP
+                // harness), a call left open from an earlier turn, or an
+                // Antigravity background command whose tool call already
+                // completed. Bounded, so a command that never reports back
+                // cannot hold the turn forever.
+                Err(_)
+                    if Instant::now().saturating_duration_since(quiet_since.0)
+                        < crate::runtime_waiting::SILENT_COMMAND_WAIT_MAX
+                        && (tool_waits.has_open_except(&daemon_tool_ids)
+                            || !self.background_tasks.is_empty()
+                            || (self.config.supports_background_tasks && {
+                                self.refresh_active_subagents();
+                                self.refresh_running_background_commands();
+                                self.background_work_count() > 0
+                            })) =>
+                {
                     last_event_at = Instant::now();
                     continue;
                 }
