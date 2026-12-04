@@ -24,6 +24,7 @@ import {
 import {
   dispatchProductAgentControlAfterAuthorityMessage,
 } from "./product-agent-model-effort-authority-adapter";
+import { backfillBirthplaceLaunchConditionsFromPrepared } from "./channel-messages";
 import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
 import { connectorForCommand } from "./connectors/registry";
 import {
@@ -329,7 +330,17 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     }
   };
   try {
-    const { selectionCount, rejected } = await registration();
+    const { selectionCount, prepared, rejected } = await registration();
+    if (prepared?.length) {
+      await backfillBirthplaceLaunchConditionsFromPrepared({
+        env: input.env as Env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        actorUserId: input.actorUserId,
+        commandId: input.messageId,
+        prepared,
+      });
+    }
     // A successful dispatch can contain terminal preparation refusals without
     // allocating any Run. Persisted diagnose evidence alone is not a receipt.
     // The system notice is source-bound and idempotent across message retries.

@@ -1120,35 +1120,39 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           ...(Object.keys(options.tags).length ? { launchConditions: options.tags } : {}),
           ...(candidate.machineName ? { machineName: candidate.machineName } : {}),
           ...selectedParameters(selected, candidate.key.harness) });
-        const catalog = candidate.modelCatalog ?? [];
-        const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
-        const observedModel = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
-        const writtenModel = rawModel
-          ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
-          : undefined;
-        const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
-          ? catalog.find(item => item.isDefault || (candidate.parameterModel && item.model === candidate.parameterModel))
-          : undefined;
-        const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : candidate.parameterModel;
-        const resolvedModel = writtenModel || (candidate.supportsNativeModel ? defaultModel : undefined);
-        const resolvedWorkspace = selected.workspaceReference
-          ? candidate.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
-          : undefined;
-        const resolvedMachine = candidate.machineName || candidate.key.machineId;
-        prepared.push({
-          ...preparedLaunch,
-          resolvedConditions: {
-            selectionIndex,
-            agent: candidate.key.harness,
-            ...(!options.tags.machine && resolvedMachine ? { machine: resolvedMachine } : {}),
-            ...(!options.tags.model && resolvedModel ? { model: resolvedModel } : {}),
-            ...(!options.tags.effort && selected.effort ? { effort: selected.effort } : {}),
-            ...(!options.tags.repo && !options.tags.pwd && resolvedWorkspace?.repo ? { repo: resolvedWorkspace.repo } : {}),
-            ...(!options.tags.repo && !options.tags.pwd && !resolvedWorkspace?.repo && resolvedWorkspace?.canonicalCwd
-              ? { pwd: resolvedWorkspace.canonicalCwd }
-              : {}),
-          },
-        });
+        if (options.conditions.length === 0) {
+          const catalog = candidate.modelCatalog ?? [];
+          const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
+          const observedModel = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
+          const writtenModel = rawModel
+            ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
+            : undefined;
+          const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
+            ? catalog.find(item => item.isDefault || (candidate.parameterModel && item.model === candidate.parameterModel))
+            : undefined;
+          const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : candidate.parameterModel;
+          const resolvedModel = writtenModel || (candidate.supportsNativeModel ? defaultModel : undefined);
+          const resolvedWorkspace = selected.workspaceReference
+            ? candidate.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
+            : undefined;
+          const resolvedMachine = candidate.machineName || candidate.key.machineId;
+          prepared.push({
+            ...preparedLaunch,
+            resolvedConditions: {
+              selectionIndex,
+              agent: candidate.key.harness,
+              ...(resolvedMachine ? { machine: resolvedMachine } : {}),
+              ...(resolvedModel ? { model: resolvedModel } : {}),
+              ...(selected.effort ? { effort: selected.effort } : {}),
+              ...(resolvedWorkspace?.repo ? { repo: resolvedWorkspace.repo } : {}),
+              ...(!resolvedWorkspace?.repo && resolvedWorkspace?.canonicalCwd
+                ? { pwd: resolvedWorkspace.canonicalCwd }
+                : {}),
+            },
+          });
+        } else {
+          prepared.push(preparedLaunch);
+        }
       } catch (error) {
         // The message stays. No second Instance, and no refusal card: the tap
         // already has the Instance started by the first of the burst.

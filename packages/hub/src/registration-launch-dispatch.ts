@@ -1,5 +1,4 @@
 import { recordCommandResult } from "./command-result";
-import { backfillBirthplaceLaunchConditions } from "./channel-collaborators-reconcile";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
@@ -825,20 +824,24 @@ interface MessageLaunch {
   commandId: string; forceMention?: string; allowedSummonTexts?: readonly string[];
 }
 
+export interface ResolvedBirthplaceLaunchConditions {
+  readonly selectionIndex: number;
+  readonly agent: string;
+  readonly machine?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly repo?: string;
+  readonly pwd?: string;
+}
+
+export interface PreparedMessageLaunch {
+  readonly launchId: string;
+  readonly resolvedConditions?: ResolvedBirthplaceLaunchConditions;
+}
+
 interface MessageLaunchResult {
   selectionCount?: number; shardId?: string;
-  prepared?: Array<{
-    launchId: string;
-    resolvedConditions?: {
-      readonly selectionIndex: number;
-      readonly agent: string;
-      readonly machine?: string;
-      readonly model?: string;
-      readonly effort?: string;
-      readonly repo?: string;
-      readonly pwd?: string;
-    };
-  }>;
+  prepared?: PreparedMessageLaunch[];
   rejected?: MessageLaunchRejection[];
 }
 
@@ -871,19 +874,6 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
       channelId: input.channelId, launchIds: prepared.map(item => item.launchId),
       ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}),
     });
-    const backfillEntries = prepared
-      .map((item) => item.resolvedConditions)
-      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-    if (backfillEntries.length > 0) {
-      await backfillBirthplaceLaunchConditions({
-        env: input.env,
-        channelId: input.channelId,
-        messageId: input.messageId,
-        actorUserId: input.actorUserId,
-        commandId: input.commandId,
-        entries: backfillEntries,
-      }).catch(() => undefined);
-    }
   }
   return { prepared, selectionCount: Number(result.selectionCount) || 0,
     rejected: Array.isArray(result.rejected) ? result.rejected : [] };
@@ -907,7 +897,7 @@ export async function dispatchRegistrationLaunchesAfterMessage(input: {
   allowedSummonTexts?: readonly string[];
   scheduleBackground?: (task: Promise<unknown>) => void;
 }, dependencies: MessageLaunchDependencies = {},
-): Promise<{ selectionCount: number; prepared: Array<{ launchId: string }>; rejected?: MessageLaunchRejection[] }> {
+): Promise<{ selectionCount: number; prepared: PreparedMessageLaunch[]; rejected?: MessageLaunchRejection[] }> {
   const { sourceRevision, ...launchInput } = input;
   const commandKey = sourceRevision !== undefined && sourceRevision > 1
     ? `${input.messageId}:v${sourceRevision}` : input.messageId;
