@@ -341,6 +341,28 @@ fails closed when the secret is unreadable, which includes pull requests from
 forks. Findings name the file and a redacted value only. The private repository skips
 the job, since it legitimately holds the values the scan refuses.
 
+## CI budget guard and event-driven optimization
+
+`.github/workflows/ci-budget.yml` (`CI Budget`) runs on `main` after each
+completed pull-request `CI` run and records queue-separated active execution
+timings into the bounded orphan Git ref `refs/ci-metrics/history`
+(`scripts/ci-budget.mjs`). Recording separates runner queue delay (`changes`
+completion to job start) from pure job execution time, strips ledger-reused
+stub jobs, and evaluates sliding-window P50 budgets, step regressions, Hub
+shard skew, and ratchet opportunities against `scripts/ci-budgets.json`.
+
+When an actionable execution budget, step regression, or shard-skew rule
+breaches outside its per-rule cooldown window, `CI Budget` finishes with
+`conclusion: failure` on the default branch. GitHub delivers that
+`workflow_run.completed` event to xMatrix Hub as `GitHub.ciFailed`, waking the
+event-driven delivery-pipeline Norn program with the failing run summary and
+commit window rather than polling on a daily schedule. Runner queue capacity
+warnings remain informational so external concurrency bursts do not trigger
+code-optimization runs. Pull-request Hub runs also emit non-blocking warnings
+from `packages/hub/test/run-suite.mjs` when individual test files exceed
+`hubTestFileBudget.warnSec` or when untracked files drift beyond
+`hubTestFileBudget.maxUntrackedFiles` in `packages/hub/test/timing-history.json`.
+
 ## Shared Linux host admission
 
 Before `scripts/ci.mjs` starts validation subprocesses on a shared Linux host,

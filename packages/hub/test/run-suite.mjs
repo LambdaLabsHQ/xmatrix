@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { evaluateHubSuiteGuardrails, loadCiBudgets } from "../../../scripts/ci-budget.mjs";
 import { positiveIntegerFlag as sharedPositiveIntegerFlag } from "../../../scripts/test-telemetry/cli-flags.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -429,6 +430,28 @@ function finish(results) {
   const evidence = telemetry.finish();
   console.log(`[hub-tests] telemetry: ${path.relative(repositoryDir, evidence.artifactFile)} sha256=${evidence.artifactSha256}`);
   console.log(`[hub-tests] next timing history: ${path.relative(repositoryDir, evidence.historyFile)} sha256=${evidence.historySha256}`);
+  try {
+    const budgets = loadCiBudgets();
+    const guardrails = evaluateHubSuiteGuardrails(
+      evidence.artifact.files,
+      timingHistory,
+      budgets.hubTestFileBudget,
+    );
+    const annotate = process.env.GITHUB_ACTIONS === "true";
+    for (const slow of guardrails.slowFiles) {
+      const message = `${slow.file} took ${slow.durationSec}s (warn budget ${guardrails.warnSec}s); consider splitting or reusing a shared Workerd/PG fixture.`;
+      console.log(`[hub-tests] SLOW FILE: ${message}`);
+      if (annotate) console.log(`::warning title=Slow Hub test file::${message}`);
+    }
+    if (guardrails.untrackedExceeded) {
+      const sample = guardrails.untrackedFiles.slice(0, 5).join(", ");
+      const message = `${guardrails.untrackedFiles.length} Hub test file(s) missing from packages/hub/test/timing-history.json (limit ${guardrails.maxUntrackedFiles}; e.g. ${sample}). Refresh timing-history.json to prevent shard skew.`;
+      console.log(`[hub-tests] TIMING DRIFT: ${message}`);
+      if (annotate) console.log(`::warning title=Hub timing-history.json drift::${message}`);
+    }
+  } catch (error) {
+    console.log(`[hub-tests] guardrail check skipped: ${error instanceof Error ? error.message : error}`);
+  }
   assertNoDescriptorLeak("complete Hub suite", suiteFdsBefore, captureOpenFileDescriptors());
   const spawnFailure = results.find((result) => result?.error);
   if (spawnFailure) throw spawnFailure.error;
