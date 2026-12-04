@@ -1,7 +1,9 @@
+import { describe } from "node:test";
 import { answerNornRequest, inTestTransaction, isSpawnOf, runHubCommand as run } from "./agent-launch-postgres.fixture.mjs";
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, test } from "./agent-mention-spawn.fixture.mjs";
 import { block, pageScene, REVIEW } from "./norn-page-programs.fixture.mjs";
 
+describe("norn page programs", { concurrency: 4 }, () => {
 test("a program block on a page runs in a conversation of its own, and the page says how it stands", () => pageScene("norn-page", async ({ worker, scenario, daemon, call, pages, until }) => {
     // A block that does not check starts nothing, and the page says why.
     const { page } = await call(pages, "POST", { title: "Design", body: `# Design\n\n${block(`run(@codex, "Review")`)}\n` });
@@ -83,7 +85,7 @@ ask(@codex, "Now shorten it", ~about=draft)->wait`, "norn run") });
     const second = await until(async () => (await deliveries())[1], "the second delivery");
     assert.match(second.body, /^@codex:\d+\n/u);
     await assert.rejects(daemon.inbox.waitFor(message => message.type === "machine_spawn_agent" && message.runId !== spawn.runId,
-      "a second spawn", 1_500), /waiting for a second spawn/u);
+      "a second spawn", 500), /waiting for a second spawn/u);
     const held = await run(worker, runToken, ["requests"]);
     const requestRef = /`request:(r[a-z0-9]+)`/u.exec(second.body)[1];
     assert.match(held.stdout, new RegExp(`You hold:\\n  ${requestRef}\\t`, "u"));
@@ -96,7 +98,7 @@ ask(@codex, "Now shorten it", ~about=draft)->wait`, "norn run") });
       .find(message => message.body === "Finished."), "the program's end");
     // The Agent that worked last stays in the conversation: whoever writes there next reaches it.
     await assert.rejects(daemon.inbox.waitFor(message => message.type === "machine_stop_agent" && message.runId === spawn.runId,
-      "the holder's stop", 2_000), /waiting for the holder's stop/u);
+      "the holder's stop", 600), /waiting for the holder's stop/u);
 }));
 
 test("what a program says is posted to its conversation, for whom it names", () => pageScene("norn-say", async ({ worker, call, pages, until }) => {
@@ -154,3 +156,4 @@ test("a program whose conversation a person deleted stays ended, says so on the 
   assert.deepEqual(shown.map(program => [program.name, program.state, /names no program/u.test(program.problem ?? "")]),
     [["uno", "running", false], ["2nd", "not_started", true]]);
 }));
+});

@@ -373,7 +373,7 @@
       "timeouts": 0
     },
     "test/agent-start-failure-notice.e2e.mjs": {
-      "durationMs": 32500,
+      "durationMs": 14000,
       "peakRssBytes": 446895040,
       "peakFdCount": 38,
       "samples": 2,
@@ -421,7 +421,7 @@
       "timeouts": 0
     },
     "test/agent-turn-retry.e2e.mjs": {
-      "durationMs": 22800,
+      "durationMs": 11000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 2,
@@ -781,7 +781,7 @@
       "timeouts": 0
     },
     "test/channel-history-page-window.e2e.mjs": {
-      "durationMs": 34700,
+      "durationMs": 9000,
       "peakRssBytes": 512393173,
       "peakFdCount": 43,
       "samples": 2,
@@ -789,7 +789,7 @@
       "timeouts": 0
     },
     "test/channel-launch-context.e2e.mjs": {
-      "durationMs": 12990,
+      "durationMs": 9500,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 2,
@@ -2685,7 +2685,7 @@
       "timeouts": 0
     },
     "test/norn-page-programs-v1.e2e.mjs": {
-      "durationMs": 28400,
+      "durationMs": 10000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 2,
@@ -2693,7 +2693,7 @@
       "timeouts": 0
     },
     "test/norn-page-programs.e2e.mjs": {
-      "durationMs": 23800,
+      "durationMs": 11000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 2,
@@ -2965,7 +2965,7 @@
       "timeouts": 0
     },
     "test/platform-admin-overview.e2e.mjs": {
-      "durationMs": 23800,
+      "durationMs": 18000,
       "peakRssBytes": 512137511,
       "peakFdCount": 37,
       "samples": 2,
@@ -3733,7 +3733,7 @@
       "timeouts": 0
     },
     "test/usage-limit-cross-machine-handoff.e2e.mjs": {
-      "durationMs": 23700,
+      "durationMs": 14000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 2,
@@ -3741,7 +3741,7 @@
       "timeouts": 0
     },
     "test/usage-limit-quota-recovery.e2e.mjs": {
-      "durationMs": 22100,
+      "durationMs": 10000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 2,

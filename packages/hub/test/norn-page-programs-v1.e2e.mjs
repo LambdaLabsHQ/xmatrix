@@ -1,7 +1,9 @@
+import { describe } from "node:test";
 import { answerNornRequest, isSpawnOf } from "./agent-launch-postgres.fixture.mjs";
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, test } from "./agent-mention-spawn.fixture.mjs";
 import { block, pageScene, REVIEW } from "./norn-page-programs.fixture.mjs";
 
+describe("norn page programs v1", { concurrency: 4 }, () => {
 test("moving a page block between norn run, norn 1 run and an unsupported edition preserves an open request across upgrade and rollback", () => pageScene("norn-edition", async ({ worker, scenario, daemon, call, pages, until }) => {
   const { page } = await call(pages, "POST", { title: "Edition", body: `# Edition\n\n${block(REVIEW, "norn run review")}\n` });
   const programs = async () => (await call(`${pages}/${page.pageId}/programs`)).programs;
@@ -240,3 +242,4 @@ test("Page norn 1 facts feed Holds into Std.each branches on start, creation, ed
   assert.equal(afterRemove.branches.find(b => b.label === "Alpha Product").requests[0].outcome, null);
   assert.equal(afterRemove.branches.find(b => b.label === "Beta Product").requests[0].outcome, "cancelled");
 }));
+});
