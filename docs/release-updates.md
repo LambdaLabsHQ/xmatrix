@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: full-viewport large-channel opening, boundary-safe prepend anchoring, and settled pagination
+
+Fixes large Channels opening onto just a few trailing lines and jumping to the top after stuttering on upward scroll:
+
+- **Sparse-tail recovery & under-filled viewport auto-fill (`channel-history-read.ts`, `workspace-message-timeline.tsx`)**: prevents a sparse 1–2 message live-push/cached tail from skipping a full initial history read via `afterSequence` or stalling behind the 900ms painted-window socket grace; when an initial 10-message tail folds down to less than a viewport while earlier messages exist, automatically fills the screen from the pre-warmed older page while keeping the newest messages pinned at the bottom until the reader scrolls.
+- **Boundary-resilient prepend anchoring (`timeline-view-model.ts`, `timeline-reading-anchor.ts`, `workspace-message-timeline.tsx`)**: extends `resolveNextFirstItemIndex` with `timelineRowMemberKeys` so `firstItemIndex` shifts accurately even when prepending merges boundary GitHub PR slips or connector calls, absorbs connector receipts, triggers multi-event PR `autoFold`, or interleaves document-placed blocks; keeps `readingAnchor.snapshot` active on short-screen upward scrolls, resolves renamed folded anchor IDs, and restores the anchor via `scrollToIndex` if Virtuoso ever unmounts it.
+- **Settled chained pagination & Virtuoso prepend guard (`workspace-message-timeline.tsx`, `patches/react-virtuoso+4.18.11.patch`)**: holds near-top pagination across Virtuoso's 2-frame prepend `scrollBy` + `recalcInProgress` settle (and waits 3 frames in the continuation effect) so pre-shift `scrollTop` never triggers runaway chained 50-message loads, and guards `beforeUnshiftWith`'s 2-frame timer with a monotonic `prependSeq` generation counter.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: dropped question cards and silent bare narration
 
 Two Channels stayed quiet after the living progress block (`edit:self`) landed. A question card that named where it sits was discarded as local text, and a long bare paragraph never became a block.
