@@ -203,6 +203,9 @@ pub(crate) struct Reporter {
     /// Turn-scoped default `under:<id>` anchor when woken by a mid-channel edit
     /// or mid-channel inserted block; `None` for normal tail conversation turns.
     default_reply_under: Option<String>,
+    /// Optimistic id of the living block created during this turn so a second
+    /// `edit:self` before the first POST settles still streams in place.
+    pending_own_block_id: Option<String>,
     /// Epoch ms when the current continuous active work stretch began (preserved across tool switches).
     stretch_since_ms: Option<u64>,
     work: Option<WorkSpan>,
@@ -235,6 +238,7 @@ impl Reporter {
             anchor_message_id: None,
             trigger_message_id: trigger_message_for_channel(channel_id),
             default_reply_under: default_reply_under_for_channel(channel_id),
+            pending_own_block_id: None,
             stretch_since_ms: None,
             work: None,
             committed_work: Vec::new(),
@@ -273,6 +277,11 @@ impl Reporter {
     }
 
     pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>, diff: Option<&str>) {
+        // Close any unclosed `⟦status⟧` emitted right before this tool call so
+        // it cannot stay open across the tool boundary and swallow later `⟦doc …⟧` blocks.
+        let (parser, status_events) = std::mem::take(&mut self.parser).close_unclosed_status();
+        self.parser = parser;
+        let _ = self.apply(status_events);
         self.live_sync.on_tool();
         let name = name
             .map(|name| {
@@ -399,6 +408,7 @@ impl Reporter {
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.finish_work_span();
+        self.pending_own_block_id = None;
         self.live_sync.on_turn_started(std::time::Instant::now());
         if let Some(trigger) = trigger_message_for_channel(&self.channel_id) {
             self.trigger_message_id = Some(trigger);
@@ -657,9 +667,34 @@ impl Reporter {
                             .unwrap_or_else(|| raw.to_string())
                     };
                     let placement = if let Some(edit_ref) = attrs.edit.as_deref() {
-                        DraftPlacement::Edit {
-                            block_id: resolve_local(edit_ref),
-                            mode: "replace",
+                        if edit_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
+                            let existing_self = crate::runtime_marked_reply::resolve_known_block_id(
+                                &self.channel_id,
+                                edit_ref,
+                            )
+                            .or_else(|| self.pending_own_block_id.clone());
+                            if let Some(block_id) = existing_self {
+                                DraftPlacement::Edit {
+                                    block_id,
+                                    mode: "replace",
+                                }
+                            } else if targets_local {
+                                match self
+                                    .default_reply_under
+                                    .clone()
+                                    .or_else(|| self.trigger_message_id.clone())
+                                {
+                                    Some(under) => DraftPlacement::Under(under),
+                                    None => DraftPlacement::Append,
+                                }
+                            } else {
+                                DraftPlacement::Append
+                            }
+                        } else {
+                            DraftPlacement::Edit {
+                                block_id: resolve_local(edit_ref),
+                                mode: "replace",
+                            }
                         }
                     } else if attrs.patch.is_some() {
                         DraftPlacement::Append
@@ -726,8 +761,7 @@ impl Reporter {
                             Some(trimmed),
                             None,
                         );
-                        self.live_sync
-                            .on_channel_say(std::time::Instant::now(), false);
+                        self.live_sync.on_cursor_status();
                     }
                 }
                 SayEvent::InvalidMarker { header, reason } => {
@@ -870,6 +904,13 @@ impl Reporter {
                 .is_some_and(MarkedControl::allows_empty_body)
         {
             return ReplyEnd::Empty;
+        }
+        if draft.attrs.targets_channel(&self.channel_id)
+            && draft.attrs.control.is_none()
+            && !matches!(draft.placement, DraftPlacement::Edit { .. })
+            && draft.attrs.patch.is_none()
+        {
+            self.pending_own_block_id = Some(draft.message_id.clone());
         }
         ReplyEnd::Closed(ClosedReply {
             reply,
@@ -2968,5 +3009,63 @@ mod tests {
             ReplyEnd::Invalid { header, reason }
                 if header == "⟦doc⟧" && reason.contains("Missing required target")
         ));
+    }
+
+    #[test]
+    fn unclosed_status_before_tool_never_swallows_next_doc_and_does_not_silence_watchdog() {
+        let mut reporter = reporter();
+        reporter.set_default_reply_under(Some("trigger-1".into()));
+        reporter.turn_started();
+
+        // Emit unclosed `⟦status⟧` right before tools (exact `493a18b7` / `cf5d8e99` failure mode).
+        assert!(reporter.text("⟦status⟧PR #2673 opened; checking CI").is_empty());
+        for i in 0..4 {
+            reporter.tool(Some("Bash"), Some(&format!("step {i}")), None);
+        }
+        // `⟦status⟧` alone must NOT satisfy `LiveSyncWatchdog` — after 4 tools and 61s,
+        // the watchdog must still nudge to post a real document block.
+        let nudge = reporter.live_sync.take_nudge(
+            std::time::Instant::now() + std::time::Duration::from_secs(61),
+            false,
+            true,
+        );
+        assert!(
+            nudge.as_deref().is_some_and(|text| text.contains("⟦doc edit:self⟧")),
+            "status-only turn must still trigger live-sync nudge, got {nudge:?}"
+        );
+
+        // Next assistant chunk emits `⟦doc under:#1⟧` — must NOT be swallowed!
+        let doc_ends = reporter.text("⟦doc under:#1⟧PR summary posted.⟦/doc⟧");
+        let reply = closed(doc_ends);
+        assert_eq!(reply.body, "PR summary posted.");
+        assert_eq!(reply.under.as_deref(), Some("#1"));
+    }
+
+    #[test]
+    fn edit_self_creates_living_block_under_trigger_then_updates_same_block_in_place() {
+        let mut reporter = reporter();
+        reporter.set_default_reply_under(Some("trigger-1".into()));
+        reporter.turn_started();
+
+        // First `edit:self` in a fresh turn streams as a child under `trigger-1`.
+        let first_ends = reporter.text("⟦doc edit:self⟧Initial progress.⟦/doc⟧");
+        let first = closed(first_ends);
+        assert_eq!(first.edit.as_deref(), Some("self"));
+        assert_eq!(first.under.as_deref(), Some("trigger-1"));
+        assert!(first.streamed);
+
+        // Second `edit:self` in the same turn streams as an in-place edit of the first block.
+        let _ = reporter.text("⟦doc edit:self⟧Updated progress.");
+        let live_frames = frames(&mut reporter);
+        assert!(
+            live_frames.iter().any(|frame| {
+                frame.edit_message_id.as_deref() == Some(first.reply.message_id.as_str())
+                    && frame.edit_mode.as_deref() == Some("replace")
+            }),
+            "second edit:self must stream as in-place edit of the first living block"
+        );
+        let second = closed(reporter.text("⟦/doc⟧"));
+        assert_eq!(second.edit.as_deref(), Some("self"));
+        assert!(second.under.is_none());
     }
 }

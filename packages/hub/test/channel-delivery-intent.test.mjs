@@ -350,7 +350,7 @@ test("renderAgentTurnMessage and parseAgentChannelLiveDelivery carry open questi
     "2026-12-04T00:35:01.000Z",
   );
   assert.match(forAsker, /\[xMatrix ledger\] Open question card\(s\) you asked Daniel: r1234abcd/u);
-  assert.match(forAsker, /⟦say request cancel:<ref>⟧⟦\/say⟧/u);
+  assert.match(forAsker, /⟦doc request cancel:<ref>⟧⟦\/doc⟧/u);
 
   const forPeer = renderAgentTurnMessage(
     humanMsg,

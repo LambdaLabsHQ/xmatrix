@@ -57,7 +57,7 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
       })
       .join(", ");
     if (body) body += "\n\n";
-    body += `[xMatrix ledger] Open question card(s) you asked ${message.from.label}: ${refs}. If this reply answers one in prose, close it now with \`⟦say request cancel:<ref>⟧⟦/say⟧\`.`;
+    body += `[xMatrix ledger] Open question card(s) you asked ${message.from.label}: ${refs}. If this reply answers one in prose, close it now with \`⟦doc request cancel:<ref>⟧⟦/doc⟧\`.`;
   }
   const ids = [
     `messageId=${message.messageId}`,

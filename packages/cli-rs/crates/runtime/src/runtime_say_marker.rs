@@ -161,6 +161,29 @@ impl SayParser {
         self.advance(chunk, false)
     }
 
+    /// Flush and close an unclosed `⟦status⟧` marker (e.g., at a tool-call
+    /// boundary) so a forgotten `⟦/status⟧` can never swallow subsequent
+    /// `⟦doc …⟧` blocks emitted after the tool returns.
+    pub(crate) fn close_unclosed_status(mut self) -> (Self, Vec<SayEvent>) {
+        let mut events = Vec::new();
+        if matches!(self.active, Some(ActiveMarker::Status(_)))
+            && let Some(ActiveMarker::Status(mut buf)) = self.active.take()
+        {
+            let held = std::mem::take(&mut self.held);
+            if !held.is_empty() && !STATUS_CLOSE.starts_with(held.as_str()) && buf.len() < 1_024 {
+                buf.push_str(&held);
+            }
+            let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                events.push(SayEvent::Status(collapsed));
+            }
+            self.code = Code::None;
+            self.past_line_start = false;
+            self.indent = 0;
+        }
+        (self, events)
+    }
+
     /// The text ended: what was held is text after all, and an open reply
     /// was never closed. The state returned is ready for the next text.
     pub(crate) fn finish(self) -> (Self, Vec<SayEvent>) {
@@ -170,7 +193,13 @@ impl SayParser {
             Some(ActiveMarker::InvalidDoc { header, reason }) => {
                 events.push(SayEvent::InvalidMarker { header, reason });
             }
-            Some(ActiveMarker::Status(_)) | None => {}
+            Some(ActiveMarker::Status(buf)) => {
+                let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !collapsed.is_empty() {
+                    events.push(SayEvent::Status(collapsed));
+                }
+            }
+            None => {}
         }
         (Self::default(), events)
     }
@@ -271,6 +300,18 @@ impl SayParser {
                     }
                     if !ended && close.starts_with(rest) {
                         return Scan::Hold;
+                    }
+                    // An unclosed `⟦status⟧` cursor hint must never swallow a
+                    // subsequent `⟦doc …⟧`, `⟦say …⟧`, `⟦status⟧`, or `⟦move …⟧`
+                    // block: close the status at 0-width and re-scan the opener.
+                    if matches!(active, ActiveMarker::Status(_)) {
+                        match open_marker(rest) {
+                            OpenMarker::Whole(..) | OpenMarker::Action(..) => {
+                                return Scan::Close(0);
+                            }
+                            OpenMarker::Partial if !ended => return Scan::Hold,
+                            OpenMarker::Partial | OpenMarker::No => {}
+                        }
                     }
                 } else {
                     match open_marker(rest) {
@@ -437,7 +478,7 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
         return Some((
             ActiveMarker::InvalidDoc {
                 header: format!("⟦doc{inner}⟧"),
-                reason: "Missing required target on ⟦doc⟧: specify edit:<#seq|id>, patch:<#seq|id>, under:<#seq|id>, after:<#seq|id>, append, reply:<id>, or a control.".to_string(),
+                reason: "Missing required target on ⟦doc⟧: specify edit:<#seq|id|self>, patch:<#seq|id|self>, under:<#seq|id>, after:<#seq|id>, append, reply:<id>, or a control.".to_string(),
             },
             None,
         ));
@@ -1883,5 +1924,61 @@ mod tests {
         assert_eq!(events, [reply(" ")]);
         let (_, events) = parser.finish();
         assert_eq!(events, [reply("<!-- GOAL_"), SayEvent::ReplyUnclosed]);
+    }
+
+    #[test]
+    fn unclosed_status_auto_closes_before_new_marker_tool_boundary_or_eof() {
+        // Exact `493a18b7` regression: an unclosed `⟦status⟧` followed directly
+        // by `⟦doc under:#1⟧...⟦/doc⟧` must close the status and deliver the doc block.
+        assert_however_cut(
+            "⟦status⟧PR #2673 opened; checking CI⟦doc under:#1⟧Summary posted.⟦/doc⟧",
+            &[
+                SayEvent::Status("PR #2673 opened; checking CI".into()),
+                ReplyOpened(SayAttrs {
+                    under: Some("#1".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Summary posted."),
+                ReplyClosed,
+            ],
+        );
+
+        // Unclosed `⟦status⟧` followed by another `⟦status⟧` closes the first cleanly.
+        assert_however_cut(
+            "⟦status⟧Step 1⟦status⟧Step 2⟦/status⟧",
+            &[
+                SayEvent::Status("Step 1".into()),
+                SayEvent::Status("Step 2".into()),
+            ],
+        );
+
+        // Tool boundary flush (`close_unclosed_status`) prevents cross-tool swallowing.
+        let (parser, events) = SayParser::default().push("⟦status⟧Running cargo test");
+        assert!(events.is_empty());
+        let (parser, flushed) = parser.close_unclosed_status();
+        assert_eq!(flushed, [SayEvent::Status("Running cargo test".into())]);
+        let (_, doc_events) = parser.push("⟦doc edit:self⟧Tests passed.⟦/doc⟧");
+        assert_eq!(
+            doc_events,
+            [
+                ReplyOpened(SayAttrs {
+                    edit: Some("self".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Tests passed."),
+                ReplyClosed,
+            ]
+        );
+
+        // Unclosed `⟦status⟧` at EOF flushes cleanly instead of dropping.
+        let (_, eof_events) = parse_finish("⟦status⟧Done");
+        assert_eq!(eof_events, [SayEvent::Status("Done".into())]);
+    }
+
+    fn parse_finish(input: &str) -> (SayParser, Vec<SayEvent>) {
+        let (parser, mut events) = SayParser::default().push(input);
+        let (parser, tail) = parser.finish();
+        events.extend(tail);
+        (parser, events)
     }
 }
