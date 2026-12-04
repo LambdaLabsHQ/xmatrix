@@ -615,4 +615,19 @@ test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression
   assert.equal(hasIncompleteAgentDeclaration(`@unknown:"${'""'.repeat(10_000)}"`), false);
   const advElapsedMs = performance.now() - advStart;
   assert.ok(advElapsedMs < 500, `expected linear-time incomplete declaration checks, took ${advElapsedMs.toFixed(1)}ms`);
+
+  // Adversarial payload for #138 (restore stopped collaborator comment) must stay O(n).
+  const restoreStart = performance.now();
+  const restored = rewriteBirthplaceSummonExpression(
+    `\`\`\`collaborators\n  # stopped @antigravity:6  model:opus\n\`\`\``,
+    { agentName: "antigravity", ordinal: 6, mode: { kind: "restore" } },
+  );
+  assert.equal(restored, "```collaborators\n  @antigravity:6  model:opus\n```");
+  const advRestore = rewriteBirthplaceSummonExpression(
+    `\`\`\`collaborators\n#stopped\t@!${"!".repeat(25_000)}\r\n\`\`\``,
+    { agentName: "antigravity", ordinal: 6, mode: { kind: "restore" } },
+  );
+  assert.equal(advRestore, null);
+  const restoreElapsedMs = performance.now() - restoreStart;
+  assert.ok(restoreElapsedMs < 500, `expected linear-time restore parsing, took ${restoreElapsedMs.toFixed(1)}ms`);
 });
