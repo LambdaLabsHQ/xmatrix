@@ -160,11 +160,7 @@ pub(crate) fn resolve_known_block_id(channel_id: &str, raw_ref: &str) -> Option<
         let active_exec = final_reference(channel_id);
         return locked(&BLOCK_INDEX)
             .get(channel_id)
-            .filter(|entry| {
-                active_exec.is_none()
-                    || entry.own_execution_id.is_none()
-                    || entry.own_execution_id == active_exec
-            })
+            .filter(|entry| entry.own_execution_id == active_exec)
             .and_then(|entry| entry.own_block_id.clone());
     }
     if let Some(digits) = raw_ref.strip_prefix('#') {
@@ -342,10 +338,7 @@ pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
         }
         let mut index = locked(&BLOCK_INDEX);
         if let Some(entry) = index.get_mut(channel_id)
-            && entry
-                .own_execution_id
-                .as_deref()
-                .is_some_and(|prev| prev != execution_id)
+            && entry.own_execution_id.as_deref() != Some(execution_id.as_str())
         {
             entry.own_block_id = None;
             entry.own_execution_id = None;
@@ -687,7 +680,7 @@ pub(crate) fn ended(
 }
 
 /// Remind the Agent at most once per execution reference if a multi-step turn
-/// completed with only unmarked local text and zero `⟦say⟧` output.
+/// completed with no Channel progress block.
 pub(crate) fn maybe_notify_unmarked_turn(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,
@@ -1192,6 +1185,9 @@ async fn deliver(send: Outgoing) {
                 }
             }
             if let Some(edit_id) = effective_edit_id {
+                if local_streamed {
+                    crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+                }
                 if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(target_channel)
                     && block.message_id == edit_id
                 {
@@ -1817,6 +1813,16 @@ mod tests {
         );
 
         clear_own_channel_block(channel, Some("msg-progress-2"));
+        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
+
+        // A block recorded with execution_id=None must never leak into a subsequent execution.
+        set_final_reference(None);
+        remember_own_channel_block(channel, None, "msg-unscoped");
+        assert_eq!(
+            resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
+            Some("msg-unscoped")
+        );
+        set_final_reference(Some((channel.into(), "exec-3".into())));
         assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
         set_final_reference(None);
     }

@@ -62,18 +62,47 @@ runs:
           const unauthorized = hub
             ? "Hub gate reuse is not authorized for this exact tagged SHA"
             : "Web gate reuse is not authorized for this exact tagged SHA";
-          const { data: productionRun } = await github.rest.actions.getWorkflowRun({
+          // The request already finished; only a transport failure is worth
+          // another read. Twenty-four attempts, five seconds apart, cover a
+          // GitHub 502 burst like the one that killed preflight on
+          // 2026-12-04. A 4xx or a missing gate still fails closed on the
+          // first answer.
+          const retryRead = async (read) => {
+            for (let attempt = 0; attempt < 24; attempt += 1) {
+              try {
+                return await read();
+              } catch (error) {
+                const status = Number(error?.status ?? error?.response?.status);
+                const transient = (status >= 500 && status < 600) || (!(status >= 400 && status < 500) &&
+                  /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up/i.test(String(error?.message ?? "")));
+                if (!transient) throw error;
+                if (attempt === 23) {
+                  core.setFailed(`${label} release evidence could not be read (${status || error.message}); retry the failed jobs`);
+                  return null;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 5000));
+              }
+            }
+            return null;
+          };
+          const productionResponse = await retryRead(() => github.rest.actions.getWorkflowRun({
             ...context.repo, run_id: context.runId,
-          });
+            request: { retries: 0, timeout: 10_000 },
+          }));
+          if (productionResponse === null) return;
+          const { data: productionRun } = productionResponse;
           if (productionRun.path !== ".github/workflows/production-release.yml" ||
               productionRun.event !== "workflow_dispatch" ||
               productionRun.head_sha !== process.env.DEPLOY_SHA) {
             core.setFailed(`${label} deployment must be called by the tagged Production Release run`);
             return;
           }
-          const { data: requestRun } = await github.rest.actions.getWorkflowRun({
+          const requestResponse = await retryRead(() => github.rest.actions.getWorkflowRun({
             ...context.repo, run_id: Number(process.env.REQUEST_RUN_ID),
-          });
+            request: { retries: 0, timeout: 10_000 },
+          }));
+          if (requestResponse === null) return;
+          const { data: requestRun } = requestResponse;
           if (requestRun.path !== ".github/workflows/production-release-request.yml" ||
               requestRun.event !== "workflow_dispatch" ||
               requestRun.head_branch !== "main") {
@@ -93,12 +122,14 @@ runs:
             core.setFailed(unauthorized);
             return;
           }
-          const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+          const jobs = await retryRead(() => github.paginate(github.rest.actions.listJobsForWorkflowRun, {
             ...context.repo, run_id: requestRun.id, filter: "latest", per_page: 100,
             // Same URL otherwise replays a jobs list from before this job finished.
             cachebust: `${process.env.GITHUB_RUN_ATTEMPT ?? 0}-1`,
             headers: { "Cache-Control": "no-cache" },
-          });
+            request: { retries: 0, timeout: 10_000 },
+          }));
+          if (jobs === null) return;
           // The request's `gates` job passes only when every gate its scope
           // selects passed, and the scope selects this component.
           for (const name of ["plan", "gates"]) {

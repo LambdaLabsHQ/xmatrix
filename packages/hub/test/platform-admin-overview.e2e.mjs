@@ -15,8 +15,10 @@ import { POSTGRES_ADMIN_OVERVIEW_QUERY } from "../src/postgres-admin-overview-qu
 import { rollUpAdminActivity } from "../src/postgres-admin-activity-rollup.ts";
 import { ADMIN_EMAIL, adminFixture, createOpenChannel } from "./platform-admin-overview.fixture.mjs";
 
+const OVERVIEW_USER_ID = `platform-admin-e2e-${randomUUID()}`;
 const DETAIL_USER_ID = `platform-admin-detail-${randomUUID()}`;
 const SPACE_USER_ID = `platform-admin-space-${randomUUID()}`;
+const OVERVIEW_TOKEN = `admin-overview-token-${randomUUID()}`;
 const DETAIL_TOKEN = `admin-detail-token-${randomUUID()}`;
 const SPACE_TOKEN = `admin-space-token-${randomUUID()}`;
 const DETAIL_EMAIL = "platform-admin-detail@example.com";
@@ -25,24 +27,27 @@ const SPACE_EMAIL = "platform-admin-space@example.com";
 const sharedAdminDetailWorker = createFileScopedHubWorker({}, () =>
   startPgHubWorker({
     vars: {
-      PLATFORM_ADMIN_EMAILS: `${DETAIL_EMAIL},${SPACE_EMAIL}`,
+      PLATFORM_ADMIN_EMAILS: `${ADMIN_EMAIL},${DETAIL_EMAIL},${SPACE_EMAIL}`,
       XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
+        [OVERVIEW_TOKEN]: { id: OVERVIEW_USER_ID, email: ADMIN_EMAIL, name: "Platform Admin E2E" },
         [DETAIL_TOKEN]: { id: DETAIL_USER_ID, email: DETAIL_EMAIL, name: "Platform Admin Detail" },
         [SPACE_TOKEN]: { id: SPACE_USER_ID, email: SPACE_EMAIL, name: "Platform Admin Space" },
       }),
     },
   }));
 
-describe("platform admin overview", { concurrency: 3 }, () => {
+describe("platform admin overview", () => {
 test("platform admin reads a cross-Space overview of spaces, users, and message volume", async () => {
-  const userId = `platform-admin-e2e-${randomUUID()}`;
-  const { worker, auth, jsonAuth } = await adminFixture(userId);
-  try {
+  const userId = OVERVIEW_USER_ID;
+  const worker = await sharedAdminDetailWorker.get();
+  const auth = { Authorization: `Bearer ${OVERVIEW_TOKEN}` };
+  const jsonAuth = { ...auth, "content-type": "application/json" };
+  {
     const spaceName = `Admin Overview ${randomUUID()}`;
-    const space = await createSpace(worker, spaceName);
+    const space = await createSpace(worker, spaceName, OVERVIEW_TOKEN);
     const channel = await createOpenChannel(worker, jsonAuth, space.id, "admin");
-    await postChannelMessage(worker, MOCK_TOKEN, channel.id, "first admin overview message");
-    await postChannelMessage(worker, MOCK_TOKEN, channel.id, "second admin overview message");
+    await postChannelMessage(worker, OVERVIEW_TOKEN, channel.id, "first admin overview message");
+    await postChannelMessage(worker, OVERVIEW_TOKEN, channel.id, "second admin overview message");
 
     const lastAgentMessageAt = new Date(Date.now() + 1_000).toISOString();
     const later = new Date(Date.now() + 2_000).toISOString();
@@ -180,8 +185,6 @@ test("platform admin reads a cross-Space overview of spaces, users, and message 
       assert.ok(scans.length > 0);
       assert.ok(scans.every(type => /Index|Bitmap Heap/u.test(type)), `history must stay on indexes: ${scans}`);
     } finally { await profile.end(); await database.close?.(); }
-  } finally {
-    await worker.stop();
   }
 });
 

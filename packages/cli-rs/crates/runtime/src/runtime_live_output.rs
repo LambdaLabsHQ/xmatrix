@@ -224,7 +224,17 @@ pub(crate) struct Reporter {
     outbox: VecDeque<LiveOutputFrame>,
     /// Active-turn live-sync watchdog for mid-turn nudges and unmarked-turn recovery.
     live_sync: LiveSyncWatchdog,
+    /// Bare narration outside markers, posted into the turn's progress block
+    /// once it is a real update (a paragraph, a tool boundary, or turn end).
+    bare_progress: String,
+    /// Last bare-progress segment posted, so the same paragraph is not appended twice.
+    last_progress_body: String,
 }
+
+/// Non-whitespace characters before bare narration is posted as progress.
+const PROGRESS_BARE_MIN_CHARS: usize = 40;
+/// Cap one progress segment so a long narration cannot blow the block limit.
+const PROGRESS_SEGMENT_MAX_CHARS: usize = 2_000;
 
 impl Reporter {
     pub(crate) fn new(channel_id: &str) -> Self {
@@ -250,6 +260,8 @@ impl Reporter {
             dirty: false,
             outbox: VecDeque::new(),
             live_sync: LiveSyncWatchdog::default(),
+            bare_progress: String::new(),
+            last_progress_body: String::new(),
         }
     }
 
@@ -271,17 +283,87 @@ impl Reporter {
         self.set_state(LiveOutputState::Writing, None, None, None);
     }
 
+    fn flush_unclosed_status(&mut self) {
+        let (parser, status_events) = std::mem::take(&mut self.parser).close_unclosed_status();
+        self.parser = parser;
+        let _ = self.apply(status_events);
+    }
+
     pub(crate) fn thinking(&mut self) {
+        self.flush_unclosed_status();
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
+    }
+
+    /// Post buffered bare narration as one progress segment, if it is long enough.
+    pub(crate) fn flush_bare_progress(&mut self) -> Vec<ReplyEnd> {
+        let body = std::mem::take(&mut self.bare_progress);
+        if progress_non_ws(body.trim()) < PROGRESS_BARE_MIN_CHARS {
+            return Vec::new();
+        }
+        self.emit_progress(body).into_iter().collect()
+    }
+
+    fn flush_completed_paragraphs(&mut self) -> Vec<ReplyEnd> {
+        let Some(idx) = self.bare_progress.rfind("\n\n") else {
+            return Vec::new();
+        };
+        let completed = self.bare_progress[..idx].trim();
+        if progress_non_ws(completed) < PROGRESS_BARE_MIN_CHARS {
+            return Vec::new();
+        }
+        let completed = completed.to_string();
+        self.bare_progress = self.bare_progress[idx + 2..].to_string();
+        self.emit_progress(completed).into_iter().collect()
+    }
+
+    fn emit_progress(&mut self, body: String) -> Option<ReplyEnd> {
+        let mut body = body.trim().to_string();
+        if body.is_empty() || body == self.last_progress_body {
+            return None;
+        }
+        if body.chars().count() > PROGRESS_SEGMENT_MAX_CHARS {
+            body = body.chars().take(PROGRESS_SEGMENT_MAX_CHARS).collect();
+            body.push('…');
+        }
+        self.last_progress_body = body.clone();
+        self.live_sync
+            .on_channel_say(std::time::Instant::now(), false);
+        let closed = self.unplaced_closed(body, None);
+        if self.pending_own_block_id.is_none() {
+            self.pending_own_block_id = Some(closed.reply.message_id.clone());
+        }
+        Some(ReplyEnd::Closed(closed))
+    }
+
+    /// A progress segment or a marker-less control, with no placement of its own.
+    fn unplaced_closed(&self, body: String, control: Option<Box<MarkedControl>>) -> ClosedReply {
+        ClosedReply {
+            reply: ReplyRef {
+                message_id: new_id(),
+                reply_to: None,
+                segment_id: self.segment_id.clone(),
+            },
+            after: None,
+            under: None,
+            explicit_placement: false,
+            final_reply: false,
+            launch: false,
+            wait: false,
+            channel: None,
+            attachments: Vec::new(),
+            edit: None,
+            patch: None,
+            control,
+            body,
+            streamed: false,
+        }
     }
 
     pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>, diff: Option<&str>) {
         // Close any unclosed `⟦status⟧` emitted right before this tool call so
         // it cannot stay open across the tool boundary and swallow later `⟦doc …⟧` blocks.
-        let (parser, status_events) = std::mem::take(&mut self.parser).close_unclosed_status();
-        self.parser = parser;
-        let _ = self.apply(status_events);
+        self.flush_unclosed_status();
         self.live_sync.on_tool();
         let name = name
             .map(|name| {
@@ -428,7 +510,8 @@ impl Reporter {
     }
 
     pub(crate) fn turn_ended_with_summary(&mut self) -> (Vec<ReplyEnd>, UnmarkedTurnSummary) {
-        let ends = self.finish_text();
+        let mut ends = self.finish_text();
+        ends.extend(self.flush_bare_progress());
         let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
         self.anchor_message_id = None;
@@ -651,13 +734,12 @@ impl Reporter {
                         self.ensure_work_span();
                         self.set_state(LiveOutputState::Writing, None, None, None);
                     }
+                    self.bare_progress.push_str(&text);
+                    ends.extend(self.flush_completed_paragraphs());
                 }
                 SayEvent::ReplyOpened(attrs) => {
+                    ends.extend(self.flush_bare_progress());
                     let targets_local = attrs.targets_channel(&self.channel_id);
-                    if targets_local {
-                        self.live_sync
-                            .on_channel_say(std::time::Instant::now(), false);
-                    }
                     let coalesced_target =
                         crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
                     let explicit_placement =
@@ -763,6 +845,9 @@ impl Reporter {
                         );
                         self.live_sync.on_cursor_status();
                     }
+                    // A paragraph written before the status line is still a
+                    // Channel update. The status line itself stays on the cursor.
+                    ends.extend(self.flush_bare_progress());
                 }
                 SayEvent::InvalidMarker { header, reason } => {
                     ends.push(ReplyEnd::Invalid { header, reason });
@@ -795,26 +880,9 @@ impl Reporter {
                     self.live_sync
                         .on_channel_say(std::time::Instant::now(), false);
                     self.ensure_work_span();
-                    ends.push(ReplyEnd::Closed(ClosedReply {
-                        reply: ReplyRef {
-                            message_id: new_id(),
-                            reply_to: None,
-                            segment_id: self.segment_id.clone(),
-                        },
-                        after: None,
-                        under: None,
-                        explicit_placement: false,
-                        final_reply: false,
-                        launch: false,
-                        wait: false,
-                        channel: None,
-                        attachments: Vec::new(),
-                        edit: None,
-                        patch: None,
-                        control: Some(control),
-                        body: String::new(),
-                        streamed: false,
-                    }));
+                    ends.push(ReplyEnd::Closed(
+                        self.unplaced_closed(String::new(), Some(control)),
+                    ));
                 }
                 SayEvent::ReplyUnclosed => {
                     if let Some(draft) = self.draft.take() {
@@ -1554,14 +1622,22 @@ pub(crate) fn thinking(relay: &Arc<AgentInstanceConnectionClient>, channel_id: &
 /// The harness started a tool with an optional sanitized target detail and file diff.
 pub(crate) fn tool(
     relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
     channel_id: &str,
     name: Option<&str>,
     detail: Option<&str>,
     diff: Option<&str>,
 ) {
-    report(relay, channel_id, |reporter| {
-        reporter.tool(name, detail, diff)
+    let ends = report(relay, channel_id, |reporter| {
+        let ends = reporter.flush_bare_progress();
+        reporter.tool(name, detail, diff);
+        ends
     });
+    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, true);
+}
+
+fn progress_non_ws(text: &str) -> usize {
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
 
 fn enrich_tool(
@@ -1632,6 +1708,7 @@ pub(crate) fn observe_trace(
             let diff = extract_tool_diff_from_input(tool_name, input);
             tool(
                 relay,
+                agent,
                 channel_id,
                 tool_name,
                 detail.as_deref(),
@@ -1647,6 +1724,7 @@ pub(crate) fn observe_trace(
             let diff = extract_acp_tool_diff(update);
             tool(
                 relay,
+                agent,
                 channel_id,
                 field("/update/kind"),
                 detail.as_deref(),
@@ -1680,7 +1758,7 @@ pub(crate) fn observe_trace(
                 let name = field("/toolName").or_else(|| field("/itemType"));
                 let detail = extract_codex_tool_detail(payload);
                 let diff = extract_codex_tool_diff(payload);
-                tool(relay, channel_id, name, detail.as_deref(), diff.as_deref());
+                tool(relay, agent, channel_id, name, detail.as_deref(), diff.as_deref());
             }
             (Some("tool"), Some(status @ ("delta" | "completed"))) => {
                 let finish = status == "completed";
@@ -3000,11 +3078,14 @@ mod tests {
     }
 
     #[test]
-    fn status_marker_updates_cursor_without_creating_blocks_and_bare_doc_fails_closed() {
+    fn status_marker_updates_the_cursor_and_does_not_post_a_block() {
         let mut reporter = reporter();
         reporter.turn_started();
         let status_ends = reporter.text("⟦status⟧Running Wave 2 tests⟦/status⟧");
-        assert!(status_ends.is_empty(), "⟦status⟧ must never create a Channel block");
+        assert!(
+            status_ends.is_empty(),
+            "a status line stays on the cursor"
+        );
         let status_frames = frames(&mut reporter);
         assert!(status_frames.iter().any(|frame| {
             frame.state == LiveOutputState::Tool
@@ -3020,6 +3101,29 @@ mod tests {
             ReplyEnd::Invalid { header, reason }
                 if header == "⟦doc⟧" && reason.contains("Missing required target")
         ));
+    }
+
+    #[test]
+    fn bare_narration_is_posted_once_it_is_a_real_update() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let during = reporter.text(
+            "Checked the two latest channels. Both runs wrote progress only as local text, so nobody saw it.",
+        );
+        assert!(
+            during.is_empty(),
+            "a single paragraph waits for a tool, a blank line, or the end of the turn"
+        );
+        let ended = reporter.turn_ended();
+        let progress = closed(ended);
+        assert!(progress.body.contains("two latest channels"));
+
+        reporter.turn_started();
+        assert!(reporter.text("Looking.").is_empty());
+        assert!(
+            reporter.turn_ended().is_empty(),
+            "a short aside stays local"
+        );
     }
 
     #[test]
