@@ -1,8 +1,9 @@
 import {
   APP_CONNECTOR_PROVIDER_MANIFESTS, inferSelectedValuesFromAnswer, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS,
   nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, parseNornCardPresentation,
-  parseNornRequestOptionShorthand, requestReferenceToken, serializeNornCardPresentation, utf8ByteLength,
-  type NornRequestCardMetadata, type NornRequestCardPresentation, type NornRequestOption, type NornRequestResolution,
+  parseNornFormAnswers, parseNornRequestOptionShorthand, requestReferenceToken, serializeNornCardPresentation, utf8ByteLength,
+  type NornRequestCardMetadata, type NornRequestCardPresentation, type NornRequestFormQuestion, type NornRequestHarnessBridge,
+  type NornRequestOption, type NornRequestResolution,
 } from "@xmatrix/protocol";
 import { NORN_HANDED_ON_REASON, type NornProgramState, type NornProgramWrite, type NornStep } from "@xmatrix/db";
 import {
@@ -771,7 +772,7 @@ export type NornCardHolder =
   | { kind: "agent"; instanceId?: string | null };
 
 export function nornRequestCard(
-  request: LedgerRequest,
+  request: Pick<LedgerRequest, "verb" | "holder" | "text" | "about" | "context" | "options" | "by" | "delegatedBy">,
   requestRef: string,
   holder: NornCardHolder,
   asking: NornAsking = { asker: null, otherwise: null },
@@ -783,6 +784,9 @@ export function nornRequestCard(
   const baseOptions = (request.options ?? []).map(show);
   const richOptions = presentation?.richOptions;
   const options = baseOptions.length > 0 ? baseOptions : (richOptions?.map(opt => opt.value) ?? []);
+  const presentationFields: Partial<NornRequestCardPresentation> = presentation
+    ? { ...presentation, ...(richOptions?.length ? { richOptions } : {}) }
+    : (richOptions?.length ? { richOptions } : {});
   return {
     ref: requestRef,
     verb: request.verb,
@@ -799,11 +803,7 @@ export function nornRequestCard(
     asker: asking.asker,
     otherwise: asking.otherwise,
     delegatedBy: request.delegatedBy ?? null,
-    ...(presentation?.header ? { header: presentation.header } : {}),
-    ...(presentation?.selectionMode ? { selectionMode: presentation.selectionMode } : {}),
-    ...(presentation?.allowOther !== undefined ? { allowOther: presentation.allowOther } : {}),
-    ...(richOptions?.length ? { richOptions } : {}),
-    ...(presentation?.suggestions?.length ? { suggestions: presentation.suggestions } : {}),
+    ...presentationFields,
   };
 }
 /**
@@ -879,6 +879,7 @@ export function nornRequestResolution(input: {
   delegatedBy?: string | null;
   answerMessageId?: string | null;
   source?: string | null;
+  formAnswers?: Record<string, string[]>;
 }): NornRequestResolution {
   const presentation = input.source ? parseNornCardPresentation(input.source) : undefined;
   const candidateOptions: NornRequestOption[] = presentation?.richOptions?.length
@@ -890,12 +891,16 @@ export function nornRequestResolution(input: {
     case "Answered": {
       const answerTextValue = input.reply.value.type === "string" ? input.reply.value.value : show(input.reply.value);
       const selectedValues = inferSelectedValuesFromAnswer(answerTextValue, candidateOptions, selectionMode);
+      const resolvedFormAnswers = presentation?.questions?.length
+        ? parseNornFormAnswers(answerTextValue, presentation.questions, input.formAnswers)
+        : input.formAnswers;
       return {
         status: "answered",
         actorKind: input.actorKind,
         actorLabel: baseActorLabel,
         ...(input.actorId ? { actorId: input.actorId } : {}),
         ...(selectedValues.length ? { selectedValues } : {}),
+        ...(resolvedFormAnswers && Object.keys(resolvedFormAnswers).length > 0 ? { formAnswers: resolvedFormAnswers } : {}),
         text: answerTextValue,
         ...(input.delegatedBy ? { delegatedBy: input.delegatedBy } : {}),
         ...(input.answerMessageId ? { answerMessageId: input.answerMessageId } : {}),
@@ -1101,6 +1106,44 @@ export function nornQuestionSource(input: NornQuestion): { source: string } | { 
   }
 
   const source = [...(headerComment ? [headerComment] : []), ...bodyLines].join("\n");
+  const checked = checkNornProgram(source);
+  return "refusal" in checked ? { refusal: checked.refusal } : { source };
+}
+
+/** Formats a harness questionnaire's questions into its compact Norn prompt headline. */
+export function nornHarnessQuestionPrompt(questions: readonly NornRequestFormQuestion[]): string {
+  const lone = questions.length === 1 ? questions[0] : undefined;
+  return lone ? lone.label : questions.map((q, idx) => `${idx + 1}. ${q.label}`).join("\n");
+}
+
+/**
+ * Compiles a harness-originated questionnaire (Claude AskUserQuestion,
+ * Codex request_user_input, ACP elicitation) into a Norn program so it
+ * participates in the unified Norn request ledger (Needs you, delegation to
+ * people or AI Agents, live cursors, and structured Human/AI attribution).
+ */
+export function nornHarnessQuestionSource(input: {
+  who: string;
+  questions: readonly NornRequestFormQuestion[];
+  harnessBridge: NornRequestHarnessBridge;
+}): { source: string } | { refusal: string } {
+  if (!/^@[^\s@:()]{1,80}$/u.test(input.who) || input.questions.length === 0) {
+    return { refusal: "Harness question requires a valid holder and at least one question" };
+  }
+  const lone = input.questions.length === 1 ? input.questions[0] : undefined;
+  const prompt = nornHarnessQuestionPrompt(input.questions);
+  const presentation: NornRequestCardPresentation = {
+    ...(lone?.header ? { header: lone.header } : {}),
+    ...(lone ? { selectionMode: lone.selectionMode, allowOther: lone.allowOther } : {}),
+    ...(lone && lone.options.length > 0 ? { richOptions: lone.options } : {}),
+    questions: [...input.questions],
+    harnessBridge: input.harnessBridge,
+  };
+  const headerComment = serializeNornCardPresentation(presentation);
+  const source = [
+    ...(headerComment ? [headerComment] : []),
+    `ask(${input.who}, ${JSON.stringify(prompt)})->wait`,
+  ].join("\n");
   const checked = checkNornProgram(source);
   return "refusal" in checked ? { refusal: checked.refusal } : { source };
 }

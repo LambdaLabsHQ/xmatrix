@@ -98,7 +98,8 @@ import { recordInstancePresentation, runtimeRepository } from "../runtime";
 import { deliverQuotaWakes } from "../quota-waits";
 import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";
-import { openNornRequests } from "../norn-programs";
+import { openNornRequests, registerHarnessQuestionInNorn, withdrawHarnessQuestionInNorn } from "../norn-programs";
+import { normalizeNornCardPresentation, type NornRequestCardMetadata } from "@xmatrix/protocol";
 import type { RegistrationUsageLimit } from "@xmatrix/db";
 
 type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<
@@ -179,6 +180,10 @@ export interface PostgresAgentInstancePortDependencies {
   recordSignedOutTurn?(session: Readonly<AgentInstanceRuntimeSession>): Promise<unknown>;
   /** Settle a questionnaire card once (postgresSettleQuestionnaire). */
   settleQuestionnaire?(input: Parameters<typeof postgresSettleQuestionnaire>[1]): ReturnType<typeof postgresSettleQuestionnaire>;
+  /** Mirror a harness questionnaire into the unified Norn request ledger (Phase 3A). */
+  registerHarnessQuestion?(input: Parameters<typeof registerHarnessQuestionInNorn>[1]): Promise<NornRequestCardMetadata | undefined>;
+  /** Cancel a harness-bridged Norn request when its harness withdraws the card. */
+  withdrawHarnessQuestion?(input: Parameters<typeof withdrawHarnessQuestionInNorn>[1]): Promise<void>;
   observeAgentLaunchStage?(stage: string, outcome: "ok" | "error", durationMs: number): void;
   /** Tell the Channel's people its summon chips changed (publishChannelInvocationsChanged). */
   invocationsChanged?(channelId: string): Promise<void>;
@@ -255,6 +260,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         requestId: crypto.randomUUID(), runId: session.principal.runId,
         actorUserId: session.principal.ownerUserId, at: new Date().toISOString() }),
       settleQuestionnaire: (settle) => postgresSettleQuestionnaire(input.env, settle),
+      registerHarnessQuestion: (reg) => registerHarnessQuestionInNorn(input.env, reg),
+      withdrawHarnessQuestion: (wd) => withdrawHarnessQuestionInNorn(input.env, wd),
       settleQueuedControlSwitch: async ({ session, message }) => {
         const consumed = await consumeActiveInstancePendingSwitch(input.env, {
           commandId: `product:settle-pending-${message.kind}:${message.switchRequestId}`.slice(0, 200),
@@ -803,6 +810,11 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       channelId, messageId: cardMessageId, settlement: { state: "cancelled" },
       askedByInstanceId: session.run.instanceId,
     });
+    if (this.dependencies.withdrawHarnessQuestion) {
+      await this.dependencies.withdrawHarnessQuestion({
+        channelId, cardMessageId, instanceId: session.run.instanceId,
+      }).catch(() => undefined);
+    }
     // The host keeps this report until Hub answers it under its requestId.
     const receipt: AuthorityOutput = message.requestId
       ? { type: "pong", requestId: message.requestId, ts: new Date().toISOString() } : undefined;
@@ -1056,12 +1068,32 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ...callerMessageMetadata(message.metadata),
       ...(message.appMentions?.length ? { appMentions: message.appMentions } : {}),
     };
+    const messageId = runtimeCommandId("message", message.requestId);
+    if (appMetadata.kind === HARNESS_QUESTIONNAIRE_KIND && this.dependencies.registerHarnessQuestion) {
+      const requestKey = typeof appMetadata.requestKey === "string" && appMetadata.requestKey.trim()
+        ? appMetadata.requestKey.trim() : undefined;
+      const presentation = normalizeNornCardPresentation({ questions: appMetadata.questions });
+      if (requestKey && presentation?.questions?.length) {
+        const nornCard = await this.dependencies.registerHarnessQuestion({
+          channelId: message.channelId,
+          cardMessageId: messageId,
+          ownerUserId: session.principal.ownerUserId,
+          instanceId: session.run.instanceId,
+          agentName: session.principal.agentName,
+          ...(typeof appMetadata.harness === "string" ? { harness: appMetadata.harness } : {}),
+          ...(typeof appMetadata.source === "string" ? { source: appMetadata.source } : {}),
+          requestKey,
+          questions: presentation.questions,
+        }).catch(() => undefined);
+        if (nornCard) appMetadata.nornRequest = nornCard;
+      }
+    }
     const residual = {
       ...(message.replyToMessageId ? { replyToMessageId: message.replyToMessageId } : {}),
       ...(Object.keys(appMetadata).length > 0 ? { appMetadata } : {}),
     };
     return this.appendAsRun(session, message.requestId, {
-      messageId: runtimeCommandId("message", message.requestId),
+      messageId,
       commandPrefix: "agent-append",
       channelId: message.channelId,
       body: message.body,

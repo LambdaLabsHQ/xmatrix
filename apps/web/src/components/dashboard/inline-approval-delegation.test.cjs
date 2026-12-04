@@ -388,3 +388,59 @@ test("NornRequestCard renders Agent-held evaluating state with live AI cursor an
   assert.match(settledHtml, /其余 3 个备选/u);
   assert.match(settledHtml, /查看 AI 依据/u);
 });
+
+test("NornRequestCard renders multi-question harness forms with Delegate and settled revision provenance", () => {
+  const { load } = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard } = load("norn-request-card.tsx");
+  const formRequest = {
+    ref: "req-form-1", verb: "ask", holder: "@Daniel", holderKind: "person", holderUserId: "u1",
+    text: "确认本次发布参数", about: "Claude Code", context: null, options: [], by: null,
+    asker: "@claude:2", otherwise: null, delegatedBy: null,
+    questions: [
+      {
+        id: "q1", header: "环境", label: "目标环境？", selectionMode: "single", allowOther: false,
+        options: [{ value: "beta", label: "Beta", recommended: true }, { value: "prod", label: "Prod" }],
+      },
+      {
+        id: "q2", header: "组件", label: "包含哪些组件？", selectionMode: "multiple", allowOther: true,
+        options: [{ value: "hub", label: "Hub" }, { value: "web", label: "Web" }],
+      },
+    ],
+    harnessBridge: { requestKey: "hq-1", harness: "claude", source: "ask_user_question" },
+  };
+  const openFormHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: formRequest, channelId: "ch-1", token: "tok", userId: "u1",
+  }));
+  assert.match(openFormHtml, /data-testid="norn-multi-question-form"/u);
+  assert.match(openFormHtml, /data-testid="norn-form-progress"/u);
+  assert.match(openFormHtml, /role="radiogroup"/u);
+  assert.match(openFormHtml, /role="group"/u);
+  assert.match(openFormHtml, /Delegate/u);
+
+  const settledRevisedHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: formRequest, channelId: "ch-1", token: "tok", userId: "u1",
+    outcome: "@Daniel answered: 环境: Prod · 组件: Hub, Web",
+    resolution: {
+      status: "answered", actorKind: "person", actorLabel: "Daniel", actorId: "u1",
+      text: "环境: Prod · 组件: Hub, Web",
+      revised: true, previousText: "环境: Beta · 组件: Hub",
+      formAnswers: { q1: ["prod"], q2: ["hub", "web"] },
+    },
+  }));
+  assert.match(settledRevisedHtml, /data-redex-revised="true"/u);
+  assert.match(settledRevisedHtml, /已修订/u);
+  assert.match(settledRevisedHtml, /原选择：环境: Beta · 组件: Hub/u);
+  assert.match(settledRevisedHtml, /修订选择/u);
+
+  // Program-asked settled card (asker: null, <= 3 options) must keep zero buttons for E2E contract.
+  const programSettledHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: {
+      ref: "req-prog-1", verb: "confirm", holder: "@Daniel", holderKind: "person", holderUserId: "u1",
+      text: "Ship release?", about: null, context: null, options: [], by: null,
+      asker: null, otherwise: null, delegatedBy: null,
+    },
+    channelId: "ch-1", token: "tok", userId: "u1",
+    outcome: "@Daniel answered: No",
+  }));
+  assert.doesNotMatch(programSettledHtml, /<button/u);
+});

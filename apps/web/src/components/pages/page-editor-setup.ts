@@ -28,7 +28,7 @@ import {
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
 } from "./page-cursor-dom";
-import { programChips } from "./page-program-chips";
+import { programChips, type AnswerPageProgramCard } from "./page-program-chips";
 import { PageSessionChanges, type PageChangeItems, type PageChangeWriter } from "./page-session-changes";
 import { referenceChips, type PageReferenceTargets } from "./page-reference-chips";
 import { githubFileEmbeds, type ReadGitHubFile } from "./page-github-file-embeds";
@@ -1204,6 +1204,8 @@ export function editorPlugins(input: {
   openConversation: (conversationId: string) => void;
   /** Told whether the page holds a `norn run` block, and again when that changes. */
   onProgramsPresent: (present: boolean) => void;
+  /** Answers an open Norn request card rendered inline under a `norn run` block. */
+  onAnswerOpenCard?: AnswerPageProgramCard;
   /** Brings a discussion's card forward in the margin. */
   focusConversation: (conversationId: string) => void;
   headingActions: () => HeadingActions;
@@ -1264,7 +1266,7 @@ export function editorPlugins(input: {
     currentHeading(),
     discussionOverlay(input.fragment, input.openConversation, input.focusConversation),
     remoteChanges(input.fragment, input.awareness),
-    programChips(input.openConversation, input.onProgramsPresent),
+    programChips(input.openConversation, input.onProgramsPresent, input.onAnswerOpenCard),
     referenceChips(input.references),
     githubFileEmbeds(input.readGitHubFile),
   ];

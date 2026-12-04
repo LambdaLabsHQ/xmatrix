@@ -169,6 +169,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/norn-requests/:requestRef/answer", P, (p) => HUB_ROUTES.channel_norn_request_answer(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/delegate", P, (p) => HUB_ROUTES.channel_norn_request_delegate(p.channelId, p.requestRef)],
   ["channels/:channelId/norn-requests/:requestRef/reclaim", P, (p) => HUB_ROUTES.channel_norn_request_reclaim(p.channelId, p.requestRef)],
+  ["channels/:channelId/norn-requests/:requestRef/reopen", P, (p) => HUB_ROUTES.channel_norn_request_reopen(p.channelId, p.requestRef)],
   ["channels/:channelId/page-edits/query", P, (p) => HUB_ROUTES.channel_page_edits(p.channelId)],
   ["channels/:channelId/quota-retries/:retryId", GP, (p) => HUB_ROUTES.channel_quota_retry(p.channelId, p.retryId)],
   ["channels/:channelId/read", P, (p) => HUB_ROUTES.channel_read(p.channelId)],
