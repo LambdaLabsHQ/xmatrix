@@ -16,6 +16,7 @@ const {
   selectInvocationPlaceholderData,
   shareMapValues,
   timelineBelongsToChannel,
+  timelineRowMemberKeys,
 } = require("./timeline-view-model.ts");
 
 test("Law 1: groupBySourceMessageId partitions records preserving order per message", () => {
@@ -268,4 +269,119 @@ test("Law 11: expandInvocationScope prefetches trailing sources in one page and 
   assert.equal(capped.length, 5);
   assert.equal(capped.includes("m-0"), true);
   assert.equal(capped.includes("m-1"), true);
+});
+
+test("Law 12: resolveNextFirstItemIndex preserves exact prepend shift across boundary merges, PR auto-fold, absorbed receipts, and position interleaves", () => {
+  const olderPrefix = Array.from({ length: 48 }, (_, i) => ({ id: `m-${i + 1}`, messageId: `m-${i + 1}` }));
+
+  // 1. Boundary GitHub slip merge: old first row `pull:m-50` absorbs older `m-49` and renames to `pull:m-49`.
+  const prevSlipRows = [
+    { id: "pull:m-50", messageId: "m-50", folded: [{ id: "m-50", messageId: "m-50" }] },
+    { id: "m-51", messageId: "m-51" },
+    { id: "m-52", messageId: "m-52" },
+  ];
+  const nextSlipRows = [
+    ...olderPrefix,
+    { id: "pull:m-49", messageId: "m-50", folded: [{ id: "m-49", messageId: "m-49" }, { id: "m-50", messageId: "m-50" }] },
+    { id: "m-51", messageId: "m-51" },
+    { id: "m-52", messageId: "m-52" },
+  ];
+  assert.deepEqual(
+    resolveNextFirstItemIndex(
+      {
+        channelId: "ch-1",
+        itemIds: prevSlipRows.map((r) => r.id),
+        itemMemberKeys: prevSlipRows.map(timelineRowMemberKeys),
+      },
+      "ch-1",
+      nextSlipRows,
+      1_000_000,
+    ),
+    { prependedCount: 48, nextFirstItemIndex: 999_952 },
+  );
+
+  // 2. Boundary connector receipt absorbed into newly prepended command (`m-50` moves into `m-49.connectorResults`).
+  const prevReceiptRows = [
+    { id: "m-50", messageId: "m-50" },
+    { id: "m-51", messageId: "m-51" },
+    { id: "m-52", messageId: "m-52" },
+  ];
+  const nextReceiptRows = [
+    ...olderPrefix,
+    { id: "m-49", messageId: "m-49", connectorResults: [{ id: "m-50", messageId: "m-50" }] },
+    { id: "m-51", messageId: "m-51" },
+    { id: "m-52", messageId: "m-52" },
+  ];
+  assert.deepEqual(
+    resolveNextFirstItemIndex(
+      {
+        channelId: "ch-1",
+        itemIds: prevReceiptRows.map((r) => r.id),
+        itemMemberKeys: prevReceiptRows.map(timelineRowMemberKeys),
+      },
+      "ch-1",
+      nextReceiptRows,
+      1_000_000,
+    ),
+    { prependedCount: 48, nextFirstItemIndex: 999_952 },
+  );
+
+  // 3. Mid-window PR event collapses into multi-event `autoFold` once an earlier event for the same PR loads.
+  const prevPrRows = [
+    { id: "m-50", messageId: "m-50" },
+    { id: "pull:m-51", messageId: "m-51", folded: [{ id: "m-51", messageId: "m-51" }] },
+    { id: "m-52", messageId: "m-52" },
+  ];
+  const nextPrRows = [
+    ...olderPrefix,
+    { id: "m-50", messageId: "m-50" },
+    {
+      id: "fold-pr:org/repo#42",
+      messageId: "fold-pr:org/repo#42",
+      autoFold: { items: [{ id: "m-10", messageId: "m-10" }, { id: "m-51", messageId: "m-51" }] },
+    },
+    { id: "m-52", messageId: "m-52" },
+  ];
+  assert.deepEqual(
+    resolveNextFirstItemIndex(
+      {
+        channelId: "ch-1",
+        itemIds: prevPrRows.map((r) => r.id),
+        itemMemberKeys: prevPrRows.map(timelineRowMemberKeys),
+      },
+      "ch-1",
+      nextPrRows,
+      1_000_000,
+    ),
+    { prependedCount: 48, nextFirstItemIndex: 999_952 },
+  );
+
+  // 4. Document-placed block (`m-53`) interleaves earlier while the rest of the previous window shifts by +49.
+  const prevDocRows = [
+    { id: "m-50", messageId: "m-50" },
+    { id: "m-51", messageId: "m-51" },
+    { id: "m-52", messageId: "m-52" },
+    { id: "m-53", messageId: "m-53" },
+  ];
+  const nextDocRows = [
+    ...olderPrefix.slice(0, 20),
+    { id: "m-53", messageId: "m-53" },
+    ...olderPrefix.slice(20),
+    { id: "m-50", messageId: "m-50" },
+    { id: "m-51", messageId: "m-51" },
+    { id: "m-52", messageId: "m-52" },
+  ];
+  assert.deepEqual(
+    resolveNextFirstItemIndex(
+      {
+        channelId: "ch-1",
+        itemIds: prevDocRows.map((r) => r.id),
+        itemMemberKeys: prevDocRows.map(timelineRowMemberKeys),
+      },
+      "ch-1",
+      nextDocRows,
+      1_000_000,
+    ),
+    { prependedCount: 49, nextFirstItemIndex: 999_951 },
+  );
 });

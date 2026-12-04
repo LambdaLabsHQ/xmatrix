@@ -175,13 +175,20 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       // A hydrated tail-cache window is revision-proven up to its tail; fill
       // anything after it deterministically over HTTP (empty when fresh)
       // instead of waiting on a socket push that only covers the newest page.
+      // A sparse window (e.g. 1-2 live WS messages received before the channel
+      // was opened, while older messages exist) must NOT skip the full initial
+      // page or stall behind the 900ms painted-window socket grace.
+      const isSparseTail = (): boolean => {
+        const current = historyBook.get(channelId);
+        return Boolean(current?.hasOlderMessages && current.messages.length < INITIAL_HISTORY_LIMIT);
+      };
       const manifestGap = productTailCacheGapRef.current.get(channelId);
       const readPlan = decideChannelSwitchRead({
         forceRefresh,
         hasManifestGap: manifestGap !== undefined,
         focusAnswered: focusAnswered(),
         hasPreload: historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)),
-        hasPaintedWindow: held().length > 0,
+        hasPaintedWindow: !isSparseTail() && held().length > 0,
         socketWillServe: socketWillServe(),
       });
       if (readPlan === "skip_already_fresh") return true;
@@ -196,10 +203,12 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       }
       try {
         // A tail-contiguous painted window only needs rows after its latest
-        // sequence; anything else re-pulls a full latest page.
+        // sequence; anything else (including a sparse live-push tail) re-pulls
+        // a full latest page.
+        const sparseTail = isSparseTail();
         const heldLatest = latestSequence(held());
-        const contiguousAfter = historyTailContiguous(channelId) && heldLatest > 0 ? heldLatest : undefined;
-        const afterSequence = forceRefresh ? undefined : manifestGap !== undefined
+        const contiguousAfter = !sparseTail && historyTailContiguous(channelId) && heldLatest > 0 ? heldLatest : undefined;
+        const afterSequence = forceRefresh || sparseTail ? undefined : manifestGap !== undefined
           ? Math.max(manifestGap, heldLatest)
           : contiguousAfter;
         if (afterSequence !== undefined && afterSequence > 0) {

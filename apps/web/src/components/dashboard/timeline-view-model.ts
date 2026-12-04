@@ -217,31 +217,137 @@ export function collectVisibleRowScopes(
   return { invocationIds, agentIds };
 }
 
+export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
+  messageId?: string;
+  folded?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
+  autoFold?: { items: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[] };
+  connectorCalls?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
+  connectorResults?: readonly Pick<TimelineItem, "id" | "messageId">[];
+};
+
+/** Stable identity keys carried by one rendered row, including folded/absorbed member messages. */
+export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
+  const keys = new Set<string>();
+  const add = (value: string | undefined) => {
+    if (value) keys.add(value);
+  };
+  add(row.id);
+  add(row.messageId);
+  const visitChild = (child: Pick<TimelineItem, "id" | "messageId" | "connectorResults">) => {
+    add(child.id);
+    add(child.messageId);
+    for (const receipt of child.connectorResults ?? []) {
+      add(receipt.id);
+      add(receipt.messageId);
+    }
+  };
+  for (const child of row.folded ?? []) visitChild(child);
+  for (const child of row.autoFold?.items ?? []) visitChild(child);
+  for (const call of row.connectorCalls ?? []) visitChild(call);
+  for (const receipt of row.connectorResults ?? []) {
+    add(receipt.id);
+    add(receipt.messageId);
+  }
+  return Array.from(keys);
+}
+
 /**
  * Pure prepend-anchoring invariant for Virtuoso's inverse timeline:
  * - Switching channels resets `firstItemIndex` to `defaultIndex` with `prependedCount = 0`.
- * - Prepending `k` rows ahead of the exact previous window shifts `firstItemIndex` down by `k`.
- * - Any non-prepend update leaves `firstItemIndex` unchanged.
+ * - Prepending `k` rows ahead of the previous window shifts `firstItemIndex` down by `k`,
+ *   including when boundary rows merge into a GitHub slip / connector-calls stretch,
+ *   absorb a connector receipt, collapse into a multi-event PR auto-fold, or interleave
+ *   document-placed blocks (`position`).
+ * - Pure appends, shrinks, or mid-list replacements without a prepend leave `firstItemIndex` unchanged.
  */
 export function resolveNextFirstItemIndex(
-  previous: { channelId?: string; itemIds: readonly string[] },
+  previous: {
+    channelId?: string;
+    itemIds: readonly string[];
+    itemMemberKeys?: readonly (readonly string[])[];
+  },
   channelId: string | undefined,
-  rows: readonly Pick<TimelineItem, "id">[],
+  rows: readonly TimelineRowIdentityLike[],
   currentFirstItemIndex: number,
   defaultIndex = 1_000_000,
 ): { prependedCount: number; nextFirstItemIndex: number } {
   if (previous.channelId !== channelId) {
     return { prependedCount: 0, nextFirstItemIndex: defaultIndex };
   }
+  if (previous.itemIds.length === 0 || rows.length <= previous.itemIds.length) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
   const firstPrevId = previous.itemIds[0];
-  const offset = firstPrevId !== undefined ? rows.findIndex((row) => row.id === firstPrevId) : -1;
-  const prependedCount =
-    offset > 0 && previous.itemIds.every((id, index) => rows[offset + index]?.id === id)
-      ? offset
-      : 0;
+  const exactOffset = firstPrevId !== undefined ? rows.findIndex((row) => row.id === firstPrevId) : -1;
+  if (exactOffset > 0 && previous.itemIds.every((id, index) => rows[exactOffset + index]?.id === id)) {
+    const prependedCount = Math.min(exactOffset, currentFirstItemIndex);
+    return {
+      prependedCount,
+      nextFirstItemIndex: currentFirstItemIndex - prependedCount,
+    };
+  }
+
+  // Fallback for real prepends where boundary folding/absorption, PR auto-fold,
+  // document placement interleaving, or a simultaneously hidden work row changed
+  // some top-level row ids. Match each previous row by its stable identity keys.
+  const nextIndexByKey = new Map<string, number>();
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    for (const key of timelineRowMemberKeys(rows[rowIndex]!)) {
+      if (!nextIndexByKey.has(key)) nextIndexByKey.set(key, rowIndex);
+    }
+  }
+  const matched: Array<{ prevIndex: number; nextIndex: number; shift: number }> = [];
+  for (let prevIndex = 0; prevIndex < previous.itemIds.length; prevIndex += 1) {
+    const keys = previous.itemMemberKeys?.[prevIndex] ?? [previous.itemIds[prevIndex]!];
+    let foundIndex = -1;
+    for (const key of keys) {
+      const candidate = nextIndexByKey.get(key);
+      if (candidate !== undefined) {
+        foundIndex = candidate;
+        break;
+      }
+    }
+    if (foundIndex >= 0) {
+      matched.push({ prevIndex, nextIndex: foundIndex, shift: foundIndex - prevIndex });
+    }
+  }
+
+  const allSurvived = matched.length === previous.itemIds.length;
+  const majoritySurvived = matched.length >= 2 && matched.length * 2 >= previous.itemIds.length;
+  if (!allSurvived && !majoritySurvived) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
+
+  // Pick the dominant positive index shift (breaking ties by earliest surviving row
+  // so the reader's top-of-window anchor drives Virtuoso's prepend offset).
+  const shiftStats = new Map<number, { count: number; earliestPrevIndex: number }>();
+  for (const entry of matched) {
+    if (entry.shift <= 0) continue;
+    const existing = shiftStats.get(entry.shift);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      shiftStats.set(entry.shift, { count: 1, earliestPrevIndex: entry.prevIndex });
+    }
+  }
+  let bestShift = 0;
+  let bestCount = 0;
+  let bestEarliest = Number.POSITIVE_INFINITY;
+  for (const [shift, stats] of shiftStats) {
+    if (stats.count > bestCount || (stats.count === bestCount && stats.earliestPrevIndex < bestEarliest)) {
+      bestShift = shift;
+      bestCount = stats.count;
+      bestEarliest = stats.earliestPrevIndex;
+    }
+  }
+  if (bestShift <= 0 || (!allSurvived && bestCount < 2)) {
+    return { prependedCount: 0, nextFirstItemIndex: currentFirstItemIndex };
+  }
+
+  const prependedCount = Math.min(bestShift, currentFirstItemIndex);
   return {
     prependedCount,
-    nextFirstItemIndex: prependedCount > 0 ? currentFirstItemIndex - prependedCount : currentFirstItemIndex,
+    nextFirstItemIndex: currentFirstItemIndex - prependedCount,
   };
 }
 
