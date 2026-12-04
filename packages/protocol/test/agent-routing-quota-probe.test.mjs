@@ -150,9 +150,14 @@ test('a stored or served reading keeps only valid windows that have not reset', 
   assert.deepEqual(currentRoutingQuotaWindows([
     { label: '5h', usedPercent: 100, resetAt: new Date(now - 1).toISOString() },
     { label: '1w', usedPercent: 12, resetAt: later },
+    { label: '1w', usedPercent: 0, resetAt: '1970-01-01T00:00:00Z', scope: 'Claude & GPT' },
     { label: '', usedPercent: 5, resetAt: 'not a time' },
     { usedPercent: 101 }, { usedPercent: '4' }, null, 'x',
-  ], now), [{ label: '1w', usedPercent: 12, resetAt: later }, { usedPercent: 5 }]);
+  ], now), [
+    { label: '1w', usedPercent: 12, resetAt: later },
+    { label: '1w', usedPercent: 0, scope: 'Claude & GPT' },
+    { usedPercent: 5 },
+  ]);
   assert.deepEqual(currentRoutingQuotaWindows(undefined, now), []);
   assert.deepEqual(currentRoutingQuotaWindows({ usedPercent: 1 }, now), []);
 });

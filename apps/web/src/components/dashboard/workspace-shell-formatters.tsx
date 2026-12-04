@@ -474,10 +474,14 @@ export type Tag = {
 /**
  * Read the wire usage payload into tags — one per attribute it actually
  * reports. An attribute the payload omits produces no tag; no tag ever stands
- * in for a missing one.
+ * in for a missing one. When `model` is given, scoped windows are narrowed to
+ * the pools that constrain that model (the same rule `usageLimitSummary` uses).
  */
-export function tagsFromUsage(usage: LlmUsage): Tag[] {
-  const tags: Tag[] = providerQuotaUsages(usage).map((quota) => ({
+export function tagsFromUsage(usage: LlmUsage, model?: Pick<AgentModelInfo, "quotaScopes">): Tag[] {
+  const quotaUsages = model
+    ? providerQuotaUsages(usage).filter((quota) => !quota.scope || routingQuotaScopeConstrains(quota.scope, model))
+    : providerQuotaUsages(usage);
+  const tags: Tag[] = quotaUsages.map((quota) => ({
     key: quotaTagKey(quota),
     label: quotaLabel(quota),
     title: quotaTitle(quota),
@@ -568,7 +572,11 @@ export function usageContextPercent(usage: LlmUsage): number | undefined {
 export function normalizeQuotaUsageList(value: LlmQuotaUsage[] | undefined): LlmQuotaUsage[] {
   if (!value) return [];
   const quotaUsages = value
-    .map((quota) => ({ ...quota, percent: quotaPercent(quota) }))
+    .map((quota) => ({
+      ...quota,
+      percent: quotaPercent(quota),
+      ...(quota.resetAt && !parseQuotaResetAt(quota.resetAt) ? { resetAt: undefined } : {}),
+    }))
     .filter((quota) => !quotaResetHasPassed(quota))
     // A percentage on its own does not identify a window. Keeping those meant an
     // unnamed quota reached the renderers, which then had to invent a name for
@@ -915,13 +923,14 @@ export function parseQuotaResetAt(value: string): Date | null {
 
   const numeric = Number(trimmed);
   if (Number.isFinite(numeric)) {
+    if (numeric <= 0) return null;
     const milliseconds = numeric > 1_000_000_000_000 ? numeric : numeric * 1000;
     const date = new Date(milliseconds);
-    return Number.isNaN(date.getTime()) ? null : date;
+    return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
   }
 
   const date = new Date(trimmed);
-  return Number.isNaN(date.getTime()) ? null : date;
+  return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
 }
 
 export function formatPercent(value: number): string {
