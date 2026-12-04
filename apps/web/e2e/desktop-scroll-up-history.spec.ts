@@ -13,46 +13,72 @@ import {
   routeHumanSocket,
 } from "./workspace-fixtures";
 
-function buildDocumentChannelHistory(total: number) {
-  const baseMs = Date.parse(E2E_NOW);
-  const agentSender = {
+function buildAgentSender(instanceId: string) {
+  return {
     kind: "agent" as const,
     identityId: "agent:antigravity",
     agentId: "agent:antigravity",
     agentName: "antigravity",
     label: "antigravity:1",
-    instanceId: "inst-ag-scroll",
+    instanceId,
     channelInstanceId: "1",
     instanceLabel: "antigravity:1",
     userId: "e2e-user",
     email: "",
   };
+}
+
+function buildChannelMessage(
+  idPrefix: string,
+  seq: number,
+  sentAt: string,
+  from: Record<string, unknown>,
+  body: string,
+  metadata?: Record<string, unknown>,
+) {
+  return {
+    messageId: `${idPrefix}-${seq}`,
+    channelId: E2E_CHANNEL.id,
+    sequence: seq,
+    sentAt,
+    reactions: [],
+    annotations: [],
+    attachments: [],
+    from,
+    body,
+    ...(metadata ? { metadata } : {}),
+  };
+}
+
+function buildWorkMetadata(sentAt: string, endedAt: string, target: string) {
+  return {
+    xmatrixProvenance: "activity",
+    xmatrixActivity: {
+      kind: "work",
+      startedAt: sentAt,
+      endedAt,
+      steps: [{ tool: "read", target, at: sentAt }],
+    },
+  };
+}
+
+function buildDocumentChannelHistory(total: number) {
+  const baseMs = Date.parse(E2E_NOW);
+  const agentSender = buildAgentSender("inst-ag-scroll");
   return Array.from({ length: total }, (_, index) => {
     const seq = index + 1;
     const sentAt = new Date(baseMs + seq * 45_000).toISOString();
     const isLongDoc = seq % 5 === 0;
     const isCompactWork = seq % 5 === 2;
     if (isCompactWork) {
-      return {
-        messageId: `doc-msg-${seq}`,
-        channelId: E2E_CHANNEL.id,
-        sequence: seq,
+      return buildChannelMessage(
+        "doc-msg",
+        seq,
         sentAt,
-        reactions: [],
-        annotations: [],
-        attachments: [],
-        from: agentSender,
-        body: `Worked for ${15 + (seq % 20)}s · 2 actions`,
-        metadata: {
-          xmatrixProvenance: "activity",
-          xmatrixActivity: {
-            kind: "work",
-            startedAt: sentAt,
-            endedAt: new Date(baseMs + seq * 45_000 + 18_000).toISOString(),
-            steps: [{ tool: "read", target: `module-${seq}.ts`, at: sentAt }],
-          },
-        },
-      };
+        agentSender,
+        `Worked for ${15 + (seq % 20)}s · 2 actions`,
+        buildWorkMetadata(sentAt, new Date(baseMs + seq * 45_000 + 18_000).toISOString(), `module-${seq}.ts`),
+      );
     }
     const body = isLongDoc
       ? [
@@ -69,22 +95,14 @@ function buildDocumentChannelHistory(total: number) {
           "```",
         ].join("\n")
       : `Turn ${seq}: concise discussion update checking upward pagination stability.`;
-    return {
-      messageId: `doc-msg-${seq}`,
-      channelId: E2E_CHANNEL.id,
-      sequence: seq,
-      sentAt,
-      reactions: [],
-      annotations: [],
-      attachments: [],
-      from: seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
-      body,
-    };
+    return buildChannelMessage("doc-msg", seq, sentAt, seq % 2 === 0 ? agentSender : E2E_USER_SENDER, body);
   });
 }
 
-async function openDocumentHistoryChannel(page: import("@playwright/test").Page, count: number) {
-  const messages = buildDocumentChannelHistory(count);
+async function openCustomHistoryChannel(
+  page: import("@playwright/test").Page,
+  messages: Array<{ sentAt: string } & Record<string, unknown>>,
+) {
   const newest = messages[messages.length - 1]!;
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
@@ -102,6 +120,10 @@ async function openDocumentHistoryChannel(page: import("@playwright/test").Page,
   });
   await conversationOpened(page);
   await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
+}
+
+async function openDocumentHistoryChannel(page: import("@playwright/test").Page, count: number) {
+  await openCustomHistoryChannel(page, buildDocumentChannelHistory(count));
 }
 
 test("desktop upward scrolling paginates older document history without double-compensation snap-backs or portal leaks", async ({ page }) => {
@@ -230,75 +252,33 @@ test("opening an old channel pre-warms older history, shows an explicit earlier-
 
 test("under-filled large channel with folded/short tail auto-fills the viewport while staying pinned at the bottom", async ({ page }) => {
   const baseMs = Date.parse(E2E_NOW);
-  const agentSender = {
-    kind: "agent" as const,
-    identityId: "agent:antigravity",
-    agentId: "agent:antigravity",
-    agentName: "antigravity",
-    label: "antigravity:1",
-    instanceId: "inst-ag-autofill",
-    channelInstanceId: "1",
-    instanceLabel: "antigravity:1",
-    userId: "e2e-user",
-    email: "",
-  };
+  const agentSender = buildAgentSender("inst-ag-autofill");
   // 90 messages total: messages 1..80 are rich prose, while the newest 10 (81..90)
   // are compact work rows + 2 short one-liners that would leave >75% of a desktop viewport blank.
   const messages = Array.from({ length: 90 }, (_, index) => {
     const seq = index + 1;
     const sentAt = new Date(baseMs + seq * 30_000).toISOString();
     if (seq >= 81 && seq <= 88) {
-      return {
-        messageId: `short-tail-${seq}`,
-        channelId: E2E_CHANNEL.id,
-        sequence: seq,
+      return buildChannelMessage(
+        "short-tail",
+        seq,
         sentAt,
-        reactions: [],
-        annotations: [],
-        attachments: [],
-        from: agentSender,
-        body: `Worked for ${seq - 75}s · 1 action`,
-        metadata: {
-          xmatrixProvenance: "activity",
-          xmatrixActivity: {
-            kind: "work",
-            startedAt: sentAt,
-            endedAt: new Date(baseMs + seq * 30_000 + 5_000).toISOString(),
-            steps: [{ tool: "read", target: `f-${seq}.ts`, at: sentAt }],
-          },
-        },
-      };
+        agentSender,
+        `Worked for ${seq - 75}s · 1 action`,
+        buildWorkMetadata(sentAt, new Date(baseMs + seq * 30_000 + 5_000).toISOString(), `f-${seq}.ts`),
+      );
     }
-    return {
-      messageId: `short-tail-${seq}`,
-      channelId: E2E_CHANNEL.id,
-      sequence: seq,
+    return buildChannelMessage(
+      "short-tail",
+      seq,
       sentAt,
-      reactions: [],
-      annotations: [],
-      attachments: [],
-      from: seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
-      body: seq >= 89
+      seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
+      seq >= 89
         ? `Final short line ${seq}.`
         : `Section ${seq}: Earlier channel content filling the viewport cleanly above the tail.`,
-    };
+    );
   });
-  const newest = messages[messages.length - 1]!;
-  await installWorkspaceStubs(page, {
-    spaces: [E2E_SPACE],
-    channels: [{
-      ...E2E_CHANNEL,
-      messageCount: messages.length,
-      lastMessageSequence: messages.length,
-      updatedAt: String(newest.sentAt),
-    }],
-  });
-  await routeChannelHistoryPages(page, messages);
-  await routeHumanSocket(page, () => {});
-  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
-    waitUntil: "domcontentloaded",
-  });
-  await conversationOpened(page);
+  await openCustomHistoryChannel(page, messages);
   const timeline = page.locator(".app-message-timeline");
 
   // Auto-fill must load the older page (beforeSequence = 81) automatically so the screen
@@ -327,37 +307,22 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
     label: "GitHub",
     email: "",
   };
-  const agentSender = {
-    kind: "agent" as const,
-    identityId: "agent:antigravity",
-    agentId: "agent:antigravity",
-    agentName: "antigravity",
-    label: "antigravity:1",
-    instanceId: "inst-ag-slip",
-    channelInstanceId: "1",
-    instanceLabel: "antigravity:1",
-    userId: "e2e-user",
-    email: "",
-  };
+  const agentSender = buildAgentSender("inst-ag-slip");
   // 120 messages: seq 110 (top of older page) and seq 111 (bottom of initial page) are
   // consecutive GitHub PR events that merge into a single `pull:` slip across the page boundary.
   const messages = Array.from({ length: 120 }, (_, index) => {
     const seq = index + 1;
     const sentAt = new Date(baseMs + seq * 45_000).toISOString();
     if (seq === 110 || seq === 111) {
-      return {
-        messageId: `slip-msg-${seq}`,
-        channelId: E2E_CHANNEL.id,
-        sequence: seq,
+      return buildChannelMessage(
+        "slip-msg",
+        seq,
         sentAt,
-        reactions: [],
-        annotations: [],
-        attachments: [],
-        from: appSender,
-        body: seq === 110
+        appSender,
+        seq === 110
           ? "Opened PR LambdaLabsHQ/xmatrix#2680"
           : "CI passed on LambdaLabsHQ/xmatrix#2680",
-        metadata: {
+        {
           xmatrixProvenance: "activity",
           xmatrixGitHub: {
             kind: "pull_request",
@@ -369,39 +334,20 @@ test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top
             url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2680",
           },
         },
-      };
+      );
     }
-    return {
-      messageId: `slip-msg-${seq}`,
-      channelId: E2E_CHANNEL.id,
-      sequence: seq,
+    return buildChannelMessage(
+      "slip-msg",
+      seq,
       sentAt,
-      reactions: [],
-      annotations: [],
-      attachments: [],
-      from: seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
-      body: [
+      seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
+      [
         `### Entry ${seq}`,
         ...Array.from({ length: 5 }, (_, line) => `- Detail ${seq}.${line + 1}: verifying boundary-merge prepend anchor stability.`),
       ].join("\n"),
-    };
+    );
   });
-  const newest = messages[messages.length - 1]!;
-  await installWorkspaceStubs(page, {
-    spaces: [E2E_SPACE],
-    channels: [{
-      ...E2E_CHANNEL,
-      messageCount: messages.length,
-      lastMessageSequence: messages.length,
-      updatedAt: String(newest.sentAt),
-    }],
-  });
-  await routeChannelHistoryPages(page, messages);
-  await routeHumanSocket(page, () => {});
-  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
-    waitUntil: "domcontentloaded",
-  });
-  await conversationOpened(page);
+  await openCustomHistoryChannel(page, messages);
   const timeline = page.locator(".app-message-timeline");
   await expect(timeline.getByText("Entry 120", { exact: false })).toBeVisible();
 
