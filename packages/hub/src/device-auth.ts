@@ -1,4 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  deviceApproveGateStatus,
+  deviceWaitingRequestStatus,
+  setupIntentAttachStatus,
+} from "@xmatrix/core-mbt";
 import { ControlError } from "@xmatrix/db";
 import { deriveHumanConnectionUrl, type AuthUser } from "@xmatrix/protocol";
 import { appOrigin } from "./deployment-origins";
@@ -230,15 +235,19 @@ export class DeviceAuthBroker extends DurableObject<Env> {
     if (body.setupIntentId !== undefined) {
       const intent = typeof body.setupIntentId === "string"
         ? await this.loadIntent(body.setupIntentId) : null;
-      if (!intent) {
+      const attached = intent?.deviceCode ? await this.loadSession(intent.deviceCode) : null;
+      const attachStatus = setupIntentAttachStatus({
+        intentExists: Boolean(intent),
+        hasPendingTerminal: Boolean(attached && !this.isExpired(attached) && attached.status === "pending"),
+      });
+      if (attachStatus === 404 || !intent) {
         await logAuthMetric({ routeGroup: "device_start", status: 404, outcome: "unknown_setup_intent" });
         return Response.json({
           error: "This setup command has expired. Copy a fresh one from xMatrix.",
           code: "setup_intent_expired",
         }, { status: 404 });
       }
-      const attached = intent.deviceCode ? await this.loadSession(intent.deviceCode) : null;
-      if (attached && !this.isExpired(attached) && attached.status === "pending") {
+      if (attachStatus === 409) {
         await logAuthMetric({ routeGroup: "device_start", status: 409, outcome: "setup_intent_busy" });
         return Response.json({
           error: "Another terminal is already waiting for approval with this command.",
@@ -321,10 +330,16 @@ export class DeviceAuthBroker extends DurableObject<Env> {
     }
     const session = await this.loadSession(deviceCode);
     // A wrong code reads the same as an unknown request.
-    if (!session || this.isExpired(session) || normalizeUserCode(userCode) !== normalizeUserCode(session.userCode)) {
+    const status = deviceWaitingRequestStatus({
+      exists: Boolean(session),
+      expired: session ? this.isExpired(session) : false,
+      codeMatches: session ? normalizeUserCode(userCode) === normalizeUserCode(session.userCode) : false,
+      isPending: session ? session.status === "pending" : false,
+    });
+    if (status === 404 || !session) {
       return Response.json({ error: "Unknown device code", code: "unknown_device_code" }, { status: 404 });
     }
-    if (session.status !== "pending") {
+    if (status === 409) {
       return Response.json({ error: "This sign-in request was already approved", code: "device_login_approved" },
         { status: 409 });
     }
@@ -361,13 +376,20 @@ export class DeviceAuthBroker extends DurableObject<Env> {
     if (pending instanceof Response) return pending;
     const { session } = pending;
 
-    if (pending.expired) {
+    const preAuthGate = deviceApproveGateStatus({
+      exists: true,
+      expired: pending.expired,
+      codeMatches: normalizeUserCode(userCode) === normalizeUserCode(session.userCode),
+      ownerMatches: true,
+      otherUserApproved: false,
+    });
+    if (preAuthGate === 410) {
       await logAuthMetric({ routeGroup: "device_approve", status: 410, outcome: session.declinedAt ? "declined" : "expired" });
       return Response.json({ error: session.declinedAt ? "This sign-in request was declined" : "Device login request expired" },
         { status: 410 });
     }
 
-    if (normalizeUserCode(userCode) !== normalizeUserCode(session.userCode)) {
+    if (preAuthGate === 403) {
       await logAuthMetric({ routeGroup: "device_approve", status: 403, outcome: "code_mismatch" });
       return Response.json({ error: "Device login verification code mismatch" }, { status: 403 });
     }
@@ -396,12 +418,19 @@ export class DeviceAuthBroker extends DurableObject<Env> {
       );
     }
 
-    if (requiredUserId && user.id !== requiredUserId) {
+    const postAuthGate = deviceApproveGateStatus({
+      exists: true,
+      expired: false,
+      codeMatches: true,
+      ownerMatches: !requiredUserId || user.id === requiredUserId,
+      otherUserApproved: Boolean(session.status === "approved" && session.user && session.user.id !== user.id),
+    });
+    if (postAuthGate === 404) {
       await logAuthMetric({ routeGroup: "device_approve", status: 404, outcome: "setup_intent_owner_mismatch" });
       return Response.json({ error: "Setup request not found" }, { status: 404 });
     }
 
-    if (session.status === "approved" && session.user && session.user.id !== user.id) {
+    if (postAuthGate === 409) {
       await logAuthMetric({
         routeGroup: "device_approve",
         status: 409,

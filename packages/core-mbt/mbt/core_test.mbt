@@ -530,3 +530,40 @@ test "hub_access_policy: platform admin, member creation, personal space, attrib
   assert_eq(@core.content_revision_advance(5L, 4), 6L)
   assert_eq(@core.content_revision_advance(5L, 5), 6L)
 }
+
+///|
+test "device_and_page_policy: device login, setup intent, page publish, and workspace target gates" {
+  // Waiting device request: missing/expired/wrong-code all return 404 (no oracle); approved returns 409.
+  assert_eq(@core.device_waiting_request_status(false, false, true, true), 404)
+  assert_eq(@core.device_waiting_request_status(true, true, true, true), 404)
+  assert_eq(@core.device_waiting_request_status(true, false, false, true), 404)
+  assert_eq(@core.device_waiting_request_status(true, false, true, false), 409)
+  assert_eq(@core.device_waiting_request_status(true, false, true, true), 200)
+
+  // Approve gate: declined/expired -> 410, wrong code -> 403, wrong owner -> 404, other approver -> 409.
+  assert_eq(@core.device_approve_gate_status(false, false, true, true, false), 404)
+  assert_eq(@core.device_approve_gate_status(true, true, true, true, false), 410)
+  assert_eq(@core.device_approve_gate_status(true, false, false, true, false), 403)
+  assert_eq(@core.device_approve_gate_status(true, false, true, false, false), 404)
+  assert_eq(@core.device_approve_gate_status(true, false, true, true, true), 409)
+  assert_eq(@core.device_approve_gate_status(true, false, true, true, false), 200)
+
+  // Setup intent attach & phase derivation.
+  assert_eq(@core.setup_intent_attach_status(false, false), 404)
+  assert_eq(@core.setup_intent_attach_status(true, true), 409)
+  assert_eq(@core.setup_intent_attach_status(true, false), 200)
+  assert_eq(@core.setup_intent_phase_code(false, false, false, false), 0)
+  assert_eq(@core.setup_intent_phase_code(false, false, true, false), 1)
+  assert_eq(@core.setup_intent_phase_code(false, false, true, true), 2)
+  assert_eq(@core.setup_intent_phase_code(true, false, true, true), 2)
+  assert_eq(@core.setup_intent_phase_code(true, true, true, true), 3)
+
+  // Page publication & workspace owned-dir gates.
+  assert_eq(@core.page_publish_gate_status(false, true, true, true), 403)
+  assert_eq(@core.page_publish_gate_status(true, false, true, true), 404)
+  assert_eq(@core.page_publish_gate_status(true, true, true, false), 409)
+  assert_eq(@core.page_publish_gate_status(true, true, true, true), 200)
+  assert_eq(@core.page_publish_gate_status(true, true, false, false), 200)
+  assert_eq(@core.workspace_launch_target_allowed(true), false)
+  assert_eq(@core.workspace_launch_target_allowed(false), true)
+}

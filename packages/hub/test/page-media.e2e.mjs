@@ -2,16 +2,20 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { createSpace, inTestTransaction, json, MOCK_TOKEN, randomUUID, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { prepareAttachmentAgentRun } from "./support/message-attachment-upload.mjs";
 import { grantPageAccess } from "./support/page-agent.mjs";
+
+const sharedUserId = `page-media-${randomUUID()}`;
+const sharedWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({ id: sharedUserId, email: "page-media@example.com", name: "Page Media" }));
 
 // A file pasted into a page is the Space's private content: a page shows it to
 // whoever can read the page, only when the page shows it (or it was pasted into
 // that very page and not saved yet), and never another Space's bytes by hash.
 test("a page serves only media it shows and its Space holds, in part when asked", async () => {
-  const worker = await startMockUserHubWorker({ id: `page-media-${randomUUID()}`, email: "page-media@example.com",
-    name: "Page Media" });
-  try {
+  const worker = await sharedWorker.get();
+  {
     const auth = { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" };
     const bytes = Buffer.from(`\x89PNG page media ${randomUUID()}`);
     const hash = createHash("sha256").update(bytes).digest("hex");
@@ -73,17 +77,15 @@ test("a page serves only media it shows and its Space holds, in part when asked"
     assert.equal(shown.status, 200, await shown.clone().text());
     assert.match(shown.headers.get("cache-control"), /public/u);
     await refused(await publicMedia(pasted.pageId), 404, "page_media_not_found");
-  } finally {
-    await worker.stop();
   }
 });
 
 // The existing Human media case cannot prove live Run authority or revocation.
 // Exercise the real upload/ref/read boundary, including a replay after access changes.
 test("a live Agent uploads Page media only into a Page it and its owner may edit", async () => {
-  const userId = `page-media-agent-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "page-media-agent@example.com", name: "Media Agent" });
-  try {
+  const userId = sharedUserId;
+  const worker = await sharedWorker.get();
+  {
     const auth = { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" };
     const { prepared, channelId, agentHeaders } = await prepareAttachmentAgentRun(worker, `media-${randomUUID()}`, MOCK_TOKEN);
     const catalog = await json(await worker.fetch("/api/channels", { headers: auth }));
@@ -138,7 +140,5 @@ test("a live Agent uploads Page media only into a Page it and its owner may edit
       values: [spaceId, page.pageId] }));
     const revoked = await bind();
     assert.equal(revoked.status, 404, await revoked.text());
-  } finally {
-    await worker.stop();
   }
 });
