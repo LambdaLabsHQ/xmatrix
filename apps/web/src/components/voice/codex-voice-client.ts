@@ -1,5 +1,7 @@
 import {
+  HUB_ROUTES,
   WEB_PROXY_ROUTES,
+  type ChannelMessage,
   type CodexVoiceActionStatus,
   type CodexVoiceAvailability,
   type CodexVoiceInitialItem,
@@ -7,6 +9,7 @@ import {
   type CodexVoiceRole,
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import {
   CODEX_VOICE_CONTEXT_MAX_BYTES,
@@ -14,6 +17,10 @@ import {
   parseVoiceServerEvent,
 } from "./codex-voice-protocol";
 import { observeMicrophoneLevel } from "./microphone-level";
+import {
+  normalizeChannelMessagesForVoice,
+  type VoiceChannelMessageEntry,
+} from "./space-voice-context";
 
 const POLL_INTERVAL_MS = 250;
 const POLL_TIMEOUT_MS = 25_000;
@@ -43,6 +50,15 @@ export interface VoiceClientCallbacks {
   onTranscript(entry: VoiceTranscriptEntry): void;
   onAssistantText(text: string): void;
   onDelegation(itemId: string, transcript: string): void;
+}
+
+export interface VoiceSessionTransport {
+  readonly sessionId: string;
+  start(input: { instructions?: string; initialItems?: CodexVoiceInitialItem[]; voice?: string }): Promise<void>;
+  appendContext(role: CodexVoiceRole, text: string): Promise<void>;
+  sendDelegationResult(delegationItemId: string, text: string): void;
+  setMuted(nextMuted: boolean): void;
+  stop(): Promise<void>;
 }
 
 export interface CodexVoiceCatalog {
@@ -148,13 +164,29 @@ async function runCodexVoiceAction(
   throw new Error("Timed out waiting for your Codex machine to answer");
 }
 
+export async function fetchVoiceChannelHistory(
+  channelId: string,
+  token: string,
+  limit = 80,
+  signal?: AbortSignal,
+): Promise<VoiceChannelMessageEntry[]> {
+  const query = `limit=${encodeURIComponent(String(limit))}&order=position`;
+  const data = await xmatrixHubRead<{ messages?: ChannelMessage[] }>({
+    hubPath: `${HUB_ROUTES.channel_history(channelId)}?${query}`,
+    webUrl: `${WEB_PROXY_ROUTES.channel_history(channelId)}?${query}`,
+    token,
+    signal,
+  });
+  return normalizeChannelMessagesForVoice(data.messages ?? []);
+}
+
 export async function sendVoiceMessageToChannel(input: {
   channelId: string;
   body: string;
   token: string;
   underMessageId?: string;
 }): Promise<void> {
-  const payload: Record<string, unknown> = { body: input.body };
+  const payload: Record<string, unknown> = { body: input.body, launch: true };
   if (input.underMessageId && !input.underMessageId.startsWith("block-")) {
     payload.underMessageId = input.underMessageId;
   }
@@ -239,7 +271,7 @@ function waitForTransportReady(
   });
 }
 
-export class CodexVoiceSession {
+export class CodexVoiceSession implements VoiceSessionTransport {
   readonly sessionId: string;
   private readonly spaceId: string;
   private readonly machineId: string;

@@ -25,17 +25,21 @@ test("codex voice request parser validates start, append_context, and stop paylo
     sdpOffer: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n",
     voice: "marin",
     instructions: "Help navigate the document.",
-    initialItems: [{ role: "developer", text: "Outline" }],
+    initialItems: [
+      { role: "developer", text: "Outline" },
+      { role: "developer", text: "a".repeat(3_500) },
+    ],
   });
   assert.equal(start.action, "start");
   assert.equal(start.voice, "marin");
+  assert.equal(start.initialItems?.length, 2);
 
   const append = parseCodexVoiceRequest({
     requestId,
     sessionId,
     action: "append_context",
     role: "developer",
-    text: "User scrolled to section 2.",
+    text: "User scrolled to section 2. " + "x".repeat(6_000),
   });
   assert.equal(append.action, "append_context");
 
