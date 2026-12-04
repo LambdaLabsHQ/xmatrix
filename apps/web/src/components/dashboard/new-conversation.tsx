@@ -207,6 +207,8 @@ export function NewConversation({
           channelId: ch.id,
           attachments,
           ...(invocationSelections ? { invocationSelections } : {}),
+          ...(meta.launch === false ? { launch: false } : {}),
+          ...(meta.pendingLaunch ? { pendingLaunch: meta.pendingLaunch } : {}),
         },
         !commitPlan.dismissEditorNow || commitPlan.silentPending
           ? { deferChannelSwitch: !commitPlan.dismissEditorNow, silentPending: commitPlan.silentPending }
@@ -344,6 +346,7 @@ export function NewConversation({
                   key="new-conversation"
                   draftId="new-conversation"
                   mode="insert"
+                  startsConversation
                   ariaLabel="What should happen"
                   placeholder="Write, or @agent…"
                   autoFocus={autoFocus}

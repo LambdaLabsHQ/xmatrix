@@ -685,7 +685,7 @@ export async function channelMessageCommand(
       // source unique key is revision-scoped (XMATRIX-HUB-FG).
       // Also exclude birthplace summons whose attributes were mutated in place
       // for a live born instance (handled by `reconcileBirthplaceSummonEditDelta`).
-      if (newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
+      if (input.skipLaunchDispatch !== true && newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
         postWakeTasks.push((async () => {

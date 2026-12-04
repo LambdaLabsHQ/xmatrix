@@ -109,11 +109,14 @@ export function resolveComposerLaunchIntent(input: {
   const quickBlocked = trimmed.startsWith("/") || Boolean(parseConnectorInvocation(draft)) || hasRetiredAgentLaunchMention(draft);
   const plan = quickBlocked ? null : parseMessageInteraction(draft);
   const summon = plan?.launches.length === 1 ? plan.launches[0] : undefined;
+  const hasProseBeforeSummon = Boolean(summon && draft.slice(0, summon.start).trim().length > 0);
   const mode = launchPreviewIntentMode({
     blockedSyntax: quickBlocked || Boolean(plan && (plan.refused || plan.stop || plan.controls.length > 0 || plan.reborn.length > 0 || plan.handoff.length > 0)),
     launchCount: plan?.launches.length ?? 0,
     summonHasError: Boolean(summon?.error),
-    summonIncompleteNoHistory: Boolean(summon && summon.end === draft.length && !/\s$/u.test(draft) && !input.hasChannelHistory),
+    summonIncompleteNoHistory: Boolean(
+      summon && summon.end === draft.length && !/\s$/u.test(draft) && !input.hasChannelHistory && !hasProseBeforeSummon,
+    ),
     mentionCount: plan?.mentions.length ?? 0,
     startsOrEmpty: Boolean(input.startsConversation || input.isEmptyAutoConversation),
     trimmedLen: trimmed.length,

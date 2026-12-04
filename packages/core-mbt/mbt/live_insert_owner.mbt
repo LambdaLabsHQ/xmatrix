@@ -230,3 +230,37 @@ pub fn live_insert_scope_edit_action(
     2
   }
 }
+
+///|
+/// Computes how long (ms) a resolved insert promotion (`NewConversation` or
+/// tail/inline insert -> block `mode="edit"`) MUST wait before unmounting the
+/// draft `contenteditable` DOM node so active Chinese/CJK IME composition or
+/// rapid inter-word typing is never interrupted:
+///   - `-1`: IME composition / key-grace is active -> wait for IME settle event.
+///   - `> 0`: user typed within `quiet_ms` -> wait remaining `quiet_ms - since_last_input_ms`.
+///   - `0`: safe to promote immediately.
+#export_name("live_insert_promotion_wait_ms")
+pub fn live_insert_promotion_wait_ms(
+  ime_busy : Bool,
+  since_last_input_ms : Int,
+  quiet_ms : Int,
+) -> Int where {
+  proof_require: since_last_input_ms >= 0,
+  proof_require: quiet_ms >= 0,
+  proof_ensure: res => res >= -1 &&
+    (if ime_busy {
+      res == -1
+    } else if since_last_input_ms < quiet_ms {
+      res == quiet_ms - since_last_input_ms && res > 0
+    } else {
+      res == 0
+    }),
+} {
+  if ime_busy {
+    -1
+  } else if since_last_input_ms < quiet_ms {
+    quiet_ms - since_last_input_ms
+  } else {
+    0
+  }
+}

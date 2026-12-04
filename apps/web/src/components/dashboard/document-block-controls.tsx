@@ -15,6 +15,7 @@ import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
+import type { SentLaunchDecision } from "./sent-launch-decision";
 import type { TimelineItem } from "./workspace-shell-message-model";
 import type { DocumentAttachmentUploadOptions } from "./workspace-shell-recovered";
 
@@ -36,10 +37,30 @@ export interface InlineBlockCommitInput {
   readonly replyTarget?: TimelineItem | null;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
+  /** Explicit false declines automatic first-message Agent launch. */
+  readonly launch?: boolean;
+  /** Handed-over in-flight Jev decision from `LiveBlockEditor` when committed before preview settled. */
+  readonly pendingLaunch?: SentLaunchDecision;
   /** Caller-allocated client id so single-owner insert suppression tracks the same row through WS/HTTP arrival. */
   readonly clientMessageId?: string;
   /** Suppresses the optimistic `pending` row while the live insert editor stays mounted for in-place promotion. */
   readonly silentPending?: boolean;
+}
+
+/** Builds an `InlineBlockCommitInput` from a `LiveBlockEditor` commit callback and placement context. */
+export function buildInlineBlockCommitInput(
+  body: string,
+  meta: Pick<InlineBlockCommitInput, "selections" | "attachments" | "launch" | "pendingLaunch">,
+  extra?: Omit<InlineBlockCommitInput, "body" | "selections" | "attachments" | "launch" | "pendingLaunch">,
+): InlineBlockCommitInput {
+  return {
+    body,
+    selections: meta.selections,
+    attachments: meta.attachments,
+    ...(meta.launch === false ? { launch: false } : {}),
+    ...(meta.pendingLaunch ? { pendingLaunch: meta.pendingLaunch } : {}),
+    ...extra,
+  };
 }
 
 export type DocumentComposeContextValue = Readonly<{

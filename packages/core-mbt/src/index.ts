@@ -816,6 +816,28 @@ export const liveInsertScopeEditAction = (
 ): (typeof SCOPE_EDIT_ACTIONS)[number] =>
   SCOPE_EDIT_ACTIONS[mbt.live_insert_scope_edit_action(scopeChanged, hasPendingEdit)] ?? "clear_edit";
 
+export const liveInsertPromotionWaitMs = (
+  imeBusy: boolean,
+  sinceLastInputMs: number,
+  quietMs: number,
+): number => mbt.live_insert_promotion_wait_ms(
+  imeBusy,
+  Math.max(0, Math.floor(sinceLastInputMs)),
+  Math.max(0, Math.floor(quietMs)),
+);
+
+// --- 24b. Single-owner live media buffer algebra ---
+
+export const liveMediaShouldClearEditorBuffer = (
+  dismissEditorNow: boolean,
+  commitSucceeded: boolean,
+): boolean => mbt.live_media_should_clear_editor_buffer(dismissEditorNow, commitSucceeded);
+
+export const liveMediaCanRevokeLocalUrl = (
+  retainedInEditor: boolean,
+  seededInStore: boolean,
+): boolean => mbt.live_media_can_revoke_local_url(retainedInEditor, seededInStore);
+
 // --- 25. Collaborator Declaration reconciliation & Connector replay-guard algebra ---
 
 const COLLABORATOR_SLOT_TRANSITIONS = [

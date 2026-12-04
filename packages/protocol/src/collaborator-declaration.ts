@@ -1013,7 +1013,7 @@ export function rewriteBirthplaceSummonExpression(
   const edits: Array<{ start: number; end: number; text: string }> = [];
   const appendParts: string[] = [];
 
-  if (mode.agent?.trim() && target.harness && !sameCaseInsensitive(target.harness, mode.agent)) {
+  if (mode.agent?.trim() && (target.harness || target.isAuto) && !sameCaseInsensitive(target.harness, mode.agent)) {
     const atChar = target.headText.startsWith("＠") ? "＠" : "@";
     edits.push({
       start: target.start,

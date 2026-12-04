@@ -31,7 +31,13 @@ import {
   readCaretViewportRect,
   subscribeViewportReposition,
 } from "@/components/dashboard/live-block-completion-position";
-import { isDeferrableImeDecorationTransaction, minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
+import {
+  isDeferrableImeDecorationTransaction,
+  isLiveBlockImeInputEvent,
+  isLiveBlockImeKeyEvent,
+  LIVE_BLOCK_IME_SETTLE_MS,
+  minimalTextPatch,
+} from "@/components/dashboard/live-block-editor-helpers";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
@@ -514,6 +520,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     view.current?.dispatch(view.current.state.tr.setMeta("placeholder", placeholder));
   }, [placeholder]);
   const editable = useRef(canEdit);
+  const imeBusyRef = useRef(false);
+  const lastAppliedEditableRef = useRef<boolean | null>(null);
+  const pendingEditableSyncRef = useRef<boolean | null>(null);
   editable.current = canEdit;
   const blockChange = useRef(onBlockChange);
   blockChange.current = onBlockChange;
@@ -835,11 +844,30 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       blocksChange.current?.(blocks);
     };
     let imeComposing = false;
+    let imeSettling = false;
     let imeFlushTimer: number | null = null;
+    let imeKeyGraceTimer: number | null = null;
+    const isPageImeBusy = () => imeComposing || imeSettling || imeKeyGraceTimer !== null || (!editor.isDestroyed && editor.composing);
     const deferredImeMetas = new Map<unknown, unknown>();
     const flushDeferredImeMetas = () => {
       imeFlushTimer = null;
-      if (editor.isDestroyed || imeComposing || editor.composing) return;
+      if (editor.isDestroyed || imeComposing) return;
+      if (editor.composing) {
+        imeFlushTimer = window.setTimeout(flushDeferredImeMetas, LIVE_BLOCK_IME_SETTLE_MS);
+        return;
+      }
+      imeSettling = false;
+      imeBusyRef.current = false;
+      session.setComposing(false);
+      if (pendingEditableSyncRef.current !== null && !editor.isDestroyed) {
+        const nextEditable = pendingEditableSyncRef.current;
+        pendingEditableSyncRef.current = null;
+        if (lastAppliedEditableRef.current !== nextEditable) {
+          lastAppliedEditableRef.current = nextEditable;
+          editor.setProps({ editable: () => nextEditable });
+          editor.dom.dataset.editable = nextEditable ? "true" : "false";
+        }
+      }
       if (deferredImeMetas.size > 0) {
         let tr = editor.state.tr;
         for (const [key, value] of deferredImeMetas) {
@@ -852,6 +880,27 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         if (activeBlockRef.current) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
         else pageComposerCompletionRef.current.setCursor(-1);
       }
+    };
+    const enterPageImeComposition = () => {
+      imeComposing = true;
+      imeSettling = false;
+      imeBusyRef.current = true;
+      session.setComposing(true);
+      if (imeFlushTimer !== null) {
+        window.clearTimeout(imeFlushTimer);
+        imeFlushTimer = null;
+      }
+      if (imeKeyGraceTimer !== null) {
+        window.clearTimeout(imeKeyGraceTimer);
+        imeKeyGraceTimer = null;
+      }
+    };
+    const schedulePageImeSettle = () => {
+      imeComposing = false;
+      imeSettling = true;
+      imeBusyRef.current = true;
+      if (imeFlushTimer !== null) window.clearTimeout(imeFlushTimer);
+      imeFlushTimer = window.setTimeout(flushDeferredImeMetas, LIVE_BLOCK_IME_SETTLE_MS);
     };
 
     const editor = new EditorView(host.current, {
@@ -883,9 +932,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         if (this.isDestroyed) return;
         // Remote readers, presence ticks, and overlay refreshes mutate decoration DOM inside
         // contenteditable and abort active CJK IME composition; defer until compositionend.
-        if (isDeferrableImeDecorationTransaction(tr, imeComposing || this.composing)) {
+        if (isDeferrableImeDecorationTransaction(tr, isPageImeBusy())) {
           const deferrableKeys: readonly unknown[] = [
-            yCursorPluginKey, discussionsKey, programsKey, referencesKey, sectionsKey, "placeholder",
+            yCursorPluginKey, discussionsKey, programsKey, referencesKey, sectionsKey, suggestionsKey, "placeholder",
           ];
           let captured = false;
           for (const key of deferrableKeys) {
@@ -915,7 +964,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
         setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
-        if (!imeComposing && !this.composing && pageFieldRef.current) {
+        if (!isPageImeBusy() && pageFieldRef.current) {
           if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
           else pageComposerCompletionRef.current.setCursor(-1);
         }
@@ -925,18 +974,52 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         measure();
       },
       handleDOMEvents: {
-        compositionstart: () => {
-          imeComposing = true;
-          if (imeFlushTimer !== null) {
-            window.clearTimeout(imeFlushTimer);
-            imeFlushTimer = null;
+        keydown: (_view, event) => {
+          const keyEvt = event as KeyboardEvent;
+          if (isLiveBlockImeKeyEvent(keyEvt)) {
+            if (keyEvt.isComposing) {
+              enterPageImeComposition();
+            } else {
+              imeBusyRef.current = true;
+              session.setComposing(true);
+              if (imeKeyGraceTimer !== null) window.clearTimeout(imeKeyGraceTimer);
+              imeKeyGraceTimer = window.setTimeout(() => {
+                imeKeyGraceTimer = null;
+                if (!imeComposing && !imeSettling) {
+                  imeBusyRef.current = false;
+                  session.setComposing(false);
+                  flushDeferredImeMetas();
+                }
+              }, LIVE_BLOCK_IME_SETTLE_MS);
+            }
           }
           return false;
         },
+        beforeinput: (_view, event) => {
+          if (isLiveBlockImeInputEvent(event as InputEvent)) {
+            enterPageImeComposition();
+          }
+          return false;
+        },
+        input: (_view, event) => {
+          const input = event as InputEvent;
+          if (isLiveBlockImeInputEvent(input)) {
+            enterPageImeComposition();
+          } else if (imeComposing && !editor.composing) {
+            schedulePageImeSettle();
+          }
+          return false;
+        },
+        compositionstart: () => {
+          enterPageImeComposition();
+          return false;
+        },
+        compositionupdate: () => {
+          enterPageImeComposition();
+          return false;
+        },
         compositionend: () => {
-          imeComposing = false;
-          if (imeFlushTimer !== null) window.clearTimeout(imeFlushTimer);
-          imeFlushTimer = window.setTimeout(flushDeferredImeMetas, 40);
+          schedulePageImeSettle();
           return false;
         },
         focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused)); return false; },
@@ -959,6 +1042,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       },
     });
     view.current = editor;
+    lastAppliedEditableRef.current = editable.current;
+    pendingEditableSyncRef.current = null;
+    imeBusyRef.current = false;
     const adapter: ComposerField = {
       element: editor.dom,
       get value() {
@@ -1010,6 +1096,13 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         window.clearTimeout(imeFlushTimer);
         imeFlushTimer = null;
       }
+      if (imeKeyGraceTimer !== null) {
+        window.clearTimeout(imeKeyGraceTimer);
+        imeKeyGraceTimer = null;
+      }
+      imeBusyRef.current = false;
+      pendingEditableSyncRef.current = null;
+      session.setComposing(false);
       deferredImeMetas.clear();
       resized.disconnect();
       session.awareness.off("change", measure);
@@ -1111,9 +1204,15 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   }, [openMediaPicker]);
 
   useEffect(() => {
-    // `editable` is read on every update; this makes the view re-read it now.
+    // `editable` is read on every update; skip redundant setProps and defer during IME so
+    // `NEW_PAGE_ID -> pageId` materialization never toggles contenteditable mid-composition.
     const current = view.current;
-    if (!current) return;
+    if (!current || lastAppliedEditableRef.current === canEdit) return;
+    if (imeBusyRef.current || current.composing) {
+      pendingEditableSyncRef.current = canEdit;
+      return;
+    }
+    lastAppliedEditableRef.current = canEdit;
     current.setProps({ editable: () => canEdit });
     current.dom.dataset.editable = canEdit ? "true" : "false";
   }, [canEdit]);

@@ -281,3 +281,27 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
   assert.equal(liveInsertWindowKeydownEligible(false, true, false), false);
   assert.equal(liveInsertWindowKeydownEligible(false, false, true), false);
 });
+
+test("live media buffer & IME promotion quiet-window MoonBit algebras prevent media disappearance and CJK interruption", () => {
+  const {
+    liveInsertPromotionWaitMs,
+    liveMediaCanRevokeLocalUrl,
+    liveMediaShouldClearEditorBuffer,
+  } = require("@xmatrix/core-mbt");
+
+  // Seamless new-channel / edit commit retains buffer until commit succeeds;
+  // explicit dismissal hands off immediately to timeline/outgoing row.
+  assert.equal(liveMediaShouldClearEditorBuffer(false, false), false);
+  assert.equal(liveMediaShouldClearEditorBuffer(false, true), true);
+  assert.equal(liveMediaShouldClearEditorBuffer(true, false), true);
+
+  // Blob URL stays alive while held by editor buffer OR seeded into channel media store.
+  assert.equal(liveMediaCanRevokeLocalUrl(true, false), false);
+  assert.equal(liveMediaCanRevokeLocalUrl(false, true), false);
+  assert.equal(liveMediaCanRevokeLocalUrl(false, false), true);
+
+  // IME promotion gate: -1 while IME/key-grace busy, remaining ms during active typing, 0 once quiet.
+  assert.equal(liveInsertPromotionWaitMs(true, 500, 350), -1);
+  assert.equal(liveInsertPromotionWaitMs(false, 120, 350), 230);
+  assert.equal(liveInsertPromotionWaitMs(false, 350, 350), 0);
+});
