@@ -1,5 +1,14 @@
 import { assert, connectAgent, MOCK_TOKEN, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 import { createPgSpawnableScenario, inTestTransaction, launchScenarioRun, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
+
+const sharedRetryWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({
+    id: `retry-${randomUUID()}`,
+    email: "retry@example.com",
+    name: "Retry",
+    vars: { XMATRIX_TEST_TURN_RETRY_DELAY_MS: "1500" },
+  }));
 
 const errorMessage = "Selected model is at capacity. Please try a different model.";
 async function retryState(runId) {
@@ -19,7 +28,7 @@ async function eventually(testState) {
 // boundary. It catches lost durable work, budget resets and grant bypasses that
 // a pure policy test or provider fixture cannot observe.
 test("Hub persists the retry budget across replay/reconnect, exposes it, and fences cancellation/revocation", { timeout: 240_000 }, async () => {
-  const worker = await startMockUserHubWorker({ id: `retry-${randomUUID()}`, email: "retry@example.com", name: "Retry" });
+  const worker = await sharedRetryWorker.get();
   let scenario;
   const sockets = [];
   try {
@@ -135,12 +144,11 @@ test("Hub persists the retry budget across replay/reconnect, exposes it, and fen
   } finally {
     for (const socket of sockets) socket.ws.close();
     scenario?.daemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("Hub reports an error it does not retry as the turn failure, with the original error, once", { timeout: 120_000 }, async () => {
-  const worker = await startMockUserHubWorker({ id: `retry-${randomUUID()}`, email: "retry@example.com", name: "Retry" });
+  const worker = await sharedRetryWorker.get();
   let scenario;
   let agent;
   try {
@@ -168,6 +176,5 @@ test("Hub reports an error it does not retry as the turn failure, with the origi
   } finally {
     agent?.ws.close();
     scenario?.daemon.ws.close();
-    await worker.stop();
   }
 });

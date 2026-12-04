@@ -1,9 +1,16 @@
+import {
+  TURN_RETRY_STATES,
+  turnRetryFailureTransition,
+  turnRetryIsActive,
+  turnRetryTerminalActionState,
+  type TurnRetryState,
+} from "@xmatrix/core-mbt";
 import { boundAgentTurnFailureDetail, safeAgentFailureDetail } from "@xmatrix/protocol";
 import type { AgentInstanceTurnRetryMessage } from "@xmatrix/protocol/connections/agent-instance";
 
 // Product policy lives only on the Hub. Hosts report outcomes, never budgets
 // or deadlines, and a reconnect repeats the same request rather than work.
-const DELAYS_MS = [5_000, 15_000, 30_000] as const;
+const MAX_TURN_RETRY_ATTEMPTS = 3;
 export const TURN_RETRY_LIFETIME_MS = 120_000;
 export const TURN_RETRY_DELIVERY_RECHECK_MS = 5_000;
 export const TURN_RETRY_RUNTIME_PATH = "/internal/product-agent/turn-retry";
@@ -18,7 +25,7 @@ export interface HubTurnRetry {
   requestId: string;
   attempt: number;
   attemptToken: string;
-  state: "waiting" | "issued" | "completed" | "cancelled" | "exhausted" | "unsafe" | "expired" | "ineligible";
+  state: TurnRetryState;
   dueAt: number;
   expiresAt: number;
   notice: string;
@@ -31,19 +38,25 @@ export function parseHubTurnRetry(value: unknown): HubTurnRetry | undefined {
   const r = value as HubTurnRetry;
   if (![r.operationId, r.threadId, r.turnId, r.requestId, r.attemptToken].every(value =>
       typeof value === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(value)) ||
-      !Number.isInteger(r.attempt) || r.attempt < 0 || r.attempt > DELAYS_MS.length ||
+      !Number.isInteger(r.attempt) || r.attempt < 0 || r.attempt > MAX_TURN_RETRY_ATTEMPTS ||
       !Number.isSafeInteger(r.dueAt) || !Number.isSafeInteger(r.expiresAt) ||
-      !["waiting", "issued", "completed", "cancelled", "exhausted", "unsafe", "expired", "ineligible"].includes(r.state) ||
+      !(TURN_RETRY_STATES as readonly string[]).includes(r.state) ||
       typeof r.notice !== "string" || r.notice.length > 100 || typeof r.errorMessage !== "string" || r.errorMessage.length > TURN_RETRY_ERROR_MAX_CHARS) return;
   return r;
 }
 
 export function advanceTurnRetry(previous: HubTurnRetry | undefined,
-  report: AgentInstanceTurnRetryMessage, now: number, token: string): HubTurnRetry | undefined {
+  report: AgentInstanceTurnRetryMessage, now: number, token: string,
+  delayOverrideMs?: number): HubTurnRetry | undefined {
   if (report.action !== "failed") {
-    if (!previous || previous.operationId !== report.operationId) return previous;
-    if (!["waiting", "issued"].includes(previous.state)) return previous;
-    return { ...previous, state: report.action, notice: report.action, dueAt: now };
+    if (!previous) return previous;
+    const nextState = turnRetryTerminalActionState({
+      prevState: previous.state,
+      sameOperation: previous.operationId === report.operationId,
+      action: report.action,
+    });
+    if (nextState === previous.state) return previous;
+    return { ...previous, state: nextState, notice: nextState, dueAt: now };
   }
   if (!report.threadId || !report.turnId || !report.requestId) throw new Error("Turn retry failure scope is missing");
   // A duplicate report cannot spend another attempt or reopen a terminal state.
@@ -51,23 +64,27 @@ export function advanceTurnRetry(previous: HubTurnRetry | undefined,
     if (previous.requestId !== report.requestId) throw new Error("Retry request identity changed");
     return previous;
   }
-  if (previous && ["waiting", "issued"].includes(previous.state) && previous.operationId !== report.operationId)
+  if (previous && turnRetryIsActive(previous.state) && previous.operationId !== report.operationId)
     throw new Error("A different retry operation is already active");
   const continuing = previous?.operationId === report.operationId;
   if (continuing && (previous.state !== "issued" || previous.threadId !== report.threadId ||
       previous.attemptToken !== report.attemptToken)) throw new Error("Turn retry receipt does not match its permit");
   if (!continuing && report.attemptToken) throw new Error("Initial retry cannot name a permit");
   const used = continuing ? previous.attempt : 0;
-  const capacity = report.errorMessage?.trim().toLowerCase().replace(/^codex error: /u, "")
-    .startsWith("selected model is at capacity.");
-  const state = !capacity ? "ineligible" : !report.safeToContinue ? "unsafe" : used >= DELAYS_MS.length ? "exhausted" : "waiting";
-  const attempt = state === "waiting" ? used + 1 : used;
+  const capacity = Boolean(report.errorMessage?.trim().toLowerCase().replace(/^codex error: /u, "")
+    .startsWith("selected model is at capacity."));
+  const { state, attempt, delayMs } = turnRetryFailureTransition({
+    isCapacity: capacity,
+    safeToContinue: Boolean(report.safeToContinue),
+    used,
+  });
+  const effectiveDelayMs = state === "waiting" ? (delayOverrideMs ?? delayMs) : 0;
   // Hub retries only capacity failures. Any other error is reported where it
   // arrives, as the ordinary turn failure (see the Agent Instance port), so
   // this record posts no notice of its own.
   return { operationId: report.operationId, threadId: report.threadId, turnId: report.turnId,
     requestId: report.requestId, attempt, attemptToken: token, state,
-    dueAt: state === "waiting" ? now + DELAYS_MS[used]! : now,
+    dueAt: now + effectiveDelayMs,
     expiresAt: continuing ? previous.expiresAt : now + TURN_RETRY_LIFETIME_MS,
     errorMessage: report.errorMessage!, notice: state === "waiting" ? `waiting:${attempt}` : state === "ineligible" ? "" : state };
 }
