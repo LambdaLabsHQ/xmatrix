@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: Space-level persistent Codex Voice companion with full context, live diffs, and Space-wide reading/navigation
+
+Upgrades Codex Voice from a viewport-only per-view widget into a persistent Space-level voice companion that stays connected across Channels and Pages:
+
+- **Persistent Space-level session (`codex-voice-provider.tsx`, `codex-voice-dock.tsx`, `codex-voice-control.tsx`, `workspace-shell-view.tsx`)**: lifts the live WebRTC voice session, first-run dialog, and floating dock into `CodexVoiceProvider` at the Space shell level so navigating between Channels and Pages never drops the call and automatically feeds view-switch context.
+- **Full initial context & real-time document diffs (`space-voice-context.ts`, `codex-voice-protocol.ts`, `packages/protocol/src/codex-voice.ts`, `index-routes-codex-voice.ts`)**: injects the full Space Page hierarchy, Channel directory, and full active Channel/Page content via `initialItems` within Codex Realtime v3's 8,192-token startup budget; streams incremental Channel message/in-place block edits and live Page DOM edits instead of reposting truncated viewport snapshots; and raises bounded protocol/Hub voice payload limits compatibly.
+- **Space-wide read, navigation, and channel collaboration directives (`space-voice-directives.ts`, `viewport-bridge.ts`, `codex-voice-client.ts`)**: adds `[[read_page:...]]`, `[[open_page:...]]`, `[[read_channel:...]]`, `[[open_channel:...]]`, and `[[list_space]]` directives (plus natural-language delegation parsing) strictly under the caller's Space access, and enables `launch: true` on explicit spoken `[[send:...]]` messages so `@agent` summons launch normally.
+
+Protocol, Hub, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: strip Antigravity goal sentinels from outgoing `⟦say⟧` replies
 
 Fixes `<!-- GOAL_COMPLETE -->` / `<!-- GOAL_CANCELLED -->` persistent-goal sentinels leaking into Channel messages and live streaming previews when an Agent writes them inside a `⟦say …⟧ … ⟦/say⟧` block instead of outside it.

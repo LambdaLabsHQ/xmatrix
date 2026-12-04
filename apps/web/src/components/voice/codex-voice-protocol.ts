@@ -6,7 +6,7 @@
  */
 
 export const CODEX_VOICE_CONTEXT_MAX_BYTES = 480;
-const DEFAULT_MAX_CONTEXT_CHUNKS = 4;
+export const DEFAULT_MAX_CONTEXT_CHUNKS = 16;
 
 export interface CodexVoiceOption {
   value: string;

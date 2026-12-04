@@ -32,7 +32,12 @@ export type VoiceDirective =
   | { kind: "focus"; target: string }
   | { kind: "back" }
   | { kind: "pending" }
-  | { kind: "send"; text: string };
+  | { kind: "send"; text: string }
+  | { kind: "open_page"; target: string }
+  | { kind: "read_page"; target: string }
+  | { kind: "open_channel"; target: string }
+  | { kind: "read_channel"; target: string }
+  | { kind: "list_space" };
 
 const VOICE_FOCUS_ATTR = "data-voice-focus";
 const MAX_EXCERPT_CHARS = 160;
@@ -235,18 +240,28 @@ export function formatViewportContext(snapshot: ViewportSnapshot): string {
   return lines.join("\n").slice(0, 1_800);
 }
 
-export function buildVoiceSystemInstructions(snapshot: ViewportSnapshot | null): string {
+export function buildVoiceSystemInstructions(
+  snapshot: ViewportSnapshot | null,
+  options?: { spaceName?: string },
+): string {
+  const spaceLabel = options?.spaceName?.trim() ? ` in Space "${options.spaceName.trim()}"` : "";
   const base = [
-    "You are the live full-duplex voice companion inside xMatrix.",
-    "You share and CAN directly control the user's live document viewport (a Channel or Page). The [xMatrix Viewport] context below—and every subsequent context update—shows the exact title, scroll position, and blocks currently visible on the user's screen. Always rely on it directly when answering what the user is looking at.",
-    "NEVER claim you cannot scroll or control the user's screen. Whenever the user asks to scroll up/down, jump to top/bottom, focus a block or section, go back, check pending asks, or send a message in the Channel, ALWAYS delegate immediately to the client.",
-    "Keep spoken responses concise, direct, and natural in the user's language (Chinese or English, matching the user).",
+    `You are the user's live full-duplex Space voice companion inside xMatrix${spaceLabel}.`,
+    "Your voice session stays connected across the entire Space as the user switches between Channels and Pages.",
+    "Initial developer context contains the Space Directory (all visible Pages and Channels) plus the full content of the current Channel or Page. Live updates stream to you automatically whenever messages arrive, blocks are edited in place, Pages change, or the user scrolls or switches views.",
+    "NEVER claim you can only see the current viewport or cannot access other Pages or Channels in the Space. When the user asks about any Page, earlier Channel history, or wants to navigate, read, or act, ALWAYS delegate immediately using the directives below.",
+    "Keep spoken responses concise, direct, and natural in the user's language (Chinese or English, matching the user). While fetching a Page or Channel, briefly acknowledge and speak the answer once the result arrives.",
     "When delegating to the client (never read bracket syntax aloud), include one of these directives:",
+    "- [[read_page:<pageIdOrTitle>]] to fetch and read the full markdown content of any Page in the Space without leaving the current view.",
+    "- [[open_page:<pageIdOrTitle>]] to navigate the user's screen directly to a Page in the Space and load its full content.",
+    "- [[read_channel:<channelIdOrTitle>]] to fetch the full/recent history of the current Channel or any other Channel in the Space.",
+    "- [[open_channel:<channelIdOrTitle>]] to navigate the user's screen to a Channel in the Space and load its history.",
+    "- [[list_space]] to refresh the full list of Pages and Channels in the Space.",
     "- [[scroll:up]] or [[scroll:down]] (optional :small, :half, :page, :edge) or [[scroll:top]] / [[scroll:bottom]] when the user asks to scroll.",
     "- [[focus:<blockIndexOrHeadingText>]] to smoothly scroll a block or section into view and highlight it.",
     "- [[back]] to return to the user's previous scroll position.",
     "- [[pending]] to jump to the next pending approval or question card.",
-    "- [[send:<message>]] when the user explicitly asks you to post or instruct/ask an Agent in the current Channel (include @agentname if specified).",
+    "- [[send:<message>]] when the user explicitly asks you to post a message or instruct/summon an Agent in the active Channel (include @agentname if specified).",
   ];
   if (snapshot) {
     base.push("", formatViewportContext(snapshot));
@@ -254,7 +269,7 @@ export function buildVoiceSystemInstructions(snapshot: ViewportSnapshot | null):
   return base.join("\n");
 }
 
-const DIRECTIVE_PATTERN = /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|send:[^\]]+)\]\]/giu;
+const DIRECTIVE_PATTERN = /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|send:[^\]]+|open_page:[^\]]+|read_page:[^\]]+|open_channel:[^\]]+|read_channel:[^\]]+|list_space)\]\]/giu;
 
 export function parseVoiceDirectives(text: string): VoiceDirective[] {
   const directives: VoiceDirective[] = [];
@@ -265,6 +280,8 @@ export function parseVoiceDirectives(text: string): VoiceDirective[] {
       directives.push({ kind: "back" });
     } else if (lower === "pending") {
       directives.push({ kind: "pending" });
+    } else if (lower === "list_space") {
+      directives.push({ kind: "list_space" });
     } else if (lower === "scroll:top") {
       directives.push({ kind: "scroll", direction: "up", amount: "edge" });
     } else if (lower === "scroll:bottom") {
@@ -283,6 +300,18 @@ export function parseVoiceDirectives(text: string): VoiceDirective[] {
     } else if (lower.startsWith("send:")) {
       const body = raw.slice("send:".length).trim();
       if (body) directives.push({ kind: "send", text: body });
+    } else if (lower.startsWith("open_page:")) {
+      const target = raw.slice("open_page:".length).trim();
+      if (target) directives.push({ kind: "open_page", target });
+    } else if (lower.startsWith("read_page:")) {
+      const target = raw.slice("read_page:".length).trim();
+      if (target) directives.push({ kind: "read_page", target });
+    } else if (lower.startsWith("open_channel:")) {
+      const target = raw.slice("open_channel:".length).trim();
+      if (target) directives.push({ kind: "open_channel", target });
+    } else if (lower.startsWith("read_channel:")) {
+      const target = raw.slice("read_channel:".length).trim();
+      if (target) directives.push({ kind: "read_channel", target });
     }
   }
   return directives;
@@ -330,6 +359,10 @@ function parseNaturalViewportDirective(text: string): VoiceDirective | null {
   return null;
 }
 
+function cleanDelegatedTarget(raw: string): string {
+  return raw.replace(/[。！？.!?]+$/u, "").replace(/^(?:页面|文档|频道|page|channel)\s*[:：]?\s*/iu, "").trim();
+}
+
 /**
  * Parse directives from a model `delegation.created` payload, supporting both
  * explicit `[[...]]` syntax and natural-language delegation text.
@@ -338,10 +371,34 @@ export function parseDelegatedVoiceDirectives(text: string): VoiceDirective[] {
   const explicit = parseVoiceDirectives(text);
   if (explicit.length > 0) return explicit;
 
-  const natural = parseNaturalViewportDirective(text);
+  const trimmed = text.trim();
+  const natural = parseNaturalViewportDirective(trimmed);
   if (natural) return [natural];
 
-  const focusMatch = /(?:focus|highlight|scroll\s+to|jump\s+to|高亮|定位到|跳到)\s*[:：]?\s*(.+)$/iu.exec(text.trim());
+  if (/(?:列出|查看|获取).*(?:所有|全部)?(?:页面|频道|目录)|list\s+(?:all\s+)?(?:pages|channels|space)/iu.test(trimmed)) {
+    return [{ kind: "list_space" }];
+  }
+  const openPageMatch =
+    /(?:打开|切到|切换到|跳转到|进入)\s*(?:页面|文档|page)\s*[:：]?\s*(.+)$|(?:open|navigate\s+to|switch\s+to|go\s+to)\s+page\s*[:：]?\s*(.+)$/iu.exec(trimmed);
+  const openPageTarget = cleanDelegatedTarget(openPageMatch?.[1] ?? openPageMatch?.[2] ?? "");
+  if (openPageTarget) return [{ kind: "open_page", target: openPageTarget }];
+
+  const readPageMatch =
+    /(?:读取|读一下|查看|查一下|看看)\s*(?:页面|文档|page)\s*[:：]?\s*(.+)$|(?:read|fetch|inspect|get)\s+page\s*[:：]?\s*(.+)$/iu.exec(trimmed);
+  const readPageTarget = cleanDelegatedTarget(readPageMatch?.[1] ?? readPageMatch?.[2] ?? "");
+  if (readPageTarget) return [{ kind: "read_page", target: readPageTarget }];
+
+  const openChannelMatch =
+    /(?:打开|切到|切换到|跳转到|进入)\s*(?:频道|channel)\s*[:：]?\s*(.+)$|(?:open|navigate\s+to|switch\s+to|go\s+to)\s+channel\s*[:：]?\s*(.+)$/iu.exec(trimmed);
+  const openChannelTarget = cleanDelegatedTarget(openChannelMatch?.[1] ?? openChannelMatch?.[2] ?? "");
+  if (openChannelTarget) return [{ kind: "open_channel", target: openChannelTarget }];
+
+  const readChannelMatch =
+    /(?:读取|读一下|查看|查一下|看看)\s*(?:频道|channel)\s*[:：]?\s*(.+)$|(?:read|fetch|inspect|get)\s+channel\s*[:：]?\s*(.+)$/iu.exec(trimmed);
+  const readChannelTarget = cleanDelegatedTarget(readChannelMatch?.[1] ?? readChannelMatch?.[2] ?? "");
+  if (readChannelTarget) return [{ kind: "read_channel", target: readChannelTarget }];
+
+  const focusMatch = /(?:focus|highlight|scroll\s+to|jump\s+to|高亮|定位到|跳到)\s*[:：]?\s*(.+)$/iu.exec(trimmed);
   if (focusMatch && focusMatch[1]) {
     const target = focusMatch[1].replace(/[。！？.!?]+$/u, "").trim();
     if (target) return [{ kind: "focus", target }];
@@ -365,8 +422,13 @@ export function stripVoiceDirectives(text: string): string {
   return text.replace(DIRECTIVE_PATTERN, "").replace(/\s{2,}/g, " ").trim();
 }
 
+export type ViewportDirective = Extract<
+  VoiceDirective,
+  { kind: "scroll" | "focus" | "back" | "pending" }
+>;
+
 export interface ViewportController {
-  execute(directive: Exclude<VoiceDirective, { kind: "send" }>): { ok: boolean; label: string; focusedBlockId?: string };
+  execute(directive: ViewportDirective): { ok: boolean; label: string; focusedBlockId?: string };
   dispose(): void;
 }
 
