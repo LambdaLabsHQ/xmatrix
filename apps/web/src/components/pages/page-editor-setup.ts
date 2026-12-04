@@ -402,11 +402,6 @@ function placeholder(hint: () => string | undefined): Plugin {
         },
         compositionend(view) {
           delete view.dom.dataset.composing;
-          // After ProseMirror reads the composed text in.
-          window.setTimeout(() => {
-            const tr = view.composing ? null : nameFirstLine(view.state);
-            if (tr) view.dispatch(tr);
-          }, 30);
           return false;
         },
       },
@@ -414,10 +409,12 @@ function placeholder(hint: () => string | undefined): Plugin {
         const doc = state.doc;
         const asked = hint();
         if (asked !== undefined && emptyPage(doc)) {
-          return DecorationSet.create(doc, [Decoration.node(0, doc.content.size, { class: "page-placeholder", "data-placeholder": asked })]);
+          return DecorationSet.create(doc, [Decoration.node(0, doc.content.size, {
+            class: "page-placeholder", "data-testid": "page-title", "data-placeholder": asked,
+          })]);
         }
         if (titleLineKey.getState(state) && doc.childCount === 1 && doc.firstChild!.type === nodes.paragraph) {
-          // The same h1 the page's name is drawn as, around the line; it stays put while the line is typed in.
+          // Legacy empty paragraph fallback (new pages start directly as <h1> in PageLiveSession).
           return DecorationSet.create(doc, [Decoration.node(0, doc.content.size, {
             nodeName: "h1", "data-testid": "page-title", "data-placeholder": NEW_PAGE_TITLE,
             class: doc.firstChild!.content.size ? "" : "page-placeholder",
@@ -428,10 +425,10 @@ function placeholder(hint: () => string | undefined): Plugin {
           // A document without one has no name: "Untitled" above its text, named by clicking it.
           return DecorationSet.create(doc, [Decoration.widget(0, untitled, { side: -1, key: "untitled", stopEvent: () => true })]);
         }
-        // A name typed and taken back again reads "Untitled" too.
+        // A name typed and taken back again — or a freshly opened page — reads "Untitled" on the same <h1>.
         if (!title.node.content.size) {
           return DecorationSet.create(doc, [Decoration.node(title.pos, title.pos + title.node.nodeSize,
-            { class: "page-placeholder", "data-placeholder": NEW_PAGE_TITLE })]);
+            { class: "page-placeholder", "data-testid": "page-title", "data-placeholder": NEW_PAGE_TITLE })]);
         }
         // A named page with nothing under its name yet shows what to write in the line below.
         const named = doc.childCount === 2 && doc.firstChild!.type === nodes.heading;
@@ -471,7 +468,9 @@ function titleHeading(doc: DocNode): { node: DocNode; pos: number } | null {
 }
 
 function emptyPage(doc: DocNode): boolean {
-  return doc.childCount === 1 && doc.firstChild!.type === nodes.paragraph && !doc.firstChild!.content.size;
+  if (doc.childCount !== 1 || doc.firstChild!.content.size > 0) return false;
+  const first = doc.firstChild!;
+  return first.type === nodes.paragraph || (first.type === nodes.heading && first.attrs.level === 1);
 }
 
 /** How long a page sits in a hidden tab before its reader shows as idle. */

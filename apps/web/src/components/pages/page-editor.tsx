@@ -858,7 +858,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       }
       imeSettling = false;
       imeBusyRef.current = false;
-      session.setComposing(false);
       if (pendingEditableSyncRef.current !== null && !editor.isDestroyed) {
         const nextEditable = pendingEditableSyncRef.current;
         pendingEditableSyncRef.current = null;
@@ -885,7 +884,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       imeComposing = true;
       imeSettling = false;
       imeBusyRef.current = true;
-      session.setComposing(true);
       if (imeFlushTimer !== null) {
         window.clearTimeout(imeFlushTimer);
         imeFlushTimer = null;
@@ -981,13 +979,11 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
               enterPageImeComposition();
             } else {
               imeBusyRef.current = true;
-              session.setComposing(true);
               if (imeKeyGraceTimer !== null) window.clearTimeout(imeKeyGraceTimer);
               imeKeyGraceTimer = window.setTimeout(() => {
                 imeKeyGraceTimer = null;
                 if (!imeComposing && !imeSettling) {
                   imeBusyRef.current = false;
-                  session.setComposing(false);
                   flushDeferredImeMetas();
                 }
               }, LIVE_BLOCK_IME_SETTLE_MS);
@@ -1102,7 +1098,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       }
       imeBusyRef.current = false;
       pendingEditableSyncRef.current = null;
-      session.setComposing(false);
       deferredImeMetas.clear();
       resized.disconnect();
       session.awareness.off("change", measure);
@@ -1117,9 +1112,16 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
+  const prevSectionsEmptyRef = useRef(true);
+  const prevSectionsCanEditRef = useRef(canEdit);
   useEffect(() => {
     const current = view.current;
-    // What a heading offers depends on whether this person can edit; the notes are drawn again when it changes.
+    // What a heading offers depends on whether this person can edit; skip empty-to-empty churn.
+    const isEmpty = !sections || sections.size === 0;
+    const canEditChanged = prevSectionsCanEditRef.current !== canEdit;
+    prevSectionsCanEditRef.current = canEdit;
+    if (isEmpty && prevSectionsEmptyRef.current && !canEditChanged) return;
+    prevSectionsEmptyRef.current = isEmpty;
     if (current && sections) current.dispatch(current.state.tr.setMeta(sectionsKey, new Map(sections)));
   }, [sections, canEdit]);
 
@@ -1135,8 +1137,12 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
 
   const suggestionReport = useRef(onSuggestions);
   suggestionReport.current = onSuggestions;
+  const prevSuggestionsEmptyRef = useRef(true);
   useEffect(() => {
-    if (view.current) showSuggestions(view.current, suggestions ?? []);
+    const list = suggestions ?? [];
+    if (list.length === 0 && prevSuggestionsEmptyRef.current) return;
+    prevSuggestionsEmptyRef.current = list.length === 0;
+    if (view.current) showSuggestions(view.current, list);
   }, [suggestions, session]);
   useEffect(() => {
     if (!suggestionControl) return;
@@ -1154,12 +1160,20 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     if (current) current.dispatch(current.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
   }, [cursorPresence, cursorFace]);
 
+  const prevDiscussionsEmptyRef = useRef(true);
   useEffect(() => {
+    const isEmpty = !discussions || discussions.length === 0;
+    if (isEmpty && prevDiscussionsEmptyRef.current) return;
+    prevDiscussionsEmptyRef.current = isEmpty;
     const current = view.current;
     if (current && discussions) current.dispatch(current.state.tr.setMeta(discussionsKey, { discussions }));
   }, [discussions]);
 
+  const prevProgramsEmptyRef = useRef(true);
   useEffect(() => {
+    const isEmpty = !programs || programs.size === 0;
+    if (isEmpty && prevProgramsEmptyRef.current) return;
+    prevProgramsEmptyRef.current = isEmpty;
     const current = view.current;
     if (current && programs) current.dispatch(current.state.tr.setMeta(programsKey, programs));
   }, [programs]);
