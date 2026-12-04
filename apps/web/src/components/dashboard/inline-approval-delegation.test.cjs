@@ -444,3 +444,36 @@ test("NornRequestCard renders multi-question harness forms with Delegate and set
   }));
   assert.doesNotMatch(programSettledHtml, /<button/u);
 });
+
+test("NornRequestCard keeps settled routine answers compact, avoids duplicating long reports in the status chip, and renders rich references", () => {
+  const { load } = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard } = load("norn-request-card.tsx");
+  const longReport = "已完成 2026-12-04 11:03 UTC Cloudflare 成本巡检，结果已原位写回 page:b44314ae-d6ad-4874-98dd-a86efada743a#cloudflare-成本优化。\n\n### 一、主账号\n- 账期计量 $41.27";
+  const html = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: {
+      ref: "rjc4js66vu8", verb: "run", holder: "@auto", holderKind: "agent", holderUserId: null,
+      text: "每日巡检两个 Cloudflare 账号的成本与账单变化，完成后原位改写本节的结论、观察中的改动和遗留。",
+      about: null, context: null, options: [], by: null,
+      asker: null, otherwise: null, delegatedBy: null,
+    },
+    channelId: "ch-1", token: "tok", userId: "u1",
+    outcome: `@auto answered: ${longReport}`,
+    resolution: {
+      status: "answered", actorKind: "agent", actorLabel: "@auto", actorId: "ch-1:15",
+      text: longReport, answerMessageId: "norn-answer:rjc4js66vu8:0",
+    },
+    render: (text) => text.replace(/page:[0-9a-f-]+#[^\s。；]+/gu, "[PAGE_CHIP]"),
+    onJumpToMessage: () => undefined,
+  }));
+  // Status chip stays concise and bounded instead of dumping the full report on the metadata line.
+  assert.match(html, /max-w-full min-w-0 shrink overflow-hidden/u);
+  assert.match(html, /@auto answered<\/span>/u);
+  assert.doesNotMatch(html, /@auto answered: 已完成/u);
+  // Long routine prompt uses calm body weight instead of 16.5px extrabold heading.
+  assert.match(html, /text-\[14px\] font-medium leading-\[1\.6\]/u);
+  // Settled freeform box renders via `render` (resolving page references) and omits trailing report headings.
+  assert.match(html, /\[PAGE_CHIP\]/u);
+  assert.doesNotMatch(html, /page:b44314ae-d6ad-4874-98dd-a86efada743a/u);
+  assert.doesNotMatch(html, /### 一、主账号/u);
+  assert.match(html, /查看 AI 依据/u);
+});

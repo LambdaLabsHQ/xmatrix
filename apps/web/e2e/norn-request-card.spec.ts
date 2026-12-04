@@ -258,3 +258,73 @@ test("a question an Agent asked with a command is one card: it names the asker, 
   await expect(shown).not.toContainText("Without an answer by then");
   await page.screenshot({ path: test.info().outputPath("norn-ask-answered.png") });
 });
+
+test("a settled routine card with a long AI report never overflows a phone viewport and renders page references as chips", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const targetPageId = "b44314ae-d6ad-4874-98dd-a86efada743a";
+  const promptText = `按规则巡检两个账号成本（见 page:${targetPageId} ），完成后原位改写本节结论与观察中的改动，没有异常的一轮只更新结论里的数字。`;
+  const reportText = `已完成 2026-12-04 11:03 UTC Cloudflare 成本巡检，结果已原位写回 page:${targetPageId}（r371）；无新发票。\n\n### 一、主账号\n- 账期计量 $41.27`;
+  const routineMessage = card(
+    request({
+      ref: "rjc4js66vu8",
+      verb: "run",
+      holder: "@auto",
+      holderKind: "agent",
+      holderUserId: null,
+      text: promptText,
+      about: null,
+      by: null,
+    }),
+    {
+      commandResult: {
+        notes: [{
+          id: "note",
+          text: `@auto answered: ${reportText}`,
+          at: E2E_NOW,
+          nornResolution: {
+            status: "answered",
+            actorKind: "agent",
+            actorLabel: "@auto",
+            actorId: "ch-1:15",
+            text: reportText,
+            answerMessageId: "norn-answer:rjc4js66vu8:0",
+          },
+        }],
+      },
+    },
+  );
+  await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [CHANNEL] });
+  await fixtureJson(page, "history", `**/api/xmatrix/channels/${CHANNEL.id}/history**`, { messages: [routineMessage], hasMore: false });
+  await fixtureJson(page, "page-read", `**/api/xmatrix/spaces/*/pages/${targetPageId}**`, {
+    page: {
+      pageId: targetPageId,
+      title: "Lambda Labs",
+      body: "# Lambda Labs\n\n## 推进与决策\n规则说明。",
+      headRevision: 290,
+      updatedAt: E2E_NOW,
+    },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+
+  const askCard = page.locator("[data-ask-card='settled']");
+  await expect(askCard).toBeVisible({ timeout: 20_000 });
+  await expect(askCard).toContainText("@auto answered");
+  await expect(askCard).not.toContainText("@auto answered: 已完成");
+  await expect(askCard.getByTestId("norn-card-settled-state")).not.toContainText(targetPageId);
+  await expect(askCard.getByTestId("norn-card-settled-state")).toContainText("Lambda Labs");
+
+  // No status chip or child element may overflow the card's right edge on a 390px phone viewport.
+  const bounds = await askCard.evaluate((cardEl) => {
+    const cardRect = cardEl.getBoundingClientRect();
+    const chip = cardEl.querySelector(".app-status-chip");
+    const chipRect = chip?.getBoundingClientRect();
+    return {
+      cardRight: cardRect.right,
+      chipRight: chipRect?.right ?? 0,
+      scrollWidth: cardEl.scrollWidth,
+      clientWidth: cardEl.clientWidth,
+    };
+  });
+  expect(bounds.chipRight).toBeLessThanOrEqual(bounds.cardRight + 1);
+  expect(bounds.scrollWidth).toBeLessThanOrEqual(bounds.clientWidth + 1);
+});
