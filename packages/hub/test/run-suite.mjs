@@ -214,25 +214,37 @@ function runBatchProcessCleanup(batchEnvironment) {
 // cleanup. We follow relative test helper imports transitively (memoized) so
 // pure in-memory helpers under `test/support/` never force hundreds of unit
 // files into cold one-per-process bash cleanup loops.
-const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']pg["']|from\s+["']node:child_process["']|from\s+["']node:http["']|from\s+["']node:https["']|from\s+["']node:net["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|startPgHubWorker|startHubWorker|createServer|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|isolatedPostgres|spaceSecretFixture|withProgram/u;
+const HUB_WORKERD_OR_PROC_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']node:child_process["']|from\s+["']node:http["']|from\s+["']node:https["']|from\s+["']node:net["']|startPgHubWorker|startHubWorker|createServer|spawn\(|spawnSync|execFile|execSync|fork\(|spaceSecretFixture|withProgram/u;
+
+const HUB_PG_PATTERN = /from\s+["']pg["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|pg\.Pool|new Pool|isolatedPostgres/u;
 
 const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env|process\.exit|error-reporting|startErrorReporting|mock\.timers|Date\.now\s*=|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+
+const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(/u;
+const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartPgHubWorker\s*\(|\bstartHubWorker\s*\(|\bunstable_dev\b|\bconnectUser\b|\bhumanWsUrl\b|human_connect|process\.env|process\.exit|mock\.timers|Date\.now\s*=|vars\s*:/u;
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
 const hubTestSafetyCache = new Map();
 
 function scanHubTestSafety(absolutePath, visiting = new Set()) {
   if (hubTestSafetyCache.has(absolutePath)) return hubTestSafetyCache.get(absolutePath);
-  if (visiting.has(absolutePath)) return { heavy: false, pureUnsafe: false };
+  if (visiting.has(absolutePath)) return { workerdOrProc: false, pg: false, pureUnsafe: false };
   visiting.add(absolutePath);
+  if (absolutePath.endsWith(`${path.sep}postgres-database.fixture.mjs`)) {
+    const result = { workerdOrProc: false, pg: true, pureUnsafe: false };
+    hubTestSafetyCache.set(absolutePath, result);
+    return result;
+  }
   let source;
   try {
     source = readFileSync(absolutePath, "utf8");
   } catch {
-    return { heavy: true, pureUnsafe: true };
+    return { workerdOrProc: true, pg: true, pureUnsafe: true };
   }
-  let heavy = HUB_RUNTIME_HEAVY_PATTERN.test(source);
-  let pureUnsafe = heavy || HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
+  let workerdOrProc = HUB_WORKERD_OR_PROC_PATTERN.test(source);
+  let pg = HUB_PG_PATTERN.test(source);
+  let pureUnsafe = workerdOrProc || pg || HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
+  let ownUnsafe = HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
   for (const match of source.matchAll(HUB_TEST_IMPORT_PATTERN)) {
     const resolved = path.resolve(path.dirname(absolutePath), match[1]);
     if (!resolved.includes(`${path.sep}test${path.sep}`)) continue;
@@ -242,19 +254,34 @@ function scanHubTestSafety(absolutePath, visiting = new Set()) {
       continue;
     }
     const imported = scanHubTestSafety(resolved, visiting);
-    if (imported.heavy) heavy = true;
+    if (imported.workerdOrProc) workerdOrProc = true;
+    if (imported.pg) pg = true;
     if (imported.pureUnsafe) pureUnsafe = true;
+    if (imported.ownUnsafe) ownUnsafe = true;
   }
-  const result = { heavy, pureUnsafe };
+  const result = { workerdOrProc, pg, pureUnsafe, ownUnsafe };
   hubTestSafetyCache.set(absolutePath, result);
   return result;
 }
 
 function classifyHubTestFile(relativeFile) {
   if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";
+  const absolutePath = path.join(hubDir, relativeFile);
+  if (relativeFile.endsWith(".e2e.mjs")) {
+    try {
+      const source = readFileSync(absolutePath, "utf8");
+      if (HUB_E2E_SHARED_OK_PATTERN.test(source) && !HUB_E2E_SHARED_DISQUALIFY_PATTERN.test(source)) {
+        return "e2e-shared";
+      }
+    } catch {
+      return "runtime-isolated";
+    }
+    return "runtime-isolated";
+  }
   if (!relativeFile.endsWith(".test.mjs")) return "runtime-isolated";
-  const safety = scanHubTestSafety(path.join(hubDir, relativeFile));
-  if (safety.heavy) return "runtime-isolated";
+  const safety = scanHubTestSafety(absolutePath);
+  if (safety.workerdOrProc) return "runtime-isolated";
+  if (safety.pg) return safety.ownUnsafe ? "runtime-isolated" : "pg-batch";
   return safety.pureUnsafe ? "process-batch" : "pure";
 }
 
@@ -273,6 +300,8 @@ function packBatchesByWeight(files, batchCount, fileWeight) {
 
 function buildHubPoolTasks(files, workerFloor, history) {
   const isolated = [];
+  const e2eShared = [];
+  const pgBatched = [];
   const processBatched = [];
   const pure = [];
   const knownDuration = (file, fallbackMs) => history.files[file]?.durationMs ?? fallbackMs;
@@ -280,6 +309,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
     const kind = classifyHubTestFile(file);
     if (kind === "pure") pure.push(file);
     else if (kind === "process-batch") processBatched.push(file);
+    else if (kind === "pg-batch") pgBatched.push(file);
+    else if (kind === "e2e-shared") e2eShared.push(file);
     else {
       isolated.push({
         kind: "isolated",
@@ -289,9 +320,35 @@ function buildHubPoolTasks(files, workerFloor, history) {
       });
     }
   }
+  const e2eSharedBatches = [];
+  if (e2eShared.length > 0) {
+    const batchCount = Math.max(1, Math.min(e2eShared.length, Math.ceil(e2eShared.length / 4)));
+    const bins = packBatchesByWeight(e2eShared, batchCount, (file) => knownDuration(file, 4_000));
+    bins.forEach((bin, index) => {
+      e2eSharedBatches.push({
+        kind: "e2e-shared",
+        label: `e2e-shared#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 9_000 + bin.weight,
+      });
+    });
+  }
+  const pgBatches = [];
+  if (pgBatched.length > 0) {
+    const batchCount = Math.max(1, Math.min(pgBatched.length, Math.ceil(pgBatched.length / 6)));
+    const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
+    bins.forEach((bin, index) => {
+      pgBatches.push({
+        kind: "pg-batch",
+        label: `pg-batch#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 3_000 + bin.weight,
+      });
+    });
+  }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 28))));
+    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 45))));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
@@ -304,8 +361,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const processBatches = [];
   if (processBatched.length > 0) {
-    const batchCount = Math.max(1, Math.min(processBatched.length, Math.ceil(processBatched.length / 8)));
-    const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 1_500));
+    const batchCount = Math.max(1, Math.min(processBatched.length, Math.ceil(processBatched.length / 3)));
+    const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 6_000));
     bins.forEach((bin, index) => {
       processBatches.push({
         kind: "process-batch",
@@ -315,13 +372,17 @@ function buildHubPoolTasks(files, workerFloor, history) {
       });
     });
   }
-  // Schedule every task (isolated, unit-batch, pure-batch) longest-first so no
-  // multi-file batch ever sits alone at workers=1 as a tail straggler.
-  const tasks = [...isolated, ...processBatches, ...pureBatches].sort((left, right) =>
+  // Schedule every task longest-first so no multi-file batch or slow e2e ever
+  // sits alone at workers=1 as a tail straggler.
+  const tasks = [...isolated, ...e2eSharedBatches, ...pgBatches, ...processBatches, ...pureBatches].sort((left, right) =>
     right.estimatedMs - left.estimatedMs || left.label.localeCompare(right.label));
   return {
     tasks,
     isolatedCount: isolated.length,
+    e2eSharedFileCount: e2eShared.length,
+    e2eSharedBatchCount: e2eSharedBatches.length,
+    pgBatchFileCount: pgBatched.length,
+    pgBatchCount: pgBatches.length,
     processBatchFileCount: processBatched.length,
     processBatchCount: processBatches.length,
     pureCount: pure.length,
@@ -338,17 +399,23 @@ let prebundleEnv = {};
 // Node batches without per-file bash orphan cleanup.
 async function runTask(task, batchId, currentWorkers) {
   const startedAt = process.hrtime.bigint();
-  const isIsolated = task.kind === "isolated";
-  const batchEnvironment = isIsolated ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId } : undefined;
-  const result = task.kind === "pure-batch"
+  const needsCleanup = task.kind === "isolated" || task.kind === "e2e-shared";
+  const batchEnvironment = task.kind === "e2e-shared"
+    ? { ...prebundleEnv, XMATRIX_HUB_SHARED_E2E_WORKER: "1", XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+    : task.kind === "isolated"
+      ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+      : undefined;
+  const result = task.kind === "pure-batch" || task.kind === "pg-batch"
     ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" })
-    : task.kind === "process-batch"
-      ? await telemetry.runLaneAsync(task.label, 1, task.files)
-      : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
+    : task.kind === "e2e-shared"
+      ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
+      : task.kind === "process-batch"
+        ? await telemetry.runLaneAsync(task.label, 1, task.files)
+        : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
   console.log(`[hub-tests] ${task.label}: ${outcome} in ${seconds.toFixed(1)}s (workers=${currentWorkers()})`);
-  if (isIsolated) await runBatchProcessCleanup(batchEnvironment);
+  if (needsCleanup) await runBatchProcessCleanup(batchEnvironment);
   return result;
 }
 
@@ -367,7 +434,7 @@ const scheduledFiles = telemetry.orderFiles(suiteFiles);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled

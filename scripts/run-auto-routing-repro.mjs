@@ -149,9 +149,9 @@ try {
     let primaryError = null;
     try {
       const dbSuite = postgresSuitePlan();
-      // Leave one core for PostgreSQL backends and the concurrent cross-cluster
-      // suite so lock-wait timing assertions are not starved on 4-vCPU runners.
-      const dbConcurrency = Math.max(2, (os.availableParallelism?.() || 4) - 1);
+      // Match logical cores on the dedicated `hub (packages)` runner without
+      // oversubscribing lock-wait timing assertions.
+      const dbConcurrency = Math.max(3, os.availableParallelism?.() || 4);
       // Clone a private database from workerTemplate for each file that wipes
       // tables on XMATRIX_TEST_POSTGRES_URL (and for other workspace packages'
       // PostgreSQL tests) so every suite runs concurrently without sharing state.
