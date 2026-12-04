@@ -338,7 +338,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             historyPreloadKey(accessToken, channelId), knownHead,
           );
           if (preloaded) {
-            await prefetchChannelPrivateConnectorResults(queryClient, {
+            void prefetchChannelPrivateConnectorResults(queryClient, {
               userId: authenticatedUserId, token: accessToken, channelId, messages: preloaded.messages,
               signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
             });
@@ -349,7 +349,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           ...sharedOptions,
           signal,
         });
-        await prefetchChannelPrivateConnectorResults(queryClient, {
+        void prefetchChannelPrivateConnectorResults(queryClient, {
           userId: authenticatedUserId, token: accessToken, channelId, messages: page.messages,
           signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
         });
@@ -781,7 +781,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     broadcastChannelUpsert, broadcastChannelDelete,
     broadcastOutgoingUpsert, broadcastOutgoingRemove, broadcastHistoryMessages,
     purgeProductTailCacheChannel,
-    cachedCatalogChannels, setCachedCatalogChannels,
+    cachedCatalogChannels, setCachedCatalogChannels, hydrateSpaceCatalog,
   } = useWorkspaceShellTailCache({
     user, token, queryClient, mobileListFixture, channels, channelsRef,
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
@@ -1146,6 +1146,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const preload = historyPreloadRef.current;
     return () => preload.clear();
   }, []);
+
+  useEffect(() => {
+    hydrateSpaceCatalog(resolvedSpaceId);
+  }, [hydrateSpaceCatalog, resolvedSpaceId]);
 
   useChannelHistoryWarmup({
     token,

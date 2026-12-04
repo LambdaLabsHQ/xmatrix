@@ -39,7 +39,7 @@ export const HUMAN_FOCUS_STABILITY_MS = 50;
 // full push round-trip invisibly.
 export const HUMAN_SOCKET_HISTORY_GRACE_MS = 250;
 /** How long a mouse rests on a Channel row before its history is read ahead. */
-export const CHANNEL_ROW_INTENT_DWELL_MS = 80;
+export const CHANNEL_ROW_INTENT_DWELL_MS = 35;
 export const HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS = 900;
 export const PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS = 800;
 
