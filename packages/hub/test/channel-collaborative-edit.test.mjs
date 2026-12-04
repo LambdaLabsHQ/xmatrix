@@ -4,7 +4,7 @@ import { MessageAuthorityError } from "@xmatrix/db";
 import { postgresMessageMutation, postgresProductMessage } from "../src/postgres-message-authority.ts";
 import { addedSummonTexts, selectEditNotifyInstanceIds, selectEditRestingWakePlan } from "../src/channel-messages.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
-import { WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
+import { channelMessage, WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
 import {
   decodeRelayV2MessagePayloadBundle,
   prepareRelayV2MessageRecord,
@@ -938,4 +938,46 @@ test("edit-message retries version conflicts and three-way merges concurrent edi
   );
   assert.equal(selfRewrite.editedMessage.body, corrected);
   assert.equal(selfRewrite.editedMessage.body.includes("Concurrent edit"), false);
+});
+
+test("channelMessage carries bounded previousBody on edits and selectEditNotifyInstanceIds excludes self-wake", () => {
+  const frame = channelMessage({
+    channelId: "ch-1",
+    messageId: "m-109",
+    sequence: 109,
+    sentAt: SENT_AT,
+    editedAt: "2026-12-04T08:10:00.000Z",
+    editedBy: { kind: "agent", id: "agent:antigravity", label: "antigravity:8", instanceId: "ch-1:8" },
+    from: { kind: "agent", id: "agent:antigravity", label: "antigravity:8" },
+    body: "Updated spec",
+    previousBody: "Old spec",
+  });
+  assert.equal(frame?.previousBody, "Old spec");
+
+  const unchanged = channelMessage({
+    channelId: "ch-1",
+    messageId: "m-109",
+    sequence: 109,
+    sentAt: SENT_AT,
+    editedAt: "2026-12-04T08:10:00.000Z",
+    from: { kind: "user", id: "u-1", label: "Daniel" },
+    body: "Same spec",
+    previousBody: "Same spec",
+  });
+  assert.equal(unchanged?.previousBody, undefined);
+
+  const peers = [
+    { id: "ch-1:8", agentName: "antigravity", channelInstanceId: "8", label: "antigravity:8", status: "online" },
+    { id: "ch-1:9", agentName: "codex", channelInstanceId: "9", label: "codex:9", status: "online" },
+  ];
+  const woken = selectEditNotifyInstanceIds(
+    {
+      from: { kind: "agent", instanceId: "ch-1:8" },
+      editedBy: { kind: "agent", instanceId: "ch-1:8" },
+      body: "Updated spec @all",
+    },
+    peers,
+    { previousBody: "Old spec", excludeInstanceId: "ch-1:8" },
+  );
+  assert.deepEqual(woken, ["ch-1:9"]);
 });

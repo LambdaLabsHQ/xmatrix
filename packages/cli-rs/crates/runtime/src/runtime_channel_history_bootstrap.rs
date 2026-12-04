@@ -367,9 +367,20 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
         } else {
             None
         };
+        let editor_suffix = if label == Some("edited") {
+            message
+                .edited_by
+                .as_ref()
+                .map(|editor| editor.label.trim())
+                .filter(|name| !name.is_empty())
+                .map(|name| format!(" by {name}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         match (label, message.entity_version) {
-            (Some(kind), Some(version)) => format!(" [{kind} v{version}]"),
-            (Some(kind), None) => format!(" [{kind}]"),
+            (Some(kind), Some(version)) => format!(" [{kind} v{version}{editor_suffix}]"),
+            (Some(kind), None) => format!(" [{kind}{editor_suffix}]"),
             (None, _) => String::new(),
         }
     } else {
@@ -386,6 +397,16 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
     if message.deleted_at.is_some() {
         entry.push_str("  (deleted)\n");
         return entry;
+    }
+    if let Some(prev) = message.previous_body.as_deref()
+        && let Some(diff) = format_compact_edit_diff(prev, &message.body)
+    {
+        entry.push_str("  [diff]\n");
+        for line in diff.lines() {
+            entry.push_str("  ");
+            entry.push_str(line);
+            entry.push('\n');
+        }
     }
     for line in message.body.lines() {
         entry.push_str("  ");
@@ -487,6 +508,56 @@ pub(crate) fn render_channel_context_block_with_evictions(
 }
 
 const CONTEXT_ENTRY_MAX_CHARS: usize = 600;
+
+/// Builds a bounded, readable line-level diff between `previous` and `current`
+/// for in-place block edits (identical for Human and peer Agent edits).
+pub(crate) fn format_compact_edit_diff(previous: &str, current: &str) -> Option<String> {
+    if previous == current {
+        return None;
+    }
+    const MAX_DIFF_LINES: usize = 24;
+    const MAX_DIFF_CHARS: usize = 1_600;
+    let prev_lines: Vec<&str> = previous.lines().collect();
+    let curr_lines: Vec<&str> = current.lines().collect();
+    let mut prefix = 0;
+    while prefix < prev_lines.len()
+        && prefix < curr_lines.len()
+        && prev_lines[prefix] == curr_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix + prefix < prev_lines.len()
+        && suffix + prefix < curr_lines.len()
+        && prev_lines[prev_lines.len() - 1 - suffix] == curr_lines[curr_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let removed = &prev_lines[prefix..prev_lines.len() - suffix];
+    let added = &curr_lines[prefix..curr_lines.len() - suffix];
+    if removed.is_empty() && added.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut chars = 0usize;
+    let mut omitted = 0usize;
+    for (sign, slice) in [('-', removed), ('+', added)] {
+        for line in slice {
+            let formatted = format!("{sign} {line}");
+            let line_chars = formatted.chars().count() + 1;
+            if out.len() >= MAX_DIFF_LINES || chars + line_chars > MAX_DIFF_CHARS {
+                omitted += 1;
+                continue;
+            }
+            chars += line_chars;
+            out.push(formatted);
+        }
+    }
+    if omitted > 0 {
+        out.push(format!("... ({omitted} more changed line(s))"));
+    }
+    Some(out.join("\n"))
+}
 
 #[cfg(test)]
 mod tests {
@@ -822,5 +893,31 @@ mod tests {
         assert_eq!(resolved[0].id, "att-shot");
         assert_eq!(resolved[0].channel_id.as_deref(), Some("channel-1"));
         assert_eq!(resolved[0].message_id.as_deref(), Some("m-launch"));
+    }
+
+    #[test]
+    fn format_compact_edit_diff_and_context_render_include_editor_and_delta_equally() {
+        assert_eq!(format_compact_edit_diff("same", "same"), None);
+        let diff = format_compact_edit_diff("line1\nold line\nline3", "line1\nnew line\nline3")
+            .expect("compact diff");
+        assert_eq!(diff, "- old line\n+ new line");
+
+        let mut edited = message("m-doc", 109, "antigravity:8", "line1\nnew line\nline3");
+        edited.entity_version = Some(6);
+        edited.edited_at = Some("2026-12-04T08:06:31.000Z".into());
+        edited.edited_by = Some(serde_json::from_value(serde_json::json!({
+            "kind": "agent",
+            "userId": "u-1",
+            "email": "",
+            "agentId": "agent:codex",
+            "label": "codex:2"
+        })).unwrap());
+        edited.previous_body = Some("line1\nold line\nline3".into());
+        let rendered = render_channel_context_block("channel-1", &[edited], None)
+            .expect("edited context");
+        assert!(rendered.contains("[edited v6 by codex:2]:"), "{rendered}");
+        assert!(rendered.contains("[diff]"), "{rendered}");
+        assert!(rendered.contains("- old line"), "{rendered}");
+        assert!(rendered.contains("+ new line"), "{rendered}");
     }
 }
