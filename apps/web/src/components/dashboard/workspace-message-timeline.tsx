@@ -103,6 +103,7 @@ import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
+  buildInlineBlockCommitInput,
   DocumentComposeContext,
   DocumentJumpToTail,
   GoalCommandReceiptBar,
@@ -807,14 +808,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       meta.reason === "pause" || meta.reason === "keepup",
       closeLiveInsert,
       ({ clientMessageId, silentPending }) => (
-        composeContext?.commitInlineBlock?.({
-          body,
-          ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
-          selections: meta.selections,
-          attachments: meta.attachments,
-          ...(clientMessageId ? { clientMessageId } : {}),
-          ...(silentPending ? { silentPending: true } : {}),
-        }) ?? Promise.resolve(null)
+        composeContext?.commitInlineBlock?.(
+          buildInlineBlockCommitInput(body, meta, {
+            ...(insert.placement === "under" ? { underMessageId: anchorId } : { afterMessageId: anchorId }),
+            ...(clientMessageId ? { clientMessageId } : {}),
+            ...(silentPending ? { silentPending: true } : {}),
+          }),
+        ) ?? Promise.resolve(null)
       ),
     )
   ));

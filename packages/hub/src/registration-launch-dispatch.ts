@@ -824,9 +824,25 @@ interface MessageLaunch {
   commandId: string; forceMention?: string; allowedSummonTexts?: readonly string[];
 }
 
+export interface ResolvedBirthplaceLaunchConditions {
+  readonly selectionIndex: number;
+  readonly agent: string;
+  readonly machine?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly repo?: string;
+  readonly pwd?: string;
+}
+
+export interface PreparedMessageLaunch {
+  readonly launchId: string;
+  readonly resolvedConditions?: ResolvedBirthplaceLaunchConditions;
+}
+
 interface MessageLaunchResult {
   selectionCount?: number; shardId?: string;
-  prepared?: Array<{ launchId: string }>; rejected?: MessageLaunchRejection[];
+  prepared?: PreparedMessageLaunch[];
+  rejected?: MessageLaunchRejection[];
 }
 
 /** A summon the dispatch refused, and what it names: a program too old, offline machines,
@@ -881,7 +897,7 @@ export async function dispatchRegistrationLaunchesAfterMessage(input: {
   allowedSummonTexts?: readonly string[];
   scheduleBackground?: (task: Promise<unknown>) => void;
 }, dependencies: MessageLaunchDependencies = {},
-): Promise<{ selectionCount: number; prepared: Array<{ launchId: string }>; rejected?: MessageLaunchRejection[] }> {
+): Promise<{ selectionCount: number; prepared: PreparedMessageLaunch[]; rejected?: MessageLaunchRejection[] }> {
   const { sourceRevision, ...launchInput } = input;
   const commandKey = sourceRevision !== undefined && sourceRevision > 1
     ? `${input.messageId}:v${sourceRevision}` : input.messageId;

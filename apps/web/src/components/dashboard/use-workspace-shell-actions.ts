@@ -53,6 +53,7 @@ import {
 } from "react";
 import { withBusyInstance } from "./agent-work-view";
 import { sentPictures } from "./inline-attachments";
+import { seedChannelAttachmentMedia } from "./message-attachment-media-store";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 
 import {
@@ -2747,6 +2748,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       sentAt,
       attachments,
     });
+    if (attachments.length > 0 && s.user?.id) {
+      seedChannelAttachmentMedia(
+        { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
+        attachments,
+      );
+    }
     if (isExtensionCompanion() && attachments.length === 0 && !uploads?.length && !pendingLaunch) {
       const pendingCreate = pendingEmbedChannelCreateRef.current.get(channelId);
       announceEmbedOutboxRegister({
@@ -2861,6 +2868,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           sentAt,
           attachments,
         });
+        if (attachments.length > 0 && s.user?.id) {
+          seedChannelAttachmentMedia(
+            { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
+            attachments,
+            payload.message.attachments,
+          );
+        }
         mergeAndRememberChannelHistory(channelId, [payload.message]);
         markChannelReadToSequence(channelId, payload.message.sequence);
         // Advance the live watermark on the channel row without relying on the
@@ -3156,11 +3170,19 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         const invocationSelections = normalized.selections.length && channel
           ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, channel.spaceId)
           : undefined;
-        return updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
+        const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
           notifyAgents: options?.notifyAgents,
           ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
           ...(invocationSelections ? { invocationSelections } : {}),
         });
+        if (newAttachments.length > 0 && s.user?.id) {
+          seedChannelAttachmentMedia(
+            { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
+            newAttachments,
+            updated.attachments,
+          );
+        }
+        return updated;
       },
     );
   }
