@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import {
@@ -58,6 +59,7 @@ async function withStartFailureScenario(agentName, run) {
   }
 }
 
+describe("agent start failure notice", { concurrency: 3 }, () => {
 test("authenticated checkout evidence reaches invocation details and continuity notices deduplicate", () =>
   withStartFailureScenario("codex-baseline", async ({ worker, scenario }) => {
     const { auth, channelId, daemon } = scenario;
@@ -310,3 +312,4 @@ test("an Agent that connected is not failed because its daemon never reported th
     assert.deepEqual(history.messages.flatMap(message => message.commandResult?.notes ?? [])
       .filter(note => note.runId === command.runId), [], "nothing is said about a start that happened");
   }));
+});

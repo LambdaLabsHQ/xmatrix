@@ -35,7 +35,7 @@ export async function pageScene(name, body) {
       for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
         const value = await read();
         if (value) return value;
-        await new Promise(resolve => setTimeout(resolve, 200));
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
       throw new Error(`timed out waiting for ${what}`);
     };

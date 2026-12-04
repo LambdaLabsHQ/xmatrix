@@ -213,14 +213,9 @@ function runBatchProcessCleanup(batchEnvironment) {
 // servers/global mutation) share one tsx worker process per batch via
 // `isolation: "none"`, eliminating ~280 redundant Node+tsx+bash cold starts
 // while preserving strict process isolation for every runtime/e2e/stateful file.
-const HUB_PURE_BATCH_UNSAFE_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|postgres|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|createServer|WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval|unstable_/u;
+const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']pg["']|from\s+["']node:child_process["']|from\s+["']node:http["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|startPgHubWorker|startHubWorker|createServer|postgres-test|test-postgres|withPostgres|createPostgresTest|openTestDatabase|db-harness|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|fixture\.mjs|\/support\//u;
 
-// Runtime/process-heavy files that may spawn Workerd, Postgres, HTTP servers,
-// or child processes keep dedicated one-file-per-task isolation plus orphan
-// cleanup. Non-heavy unit files that mutate process/global mocks still get full
-// OS process isolation (`isolation: "process"`) via Node's native test runner
-// batches without per-file bash orphan-cleanup overhead.
-const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|postgres|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|createServer|unstable_/u;
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']pg["']|from\s+["']node:child_process["']|from\s+["']node:http["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|startPgHubWorker|startHubWorker|createServer|postgres-test|test-postgres|withPostgres|createPostgresTest|openTestDatabase|db-harness|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|fixture\.mjs|\/support\/|WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval/u;
 
 function classifyHubTestFile(relativeFile) {
   if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";

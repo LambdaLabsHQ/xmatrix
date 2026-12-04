@@ -145,12 +145,15 @@ export function watchPostgresLockWait(queryName: string, backendPid: number | un
 /** A single read has no stable backend PID through transaction pooling. Match only
  * this attempt's ephemeral SQL prefix; never retain that prefix in the evidence. */
 export function watchPostgresReadWait(queryName: string, text: string,
-  options: { connectionString: string; clientFactory: (config: ClientConfig) => DiagnosticClient },
+  options: { connectionString: string; statementTimeoutMs?: number; clientFactory: (config: ClientConfig) => DiagnosticClient },
 ): { text: string; finish: () => Promise<PostgresLockWait | undefined> } | undefined {
   if (!["space_placement_resolve_v1", "auth_jwks_read_v1", "transfer_list_v2", "space_get_v5"].includes(queryName) &&
       !queryName.startsWith("channel_catalog_")) return;
   const prefix = `/* xmatrix-read-${crypto.randomUUID()} */`;
-  return { text: `${prefix} ${text}`, finish: watch(prefix, 500, options) };
+  const delayMs = options.statementTimeoutMs !== undefined
+    ? Math.min(500, Math.max(50, Math.floor(options.statementTimeoutMs / 2)))
+    : 500;
+  return { text: `${prefix} ${text}`, finish: watch(prefix, delayMs, options) };
 }
 
 function watch(selector: number | string, delayMs: number,

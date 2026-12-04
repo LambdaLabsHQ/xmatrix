@@ -9,6 +9,7 @@ const pureContractFiles = Object.freeze([
   "scripts/beta-ui-walkthrough.test.mjs",
   "scripts/check-css-duplicate-rules.test.mjs",
   "scripts/check-lifecycle-ratchet.test.mjs",
+  "scripts/check-problem-surface.test.mjs",
   "scripts/check-unused-imports.test.mjs",
   "scripts/ci-android-toolchain.test.mjs",
   "scripts/ci-areas.test.mjs",
@@ -99,7 +100,7 @@ export function nodeTestConcurrencies(available = os.availableParallelism?.() ||
     // These files create their own subprocesses. Four file workers keep the
     // aggregate process and descriptor count bounded while the pure lane uses
     // every available core independently.
-    childProcess: Math.max(1, Math.min(4, Math.floor(parallelism / 2))),
+    childProcess: Math.max(1, Math.min(4, parallelism)),
   };
 }
 
