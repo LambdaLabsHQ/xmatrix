@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { HUB_TEST_ADAPTIVE_SETTLE_MS } from "./hub-test-resources.mjs";
 import { runAdaptivePool } from "./hub-test-pool.mjs";
 
 const files = (count) => Array.from({ length: count }, (_, index) => `test/f${index}.test.mjs`);
@@ -53,8 +52,8 @@ test("the pool widens above its floor only while CPUs are idle, never past its c
   await runAdaptivePool(files(12), { ...busy.options, floor: 2, max: 6 });
   assert.equal(busy.state.peak, 2, "a busy host keeps the suite at its floor");
 
-  const idle = harness({ taskMs: HUB_TEST_ADAPTIVE_SETTLE_MS * 3, idleCpus: 32 });
-  await runAdaptivePool(files(8), { ...idle.options, floor: 2, max: 4 });
+  const idle = harness({ taskMs: 60, idleCpus: 32 });
+  await runAdaptivePool(files(8), { ...idle.options, floor: 2, max: 4, settleMs: 15 });
   assert.equal(idle.state.peak, 4, "an idle host lets it grow to the ceiling and no further");
 });
 

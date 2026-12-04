@@ -36,6 +36,7 @@ export function runAdaptivePool(files, {
   newBatchId = randomUUID,
   now = Date.now,
   tickMs = 500,
+  settleMs,
   stallMs = HUB_TEST_SLOT_STALL_MS,
   describeSlots = () => "",
   log = console.log,
@@ -132,7 +133,9 @@ export function runAdaptivePool(files, {
       }
       fill();
       if (queue.length > 0 && running >= floor && running < max && shouldStartAnotherHubFile({
-        running, floor, max, idleCpus, msSinceLastStart: now() - lastStart, ...samplePressure(),
+        running, floor, max, idleCpus, msSinceLastStart: now() - lastStart,
+        ...(settleMs === undefined ? {} : { settleMs }),
+        ...samplePressure(),
       })) tryStart();
     }, tickMs);
     sampleIdleCpus();

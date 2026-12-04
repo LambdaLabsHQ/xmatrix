@@ -1,3 +1,4 @@
+import { after } from "node:test";
 import { xmatrixRepositoryInstallation, startGitHubUserWorker } from "./support/github-user-worker.mjs";
 import {
   assert,
@@ -12,24 +13,52 @@ import {
 } from "./agent-mention-spawn.fixture.mjs";
 import {
   channelSpaceId, connectDaemon, createClosedChannel, createWorkspace, isSpawnOf, postAutoLaunch, registerTestAgent,
-  sendSpawnResult, sendStopResult, startMockUserHubWorker, testMachine,
+  sendSpawnResult, sendStopResult, testMachine,
 } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import {
   grantRegistrationRepository,
 } from "./registration-launch.fixture.mjs";
 
-test("owner delete makes an Agent Instance permanently unavailable to reborn", async () => {
-  const userId = `daemon-reborn-fence-e2e-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-reborn-fence-e2e@example.com", name: "Daemon Reborn Fence E2E" });
-  let daemon;
-  let foreignDaemon;
-  let firstAgent;
+const SHARED_INSTALLATION_ID = "starting-delete-installation";
+let sharedGitHubServer = null;
+const sharedOwnerDeleteWorker = createFileScopedHubWorker({}, async () => {
+  sharedGitHubServer = await xmatrixRepositoryInstallation(SHARED_INSTALLATION_ID);
+  return startGitHubUserWorker(
+    {
+      id: `daemon-owner-delete-${randomUUID()}`,
+      email: "daemon-owner-delete@example.com",
+      name: "Daemon Owner Delete E2E",
+    },
+    sharedGitHubServer.url,
+  );
+});
+
+after(async () => {
+  const server = sharedGitHubServer;
+  sharedGitHubServer = null;
+  if (server) await server.close();
+});
+
+async function withSharedOwnerDeleteDaemon(machineSlug, channelPrefix, body) {
+  const worker = await sharedOwnerDeleteWorker.get();
+  const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
+  const { hostId, machineId } = testMachine(machineSlug);
+  const channelId = (await createClosedChannel(worker, `${channelPrefix}-${randomUUID()}`)).id;
+  const daemon = await connectDaemon(worker, { machineId, hostId });
   try {
-    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
-    const { hostId, machineId } = testMachine("workstation-fence");
-    const channelId = (await createClosedChannel(worker, `reborn-fence-${randomUUID()}`)).id;
-    daemon = await connectDaemon(worker, { machineId, hostId });
-    const canonicalCwd = `/tmp/xmatrix-reborn-fence-${randomUUID()}`;
+    return await body({ worker, auth, hostId, machineId, channelId, daemon });
+  } finally {
+    daemon.ws.close();
+  }
+}
+
+test("owner delete makes an Agent Instance permanently unavailable to reborn", async () => {
+  await withSharedOwnerDeleteDaemon("workstation-fence", "reborn-fence", async ({ worker, auth, hostId, machineId, channelId, daemon }) => {
+    let foreignDaemon;
+    let firstAgent;
+    try {
+      const canonicalCwd = `/tmp/xmatrix-reborn-fence-${randomUUID()}`;
     await createWorkspace(worker, { machineId, hostId, canonicalCwd, displayName: "reborn-fence-workspace" });
 
     const registration = await registerTestAgent(worker, { token: MOCK_TOKEN,
@@ -135,25 +164,16 @@ test("owner delete makes an Agent Instance permanently unavailable to reborn", a
     assert.equal(deletedReborn.status, 200);
     await sleep(500);
     assert.equal(sawDeletedSpawn, false, "deleted Agent Instance must remain unrecoverable by reborn");
-  } finally {
-    if (firstAgent) firstAgent.ws.close();
-    if (foreignDaemon) foreignDaemon.ws.close();
-    if (daemon) daemon.ws.close();
-    await worker.stop();
-  }
+    } finally {
+      if (firstAgent) firstAgent.ws.close();
+      if (foreignDaemon) foreignDaemon.ws.close();
+    }
+  });
 });
 
 test("owner delete fences an in-flight remote-repo spawn before abandoning its pooled slot", async () => {
-  const userId = `daemon-starting-delete-e2e-${randomUUID()}`;
-  const installationId = "starting-delete-installation";
-  const github = await xmatrixRepositoryInstallation(installationId);
-  const worker = await startGitHubUserWorker({ id: userId, email: "daemon-starting-delete-e2e@example.com", name: "Daemon Starting Delete E2E" }, github.url);
-  let daemon;
-  try {
-    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
-    const { hostId, machineId } = testMachine("starting-delete");
-    const channelId = (await createClosedChannel(worker, `starting-delete-${randomUUID()}`)).id;
-    daemon = await connectDaemon(worker, { machineId, hostId });
+  await withSharedOwnerDeleteDaemon("starting-delete", "starting-delete", async ({ worker, auth, machineId, channelId, daemon }) => {
+    const installationId = SHARED_INSTALLATION_ID;
 
     const registration = await registerTestAgent(worker, { token: MOCK_TOKEN,
       spaceId: await channelSpaceId(channelId), machineId, displayName: "codex-starting-delete" });
@@ -256,22 +276,11 @@ test("owner delete fences an in-flight remote-repo spawn before abandoning its p
       repoKeyId: failedAbandon.repoKeyId, slotId: failedAbandon.slotId, ok: true });
     const failedDeleted = await failedDeletePromise;
     assert.equal(failedDeleted.status, 200, await failedDeleted.text());
-  } finally {
-    if (daemon) daemon.ws.close();
-    await worker.stop();
-    await github.close();
-  }
+  });
 });
 
 test("a failed daemon stop result answers on its command that the process may still run", async () => {
-  const userId = `daemon-stop-failed-e2e-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-stop-failed-e2e@example.com", name: "Daemon Stop Failed E2E" });
-  let daemon;
-  try {
-    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
-    const { hostId, machineId } = testMachine("workstation-stop-failed");
-    const channelId = (await createClosedChannel(worker, `stop-failed-${randomUUID()}`)).id;
-    daemon = await connectDaemon(worker, { machineId, hostId });
+  await withSharedOwnerDeleteDaemon("workstation-stop-failed", "stop-failed", async ({ worker, auth, hostId, machineId, channelId, daemon }) => {
     const canonicalCwd = `/tmp/xmatrix-stop-failed-${randomUUID()}`;
     await createWorkspace(worker, { machineId, hostId, canonicalCwd, displayName: "stop-failed-workspace" });
 
@@ -330,8 +339,5 @@ test("a failed daemon stop result answers on its command that the process may st
     assert.equal(stopFailed(stopMessage).length, 1, "late duplicate stop results must not duplicate the result");
     assert.equal((history.messages || []).filter((message) => typeof message.body === "string" &&
       message.body.startsWith("Couldn't stop @codex-stop-failed on ")).length, 0, "no notice message is posted");
-  } finally {
-    if (daemon) daemon.ws.close();
-    await worker.stop();
-  }
+  });
 });

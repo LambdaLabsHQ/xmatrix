@@ -567,3 +567,26 @@ test "device_and_page_policy: device login, setup intent, page publish, and work
   assert_eq(@core.workspace_launch_target_allowed(true), false)
   assert_eq(@core.workspace_launch_target_allowed(false), true)
 }
+
+///|
+test "page_and_github_policy: page section edit and embedded github file read gates" {
+  // Page section edit gate:
+  // - empty sectionId (whole-page/intro) never requires a heading line, only requires section_found
+  assert_eq(@core.page_section_edit_gate(false, false, true), 0)
+  assert_eq(@core.page_section_edit_gate(false, false, false), 2)
+  assert_eq(@core.page_section_edit_gate(false, true, true), 0)
+  // - named sectionId requires heading line (1 = 400) before checking existence (2 = 404)
+  assert_eq(@core.page_section_edit_gate(true, false, true), 1)
+  assert_eq(@core.page_section_edit_gate(true, false, false), 1)
+  assert_eq(@core.page_section_edit_gate(true, true, false), 2)
+  assert_eq(@core.page_section_edit_gate(true, true, true), 0)
+
+  // Embedded GitHub file read gate:
+  // 1 = invalid_ref (400), 2 = not_referenced (404), 3 = connection_required (409), 0 = allow
+  assert_eq(@core.page_github_file_read_gate(false, false, false), 1)
+  assert_eq(@core.page_github_file_read_gate(false, true, true), 1)
+  assert_eq(@core.page_github_file_read_gate(true, false, true), 2)
+  assert_eq(@core.page_github_file_read_gate(true, false, false), 2)
+  assert_eq(@core.page_github_file_read_gate(true, true, false), 3)
+  assert_eq(@core.page_github_file_read_gate(true, true, true), 0)
+}

@@ -1,5 +1,6 @@
 import {
   connectTestRuntime,
+  createFileScopedHubWorker,
   prepareTestAgentRun,
 } from "./e2e-utils.mjs";
 import {
@@ -16,28 +17,43 @@ import {
   acceptSpaceInvite, createSpace, inviteToSpace, daemonIdentity, startPgHubWorker,
 } from "./agent-launch-postgres.fixture.mjs";
 
-test("a non-owner channel member's /kill all stops every live instance in that channel", async () => {
-  const unique = randomUUID();
-  const ownerToken = `kill-all-owner-${unique}`;
-  const memberToken = `kill-all-member-${unique}`;
-  const ownerUserId = `kill-all-owner-user-${unique}`;
-  const memberUserId = `kill-all-member-user-${unique}`;
-  const worker = await startPgHubWorker({
+const KILL_ALL_UNIQUE = randomUUID();
+const KILL_ALL_OWNER_TOKEN = `kill-all-owner-${KILL_ALL_UNIQUE}`;
+const KILL_ALL_MEMBER_TOKEN = `kill-all-member-${KILL_ALL_UNIQUE}`;
+const KILL_ALL_OWNER_USER_ID = `kill-all-owner-user-${KILL_ALL_UNIQUE}`;
+const KILL_ALL_MEMBER_USER_ID = `kill-all-member-user-${KILL_ALL_UNIQUE}`;
+const LEAVE_UNIQUE = randomUUID();
+const LEAVE_OWNER_TOKEN = `leave-owner-${LEAVE_UNIQUE}`;
+const LEAVE_OWNER_USER_ID = `leave-owner-user-${LEAVE_UNIQUE}`;
+
+const sharedInterventionWorker = createFileScopedHubWorker({}, () =>
+  startPgHubWorker({
     vars: {
       XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
-        [ownerToken]: {
-          id: ownerUserId,
-          email: `${ownerUserId}@example.com`,
+        [KILL_ALL_OWNER_TOKEN]: {
+          id: KILL_ALL_OWNER_USER_ID,
+          email: `${KILL_ALL_OWNER_USER_ID}@example.com`,
           name: "Kill All Owner",
         },
-        [memberToken]: {
-          id: memberUserId,
-          email: `${memberUserId}@example.com`,
+        [KILL_ALL_MEMBER_TOKEN]: {
+          id: KILL_ALL_MEMBER_USER_ID,
+          email: `${KILL_ALL_MEMBER_USER_ID}@example.com`,
           name: "Kill All Member",
+        },
+        [LEAVE_OWNER_TOKEN]: {
+          id: LEAVE_OWNER_USER_ID,
+          email: `${LEAVE_OWNER_USER_ID}@example.com`,
+          name: "Leave Owner",
         },
       }),
     },
-  });
+  }));
+
+test("a non-owner channel member's /kill all stops every live instance in that channel", async () => {
+  const unique = KILL_ALL_UNIQUE;
+  const ownerToken = KILL_ALL_OWNER_TOKEN;
+  const memberToken = KILL_ALL_MEMBER_TOKEN;
+  const worker = await sharedInterventionWorker.get();
   let ownerDaemon;
   let memberDaemon;
   let ownerAgent;
@@ -175,21 +191,13 @@ test("a non-owner channel member's /kill all stops every live instance in that c
     memberAgent?.ws.close();
     ownerDaemon?.ws.close();
     memberDaemon?.ws.close();
-    await worker.stop();
   }
 });
 
 test("an Agent run leaving its own channel stops that run", async () => {
-  const unique = randomUUID();
-  const ownerToken = `leave-owner-${unique}`;
-  const ownerUserId = `leave-owner-user-${unique}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
-        [ownerToken]: { id: ownerUserId, email: `${ownerUserId}@example.com`, name: "Leave Owner" },
-      }),
-    },
-  });
+  const unique = LEAVE_UNIQUE;
+  const ownerToken = LEAVE_OWNER_TOKEN;
+  const worker = await sharedInterventionWorker.get();
   let daemon;
   let agent;
   try {
@@ -244,6 +252,5 @@ test("an Agent run leaving its own channel stops that run", async () => {
   } finally {
     agent?.ws.close();
     daemon?.ws.close();
-    await worker.stop();
   }
 });
