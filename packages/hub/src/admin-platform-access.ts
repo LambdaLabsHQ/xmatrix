@@ -21,6 +21,7 @@
  * not its owner's operator authority.
  */
 
+import { platformAdminAccessAllowed } from "@xmatrix/core-mbt";
 import type { AuthUser } from "./auth";
 import { boundedDeploymentSpaceId, resolveDeploymentSpaceMembership } from "./deployment-space-access";
 import type { Env } from "./types";
@@ -57,11 +58,13 @@ export function isPlatformAdminEmail(
   user: Pick<AuthUser, "email"> & { agentRun?: unknown },
   env: Pick<Env, "PLATFORM_ADMIN_EMAILS">,
 ): boolean {
-  // A delegated agent-run token never inherits operator authority.
-  if (user.agentRun) return false;
   const email = normalizeAdminEmail(user.email);
-  if (!email) return false;
-  return platformAdminEmails(env).includes(email);
+  return platformAdminAccessAllowed({
+    isAgentRun: Boolean(user.agentRun),
+    emailInAllowlist: Boolean(email) && platformAdminEmails(env).includes(email),
+    hasPinnedSpace: false,
+    isPinnedSpaceMember: false,
+  });
 }
 
 /**
@@ -74,9 +77,23 @@ export async function resolvePlatformAdmin(
   env: Pick<Env, "PLATFORM_ADMIN_EMAILS" | "PLATFORM_ADMIN_SPACE_ID">,
   isAdminSpaceMember: (spaceId: string, userId: string) => Promise<boolean>,
 ): Promise<boolean> {
-  if (user.agentRun) return false;
-  if (isPlatformAdminEmail(user, env)) return true;
-  return resolveDeploymentSpaceMembership(user, platformAdminSpaceId(env), isAdminSpaceMember);
+  const isAgentRun = Boolean(user.agentRun);
+  const emailInAllowlist = isPlatformAdminEmail(user, env);
+  if (platformAdminAccessAllowed({ isAgentRun, emailInAllowlist, hasPinnedSpace: false, isPinnedSpaceMember: false })) {
+    return true;
+  }
+  if (isAgentRun) return false;
+  const pinnedSpaceId = platformAdminSpaceId(env);
+  const hasPinnedSpace = pinnedSpaceId.length > 0;
+  const isPinnedSpaceMember = hasPinnedSpace
+    ? await resolveDeploymentSpaceMembership(user, pinnedSpaceId, isAdminSpaceMember)
+    : false;
+  return platformAdminAccessAllowed({
+    isAgentRun,
+    emailInAllowlist,
+    hasPinnedSpace,
+    isPinnedSpaceMember,
+  });
 }
 
 function normalizeAdminEmail(value: unknown): string {

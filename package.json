@@ -11,7 +11,7 @@
     "build": "turbo build",
     "ci": "node scripts/ci.mjs",
     "check": "pnpm check:reachability && pnpm check:unused-imports && pnpm check:css-duplicate-rules && pnpm check:duplicates && pnpm check:line-limit && pnpm check:lifecycle && pnpm check:problem-surface",
-    "check:reachability": "knip --reporter compact && knip --production --include exports --reporter compact",
+    "check:reachability": "node scripts/check-reachability.mjs",
     "check:css-duplicate-rules": "node scripts/check-css-duplicate-rules.mjs",
     "check:duplicates": "node scripts/check-duplicates.mjs",
     "e2e:hub-network": "node scripts/hub-network-e2e/run-reconnect-catchup.mjs",
