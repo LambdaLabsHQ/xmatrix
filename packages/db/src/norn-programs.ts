@@ -510,7 +510,10 @@ export class PostgresNornProgramRepository {
       authorityUserId: String(row.authority_user_id), runId: typeof row.run_id === "string" ? row.run_id : null,
       mention: typeof row.mention === "string" ? row.mention : null,
       /** For a request a connected app held: its holder and its reference, so the host lets go of what it kept for it. */
-      holder: typeof row.holder === "string" ? row.holder : null, requestRef: typeof row.request_ref === "string" ? row.request_ref : null });
+      holder: typeof row.holder === "string" ? row.holder : null, requestRef: typeof row.request_ref === "string" ? row.request_ref : null,
+      deliveryMessageId: typeof row.delivery_message_id === "string" ? row.delivery_message_id : null,
+      source: typeof row.source === "string" ? row.source : null,
+      reply: row.reply_json as unknown });
     return this.transaction(input.requestId, "channel-work", async tx => {
       const values = [input.channelId];
       const passes = await tx.query<QueryResultRow>({ name: "norn_channel_passes_v3", text: `SELECT p.program_id,p.channel_id,
@@ -586,8 +589,9 @@ export class PostgresNornProgramRepository {
                 AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
                 AND registration.harness=binding.harness
             WHERE instance.instance_id=${instance} LIMIT 1) started ON TRUE`;
-      const releases = await tx.query<QueryResultRow>({ name: "norn_channel_releases_v5", text: `SELECT r.program_id,r.request_id,
-          r.holder,r.request_ref,p.authority_user_id,started.run_id,started.mention
+      const releases = await tx.query<QueryResultRow>({ name: "norn_channel_releases_v6", text: `SELECT r.program_id,r.request_id,
+          r.holder,r.request_ref,r.delivery_message_id,p.authority_user_id,p.source,
+          p.ledger_json->'requests'->r.request_id->'reply' AS reply_json,started.run_id,started.mention
         FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
           ${started(requestInstance("r"))}
         WHERE r.channel_id=$1 AND ${NORN_REQUEST_UNRELEASED_SQL} ORDER BY r.settled_at,r.request_id LIMIT 200`, values, maxRows: 200 });
@@ -823,8 +827,8 @@ export class PostgresNornProgramRepository {
    */
   async heldRequest(input: { requestId: string; channelId: string; requestRef: string; runId: string; instanceId: string }) {
     return this.transaction(input.requestId, "held-request", async tx => {
-      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_held_v4", text: `SELECT r.program_id,r.request_id,r.epoch,
-          r.holder,r.settled_at,p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id,
+      const [row] = await tx.query<QueryResultRow>({ name: "norn_request_held_v5", text: `SELECT r.program_id,r.request_id,r.epoch,
+          r.holder,r.delivery_message_id,r.settled_at,p.source,p.channel_id AS program_channel_id,p.page_id,p.page_name,p.authority_user_id,
           (r.instance_id=$5 OR EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$4
               AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id)
             OR EXISTS (SELECT 1 FROM data.agent_message_executions execution WHERE execution.run_id=$4
@@ -839,6 +843,7 @@ export class PostgresNornProgramRepository {
       if (row.held !== true) throw new ControlError("norn_request_not_held", 403, "This request is not yours to answer");
       if (row.settled_at !== null) throw new ControlError("norn_request_ended", 409, "The request has already ended");
       return { programId: String(row.program_id), requestId: String(row.request_id), epoch: Number(row.epoch), holder: String(row.holder),
+        deliveryMessageId: String(row.delivery_message_id), source: String(row.source),
         startedFor: row.started_for === true, ...programBranchMeta(row) };
     });
   }

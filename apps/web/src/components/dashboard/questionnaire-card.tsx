@@ -20,6 +20,7 @@ type QuestionnaireOption = {
   id: string;
   label: string;
   description?: string;
+  preview?: string;
 };
 
 type QuestionnaireQuestion = {
@@ -81,6 +82,7 @@ export function questionnaireMetadata(metadata: Record<string, unknown> | undefi
           id: trimmed(optionRecord.id) || `o${optionIndex + 1}`,
           label: optionLabel,
           description: trimmed(optionRecord.description) || undefined,
+          preview: trimmed(optionRecord.preview) || undefined,
         }];
       }
     );
@@ -220,6 +222,25 @@ export function QuestionnaireMessage({
         status={answers ? { tone: "settled", label: "Answered" } : withdrawn ? { tone: "settled", label: "Withdrawn" } : null}
       >
         <div className={lone ? undefined : "mt-2 space-y-3"}>
+          {!lone && !answers && !withdrawn && (
+            <div className="flex flex-wrap items-center gap-1.5" aria-label="Questions progress">
+              {questionnaire.questions.map((question, index) => {
+                const done = answerFor(question).length > 0;
+                return (
+                  <span
+                    key={question.id}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold",
+                      done ? "bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-foreground/15 text-foreground" : "bg-foreground/[0.07] text-muted-foreground",
+                    )}
+                  >
+                    {done ? <Check className="size-3" aria-hidden="true" /> : null}
+                    {question.header ?? `Q${index + 1}`}
+                  </span>
+                );
+              })}
+            </div>
+          )}
           {questionnaire.questions.map((question) => (
             <QuestionLines
               key={question.id}
@@ -307,6 +328,11 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
                   <span className={cn("block truncate", chosen ? "font-black" : "font-semibold")}>{option.label}</span>
                   {option.description ? (
                     <span className="block truncate text-xs text-muted-foreground">{option.description}</span>
+                  ) : null}
+                  {option.preview ? (
+                    <pre className="mt-1.5 overflow-x-auto rounded-md bg-foreground/[0.04] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/90 ring-1 ring-inset ring-foreground/10">
+                      {option.preview}
+                    </pre>
                   ) : null}
                 </span>
                 {chosen ? <Check className="size-3.5 shrink-0" strokeWidth={2.5} aria-hidden="true" /> : null}

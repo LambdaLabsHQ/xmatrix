@@ -1,5 +1,9 @@
-import { APP_CONNECTOR_PROVIDER_MANIFESTS, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS, nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, requestReferenceToken,
-  utf8ByteLength } from "@xmatrix/protocol";
+import {
+  APP_CONNECTOR_PROVIDER_MANIFESTS, inferSelectedValuesFromAnswer, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS,
+  nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, parseNornCardPresentation,
+  parseNornRequestOptionShorthand, requestReferenceToken, serializeNornCardPresentation, utf8ByteLength,
+  type NornRequestCardMetadata, type NornRequestCardPresentation, type NornRequestOption, type NornRequestResolution,
+} from "@xmatrix/protocol";
 import { NORN_HANDED_ON_REASON, type NornProgramState, type NornProgramWrite, type NornStep } from "@xmatrix/db";
 import {
   checkSource, diffProgramUpgrade, elaborate, hostSources, manifestEventForm, pinProgramDefinitions, readInterface, readLibrary,
@@ -750,39 +754,84 @@ export function nornDelivery(request: LedgerRequest, requestRef: string, to: {
   return { body: asked + answering, answerFrom: asked.length };
 }
 /**
- * A request of a person as its card shows it (`appMetadata.nornRequest`): what
- * is asked, what an answer may be, and until when. The Web draws the controls
- * from `verb` and `options`; the answer comes back by the request's reference.
+ * A request of a person or an Agent as its live-document card shows it
+ * (`appMetadata.nornRequest`): what is asked, rich options/multi-select/preview,
+ * who holds it, and until when.
  */
-export interface NornRequestCard {
-  ref: string; verb: string; holder: string; holderUserId: string; text: string;
-  about: string | null; context: string | null;
-  /** What `choose` offers, as Norn writes each option. */
-  options: string[];
-  /** When the request closes by itself. */
-  by: string | null;
-  /** The Agent Instance whose program asks (`claude:2`); null when a person wrote the program. */
+export type NornRequestCard = NornRequestCardMetadata;
+/** Who asks, what silence means, and optional rich card presentation from the program source. */
+export interface NornAsking {
   asker: string | null;
-  /** The answer taken when it closes unanswered, where the asker said so. */
   otherwise: string | null;
-  /** Who delegated the request to this person (`@Daniel`), who answers it for them; null when it was not delegated. */
-  delegatedBy: string | null;
+  presentation?: NornRequestCardPresentation;
 }
-/** Who asks and what silence means, as the program that makes the request says. */
-export interface NornAsking { asker: string | null; otherwise: string | null }
-export const nornRequestCard = (request: LedgerRequest, requestRef: string, holderUserId: string,
-  asking: NornAsking = { asker: null, otherwise: null }): NornRequestCard => ({
-  ref: requestRef, verb: request.verb, holder: request.holder, holderUserId, text: request.text, about: request.about,
-  context: request.context, options: (request.options ?? []).map(show),
-  by: request.by === null ? null : new Date(request.by).toISOString(), ...asking, delegatedBy: request.delegatedBy ?? null });
+export type NornCardHolder =
+  | string
+  | { kind: "person"; userId: string }
+  | { kind: "agent"; instanceId?: string | null };
+
+export function nornRequestCard(
+  request: LedgerRequest,
+  requestRef: string,
+  holder: NornCardHolder,
+  asking: NornAsking = { asker: null, otherwise: null },
+): NornRequestCard {
+  const normalizedHolder = typeof holder === "string"
+    ? { kind: "person" as const, userId: holder }
+    : holder;
+  const presentation = asking.presentation;
+  const baseOptions = (request.options ?? []).map(show);
+  const richOptions = presentation?.richOptions;
+  const options = baseOptions.length > 0 ? baseOptions : (richOptions?.map(opt => opt.value) ?? []);
+  return {
+    ref: requestRef,
+    verb: request.verb,
+    holder: request.holder,
+    holderKind: normalizedHolder.kind,
+    holderUserId: normalizedHolder.kind === "person" ? normalizedHolder.userId : null,
+    ...(normalizedHolder.kind === "agent" && normalizedHolder.instanceId
+      ? { holderInstanceId: normalizedHolder.instanceId } : {}),
+    text: request.text,
+    about: request.about,
+    context: request.context,
+    options,
+    by: request.by === null ? null : new Date(request.by).toISOString(),
+    asker: asking.asker,
+    otherwise: asking.otherwise,
+    delegatedBy: request.delegatedBy ?? null,
+    ...(presentation?.header ? { header: presentation.header } : {}),
+    ...(presentation?.selectionMode ? { selectionMode: presentation.selectionMode } : {}),
+    ...(presentation?.allowOther !== undefined ? { allowOther: presentation.allowOther } : {}),
+    ...(richOptions?.length ? { richOptions } : {}),
+    ...(presentation?.suggestions?.length ? { suggestions: presentation.suggestions } : {}),
+  };
+}
 /**
- * Who asks a request and what silence means: the Agent that wrote the program,
- * by its address without the @, and for a question asked with a command
- * (`nornQuestionSource`), the answer it gave for silence.
+ * Who asks a request, what silence means, and any rich card presentation
+ * metadata embedded in the program's header comment.
  */
 export function nornAsking(program: { authorMention: string | null; source: string; askedWithCommand: boolean }): NornAsking {
-  const otherwise = program.askedWithCommand ? /^\| NoReply => Answered\(([A-Z][A-Za-z0-9]*)\)$/mu.exec(program.source)?.[1] : undefined;
-  return { asker: program.authorMention?.replace(/^@/u, "") ?? null, otherwise: otherwise ?? null };
+  let otherwise: string | null = null;
+  if (program.askedWithCommand) {
+    const variantMatch = /^\| NoReply => Answered\(([A-Z][A-Za-z0-9]*)\)$/mu.exec(program.source);
+    if (variantMatch?.[1]) {
+      otherwise = variantMatch[1];
+    } else {
+      const stringMatch = /^\| NoReply => Answered\(("(?:[^"\\]|\\.)*")\)$/mu.exec(program.source);
+      if (stringMatch?.[1]) {
+        try {
+          const parsed = JSON.parse(stringMatch[1]);
+          if (typeof parsed === "string") otherwise = parsed;
+        } catch { /* ignore malformed string */ }
+      }
+    }
+  }
+  const presentation = parseNornCardPresentation(program.source);
+  return {
+    asker: program.authorMention?.replace(/^@/u, "") ?? null,
+    otherwise,
+    ...(presentation ? { presentation } : {}),
+  };
 }
 /**
  * The same request in words, for whoever reads the conversation without the
@@ -794,12 +843,16 @@ export function nornPersonBody(request: LedgerRequest, asking: NornAsking = { as
   // What is asked comes first: a list of conversations shows the start of the message, and that is what its
   // reader needs. The first line is plain words; the rest of a longer question follows as the program wrote it.
   const [first = "", ...more] = request.text.split("\n");
+  const richLabels = asking.presentation?.richOptions?.map(option => option.label);
+  const answerSummary = richLabels?.length
+    ? `${asking.presentation?.selectionMode === "multiple" ? "one or more of" : "one of"}: ${richLabels.join(", ")}`
+    : answerText(request).split("\n")[0];
   return [`${request.holder} ${first.replace(/[`*_[\]]/gu, "").trim()}`,
     ...(more.join("").trim() ? ["", fence(request.text)] : []),
     ...(request.about === null ? [] : ["", "About:", fence(request.about)]),
     ...(request.context === null ? [] : ["", "Given:", fence(request.context)]),
     ...delegationLines(request, delegation, "person"),
-    "", `Answer on this card: ${answerText(request).split("\n")[0]}.${request.by === null ? ""
+    "", `Answer on this card: ${answerSummary}.${request.by === null ? ""
       : ` It closes at ${new Date(request.by).toISOString()}${asking.otherwise === null ? "" : `; without an answer, ${asking.otherwise}`}.`} ${
       asking.asker ?? "A program"} asks.`,
   ].join("\n");
@@ -815,16 +868,162 @@ export function nornOutcomeText(holder: string, reply: Reply, otherwise: string 
     default: return reply.reason;
   }
 }
+
+/** Structured resolution record attached to the card's `norn-request` command notice. */
+export function nornRequestResolution(input: {
+  holder: string;
+  actorKind: "person" | "agent";
+  actorId?: string | null;
+  reply: Reply;
+  otherwise?: string | null;
+  delegatedBy?: string | null;
+  answerMessageId?: string | null;
+  source?: string | null;
+}): NornRequestResolution {
+  const presentation = input.source ? parseNornCardPresentation(input.source) : undefined;
+  const candidateOptions: NornRequestOption[] = presentation?.richOptions?.length
+    ? presentation.richOptions
+    : [{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }];
+  const selectionMode = presentation?.selectionMode ?? "single";
+  const baseActorLabel = input.holder;
+  switch (input.reply.tag) {
+    case "Answered": {
+      const answerTextValue = input.reply.value.type === "string" ? input.reply.value.value : show(input.reply.value);
+      const selectedValues = inferSelectedValuesFromAnswer(answerTextValue, candidateOptions, selectionMode);
+      return {
+        status: "answered",
+        actorKind: input.actorKind,
+        actorLabel: baseActorLabel,
+        ...(input.actorId ? { actorId: input.actorId } : {}),
+        ...(selectedValues.length ? { selectedValues } : {}),
+        text: answerTextValue,
+        ...(input.delegatedBy ? { delegatedBy: input.delegatedBy } : {}),
+        ...(input.answerMessageId ? { answerMessageId: input.answerMessageId } : {}),
+      };
+    }
+    case "Refused":
+      return {
+        status: "refused",
+        actorKind: input.actorKind,
+        actorLabel: baseActorLabel,
+        ...(input.actorId ? { actorId: input.actorId } : {}),
+        text: input.reply.reason,
+        ...(input.delegatedBy ? { delegatedBy: input.delegatedBy } : {}),
+        ...(input.answerMessageId ? { answerMessageId: input.answerMessageId } : {}),
+      };
+    case "Broke":
+      return {
+        status: "broke",
+        actorKind: input.actorKind,
+        actorLabel: baseActorLabel,
+        ...(input.actorId ? { actorId: input.actorId } : {}),
+        text: input.reply.reason,
+        ...(input.answerMessageId ? { answerMessageId: input.answerMessageId } : {}),
+      };
+    case "NoReply":
+      return {
+        status: "no_reply",
+        actorKind: "system",
+        actorLabel: "System",
+        ...(input.otherwise ? { otherwise: input.otherwise, selectedValues: [input.otherwise] } : {}),
+      };
+    case "Cancelled":
+      return { status: "cancelled", actorKind: "system", actorLabel: "Program" };
+    case "Revoked":
+      return { status: "revoked", actorKind: "system", actorLabel: "Program" };
+  }
+}
+
 /** One question an Agent asks with a command instead of writing its program (`xmatrix confirm`, `choose`, `ask`). */
 export interface NornQuestion {
-  verb: "ask" | "confirm" | "choose"; who: string; question: string;
-  /** What `choose` offers: capitalised words. */
-  options?: string[];
+  verb: "ask" | "confirm" | "choose";
+  who: string;
+  question: string;
+  /** What `choose` offers: Norn constructors, shorthand strings (`Label :: Desc`), or rich option objects. */
+  options?: (string | NornRequestOption)[];
+  /** Explicit rich option specs (optional alternative to `options`). */
+  richOptions?: NornRequestOption[];
+  /** Short category badge shown on the live-document card (`header`). */
+  header?: string;
+  /** True for multi-select checkbox cards (`choose-many`). */
+  multiple?: boolean;
+  /** True to offer an inline "Other / custom input" escape hatch. */
+  allowOther?: boolean;
+  /** Quick-pick suggestions for open `ask` cards. */
+  suggestions?: string[];
   /** When it closes without an answer: a duration (`1d`) or a time (`2026-11-20T09:00Z`). */
   by?: string;
   /** The answer taken when it closes unanswered; without one, the asker reads that nobody replied. */
   otherwise?: string;
 }
+
+const RESERVED_NORN_CONSTRUCTORS = new Set([
+  "Yes", "No", "Answered", "Refused", "Broke", "NoReply", "Cancelled", "Revoked", "Some", "None", "Ok", "Error", "First", "Second",
+]);
+const isValidNornConstructor = (value: string): boolean =>
+  /^[A-Z][A-Za-z0-9]{0,40}$/u.test(value) && !RESERVED_NORN_CONSTRUCTORS.has(value);
+
+/**
+ * Extracts trailing markdown bullet options (`- [推荐] Label :: Description`) from
+ * a `choose` question body when no explicit `options` were provided in the header.
+ */
+function extractBodyBulletOptions(question: string): { prompt: string; parsed: NornRequestOption[] } {
+  const lines = question.replace(/\r\n/gu, "\n").split("\n");
+  const parsed: NornRequestOption[] = [];
+  let cutIndex = lines.length;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) {
+      if (parsed.length > 0) cutIndex = i;
+      continue;
+    }
+    const bullet = /^[-*]\s+(.+)$/u.exec(trimmed);
+    if (!bullet) break;
+    const opt = parseNornRequestOptionShorthand(bullet[1]!);
+    if (!opt) break;
+    parsed.unshift(opt);
+    cutIndex = i;
+  }
+  if (parsed.length < 2) return { prompt: question, parsed: [] };
+  const prompt = lines.slice(0, cutIndex).join("\n").trim();
+  return prompt ? { prompt, parsed } : { prompt: question, parsed: [] };
+}
+
+function normalizeQuestionOptions(input: NornQuestion): { prompt: string; options: NornRequestOption[] } {
+  if (input.verb === "confirm") {
+    return {
+      prompt: input.question,
+      options: input.richOptions?.length === 2
+        ? input.richOptions
+        : [{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }],
+    };
+  }
+  if (input.verb !== "choose") return { prompt: input.question, options: [] };
+  const raw = input.richOptions?.length ? input.richOptions : (input.options ?? []);
+  if (raw.length > 0) {
+    const parsed: NornRequestOption[] = [];
+    for (const item of raw) {
+      const opt = typeof item === "string"
+        ? parseNornRequestOptionShorthand(item)
+        : (item.label?.trim() || item.value?.trim()
+            ? {
+                value: (item.value || item.label).trim(),
+                label: (item.label || item.value).trim(),
+                ...(item.description?.trim() ? { description: item.description.trim() } : {}),
+                ...(item.preview?.trim() ? { preview: item.preview.trim() } : {}),
+                ...(item.recommended ? { recommended: true } : {}),
+                ...(item.takesWords || (item.value || "").includes("(") ? { takesWords: true } : {}),
+              }
+            : null);
+      if (!opt) return { prompt: input.question, options: [] };
+      parsed.push(opt);
+    }
+    return { prompt: input.question, options: parsed };
+  }
+  const fromBody = extractBodyBulletOptions(input.question);
+  return { prompt: fromBody.prompt, options: fromBody.parsed };
+}
+
 /**
  * The program for one question: the request, waited on, with what silence
  * means when the asker said so. Its result is the reply itself, so the asker
@@ -835,19 +1034,73 @@ export function nornQuestionSource(input: NornQuestion): { source: string } | { 
   if (input.by !== undefined && !/^(?:[1-9]\d{0,3}(?:m|h|d)|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)$/u.test(input.by)) {
     return { refusal: "--by is a duration such as 4h or 2d, or a UTC time such as 2026-11-20T09:00Z" };
   }
-  const options = input.verb === "choose" ? input.options ?? [] : input.verb === "confirm" ? ["Yes", "No"] : [];
-  if (input.verb === "choose" && (options.length < 2 || new Set(options).size !== options.length || options.some(option => !/^[A-Z][A-Za-z0-9]{0,40}$/u.test(option)
-    || ["Yes", "No", "Answered", "Refused", "Broke", "NoReply", "Cancelled", "Revoked", "Some", "None", "Ok", "Error", "First", "Second"].includes(option)))) {
-    return { refusal: "Give two or more different options, each one capitalised word, as in Approve Reject Later" };
+  const { prompt, options: richOptions } = normalizeQuestionOptions(input);
+  const optionValues = richOptions.map(option => option.value);
+  if (input.verb === "choose") {
+    if (richOptions.length < 2 || new Set(optionValues).size !== optionValues.length) {
+      return { refusal: "Give two or more different options for choose" };
+    }
   }
-  if (input.otherwise !== undefined && (!options.includes(input.otherwise) || input.by === undefined)) {
-    return { refusal: options.length ? `--otherwise is one of ${options.join(", ")}, and needs --by: it is the answer taken when that time passes`
-      : "--otherwise needs a question with options, and --by" };
+  const isStrictConstructorChoose = input.verb === "choose"
+    && !input.multiple
+    && !input.allowOther
+    && optionValues.every(isValidNornConstructor);
+  const isRichAskChoose = input.verb === "choose" && !isStrictConstructorChoose;
+
+  if (input.otherwise !== undefined) {
+    if (input.by === undefined) {
+      return { refusal: optionValues.length ? `--otherwise is one of ${optionValues.join(", ")}, and needs --by: it is the answer taken when that time passes`
+        : "--otherwise needs a question with options, and --by" };
+    }
+    if (!isRichAskChoose && !optionValues.includes(input.otherwise)) {
+      return { refusal: optionValues.length ? `--otherwise is one of ${optionValues.join(", ")}, and needs --by: it is the answer taken when that time passes`
+        : "--otherwise needs a question with options, and --by" };
+    }
+    if (isRichAskChoose && !optionValues.includes(input.otherwise) && !richOptions.some(opt => opt.label === input.otherwise)) {
+      return { refusal: `--otherwise must match one of the options (${optionValues.join(", ")})` };
+    }
   }
-  const request = `${input.verb}(${input.who}, ${JSON.stringify(input.question)}${input.verb === "choose" ? `, [${options.join(", ")}]` : ""}${
-    input.by === undefined ? "" : `, ~by=${input.by}`})->wait`;
-  const source = [...(input.verb === "choose" ? [`type choice = ${options.join(" | ")}`] : []),
-    ...(input.otherwise === undefined ? [request] : [`switch ${request} {`, `| NoReply => Answered(${input.otherwise})`, "| other => other", "}"])].join("\n");
+
+  const hasRichOptionMeta = richOptions.some(opt =>
+    opt.label !== opt.value || Boolean(opt.description) || Boolean(opt.preview) || Boolean(opt.recommended));
+  const presentation: NornRequestCardPresentation | undefined = (
+    input.header || input.multiple || input.allowOther || isRichAskChoose || hasRichOptionMeta || input.suggestions?.length
+  ) ? {
+    ...(input.header ? { header: input.header } : {}),
+    ...(input.verb === "choose" && (input.multiple || isRichAskChoose || hasRichOptionMeta)
+      ? { selectionMode: input.multiple ? "multiple" as const : "single" as const } : {}),
+    ...(input.allowOther !== undefined ? { allowOther: input.allowOther } : {}),
+    ...((isRichAskChoose || hasRichOptionMeta || (input.verb === "confirm" && input.richOptions?.length === 2))
+      ? { richOptions } : {}),
+    ...(input.suggestions?.length ? { suggestions: input.suggestions } : {}),
+  } : undefined;
+  const headerComment = serializeNornCardPresentation(presentation);
+
+  let bodyLines: string[];
+  if (isStrictConstructorChoose) {
+    const request = `choose(${input.who}, ${JSON.stringify(prompt)}, [${optionValues.join(", ")}]${
+      input.by === undefined ? "" : `, ~by=${input.by}`})->wait`;
+    bodyLines = [
+      `type choice = ${optionValues.join(" | ")}`,
+      ...(input.otherwise === undefined
+        ? [request]
+        : [`switch ${request} {`, `| NoReply => Answered(${input.otherwise})`, "| other => other", "}"]),
+    ];
+  } else if (isRichAskChoose) {
+    const request = `ask(${input.who}, ${JSON.stringify(prompt)}${
+      input.by === undefined ? "" : `, ~by=${input.by}`})->wait`;
+    bodyLines = input.otherwise === undefined
+      ? [request]
+      : [`switch ${request} {`, `| NoReply => Answered(${JSON.stringify(input.otherwise)})`, "| other => other", "}"];
+  } else {
+    const request = `${input.verb}(${input.who}, ${JSON.stringify(prompt)}${
+      input.by === undefined ? "" : `, ~by=${input.by}`})->wait`;
+    bodyLines = input.otherwise === undefined
+      ? [request]
+      : [`switch ${request} {`, `| NoReply => Answered(${input.otherwise})`, "| other => other", "}"];
+  }
+
+  const source = [...(headerComment ? [headerComment] : []), ...bodyLines].join("\n");
   const checked = checkNornProgram(source);
   return "refusal" in checked ? { refusal: checked.refusal } : { source };
 }

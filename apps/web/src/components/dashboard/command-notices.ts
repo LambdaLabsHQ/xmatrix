@@ -3,6 +3,7 @@ import {
   type AgentControlOutcomeRecord,
   type ChannelMessage,
   type CommandResultTurnInterruptOutcome,
+  type NornRequestResolution,
 } from "@xmatrix/protocol";
 
 /**
@@ -25,6 +26,8 @@ export type CommandNotice = {
   runId?: string;
   /** The refusal's stable code, so the chip words it in the reader's language. */
   code?: string;
+  /** Structured Norn request resolution (selected option values + Human/AI attribution). */
+  nornResolution?: NornRequestResolution;
 };
 
 function noticeSource(message: ChannelMessage): string | undefined {
@@ -112,7 +115,8 @@ function recordedNotices(message: ChannelMessage): CommandNotice[] {
       ...(note.stopOutcome ? { stopOutcome: note.stopOutcome } : {}),
       ...(note.outcomes?.length ? { turnInterruptOutcomes: note.outcomes } : {}),
       ...(note.runId ? { runId: note.runId } : {}),
-      ...(note.code ? { code: note.code } : {}) })),
+      ...(note.code ? { code: note.code } : {}),
+      ...(note.nornResolution ? { nornResolution: note.nornResolution } : {}) })),
   ];
 }
 
