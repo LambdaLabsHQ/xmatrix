@@ -22,6 +22,7 @@ import {
   hubSuiteIncludesCampaign,
   listHubSuiteFiles,
 } from "./hub-suite-inventory.mjs";
+import { prebundleHubTestWorkers } from "./support/prebundle-worker.mjs";
 import {
   createNodeSuiteTelemetry,
   parseShard,
@@ -257,6 +258,8 @@ function buildHubPoolTasks(files, workerFloor, timingHistory) {
   };
 }
 
+let prebundleEnv = {};
+
 // One file per short-lived runner process for stateful/Workerd/e2e files so
 // completed Workerd fixtures can never accumulate, and its orphans are
 // reclaimed as soon as it ends. Strictly pure unit files share a tsx worker.
@@ -270,7 +273,7 @@ async function runTask(task, batchId, currentWorkers) {
     return result;
   }
   const file = task.files[0];
-  const batchEnvironment = { XMATRIX_ACTIONS_CLEANUP_BATCH: batchId };
+  const batchEnvironment = { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId };
   const result = await telemetry.runLaneAsync(file, 1, [file], { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
@@ -307,15 +310,27 @@ const acquireSlot = hostSlotsEnabled
 // the pool.
 const hostPressureGated = !resourcePlan.dedicated;
 if (!hostPressureGated) console.log("[hub-tests] host CPU-pressure admission gate: off (machine of its own)");
-finish(await runAdaptivePool(poolPlan.tasks, {
-  floor: resourcePlan.concurrency,
-  max: resourcePlan.maxConcurrency,
-  acquireSlot,
-  runTask,
-  samplePressure: hostPressureGated
-    ? readHostPressure
-    : () => ({ ...readHostPressure(), cpuPressure: null }),
-  describeSlots: () => (hostSlotsEnabled
-    ? describeHubSlots({ count: resourcePlan.hostSlots, directory: slotDirectory })
-    : "  host slots are off"),
-}));
+const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && scheduledFiles.some((file) => file.endsWith(".e2e.mjs"));
+const prebundle = needsWorkerPrebundle
+  ? await prebundleHubTestWorkers({ hubDir })
+  : null;
+prebundleEnv = prebundle?.env ?? {};
+let poolResults;
+try {
+  poolResults = await runAdaptivePool(poolPlan.tasks, {
+    floor: resourcePlan.concurrency,
+    max: resourcePlan.maxConcurrency,
+    acquireSlot,
+    runTask,
+    samplePressure: hostPressureGated
+      ? readHostPressure
+      : () => ({ ...readHostPressure(), cpuPressure: null }),
+    describeSlots: () => (hostSlotsEnabled
+      ? describeHubSlots({ count: resourcePlan.hostSlots, directory: slotDirectory })
+      : "  host slots are off"),
+  });
+} finally {
+  prebundle?.cleanup();
+}
+finish(poolResults);
