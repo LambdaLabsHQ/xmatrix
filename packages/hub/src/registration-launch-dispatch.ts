@@ -1,4 +1,5 @@
 import { recordCommandResult } from "./command-result";
+import { backfillBirthplaceLaunchConditions } from "./channel-collaborators-reconcile";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
@@ -874,7 +875,6 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
       .map((item) => item.resolvedConditions)
       .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
     if (backfillEntries.length > 0) {
-      const { backfillBirthplaceLaunchConditions } = await import("./channel-collaborators-reconcile");
       await backfillBirthplaceLaunchConditions({
         env: input.env,
         channelId: input.channelId,
