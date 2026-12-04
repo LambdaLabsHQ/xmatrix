@@ -44,6 +44,9 @@ const STALE_COMMAND_LEASE_CODE = "machine_command_stale_lease";
 // which work activity then appends at the tail (XMATRIX-HUB-FF). The client is
 // answered with the code; the Hub has not failed.
 const ORDINARY_GONE_CODES = new Set(["channel_not_found", "invalid_reply_target", "invalid_position_target"]);
+// The caller advanced a delivery cursor past the Channel's committed sequence
+// (XMATRIX-HUB-CH). The 409 is that fence; the Hub has not failed.
+const ACK_AHEAD_OF_COMMIT_CODE = "ack_ahead_of_commit";
 // An Agent Run that already ended (stopped, deleted, handed off, or cancelled)
 // cannot commit an in-flight socket write. The 403 is that lifecycle fence,
 // not a Hub fault (XMATRIX-HUB-F0); unexpected proof or scope mismatches keep
@@ -88,7 +91,7 @@ export class RuntimeAuthorityOperationError extends Error {
     const authorityReason = label(value.reason), commandType = label(value.commandType);
     (reported || this.committedIdentityConflict || code === SUPERSEDED_CONNECTION_CODE ||
       code === STALE_COMMAND_LEASE_CODE || code === TRANSACTION_CONFLICT.code ||
-      ORDINARY_GONE_CODES.has(authorityCode) ||
+      ORDINARY_GONE_CODES.has(authorityCode) || authorityCode === ACK_AHEAD_OF_COMMIT_CODE ||
       (authorityCode === "agent_run_forbidden" && authorityReason !== undefined &&
         ENDED_AGENT_RUN_REASONS.has(authorityReason)) ? console.warn : console.error)(
       "xMatrix runtime authority rejection", { ...this.failure, authorityCode, operation, status,

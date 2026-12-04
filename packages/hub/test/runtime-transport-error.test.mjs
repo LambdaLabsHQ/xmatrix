@@ -355,6 +355,16 @@ test("XMATRIX-HUB-8R: focusing a Channel that is gone answers channel_not_found 
     [["xMatrix runtime authority rejection", "channel_not_found", "channel-history", 404]]);
 });
 
+test("XMATRIX-HUB-CH: acknowledge ahead of committed sequence warns without a Hub error", async () => {
+  const { frame, logged } = await answered(() => messageCall("acknowledge-message", async () => {
+    throw new MessageAuthorityError("ack_ahead_of_commit", 409, "Cursor cannot exceed committed sequence");
+  }));
+  assert.deepEqual([frame.failure.code, frame.failure.retryable], ["runtime.authority_rejected", false]);
+  assert.equal(logged.error.length, 0, "a cursor past commit is the caller's fact, not a Hub error");
+  assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.operation, detail.status]),
+    [["xMatrix runtime authority rejection", "ack_ahead_of_commit", "acknowledge-message", 409]]);
+});
+
 test("XMATRIX-HUB-AA: terminal Run or Instance reconnect rejections are ordinary client refusals", async () => {
   for (const code of ["agent_run_not_live", "agent_instance_not_live"]) {
     const { frame, logged } = await answered(() => { throw new RuntimeClientOperationError(code); });
