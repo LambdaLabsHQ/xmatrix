@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown, Sparkles, X } from "lucide-react";
 import {
   agentPresetForLauncher,
-  launchRejectionCause,
+  launchFailureCopy,
   type SpaceLaunchPreviewResponse,
 } from "@xmatrix/protocol";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -303,7 +303,7 @@ export function ComposerLaunchBar({
         </>
       ) : isUnavailable && preview?.decision === "unavailable" ? (
         <>
-          <span className="truncate">{launchRejectionCause(preview.code, locale) ?? preview.code}</span>
+          <span className="truncate">{launchFailureCopy(preview.code, locale)}</span>
           <LaunchTokenButton
             expanded={openMenu?.field === "harness"}
             label={zh ? "手动选择" : "Pick one"}

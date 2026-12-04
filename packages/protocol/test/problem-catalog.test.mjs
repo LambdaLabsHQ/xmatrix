@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HANDOFF_REFUSALS, REBORN_REFUSALS, STARTUP_FAILURES, startupFailureWords, LAUNCH_REJECTION_CAUSES_ZH, lifecycleRefusalCode, lifecycleRefusalRow,
-  lifecycleRefusalText, lifecycleRefusalWords, launchRejectionCause,
+  lifecycleRefusalText, lifecycleRefusalWords, launchRejectionCause, failureReasonCopy, launchFailureCopy, parseStoredFailureReason, wakeFailureCopy,
 } from "../dist/problem-catalog.js";
 import { publicMachineStartupFailure } from "../dist/machine-startup-failure.js";
 import { PREPARATION_REJECTION_MESSAGES, REGISTRATION_PREPARATION_REJECTION_CODES } from "../dist/invocation-failure.js";
@@ -84,4 +84,31 @@ test("every startup failure code the classifier answers with has a row in both l
   }
   assert.equal(startupFailureWords("machine_disk_full", "zh", { agent: "@codex", machine: "mac-mini" }).title, "mac-mini 磁盘满了");
   assert.equal(startupFailureWords("brand_new", "en", { agent: "@codex" }).title, "@codex couldn't start on its computer");
+});
+
+test("a stored wake reason is never shown as its bare error code", () => {
+  assert.deepEqual(parseStoredFailureReason("registration_disabled"), { code: "registration_disabled" });
+  assert.deepEqual(parseStoredFailureReason("reborn_spawn_failed: slot reclaimed"),
+    { code: "reborn_spawn_failed", detail: "slot reclaimed" });
+
+  const disabled = failureReasonCopy("registration_disabled", "zh");
+  assert.equal(disabled.primary, LAUNCH_REJECTION_CAUSES_ZH.registration_disabled);
+  assert.equal(disabled.code, "registration_disabled");
+  assert.doesNotMatch(disabled.primary, /\b[a-z]+_[a-z_]+\b/u);
+  assert.equal(wakeFailureCopy("registration_disabled", "en"),
+    "This Agent is disabled in this Space. Enable it in Space settings or choose another Agent.");
+
+  const reborn = failureReasonCopy("reborn_spawn_failed: slot reclaimed", "zh");
+  assert.equal(reborn.primary, "恢复原会话失败了。");
+  assert.equal(reborn.code, "reborn_spawn_failed");
+  assert.equal(reborn.detail, "slot reclaimed");
+
+  const unknown = failureReasonCopy("brand_new_internal_code", "en");
+  assert.equal(unknown.primary, "This Agent couldn't wake. Send a reborn, or choose another Agent.");
+  assert.equal(unknown.code, "brand_new_internal_code");
+  assert.doesNotMatch(unknown.primary, /brand_new_internal_code/);
+
+  assert.equal(launchFailureCopy("registration_quota_exhausted", "zh"),
+    LAUNCH_REJECTION_CAUSES_ZH.registration_quota_exhausted);
+  assert.doesNotMatch(launchFailureCopy("totally_unknown", "en"), /totally_unknown/);
 });

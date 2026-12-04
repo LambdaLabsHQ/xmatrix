@@ -63,10 +63,15 @@ const REBORN_FAILURE_REASONS: Record<string, string> = {
   reborn_internal_error: "xMatrix could not record the successor, and retrying would fail the same way.",
 };
 
+/** Whether `code` has its own public reborn sentence (not the collapsed fallback). */
+export function isKnownRebornFailureCode(code: string | undefined): code is string {
+  return Boolean(code && Object.hasOwn(REBORN_FAILURE_REASONS, code));
+}
+
 /** A public reborn failure code and the sentence that explains it. Unknown
  *  codes collapse to `reborn_failed` so no internal code leaks. */
 export function rebornFailureReason(code: string | undefined): { code: string; reason: string } {
-  return code && Object.hasOwn(REBORN_FAILURE_REASONS, code)
+  return isKnownRebornFailureCode(code)
     ? { code, reason: REBORN_FAILURE_REASONS[code]! }
     : { code: "reborn_failed", reason: "Recovery could not complete." };
 }

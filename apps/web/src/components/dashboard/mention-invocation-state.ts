@@ -210,7 +210,7 @@ export function continuationView(record: SerializedAgentContinuation, unavailabl
     ],
     activity, reasoningAt, reasoning: Boolean(reasoningAt || reasoningReported(activity)),
     failed: Boolean(failure), stopped: false, unavailable,
-    ...(failure ? { failureMessage: `${failure.reason} [${failure.code}]` } : {}),
+    ...(failure ? { failureMessage: failure.reason } : {}),
   });
 }
 

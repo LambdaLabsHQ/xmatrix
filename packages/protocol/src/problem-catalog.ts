@@ -1,3 +1,5 @@
+import { problemSurfaceDecide } from "@xmatrix/core-mbt";
+import { isKnownRebornFailureCode, rebornFailureReason } from "./agent-continuation.js";
 import { MENTION_ONLY_REJECTION_CODES, preparationFailureSummary } from "./invocation-failure.js";
 import type { OnboardingLocale } from "./onboarding-message.js";
 
@@ -458,4 +460,127 @@ export const LAUNCH_REJECTION_CAUSES_ZH: Readonly<Record<string, string>> = {
 export function launchRejectionCause(code: string, locale: ProblemLocale, detail?: unknown): string | undefined {
   if (locale === "zh" && Object.hasOwn(LAUNCH_REJECTION_CAUSES_ZH, code)) return LAUNCH_REJECTION_CAUSES_ZH[code];
   return preparationFailureSummary(code, detail);
+}
+
+/* ---------------------------------------------------------------------------
+ * Wake / preview / Jev failure surfaces: a stored reason may be a bare code,
+ * `code: detail`, or free-form prose. The MoonBit problem-surface algebra
+ * chooses the catalog family; the raw code never becomes the primary reading.
+ * ------------------------------------------------------------------------- */
+
+/** Permanent wake refusals that are not launch-preparation codes. */
+const WAKE_EXTRA_CAUSES = {
+  instance_not_found: {
+    en: "This Agent Instance is gone.",
+    zh: "这个 Agent 实例已经不在了。",
+  },
+  registration_reborn_unregistered: {
+    en: "This Agent is no longer registered, so it can't wake.",
+    zh: "这个 Agent 已经取消登记，没法唤醒。",
+  },
+  registration_reborn_not_registered: {
+    en: "This Agent is not registered, so it can't wake.",
+    zh: "这个 Agent 没有登记，没法唤醒。",
+  },
+  registration_reborn_repo_pool_invalid: {
+    en: "This Agent's repository pool is invalid, so it can't wake.",
+    zh: "这个 Agent 的仓库池无效，没法唤醒。",
+  },
+  handoff_source_transferred: {
+    en: "This Instance was already handed off.",
+    zh: "这个实例已经交接出去了。",
+  },
+} as const satisfies Record<string, Record<ProblemLocale, string>>;
+
+const REBORN_FAILURE_CAUSES_ZH: Readonly<Record<string, string>> = {
+  reborn_source_changed: "原来的实例绑定变了（Run、频道编号、电脑、工作目录或会话）。",
+  reborn_source_fenced: "原来的实例已被删除、转移或取消。",
+  reborn_expired: "在原来的停止与恢复完成前，恢复已超时。",
+  forbidden: "当前权限不允许这次恢复。",
+  not_found: "原来的恢复目标已经不可用。",
+  channel_not_found: "频道不可用，或访问已被移除。",
+  channel_archived: "频道已归档。",
+  invalid_runtime_request: "恢复请求与所需的执行绑定不一致。",
+  reborn_stop_rejected: "后台拒绝了停止原执行的请求。",
+  reborn_stop_status_rejected: "无权读取原停止结果。",
+  reborn_stop_failed: "停止原执行失败了。",
+  reborn_spawn_rejected: "xMatrix 或后台拒绝了恢复原会话的请求。",
+  reborn_spawn_status_rejected: "无权读取恢复结果。",
+  reborn_spawn_failed: "恢复原会话失败了。",
+  reborn_internal_error: "xMatrix 没法记录后继，再试也会同样失败。",
+  reborn_failed: "恢复没能完成。",
+};
+
+const GENERIC_WAKE_CAUSE: Record<ProblemLocale, string> = {
+  en: "This Agent couldn't wake. Send a reborn, or choose another Agent.",
+  zh: "这个 Agent 没法唤醒。发送 reborn，或换一个 Agent。",
+};
+
+const GENERIC_LAUNCH_CAUSE: Record<ProblemLocale, string> = {
+  en: "Couldn't start this Agent. Choose another, or try again.",
+  zh: "没法启动这个 Agent。换一个，或再试一次。",
+};
+
+const CODE_SHAPED = /^[a-z][a-z0-9_]{0,79}$/u;
+
+/** Split a stored reason into its stable code and optional detail after `:`. */
+export function parseStoredFailureReason(reason: string): { code: string; detail?: string } {
+  const trimmed = reason.trim();
+  if (!trimmed) return { code: "" };
+  const index = trimmed.indexOf(":");
+  if (index <= 0) return { code: trimmed };
+  const code = trimmed.slice(0, index).trim();
+  const detail = trimmed.slice(index + 1).trim();
+  return detail ? { code, detail } : { code };
+}
+
+function wakeExtraCause(code: string, locale: ProblemLocale): string | undefined {
+  return Object.hasOwn(WAKE_EXTRA_CAUSES, code)
+    ? WAKE_EXTRA_CAUSES[code as keyof typeof WAKE_EXTRA_CAUSES][locale]
+    : undefined;
+}
+
+function rebornCause(code: string, locale: ProblemLocale): string | undefined {
+  if (!isKnownRebornFailureCode(code) && code !== "reborn_failed") return undefined;
+  if (locale === "zh" && Object.hasOwn(REBORN_FAILURE_CAUSES_ZH, code)) return REBORN_FAILURE_CAUSES_ZH[code];
+  return rebornFailureReason(code).reason;
+}
+
+/** Words a person reads for a stored failure reason. The code stays for Details. */
+export function failureReasonCopy(reason: string, locale: ProblemLocale,
+  generic: Record<ProblemLocale, string> = GENERIC_WAKE_CAUSE): {
+  primary: string;
+  code?: string;
+  detail?: string;
+} {
+  const { code, detail } = parseStoredFailureReason(reason);
+  const codeShaped = CODE_SHAPED.test(code);
+  const launchWords = codeShaped
+    ? (launchRejectionCause(code, locale) ?? wakeExtraCause(code, locale))
+    : undefined;
+  const rebornWords = codeShaped && !launchWords ? rebornCause(code, locale) : undefined;
+  const surface = problemSurfaceDecide({
+    hasLaunchWords: Boolean(launchWords),
+    hasRebornWords: Boolean(rebornWords),
+    reasonIsCodeShaped: codeShaped,
+  });
+  const primary = surface.family === "launch" ? launchWords!
+    : surface.family === "reborn" ? rebornWords!
+    : codeShaped ? generic[locale]
+      : reason.trim() || generic[locale];
+  return {
+    primary,
+    ...(surface.detailsHoldCode && code ? { code } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/** AGENTS rail / compact surfaces: one sentence, never a bare error code. */
+export function wakeFailureCopy(reason: string, locale: ProblemLocale): string {
+  return failureReasonCopy(reason, locale, GENERIC_WAKE_CAUSE).primary;
+}
+
+/** Launch preview / Jev failure line: catalog words, or a generic sentence — never the code. */
+export function launchFailureCopy(code: string, locale: ProblemLocale): string {
+  return failureReasonCopy(code, locale, GENERIC_LAUNCH_CAUSE).primary;
 }
