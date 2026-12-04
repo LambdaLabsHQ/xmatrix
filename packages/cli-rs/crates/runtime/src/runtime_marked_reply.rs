@@ -974,7 +974,6 @@ async fn deliver(send: Outgoing) {
     let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
     let sent = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
         let edit_id = effective_edit_id;
-        let effective_body = effective_body;
         let attachment_paths = &attachment_paths;
         let reply = &reply;
         let agent = &agent;
