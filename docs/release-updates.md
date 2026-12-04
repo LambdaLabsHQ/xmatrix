@@ -10,6 +10,16 @@ Upgrades Codex Voice from a viewport-only per-view widget into a persistent Spac
 
 Protocol, Hub, and Web. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: smooth upward scrolling and older-history pagination in document Channels
+
+Eliminates jank, scroll-position snap-backs, and main-thread saturation when scrolling up through document Channels and loading paginated history:
+
+- **Zero desktop upward-scroll double-compensation (`timeline-reading-anchor.ts`, `patches/react-virtuoso+4.18.11.patch`)**: defers desktop active upward-scroll compensation to `react-virtuoso` instead of fighting it with duplicate `scrollTop` writes, avoids per-frame full-DOM anchor scans during active scroll, removes transient `startReadingStabilizer` thrashing inside `apply()` / `hold()`, and prevents duplicate prepend `scrollBy` jumps.
+- **Estimated-height prepend seeding (`patches/react-virtuoso+4.18.11.patch`)**: seeds prepended history pages in `unshiftWith` and `beforeUnshiftWith` from `heightEstimates` rather than `lastSize`, eliminating large measurement cliffs on uncollapsed Markdown blocks.
+- **Bounded rendering & cached static Markdown (`workspace-message-timeline.tsx`, `timeline-opening-tail.tsx`, `workspace-shell-rich-message.tsx`, `smooth-stream-text.ts`, `scope.ts`, `working-cursor-row.tsx`)**: releases off-screen opening-tail portals after handover, restores `React.memo(MessageRow)` stability, debounces scroll-driven visible-scope state updates in `startTransition`, adds a bounded LRU cache for static Markdown blocks, caches `prefers-reduced-motion` per window, allocates `Scope`'s `AbortController` lazily, and memoizes `WorkingCursorEdgeCounter`.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: strip Antigravity goal sentinels from outgoing `⟦say⟧` replies
 
 Fixes `<!-- GOAL_COMPLETE -->` / `<!-- GOAL_CANCELLED -->` persistent-goal sentinels leaking into Channel messages and live streaming previews when an Agent writes them inside a `⟦say …⟧ … ⟦/say⟧` block instead of outside it.

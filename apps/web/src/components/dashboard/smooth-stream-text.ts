@@ -144,9 +144,28 @@ export function recordFrontierAdvance(
   return [...next, { start: prevShown, end: nextShown, bornAt: now }];
 }
 
+const IDLE_SMOOTH_STREAM_STATE: SmoothStreamState = {
+  text: undefined,
+  advancing: false,
+  frontierChunks: NO_FRONTIER_CHUNKS,
+};
+
+const reducedMotionByWindow = new WeakMap<Window, { matches: boolean }>();
+
 function motionReduced(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  let entry = reducedMotionByWindow.get(window);
+  if (!entry) {
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    entry = { matches: query.matches };
+    reducedMotionByWindow.set(window, entry);
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", (event: MediaQueryListEvent) => {
+        entry!.matches = event.matches;
+      });
+    }
+  }
+  return entry.matches;
 }
 
 /**
@@ -159,7 +178,7 @@ export function useSmoothStreamState(text: string | undefined): SmoothStreamStat
   const [typingGrace, setTypingGrace] = useState(false);
   const [, setFrame] = useState(0);
 
-  const reduced = motionReduced();
+  const reduced = text === undefined ? false : motionReduced();
   if (text === undefined) {
     revealRef.current = null;
     frontierRef.current = NO_FRONTIER_CHUNKS;
@@ -211,6 +230,7 @@ export function useSmoothStreamState(text: string | undefined): SmoothStreamStat
     return () => window.clearTimeout(timer);
   }, [typingGrace, behind > 0]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (!reveal && !typingGrace) return IDLE_SMOOTH_STREAM_STATE;
   return {
     text: reveal ? reveal.target.slice(0, reveal.shown) : undefined,
     advancing: !reduced && (behind > 0 || typingGrace),
