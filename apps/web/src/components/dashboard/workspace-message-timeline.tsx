@@ -3462,6 +3462,7 @@ const MessageRow = memo(function MessageRow({
     && !workActivity
     && !message.isEvent
     && !message.githubSlip
+    && !connectorInvocation
     && !goalCommand
     && message.senderKind !== "system"
     && message.senderKind !== "app"
