@@ -760,17 +760,17 @@ export const launchPreviewIntentMode = (i: {
 export const launchWorkspaceOverrideMode = (hasRepoOverride: boolean, hasPwdOverride: boolean): (typeof WORKSPACE_OVERRIDES)[number] =>
   WORKSPACE_OVERRIDES[mbt.launch_workspace_override_mode(hasRepoOverride, hasPwdOverride)] ?? "keep_written";
 
-// --- 24. Single-owner live insert & promotion lifecycle algebra ---
+// --- 24. Single-mount in-place live block lifecycle algebra ---
 
-const INSERT_RESOLVED_ACTIONS = ["noop", "defer_ime", "promote", "dismiss"] as const;
+const INSERT_RESOLVED_ACTIONS = ["noop", "bind_in_place", "dismiss"] as const;
 
-export function liveInsertCommitStart(seamlessPromote: boolean): {
+export function liveInsertCommitStart(seamlessBind: boolean): {
   readonly phase: number;
   readonly dismissEditorNow: boolean;
   readonly suppressTimelineRow: boolean;
   readonly silentPending: boolean;
 } {
-  const raw = mbt.live_insert_commit_start(seamlessPromote) as {
+  const raw = mbt.live_insert_commit_start(seamlessBind) as {
     phase: number; dismiss_editor_now: boolean; suppress_timeline_row: boolean; silent_pending: boolean;
   };
   return {
@@ -787,11 +787,10 @@ export const liveInsertCommitResolvedAction = (i: {
   readonly dismissed: boolean;
   readonly queuedCloseAfter: boolean;
   readonly hasBlockId: boolean;
-  readonly hasPromoteHandler: boolean;
-  readonly imeBusy: boolean;
+  readonly hasBindHandler: boolean;
 }): (typeof INSERT_RESOLVED_ACTIONS)[number] =>
   INSERT_RESOLVED_ACTIONS[mbt.live_insert_commit_resolved_action(
-    i.isInsert, i.closeAfter, i.dismissed, i.queuedCloseAfter, i.hasBlockId, i.hasPromoteHandler, i.imeBusy,
+    i.isInsert, i.closeAfter, i.dismissed, i.queuedCloseAfter, i.hasBlockId, i.hasBindHandler,
   )] ?? "noop";
 
 export const liveInsertAcceptsBodyChange = (dismissed: boolean): boolean =>
@@ -815,16 +814,6 @@ export const liveInsertScopeEditAction = (
   hasPendingEdit: boolean,
 ): (typeof SCOPE_EDIT_ACTIONS)[number] =>
   SCOPE_EDIT_ACTIONS[mbt.live_insert_scope_edit_action(scopeChanged, hasPendingEdit)] ?? "clear_edit";
-
-export const liveInsertPromotionWaitMs = (
-  imeBusy: boolean,
-  sinceLastInputMs: number,
-  quietMs: number,
-): number => mbt.live_insert_promotion_wait_ms(
-  imeBusy,
-  Math.max(0, Math.floor(sinceLastInputMs)),
-  Math.max(0, Math.floor(quietMs)),
-);
 
 // --- 24b. Single-owner live media buffer algebra ---
 

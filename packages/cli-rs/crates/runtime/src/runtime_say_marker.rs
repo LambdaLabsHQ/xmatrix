@@ -161,52 +161,26 @@ impl SayParser {
         self.advance(chunk, false)
     }
 
-    /// Reset parser state at a non-text stream boundary (tool call or thinking
-    /// block) so neither an unclosed marker (`⟦status⟧`, `⟦doc …⟧`, `⟦say …⟧`,
-    /// malformed `⟦doc …⟧`) nor an unclosed inline/fenced code span from before
-    /// the boundary can leak across and swallow subsequent `⟦doc …⟧` blocks.
-    ///
-    /// Fails closed: never commits a Channel body (matches Z3-proved
-    /// `marked_parser_boundary_outcome` / `marked_parser_boundary_next_code`).
-    pub(crate) fn on_non_text_boundary(mut self) -> (Self, Vec<SayEvent>) {
-        let mut events = Vec::new();
-        let held = std::mem::take(&mut self.held);
-        match self.active.take() {
-            Some(ActiveMarker::Status(mut buf)) => {
-                if !held.is_empty() && !held.starts_with(MARK_START) && buf.len() < 1_024 {
-                    buf.push_str(&held);
-                }
-                push_status_event(&mut events, &buf);
-            }
-            Some(ActiveMarker::Doc | ActiveMarker::Say) => {
-                events.push(SayEvent::ReplyUnclosed);
-            }
-            Some(ActiveMarker::InvalidDoc { header, reason }) => {
-                events.push(SayEvent::InvalidMarker { header, reason });
-            }
-            None => {
-                if !held.is_empty() {
-                    push_text(&mut events, false, &held);
-                }
-            }
+    /// Reset parser state at a message, tool, thinking, or turn boundary so
+    /// neither an unclosed marker (`⟦status⟧`, `⟦doc …⟧`, `⟦say …⟧`, malformed
+    /// `⟦doc …⟧`) nor an unclosed inline/fenced code span can leak across and
+    /// swallow subsequent `⟦doc …⟧` blocks. Fails closed: never commits a
+    /// Channel body (matches Z3-proved `marked_parser_boundary_outcome` and
+    /// `marked_parser_boundary_next_code`).
+    pub(crate) fn finish(mut self) -> (Self, Vec<SayEvent>) {
+        if matches!(self.active, Some(ActiveMarker::Status(_)))
+            && self.held.starts_with(MARK_START)
+        {
+            self.held.clear();
         }
-        self.code = Code::None;
-        self.past_line_start = false;
-        self.indent = 0;
-        (self, events)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn close_unclosed_status(self) -> (Self, Vec<SayEvent>) {
-        self.on_non_text_boundary()
-    }
-
-    /// The text ended: what was held is text after all, and an open reply
-    /// was never closed. The state returned is ready for the next text.
-    pub(crate) fn finish(self) -> (Self, Vec<SayEvent>) {
         let (parser, mut events) = self.advance("", true);
         finish_active_marker(parser.active, false, &mut events);
         (Self::default(), events)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_non_text_boundary(self) -> (Self, Vec<SayEvent>) {
+        self.finish()
     }
 
     fn advance(mut self, chunk: &str, ended: bool) -> (Self, Vec<SayEvent>) {
@@ -2078,10 +2052,11 @@ mod tests {
             ],
         );
 
-        // Tool boundary flush (`close_unclosed_status`) prevents cross-tool swallowing.
-        let (parser, events) = SayParser::default().push("⟦status⟧Running cargo test");
+        // Message/tool boundary flush (`finish`) prevents cross-tool swallowing and
+        // drops a lone partial `⟦` fragment at the end of an unclosed status.
+        let (parser, events) = SayParser::default().push("⟦status⟧Running cargo test⟦");
         assert!(events.is_empty());
-        let (parser, flushed) = parser.close_unclosed_status();
+        let (parser, flushed) = parser.finish();
         assert_eq!(flushed, [SayEvent::Status("Running cargo test".into())]);
         let (_, doc_events) = parser.push("⟦doc edit:self⟧Tests passed.⟦/doc⟧");
         assert_eq!(

@@ -107,6 +107,55 @@ for (const mobile of [false, true]) {
   });
 }
 
+test("Antigravity Opus card displays only its Claude & GPT quota pool, including untouched epoch-zero windows", async ({ page }) => {
+  const futureReset = new Date(Date.now() + 3 * 86_400_000).toISOString();
+  await openWorkspaceWithStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{
+      ...ACTIVE_AGENT_CHANNEL,
+      memberPresence: {
+        "agent:antigravity": {
+          registration: { ...FIXTURE_AGENT_REGISTRATION, harness: "antigravity" },
+          kind: "agent",
+          status: "busy",
+          label: "antigravity",
+          instances: [{
+            id: "instance-agy-1",
+            channelInstanceId: "1",
+            label: "antigravity:1",
+            connectedAt: E2E_NOW,
+            lastSeenAt: E2E_NOW,
+            status: "busy",
+            model: "claude-opus-5-5-low",
+            models: [
+              { id: "gemini-4-neon-high", model: "gemini-4-neon-high", displayName: "Gemini 4 Neon (High)", quotaScopes: ["Gemini"], isDefault: true },
+              { id: "claude-opus-5-5-low", model: "claude-opus-5-5-low", displayName: "Claude Opus 5.5 (Low)", quotaScopes: ["Claude & GPT"] },
+            ],
+            usage: {
+              quotaState: "observed",
+              quotaSource: "provider_api",
+              quotaObservedAt: new Date().toISOString(),
+              quotaUsages: [],
+              scopedQuotaUsages: [
+                { label: "1w", percent: 100, scope: "Gemini", resetAt: futureReset },
+                { label: "5h", percent: 0, scope: "Claude & GPT", resetAt: "1970-01-01T00:00:00Z" },
+                { label: "1w", percent: 0, scope: "Claude & GPT", resetAt: "1970-01-01T00:00:00Z" },
+              ],
+            },
+          }],
+        },
+      },
+    }],
+  });
+
+  const panel = await openChannelDetails(page);
+  await panel.locator('[data-rail-agent-details-trigger="instance-agy-1"]').click();
+  const chips = panel.locator("[data-live-agent-header-chips]");
+  await expect(chips.getByText("Claude & GPT · 5h")).toBeVisible();
+  await expect(chips.getByText("Claude & GPT · 1w")).toBeVisible();
+  await expect(chips.getByText("Gemini · 1w")).toHaveCount(0);
+});
+
 test("opening Trace from the Agents rail exposes live lifecycle controls in the dialog header", async ({ page }, testInfo) => {
   await openActiveAgentWorkspace(page);
   const rail = await openChannelDetails(page);

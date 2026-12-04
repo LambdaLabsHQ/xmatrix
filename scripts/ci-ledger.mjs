@@ -240,7 +240,7 @@ const JOB_PAGE = 100;
 const MAX_JOB_PAGES = 20;
 
 /** Every job in the run. A partial page must not vouch for a matrix it did not see. */
-async function listRunJobs(repo, runId, token) {
+export async function listRunJobs(repo, runId, token) {
   const jobs = [];
   for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
     const query = `filter=latest&per_page=${JOB_PAGE}${page === 1 ? "" : `&page=${page}`}`;

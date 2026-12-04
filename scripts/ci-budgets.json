@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "windowSize": 20,
+  "minSamples": 6,
+  "baselineWindowSize": 40,
+  "cooldownHours": 24,
+  "maxHistoryEntries": 120,
+  "stepRegression": {
+    "ratio": 0.15,
+    "minIncreaseSec": 15
+  },
+  "ratchetMargin": {
+    "ratio": 0.2,
+    "minDropSec": 15
+  },
+  "hubShardSkewSec": 25,
+  "queueP90NoticeSec": 180,
+  "fastTier": {
+    "withoutHubActiveP50Sec": 150,
+    "withHubActiveP50Sec": 165,
+    "jobsP50Sec": {
+      "node-tests": 100,
+      "node-tests (static)": 95,
+      "web-unit": 105,
+      "web-build": 155,
+      "web-check": 90,
+      "rust-clippy": 130,
+      "hub (static)": 115,
+      "hub (packages)": 135,
+      "hub-shard-max": 155
+    }
+  },
+  "hubTestFileBudget": {
+    "warnSec": 35,
+    "maxUntrackedFiles": 8
+  }
+}

@@ -203,7 +203,7 @@ for (const phase of ["creating", "created", "opened"]) {
 
 }
 
-test("setComposing defers copy-on-write page creation and buffers sync frames until composition ends", async () => {
+test("a new page starts directly as a materialized h1 document without triggering make until edited", async () => {
   sockets.length = 0;
   let makeCalls = 0;
   const live = new PageLiveSession({
@@ -213,33 +213,22 @@ test("setComposing defers copy-on-write page creation and buffers sync frames un
     user: { name: "u", color: "#000" },
     make: async () => {
       makeCalls += 1;
-      return { pageId: "p-ime", seeded: true };
+      return { pageId: "p-h1", seeded: true };
     },
   });
-  live.setComposing(true);
-  live.doc.getText("t").insert(0, "新");
   await settle();
-  assert.equal(makeCalls, 0, "must not materialize page mid-IME composition");
+  assert.equal(makeCalls, 0, "initial empty h1 seed must not trigger make()");
+  assert.equal(live.fragment.length, 1, "starts with a materialized heading node from frame 0");
+  const first = live.fragment.get(0);
+  assert.equal(first.nodeName, "heading");
+  assert.equal(first.getAttribute("level"), 1);
 
-  live.setComposing(false);
-  await settle();
-  await settle();
-  assert.equal(makeCalls, 1, "materializes cleanly once IME composition settles");
-  assert.equal(sockets.length, 1);
-
-  // Incoming sync frames during a subsequent IME composition buffer instead of mutating doc mid-IME.
+  // First real edit writes directly into that existing h1 and persists cleanly in background.
   const Y = require("yjs");
-  const { encodePageSync } = require("./page-sync-codec.ts");
-  const syncProtocol = require("y-protocols/sync");
-  const remote = new Y.Doc();
-  remote.getText("t").insert(0, "远端");
-  const socket = sockets[0];
-  socket.open();
-  live.setComposing(true);
-  const frame = encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(remote))).buffer;
-  for (const fn of socket.handlers.get("message") ?? []) fn({ data: frame });
-  assert.equal(live.doc.getText("t").toString(), "新", "buffered while composing");
-  live.setComposing(false);
-  assert.ok(live.doc.getText("t").toString().includes("远端"), "flushed cleanly after compositionend");
+  first.insert(0, [new Y.XmlText("新页面")]);
+  await settle();
+  assert.equal(makeCalls, 1);
+  assert.equal(live.pageId, "p-h1");
+  assert.equal(sockets.length, 1);
   live.destroy();
 });

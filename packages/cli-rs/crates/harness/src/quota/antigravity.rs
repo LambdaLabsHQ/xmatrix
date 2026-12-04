@@ -580,13 +580,30 @@ fn scope_from_bucket_id(bucket_id: &str) -> Option<&'static str> {
     }
 }
 
+fn summary_bucket_reset_at(map: &Map<String, Value>) -> Option<String> {
+    let raw = first_string(map, &["reset_time", "resetTime"])?;
+    // Proto3 encodes an unset google.protobuf.Timestamp as Unix epoch zero
+    // ("1970-01-01T00:00:00Z") on untouched pools (`remaining_fraction: 1`).
+    // Keep the bucket without a reset time instead of emitting a 1970 reset
+    // that downstream expiry checks would drop as already elapsed.
+    if let Ok(numeric) = raw.parse::<i64>() {
+        return (numeric > 0).then_some(raw);
+    }
+    if let Ok(parsed) =
+        time::OffsetDateTime::parse(&raw, &time::format_description::well_known::Rfc3339)
+    {
+        return (parsed.unix_timestamp_nanos() > 0).then_some(raw);
+    }
+    Some(raw)
+}
+
 fn summary_bucket_window(bucket: &Value, scope: &str) -> Option<LlmQuotaUsage> {
     let map = bucket.as_object()?;
     if map.get("disabled").and_then(Value::as_bool) == Some(true) {
         return None;
     }
     let label = summary_bucket_label(map)?;
-    let reset_at = first_string(map, &["reset_time", "resetTime"]);
+    let reset_at = summary_bucket_reset_at(map);
     let used_percent = used_percent_from_remaining_fraction(map, reset_at.is_some())?;
     let mut window = percent_window(
         label,
@@ -801,6 +818,70 @@ mod tests {
         assert_eq!(scoped[0].label.as_deref(), Some("5h"));
         assert_eq!(scoped[0].percent, Some(100.0));
         assert_eq!(scoped[0].remaining, Some(0.0));
+    }
+
+    #[test]
+    fn untouched_pool_with_epoch_zero_reset_time_keeps_window_without_reset_at() {
+        let payload = serde_json::json!({
+            "status": "SUCCESS",
+            "num_turns": 0,
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "reset_time": "2026-12-10T14:21:19Z"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                },
+                                {
+                                    "id": "3p-5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                },
+                                {
+                                    "id": "3p-daily",
+                                    "window": "daily",
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let usage = antigravity_cli_usage_from_value(&payload).unwrap();
+        let scoped = usage.scoped_quota_usages.unwrap();
+        assert_eq!(scoped.len(), 3);
+        assert_eq!(scoped[0].scope.as_deref(), Some("Claude & GPT"));
+        assert_eq!(scoped[0].label.as_deref(), Some("5h"));
+        assert_eq!(scoped[0].percent, Some(0.0));
+        assert_eq!(scoped[0].reset_at, None);
+
+        assert_eq!(scoped[1].scope.as_deref(), Some("Gemini"));
+        assert_eq!(scoped[1].label.as_deref(), Some("1w"));
+        assert_eq!(scoped[1].percent, Some(100.0));
+        assert_eq!(scoped[1].reset_at.as_deref(), Some("2026-12-10T14:21:19Z"));
+
+        assert_eq!(scoped[2].scope.as_deref(), Some("Claude & GPT"));
+        assert_eq!(scoped[2].label.as_deref(), Some("1w"));
+        assert_eq!(scoped[2].percent, Some(0.0));
+        assert_eq!(scoped[2].reset_at, None);
     }
 
     #[test]

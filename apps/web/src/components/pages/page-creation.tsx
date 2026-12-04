@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { pageApi } from "@/lib/pages/page-client";
+import { pageApi, type PageSummary } from "@/lib/pages/page-client";
 
 export type PageCreation = ReturnType<typeof usePageCreation>;
 
@@ -42,7 +42,16 @@ export function usePageCreation(spaceId: string | null, token: string, openPage:
   const make = useCallback(async (document: Uint8Array) => {
     if (!spaceId) throw new Error("No Space to make the page in");
     const { page, seeded } = await pageApi.create(spaceId, token, { parentPageId, document: base64(document) });
-    await queryClient.invalidateQueries({ queryKey: ["xmatrix"], predicate: (query) => query.queryKey.includes("page-tree") });
+    // Seed the page-tree cache synchronously before selecting `page.pageId` so
+    // `PagesView` never sees a transient `!page` render that would unmount `PageEditor`.
+    queryClient.setQueriesData<PageSummary[]>(
+      { queryKey: ["xmatrix"], predicate: (query) => query.queryKey.includes("page-tree") && query.queryKey.includes(spaceId) },
+      (current) => {
+        if (!Array.isArray(current)) return [page];
+        return current.some((item) => item.pageId === page.pageId) ? current : [...current, page];
+      },
+    );
+    void queryClient.invalidateQueries({ queryKey: ["xmatrix"], predicate: (query) => query.queryKey.includes("page-tree") });
     return { pageId: page.pageId, seeded: seeded === true };
   }, [parentPageId, queryClient, spaceId, token]);
   return { create, make, parentPageId };

@@ -88,6 +88,11 @@ export function runWithNextBuildCache(command, args, {
     if (directoryBytes(appCacheDir) > maxBytes) {
       rmSync(appCacheDir, { recursive: true, force: true });
       console.log("[next-cache] cache exceeded its budget; dropped it");
+      if (process.env.GITHUB_ACTIONS === "true") {
+        console.log(
+          `::warning title=Next.js build cache dropped::Uncompressed cache exceeded ${(maxBytes / (1024 ** 3)).toFixed(1)} GiB budget and was dropped; subsequent builds will cold-compile until re-seeded.`
+        );
+      }
     } else if (move(appCacheDir, cacheDir)) {
       console.log(`[next-cache] saved ${cacheDir}`);
     }

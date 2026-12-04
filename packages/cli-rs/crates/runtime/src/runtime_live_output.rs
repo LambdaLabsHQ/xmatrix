@@ -224,6 +224,10 @@ pub(crate) struct Reporter {
     outbox: VecDeque<LiveOutputFrame>,
     /// Active-turn live-sync watchdog for mid-turn nudges and unmarked-turn recovery.
     live_sync: LiveSyncWatchdog,
+    /// Active backend assistant message/item id (when the harness provides one) so
+    /// switching to a new message after a mid-turn steer cleanly abandons any
+    /// interrupted draft or code-fence state from the previous message.
+    active_message_id: Option<String>,
 }
 
 impl Reporter {
@@ -250,6 +254,7 @@ impl Reporter {
             dirty: false,
             outbox: VecDeque::new(),
             live_sync: LiveSyncWatchdog::default(),
+            active_message_id: None,
         }
     }
 
@@ -265,20 +270,50 @@ impl Reporter {
         self.apply(events)
     }
 
+    /// The harness wrote `delta` belonging to `message_id`. When `message_id`
+    /// changes mid-turn (for example, after a mid-turn steer interrupts an
+    /// in-flight assistant message), any unfinished draft or parser state from
+    /// the previous message is abandoned before parsing the new message.
+    pub(crate) fn text_for_message(
+        &mut self,
+        message_id: Option<&str>,
+        delta: &str,
+    ) -> Vec<ReplyEnd> {
+        let mut ends = Vec::new();
+        if let Some(id) = message_id.filter(|id| !id.is_empty()) {
+            if self
+                .active_message_id
+                .as_deref()
+                .is_some_and(|prev| prev != id)
+            {
+                ends.extend(self.finish_message_boundary());
+            }
+            self.active_message_id = Some(id.to_string());
+        }
+        ends.extend(self.text(delta));
+        ends
+    }
+
     /// The harness wrote text that is never a reply (it goes to a page).
     pub(crate) fn local_text(&mut self) {
         self.ensure_work_span();
         self.set_state(LiveOutputState::Writing, None, None, None);
     }
 
-    fn flush_non_text_boundary(&mut self) -> Vec<ReplyEnd> {
-        let (parser, boundary_events) = std::mem::take(&mut self.parser).on_non_text_boundary();
-        self.parser = parser;
-        self.apply(boundary_events)
+    /// Ends any in-flight assistant message at a message/tool/thinking boundary.
+    /// Abandons any steer-interrupted `⟦doc⟧`/`⟦say⟧` draft silently (without
+    /// emitting a mid-turn `ReplyEnd::Unclosed` refusal), closes any unclosed
+    /// `⟦status⟧`, emits local errors for unclosed `InvalidDoc`, and resets
+    /// `SayParser` code/held state. Never commits bare text as a Channel body.
+    pub(crate) fn finish_message_boundary(&mut self) -> Vec<ReplyEnd> {
+        self.active_message_id = None;
+        let mut ends = self.finish_text();
+        ends.retain(|end| !matches!(end, ReplyEnd::Unclosed));
+        ends
     }
 
     pub(crate) fn thinking(&mut self) -> Vec<ReplyEnd> {
-        let ends = self.flush_non_text_boundary();
+        let ends = self.finish_message_boundary();
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
         ends
@@ -314,11 +349,11 @@ impl Reporter {
         detail: Option<&str>,
         diff: Option<&str>,
     ) -> Vec<ReplyEnd> {
-        // Close any unclosed `⟦status⟧`, abort any unclosed `⟦doc …⟧`/`⟦say …⟧`,
-        // close any malformed `InvalidDoc`, and reset code-quoting state before
-        // the tool runs so nothing before this tool call can swallow or corrupt
-        // subsequent `⟦doc …⟧` blocks.
-        let ends = self.flush_non_text_boundary();
+        // End any in-flight assistant message (unclosed `⟦status⟧`, malformed
+        // `InvalidDoc`, or a steer-interrupted `⟦doc …⟧` draft) and reset
+        // code-quoting state so nothing before this tool call can swallow or
+        // corrupt subsequent `⟦doc …⟧` blocks.
+        let ends = self.finish_message_boundary();
         self.live_sync.on_tool();
         let name = name
             .map(|name| {
@@ -447,6 +482,7 @@ impl Reporter {
     /// A turn begins: whatever the last one left open is over.
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
+        self.active_message_id = None;
         self.finish_work_span();
         self.pending_own_block_id = None;
         self.live_sync.on_turn_started(std::time::Instant::now());
@@ -469,6 +505,7 @@ impl Reporter {
 
     pub(crate) fn turn_ended_with_summary(&mut self) -> (Vec<ReplyEnd>, UnmarkedTurnSummary) {
         let ends = self.finish_text();
+        self.active_message_id = None;
         let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
         self.anchor_message_id = None;
@@ -1546,10 +1583,11 @@ fn writes_a_page(channel_id: &str) -> bool {
 }
 
 /// The harness wrote `delta` in its turn for `channel_id`.
-pub(crate) fn text(
+pub(crate) fn text_with_message_id(
     relay: &Arc<AgentInstanceConnectionClient>,
     agent: &SerializedAgent,
     channel_id: &str,
+    message_id: Option<&str>,
     delta: &str,
 ) {
     if delta.is_empty() {
@@ -1560,7 +1598,7 @@ pub(crate) fn text(
             reporter.local_text();
             Vec::new()
         } else {
-            reporter.text(delta)
+            reporter.text_for_message(message_id, delta)
         }
     });
     crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, true);
@@ -1646,7 +1684,7 @@ pub(crate) fn observe_trace(
     match phase {
         "assistant_delta" if source != CLAUDE_SOURCE => {
             if let Some(delta) = field("/delta") {
-                text(relay, agent, channel_id, delta);
+                text_with_message_id(relay, agent, channel_id, field("/messageId"), delta);
             }
         }
         "tool_call_started" => {
@@ -2850,7 +2888,7 @@ mod tests {
         assert!(unclosed_notice.contains("[Reply]"));
 
         // Claude direct streaming path must also parse ⟦say⟧ while page_assistant_output_v1 is enabled.
-        text(&relay, &agent, CHANNEL, "⟦say⟧Streaming from Claude");
+        text_with_message_id(&relay, &agent, CHANNEL, None, "⟦say⟧Streaming from Claude");
         {
             let all = locked(&LIVE);
             let draft = all
@@ -3216,5 +3254,82 @@ mod tests {
         let second = closed(reporter.text("⟦/doc⟧"));
         assert_eq!(second.edit.as_deref(), Some("self"));
         assert!(second.under.is_none());
+    }
+
+    #[test]
+    fn steer_interrupted_doc_draft_is_abandoned_at_tool_and_thinking_boundaries() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+
+        // Reproduce `fdec7be8`: an assistant message emits a question card, an unclosed
+        // `⟦status⟧` with backticks, then starts streaming `⟦doc patch:self final⟧` and
+        // is aborted mid-backtick by a mid-turn steer before calling tools.
+        let before_interrupt = reporter.text_for_message(
+            Some("msg-aborted"),
+            "⟦doc confirm @codex after:#1⟧Check card?⟦/doc⟧\n\
+             ⟦status⟧验证含反引号 `tick` 的未闭合状态\n\
+             ⟦doc patch:self final⟧\n\
+             <<<\n步骤 3\n===\n`xmatrix --version",
+        );
+        assert_eq!(before_interrupt.len(), 1);
+        assert!(matches!(
+            before_interrupt[0],
+            ReplyEnd::Closed(ref r) if r.control.is_some()
+        ));
+
+        // Steer aborts `msg-aborted` and transitions to reasoning + tool execution.
+        assert!(reporter.finish_message_boundary().is_empty());
+        reporter.thinking();
+        reporter.tool(Some("Bash"), Some("xmatrix channel history"), None);
+
+        // Next assistant message emits the full unclosed status + patch cleanly:
+        // it must NOT be concatenated onto the aborted `msg-aborted` patch draft.
+        let clean = reporter.text_for_message(
+            Some("msg-clean"),
+            "⟦status⟧验证含反引号 `tick` 的未闭合状态\n\
+             ⟦doc patch:self final⟧\n\
+             <<<\n步骤 3\n===\n`xmatrix --version` 输出 4.16.1-beta.287\n>>>\n\
+             ⟦/doc⟧",
+        );
+        let reply = closed(clean);
+        assert_eq!(reply.patch.as_deref(), Some("self"));
+        assert!(reply.final_reply);
+        assert_eq!(
+            reply.body,
+            "<<<\n步骤 3\n===\n`xmatrix --version` 输出 4.16.1-beta.287\n>>>"
+        );
+    }
+
+    #[test]
+    fn switching_message_id_abandons_streamed_draft_without_unclosed_refusal() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+
+        assert!(
+            reporter
+                .text_for_message(Some("msg-1"), "⟦doc under:#1⟧Half-written draft")
+                .is_empty()
+        );
+        let shown = reporter.next_frame(true).expect("streamed draft frame");
+        let abandoned_id = shown.reply_message_id.clone().expect("reply id");
+
+        // A new message id arrives directly (no intervening tool call): the interrupted
+        // streamed draft is abandoned for watchers, no `ReplyEnd::Unclosed` is returned,
+        // and the new message parses cleanly.
+        let ends = reporter.text_for_message(
+            Some("msg-2"),
+            "⟦doc under:#1 final⟧Clean replacement.⟦/doc⟧",
+        );
+        let reply = closed(ends);
+        assert_eq!(reply.body, "Clean replacement.");
+        assert!(reply.final_reply);
+        let after = frames(&mut reporter);
+        assert!(
+            after.iter().any(|frame| {
+                frame.reply_abandoned == Some(true)
+                    && frame.reply_message_id.as_deref() == Some(abandoned_id.as_str())
+            }),
+            "interrupted streamed draft must emit reply_abandoned when message id switches"
+        );
     }
 }
