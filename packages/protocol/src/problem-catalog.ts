@@ -428,9 +428,9 @@ export const LAUNCH_REJECTION_CAUSES_ZH: Readonly<Record<string, string>> = {
   registration_workspace_constraint_mismatch: "选中的工作目录不符合这次调用要求的仓库或目录。",
   registration_workspaces_limit: "匹配这次调用的工作目录太多了。",
   registration_invocation_target_mismatch: "选中的 Agent 和你 @ 的不是同一个。",
-  registration_source_changed: "启动准备好之前，原消息被改过了。",
-  registration_environment_changed: "启动准备好之前，选中的电脑变了。",
-  registration_launch_changed: "这次调用之前的启动用的是另一套配置。",
+  registration_source_changed: "启动还没准备好时，原消息被改过了。",
+  registration_environment_changed: "启动还没准备好时，选中的电脑变了。",
+  registration_launch_changed: "这次召唤的配置和正在启动的那次不一致。",
   registration_launch_aborted: "启动在准备好之前被中止了。",
   registration_launch_recovery_unavailable: "这次调用之前的启动没法恢复。",
   invalid_registration_launch: "这次启动请求无效。",
@@ -470,6 +470,72 @@ export function launchRejectionCause(code: OpaqueErrorCode | string, locale: Pro
   const raw = rawErrorCodeForTransport(code);
   if (locale === "zh" && Object.hasOwn(LAUNCH_REJECTION_CAUSES_ZH, raw)) return LAUNCH_REJECTION_CAUSES_ZH[raw];
   return preparationFailureSummary(raw, detail);
+}
+
+/* Full problem-card rows for launch rejections whose Hub sentence alone is
+ * opaque (config races, mid-flight edits). Other codes synthesize a card from
+ * launchRejectionCause plus a shared "what to do". */
+const LAUNCH_REJECTION_PROBLEMS = {
+  registration_launch_changed: {
+    en: { title: "This summon's setup changed while it was starting",
+      explanation: "An earlier start for the same message already used different settings, so no new Agent was started.",
+      steps: ["Send the message again with the setup you want now.",
+        "If you edited a message that was already launching, wait for that start to finish, or address another Agent."] },
+    zh: { title: "这次召唤的配置和正在启动的那次不一致",
+      explanation: "同一条消息先前的启动已经用了另一套配置，所以没有再启动新的 Agent。",
+      steps: ["按你现在想要的配置再发一次消息。",
+        "如果是改了正在启动的消息，等先发出去的那次完成，或者换一个 Agent。"] },
+  },
+  registration_source_changed: {
+    en: { title: "The message changed before the Agent could start",
+      explanation: "The summon's text was edited while xMatrix was still preparing the launch, so nothing started.",
+      steps: ["Send the message again once you're done editing.",
+        "Or address another Agent if you want a fresh start."] },
+    zh: { title: "启动还没准备好时，原消息被改过了",
+      explanation: "xMatrix 还在准备启动时消息被改了，所以什么都没有启动。",
+      steps: ["改完后再发一次消息。", "或者换一个 Agent 重新开始。"] },
+  },
+  registration_environment_changed: {
+    en: { title: "The chosen computer changed before the Agent could start",
+      explanation: "The selected machine changed while xMatrix was still preparing the launch, so nothing started.",
+      steps: ["Send the message again with the computer you want.",
+        "Or leave the machine out and let xMatrix pick one."] },
+    zh: { title: "启动还没准备好时，选中的电脑变了",
+      explanation: "xMatrix 还在准备启动时选中的电脑变了，所以什么都没有启动。",
+      steps: ["按你想用的电脑再发一次消息。", "或者不指定电脑，让 xMatrix 自己选。"] },
+  },
+  idempotency_mismatch: {
+    en: { title: "This summon no longer matches its original request",
+      explanation: "xMatrix refused a second start that did not match the first request, so no second Agent was started.",
+      steps: ["Send a new message with the setup you want.",
+        "Or address another Agent."] },
+    zh: { title: "这次召唤和它最初的请求对不上了",
+      explanation: "xMatrix 拒绝了与第一次请求不一致的第二次启动，所以没有再启动第二个 Agent。",
+      steps: ["用你想要的配置发一条新消息。", "或者换一个 Agent。"] },
+  },
+} as const satisfies Record<string, ProblemRow>;
+
+const GENERIC_LAUNCH_REJECTION_STEPS: Record<ProblemLocale, readonly string[]> = {
+  en: ["Send your message again.", "If it fails the same way, address another Agent."],
+  zh: ["再发一次消息。", "如果还是同样失败，换一个 Agent。"],
+};
+
+const GENERIC_LAUNCH_REJECTION_EXPLANATION: Record<ProblemLocale, string> = {
+  en: "So no Agent was started.",
+  zh: "所以没有启动 Agent。",
+};
+
+/** A launch rejection's problem-card words: a dedicated row when the Hub
+ * sentence is opaque, otherwise the cause as title plus shared next steps. */
+export function launchRejectionWords(code: OpaqueErrorCode | string, locale: ProblemLocale, detail?: unknown): ProblemWords {
+  const raw = rawErrorCodeForTransport(code);
+  if (Object.hasOwn(LAUNCH_REJECTION_PROBLEMS, raw)) {
+    return LAUNCH_REJECTION_PROBLEMS[raw as keyof typeof LAUNCH_REJECTION_PROBLEMS][locale];
+  }
+  const cause = launchRejectionCause(raw, locale, detail)?.replace(/\.\s*$/u, "")
+    ?? (locale === "zh" ? "没法启动这个 Agent" : "Couldn't start this Agent");
+  return { title: cause, explanation: GENERIC_LAUNCH_REJECTION_EXPLANATION[locale],
+    steps: GENERIC_LAUNCH_REJECTION_STEPS[locale] };
 }
 
 /* ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ import {
   firstMessageDecisionWindow,
   harnessLaunchOption,
   harnessSignedOutNoticeOf,
+  launchRejectionNoticeOf,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
   messageExternalAppSource,
@@ -141,6 +142,7 @@ import { Face } from "./face";
 import { FirstMessageLaunchChoice } from "./first-message-launch-choice";
 import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
 import { MessagePicturesContext } from "./inline-pictures";
+import { LaunchRejectionNotice } from "./launch-rejection-notice";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
 import { channelMentionCandidates, type MentionLocalContext } from "./mention-complete";
@@ -3094,6 +3096,8 @@ const MessageRow = memo(function MessageRow({
   const offlineNotice = signedOutNotice ? null : machineOfflineNoticeOf(hubMetadata);
   const turnFailure = signedOutNotice ? null : turnFailureEvidenceOf(message.metadata);
   const quotaRetryId = quotaRetryOfferId(message.metadata);
+  const launchRejection = signedOutNotice || offlineNotice || turnFailure || quotaRetryId
+    ? null : launchRejectionNoticeOf(hubMetadata, displayBody);
   const crossSpaceRead = crossSpaceReadMetadata(hubMetadata);
   const supportHandoff = supportHandoffCardOf(hubMetadata);
   useSupportAccessNoteRefresh(hubMetadata, message.body);
@@ -3557,6 +3561,13 @@ const MessageRow = memo(function MessageRow({
         spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
         onResend={offlineNotice.summon && onResendRefusedSummon && ownsRefusedSummon?.(offlineNotice.summon.sourceMessageId)
           ? () => onResendRefusedSummon(offlineNotice.summon!.sourceMessageId, offlineNotice.summon!.sourceMention) : undefined} />
+    );
+  } else if (launchRejection) {
+    baseCardBody = (
+      <LaunchRejectionNotice code={launchRejection.code} hubBody={launchRejection.hubBody}
+        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+        onResend={launchRejection.summon && onResendRefusedSummon && ownsRefusedSummon?.(launchRejection.summon.sourceMessageId)
+          ? () => onResendRefusedSummon(launchRejection.summon!.sourceMessageId, launchRejection.summon!.sourceMention) : undefined} />
     );
   } else if (turnFailure) {
     supportOfferInCard = true;
@@ -4049,7 +4060,8 @@ const MessageRow = memo(function MessageRow({
           )}
           {message.linkOrigin && <LinkOriginTag origin={message.linkOrigin} onOpenInternalAppLink={onOpenInternalAppLink} />}
           {message.senderKind === "app" && !message.reservedSystemAgent && <span className={tagClass("app-sender-kind-badge")}>App</span>}
-          {shouldShowProvenanceBadge(message.provenance) && !onboardingStage && !connectorReceipt && !nornRequest && (
+          {shouldShowProvenanceBadge(message.provenance) && !onboardingStage && !connectorReceipt && !nornRequest
+            && !signedOutNotice && !offlineNotice && !launchRejection && !turnFailure && !quotaRetryId && (
             <span className={provenanceBadgeClass(message.provenance, message.body)} title={provenanceTitle(message.provenance, message.body)}>
               {provenanceLabel(message.provenance, message.body)}
             </span>
