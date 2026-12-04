@@ -41,7 +41,7 @@ export function directHubRequest(token: string): { origin: string; headers: Reco
  * refuses (the Web carries the admitted one). Either way the Hub authorizes the same bearer on the same route.
  */
 export async function hubReadResponse(input: { hubPath: string; webUrl: string; token: string;
-  signal?: AbortSignal; method?: "GET" | "POST"; body?: unknown }): Promise<Response> {
+  signal?: AbortSignal; method?: "GET" | "POST" | "PATCH"; body?: unknown }): Promise<Response> {
   const json: Record<string, string> = input.body === undefined ? {} : { "content-type": "application/json" };
   const init = { method: input.method ?? "GET", signal: input.signal,
     ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }) };

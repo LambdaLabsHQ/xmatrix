@@ -356,21 +356,20 @@ const nodeTestLanes = [
     parallelLane: "protocol-test",
   },
   {
+    // `nodeBuildStage` already built `@xmatrix/billing` (`@xmatrix/db^...`), so
+    // invoke its tests directly without rebuilding `dist` on top of `@xmatrix/db`.
     label: "Test the default billing policy",
     command: pnpm,
-    args: turboArgs(["test"], "@xmatrix/billing"),
+    args: ["--filter", "@xmatrix/billing", "exec", "node", "--test", "test/**/*.test.mjs"],
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "billing-test",
   },
   {
-    // Runs beside the other lanes, but after the billing tests in their
-    // lane: their package script rebuilds billing's dist, which this
-    // check's typecheck and billing-official build read.
     label: "Check PostgreSQL package and migrations",
     command: pnpm,
     args: ["--filter", "@xmatrix/db", "check"],
     parallelGroup: nodeTestParallelGroup,
-    parallelLane: "billing-test",
+    parallelLane: "db-check",
   },
   {
     label: "Test the Chrome extension",
@@ -540,6 +539,22 @@ const partitions = {
       env: { XMATRIX_HUB_SUITE_PART: "packages" },
     },
     hubBundle,
+  ],
+  "hub-typecheck": [
+    hubWorkspaceBuild,
+    hubRenderConfig,
+    hubTypecheck,
+    hubBundle,
+  ],
+  "hub-packages": [
+    hubWorkspaceBuild,
+    {
+      ...hubTest,
+      label: "Test PostgreSQL workspace packages",
+      env: { XMATRIX_HUB_SUITE_PART: "packages" },
+      parallelGroup: undefined,
+      parallelLane: undefined,
+    },
   ],
   "hub-files": [
     hubWorkspaceBuild,

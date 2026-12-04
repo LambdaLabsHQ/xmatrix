@@ -149,9 +149,9 @@ try {
     let primaryError = null;
     try {
       const dbSuite = postgresSuitePlan();
-      // PG integration tests spend most of their wall time waiting on SQL/locks,
-      // so running up to 2x logical cores keeps `hub (static)` off the critical path.
-      const dbConcurrency = Math.max(4, Math.min(8, (os.availableParallelism?.() || 4) * 2));
+      // Leave one core for PostgreSQL backends and the concurrent cross-cluster
+      // suite so lock-wait timing assertions are not starved on 4-vCPU runners.
+      const dbConcurrency = Math.max(2, (os.availableParallelism?.() || 4) - 1);
       // Clone a private database from workerTemplate for each file that wipes
       // tables on XMATRIX_TEST_POSTGRES_URL (and for other workspace packages'
       // PostgreSQL tests) so every suite runs concurrently without sharing state.

@@ -8,12 +8,14 @@ import {
   liveBlockDraftKey,
   locusToWorkingPresenceRecord,
   parseWorkingPresenceInput,
+  parseWorkingPresenceRecord,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
   workingPresenceFromRuntimeWaiting,
   type AgentAttentionInput,
   type AgentAttentionStreamHandle,
   type AgentRuntimeWaiting,
+  type AttentionLocus,
   type LiveBlockDraftInput,
   type LiveBlockDraftRecord,
   type WorkingPresenceInput,
@@ -70,6 +72,8 @@ const LIVE_BLOCK_DRAFTS_PER_CHANNEL = 64;
 /** How long a same-cell watch may renew without re-reading PostgreSQL (a Space catalog change still ends it at once). */
 export const SAME_CELL_WATCH_AUTH_MS = 5 * 60_000;
 const LIVE_WATCHES_STORAGE_KEY = "live-output-watches";
+const LIVE_AGENT_ATTENTION_STORAGE_KEY = "live-agent-attention";
+const MAX_STORED_AGENT_ATTENTION = 128;
 const ID_MAX_CHARS = 200;
 const CHANNEL_ID_MAX_CHARS = 180;
 /** How often a cell says what it dropped. */
@@ -106,6 +110,8 @@ export interface ChannelLiveWatchGrantOptions {
   authAt?: number;
   localOnly?: boolean;
   canWrite?: boolean;
+  /** Skip default delivery when the caller directly writes `snapshotFrames` to a specific socket. */
+  skipDeliver?: boolean;
 }
 
 /** Who watches each Channel until when. Mirrored to cell storage on changes so hibernation keeps active watches. */
@@ -290,6 +296,8 @@ export interface ChannelLiveOutputPorts {
     holds(userId: string): boolean;
     /** Takes one frame as its JSON text; it is sent with the person's other frames of the moment. */
     deliver(userId: string, encodedFrame: string): void;
+    /** Sends an urgent snapshot batch (e.g. initial cursor replay on watch grant) without batching delay. */
+    deliverImmediate?(userId: string, encodedFrames: readonly string[]): void;
   };
 }
 
@@ -320,6 +328,7 @@ export class ChannelLiveOutput {
    * Zero global singleton, zero dual-table sync: cross-container eviction and resting trace flow from one pipe.
    */
   private readonly agentStreams = new Map<string, AgentAttentionStreamHandle>();
+  private hydrating = false;
   private scopedExtraRecipients: readonly string[] | undefined;
   private scopedEmittedCount = 0;
   private scopedPushAt = 0;
@@ -330,8 +339,33 @@ export class ChannelLiveOutput {
     this.watches = new ChannelLiveWatches(ports.storage, ports.keepAlive);
   }
 
-  hydrate(now = Date.now()): Promise<void> {
-    return this.watches.hydrate(now);
+  async hydrate(now = Date.now(), liveInstanceIds?: ReadonlySet<string>): Promise<void> {
+    await Promise.all([
+      this.watches.hydrate(now),
+      this.hydrateAgentAttention(liveInstanceIds),
+    ]);
+  }
+
+  /**
+   * Authoritative snapshot frames (`working_presence` + `channel_live_block_draft`) currently
+   * held in this cell for `channelId`, ready for immediate 0ms replay on focus or watch grant.
+   */
+  snapshotFrames(channelId: string, now = Date.now()): ChannelLiveOutputFrame[] {
+    const snapshot = this.activeWorkingPresence(channelId, now);
+    const activeDrafts = this.activeLiveBlockDrafts(channelId, now);
+    if (snapshot.length === 0 && activeDrafts.length === 0) return [];
+    return [
+      ...snapshot.map((record): HumanWorkingPresenceMessage => ({
+        type: "working_presence",
+        channelId,
+        record,
+      })),
+      ...activeDrafts.map((draft): HumanLiveBlockDraftMessage => ({
+        type: "channel_live_block_draft",
+        channelId,
+        draft,
+      })),
+    ];
   }
 
   /**
@@ -343,22 +377,9 @@ export class ChannelLiveOutput {
   grant(watch: ChannelLiveWatch, now = Date.now(), options?: ChannelLiveWatchGrantOptions): boolean {
     if (!this.watches.grant(watch, now, options)) return false;
     this.ports.want(watch.channelId, CHANNEL_LIVE_WATCH_MS);
-    const snapshot = this.activeWorkingPresence(watch.channelId, now);
-    const activeDrafts = this.activeLiveBlockDrafts(watch.channelId, now);
-    if (snapshot.length > 0 || activeDrafts.length > 0) {
-      const frames: ChannelLiveOutputFrame[] = [
-        ...snapshot.map((record): HumanWorkingPresenceMessage => ({
-          type: "working_presence",
-          channelId: watch.channelId,
-          record,
-        })),
-        ...activeDrafts.map((draft): HumanLiveBlockDraftMessage => ({
-          type: "channel_live_block_draft",
-          channelId: watch.channelId,
-          draft,
-        })),
-      ];
-      this.deliverToUser(watch.userId, frames);
+    if (!options?.skipDeliver) {
+      const frames = this.snapshotFrames(watch.channelId, now);
+      if (frames.length > 0) this.deliverToUser(watch.userId, frames);
     }
     return true;
   }
@@ -522,7 +543,7 @@ export class ChannelLiveOutput {
       if (input.kind === "leave") return { emitted: false, current: null };
       stream = createAgentAttentionStream((event) => {
         this.scopedEmittedCount += 1;
-        if (event.container.kind !== "channel") return;
+        if (this.hydrating || event.container.kind !== "channel") return;
         const recipients = this.mergeRecipients(
           this.watches.watchers(event.container.id, this.scopedPushAt || Date.now()),
           this.scopedExtraRecipients,
@@ -554,7 +575,107 @@ export class ChannelLiveOutput {
     }
     const current = stream.current();
     if (current === null) this.agentStreams.delete(instanceId);
+    if (emitted && !this.hydrating) this.persistAgentAttention();
     return { emitted, current };
+  }
+
+  private async hydrateAgentAttention(liveInstanceIds?: ReadonlySet<string>): Promise<void> {
+    const storage = this.ports.storage;
+    if (!storage || typeof storage.get !== "function") return;
+    let stored: unknown;
+    try {
+      stored = await storage.get(LIVE_AGENT_ATTENTION_STORAGE_KEY);
+    } catch (error: unknown) {
+      console.warn("Live agent attention could not be restored from storage", {
+        errorCode: error instanceof Error ? error.name : "unknown",
+      });
+      return;
+    }
+    if (!Array.isArray(stored)) return;
+    let pruned = false;
+    let restored = 0;
+    this.hydrating = true;
+    try {
+      for (const entry of stored) {
+        if (restored >= MAX_STORED_AGENT_ATTENTION) {
+          pruned = true;
+          break;
+        }
+        if (!isPlainRecord(entry) || !isPlainRecord(entry.container)) {
+          pruned = true;
+          continue;
+        }
+        const kind = entry.container.kind;
+        const containerId = entry.container.id;
+        if ((kind !== "channel" && kind !== "page") || !boundedText(containerId, CHANNEL_ID_MAX_CHARS)) {
+          pruned = true;
+          continue;
+        }
+        const record = parseWorkingPresenceRecord(entry);
+        if (!record || record.actor.kind !== "agent") {
+          pruned = true;
+          continue;
+        }
+        if (liveInstanceIds && !liveInstanceIds.has(record.actor.id)) {
+          pruned = true;
+          continue;
+        }
+        const container = { kind, id: containerId } as const;
+        if (record.verb === "idle") {
+          if (!record.blockId) {
+            pruned = true;
+            continue;
+          }
+          this.pushAgentAttention(record.actor.id, {
+            kind: "rest",
+            actor: record.actor,
+            container,
+            blockId: record.blockId,
+            at: record.since,
+          });
+        } else {
+          this.pushAgentAttention(record.actor.id, {
+            kind: "focus",
+            actor: record.actor,
+            container,
+            ...(record.blockId ? { blockId: record.blockId } : {}),
+            verb: record.verb,
+            ...(record.object ? { object: record.object } : {}),
+            ...(record.waitingOn ? { waitingOn: record.waitingOn } : {}),
+            explicitSince: record.since,
+            at: record.since,
+          });
+        }
+        restored += 1;
+      }
+    } finally {
+      this.hydrating = false;
+    }
+    if (pruned) this.persistAgentAttention();
+  }
+
+  private persistAgentAttention(): void {
+    const storage = this.ports.storage;
+    if (!storage || typeof storage.put !== "function") return;
+    const entries: AttentionLocus[] = [];
+    for (const stream of this.agentStreams.values()) {
+      const locus = stream.current();
+      if (!locus) continue;
+      entries.push(locus);
+      if (entries.length >= MAX_STORED_AGENT_ATTENTION) break;
+    }
+    const write = entries.length > 0
+      ? storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, entries)
+      : typeof storage.delete === "function"
+        ? storage.delete(LIVE_AGENT_ATTENTION_STORAGE_KEY)
+        : storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, []);
+    const task = Promise.resolve(write)
+      .catch((error: unknown) => {
+        console.warn("Live agent attention could not be persisted", {
+          errorCode: error instanceof Error ? error.name : "unknown",
+        });
+      });
+    this.ports.keepAlive?.(task);
   }
 
   /** Records an Agent's structured `waiting` state (never expires on Human TTL) and notifies watchers. */
@@ -911,7 +1032,12 @@ export class ChannelLiveOutput {
 
   private deliverToUser(userId: string, frames: readonly ChannelLiveOutputFrame[]): void {
     if (this.ports.remote?.holds(userId)) {
-      for (const frame of frames) this.ports.remote.deliver(userId, JSON.stringify(frame));
+      const encoded = frames.map((frame) => JSON.stringify(frame));
+      if (this.ports.remote.deliverImmediate) {
+        this.ports.remote.deliverImmediate(userId, encoded);
+      } else {
+        for (const frame of encoded) this.ports.remote.deliver(userId, frame);
+      }
     } else {
       this.ports.deliverLocal(userId, frames);
     }

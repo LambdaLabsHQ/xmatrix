@@ -15,7 +15,7 @@ import type { Env } from "./types";
 
 const CHANNEL_BLOCK_TICKET_TTL_MS = 60_000;
 const CHANNEL_BLOCK_MAX_CONNECTIONS = 64;
-export const CHANNEL_BLOCK_IDLE_COMMIT_MS = 15_000;
+export const CHANNEL_BLOCK_IDLE_COMMIT_MS = 2_500;
 const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
 const STORAGE_STATE_KEY = "channelBlockState";
 
@@ -88,13 +88,14 @@ export class ChannelBlockDoHost {
           entityVersion: snapshot.entityVersion,
         };
       },
-      commitBlock: async ({ principal, body, baseBody, notifyAgents, invocationSelections }) => {
+      commitBlock: async ({ principal, body, baseBody, diffPreviousBody, notifyAgents, invocationSelections }) => {
         const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
           commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`,
           messageId: blockId,
           channelId,
           body,
           ...(baseBody !== undefined ? { baseBody } : {}),
+          ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
           ...(principal.actorSnapshot ? { actorSnapshot: principal.actorSnapshot } : {}),
           ...(notifyAgents ? { notifyAgents: true } : {}),
           ...(notifyAgents && invocationSelections !== undefined ? { invocationSelections } : {}),
@@ -103,7 +104,11 @@ export class ChannelBlockDoHost {
         });
         const editPostCommit = committedEditPostCommit(receipt);
         if (editPostCommit) {
-          await dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit });
+          const postCommitTask = dispatchProductMessageEditPostCommit({ env: this.env, ...editPostCommit }).catch(() => {
+            /* best-effort post-commit reconciliation */
+          });
+          if (typeof this.ctx.waitUntil === "function") this.ctx.waitUntil(postCommitTask);
+          else await postCommitTask;
         }
         return {
           entityVersion: Number(receipt.entityVersion ?? 0),

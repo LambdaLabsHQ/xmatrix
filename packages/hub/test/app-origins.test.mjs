@@ -115,3 +115,18 @@ test("channel block Yjs ticket direct POST answers app origins only", async () =
     assert.equal((await preflight("/api/channels/ch-1/blocks/blk-1/yjs", "POST", origin)).headers.get("access-control-allow-origin"), null, origin);
   }
 });
+
+test("channel message direct PATCH answers app origins only for instant collaborative edit wake-up", async () => {
+  const preflight = makeDirectCorsPreflight();
+  for (const origin of ["https://xmatrix.sh", "https://beta.xmatrix.sh"]) {
+    const res = await preflight("/api/channels/ch-1/messages/msg-1", "PATCH", origin);
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("access-control-allow-origin"), origin);
+    assert.equal(res.headers.get("access-control-allow-methods"), "PATCH");
+    assert.equal(res.headers.get("access-control-allow-credentials"), null);
+  }
+  assert.equal((await preflight("/api/channels/ch-1/messages/msg-1", "DELETE")).headers.get("access-control-allow-origin"), null);
+  for (const origin of strangers) {
+    assert.equal((await preflight("/api/channels/ch-1/messages/msg-1", "PATCH", origin)).headers.get("access-control-allow-origin"), null, origin);
+  }
+});

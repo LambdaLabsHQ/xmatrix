@@ -1472,7 +1472,11 @@ async fn drive(
     if let Some(last) = last_frame {
         tokio::time::sleep_until(last + FRAME_EVERY).await;
     }
+    let notify = relay.live_output_wanted_notify();
     loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         let wanted = relay.live_output_wanted(&channel_id);
         let (checkpoint, stop) = {
             let mut all = locked(&LIVE);
@@ -1500,7 +1504,14 @@ async fn drive(
         if stop {
             return;
         }
-        tokio::time::sleep(if wanted { FRAME_EVERY } else { UNWATCHED_POLL }).await;
+        if wanted {
+            tokio::time::sleep(FRAME_EVERY).await;
+        } else {
+            tokio::select! {
+                _ = tokio::time::sleep(UNWATCHED_POLL) => {}
+                _ = notified => {}
+            }
+        }
     }
 }
 

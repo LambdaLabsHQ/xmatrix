@@ -838,6 +838,10 @@ async fn resolve_optional_block_ref_with_refresh(
     }
 }
 
+fn should_notify_agents_on_edit(launch: bool, final_reply: bool, effective_body: &str) -> bool {
+    launch || final_reply || contains_wake_mention(effective_body)
+}
+
 async fn deliver(send: Outgoing) {
     let Outgoing {
         relay,
@@ -1138,7 +1142,11 @@ async fn deliver(send: Outgoing) {
                     effective_body,
                     EditMessageOptions {
                         base_body: patch_base_body,
-                        notify_agents: reply.launch,
+                        notify_agents: should_notify_agents_on_edit(
+                            reply.launch,
+                            reply.final_reply,
+                            effective_body,
+                        ),
                     },
                 )
                 .await
@@ -1811,5 +1819,13 @@ mod tests {
         clear_own_channel_block(channel, Some("msg-progress-2"));
         assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
         set_final_reference(None);
+    }
+
+    #[test]
+    fn agent_doc_edits_notify_live_peers_on_final_mentions_or_launch_but_not_silent_progress() {
+        assert!(!should_notify_agents_on_edit(false, false, "interim progress"));
+        assert!(should_notify_agents_on_edit(false, true, "final collaborative edit"));
+        assert!(should_notify_agents_on_edit(false, false, "ping @claude:1 please review"));
+        assert!(should_notify_agents_on_edit(true, false, "summon @codex"));
     }
 }

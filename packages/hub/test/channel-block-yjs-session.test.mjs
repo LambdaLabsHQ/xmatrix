@@ -934,3 +934,56 @@ test("ChannelBlockDoHost closes stale pre-upgrade hibernated sockets if persiste
     "stale hibernated socket without persisted Y.Doc must be closed for clean epoch reset",
   );
 });
+
+test("ChannelBlockSession preserves diffPreviousBody across silent-then-notify flush and broadcasts committed before persist settles", async () => {
+  const order = [];
+  let releasePersist;
+  const h = createHarness({ initialBody: "Initial spec", initialVersion: 1 });
+  const origPersist = h.session["ports"].persist;
+  h.session["ports"].persist = async (state) => {
+    order.push("persist_start");
+    if (releasePersist) await releasePersist;
+    await origPersist(state);
+    order.push("persist_end");
+  };
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    const editFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, " + fast diff");
+    });
+    await h.session.receive(daniel.id, editFrame);
+
+    // 1) Silent flush persists new body without waking Agents.
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].notifyAgents, false);
+    assert.equal(h.commits[0].diffPreviousBody, undefined);
+
+    // 2) Subsequent notify flush must carry diffPreviousBody = "Initial spec" so Agents get the real diff,
+    //    and broadcast `committed` before waiting on persist().
+    order.length = 0;
+    let resolvePersist;
+    releasePersist = new Promise((resolve) => { resolvePersist = resolve; });
+    const noticesBefore = daniel.notices.length;
+    const flushPromise = h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+      daniel.notices.length,
+      noticesBefore + 1,
+      "committed notice must reach clients before DO persistSnapshot completes",
+    );
+    assert.equal(daniel.notices.at(-1)?.type, "committed");
+    resolvePersist();
+    await flushPromise;
+
+    assert.equal(h.commits.length, 2);
+    assert.equal(h.commits[1].notifyAgents, true);
+    assert.equal(h.commits[1].body, "Initial spec + fast diff");
+    assert.equal(h.commits[1].diffPreviousBody, "Initial spec");
+  } finally {
+    await h.session.disconnect(daniel.id);
+    daniel.destroy();
+  }
+});

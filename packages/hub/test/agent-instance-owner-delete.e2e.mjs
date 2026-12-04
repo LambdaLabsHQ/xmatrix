@@ -1,4 +1,4 @@
-import { after } from "node:test";
+import { after, describe } from "node:test";
 import { xmatrixRepositoryInstallation, startGitHubUserWorker } from "./support/github-user-worker.mjs";
 import {
   assert,
@@ -53,6 +53,7 @@ async function withSharedOwnerDeleteDaemon(machineSlug, channelPrefix, body) {
   }
 }
 
+describe("agent instance owner delete", { concurrency: 3 }, () => {
 test("owner delete makes an Agent Instance permanently unavailable to reborn", async () => {
   await withSharedOwnerDeleteDaemon("workstation-fence", "reborn-fence", async ({ worker, auth, hostId, machineId, channelId, daemon }) => {
     let foreignDaemon;
@@ -340,4 +341,5 @@ test("a failed daemon stop result answers on its command that the process may st
     assert.equal((history.messages || []).filter((message) => typeof message.body === "string" &&
       message.body.startsWith("Couldn't stop @codex-stop-failed on ")).length, 0, "no notice message is posted");
   });
+});
 });

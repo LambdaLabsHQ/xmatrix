@@ -114,6 +114,8 @@ export interface RelayRuntimeLiveOutputPort {
   inAnotherCell(userId: string): boolean;
   /** Sends one frame, as its JSON text, to a person's own cell. */
   deliverFrame(userId: string, encodedFrame: string): void;
+  /** Sends an urgent snapshot batch immediately without the cross-cell coalescing delay. */
+  deliverFramesImmediate?(userId: string, encodedFrames: readonly string[]): void;
   /** Optional cached list of Human userIds authorized to view `channelId` for cross-cell Human fan-out. */
   resolveChannelViewers?(channelId: string): Promise<readonly string[]>;
   /** Resolves structured `waitingOn` (pending user card, `⟦say wait⟧`, CI subscription) for a waiting Run. */
@@ -165,6 +167,10 @@ export function createRelayRuntimeProductAdapter(
     ...(cells ? { remote: {
       holds: (userId) => cells.inAnotherCell(userId),
       deliver: (userId, encodedFrame) => cells.deliverFrame(userId, encodedFrame),
+      ...(cells.deliverFramesImmediate ? {
+        deliverImmediate: (userId: string, encodedFrames: readonly string[]) =>
+          cells.deliverFramesImmediate!(userId, encodedFrames),
+      } : {}),
     } } : {}),
   });
   const grantAuthorizedWatch = (
@@ -172,14 +178,25 @@ export function createRelayRuntimeProductAdapter(
     instanceOwnerUserIds: readonly string[],
     now: number,
     canWrite?: boolean,
+    direct?: {
+      send?: (message: import("@xmatrix/protocol/connections/human").HumanServerMessage) => void;
+      skipLocalReplay?: boolean;
+    },
   ): void => {
     const localOnly = !cells || instanceOwnerUserIds.every((owner) => !cells.inAnotherCell(owner));
     // This cell holds the watcher's own Instances, now or once one starts.
+    const skipDeliver = Boolean(direct?.send || direct?.skipLocalReplay);
     liveOutput.grant(watch, now, {
       authAt: now,
       localOnly,
       ...(canWrite !== undefined ? { canWrite } : {}),
+      ...(skipDeliver ? { skipDeliver: true } : {}),
     });
+    if (direct?.send && !direct.skipLocalReplay) {
+      for (const frame of liveOutput.snapshotFrames(watch.channelId, now)) {
+        direct.send(frame);
+      }
+    }
     cells?.registerWatch(watch, instanceOwnerUserIds);
   };
   /** Short-lived in-cell viewer snapshot for disconnect/commit draft cleanup without extra DB reads. */
@@ -208,8 +225,26 @@ export function createRelayRuntimeProductAdapter(
     ...(options.admit ? { admit: options.admit } : {}),
     ...(factory.onChannelFocus ? { onChannelFocus: factory.onChannelFocus } : {}),
     ...(cells ? {
-      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds, canWrite }) => {
-        grantAuthorizedWatch({ channelId, spaceId, userId }, instanceOwnerUserIds, Date.now(), canWrite);
+      onFastFocusReplay: ({ userId, channelId, send }) => {
+        const now = Date.now();
+        const localRenewal = liveOutput.canRenewLocally(channelId, userId, now);
+        if (!localRenewal) return false;
+        liveOutput.grant({ channelId, spaceId: localRenewal.spaceId, userId }, now, {
+          authAt: localRenewal.authAt,
+          localOnly: true,
+          skipDeliver: true,
+        });
+        for (const frame of liveOutput.snapshotFrames(channelId, now)) send(frame);
+        return true;
+      },
+      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds, canWrite, send, skipLocalReplay }) => {
+        grantAuthorizedWatch(
+          { channelId, spaceId, userId },
+          instanceOwnerUserIds,
+          Date.now(),
+          canWrite,
+          { ...(send ? { send } : {}), ...(skipLocalReplay ? { skipLocalReplay: true } : {}) },
+        );
       },
       onChannelLiveWatch: async ({ userId, channelId }) => {
         const now = Date.now();
@@ -667,9 +702,11 @@ export class RelayRuntimeProductCallbackAdapter {
     return delivered;
   }
 
-  /** Restores active live watches saved before this cell hibernated. */
+  /** Restores active live watches and Agent attention loci saved before this cell hibernated. */
   hydrateLiveWatches(now = Date.now()): Promise<void> {
-    return this.liveOutput?.hydrate(now) ?? Promise.resolve();
+    if (!this.liveOutput) return Promise.resolve();
+    const liveIds = new Set(this.agentInstance.liveSessions().map((session) => session.run.instanceId));
+    return this.liveOutput.hydrate(now, liveIds);
   }
 
   /**

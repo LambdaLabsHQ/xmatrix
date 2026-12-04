@@ -377,13 +377,17 @@ test("same-cell watch renewals reuse active authorization without re-reading Pos
   assert.equal(hub.reads.length, 2, "Space catalog change forces fresh authorization on next watch");
 });
 
-test("persisted live watches survive Durable Object hibernation without dropping frames", async () => {
+function memoryLiveWatchStorage() {
   const store = new Map();
-  const storage = {
+  return {
     async get(key) { return store.get(key); },
     async put(key, value) { store.set(key, structuredClone(value)); },
     async delete(key) { return store.delete(key); },
   };
+}
+
+test("persisted live watches survive Durable Object hibernation without dropping frames", async () => {
+  const storage = memoryLiveWatchStorage();
   const pending = [];
   const deliveredBefore = [];
   const deliveredAfter = [];
@@ -898,4 +902,148 @@ test("read-only viewer is refused user_live_block_draft and broadcasts zero draf
     [],
     "refused read-only viewer must not emit editing working_presence",
   );
+});
+
+test("focusChannel replays working_presence in 0ms before history resolves (fast-path & parallel cold focus) and on same-channel re-focus", async () => {
+  const hub = runtime({ owners: ["owner-1"], readers: ["owner-1"] });
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const screen = personSocket("owner-1", { focusedChannelId: null, workingPresence: true });
+  let releaseHistory;
+  const historyGate = new Promise((resolve) => { releaseHistory = resolve; });
+
+  const cell = Object.create(RelayRuntimeLive.prototype);
+  const reads = [];
+  const production = createProductionRelayRuntimeProductPortFactory({}, {
+    readChannel: async (channelId, userId, purpose) => {
+      reads.push([channelId, userId, purpose]);
+      if (channelId !== "channel-1" || userId !== "owner-1") return undefined;
+      return {
+        canWrite: true,
+        openChannelHumanMemberIdsBySpace: {},
+        channel: {
+          id: channelId,
+          spaceId: "space-1",
+          name: "c",
+          mode: "open",
+          memberPresence: {
+            "agent-of-owner-1": {
+              kind: "agent",
+              label: "Agent",
+              registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "codex" },
+              instances: [{ id: "instance-1", channelId, status: "busy" }],
+            },
+          },
+        },
+      };
+    },
+    readHistory: async () => { throw new Error("unexpected history"); },
+    analytics: { writeDataPoint() {} },
+    runtimeSelf: { cellName: () => "user-owner-1", fetch: () => { throw new Error("unexpected self"); } },
+  });
+  cell.productAdapter = createRelayRuntimeProductAdapter(
+    { getWebSockets: () => [reporting, screen], acceptWebSocket() {} },
+    {
+      ...production,
+      human: () => ({
+        ...authority(),
+        async focusChannel(_session, message) {
+          await historyGate;
+          return { type: "channel_history", requestId: message.requestId, channelId: message.channelId, messages: [], hasMore: false };
+        },
+      }),
+      agentInstance: () => authority(),
+      machineDaemon: () => authority(),
+    },
+  );
+
+  // Seed an active Agent cursor in memory before the user opens channel-1.
+  cell.productAdapter.recordAgentAttention({
+    instanceId: "instance-1",
+    containerKind: "channel",
+    containerId: "channel-1",
+    blockId: "block-42",
+    verb: "editing",
+    source: "explicit_write",
+    actorName: "codex:1",
+  });
+
+  // 1) Cold focus: history is still blocked on PG, yet parallel onChannelFocus delivers working_presence BEFORE channel_history!
+  const coldFocus = cell.productAdapter.webSocketMessage(
+    screen,
+    JSON.stringify({ type: "user_focus_channel", requestId: "focus-1", channelId: "channel-1", historyLimit: 10 }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(of(screen, "channel_history").length, 0, "history query is still pending");
+  assert.equal(of(screen, "working_presence").length, 1, "working_presence arrives before pending history query resolves");
+  assert.equal(of(screen, "working_presence")[0].record.blockId, "block-42");
+
+  releaseHistory();
+  await coldFocus;
+  assert.equal(of(screen, "channel_history").length, 1);
+
+  // 2) Same-channel re-focus (e.g. SharedWorker socket reuse / reload): 0ms local fast-path replays working_presence with ZERO extra readChannel!
+  const readsBefore = reads.length;
+  screen.sent.length = 0;
+  await cell.productAdapter.webSocketMessage(
+    screen,
+    JSON.stringify({ type: "user_focus_channel", requestId: "focus-2", channelId: "channel-1", historyLimit: 10 }),
+  );
+  assert.equal(reads.length, readsBefore, "locally authorized re-focus skips redundant PG readChannel");
+  assert.equal(of(screen, "working_presence").length, 1, "same-channel re-focus replays cursor snapshot immediately");
+  assert.equal(of(screen, "working_presence")[0].record.blockId, "block-42");
+  void hub;
+});
+
+test("persisted Agent attention loci survive Durable Object hibernation and prune offline instances on wake", async () => {
+  const storage = memoryLiveWatchStorage();
+  const pending = [];
+  const before = new ChannelLiveOutput({
+    want() {},
+    deliverLocal() {},
+    storage,
+    keepAlive: (task) => pending.push(task),
+  });
+  before.updateAgentAttention(
+    { instanceId: "inst-alive", channelId: "channel-1", actorName: "antigravity:1" },
+    { blockId: "msg-10", verb: "editing", source: "explicit_write" },
+    2_000,
+  );
+  before.clearAgent("inst-alive", "channel-1", 3_000, { preserveRestingTrace: true });
+  before.updateAgentAttention(
+    { instanceId: "inst-gone", channelId: "channel-1", actorName: "codex:2" },
+    { blockId: "msg-11", verb: "reading", source: "explicit_read" },
+    3_500,
+  );
+  await Promise.all(pending.splice(0));
+
+  const replayed = [];
+  const after = new ChannelLiveOutput({
+    want() {},
+    deliverLocal: (userId, frames) => replayed.push([userId, frames]),
+    storage,
+    keepAlive: (task) => pending.push(task),
+  });
+  await after.hydrate(4_000, new Set(["inst-alive"]));
+  const active = after.activeWorkingPresence("channel-1", 4_000);
+  assert.equal(active.length, 1, "only surviving live Agent loci are restored after hibernation");
+  assert.equal(active[0].actor.id, "inst-alive");
+  assert.equal(active[0].blockId, "msg-10");
+  assert.equal(active[0].verb, "idle");
+  after.grant({ channelId: "channel-1", spaceId: "space-1", userId: "viewer-1" }, 4_100);
+  assert.equal(replayed.length, 1);
+  assert.equal(replayed[0][1][0].record.blockId, "msg-10");
+});
+
+test("InstanceLiveOutbox.flushImmediate dispatches urgent cursor snapshots without sleeping batchMs while preserving FIFO order", async () => {
+  const sent = [];
+  const tasks = [];
+  // Intentionally huge batchMs (5s) so any accidental batch sleep would fail immediately.
+  const outbox = new InstanceLiveOutbox(async (_userId, body) => {
+    sent.push(JSON.parse(body).frames);
+  }, (task) => tasks.push(task), 5_000);
+
+  outbox.add("viewer-1", JSON.stringify({ seq: 1 }));
+  assert.equal(outbox.flushImmediate("viewer-1", [JSON.stringify({ seq: 2 })]), true);
+  await Promise.all(tasks);
+  assert.deepEqual(sent, [[{ seq: 1 }, { seq: 2 }]], "urgent flush drains pending batch immediately in FIFO order");
 });

@@ -1363,14 +1363,17 @@ test("a co-writing Agent reads the page as it joins, and its words stream into t
 test("someone who keeps typing is heard every few seconds, not only when they stop", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const { ann, writer } = await annAfterAPass();
-  // A keystroke every second, never pausing for the 1.5 s the pause waits for.
+  // Keystrokes faster than CO_WRITER_PAUSE_MS never trigger the pause timer,
+  // yet the co-writer still hears changes within CO_WRITER_KEEP_UP_MS.
   const at = HEAD.indexOf("In progress") + "In progress".length;
-  for (let second = 0; second < CO_WRITER_KEEP_UP_MS / 1000; second++) {
-    ann.text.insert(at + second, "x");
-    t.mock.timers.tick(1000);
+  const stepMs = Math.max(50, Math.floor(CO_WRITER_PAUSE_MS / 2));
+  const steps = Math.ceil(CO_WRITER_KEEP_UP_MS / stepMs);
+  for (let i = 0; i < steps; i++) {
+    ann.text.insert(at + i, "x");
+    t.mock.timers.tick(stepMs);
   }
   assert.equal(writer.turns().length, 2, "heard within the keep-up time while still typing");
-  assert.match(writer.turns()[1].text, /In progressxxxx/u);
+  assert.match(writer.turns()[1].text, new RegExp(`In progress${"x".repeat(steps)}`, "u"));
 });
 
 test("a co-writing Agent hears what changed when people pause, and stops when someone edits what it writes", async (t) => {
