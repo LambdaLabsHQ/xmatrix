@@ -458,6 +458,13 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "lifecycle-check",
   },
+  {
+    label: "Check declarative control invariants",
+    command: pnpm,
+    args: ["run", "check:declarative-controls"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "declarative-controls-check",
+  },
 ];
 
 const partitions = {
