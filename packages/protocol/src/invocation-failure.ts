@@ -1,3 +1,4 @@
+import { rawErrorCodeForTransport, type OpaqueErrorCode } from "./opaque-error-code.js";
 import { machineTagSelects } from "./agent-auto-mention.js";
 import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
 import { harnessTooOldSentence, type HarnessTooOld } from "./harness-management.js";
@@ -30,8 +31,8 @@ export const START_INTENT_INSTRUCTIONS = "state.message is the first message of 
 export const MENTION_ONLY_REJECTION_CODES = ["launch_not_requested",
   "summon_intent_reference", "summon_intent_explanation", "summon_intent_example"] as const;
 
-export function isMentionOnlyRejection(code: string): boolean {
-  return (MENTION_ONLY_REJECTION_CODES as readonly string[]).includes(code);
+export function isMentionOnlyRejection(code: OpaqueErrorCode | string): boolean {
+  return (MENTION_ONLY_REJECTION_CODES as readonly string[]).includes(rawErrorCodeForTransport(code));
 }
 
 /** A refusal that tells the author how the mention was read, or how to write
@@ -44,8 +45,8 @@ export const LAUNCH_HINT_REJECTION_CODES = [
   "registration_machine_ambiguous",
 ] as const;
 
-export function isLaunchHintRejection(code: string): boolean {
-  return (LAUNCH_HINT_REJECTION_CODES as readonly string[]).includes(code);
+export function isLaunchHintRejection(code: OpaqueErrorCode | string): boolean {
+  return (LAUNCH_HINT_REJECTION_CODES as readonly string[]).includes(rawErrorCodeForTransport(code));
 }
 
 /** The same allowlist is used when persisting a rejection and presenting it. */

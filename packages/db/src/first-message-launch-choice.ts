@@ -1,5 +1,5 @@
 import { storedIso as iso } from "./stored-values.js";
-import { FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, FIRST_MESSAGE_LAUNCH_SEEN_MS, FIRST_MESSAGE_LAUNCH_WINDOW_MS, digestCanonicalCloneCborV1, type SerializedFirstMessageLaunchChoice } from "@xmatrix/protocol";
+import { asOpaqueErrorCode, FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, FIRST_MESSAGE_LAUNCH_SEEN_MS, FIRST_MESSAGE_LAUNCH_WINDOW_MS, digestCanonicalCloneCborV1, type SerializedFirstMessageLaunchChoice } from "@xmatrix/protocol";
 import type { FirstMessageLaunchChoiceRow } from "./first-message-launch-choice-row.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
@@ -244,6 +244,6 @@ export async function readFirstMessageLaunchChoices(tx: DatabaseTransaction, cha
     ...(row.choice === "start" ? { choice: { start: true as const, harness: String(row.chosen_harness),
       by: row.chosen_by as FirstMessageLaunchChooser, at: iso(row.chosen_at) } }
       : row.choice === "none" ? { choice: { start: false as const, by: row.chosen_by as FirstMessageLaunchChooser, at: iso(row.chosen_at) } } : {}),
-    ...(row.failure_code ? { failureCode: String(row.failure_code) } : {}),
+    ...(row.failure_code ? { failureCode: asOpaqueErrorCode(String(row.failure_code)) } : {}),
   }));
 }

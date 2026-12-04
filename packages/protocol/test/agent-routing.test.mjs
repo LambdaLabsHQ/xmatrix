@@ -260,9 +260,10 @@ test('a bound Machine is kept by name and a broken one does not hide the decisio
   assert.equal(dropped.source, 'jev');
 });
 
-test('a failed selection always renders its cause', () => {
-  assert.match(routingDecisionCopy({ source: 'jev-unavailable', rows: [], failureCode: 'timeout' }).verdict,
-    /Cause \(timeout\): xMatrix did not answer/);
+test('a failed selection always renders its cause without bare error code', () => {
+  const verdict = routingDecisionCopy({ source: 'jev-unavailable', rows: [], failureCode: 'timeout' }).verdict;
+  assert.match(verdict, /Cause: xMatrix did not answer/);
+  assert.doesNotMatch(verdict, /\(timeout\)/);
   assert.match(routingDecisionCopy({ source: 'jev-unavailable', rows: [] }).verdict, /Cause: not recorded/);
   assert.equal(parsePresentedRoutingDecision({ source: 'jev-unavailable', failureCode: 'jev_auth_failed' }).failureCode, 'jev_auth_failed');
   assert.equal(parsePresentedRoutingDecision({ source: 'jev-unavailable', failureCode: 'x\ny' }).failureCode, undefined);

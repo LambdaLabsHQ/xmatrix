@@ -1,5 +1,5 @@
-import { FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, FIRST_MESSAGE_LAUNCH_WINDOW_MS, type InteractionDecisionWindow,
-  type InteractionLaunchOption } from "@xmatrix/protocol";
+import { errorCodeEquals, FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, FIRST_MESSAGE_LAUNCH_WINDOW_MS,
+  type InteractionDecisionWindow, type InteractionLaunchOption, type OpaqueErrorCode } from "@xmatrix/protocol";
 
 /** What a new conversation's first message shows about which Agent starts. */
 export type LaunchChoiceView =
@@ -11,7 +11,7 @@ export type LaunchChoiceView =
   /** A harness was decided; its `@<harness>` reply shows the launch. */
   | { kind: "chosen"; option: InteractionLaunchOption; by: "author" | "jev" }
   /** `failureCode`: Jev could not decide, so nothing started. */
-  | { kind: "none"; by: "author" | "jev"; failureCode?: string }
+  | { kind: "none"; by: "author" | "jev"; failureCode?: OpaqueErrorCode }
   /** Nothing was decided and nothing will be: the message offered no choice. */
   | { kind: "hidden" };
 
@@ -35,7 +35,7 @@ export function launchChoiceView(window: InteractionDecisionWindow | undefined,
   const recommended = window.recommendation;
   const read = recommended !== undefined ? { recommended } : {};
   const decided = window.decision;
-  if (window.failureCode === "message_ask_stopped") return { kind: "none", by: "author", failureCode: window.failureCode };
+  if (errorCodeEquals(window.failureCode, "message_ask_stopped")) return { kind: "none", by: "author", failureCode: window.failureCode };
   const option = decided?.optionId ? window.options.find(item => item.optionId === decided.optionId) : undefined;
   if (decided && option) {
     return { kind: "chosen", option, by: decided.by };
