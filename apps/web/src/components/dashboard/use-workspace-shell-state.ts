@@ -106,6 +106,7 @@ import {
   routeChannelTarget,
   spaceAppPath,
 } from "@/components/dashboard/channel-links";
+import { earliestPositiveSequence } from "./workspace-shell-helpers-extra";
 import { rerankWorkspaceSearch, searchWorkspaceMessages } from "./workspace-message-search";
 import type { WorkspaceSearchRerank } from "./use-search-rerank";
 import { useWorkspaceShellTailCache } from "./use-workspace-shell-tail-cache";
@@ -325,11 +326,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const knownHead = channelsRef.current.find((channel) => channel.id === channelId)
       ?.historyHeadSequence ?? 0;
     const { signal: callerSignal, ...sharedOptions } = options;
+    const isOlderPageQuery = options.beforeSequence !== undefined;
     const data = await untilCallerAborts(queryClient.fetchInfiniteQuery({
       queryKey: xmatrixQueryKeys.domain(
         { userId: authenticatedUserId || "anonymous" },
         "message-history",
-        [channelId, knownHead, options.limit, options.before ?? null,
+        [channelId, isOlderPageQuery ? 0 : knownHead, options.limit, options.before ?? null,
           options.beforeSequence ?? null, options.afterSequence ?? null],
       ),
       queryFn: async ({ signal }) => {
@@ -358,7 +360,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       },
       initialPageParam: null,
       getNextPageParam: () => undefined,
-      staleTime: 1_000,
+      staleTime: isOlderPageQuery ? 30_000 : 1_000,
     }), callerSignal);
     const page = data.pages[0];
     if (!page) throw new Error("Channel history query returned no page");
@@ -1626,6 +1628,45 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     },
     onSocketMissedRows: () => relaySocketProbeRef.current?.(),
   });
+
+  // Pre-warm the next older history page in TanStack Query cache right after the
+  // open channel settles, so scrolling up commits the next 50 messages with 0ms
+  // network wait instead of hitting a hard stop at the top of a 10-message tail.
+  const earliestLoadedSequence = earliestPositiveSequence(history);
+  useEffect(() => {
+    if (
+      !token ||
+      !selectedChannelId ||
+      !conversationViewOpen(view) ||
+      loadingHistory ||
+      olderLoading ||
+      !hasOlderMessages ||
+      earliestLoadedSequence === undefined ||
+      earliestLoadedSequence <= 1 ||
+      historyChannelIdRef.current !== selectedChannelId
+    ) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void fetchChannelHistoryQuery(token, selectedChannelId, {
+        limit: OLDER_HISTORY_LIMIT,
+        beforeSequence: earliestLoadedSequence,
+        signal: controller.signal,
+      }).catch(() => {});
+    }, 80);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    earliestLoadedSequence,
+    fetchChannelHistoryQuery,
+    hasOlderMessages,
+    loadingHistory,
+    olderLoading,
+    selectedChannelId,
+    token,
+    view,
+  ]);
 
   const currentSpaceId = resolvedSpaceId;
   const { channelPinState, toggleChannelPinned } = useChannelPins({

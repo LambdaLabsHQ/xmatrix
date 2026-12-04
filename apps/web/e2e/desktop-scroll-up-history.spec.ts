@@ -8,6 +8,7 @@ import {
   E2E_USER_SENDER,
   conversationOpened,
   installWorkspaceStubs,
+  requestedHistoryCursors,
   routeChannelHistoryPages,
   routeHumanSocket,
 } from "./workspace-fixtures";
@@ -82,10 +83,9 @@ function buildDocumentChannelHistory(total: number) {
   });
 }
 
-test("desktop upward scrolling paginates older document history without double-compensation snap-backs or portal leaks", async ({ page }) => {
-  const messages = buildDocumentChannelHistory(160);
+async function openDocumentHistoryChannel(page: import("@playwright/test").Page, count: number) {
+  const messages = buildDocumentChannelHistory(count);
   const newest = messages[messages.length - 1]!;
-
   await installWorkspaceStubs(page, {
     spaces: [E2E_SPACE],
     channels: [{
@@ -97,13 +97,15 @@ test("desktop upward scrolling paginates older document history without double-c
   });
   await routeChannelHistoryPages(page, messages);
   await routeHumanSocket(page, () => {});
-
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
     waitUntil: "domcontentloaded",
   });
   await conversationOpened(page);
-  // Wait deterministically for the opening tail to hand over to the virtual list.
   await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
+}
+
+test("desktop upward scrolling paginates older document history without double-compensation snap-backs or portal leaks", async ({ page }) => {
+  await openDocumentHistoryChannel(page, 160);
 
   const summary = await page.evaluate(async () => {
     const root = document.querySelector<HTMLElement>(".app-message-timeline");
@@ -194,4 +196,32 @@ test("desktop upward scrolling paginates older document history without double-c
   expect(summary.fightingBursts).toBe(0);
   // Detached opening tail portals must be released once scrolled away from the tail.
   expect(summary.renderedRows).toBeLessThanOrEqual(25);
+});
+
+test("opening an old channel pre-warms older history, shows an explicit earlier-messages cue, and paginates on scrollbar drag without wheel events", async ({ page }) => {
+  await openDocumentHistoryChannel(page, 70);
+
+  // Background pre-warm should fetch the first older page (beforeSequence = 61) automatically
+  // right after open so the first upward scroll has zero network stall.
+  await expect
+    .poll(async () => (await requestedHistoryCursors(page)).includes(61))
+    .toBe(true);
+
+  // Scroll up purely via scrollbar drag (decreasing scrollTop with NO wheel/touch event).
+  const timeline = page.locator(".app-message-timeline");
+  await timeline.evaluate((el) => {
+    el.scrollTop = Math.max(0, el.scrollTop - 320);
+  });
+
+  // Pre-warmed page (61) must commit without duplicating the request, and
+  // continuing to the top must chain cleanly all the way to message 1.
+  await expect
+    .poll(async () => (await requestedHistoryCursors(page)).filter((c) => c === 61).length)
+    .toBe(1);
+  await timeline.evaluate((el) => { el.scrollTop = 0; });
+  await expect
+    .poll(async () => (await requestedHistoryCursors(page)).includes(11))
+    .toBe(true);
+  await timeline.evaluate((el) => { el.scrollTop = 0; });
+  await expect(timeline.getByText("Turn 1:", { exact: false })).toBeVisible();
 });

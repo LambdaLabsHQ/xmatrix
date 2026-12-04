@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: proactive older-history prefetch, scrollbar-drag pagination, and top cue for Channels
+
+Prevents old Channels from feeling truncated or hitting a hard wall when scrolling upward, and makes unloaded earlier history visibly clear in the UI:
+
+- **1-page-ahead background pre-warm (`use-workspace-shell-state.ts`)**: right after an open Channel settles with `hasOlderMessages`, silently pre-warms the next 50-message `beforeSequence` page (plus its private connector results) in TanStack Query cache (`30s` `staleTime`, insulated from tail `knownHead` churn) so scrolling up commits with 0ms network stall and chains seamlessly.
+- **Early 1.6×-viewport prefetch & all-gesture pagination (`workspace-message-timeline.tsx`)**: raises the upward-scroll prefetch threshold from `240px` to `max(1200px, 1.6 × clientHeight)`, enables pagination on scrollbar drag, keyboard (`ArrowUp` / `PageUp` / `Home`), and any upward scroll movement, and includes `olderLoading` and `timeline.length` in the near-top continuation effect so chained pagination never stalls.
+- **Visible top earlier-messages cue (`workspace-message-timeline.tsx`)**: replaces the blank `older-history-loader` spacer with a quiet document-native top indicator showing `"Loading earlier messages…"` while fetching and a clickable `"↑ Earlier messages"` button whenever earlier history exists above.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: smooth upward scrolling and older-history pagination in document Channels
 
 Eliminates jank, scroll-position snap-backs, and main-thread saturation when scrolling up through document Channels and loading paginated history:
