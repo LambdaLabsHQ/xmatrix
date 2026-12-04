@@ -16,6 +16,14 @@ import { advanceTurnRetry, parseHubTurnRetry, turnRetryNotice, CAPACITY_CONTINUA
 export type RetryDecision = Extract<AgentInstanceServerMessage, { type: "agent_turn_retry_decision" }>;
 const active = (r: HubTurnRetry) => r.state === "waiting" || r.state === "issued";
 
+function testTurnRetryDelayOverrideMs(env: Env): number | undefined {
+  if (!env.XMATRIX_MOCK_AUTH_TOKEN?.trim()) return undefined;
+  const raw = env.XMATRIX_TEST_TURN_RETRY_DELAY_MS?.trim();
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 30_000 ? parsed : undefined;
+}
+
 function reportIsValid(value: AgentInstanceTurnRetryMessage): boolean {
   const id = (v: unknown) => typeof v === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(v);
   return id(value.requestId) && id(value.operationId) &&
@@ -54,7 +62,7 @@ export async function reportAgentTurnRetry(env: Env, session: Readonly<AgentInst
   }, async (tx, run, mayContinue) => {
     const previous = parseHubTurnRetry(run.capacity_retry_json);
     if (run.capacity_retry_json !== null && run.capacity_retry_json !== undefined && !previous) throw new Error("Retry state is invalid");
-    let next = advanceTurnRetry(previous, report, now, crypto.randomUUID());
+    let next = advanceTurnRetry(previous, report, now, crypto.randomUUID(), testTurnRetryDelayOverrideMs(env));
     if (!next || next.operationId !== report.operationId) return;
     next = { ...next, agentLabel: previous?.operationId === next.operationId && previous.agentLabel
       ? previous.agentLabel : `${session.principal.agentName}${session.run.channelInstanceId ? `:${session.run.channelInstanceId}` : ""}` };
@@ -87,6 +95,7 @@ async function deliver(env: Env, run: QueryResultRow, message: RetryDecision): P
  * row owns its attempt budget, terminal fence and replay identity. */
 export async function reconcileAgentTurnRetries(env: Env, database: AuthorityDatabase, channelId: string): Promise<void> {
   const now = Date.now();
+  const recheckMs = testTurnRetryDelayOverrideMs(env) ?? TURN_RETRY_DELIVERY_RECHECK_MS;
   const rows = await database.transaction({ requestId: crypto.randomUUID(), operation: "runtime.retry.due" }, tx =>
     tx.query<QueryResultRow>({ name: "runtime_capacity_retry_due_v1", text: `SELECT run_id,owner_user_id
       FROM data.runs WHERE channel_id=$1 AND capacity_retry_at<=clock_timestamp()
@@ -111,8 +120,8 @@ export async function reconcileAgentTurnRetries(env: Env, database: AuthorityDat
         await save(tx, String(run.run_id), { ...state, notice: "" }, null);
         return;
       }
-      await save(tx, String(run.run_id), state, state.notice ? now + TURN_RETRY_DELIVERY_RECHECK_MS
-        : active(state) ? Math.max(state.dueAt, now + TURN_RETRY_DELIVERY_RECHECK_MS) : null);
+      await save(tx, String(run.run_id), state, state.notice ? now + recheckMs
+        : active(state) ? Math.max(state.dueAt, now + recheckMs) : null);
       return { run, state };
     });
     if (!result) continue;
@@ -132,7 +141,7 @@ export async function reconcileAgentTurnRetries(env: Env, database: AuthorityDat
       }, async (tx, latest) => {
         const current = parseHubTurnRetry(latest.capacity_retry_json);
         if (current?.operationId === state.operationId && current.notice === state.notice)
-          await save(tx, String(run.run_id), { ...current, notice: "" }, current.state === "waiting" ? current.dueAt : active(current) ? now + TURN_RETRY_DELIVERY_RECHECK_MS : null);
+          await save(tx, String(run.run_id), { ...current, notice: "" }, current.state === "waiting" ? current.dueAt : active(current) ? now + recheckMs : null);
       });
     }
     if (state.state === "issued") {

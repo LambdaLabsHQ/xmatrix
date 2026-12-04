@@ -216,7 +216,8 @@ function mockUserIds(vars) {
  * socket lands in that account's own Runtime cell, as the CLI and Web do.
  */
 export function credentialOwner(worker, token) {
-  return tokenPayload(token)?.xmatrixAgentRun?.ownerUserId ?? mockUsersByWorker.get(worker)?.get(token);
+  const payload = tokenPayload(token);
+  return payload?.xmatrixAgentRun?.ownerUserId ?? payload?.sub ?? mockUsersByWorker.get(worker)?.get(token);
 }
 
 export function wsUrl(worker) {

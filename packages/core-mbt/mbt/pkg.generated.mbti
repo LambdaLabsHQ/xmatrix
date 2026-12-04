@@ -256,6 +256,16 @@ pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
 
+pub fn turn_retry_delay_ms(Int32) -> Int64
+
+pub fn turn_retry_failure_state(Bool, Bool, Int32) -> Int32
+
+pub fn turn_retry_is_active(Int32) -> Bool
+
+pub fn turn_retry_next_attempt(Int32, Int32) -> Int32
+
+pub fn turn_retry_terminal_action_state(Int32, Bool, Int32) -> Int32
+
 pub fn working_presence_block_anchor_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn working_presence_derived_verb(Int32, Bool, Bool, Bool) -> Int32
