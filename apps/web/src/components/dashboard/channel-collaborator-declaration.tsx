@@ -9,6 +9,7 @@ import {
   formatCollaboratorDeclaration,
   parseCollaboratorDeclaration,
   WEB_PROXY_ROUTES,
+  type AgentRegistrationSummary,
   type CollaboratorDeclarationParseError,
   type CollaboratorFact,
   type CollaboratorMachineInfo,
@@ -21,6 +22,11 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
+import {
+  applyCollaboratorCompletion,
+  resolveCollaboratorCompletion,
+  type CollaboratorCompletionCandidate,
+} from "./collaborator-declaration-completion";
 
 export interface CollaboratorDraftPreview {
   readonly dirty: boolean;
@@ -69,6 +75,7 @@ export interface ChannelCollaboratorDeclarationProps {
   readonly token: string | null;
   readonly canEdit: boolean;
   readonly machines?: readonly CollaboratorMachineInfo[];
+  readonly registrations?: readonly AgentRegistrationSummary[];
   readonly compactLayout?: boolean;
 }
 
@@ -86,6 +93,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
   token,
   canEdit,
   machines,
+  registrations,
   compactLayout = false,
 }: ChannelCollaboratorDeclarationProps) {
   const liveInstances = channelPresenceInstances(channel.presence);
@@ -100,6 +108,9 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
 
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState("");
+  const [cursorPos, setCursorPos] = useState(0);
+  const [completionDismissed, setCompletionDismissed] = useState(false);
+  const [activeCompletionIndex, setActiveCompletionIndex] = useState(0);
   const [reconciling, setReconciling] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [interruptingId, setInterruptingId] = useState<string | null>(null);
@@ -110,10 +121,27 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     () => (editing ? collaboratorDraftPreview(currentFacts, draftText) : null),
     [editing, currentFacts, draftText],
   );
+  const completion = useMemo(
+    () =>
+      editing && !completionDismissed
+        ? resolveCollaboratorCompletion(draftText, cursorPos, {
+            registrations,
+            machines,
+            liveInstances,
+          })
+        : null,
+    [editing, completionDismissed, draftText, cursorPos, registrations, machines, liveInstances],
+  );
+  const clampedCompletionIndex = completion
+    ? Math.min(activeCompletionIndex, completion.candidates.length - 1)
+    : 0;
 
   const openEditor = () => {
     if (!canEdit || reconciling) return;
     setDraftText(canonicalText);
+    setCursorPos(canonicalText.length);
+    setCompletionDismissed(false);
+    setActiveCompletionIndex(0);
     setSubmitError(null);
     setEditing(true);
     window.requestAnimationFrame(() => {
@@ -121,6 +149,22 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
       if (!el) return;
       el.focus();
       el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+
+  const acceptCompletion = (candidate: CollaboratorCompletionCandidate) => {
+    if (!completion) return;
+    const applied = applyCollaboratorCompletion(draftText, completion, candidate);
+    setDraftText(applied.value);
+    setCursorPos(applied.cursor);
+    setCompletionDismissed(false);
+    setActiveCompletionIndex(0);
+    if (submitError) setSubmitError(null);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(applied.cursor, applied.cursor);
     });
   };
 
@@ -207,6 +251,31 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (completion && completion.candidates.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveCompletionIndex((prev) => (prev + 1) % completion.candidates.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveCompletionIndex(
+          (prev) => (prev - 1 + completion.candidates.length) % completion.candidates.length,
+        );
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.shiftKey)) {
+        event.preventDefault();
+        const chosen = completion.candidates[clampedCompletionIndex];
+        if (chosen) acceptCompletion(chosen);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setCompletionDismissed(true);
+        return;
+      }
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       cancelEditor();
@@ -277,13 +346,20 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
               className="w-full resize-none bg-transparent font-mono text-[12px] leading-5 text-foreground outline-none placeholder:text-muted-foreground/50"
               onChange={(event) => {
                 setDraftText(event.target.value);
+                setCursorPos(event.target.selectionStart ?? event.target.value.length);
+                setCompletionDismissed(false);
+                setActiveCompletionIndex(0);
                 if (submitError) setSubmitError(null);
+              }}
+              onSelect={(event) => {
+                setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
               }}
               onCompositionStart={() => {
                 composingRef.current = true;
               }}
-              onCompositionEnd={() => {
+              onCompositionEnd={(event) => {
                 composingRef.current = false;
+                setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
               }}
               onKeyDown={handleKeyDown}
               onBlur={() => {
@@ -291,6 +367,44 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
                 void commitDeclaration();
               }}
             />
+            {completion && completion.candidates.length > 0 && (
+              <div
+                role="listbox"
+                aria-label="Collaborator declaration suggestions"
+                data-testid="channel-collaborators-completion"
+                className="mt-1.5 max-h-44 overflow-y-auto rounded-md border border-border/70 bg-popover p-1 shadow-sm"
+              >
+                {completion.candidates.map((candidate, idx) => {
+                  const active = idx === clampedCompletionIndex;
+                  return (
+                    <button
+                      key={candidate.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        acceptCompletion(candidate);
+                      }}
+                      onMouseEnter={() => setActiveCompletionIndex(idx)}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-3 rounded px-2 py-1 text-left font-mono text-[11.5px]",
+                        active
+                          ? "bg-foreground/10 text-foreground"
+                          : "text-foreground/85 hover:bg-muted/70",
+                      )}
+                    >
+                      <span className="truncate font-medium">{candidate.label}</span>
+                      {candidate.description && (
+                        <span className="truncate font-sans text-[10.5px] text-muted-foreground">
+                          {candidate.description}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {preview && preview.summaries.length > 0 && (
               <div
                 className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-border/40 pt-1.5"
