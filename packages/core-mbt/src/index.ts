@@ -834,3 +834,28 @@ export const connectorEditShouldReplay = (
   hadPrevConnector: boolean,
   hasNextConnector: boolean,
 ): boolean => mbt.connector_edit_should_replay(hadPrevConnector, hasNextConnector);
+
+// --- 26. Problem-surface presentation (codes never become the primary reading) ---
+
+const PROBLEM_SURFACE_FAMILIES = ["launch", "reborn", "generic"] as const;
+
+export function problemSurfaceDecide(i: {
+  readonly hasLaunchWords: boolean;
+  readonly hasRebornWords: boolean;
+  readonly reasonIsCodeShaped: boolean;
+}): {
+  readonly useCatalog: boolean;
+  readonly family: (typeof PROBLEM_SURFACE_FAMILIES)[number];
+  readonly detailsHoldCode: boolean;
+} {
+  const raw = mbt.problem_surface_decide(
+    i.hasLaunchWords,
+    i.hasRebornWords,
+    i.reasonIsCodeShaped,
+  ) as { use_catalog: boolean; family: number; details_hold_code: boolean };
+  return {
+    useCatalog: raw.use_catalog,
+    family: PROBLEM_SURFACE_FAMILIES[raw.family] ?? "generic",
+    detailsHoldCode: raw.details_hold_code,
+  };
+}

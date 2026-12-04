@@ -359,3 +359,30 @@ test "collaborator_reconcile: pure slot transitions, inline guards, and connecto
   assert_eq(@core.connector_edit_should_replay(false, false), false)
   assert_eq(@core.connector_edit_should_replay(false, true), true)
 }
+
+///|
+test "problem_surface: catalog family wins and code-shaped reasons stay in Details" {
+  // Launch catalog membership chooses family 0 and always holds the code in Details.
+  let launch = @core.problem_surface_decide(true, true, true)
+  assert_eq(launch.family, 0)
+  assert_eq(launch.use_catalog, true)
+  assert_eq(launch.details_hold_code, true)
+
+  // Reborn membership only when launch has no words.
+  let reborn = @core.problem_surface_decide(false, true, false)
+  assert_eq(reborn.family, 1)
+  assert_eq(reborn.use_catalog, true)
+  assert_eq(reborn.details_hold_code, true)
+
+  // Unknown code-shaped reason: generic sentence, code buried in Details.
+  let unknown_code = @core.problem_surface_decide(false, false, true)
+  assert_eq(unknown_code.family, 2)
+  assert_eq(unknown_code.use_catalog, false)
+  assert_eq(unknown_code.details_hold_code, true)
+
+  // Free-form prose without a code shape: generic, nothing forced into Details.
+  let prose = @core.problem_surface_decide(false, false, false)
+  assert_eq(prose.family, 2)
+  assert_eq(prose.use_catalog, false)
+  assert_eq(prose.details_hold_code, false)
+}
