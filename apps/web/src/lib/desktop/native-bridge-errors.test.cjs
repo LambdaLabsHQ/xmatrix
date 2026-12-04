@@ -9,7 +9,9 @@ const { describeError } = require("../user-facing-error.ts");
 
 function bridge() {
   const native = fs.readFileSync(path.resolve(__dirname, "../../../../ios/xMatrix/NativeBridge.swift"), "utf8");
-  const injection = /static let injectionScript = """\n([\s\S]*?)\n    """/.exec(native)[1];
+  const match = /static (?:let|var) injectionScript[\s\S]*?"""\n([\s\S]*?)\n\s*"""/.exec(native);
+  assert.ok(match, "NativeBridge.swift must define injectionScript");
+  const injection = match[1].replace(/\\\(quotedVersion\)/g, '"0.0.0"');
   const messages = [];
   const window = { webkit: { messageHandlers: { xmatrixNative: { postMessage: message => messages.push(message) } } } };
   vm.runInNewContext(injection, { window, Error });
