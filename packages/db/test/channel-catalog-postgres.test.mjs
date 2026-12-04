@@ -1110,7 +1110,14 @@ integration("catalog page pushes search filters before authorization, defers wid
     const flatNodes = [...planNodes(flatPlan)];
     const flatMemberLoops = flatNodes.filter((node) => node["Relation Name"] === "space_members")
       .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
-    assert.ok(flatMemberLoops <= 1, `flat limit=5 probed space_members ${flatMemberLoops} times instead of <=1`);
+    // One O(1) lookup for principal_context + one O(1) scan for folded open_space_member_ids
+    // (eliminating the separate channel_catalog_open_space_members_v2 round trip), never per row.
+    assert.ok(flatMemberLoops <= 2, `flat limit=5 probed space_members ${flatMemberLoops} times instead of <=2`);
+    assert.equal(
+      recording.statements.some((query) => query.name === "channel_catalog_open_space_members_v2"),
+      false,
+      "open_space_member_ids should fold into channel_catalog_page without a second round trip",
+    );
     const flatSpacesLoops = flatNodes.filter((node) => node["Relation Name"] === "spaces")
       .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
     assert.ok(flatSpacesLoops <= 6, `flat limit=5 probed data.spaces ${flatSpacesLoops} times instead of <=6`);
