@@ -336,6 +336,14 @@ pub(crate) fn with_channel_history_bootstrap(bootstrap_prompt: Option<String>) -
 /// cannot be wrong about it, where one that subtracts `sentAt` from whatever
 /// clock it believes in is wrong by its machine's UTC offset.
 fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> String {
+    if message.recalled_at.is_none() && message.deleted_at.is_none() {
+        crate::runtime_marked_reply::remember_channel_block(
+            &message.channel_id,
+            &message.message_id,
+            message.sequence,
+            Some(&message.body),
+        );
+    }
     let sequence = message
         .sequence
         .map(|value| format!(" #{value}"))
