@@ -33,6 +33,7 @@ import { createComposerDraftAtom, type ComposerDraftAtom } from "./composer-draf
 import {
   agentModelLabel,
   type AgentInvocationSelection,
+  type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
 
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
@@ -107,7 +108,8 @@ import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 
 export { DialogPanelFooter, DialogPanelHeader } from "./centered-dialog-shell";
 
-import { AgentInstanceTagChips } from "./agent-instance-tag-chips";
+import { AgentInstanceTagChips, type AgentInstanceTagSelection } from "./agent-instance-tag-chips";
+import { buildCollaboratorAttributeUpdateDeclaration } from "./agent-instance-tag-edits";
 import { Face } from "./face";
 import { LoadingImage } from "./content-skeleton";
 import { BranchBadge, UsageMeterFill } from "./status-tag";
@@ -2178,6 +2180,35 @@ export const ChannelDetails = memo(function ChannelDetails({
       : onRunChannelCommand,
     [closeOverlayOnPhoneOnly, mobileOverlayOpen, onCloseMobileOverlay, onRunChannelCommand],
   );
+  const handleSelectCollaboratorTagOption = useCallback(
+    async (instance: SerializedAgentInstance, selection: AgentInstanceTagSelection) => {
+      if (!token || !channel) return;
+      const declaration = buildCollaboratorAttributeUpdateDeclaration({
+        channel,
+        instance,
+        chipId: selection.chipId,
+        value: selection.value,
+        machines: collaboratorMachines,
+      });
+      if (!declaration) {
+        throw new Error(`Couldn't locate collaborator slot for ${selection.chipId}`);
+      }
+      const payload = await xmatrixApiRequest<CollaboratorReconcileResponse>({
+        url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(channel.id),
+        token,
+        method: "POST",
+        body: { declaration },
+      });
+      if (!payload.ok) {
+        const firstError =
+          payload.applied?.find((entry) => entry.status === "error")?.detail ||
+          payload.errors?.[0]?.message ||
+          `Couldn't update ${selection.chipId}`;
+        throw new Error(firstError);
+      }
+    },
+    [channel, collaboratorMachines, token],
+  );
   const renderAgentChips = useCallback(
     ({ instance, usageLimit, mention, onAfterPrefill }: {
       instance: SerializedAgentInstance;
@@ -2189,11 +2220,15 @@ export const ChannelDetails = memo(function ChannelDetails({
         instance={instance}
         usageLimit={usageLimit}
         mention={mention}
-        onPrefillCommand={handlePrefillInDetails}
+        onSelectTagOption={
+          canEditCollaborators && token
+            ? (selection) => handleSelectCollaboratorTagOption(instance, selection)
+            : undefined
+        }
         onAfterPrefill={onAfterPrefill}
       />
     ),
-    [handlePrefillInDetails],
+    [canEditCollaborators, handleSelectCollaboratorTagOption, token],
   );
   const connectorsQuery = useQuery({
     queryKey: xmatrixQueryKeys.domain(
@@ -2629,6 +2664,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   instance,
   usageLimit,
   mention,
+  onSelectTagOption,
   onPrefillCommand,
   onAfterPrefill,
 }: {
@@ -2637,6 +2673,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   usageLimit?: UsageLimitSummary;
   /** `@agent:<n>` — absent for an instance this channel cannot address. */
   mention?: string;
+  onSelectTagOption?: (selection: AgentInstanceTagSelection) => void | Promise<void>;
   onPrefillCommand?: (commandPrefix: string) => void;
   onAfterPrefill?: () => void;
 }) {
@@ -2683,6 +2720,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
           instance={instance}
           chips={statusChips}
           mention={mention}
+          onSelectTagOption={onSelectTagOption}
           onPrefillCommand={onPrefillCommand}
           onAfterPrefill={onAfterPrefill}
         />

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  reconcileBirthplaceSummonEditDelta,
   reconcileChannelCollaborators,
   reconcileInlineCollaboratorBlockDelta,
 } from "../src/channel-collaborators-reconcile.ts";
 
-function createFakePort({ canWrite = true, facts = [] } = {}) {
+function createFakePort({ canWrite = true, facts = [], birthplaceByMessage = {} } = {}) {
   const calls = [];
   const port = {
     async readCurrentFacts() {
@@ -30,6 +31,13 @@ function createFakePort({ canWrite = true, facts = [] } = {}) {
     async stop(input) {
       calls.push({ op: "stop", ...input });
       return { kind: "stop", target: input.target, status: "applied", instanceId: input.instanceId };
+    },
+    async syncBirthplace(input) {
+      calls.push({ op: "syncBirthplace", ...input });
+      return { sourceMessageId: "msg-birthplace", updated: true };
+    },
+    async listBirthplaceInstances(sourceMessageId) {
+      return birthplaceByMessage[sourceMessageId] ?? [];
     },
   };
   return { port, calls };
@@ -57,18 +65,31 @@ test("reconcileChannelCollaborators applies stop, handoff, reconfigure (model/ef
   assert.equal(result.body.ok, true);
   assert.deepEqual(
     calls.map((c) => c.op),
-    ["stop", "handoff", "switchControl", "switchControl", "setGoal", "spawn"],
+    [
+      "stop",
+      "syncBirthplace",
+      "handoff",
+      "syncBirthplace",
+      "switchControl",
+      "switchControl",
+      "setGoal",
+      "syncBirthplace",
+      "spawn",
+    ],
   );
   assert.equal(calls[0].target, "codex:7");
-  assert.equal(calls[1].target, "antigravity:6");
-  assert.equal(calls[1].to.machine, "srv-b");
-  assert.equal(calls[2].kind, "model");
-  assert.equal(calls[2].value, "sonnet");
-  assert.equal(calls[3].kind, "effort");
-  assert.equal(calls[3].value, "high");
-  assert.equal(calls[4].goal, null);
-  assert.equal(calls[5].spec.agent, "claude");
-  assert.equal(calls[5].spec.goal, "build tests");
+  assert.deepEqual(calls[1].mode, { kind: "remove" });
+  assert.equal(calls[2].target, "antigravity:6");
+  assert.equal(calls[2].to.machine, "srv-b");
+  assert.deepEqual(calls[3].mode, { kind: "update", agent: "antigravity", machine: "srv-b", model: "opus" });
+  assert.equal(calls[4].kind, "model");
+  assert.equal(calls[4].value, "sonnet");
+  assert.equal(calls[5].kind, "effort");
+  assert.equal(calls[5].value, "high");
+  assert.equal(calls[6].goal, null);
+  assert.deepEqual(calls[7].mode, { kind: "update", model: "sonnet", effort: "high", goal: null });
+  assert.equal(calls[8].spec.agent, "claude");
+  assert.equal(calls[8].spec.goal, "build tests");
 });
 
 test("reconcileChannelCollaborators fails closed on syntax errors, unknown ordinals, and read-only callers with zero side effects", async () => {
@@ -165,4 +186,60 @@ test("reconcileInlineCollaboratorBlockDelta short-circuits prose edits and scope
   assert.deepEqual(calls.map((c) => c.op), ["stop", "spawn"]);
   assert.equal(calls[0].target, "antigravity:5");
   assert.equal(calls[1].spec.agent, "claude");
+});
+
+test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birthplace blocks without re-writing", async () => {
+  let readCalls = 0;
+  const { port, calls } = createFakePort({
+    facts: [
+      { agent: "antigravity", ordinal: 6, instanceId: "ch:6", machine: "srv-a", model: "gemini-3-pro", effort: "high" },
+    ],
+    birthplaceByMessage: {
+      "msg-birth-6": [
+        { instanceId: "ch:6", sourceMessageId: "msg-birth-6", selectionIndex: 0, agentName: "antigravity", ordinal: 6 },
+      ],
+    },
+  });
+  const trackedPort = {
+    ...port,
+    async readCurrentFacts() {
+      readCalls += 1;
+      return port.readCurrentFacts();
+    },
+  };
+
+  // Non-summon block -> short-circuits with zero DB reads.
+  const noSummon = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-birth-6",
+    previousBody: "plain prose",
+    body: "updated prose",
+    port: trackedPort,
+  });
+  assert.equal(noSummon.ok, true);
+  assert.equal(readCalls, 0);
+  assert.equal(calls.length, 0);
+
+  // Non-birthplace message -> short-circuits after listBirthplaceInstances (zero readCurrentFacts).
+  const notBirthplace = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-other",
+    previousBody: "@antigravity effort:high",
+    body: "@antigravity effort:xhigh",
+    port: trackedPort,
+  });
+  assert.equal(notBirthplace.ok, true);
+  assert.equal(readCalls, 0);
+  assert.equal(calls.length, 0);
+
+  // Editing effort in place at birthplace -> reconciles live instance WITHOUT calling syncBirthplace.
+  const res = await reconcileBirthplaceSummonEditDelta({
+    sourceMessageId: "msg-birth-6",
+    previousBody: "@antigravity effort:high 帮我看看",
+    body: "@antigravity effort:xhigh 帮我看看",
+    port: trackedPort,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(readCalls, 1);
+  assert.deepEqual(calls, [
+    { op: "switchControl", target: "antigravity:6", kind: "effort", value: "xhigh" },
+  ]);
 });
