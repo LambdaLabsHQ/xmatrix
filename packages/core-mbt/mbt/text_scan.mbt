@@ -505,3 +505,249 @@ pub fn norn_split_next_token(
     }
   }
 }
+
+///|
+fn is_ascii_letter_code(c : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
+}
+
+///|
+fn is_field_word_tail_code(c : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  is_ascii_letter_code(c) ||
+  (c >= 0x30 && c <= 0x39) ||
+  c == 0x5F || // _
+  c == 0x2E || // .
+  c == 0x2D // -
+}
+
+///|
+fn is_at_code(c : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  c == 0x40 || c == 0xFF20
+}
+
+///|
+fn is_open_bracket_code(c : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  c == 0x28 || c == 0x5B || c == 0x7B
+}
+
+///|
+fn is_handoff_literal_at(codes : FixedArray[Int], start : Int) -> Bool where {
+  proof_require: start >= 0 && start + 9 <= codes.length(),
+  proof_ensure: res => res || !res,
+} {
+  codes[start] == 0x3A && // :
+  codes[start + 1] == 0x68 && // h
+  codes[start + 2] == 0x61 && // a
+  codes[start + 3] == 0x6E && // n
+  codes[start + 4] == 0x64 && // d
+  codes[start + 5] == 0x6F && // o
+  codes[start + 6] == 0x66 && // f
+  codes[start + 7] == 0x66 && // f
+  codes[start + 8] == 0x3A // :
+}
+
+///|
+fn match_handoff_suffix_from_colon(
+  codes : FixedArray[Int],
+  colon_idx : Int,
+) -> Bool where {
+  proof_require: colon_idx >= 0 && colon_idx < codes.length(),
+  proof_ensure: res => res || !res,
+} {
+  let len = codes.length()
+  if colon_idx + 1 >= len {
+    false
+  } else {
+    let first_digit = codes[colon_idx + 1]
+    if first_digit < 0x31 || first_digit > 0x39 {
+      false
+    } else {
+      let after_digits = for d = colon_idx + 2; d < len; d = d + 1 {
+        let c = codes[d]
+        if c < 0x30 || c > 0x39 {
+          break d
+        }
+      } nobreak {
+        d
+      } where {
+        proof_invariant: d >= colon_idx + 2 && d <= len,
+        proof_yield: r => r >= colon_idx + 2 && r <= len,
+      }
+      if after_digits + 9 > len {
+        false
+      } else if !is_handoff_literal_at(codes, after_digits) {
+        false
+      } else {
+        after_digits + 9 == len || is_at_code(codes[after_digits + 9])
+      }
+    }
+  }
+}
+
+///|
+/// Single-pass O(n) matcher for `^[\t\p{Zs}]+([A-Za-z][A-Za-z0-9_.-]*)$` (#136/#137).
+/// Returns `{ span_start, span_end }` of the trailing field word, or `{ 0, 0 }` on no match.
+#export_name("scan_trailing_field_prefix_word")
+pub fn scan_trailing_field_prefix_word(codes : FixedArray[Int]) -> SpanBounds where {
+  proof_ensure: res => res.span_start >= 0 &&
+    res.span_start <= res.span_end &&
+    res.span_end <= codes.length(),
+} {
+  let len = codes.length()
+  let word_start = for i = 0; i < len; i = i + 1 {
+    if !is_horizontal_ws_code(codes[i]) {
+      break i
+    }
+  } nobreak {
+    i
+  } where {
+    proof_invariant: i >= 0 && i <= len,
+    proof_yield: r => r >= 0 && r <= len,
+  }
+  if word_start == 0 || word_start >= len {
+    { span_start: 0, span_end: 0 }
+  } else if !is_ascii_letter_code(codes[word_start]) {
+    { span_start: 0, span_end: 0 }
+  } else {
+    let all_valid = for j = word_start + 1; j < len; j = j + 1 {
+      if !is_field_word_tail_code(codes[j]) {
+        break false
+      }
+    } nobreak {
+      true
+    } where {
+      proof_invariant: j >= word_start + 1 && j <= len,
+      proof_yield: b => b || !b,
+    }
+    if all_valid {
+      { span_start: word_start, span_end: len }
+    } else {
+      { span_start: 0, span_end: 0 }
+    }
+  }
+}
+
+///|
+/// Single-pass O(n) matcher for `(?:^|[\s([{])[@＠][^\s:]+:[1-9]\d*:handoff:(?:[@＠][^\s]*)?$` (#135).
+#export_name("has_trailing_handoff_incomplete")
+pub fn has_trailing_handoff_incomplete(codes : FixedArray[Int]) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  let len = codes.length()
+  if len == 0 {
+    false
+  } else {
+    let ws_end = for offset = 0; offset < len; offset = offset + 1 {
+      if is_js_ws_code(codes[len - 1 - offset]) {
+        break len - offset
+      }
+    } nobreak {
+      0
+    } where {
+      proof_invariant: offset >= 0 && offset <= len,
+      proof_yield: r => r >= 0 && r <= len,
+    }
+    for i = ws_end, has_at = false, at_pos = -1; i < len; {
+      let c = codes[i]
+      if c == 0x3A {
+        if has_at && i > at_pos + 1 && match_handoff_suffix_from_colon(codes, i) {
+          break true
+        } else {
+          continue i + 1, false, -1
+        }
+      } else if !has_at &&
+        is_at_code(c) &&
+        (i == ws_end || is_open_bracket_code(codes[i - 1])) {
+        continue i + 1, true, i
+      } else {
+        continue i + 1, has_at, at_pos
+      }
+    } nobreak {
+      false
+    } where {
+      proof_invariant: i >= ws_end && i <= len,
+      proof_yield: b => b || !b,
+    }
+  }
+}
+
+///|
+/// Single-pass O(n) locator for trailing condition summon prefix field name
+/// `(?:^|[\s([{])[@＠](<field>):(?:"(?:[^"]|"")*)?$`.
+/// Returns `{ span_start, span_end }` of `<field>`, or `{ 0, 0 }` on no match.
+#export_name("find_trailing_condition_summon_field")
+pub fn find_trailing_condition_summon_field(
+  codes : FixedArray[Int],
+) -> SpanBounds where {
+  proof_ensure: res => res.span_start >= 0 &&
+    res.span_start <= res.span_end &&
+    res.span_end <= codes.length(),
+} {
+  let len = codes.length()
+  if len < 3 {
+    { span_start: 0, span_end: 0 }
+  } else {
+    let colon_pos = if codes[len - 1] == 0x3A {
+      len - 1
+    } else {
+      for offset = 0, quote_run_odd = false; offset < len; {
+        let idx = len - 1 - offset
+        let c = codes[idx]
+        if c == 0x22 {
+          continue offset + 1, !quote_run_odd
+        } else if quote_run_odd {
+          if c == 0x3A {
+            break idx
+          } else {
+            break -1
+          }
+        } else {
+          continue offset + 1, false
+        }
+      } nobreak {
+        -1
+      } where {
+        proof_invariant: offset >= 0 && offset <= len,
+        proof_yield: r => r >= -1 && r < len,
+      }
+    }
+    if colon_pos < 2 {
+      { span_start: 0, span_end: 0 }
+    } else {
+      let field_start = for offset = 0; offset < colon_pos; offset = offset + 1 {
+        let idx = colon_pos - 1 - offset
+        if !is_field_word_tail_code(codes[idx]) {
+          break idx + 1
+        }
+      } nobreak {
+        0
+      } where {
+        proof_invariant: offset >= 0 && offset <= colon_pos,
+        proof_yield: r => r >= 0 && r <= colon_pos,
+      }
+      if field_start == 0 || field_start >= colon_pos {
+        { span_start: 0, span_end: 0 }
+      } else if !is_at_code(codes[field_start - 1]) {
+        { span_start: 0, span_end: 0 }
+      } else {
+        let at_idx = field_start - 1
+        let boundary_ok = at_idx == 0 ||
+          is_js_ws_code(codes[at_idx - 1]) ||
+          is_open_bracket_code(codes[at_idx - 1])
+        if boundary_ok {
+          { span_start: field_start, span_end: colon_pos }
+        } else {
+          { span_start: 0, span_end: 0 }
+        }
+      }
+    }
+  }
+}
