@@ -25,8 +25,11 @@ import {
   addressesInstance,
   type AddressableInstance,
   messagePublicationEvidence,
+  parseAgentGoalCommands,
   parseAgentInterruptCommand,
   parseAutoLaunchMentions,
+  extractCollaboratorDeclarationBlocks,
+  stripCollaboratorDeclarationBlocks,
   parseBlockRevisionCommand,
   parseHarnessCapabilityMentions,
   MENTION_BROADCAST_NAMES,
@@ -107,6 +110,8 @@ export function shouldResolveDefaultWorkTarget(input: {
   if (parseProductAgentStopCommand(input.body)) return false;
   if (parseAgentInterruptCommand(input.body)) return false;
   if (parseProductAgentControlCommands(input.body).length > 0) return false;
+  if (parseAgentGoalCommands(input.body).length > 0) return false;
+  if (extractCollaboratorDeclarationBlocks(input.body).length > 0 && stripCollaboratorDeclarationBlocks(input.body).trim().length === 0) return false;
   if (parseBlockRevisionCommand(input.body)) return false;
   if (parseProductHandoffInstanceMentions(input.body).length > 0 ||
       parseProductRebornInstanceMentions(input.body).length > 0) return false;
@@ -208,6 +213,8 @@ export function agentChannelMessageDeliveryIntent(
   // and posts the receipt. Delivering the text as work makes the addressed
   // Instance burn a turn answering a command already being carried out.
   if (parseProductAgentControlCommands(message.body).length > 0) return "context";
+  if (parseAgentGoalCommands(message.body).length > 0) return "context";
+  if (extractCollaboratorDeclarationBlocks(message.body).length > 0 && stripCollaboratorDeclarationBlocks(message.body).trim().length === 0) return "context";
   // `@x:history` / `@x:undo` (and `/history` / `/undo`) are Hub-executed block
   // revision REPL commands whose receipts attach directly to the command block.
   if (parseBlockRevisionCommand(message.body)) return "context";

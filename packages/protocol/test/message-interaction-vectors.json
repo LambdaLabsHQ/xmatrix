@@ -255,5 +255,79 @@
         }
       }
     ]
+  },
+  {
+    "rule": "launch.address.v1",
+    "body": "@claude(repo:LambdaLabsHQ/xmatrix, model:opus)",
+    "matches": [
+      {
+        "start": 0,
+        "end": 7,
+        "arguments": {
+          "name": "claude"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "runtime.goal.v1",
+    "body": "@claude:2 /goal ship parser fixes",
+    "matches": [
+      {
+        "start": 0,
+        "end": 33,
+        "arguments": {
+          "target": "claude:2",
+          "value": "ship parser fixes"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "lifecycle.interrupt.v1",
+    "body": "😀 @claude:1:interrupt pause",
+    "matches": []
+  },
+  {
+    "rule": "lifecycle.interrupt.v1",
+    "body": "@claude:1:interrupt pause",
+    "matches": [
+      {
+        "start": 0,
+        "end": 25,
+        "arguments": {
+          "target": "claude:1",
+          "reason": "pause"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "block.history.v1",
+    "body": "@x:history block-9 limit:5",
+    "matches": [
+      {
+        "start": 0,
+        "end": 26,
+        "arguments": {
+          "blockId": "block-9",
+          "limit": "limit:5"
+        }
+      }
+    ]
+  },
+  {
+    "rule": "block.undo.v1",
+    "body": "@x:undo block-9 v3",
+    "matches": [
+      {
+        "start": 0,
+        "end": 18,
+        "arguments": {
+          "blockId": "block-9",
+          "version": "v3"
+        }
+      }
+    ]
   }
 ]

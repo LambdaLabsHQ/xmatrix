@@ -143,19 +143,6 @@ export const MENTION_COMMAND_COMPLETION_SCHEMA: CommandCompletionSchemaNode = {
   },
 };
 
-/** Instance command that transfers a live or dead source to a new successor. */
-export const AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA: CommandCompletionSchemaNode = {
-  id: "agent-reference:handoff",
-  token: "handoff",
-  label: "Hand off work",
-  description: "Transfer this instance's work to a new Agent with optional launch conditions.",
-  action: "handoff-instance",
-  next: {
-    delimiter: ":",
-    source: "handoff-successor-profiles",
-  },
-};
-
 export const AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA: CommandCompletionSchemaNode[] = [
   {
     id: "model",

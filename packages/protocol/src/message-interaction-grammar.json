@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": "2",
+  "revision": "3",
   "limits": {
     "bodyLength": 131072,
     "statements": 8,
@@ -15,6 +15,7 @@
       "id": "runtime.model.v1",
       "operation": "model",
       "mode": "line",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -56,6 +57,7 @@
       "id": "runtime.effort.v1",
       "operation": "effort",
       "mode": "line",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -95,9 +97,52 @@
       ]
     },
     {
+      "id": "runtime.goal.v1",
+      "operation": "goal",
+      "mode": "line",
+      "retired": true,
+      "terms": [
+        {
+          "type": "literal",
+          "values": [
+            "@",
+            "\uff20"
+          ]
+        },
+        {
+          "type": "argument",
+          "name": "target",
+          "format": "address"
+        },
+        {
+          "type": "space"
+        },
+        {
+          "type": "literal",
+          "values": [
+            "/goal"
+          ]
+        },
+        {
+          "type": "optional",
+          "terms": [
+            {
+              "type": "space"
+            },
+            {
+              "type": "argument",
+              "name": "value",
+              "format": "remainder"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "lifecycle.reborn.v1",
       "operation": "reborn",
       "mode": "mention",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -134,6 +179,7 @@
       "id": "lifecycle.handoff.v1",
       "operation": "handoff",
       "mode": "mention",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -182,6 +228,7 @@
       "id": "lifecycle.stop.v1",
       "operation": "stop",
       "mode": "message",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -221,6 +268,7 @@
       "id": "channel.stop.v1",
       "operation": "stop",
       "mode": "message",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -256,6 +304,7 @@
       "id": "channel.named-stop.v1",
       "operation": "stop",
       "mode": "message",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -302,6 +351,7 @@
       "id": "lifecycle.interrupt.v1",
       "operation": "interrupt",
       "mode": "message",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -340,6 +390,7 @@
       "id": "channel.interrupt.v1",
       "operation": "interrupt",
       "mode": "message",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -374,6 +425,7 @@
       "id": "channel.named-interrupt.v1",
       "operation": "interrupt",
       "mode": "message",
+      "retired": true,
       "terms": [
         {
           "type": "literal",
@@ -475,6 +527,82 @@
       ]
     },
     {
+      "id": "block.history.v1",
+      "operation": "history",
+      "mode": "message",
+      "terms": [
+        {
+          "type": "literal",
+          "values": [
+            "@x:history",
+            "@xmatrix:history",
+            "\uff20x:history",
+            "\uff20xmatrix:history",
+            "/history"
+          ]
+        },
+        {
+          "type": "space"
+        },
+        {
+          "type": "argument",
+          "name": "blockId",
+          "format": "token"
+        },
+        {
+          "type": "optional",
+          "terms": [
+            {
+              "type": "space"
+            },
+            {
+              "type": "argument",
+              "name": "limit",
+              "format": "token"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "block.undo.v1",
+      "operation": "undo",
+      "mode": "message",
+      "terms": [
+        {
+          "type": "literal",
+          "values": [
+            "@x:undo",
+            "@xmatrix:undo",
+            "\uff20x:undo",
+            "\uff20xmatrix:undo",
+            "/undo"
+          ]
+        },
+        {
+          "type": "space"
+        },
+        {
+          "type": "argument",
+          "name": "blockId",
+          "format": "token"
+        },
+        {
+          "type": "optional",
+          "terms": [
+            {
+              "type": "space"
+            },
+            {
+              "type": "argument",
+              "name": "version",
+              "format": "token"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "launch.address.v1",
       "operation": "launch",
       "mode": "mention",
@@ -513,6 +641,7 @@
     "effort",
     "harness",
     "launch",
-    "parameters"
+    "parameters",
+    "goal"
   ]
 }

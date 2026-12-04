@@ -2,7 +2,19 @@ import type { AutoLaunchMention } from "./agent-auto-mention.js";
 import type { OpaqueErrorCode } from "./opaque-error-code.js";
 import type { SerializedFirstMessageLaunchChoice } from "./agent-launch.js";
 import { parseAutoLaunchMentions, hasRetiredAgentLaunchMention } from "./agent-auto-mention.js";
-import { parseAgentControlCommands, type AgentControlCommand } from "./agent-control-command.js";
+import {
+  parseAgentControlCommands,
+  parseAgentGoalCommands,
+  type AgentControlCommand,
+  type AgentGoalCommand,
+} from "./agent-control-command.js";
+import {
+  extractCollaboratorDeclarationBlocks,
+  parseCollaboratorDeclaration,
+  stripCollaboratorDeclarationBlocks,
+  type CollaboratorDeclarationParseError,
+  type CollaboratorFact,
+} from "./collaborator-declaration.js";
 import { parseRebornInstanceMentions, parseHandoffInstanceMentions,
   type RebornInstanceMention, type HandoffInstanceMention } from "./agent-lifecycle-command.js";
 import {
@@ -14,12 +26,17 @@ import {
 import { parseBlockRevisionCommand, type BlockRevisionCommand } from "./block-revision-command.js";
 import { mentionAddressTokens, scanMentionAddresses } from "./mention-address.js";
 import { filterOperationalMentions } from "./operational-mention-context.js";
-import { MESSAGE_INTERACTION_LIMITS } from "./message-interaction-grammar.js";
+import { isRetiredInteractionRule, MESSAGE_INTERACTION_LIMITS } from "./message-interaction-grammar.js";
 export type InteractionTargetKind = "human" | "broadcast" | "agent" | "instance" | "router" | "connector" | "service";
 export type InteractionExecutionContract = "attention.v1" | "registration-launch.v1" | "runtime-control.v1" |
   "runtime-lifecycle.v1" | "connector-command.v1";
 export type InteractionPresentationRef = "mention.v1" | "launch.v1" | "handoff.v1" | "reborn.v1" |
-  "stop.v1" | "runtime-control.v1" | "connector.v1" | "launch-choice.v1";
+  "stop.v1" | "interrupt.v1" | "runtime-control.v1" | "connector.v1" | "launch-choice.v1";
+
+export type RetiredAgentControlKind = "stop" | "interrupt" | "reborn" | "handoff" | "model" | "effort" | "goal";
+
+export const RETIRED_AGENT_CONTROL_NOTICE =
+  "Imperative agent control commands (/stop, /kill, :stop, :reborn, :handoff:, :interrupt, /model, /effort, /goal) are retired. Edit the Agent's expression in place (e.g. @agent(model:opus, effort:high)) or use the Collaborators panel.";
 
 export interface InteractionOperationDescriptor {
   id: string;
@@ -99,39 +116,108 @@ export function firstMessageDecisionWindow(choice: SerializedFirstMessageLaunchC
   };
 }
 
+export interface ParsedCollaboratorDeclarations {
+  blocks: string[];
+  facts: CollaboratorFact[];
+  errors: CollaboratorDeclarationParseError[];
+  /** True when removing all collaborator fences leaves no surrounding prose. */
+  wholeMessage: boolean;
+}
+
 export interface ParsedMessageInteraction {
   schemaVersion: 1;
-  refused?: "message_too_long" | "retired_launch_syntax";
+  refused?: "message_too_long" | "retired_launch_syntax" | "retired_control_syntax";
+  /** Which retired imperative agent control syntax caused `refused: "retired_control_syntax"`. */
+  retiredControl?: RetiredAgentControlKind;
   stop?: AgentStopCommand;
   interrupt?: AgentInterruptCommand;
   blockRevision?: BlockRevisionCommand;
   controls: AgentControlCommand[];
+  goals: AgentGoalCommand[];
+  collaborators: ParsedCollaboratorDeclarations;
   reborn: RebornInstanceMention[];
   handoff: HandoffInstanceMention[];
   launches: AutoLaunchMention[];
   mentions: Array<{ start: number; end: number; token: string }>;
 }
 
-/** One interpretation plan for all message entry points. A handoff consumes
- * its successor; whole-message controls never become an additional launch.
- * Domain adapters retain their existing idempotency keys and authorization. */
+/** One interpretation plan for all message entry points.
+ *
+ * Imperative chat control commands (`/stop`, `/kill`, `:stop`, `:reborn`,
+ * `:handoff:`, `:interrupt`, `/model`, `/effort`, `/goal`) are retired and
+ * refused as `retired_control_syntax`: live runtime state is controlled
+ * declaratively by editing the Agent's birthplace expression, inline
+ * collaborator declarations, or the Collaborators panel.
+ *
+ * Historical span parsers (`parseAgentStopInvocation`, `parseAgentControlInvocations`,
+ * `parseRebornInstanceMentions`, `parseHandoffInstanceMentions`, etc.) remain
+ * exported for read-only historical rendering and rejection detection. */
 export function parseMessageInteraction(body: string, aliases: readonly string[] = []): ParsedMessageInteraction {
-  const empty: ParsedMessageInteraction = { schemaVersion: 1, controls: [], reborn: [], handoff: [], launches: [], mentions: [] };
+  const emptyCollaborators: ParsedCollaboratorDeclarations = { blocks: [], facts: [], errors: [], wholeMessage: false };
+  const empty: ParsedMessageInteraction = {
+    schemaVersion: 1,
+    controls: [],
+    goals: [],
+    collaborators: emptyCollaborators,
+    reborn: [],
+    handoff: [],
+    launches: [],
+    mentions: [],
+  };
   if (body.length > MESSAGE_INTERACTION_LIMITS.bodyLength) return { ...empty, refused: "message_too_long" };
   if (hasRetiredAgentLaunchMention(body)) return { ...empty, refused: "retired_launch_syntax" };
-  const stop = parseAgentStopCommand(body);
-  if (stop) return { ...empty, stop };
-  const interrupt = parseAgentInterruptCommand(body);
-  if (interrupt) return { ...empty, interrupt };
   const blockRevision = parseBlockRevisionCommand(body);
   if (blockRevision) return { ...empty, blockRevision };
+  const stop = parseAgentStopCommand(body);
+  if (stop) {
+    return isRetiredInteractionRule("channel.stop.v1")
+      ? { ...empty, refused: "retired_control_syntax", retiredControl: "stop" }
+      : { ...empty, stop };
+  }
+  const interrupt = parseAgentInterruptCommand(body);
+  if (interrupt) {
+    return isRetiredInteractionRule("channel.interrupt.v1")
+      ? { ...empty, refused: "retired_control_syntax", retiredControl: "interrupt" }
+      : { ...empty, interrupt };
+  }
   const controls = parseAgentControlCommands(body);
-  if (controls.length) return { ...empty, controls };
+  if (controls.length) {
+    return isRetiredInteractionRule("runtime.model.v1")
+      ? { ...empty, refused: "retired_control_syntax", retiredControl: controls[0]!.kind }
+      : { ...empty, controls };
+  }
+  const goals = parseAgentGoalCommands(body);
+  if (goals.length) {
+    return isRetiredInteractionRule("runtime.goal.v1")
+      ? { ...empty, refused: "retired_control_syntax", retiredControl: "goal" }
+      : { ...empty, goals };
+  }
   const handoff = parseHandoffInstanceMentions(body);
+  if (handoff.length) {
+    return isRetiredInteractionRule("lifecycle.handoff.v1")
+      ? { ...empty, refused: "retired_control_syntax", retiredControl: "handoff" }
+      : { ...empty, handoff };
+  }
   const reborn = parseRebornInstanceMentions(body);
-  const owned = [...handoff, ...reborn];
-  const outside = (span: { start: number; end: number }) => !owned.some(other => span.start >= other.start && span.start < other.end);
-  return { ...empty, handoff, reborn,
-    launches: parseAutoLaunchMentions(body).filter(outside),
-    mentions: filterOperationalMentions(body, scanMentionAddresses(body, mentionAddressTokens(aliases))).filter(outside) };
+  if (reborn.length) {
+    return isRetiredInteractionRule("lifecycle.reborn.v1")
+      ? { ...empty, refused: "retired_control_syntax", retiredControl: "reborn" }
+      : { ...empty, reborn };
+  }
+  const blocks = extractCollaboratorDeclarationBlocks(body);
+  const parsedCollaborators = blocks.length > 0
+    ? parseCollaboratorDeclaration(blocks.join("\n"))
+    : { facts: [], errors: [] };
+  const collaborators: ParsedCollaboratorDeclarations = {
+    blocks,
+    facts: [...parsedCollaborators.facts],
+    errors: [...parsedCollaborators.errors],
+    wholeMessage: blocks.length > 0 && stripCollaboratorDeclarationBlocks(body).trim().length === 0,
+  };
+  return {
+    ...empty,
+    collaborators,
+    launches: parseAutoLaunchMentions(body),
+    mentions: filterOperationalMentions(body, scanMentionAddresses(body, mentionAddressTokens(aliases))),
+  };
 }

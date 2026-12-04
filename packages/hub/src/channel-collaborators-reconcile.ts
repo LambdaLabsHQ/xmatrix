@@ -19,6 +19,7 @@ import {
   type CollaboratorReconcileActionResult,
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
+import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { channelMessageCommand } from "./channel-messages";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
@@ -26,6 +27,7 @@ import { postgresReadCollaborativeChannelBlock } from "./postgres-message-author
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
 import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
 import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
+import { interruptAgentInstanceDirect } from "./product-agent-turn-interrupt";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { dispatchRegistrationInput } from "./registration-launch-dispatch";
 import { runtimeRepository } from "./runtime";
@@ -54,6 +56,18 @@ export interface ChannelCollaboratorReconcilePort {
   stop(input: {
     target: string;
     ordinal: number;
+    instanceId?: string;
+    reason?: string;
+  }): Promise<CollaboratorReconcileActionResult>;
+  interrupt?(input: {
+    target: string;
+    ordinal?: number;
+    instanceId?: string;
+    reason?: string;
+  }): Promise<CollaboratorReconcileActionResult>;
+  reborn?(input: {
+    target: string;
+    ordinal?: number;
     instanceId?: string;
   }): Promise<CollaboratorReconcileActionResult>;
   /**
@@ -130,33 +144,43 @@ async function executeCollaboratorActions(
         break;
       }
       case "reconfigure": {
-        let appliedModel: string | undefined;
-        let appliedEffort: string | undefined;
+        let appliedModel: string | null | undefined;
+        let appliedEffort: string | null | undefined;
         let appliedGoal: string | null | undefined;
         let resolvedInstanceId = action.instanceId;
 
-        if (action.model) {
-          const result = await port.switchControl({
-            target: action.target,
-            kind: "model",
-            value: action.model,
-          });
-          applied.push(result);
-          if (result.status !== "error") {
-            appliedModel = action.model;
-            if (result.instanceId) resolvedInstanceId = result.instanceId;
+        if (action.model !== undefined) {
+          if (action.model === null) {
+            appliedModel = null;
+            applied.push({ kind: "reconfigure", target: action.target, status: "applied", detail: "model cleared" });
+          } else {
+            const result = await port.switchControl({
+              target: action.target,
+              kind: "model",
+              value: action.model,
+            });
+            applied.push(result);
+            if (result.status !== "error") {
+              appliedModel = action.model;
+              if (result.instanceId) resolvedInstanceId = result.instanceId;
+            }
           }
         }
-        if (action.effort) {
-          const result = await port.switchControl({
-            target: action.target,
-            kind: "effort",
-            value: action.effort,
-          });
-          applied.push(result);
-          if (result.status !== "error") {
-            appliedEffort = action.effort;
-            if (result.instanceId) resolvedInstanceId = result.instanceId;
+        if (action.effort !== undefined) {
+          if (action.effort === null) {
+            appliedEffort = null;
+            applied.push({ kind: "reconfigure", target: action.target, status: "applied", detail: "effort cleared" });
+          } else {
+            const result = await port.switchControl({
+              target: action.target,
+              kind: "effort",
+              value: action.effort,
+            });
+            applied.push(result);
+            if (result.status !== "error") {
+              appliedEffort = action.effort;
+              if (result.instanceId) resolvedInstanceId = result.instanceId;
+            }
           }
         }
         if (action.goal !== undefined) {
@@ -302,6 +326,157 @@ export async function reconcileBirthplaceSummonEditDelta(input: {
  * applies atomic `stop` / `handoff` / `reconfigure` / `spawn` actions without
  * emitting imperative chat commands. Fails closed on syntax or slot errors.
  */
+export type CollaboratorDirectAction =
+  | { readonly kind: "stop"; readonly target: string; readonly ordinal?: number; readonly instanceId?: string; readonly reason?: string }
+  | { readonly kind: "interrupt"; readonly target: string; readonly ordinal?: number; readonly instanceId?: string; readonly reason?: string }
+  | { readonly kind: "reborn"; readonly target: string; readonly ordinal?: number; readonly instanceId?: string }
+  | {
+      readonly kind: "handoff";
+      readonly target: string;
+      readonly ordinal?: number;
+      readonly instanceId?: string;
+      readonly to: CollaboratorFact;
+    }
+  | {
+      readonly kind: "reconfigure";
+      readonly target: string;
+      readonly ordinal?: number;
+      readonly instanceId?: string;
+      readonly model?: string | null;
+      readonly effort?: string | null;
+      readonly goal?: string | null;
+    };
+
+function resolveTargetOrdinal(target: string, explicitOrdinal?: number): number | undefined {
+  if (explicitOrdinal !== undefined && Number.isInteger(explicitOrdinal) && explicitOrdinal >= 1) {
+    return explicitOrdinal;
+  }
+  const match = /:([1-9]\d*)$/u.exec(target.trim());
+  return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * Executes a single declarative collaborator control action (Stop, Interrupt,
+ * Reborn, Handoff, Reconfigure) directly via domain primitives and rewrites
+ * the instance's birthplace expression in place — zero imperative chat commands.
+ */
+function channelWriteForbidden(verb: string): ReconcileChannelCollaboratorsResult {
+  return {
+    status: 403,
+    body: {
+      ok: false,
+      applied: [],
+      error: `Write permission is required to ${verb} channel collaborators`,
+      code: "channel_write_forbidden",
+    },
+  };
+}
+
+export async function reconcileChannelCollaboratorAction(input: {
+  action: CollaboratorDirectAction;
+  port: ChannelCollaboratorReconcilePort;
+}): Promise<ReconcileChannelCollaboratorsResult> {
+  const current = await input.port.readCurrentFacts();
+  if (!current.canWrite) return channelWriteForbidden("control");
+  const cleanTarget = input.action.target.trim().replace(/^[@＠]+/u, "");
+  const ordinal = resolveTargetOrdinal(cleanTarget, input.action.ordinal);
+  const matchedFact = current.facts.find(
+    (fact) =>
+      (input.action.instanceId && fact.instanceId === input.action.instanceId) ||
+      (ordinal !== undefined && fact.ordinal === ordinal),
+  );
+  const effectiveOrdinal = ordinal ?? matchedFact?.ordinal;
+  const effectiveInstanceId = input.action.instanceId ?? matchedFact?.instanceId;
+  const effectiveTarget = cleanTarget || (matchedFact && effectiveOrdinal !== undefined ? `${matchedFact.agent}:${effectiveOrdinal}` : "");
+  if (!effectiveTarget && !effectiveInstanceId) {
+    return {
+      status: 400,
+      body: { ok: false, applied: [], error: "A target instance address or instanceId is required" },
+    };
+  }
+
+  if (input.action.kind === "interrupt") {
+    if (!input.port.interrupt) {
+      return { status: 400, body: { ok: false, applied: [], error: "Interrupt is unavailable on this port" } };
+    }
+    const result = await input.port.interrupt({
+      target: effectiveTarget,
+      ...(effectiveOrdinal !== undefined ? { ordinal: effectiveOrdinal } : {}),
+      ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
+      ...(input.action.reason ? { reason: input.action.reason } : {}),
+    });
+    return { status: 200, body: { ok: result.status !== "error", applied: [result] } };
+  }
+
+  if (input.action.kind === "reborn") {
+    if (!input.port.reborn) {
+      return { status: 400, body: { ok: false, applied: [], error: "Reborn is unavailable on this port" } };
+    }
+    const result = await input.port.reborn({
+      target: effectiveTarget,
+      ...(effectiveOrdinal !== undefined ? { ordinal: effectiveOrdinal } : {}),
+      ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
+    });
+    if (result.status !== "error" && typeof input.port.syncBirthplace === "function" && effectiveOrdinal !== undefined) {
+      await input.port.syncBirthplace({
+        instanceId: result.instanceId ?? effectiveInstanceId,
+        target: effectiveTarget,
+        ordinal: effectiveOrdinal,
+        mode: { kind: "restore" },
+      }).catch(() => null);
+    }
+    return { status: 200, body: { ok: result.status !== "error", applied: [result] } };
+  }
+
+  if (effectiveOrdinal === undefined) {
+    return {
+      status: 400,
+      body: { ok: false, applied: [], error: `Instance ordinal is required for ${input.action.kind}` },
+    };
+  }
+
+  let reconcileAction: CollaboratorReconcileAction;
+  switch (input.action.kind) {
+    case "stop":
+      reconcileAction = {
+        kind: "stop",
+        target: effectiveTarget,
+        ordinal: effectiveOrdinal,
+        ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
+      };
+      break;
+    case "handoff":
+      reconcileAction = {
+        kind: "handoff",
+        target: effectiveTarget,
+        ordinal: effectiveOrdinal,
+        ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
+        to: input.action.to,
+      };
+      break;
+    case "reconfigure":
+      reconcileAction = {
+        kind: "reconfigure",
+        target: effectiveTarget,
+        ordinal: effectiveOrdinal,
+        ...(effectiveInstanceId ? { instanceId: effectiveInstanceId } : {}),
+        ...(input.action.model !== undefined ? { model: input.action.model } : {}),
+        ...(input.action.effort !== undefined ? { effort: input.action.effort } : {}),
+        ...(input.action.goal !== undefined ? { goal: input.action.goal } : {}),
+      };
+      break;
+  }
+
+  const applied = await executeCollaboratorActions([reconcileAction], input.port);
+  return {
+    status: 200,
+    body: {
+      ok: applied.every((item) => item.status !== "error"),
+      applied,
+    },
+  };
+}
+
 export async function reconcileChannelCollaborators(input: {
   declaration: string;
   port: ChannelCollaboratorReconcilePort;
@@ -331,17 +506,7 @@ export async function reconcileChannelCollaborators(input: {
   }
 
   const current = await input.port.readCurrentFacts();
-  if (!current.canWrite) {
-    return {
-      status: 403,
-      body: {
-        ok: false,
-        applied: [],
-        error: "Write permission is required to edit channel collaborators",
-        code: "channel_write_forbidden",
-      },
-    };
-  }
+  if (!current.canWrite) return channelWriteForbidden("edit");
 
   const diff = diffCollaboratorDeclarations(current.facts, parsed.facts);
   if (diff.errors.length > 0) {
@@ -502,7 +667,7 @@ export function createChannelCollaboratorReconcilePort(input: {
           messageId,
           channelId,
           body,
-          messageKind: "xmatrix.message.text",
+          messageKind: "xmatrix.agent.instruction",
           principal,
           residual: {
             appMetadata: {
@@ -580,7 +745,7 @@ export function createChannelCollaboratorReconcilePort(input: {
       }
     },
 
-    async stop({ target, ordinal, instanceId }) {
+    async stop({ target, ordinal, instanceId, reason }) {
       try {
         const intervention = createProductAgentInterventionAuthorityPort({
           env,
@@ -599,10 +764,11 @@ export function createChannelCollaboratorReconcilePort(input: {
           await intervention.issueStop(
             match,
             controlId,
-            "Removed from Channel Collaborator Declaration Block",
+            reason?.trim() || "Stopped declaratively via Collaborator Reconcile",
             channelId,
             false,
           );
+          await wakeAgentLaunchCoordinator(env, channelId, ["norn"]).catch(() => null);
           return {
             kind: "stop",
             target,
@@ -613,6 +779,7 @@ export function createChannelCollaboratorReconcilePort(input: {
         if (intervention.stopResting) {
           const stopped = await intervention.stopResting(channelId, { mention: target, exclude: [] });
           if (stopped.length > 0) {
+            await wakeAgentLaunchCoordinator(env, channelId, ["norn"]).catch(() => null);
             return {
               kind: "stop",
               target,
@@ -633,6 +800,79 @@ export function createChannelCollaboratorReconcilePort(input: {
           target,
           status: "error",
           detail: errorMessage(error, `Failed to stop @${target}`),
+        };
+      }
+    },
+
+    async interrupt({ target, ordinal, instanceId, reason }) {
+      try {
+        const resolvedId = instanceId?.trim() || (ordinal !== undefined ? `${channelId}:${ordinal}` : "");
+        if (!resolvedId) {
+          return { kind: "reconfigure", target, status: "error", detail: `Could not resolve instance id for @${target}` };
+        }
+        const outcome = await interruptAgentInstanceDirect(env, {
+          channelId,
+          instanceId: resolvedId,
+          actorUserId,
+          ...(reason ? { reason } : {}),
+        });
+        if (outcome.status === "interrupted" || outcome.status === "idle") {
+          return {
+            kind: "reconfigure",
+            target,
+            status: "applied",
+            instanceId: resolvedId,
+            detail: outcome.status === "idle" ? "already idle" : "turn interrupted",
+          };
+        }
+        return {
+          kind: "reconfigure",
+          target,
+          status: "error",
+          instanceId: resolvedId,
+          detail: outcome.message || `Could not interrupt @${target}`,
+        };
+      } catch (error) {
+        return {
+          kind: "reconfigure",
+          target,
+          status: "error",
+          detail: errorMessage(error, `Failed to interrupt @${target}`),
+        };
+      }
+    },
+
+    async reborn({ target, ordinal, instanceId }) {
+      try {
+        const resolvedId = instanceId?.trim() || (ordinal !== undefined ? `${channelId}:${ordinal}` : "");
+        if (!resolvedId) {
+          return { kind: "spawn", target, status: "error", detail: `Could not resolve instance id for @${target}` };
+        }
+        const mentionPort = createProductAgentMentionAuthorityPort({
+          env,
+          actorUserId,
+          sourceMessageId: `${sourceMessageId}:reborn:${ordinal ?? resolvedId}`.slice(0, 200),
+        });
+        await mentionPort.prepareRegisteredReborn({
+          channelId,
+          sourceInstanceId: resolvedId,
+          sourceMessageId: `${sourceMessageId}:reborn:${ordinal ?? resolvedId}`.slice(0, 200),
+          sourceMention: "",
+          prompt: "",
+        });
+        return {
+          kind: "spawn",
+          target,
+          status: "queued",
+          instanceId: resolvedId,
+          detail: "reborn queued",
+        };
+      } catch (error) {
+        return {
+          kind: "spawn",
+          target,
+          status: "error",
+          detail: errorMessage(error, `Failed to reborn @${target}`),
         };
       }
     },

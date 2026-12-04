@@ -59,7 +59,9 @@ import { registerRelayStorageRoutes } from "./index-routes-relay-storage";
 import { registerChannelMessageRoutes } from "./index-routes-channel-messages";
 import {
   createChannelCollaboratorReconcilePort,
+  reconcileChannelCollaboratorAction,
   reconcileChannelCollaborators,
+  type CollaboratorDirectAction,
 } from "./channel-collaborators-reconcile";
 import { registerObservabilityMemoryRoutes } from "./index-routes-observability-memory";
 
@@ -108,29 +110,42 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
   registerChannelMessageRoutes(app);
   registerObservabilityMemoryRoutes(app);
   app.post("/api/channels/:channelId/collaborators/reconcile", (c) => jsonErrors(c, async () => {
-    const authUser = await requireHumanCaller(c, {
-      error: "Collaborator declarations are reconciled by a Human member",
-      code: "forbidden",
-    });
-    if (authUser instanceof Response) return authUser;
+    const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
-    const body = await c.req.json().catch(() => null) as { declaration?: unknown; requestId?: unknown } | null;
-    if (!body || typeof body.declaration !== "string") {
-      return c.json({ ok: false, applied: [], error: "declaration text is required" }, 400, NO_STORE);
-    }
-    const requestId = typeof body.requestId === "string" && body.requestId.trim() && body.requestId.length <= 128
+    const body = await c.req.json().catch(() => null) as {
+      declaration?: unknown;
+      action?: unknown;
+      requestId?: unknown;
+    } | null;
+    const requestId = typeof body?.requestId === "string" && body.requestId.trim() && body.requestId.length <= 128
       ? body.requestId.trim()
       : crypto.randomUUID();
-    const result = await reconcileChannelCollaborators({
-      declaration: body.declaration,
-      port: createChannelCollaboratorReconcilePort({
-        env: c.env,
-        channelId,
-        actorUserId: authUser.id,
-        requestId,
-      }),
+    const port = createChannelCollaboratorReconcilePort({
+      env: c.env,
+      channelId,
+      actorUserId: actorUserId(authUser),
+      requestId,
     });
-    return c.json(result.body, result.status, NO_STORE);
+    if (body && typeof body.declaration === "string") {
+      const result = await reconcileChannelCollaborators({ declaration: body.declaration, port });
+      return c.json(result.body, result.status, NO_STORE);
+    }
+    if (body && body.action && typeof body.action === "object" && !Array.isArray(body.action)) {
+      const raw = body.action as Record<string, unknown>;
+      const kind = raw.kind;
+      if (
+        (kind === "stop" || kind === "interrupt" || kind === "reborn" || kind === "handoff" || kind === "reconfigure") &&
+        typeof raw.target === "string"
+      ) {
+        const result = await reconcileChannelCollaboratorAction({
+          action: raw as unknown as CollaboratorDirectAction,
+          port,
+        });
+        return c.json(result.body, result.status, NO_STORE);
+      }
+      return c.json({ ok: false, applied: [], error: "Invalid collaborator action payload" }, 400, NO_STORE);
+    }
+    return c.json({ ok: false, applied: [], error: "declaration text or action object is required" }, 400, NO_STORE);
   }));
   app.get("/api/space-invites/:token", (c) => jsonErrors(c, async () => {
     const tokenHash = await inviteTokenHash(c);

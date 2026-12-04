@@ -3,7 +3,7 @@ import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { isXDurableAction, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
-  isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_LAUNCH_NOTICE,
+  isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, preparationRejectionMessage,
   AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
 import { nameDiscussionByFirstMessage, startChannelAbout, startChannelAboutIfBehind } from "./channel-about";
@@ -50,7 +50,8 @@ import { attachConversationToPage } from "./product-page-attachment";
  * The upload itself runs independently in its durable executor. */
 export function productMessageControlFinishesBeforeResponse(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !!plan.stop || !!plan.interrupt || !!plan.blockRevision || plan.controls.length > 0 || plan.launches.length > 0 ||
+  return !!plan.refused || !!plan.stop || !!plan.interrupt || !!plan.blockRevision ||
+    plan.controls.length > 0 || plan.collaborators.blocks.length > 0 || plan.launches.length > 0 ||
     plan.reborn.length > 0 || plan.handoff.length > 0 ||
     isXDurableAction("x", parseConnectorActionCommand("x", body)?.actionId ?? "");
 }
@@ -83,6 +84,8 @@ export interface ProductMessagePostCommitInput {
   replyOrigin?: CrossChannelReplyOrigin;
   /** Authoritative single-Agent work target decided at append for unaddressed messages. */
   workTarget?: { mode: "all_live" | "live" | "resting" | "none"; targetInstanceId: string | null };
+  /** Trusted internal Hub flag for automatic usage-limit handoff notices. */
+  internalUsageLimitHandoff?: boolean;
 }
 
 /**
@@ -105,7 +108,8 @@ export function channelAboutDue(sequence: number | undefined): { unnamedOnly: bo
  */
 export function productMessageWakesRestingInstances(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !plan.refused && !plan.stop && !plan.interrupt && !plan.blockRevision && plan.controls.length === 0 && plan.launches.length === 0 &&
+  return !plan.refused && !plan.stop && !plan.interrupt && !plan.blockRevision &&
+    plan.controls.length === 0 && !plan.collaborators.wholeMessage && plan.launches.length === 0 &&
     plan.reborn.length === 0 && plan.handoff.length === 0;
 }
 
@@ -279,7 +283,15 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     { registration: dispatchRegistrationLaunchesAfterMessage },
   notice = dispatchProductAgentSystemNotice): Promise<boolean> {
   const interaction = parseMessageInteraction(input.body);
-  if (interaction.stop || interaction.interrupt || interaction.blockRevision || interaction.controls.length || interaction.refused === "message_too_long") return false;
+  if (
+    interaction.stop ||
+    interaction.interrupt ||
+    interaction.blockRevision ||
+    interaction.controls.length ||
+    interaction.collaborators.wholeMessage ||
+    interaction.refused === "message_too_long" ||
+    interaction.refused === "retired_control_syntax"
+  ) return false;
   const lifecycleRanges = [...interaction.reborn, ...interaction.handoff];
   const remainingInstanceMentions = filterOperationalMentions(input.body, createInstanceMentions(input.body))
     .filter(mention => !lifecycleRanges.some(range => mention.start >= range.start && mention.start < range.end));
@@ -439,8 +451,9 @@ export async function dispatchProductMessagePostCommit(
   // Interpretation nobody waits on (page links, the About) never
   // holds a launch's HTTP response: given a background scheduler, it runs there.
   const sideTasks: Promise<unknown>[] = [];
+  const internalUsageLimitHandoff = input.internalUsageLimitHandoff === true;
   const interaction = parseMessageInteraction(input.body);
-  const lifecycleMention = interaction.reborn.length > 0 || interaction.handoff.length > 0;
+  const lifecycleMention = internalUsageLimitHandoff || interaction.reborn.length > 0 || interaction.handoff.length > 0;
   if (lifecycleMention) {
     const committedMs = Date.parse(input.committedAt || "");
     recordAgentLaunchStage({ env: input.env, stage: "message_commit_to_interpret", outcome: "ok",
@@ -544,6 +557,19 @@ export async function dispatchProductMessagePostCommit(
         channelId: input.channelId, actorUserId: input.actorUserId, sequence: input.sequence!,
       }).catch((error) => {
         logPostCommitFailure("post_commit.channel_about_catchup", input, error);
+      }),
+    );
+  }
+  if (interaction.refused === "retired_control_syntax" && !internalUsageLimitHandoff) {
+    refusals.push(RETIRED_AGENT_CONTROL_NOTICE);
+    tasks.push(
+      dispatchProductAgentSystemNotice({
+        ...input,
+        sourceMessageId: input.messageId,
+        body: RETIRED_AGENT_CONTROL_NOTICE,
+        ...(input.senderKind !== "system" ? { replyToMessageId: input.messageId } : {}),
+      }).catch((error) => {
+        logPostCommitFailure("post_commit.retired_control_notice", input, error);
       }),
     );
   }
@@ -722,41 +748,15 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
-  if (nextInteraction.stop && !prevInteraction.stop) {
+  if (nextInteraction.refused === "retired_control_syntax" && prevInteraction.refused !== "retired_control_syntax") {
     tasks.push(
-      dispatchProductAgentInterventionAfterAuthorityMessage(baseInput).then(async () => {
-        await wakeAgentLaunchCoordinator(input.env, input.channelId, ["norn"]).catch((error) => {
-          logPostCommitFailure("edit_post_commit.norn_stop_wake", baseInput, error);
-        });
+      dispatchProductAgentSystemNotice({
+        ...baseInput,
+        sourceMessageId: input.messageId,
+        body: RETIRED_AGENT_CONTROL_NOTICE,
+        replyToMessageId: input.messageId,
       }).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_intervention", baseInput, error);
-      }),
-    );
-  }
-  if (nextInteraction.interrupt && !prevInteraction.interrupt) {
-    tasks.push(
-      dispatchProductAgentTurnInterruptAfterAuthorityMessage(baseInput).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_turn_interrupt", baseInput, error);
-      }),
-    );
-  }
-  if (nextInteraction.controls.length > prevInteraction.controls.length) {
-    tasks.push(
-      dispatchProductAgentControlAfterAuthorityMessage(baseInput).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_control", baseInput, error);
-      }),
-    );
-  }
-  if (
-    nextInteraction.reborn.length > prevInteraction.reborn.length ||
-    nextInteraction.handoff.length > prevInteraction.handoff.length
-  ) {
-    tasks.push(
-      dispatchProductAgentMentionsAfterAuthorityMessage({
-        ...postCommitTaskInput(baseInput),
-        skipCreateInstanceMentions: true,
-      }).catch((error) => {
-        logPostCommitFailure("edit_post_commit.agent_mention", baseInput, error);
+        logPostCommitFailure("edit_post_commit.retired_control_notice", baseInput, error);
       }),
     );
   }

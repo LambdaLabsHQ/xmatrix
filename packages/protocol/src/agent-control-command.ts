@@ -80,6 +80,29 @@ export function agentControlHandoffStatement(target: string, harness: string, ma
   return formatHandoffMention(target, { harness, machine: machineName, model });
 }
 
+function parseLineInvocations<T extends object>(
+  body: string,
+  parseLine: (line: string) => T | undefined,
+): Array<T & { start: number; end: number; text: string }> {
+  if (body.length > MESSAGE_INTERACTION_LIMITS.bodyLength) return [];
+  const lines = body.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0 || lines.length > AGENT_CONTROL_STATEMENT_LIMIT) return [];
+  const invocations: Array<T & { start: number; end: number; text: string }> = [];
+  let offset = 0;
+  for (const line of body.split(/\n/u)) {
+    const text = line.trim();
+    if (text) {
+      const command = parseLine(text);
+      if (!command) return [];
+      const start = offset + line.search(/\S/u);
+      invocations.push({ ...command, start, end: start + text.length, text });
+    }
+    offset += line.length + 1;
+  }
+  const ranges = nonOperationalMentionRanges(body);
+  return invocations.every((invocation) => isOperationalMentionStart(invocation.start, ranges)) ? invocations : [];
+}
+
 /**
  * Every statement in the message, or none at all.
  *
@@ -91,27 +114,60 @@ export function agentControlHandoffStatement(target: string, harness: string, ma
 export function parseAgentControlInvocations(
   body: string,
 ): AgentControlInvocation[] {
-  if (body.length > MESSAGE_INTERACTION_LIMITS.bodyLength) return [];
-  const lines = body.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
-  if (lines.length === 0 || lines.length > AGENT_CONTROL_STATEMENT_LIMIT) return [];
-  const invocations: AgentControlInvocation[] = [];
-  let offset = 0;
-  for (const line of body.split(/\n/u)) {
-    const text = line.trim();
-    if (text) {
-      const command = parseControlStatement(text);
-      if (!command) return [];
-      const start = offset + line.search(/\S/u);
-      invocations.push({ ...command, start, end: start + text.length, text });
-    }
-    offset += line.length + 1;
-  }
-  // The Markdown context check parses the whole body, so it runs only for a
-  // message whose every line already reads as a statement.
-  const ranges = nonOperationalMentionRanges(body);
-  return invocations.every((invocation) => isOperationalMentionStart(invocation.start, ranges)) ? invocations : [];
+  return parseLineInvocations(body, parseControlStatement);
 }
 
 export function parseAgentControlCommands(body: string): AgentControlCommand[] {
   return parseAgentControlInvocations(body).map(({ kind, target, value }) => ({ kind, target, ...(value ? { value } : {}) }));
+}
+
+export type AgentGoalAction = "set" | "replace" | "resume" | "pause" | "status" | "clear";
+
+export interface AgentGoalCommand {
+  target: string;
+  action: AgentGoalAction;
+  value?: string;
+}
+
+export interface AgentGoalInvocation extends AgentGoalCommand {
+  start: number;
+  end: number;
+  text: string;
+}
+
+function parseGoalLine(line: string): AgentGoalCommand | undefined {
+  const match = matchInteractionGrammar("runtime.goal.v1", line)[0];
+  if (!match) return undefined;
+  const target = match.arguments.target!;
+  const raw = match.arguments.value?.trim() ?? "";
+  if (!raw) return { target, action: "status" };
+  const [first] = raw.split(/\s+/u);
+  const keyword = first!.toLowerCase();
+  const rest = raw.slice(first!.length).trim();
+  if (keyword === "resume" || keyword === "pause" || keyword === "status" || keyword === "clear") {
+    if (rest) return undefined;
+    return { target, action: keyword };
+  }
+  if (keyword === "replace") {
+    if (!rest) return undefined;
+    return { target, action: "replace", value: rest.slice(0, 4000) };
+  }
+  return { target, action: "set", value: raw.slice(0, 4000) };
+}
+
+/**
+ * Shared protocol parser for `@target /goal ...` statements (backed by
+ * `runtime.goal.v1` in `message-interaction-grammar.json`). Used for retired
+ * imperative control detection and historical REPL statement rendering.
+ */
+export function parseAgentGoalInvocations(body: string): AgentGoalInvocation[] {
+  return parseLineInvocations(body, parseGoalLine);
+}
+
+export function parseAgentGoalCommands(body: string): AgentGoalCommand[] {
+  return parseAgentGoalInvocations(body).map(({ target, action, value }) => ({
+    target,
+    action,
+    ...(value ? { value } : {}),
+  }));
 }
