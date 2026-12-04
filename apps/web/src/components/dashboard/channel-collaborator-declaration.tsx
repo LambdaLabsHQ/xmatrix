@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   channelPresenceInstances,
   collaboratorFactsFromInstances,
@@ -19,6 +19,7 @@ import {
 } from "@xmatrix/protocol";
 import { Loader2, Plus, Square } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,7 @@ import {
   resolveCollaboratorCompletion,
   type CollaboratorCompletionCandidate,
 } from "./collaborator-declaration-completion";
+import { Face } from "./face";
 
 export interface CollaboratorDraftPreview {
   readonly dirty: boolean;
@@ -56,14 +58,32 @@ export function collaboratorDraftPreview(
   };
 }
 
-function statusDotClass(fact: CollaboratorFact): string {
-  if (fact.working) return "bg-foreground animate-pulse";
-  if (fact.status === "online" || fact.status === "idle") return "bg-foreground/70";
-  if (fact.rest === "waking") return "bg-[var(--m-ink-attention,var(--accent))] animate-pulse";
-  return "bg-muted-foreground/45";
+/** Caret offset at the end of the clicked declaration line, for zero-jump in-place editing. */
+export function collaboratorCaretForLine(text: string, lineIndex?: number): number {
+  if (lineIndex === undefined || lineIndex < 0) return text.length;
+  const lines = text.split("\n");
+  if (lineIndex >= lines.length) return text.length;
+  let offset = 0;
+  for (let i = 0; i < lineIndex; i += 1) {
+    offset += lines[i]!.length + 1;
+  }
+  return offset + lines[lineIndex]!.length;
 }
 
-function statusTitle(fact: CollaboratorFact): string {
+/** Map declaration facts onto the shared Face status vocabulary. */
+function faceStatusForFact(fact: CollaboratorFact): string {
+  if (fact.working) return "busy";
+  if (fact.rest === "waking") return "waking";
+  if (fact.rest === "sleeping" || fact.rest === "interrupted" || fact.rest === "wake_failed") {
+    return fact.rest;
+  }
+  if (fact.status === "online" || fact.status === "idle" || fact.status === "busy" || fact.status === "waiting") {
+    return fact.status;
+  }
+  return fact.status || "offline";
+}
+
+function faceTitleForFact(fact: CollaboratorFact): string {
   if (fact.working) return "Working";
   if (fact.rest) return `Resting (${fact.rest})`;
   return fact.status || "online";
@@ -136,10 +156,24 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     ? Math.min(activeCompletionIndex, completion.candidates.length - 1)
     : 0;
 
-  const openEditor = () => {
+  useLayoutEffect(() => {
+    if (!editing) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [editing, draftText]);
+
+  const openEditor = (options?: { readonly lineIndex?: number; readonly appendNewLine?: boolean }) => {
     if (!canEdit || reconciling) return;
-    setDraftText(canonicalText);
-    setCursorPos(canonicalText.length);
+    const nextDraft = options?.appendNewLine && canonicalText.length > 0
+      ? `${canonicalText}\n`
+      : canonicalText;
+    const nextCaret = options?.appendNewLine
+      ? nextDraft.length
+      : collaboratorCaretForLine(nextDraft, options?.lineIndex);
+    setDraftText(nextDraft);
+    setCursorPos(nextCaret);
     setCompletionDismissed(false);
     setActiveCompletionIndex(0);
     setSubmitError(null);
@@ -148,7 +182,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
       const el = textareaRef.current;
       if (!el) return;
       el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
+      el.setSelectionRange(nextCaret, nextCaret);
     });
   };
 
@@ -294,134 +328,126 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
   const insetClass = compactLayout
     ? "px-4"
     : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
-  const rowCount = Math.max(2, draftText.split(/\r?\n/u).length);
+  // Grow with the declaration; never jump from a fixed 2-row well.
+  const rowCount = Math.max(1, draftText.split(/\r?\n/u).length);
 
   return (
     <section
       aria-label="Collaborators declaration"
       data-testid="channel-collaborator-declaration"
-      className={cn(insetClass, "mb-4")}
+      className={cn(insetClass, "mb-3")}
     >
-      <div className="rounded-lg border border-border/55 bg-muted/25 px-3 py-2 text-xs transition-colors hover:border-border/80">
-        <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/80">
-          <span className="font-medium tracking-wide uppercase">Collaborators</span>
+      <div className="text-xs">
+        <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground/70">
+          <span className="font-medium">Collaborators</span>
           {reconciling ? (
             <span className="inline-flex items-center gap-1 text-muted-foreground">
               <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
               Reconciling…
             </span>
-          ) : editing ? (
-            <span className="text-[11px] text-muted-foreground/75">
-              Blur or ⌘↵ to apply · Esc to cancel
-            </span>
-          ) : canEdit ? (
+          ) : !editing && canEdit && currentFacts.length > 0 ? (
             <button
               type="button"
-              onClick={openEditor}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-              data-testid="channel-collaborators-edit-trigger"
+              onClick={() => openEditor({ appendNewLine: true })}
+              title="Add collaborator"
+              aria-label="Add collaborator"
+              data-testid="channel-collaborators-add-trigger"
+              className="inline-flex items-center gap-0.5 text-muted-foreground/75 transition-colors hover:text-foreground"
             >
-              {currentFacts.length === 0 ? (
-                <>
-                  <Plus className="size-3" aria-hidden="true" />
-                  Add collaborator
-                </>
-              ) : (
-                "Edit"
-              )}
+              <Plus className="size-3" aria-hidden="true" />
             </button>
           ) : null}
         </div>
 
         {editing ? (
           <div>
-            <textarea
-              ref={textareaRef}
-              value={draftText}
-              rows={rowCount}
-              spellCheck={false}
-              disabled={reconciling}
-              placeholder='@antigravity  machine:srv  model:opus  goal:"..."'
-              data-testid="channel-collaborators-textarea"
-              className="w-full resize-none bg-transparent font-mono text-[12px] leading-5 text-foreground outline-none placeholder:text-muted-foreground/50"
-              onChange={(event) => {
-                setDraftText(event.target.value);
-                setCursorPos(event.target.selectionStart ?? event.target.value.length);
-                setCompletionDismissed(false);
-                setActiveCompletionIndex(0);
-                if (submitError) setSubmitError(null);
-              }}
-              onSelect={(event) => {
-                setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onCompositionStart={() => {
-                composingRef.current = true;
-              }}
-              onCompositionEnd={(event) => {
-                composingRef.current = false;
-                setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
-              }}
-              onKeyDown={handleKeyDown}
-              onBlur={() => {
-                if (composingRef.current || reconciling) return;
-                void commitDeclaration();
-              }}
-            />
-            {completion && completion.candidates.length > 0 && (
-              <div
-                role="listbox"
-                aria-label="Collaborator declaration suggestions"
-                data-testid="channel-collaborators-completion"
-                className="mt-1.5 max-h-44 overflow-y-auto rounded-md border border-border/70 bg-popover p-1 shadow-sm"
-              >
-                {completion.candidates.map((candidate, idx) => {
-                  const active = idx === clampedCompletionIndex;
-                  return (
-                    <button
-                      key={candidate.id}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        acceptCompletion(candidate);
-                      }}
-                      onMouseEnter={() => setActiveCompletionIndex(idx)}
-                      className={cn(
-                        "flex w-full items-center justify-between gap-3 rounded px-2 py-1 text-left font-mono text-[11.5px]",
-                        active
-                          ? "bg-foreground/10 text-foreground"
-                          : "text-foreground/85 hover:bg-muted/70",
-                      )}
-                    >
-                      <span className="truncate font-medium">{candidate.label}</span>
-                      {candidate.description && (
-                        <span className="truncate font-sans text-[10.5px] text-muted-foreground">
-                          {candidate.description}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            <div className="relative">
+              <textarea
+                ref={textareaRef}
+                value={draftText}
+                rows={rowCount}
+                spellCheck={false}
+                disabled={reconciling}
+                aria-label="Collaborators declaration"
+                placeholder='@antigravity  machine:srv  model:opus  goal:"..."'
+                data-testid="channel-collaborators-textarea"
+                className="app-paper-inline-field block w-full resize-none overflow-hidden border-0 bg-transparent p-0 font-mono text-[12px] leading-6 text-foreground outline-none placeholder:text-muted-foreground/50"
+                onChange={(event) => {
+                  setDraftText(event.target.value);
+                  setCursorPos(event.target.selectionStart ?? event.target.value.length);
+                  setCompletionDismissed(false);
+                  setActiveCompletionIndex(0);
+                  if (submitError) setSubmitError(null);
+                }}
+                onSelect={(event) => {
+                  setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+                }}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={(event) => {
+                  composingRef.current = false;
+                  setCursorPos(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
+                }}
+                onKeyDown={handleKeyDown}
+                onBlur={() => {
+                  // Buffered reconcile on blur / ⌘↵ is intentional: declaration
+                  // is not live-as-you-type; Hub applies an atomic diff.
+                  if (composingRef.current || reconciling) return;
+                  void commitDeclaration();
+                }}
+              />
+              {completion && completion.candidates.length > 0 && (
+                <PaperPopover
+                  role="listbox"
+                  aria-label="Collaborator declaration suggestions"
+                  data-testid="channel-collaborators-completion"
+                  className="absolute left-0 top-full z-20 mt-1 max-h-44 w-full max-w-sm"
+                >
+                  {completion.candidates.map((candidate, idx) => {
+                    const active = idx === clampedCompletionIndex;
+                    return (
+                      <button
+                        key={candidate.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          acceptCompletion(candidate);
+                        }}
+                        onMouseEnter={() => setActiveCompletionIndex(idx)}
+                        className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left font-mono text-[12px]"
+                      >
+                        <span className="truncate font-medium">{candidate.label}</span>
+                        {candidate.description && (
+                          <span className="truncate font-sans text-[11px] text-muted-foreground">
+                            {candidate.description}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </PaperPopover>
+              )}
+            </div>
             {preview && preview.summaries.length > 0 && (
               <div
-                className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-border/40 pt-1.5"
+                className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-muted-foreground"
                 data-testid="channel-collaborators-diff-preview"
               >
                 {preview.summaries.map((summary, idx) => (
                   <span
                     key={`${idx}:${summary}`}
-                    className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[11px] text-foreground/85 ring-1 ring-border/50"
+                    className="font-mono text-[11px] text-foreground/70"
                   >
                     {summary}
                   </span>
                 ))}
               </div>
             )}
-            {preview && preview.errors.length > 0 && (
-              <p className="mt-1.5 text-[11px] text-destructive" role="alert">
+            {preview && preview.errors.length > 0 && !(completion && completion.candidates.length > 0) && (
+              <p className="mt-1 text-[11px] text-destructive" role="alert">
                 Line {preview.errors[0]!.line}: {preview.errors[0]!.message}
               </p>
             )}
@@ -430,31 +456,51 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
           <div
             role={canEdit ? "button" : undefined}
             tabIndex={canEdit ? 0 : undefined}
-            onClick={canEdit ? openEditor : undefined}
+            onClick={canEdit ? () => openEditor() : undefined}
             onKeyDown={canEdit ? (event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 openEditor();
               }
             } : undefined}
-            className={cn("space-y-0.5 font-mono text-[12px] leading-5", canEdit && "cursor-text")}
+            className={cn("font-mono text-[12px] leading-6", canEdit && "cursor-text")}
+            data-testid="channel-collaborators-edit-trigger"
           >
-            {currentFacts.map((fact) => {
+            {currentFacts.map((fact, lineIndex) => {
               const line = formatCollaboratorDeclaration([fact]);
               const showInterrupt = Boolean(canEdit && fact.working && fact.instanceId && spaceId);
               const isInterrupting = interruptingId === fact.instanceId;
+              const registration = registrations?.find((entry) => entry.displayName === fact.agent
+                || entry.key.harness === fact.agent);
               return (
                 <div
                   key={fact.instanceId || `${fact.agent}:${fact.ordinal}`}
-                  className="group flex items-center justify-between gap-2 rounded px-1 py-0.5 hover:bg-muted/60"
+                  onClick={canEdit ? (event) => {
+                    event.stopPropagation();
+                    openEditor({ lineIndex });
+                  } : undefined}
+                  className="flex min-h-6 items-start justify-between gap-2"
                   data-collaborator-slot={`${fact.agent}:${fact.ordinal}`}
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      title={statusTitle(fact)}
-                      className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(fact))}
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <Face
+                      of={{
+                        kind: "agent",
+                        name: fact.agent,
+                        harness: registration?.key.harness ?? fact.agent,
+                        id: fact.instanceId || undefined,
+                      }}
+                      status={faceStatusForFact(fact)}
+                      title={faceTitleForFact(fact)}
+                      size="xs"
+                      shape="circle"
+                      showKindBadge={false}
+                      glass={false}
+                      className="mt-0.5 shrink-0"
                     />
-                    <span className="truncate whitespace-pre text-foreground/90">{line}</span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground/90">
+                      {line}
+                    </span>
                   </div>
                   {showInterrupt && (
                     <button
@@ -467,7 +513,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
                       title={`Interrupt @${fact.agent}:${fact.ordinal}`}
                       aria-label={`Interrupt @${fact.agent}:${fact.ordinal}`}
                       data-testid="channel-collaborator-interrupt"
-                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-sans text-[11px] font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      className="inline-flex h-6 shrink-0 items-center gap-1 px-1 font-sans text-[11px] font-medium text-muted-foreground hover:text-destructive"
                     >
                       {isInterrupting
                         ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
@@ -479,18 +525,20 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
               );
             })}
           </div>
-        ) : (
+        ) : canEdit ? (
           <button
             type="button"
-            onClick={openEditor}
-            className="w-full text-left font-mono text-[12px] text-muted-foreground/65 hover:text-muted-foreground"
+            onClick={() => openEditor()}
+            data-testid="channel-collaborators-edit-trigger"
+            className="inline-flex h-6 items-center gap-1 font-mono text-[12px] leading-6 text-muted-foreground/65 hover:text-muted-foreground"
           >
-            No active collaborators — click to declare @antigravity, @codex, or @claude…
+            <Plus className="size-3" aria-hidden="true" />
+            Declare @antigravity, @codex, or @claude…
           </button>
-        )}
+        ) : null}
 
         {submitError && (
-          <p className="mt-1.5 text-[11px] text-destructive" role="alert" data-testid="channel-collaborators-error">
+          <p className="mt-1 text-[11px] text-destructive" role="alert" data-testid="channel-collaborators-error">
             {submitError}
           </p>
         )}
