@@ -8,7 +8,6 @@ import {
   assert,
   json,
   makeInbox,
-  postChannelMessage,
   randomUUID,
   sleep,
   test,
@@ -129,27 +128,21 @@ test("a non-owner channel member's /kill all stops every live instance in that c
       (message) => message.type === "machine_stop_agent",
       "member machine stop",
     );
-    // The append fences Hub activity immediately, while physical stops await
-    // the independently authenticated results from both machine owners.
-    const posting = postChannelMessage(worker, memberToken, channel.id, "/kill all")
-      .then(result => ({ result }), error => ({ error }));
-    const stops = await Promise.all([ownerStopPromise, memberStopPromise]);
-    const killAll = await waitForChannelHistoryMessage(
-      worker, memberToken, channel.id,
-      (message) => message.body === "/kill all",
-      "kill-all command",
-    );
     const memberHeaders = { Authorization: `Bearer ${memberToken}`, "content-type": "application/json" };
-    const stopReceipts = async () => {
-      const page = await json(await worker.fetch(
-        `/api/channels/${encodeURIComponent(channel.id)}/agent-launches/query`,
-        { method: "POST", headers: memberHeaders, body: JSON.stringify({ sourceMessageIds: [killAll.messageId] }) },
-      ));
-      return page.stops ?? [];
-    };
-    const accepted = await stopReceipts();
-    assert.equal(accepted.length, 2, JSON.stringify(accepted));
-    assert.ok(accepted.every((stop) => stop.phase === "accepted" && stop.sourceMessageId === killAll.messageId));
+    // Empty collaborator declaration declaratively stops every live instance in the channel.
+    const reconcileRequestId = crypto.randomUUID();
+    const reconcilePromise = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/collaborators/reconcile`, {
+      method: "POST",
+      headers: memberHeaders,
+      body: JSON.stringify({ declaration: "", requestId: reconcileRequestId }),
+    });
+    const stops = await Promise.all([ownerStopPromise, memberStopPromise]);
+    const reconcileResp = await reconcilePromise;
+    assert.equal(reconcileResp.status, 200, await reconcileResp.clone().text());
+    const reconcileBody = await reconcileResp.json();
+    assert.equal(reconcileBody.ok, true, JSON.stringify(reconcileBody));
+    assert.equal(reconcileBody.applied.filter((entry) => entry.kind === "stop" && entry.status === "applied").length, 2,
+      JSON.stringify(reconcileBody));
     for (const [daemon, stop] of [[ownerDaemon, stops[0]], [memberDaemon, stops[1]]]) {
       const response = await worker.fetch("/api/daemon/control-result", {
         method: "POST",
@@ -170,16 +163,19 @@ test("a non-owner channel member's /kill all stops every live instance in that c
       });
       assert.equal(response.status, 200, await response.text());
     }
-    const posted = await posting;
-    if (posted.error) throw posted.error;
     const deadline = Date.now() + 15_000;
-    let confirmed = [];
+    let remainingLive = 2;
     while (Date.now() < deadline) {
-      confirmed = await stopReceipts();
-      if (confirmed.length === 2 && confirmed.every((stop) => stop.phase === "confirmed")) break;
+      const catalog = await json(await worker.fetch("/api/channels", { headers: { Authorization: `Bearer ${memberToken}` } }));
+      const snapshot = (catalog.channels || []).find((entry) => entry.id === channel.id);
+      const liveInstances = Object.values(snapshot?.memberPresence ?? {})
+        .flatMap((member) => member?.instances ?? [])
+        .filter((instance) => instance.status !== "offline");
+      remainingLive = liveInstances.length;
+      if (remainingLive === 0) break;
       await sleep(25);
     }
-    assert.deepEqual(confirmed.map((stop) => stop.phase).sort(), ["confirmed", "confirmed"], JSON.stringify(confirmed));
+    assert.equal(remainingLive, 0, "declarative empty collaborator reconcile must terminate every live instance");
     const history = await json(await worker.fetch(
       `/api/channels/${encodeURIComponent(channel.id)}/history?limit=50`,
       { headers: { Authorization: `Bearer ${memberToken}` } },

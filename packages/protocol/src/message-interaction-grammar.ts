@@ -13,6 +13,7 @@ export interface InteractionGrammarRule {
   mode: "line" | "message" | "mention";
   terms: readonly InteractionGrammarTerm[];
   boundary?: "space";
+  retired?: boolean;
 }
 
 const ARGUMENT_FORMATS = grammar.argumentFormats;
@@ -61,6 +62,10 @@ export function interactionGrammarRule(id: string): InteractionGrammarRule | und
   return rule ? structuredClone(rule) : undefined;
 }
 
+export function isRetiredInteractionRule(id: string): boolean {
+  return COMPILED.get(id)?.rule.retired === true;
+}
+
 export interface InteractionGrammarMatch {
   start: number;
   end: number;
@@ -74,7 +79,7 @@ export function matchInteractionGrammar(id: string, body: string): InteractionGr
   const compiled = COMPILED.get(id);
   if (!compiled) return [];
   const { rule, source } = compiled;
-  const close = rule.boundary === "space" ? "(?=\\s|$)" : "(?=[\\s\\]})，。！？；、）】》」』]|$)";
+  const close = rule.boundary === "space" ? "(?=\\s|\\(|$)" : "(?=[\\s\\]})，。！？；、）】》」』]|$)";
   const pattern = rule.mode === "mention"
     ? new RegExp(`(?:^|[\\s([{])(?<invocation>${source})${close}`, "giu")
     : new RegExp(`^\\s*(?<invocation>${source})\\s*$`, "iu");

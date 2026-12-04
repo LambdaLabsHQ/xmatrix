@@ -22,7 +22,7 @@ import type {
   ChannelSnapshot,
   LiveChannel,
 } from "@xmatrix/protocol";
-import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionStart, mentionAddressTokens, nonOperationalMentionRanges, parseAgentControlInvocations, parseAgentStopInvocation, parseAutoLaunchMentions,
+import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionStart, mentionAddressTokens, nonOperationalMentionRanges, parseAgentControlInvocations, parseAgentGoalInvocations, parseAgentInterruptInvocation, parseAgentStopInvocation, parseAutoLaunchMentions,
   parseHandoffInstanceMentions, parseHarnessCapabilityMentions, parseRebornInstanceMentions, scanMentionAddresses } from "@xmatrix/protocol";
 
 import type { MentionCandidate, MentionInstanceTargetScope } from "./mention-complete";
@@ -407,7 +407,9 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
     !HANDOFF_INSTANCE_MENTION_AT_CARET_RE.test(text) &&
     parseRebornInstanceMentions(text).length === 0 &&
     !parseAgentStopInvocation(text) &&
-    parseAgentControlInvocations(text).length === 0;
+    !parseAgentInterruptInvocation(text) &&
+    parseAgentControlInvocations(text).length === 0 &&
+    parseAgentGoalInvocations(text).length === 0;
   const ranges = nonOperationalMentionRanges(text);
   const written = withWrittenInvocationTargets(index ?? { tokens: [], byToken: new Map() }, text);
   if (written.tokens.length) {

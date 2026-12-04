@@ -212,13 +212,25 @@ export function channelSlashCommands(
     .sort((left, right) => left.token.localeCompare(right.token));
 }
 
+/** Retired imperative control slash commands are never offered in completion. */
+const RETIRED_IMPERATIVE_SLASH_TOKENS = new Set([
+  "model",
+  "effort",
+  "reasoning",
+  "goal",
+  "stop",
+  "kill",
+  "interrupt",
+  "reborn",
+]);
+
 function addSlashCommandTarget(
   byToken: Map<string, SlashCommandCandidate>,
   option: InstanceCommandOption,
   target: SlashCommandTarget
 ): void {
   const id = normalizeSlashToken(option.token);
-  if (!id) return;
+  if (!id || RETIRED_IMPERATIVE_SLASH_TOKENS.has(id)) return;
   const existing = byToken.get(id);
   if (!existing) {
     byToken.set(id, {
