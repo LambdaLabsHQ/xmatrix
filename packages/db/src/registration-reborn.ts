@@ -49,7 +49,7 @@ async function readSourceMessageVersion(
     name: "registration_continuation_source_message_version_v1",
     text: `SELECT entity_version FROM data.messages
       WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
-        AND container_kind='channel' AND deleted_at IS NULL AND recalled_at IS NULL
+        AND deleted_at IS NULL AND recalled_at IS NULL
       LIMIT 1`,
     values: [spaceId, channelId, sourceMessageId],
     maxRows: 1,

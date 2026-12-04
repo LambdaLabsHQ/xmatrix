@@ -46,6 +46,7 @@ const channelScopedMessageAuthorities = [
   "norn-programs.ts",
   "page-control.ts",
   "page-conversations.ts",
+  "registration-reborn.ts",
   "runtime-control.ts",
   "runtime-initial-input.ts",
   "runtime-lifecycle-control.ts",
