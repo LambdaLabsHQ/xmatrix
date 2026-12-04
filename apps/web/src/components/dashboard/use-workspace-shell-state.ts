@@ -1334,7 +1334,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const selectedChannelCreating = Boolean(selectedChannelId && creatingChannelIds.has(selectedChannelId));
   useEffect(() => {
     const focusedChannelId = conversationViewOpen(view) && !selectedChannelCreating ? selectedChannelId : null;
-    const timer = window.setTimeout(() => {
+    const dispatchFocus = () => {
       const socket = relaySocketRef.current;
       const lastRequest = lastHumanFocusRequestRef.current;
       if (lastRequest?.socket === socket && lastRequest.channelId === focusedChannelId) return;
@@ -1347,7 +1347,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         lastHumanFocusRequestRef,
         channelLive,
       });
-    }, HUMAN_FOCUS_STABILITY_MS);
+    };
+    // Focus a channel immediately (0ms) so Hub replays collaborative cursors & history
+    // on the very first turn; keep the short stability delay only when unfocusing (`null`).
+    if (focusedChannelId !== null) {
+      dispatchFocus();
+      return;
+    }
+    const timer = window.setTimeout(dispatchFocus, HUMAN_FOCUS_STABILITY_MS);
     return () => window.clearTimeout(timer);
   }, [channelLive, selectedChannelCreating, selectedChannelId, view]);
 

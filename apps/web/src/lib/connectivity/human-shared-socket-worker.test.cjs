@@ -301,15 +301,20 @@ test("focus switch to a new channel authenticates silently without emitting a se
     type: "send",
     data: JSON.stringify({ type: "user_focus_channel", requestId: "f1", channelId: "ch-1" }),
   });
+  p1.postMessage({
+    type: "send",
+    data: JSON.stringify({ type: "user_watch_channel_live", channelId: "ch-1" }),
+  });
   assert.equal(h.sockets.length, 2);
   h.sockets[1].openNow();
   const auth1 = JSON.parse(h.sockets[1].sent[0]).requestId;
   h.sockets[1].receive({ type: "human_connected", requestId: auth1, user: { id: "u1" } });
   h.sockets[1].receive({ type: "agent_list", requestId: auth1, agents: [] });
 
-  // p1 MUST NOT receive a second human_connected, AND its queued user_focus_channel flushed!
+  // p1 MUST NOT receive a second human_connected, AND both queued focus + watch frames flushed!
   assert.equal(countConnected(p1), 1, "no duplicate human_connected on focus switch");
   assert.equal(JSON.parse(h.sockets[1].sent[1]).type, "user_focus_channel");
+  assert.equal(JSON.parse(h.sockets[1].sent[2]).type, "user_watch_channel_live");
 
   // p2 leaves default -> unfocused default entry closes immediately (does NOT linger 30s).
   p2.postMessage({ type: "dispose" });

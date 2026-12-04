@@ -385,3 +385,23 @@ test("computeCursorGlide chooses 95ms same-line, 260ms cross-block, 140px clampe
   assert.ok(Math.abs(Math.hypot(farHop.dx, farHop.dy) - CURSOR_GLIDE_FAR_CLAMP_PX) < 0.01);
   assert.ok(farHop.dx > 0 && farHop.dy < 0, "preserves entry direction vector");
 });
+
+test("unhydrated channel roster (rosterKnown=false) never wipes early authoritative Hub working_presence records", () => {
+  const store = createWorkingCursorStore({ now: () => 10_000 });
+  store.focus("ch-1");
+  store.receive(presenceFrame("ch-1", {
+    actor: { kind: "agent", id: "inst-1", name: "antigravity:8" },
+    blockId: "msg-350",
+    verb: "tool",
+    object: "status · Subscribed to PR #2670",
+    since: 9_000,
+  }));
+  // Cold load before channel.presence arrives: empty set with rosterKnown=false must keep the cursor.
+  store.instances("ch-1", new Set(), new Map(), false);
+  assert.equal(store.records().length, 1);
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "msg-350");
+
+  // Once authoritative roster arrives with rosterKnown=true and inst-1 absent, prune cleanly.
+  store.instances("ch-1", new Set(), new Map(), true);
+  assert.equal(store.records().length, 0);
+});
