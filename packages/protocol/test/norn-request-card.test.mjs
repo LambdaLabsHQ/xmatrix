@@ -158,3 +158,55 @@ test("parseNornRequestCardMetadata and parseNornRequestResolution support multi-
   assert.deepEqual(revisedResolution?.formAnswers, { q1: ["prod"], q2: ["hub", "web"] });
   assert.deepEqual(parseNornFormAnswers("环境: prod\n组件: hub, web", formCard.questions), { q1: ["prod"], q2: ["hub", "web"] });
 });
+
+test("norn request card parsers handle badge/delimiter variants and stay O(n) on adversarial tab runs", () => {
+  assert.deepEqual(
+    parseNornRequestOptionShorthand("KeepOpen=保留未选项 (推荐) :: 适合对比"),
+    { value: "KeepOpen", label: "保留未选项", description: "适合对比", recommended: true },
+  );
+  assert.deepEqual(
+    parseNornRequestOptionShorthand("方案 A [RECOMMENDED]"),
+    { value: "方案 A", label: "方案 A", recommended: true },
+  );
+
+  const singleMultiQ = [{
+    id: "q1",
+    label: "组件",
+    selectionMode: "multiple",
+    allowOther: true,
+    options: [{ value: "hub", label: "Hub" }, { value: "web", label: "Web" }],
+  }];
+  assert.deepEqual(parseNornFormAnswers("hub； web\ncli，desktop", singleMultiQ), {
+    q1: ["hub", "web", "cli", "desktop"],
+  });
+
+  const options = [
+    { value: "A", label: "方案 A" },
+    { value: "B", label: "方案 B" },
+    { value: "C", label: "方案 C" },
+  ];
+  assert.deepEqual(inferSelectedValuesFromAnswer("方案 A、方案 B；方案 C", options, "multiple"), ["A", "B", "C"]);
+
+  // Adversarial polynomial-ReDoS payloads (#129-#133) with 25k tabs must complete linearly.
+  const tabs = "\t".repeat(25_000);
+  const start = performance.now();
+  assert.deepEqual(parseNornRequestOptionShorthand(`OptionA${tabs}x`), {
+    value: `OptionA${tabs}x`.slice(0, 200),
+    label: `OptionA${tabs}x`.slice(0, 200),
+  });
+  assert.deepEqual(parseNornRequestOptionShorthand(`Val=Label${tabs}x`), {
+    value: "Val",
+    label: `Label${tabs}x`.slice(0, 200),
+  });
+  assert.deepEqual(parseNornFormAnswers(`hub${tabs}x`, singleMultiQ), { q1: [`hub${tabs}x`] });
+  assert.deepEqual(
+    parseNornFormAnswers(`q1: hub${tabs}x`, [
+      ...singleMultiQ,
+      { id: "q2", label: "环境", selectionMode: "single", allowOther: false, options: [] },
+    ]),
+    { q1: [`hub${tabs}x`] },
+  );
+  assert.deepEqual(inferSelectedValuesFromAnswer(`方案 A${tabs}x`, options, "multiple"), []);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 500, `expected linear-time norn card parsing, took ${elapsedMs.toFixed(1)}ms`);
+});
