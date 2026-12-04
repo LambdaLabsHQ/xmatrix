@@ -847,7 +847,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     let imeSettling = false;
     let imeFlushTimer: number | null = null;
     let imeKeyGraceTimer: number | null = null;
-    const isPageImeBusy = () => imeComposing || imeSettling || imeKeyGraceTimer !== null || (!editor.isDestroyed && editor.composing);
+    const isPageImeBusy = (view: EditorView) => imeComposing || imeSettling || imeKeyGraceTimer !== null || (!view.isDestroyed && view.composing);
     const deferredImeMetas = new Map<unknown, unknown>();
     const flushDeferredImeMetas = () => {
       imeFlushTimer = null;
@@ -932,7 +932,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         if (this.isDestroyed) return;
         // Remote readers, presence ticks, and overlay refreshes mutate decoration DOM inside
         // contenteditable and abort active CJK IME composition; defer until compositionend.
-        if (isDeferrableImeDecorationTransaction(tr, isPageImeBusy())) {
+        if (isDeferrableImeDecorationTransaction(tr, isPageImeBusy(this))) {
           const deferrableKeys: readonly unknown[] = [
             yCursorPluginKey, discussionsKey, programsKey, referencesKey, sectionsKey, suggestionsKey, "placeholder",
           ];
@@ -964,7 +964,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         activeBlockRef.current = blockSnap;
         const nextBlockText = blockSnap?.text ?? "";
         setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
-        if (!isPageImeBusy() && pageFieldRef.current) {
+        if (!isPageImeBusy(this) && pageFieldRef.current) {
           if (blockSnap) pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
           else pageComposerCompletionRef.current.setCursor(-1);
         }
