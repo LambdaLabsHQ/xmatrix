@@ -329,17 +329,19 @@ export class PostgresUserPreferenceRepository {
     spaceIdValue: string,
     userIdValue: string,
   ): Promise<UserSpaceLocalePreference> {
-    return this.readPreference(context, spaceIdValue, userIdValue, async (transaction, spaceId, userId) => {
-      const rows = await transaction.query<LocaleRow>({
-        name: "user_space_locale_preference_read_v1",
-        text: `SELECT display_locale, editing_locale, version
-          FROM data.user_space_locale_preferences
-          WHERE space_id = $1 AND user_id = $2`,
-        values: [spaceId, userId],
-        maxRows: 1,
-      });
-      return localePreference(spaceId, rows[0]);
-    });
+    const { spaceId, row } = await this.singleReadPreference<LocaleRow>(
+      context, spaceIdValue, userIdValue,
+      {
+        name: "user_space_locale_preference_read_v2",
+        text: `SELECT (m.user_id IS NOT NULL) AS is_member,
+            (p.user_id IS NOT NULL) AS has_pref,
+            p.display_locale, p.editing_locale, p.version
+          FROM (SELECT 1) AS _anchor
+          LEFT JOIN data.space_members m ON m.space_id = $1 AND m.user_id = $2
+          LEFT JOIN data.user_space_locale_preferences p ON p.space_id = $1 AND p.user_id = $2`,
+      },
+    );
+    return localePreference(spaceId, row.has_pref ? row : undefined);
   }
 
   async updateLocale(
@@ -407,19 +409,74 @@ export class PostgresUserPreferenceRepository {
     spaceIdValue: string,
     userIdValue: string,
   ): Promise<UserSpaceChannelViewPreference> {
-    return this.readPreference(context, spaceIdValue, userIdValue, async (transaction, spaceId, userId) => {
-      const rows = await transaction.query<ChannelViewRow>({
-        name: "user_space_channel_view_preference_read_v2",
-        text: `SELECT follow_up_review_schedule, pinned_channel_ids_json, version
-          FROM data.user_space_channel_view_preferences
-          WHERE space_id = $1 AND user_id = $2`,
+    const { spaceId, row } = await this.singleReadPreference<ChannelViewRow & {
+      visible_pinned_channel_ids: string[] | null;
+    }>(
+      context, spaceIdValue, userIdValue,
+      {
+        name: "user_space_channel_view_preference_read_v3",
+        text: `WITH member_row AS (
+            SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1
+          ),
+          pref_row AS (
+            SELECT follow_up_review_schedule, pinned_channel_ids_json, version
+            FROM data.user_space_channel_view_preferences
+            WHERE space_id = $1 AND user_id = $2 LIMIT 1
+          ),
+          raw_pins AS (
+            SELECT elem AS channel_id, MIN(ord) AS first_ord
+            FROM pref_row,
+              LATERAL jsonb_array_elements_text(
+                CASE WHEN jsonb_typeof(pref_row.pinned_channel_ids_json) = 'array'
+                  THEN pref_row.pinned_channel_ids_json ELSE '[]'::jsonb END
+              ) WITH ORDINALITY AS t(elem, ord)
+            WHERE elem <> '' AND char_length(elem) <= 200
+            GROUP BY elem
+          )
+          SELECT (SELECT role IS NOT NULL FROM member_row) AS is_member,
+            (SELECT version IS NOT NULL FROM pref_row) AS has_pref,
+            (SELECT follow_up_review_schedule FROM pref_row) AS follow_up_review_schedule,
+            (SELECT pinned_channel_ids_json FROM pref_row) AS pinned_channel_ids_json,
+            (SELECT version FROM pref_row) AS version,
+            COALESCE(ARRAY(
+              SELECT pin.channel_id
+              FROM raw_pins pin
+              JOIN data.channels channel ON channel.space_id = $1 AND channel.channel_id = pin.channel_id
+              WHERE ${channelCapabilityPredicate({
+                capability: "preference_update",
+                channelAlias: "channel",
+                principalKindSql: "'user'",
+                principalIdSql: "$2",
+              })}
+              ORDER BY pin.first_ord
+            ), ARRAY[]::text[]) AS visible_pinned_channel_ids`,
+      },
+    );
+    const value = channelViewPreference(spaceId, row.has_pref ? row : undefined);
+    return {
+      ...value,
+      pinnedChannelIds: Array.isArray(row.visible_pinned_channel_ids) ? row.visible_pinned_channel_ids : [],
+    };
+  }
+
+  private async singleReadPreference<Row extends QueryResultRow>(
+    context: DatabaseRequestContext,
+    spaceIdValue: string,
+    userIdValue: string,
+    query: { name: string; text: string },
+  ): Promise<{ spaceId: string; row: Row & { is_member: boolean; has_pref: boolean } }> {
+    const spaceId = boundedText(spaceIdValue, "spaceId");
+    const userId = boundedText(userIdValue, "userId");
+    requirePlacement(context, spaceId);
+    const rows = await this.database.transaction({ ...context, statement: "single_read" }, (transaction) =>
+      transaction.query<Row & { is_member: boolean; has_pref: boolean }>({
+        ...query,
         values: [spaceId, userId],
         maxRows: 1,
-      });
-      const value = channelViewPreference(spaceId, rows[0]);
-      return { ...value,
-        pinnedChannelIds: await visiblePinnedChannelIds(transaction, spaceId, userId, value.pinnedChannelIds) };
-    });
+      }));
+    const row = rows[0];
+    if (!row?.is_member) throw new UserPreferenceAuthorizationError("Space membership required");
+    return { spaceId, row };
   }
 
   async updateChannelView(
@@ -483,18 +540,6 @@ export class PostgresUserPreferenceRepository {
           JSON.stringify(pinned), next, input.at, input.expectedVersion],
         maxRows: 1,
       });
-    });
-  }
-
-  /** Runs `read` for a member of the Space, in the Space's placement. */
-  private async readPreference<T>(context: DatabaseRequestContext, spaceIdValue: string, userIdValue: string,
-    read: (transaction: DatabaseTransaction, spaceId: string, userId: string) => Promise<T>): Promise<T> {
-    const spaceId = boundedText(spaceIdValue, "spaceId");
-    const userId = boundedText(userIdValue, "userId");
-    requirePlacement(context, spaceId);
-    return this.database.transaction(context, async (transaction) => {
-      await requireMembership(transaction, spaceId, userId);
-      return read(transaction, spaceId, userId);
     });
   }
 

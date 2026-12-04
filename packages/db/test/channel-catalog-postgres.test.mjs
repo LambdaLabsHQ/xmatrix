@@ -1092,10 +1092,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v19");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v19");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v19");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v19");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v20");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v20");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v20");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v20");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1110,7 +1110,14 @@ integration("catalog page pushes search filters before authorization, defers wid
     const flatNodes = [...planNodes(flatPlan)];
     const flatMemberLoops = flatNodes.filter((node) => node["Relation Name"] === "space_members")
       .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
-    assert.ok(flatMemberLoops <= 1, `flat limit=5 probed space_members ${flatMemberLoops} times instead of <=1`);
+    // One O(1) lookup for principal_context + one O(1) scan for folded open_space_member_ids
+    // (eliminating the separate channel_catalog_open_space_members_v2 round trip), never per row.
+    assert.ok(flatMemberLoops <= 2, `flat limit=5 probed space_members ${flatMemberLoops} times instead of <=2`);
+    assert.equal(
+      recording.statements.some((query) => query.name === "channel_catalog_open_space_members_v2"),
+      false,
+      "open_space_member_ids should fold into channel_catalog_page without a second round trip",
+    );
     const flatSpacesLoops = flatNodes.filter((node) => node["Relation Name"] === "spaces")
       .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
     assert.ok(flatSpacesLoops <= 6, `flat limit=5 probed data.spaces ${flatSpacesLoops} times instead of <=6`);
@@ -1287,7 +1294,7 @@ integration("catalog counts, page, and resolve use messages_channel_readable_tim
     });
 
     const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
-    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v19");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v20");
     const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v19");
     for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
       assert.ok(stmt, "expected recorded catalog statement");

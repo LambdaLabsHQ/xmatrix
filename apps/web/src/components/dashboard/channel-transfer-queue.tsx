@@ -2,11 +2,12 @@
 import { actionClass } from "@/components/ui/action-tone";
 import { memo } from "react";
 import { ErrorNotice } from "@/components/ui/error-notice";
-import { errorFromResponse, isTransientFailure, unexpectedResponse, xmatrixApiRequest } from "@/lib/query/api-client";
+import { errorFromResponse, isTransientFailure, unexpectedResponse } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
 
 type Proposal = {
@@ -25,10 +26,12 @@ export const ChannelTransferQueue = memo(function ChannelTransferQueue({ token, 
   const query = useQuery({ queryKey: ["channel-transfers", userId, spaceId, channelId ?? ""],
     enabled: Boolean(enabled && token && spaceId), refetchInterval: () => refetchUnlessHumanPush(15_000),
     queryFn: async ({ signal }) => {
-      const response = await xmatrixApiRequest<{ proposals: Proposal[] }>({
-        url: WEB_PROXY_ROUTES.space_channel_transfers(spaceId) +
-          (channelId ? `?channelId=${encodeURIComponent(channelId)}` : ""),
-        token: token ?? undefined, signal,
+      const querySuffix = channelId ? `?channelId=${encodeURIComponent(channelId)}` : "";
+      const response = await xmatrixHubRead<{ proposals: Proposal[] }>({
+        hubPath: `${HUB_ROUTES.space_channel_transfers(spaceId)}${querySuffix}`,
+        webUrl: `${WEB_PROXY_ROUTES.space_channel_transfers(spaceId)}${querySuffix}`,
+        token: token!,
+        signal,
       });
       if (!response || !Array.isArray(response.proposals)) throw unexpectedResponse("Transfer proposals");
       return response.proposals;

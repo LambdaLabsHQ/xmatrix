@@ -1,16 +1,24 @@
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { errorFromResponse, xmatrixRawResponse } from "../../lib/query/api-client";
+import { hubReadResponse } from "../../lib/query/hub-read";
 
 export type PinRecord = { pinnedChannelIds: string[]; version: number };
 
 export async function readPins(input: {
   token: string; spaceId: string; signal?: AbortSignal; fetchImpl?: typeof fetch;
 }): Promise<PinRecord> {
-  const response = await (input.fetchImpl ?? xmatrixRawResponse)(WEB_PROXY_ROUTES.space_channel_view_preference(input.spaceId), {
-    headers: { Authorization: `Bearer ${input.token}` },
-    cache: "no-store",
-    signal: input.signal,
-  });
+  const response = input.fetchImpl
+    ? await input.fetchImpl(WEB_PROXY_ROUTES.space_channel_view_preference(input.spaceId), {
+      headers: { Authorization: `Bearer ${input.token}` },
+      cache: "no-store",
+      signal: input.signal,
+    })
+    : await hubReadResponse({
+      hubPath: HUB_ROUTES.space_channel_view_preference(input.spaceId),
+      webUrl: WEB_PROXY_ROUTES.space_channel_view_preference(input.spaceId),
+      token: input.token,
+      signal: input.signal,
+    });
   if (!response.ok) throw await errorFromResponse(response);
   const record = await response.json() as { pinnedChannelIds?: unknown; version?: unknown };
   return {
