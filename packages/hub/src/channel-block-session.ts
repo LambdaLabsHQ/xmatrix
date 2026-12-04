@@ -77,6 +77,7 @@ export interface ChannelBlockCommitResult {
 export interface ChannelBlockPersistedState {
   readonly update: Uint8Array;
   readonly committedBody: string;
+  readonly lastNotifiedBody?: string;
   readonly entityVersion: number;
   readonly dirty: boolean;
   readonly crdtEpoch?: string;
@@ -105,6 +106,7 @@ export interface ChannelBlockSessionPorts {
     principal: ChannelBlockSessionPrincipal;
     body: string;
     baseBody?: string;
+    diffPreviousBody?: string;
     notifyAgents: boolean;
     reason?: ChannelBlockYjsFlushReason;
     invocationSelections?: unknown;
@@ -130,6 +132,7 @@ export class ChannelBlockSession {
   private readonly clients = new Map<string, ChannelBlockSessionClient>();
   private readonly awarenessClientsByConn = new Map<string, Set<number>>();
   private committedBody = "";
+  private lastNotifiedBody = "";
   private entityVersion = 0;
   private crdtEpoch = "";
   private dirty = false;
@@ -184,6 +187,7 @@ export class ChannelBlockSession {
           Y.applyUpdate(doc, persisted.update, ORIGIN_HYDRATE);
           this.crdtEpoch = persisted.crdtEpoch || crypto.randomUUID();
           this.committedBody = normalizeBlockBody(persisted.committedBody);
+          this.lastNotifiedBody = normalizeBlockBody(persisted.lastNotifiedBody ?? persisted.committedBody);
           this.entityVersion = persisted.entityVersion;
           this.dirty = persisted.dirty;
           this.unnotifiedCommit = false;
@@ -194,6 +198,7 @@ export class ChannelBlockSession {
           this.crdtEpoch = crypto.randomUUID();
           writeShardFragment(fragment, normalized, ORIGIN_HYDRATE);
           this.committedBody = normalized;
+          this.lastNotifiedBody = normalized;
           this.entityVersion = head.entityVersion;
           this.dirty = false;
           this.unnotifiedCommit = false;
@@ -469,10 +474,14 @@ export class ChannelBlockSession {
     if (!editor) return null;
 
     try {
+      const diffPreviousBody = notifyAgents && this.unnotifiedCommit && this.lastNotifiedBody !== body
+        ? this.lastNotifiedBody
+        : undefined;
       const committed = await this.ports.commitBlock({
         principal: editor,
         body,
         baseBody: this.committedBody,
+        ...(diffPreviousBody !== undefined ? { diffPreviousBody } : {}),
         notifyAgents,
         ...(options.reason ? { reason: options.reason } : {}),
         ...(options.invocationSelections !== undefined
@@ -504,11 +513,9 @@ export class ChannelBlockSession {
         persistedEqBody, reconciled === persistedBody, this.editEpoch === epochBefore, this.dirty,
       );
       this.committedBody = persistedBody;
+      if (notifyAgents) this.lastNotifiedBody = persistedBody;
       this.entityVersion = committed.entityVersion;
       this.unnotifiedCommit = !notifyAgents;
-      if (this.clients.size > 0) {
-        await this.persistSnapshot();
-      }
       this.ports.broadcast(
         encodeChannelBlockNotice({
           type: "committed",
@@ -522,6 +529,9 @@ export class ChannelBlockSession {
             : {}),
         }),
       );
+      if (this.clients.size > 0) {
+        await this.persistSnapshot();
+      }
       return committed;
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
@@ -585,6 +595,7 @@ export class ChannelBlockSession {
       writeShardFragment(this.fragment!, nextBody, ORIGIN_EXTERNAL);
     }
     this.committedBody = incomingBody;
+    this.lastNotifiedBody = incomingBody;
     this.entityVersion = input.entityVersion;
     this.unnotifiedCommit = false;
     this.dirty = nextBody !== incomingBody;
@@ -666,6 +677,7 @@ export class ChannelBlockSession {
     this.clients.clear();
     this.awarenessClientsByConn.clear();
     this.committedBody = "";
+    this.lastNotifiedBody = "";
     this.entityVersion = 0;
     this.crdtEpoch = "";
     this.dirty = false;
@@ -681,6 +693,7 @@ export class ChannelBlockSession {
     await this.ports.persist({
       update: Y.encodeStateAsUpdate(this.doc),
       committedBody: this.committedBody,
+      lastNotifiedBody: this.lastNotifiedBody,
       entityVersion: this.entityVersion,
       dirty: this.dirty,
       crdtEpoch: this.crdtEpoch,
