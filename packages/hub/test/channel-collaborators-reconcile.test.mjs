@@ -143,6 +143,17 @@ test("reconcileInlineCollaboratorBlockDelta short-circuits prose edits and scope
   assert.equal(readCalls, 0);
   assert.equal(calls.length, 0);
 
+  // Non-human author (Agent/app message) never reconciles inline collaborator fences.
+  const agentMsg = await reconcileInlineCollaboratorBlockDelta({
+    previousBody: "",
+    body: "```collaborators\n@claude machine:srv\n```",
+    port: trackedPort,
+    isHumanAuthor: false,
+  });
+  assert.equal(agentMsg.ok, true);
+  assert.equal(readCalls, 0);
+  assert.equal(calls.length, 0);
+
   // Removing @antigravity:5 from an inline block stops :5 ONLY (keeps :9 alive) and spawns @claude.
   const delta = await reconcileInlineCollaboratorBlockDelta({
     previousBody: "```collaborators\n@antigravity:5 machine:Mac model:opus\n```",
