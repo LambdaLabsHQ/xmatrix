@@ -310,7 +310,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"web-build","partitions":"web","shard":"","primary":true,"scope":"product","next":true}]' || (inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"web","partitions":"web","shard":"","primary":true,"scope":"product","next":true},{"name":"web (performance)","partitions":"web-browser","shard":"performance","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 1/4)","partitions":"web-browser","shard":"1/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 2/4)","partitions":"web-browser","shard":"2/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 3/4)","partitions":"web-browser","shard":"3/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 4/4)","partitions":"web-browser","shard":"4/4","primary":false,"scope":"web-browser","next":true}]' || '[{"name":"web","partitions":"web web-browser","shard":"","primary":true,"scope":"product","next":true}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"web-build","partitions":"web-build","shard":"","primary":true,"scope":"product","next":true},{"name":"web-unit","partitions":"web-unit","shard":"","primary":false,"scope":"product","next":false},{"name":"web-check","partitions":"web-check","shard":"","primary":false,"scope":"product","next":false}]' || (inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"web","partitions":"web","shard":"","primary":true,"scope":"product","next":true},{"name":"web (performance)","partitions":"web-browser","shard":"performance","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 1/4)","partitions":"web-browser","shard":"1/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 2/4)","partitions":"web-browser","shard":"2/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 3/4)","partitions":"web-browser","shard":"3/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 4/4)","partitions":"web-browser","shard":"4/4","primary":false,"scope":"web-browser","next":true}]' || '[{"name":"web","partitions":"web web-browser","shard":"","primary":true,"scope":"product","next":true}]') }}
     # Long tests must not occupy production upload/deploy runners.
     runs-on: &linux_runner ${{ fromJSON(inputs.linux_runner || '"ubuntu-24.04"') }}
     env:
@@ -414,7 +414,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-static","shard":""},{"name":"hub (1/3)","partition":"hub-files","shard":"1/3"},{"name":"hub (2/3)","partition":"hub-files","shard":"2/3"},{"name":"hub (3/3)","partition":"hub-files","shard":"3/3"}]' || '[{"name":"hub","partition":"hub","shard":""}]') }}
+        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (1/6)","partition":"hub-files","shard":"1/6","postgres":true},{"name":"hub (2/6)","partition":"hub-files","shard":"2/6","postgres":true},{"name":"hub (3/6)","partition":"hub-files","shard":"3/6","postgres":true},{"name":"hub (4/6)","partition":"hub-files","shard":"4/6","postgres":true},{"name":"hub (5/6)","partition":"hub-files","shard":"5/6","postgres":true},{"name":"hub (6/6)","partition":"hub-files","shard":"6/6","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
     runs-on: *linux_runner
     permissions:
       contents: read
@@ -436,16 +436,16 @@ jobs:
           key: turbo-${{ runner.os }}-hub-${{ github.sha }}
           restore-keys: turbo-${{ runner.os }}-hub-
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-static' && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
         run: node scripts/turbo-cache.mjs prepare
       - name: Restore PostgreSQL 17 test tools on a GitHub-hosted runner
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.postgres
         uses: actions/cache@v6
         with:
           path: ~/.cache/xmatrix-test-postgres
           key: test-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf') }}
       - name: Build isolated PostgreSQL 17 test tools
-        if: steps.ledger.outputs.hit != 'true'
+        if: steps.ledger.outputs.hit != 'true' && matrix.postgres
         timeout-minutes: 15
         run: bash scripts/setup-test-postgres.sh
       - name: Run shared Hub checks
@@ -456,10 +456,10 @@ jobs:
           XMATRIX_HUB_TEST_HOST_SLOTS: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && 'off' || '' }}
         run: node scripts/ci.mjs ${{ matrix.partition }}
       - name: Trim the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-static' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
         run: node scripts/turbo-cache.mjs prune --max-mb 32
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-static' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/turbo
