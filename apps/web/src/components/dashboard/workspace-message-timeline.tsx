@@ -426,6 +426,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   onNearTop,
   onOpenAgentTrace,
   onRunChannelCommand,
+  onInterruptAgentInstance,
+  onHandoffCursorInstance,
   onComposeMention,
   onOpenHumanProfile,
   currentUserIdentityId,
@@ -482,6 +484,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   onNearTop: () => void;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
   onRunChannelCommand?: (body: string) => Promise<void>;
+  onInterruptAgentInstance?: (target: string, instanceId?: string, ordinal?: number) => void;
+  onHandoffCursorInstance?: (instanceId: string, name: string) => void;
   onComposeMention?: (mention: string) => void;
   onOpenHumanProfile: (userId: string) => void;
   currentUserIdentityId: string;
@@ -2809,8 +2813,22 @@ export const MessageTimeline = memo(function MessageTimeline({
                     });
                   }}
                   onMention={onComposeMention ? () => onComposeMention(`@${openCursorPopover.details.name}`) : undefined}
-                  onInterrupt={onRunChannelCommand ? () => void onRunChannelCommand(`@${openCursorPopover.details.name}:interrupt`) : undefined}
-                  onHandoff={onComposeMention ? () => onComposeMention(`@${openCursorPopover.details.name}:handoff:@`) : undefined}
+                  onInterrupt={
+                    onInterruptAgentInstance
+                      ? () => onInterruptAgentInstance(
+                          openCursorPopover.details.name,
+                          openCursorPopover.details.instanceId,
+                        )
+                      : undefined
+                  }
+                  onHandoff={
+                    onHandoffCursorInstance
+                      ? () => onHandoffCursorInstance(
+                          openCursorPopover.details.instanceId,
+                          openCursorPopover.details.name,
+                        )
+                      : undefined
+                  }
                 />
               )}
             </div>

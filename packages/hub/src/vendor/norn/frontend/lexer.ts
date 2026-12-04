@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@a5fa3d268e29846ea4a9027e3b989a974d0aa8f8; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@8d817a3509d674c14a4ba11843ea898a40030aa7; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * The Norn lexer: source text to tokens.
  *
@@ -39,6 +39,7 @@ export type Token =
   | (TokenBase & { kind: "Time"; epochMs: number; offsetMinutes: number })
   | (TokenBase & { kind: "Duration"; amount: string; unit: DurationUnit })
   | (TokenBase & { kind: "Participant"; name: string; instance: string | null })
+  | (TokenBase & { kind: "BareValue"; value: string })
   | (TokenBase & { kind: "Ref"; refKind: RefKind; value: string });
 
 export type TokenKind = Token["kind"];
@@ -73,6 +74,7 @@ const DATE = /([0-9]{4})-([0-9]{2})-([0-9]{2})/y;
 const TIME_OF_DAY = /T([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?/y;
 const OFFSET = /Z|([+-])([0-9]{2}):([0-9]{2})/y;
 const PARTICIPANT = /@([A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)(?::([0-9]+))?/y;
+const COMPACT_PARTICIPANT_KEY = /[a-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_.-]*)?(?=:)/y;
 const TYPE_VAR = /'[a-z_][A-Za-z0-9_]*/y;
 
 class Lexer {
@@ -83,6 +85,7 @@ class Lexer {
   private readonly tokens: Token[] = [];
   private readonly diagnostics: Diagnostic[] = [];
   private readonly braces: Brace[] = [];
+  private readonly parens: Array<"normal" | "participant"> = [];
   private readonly docs = new Map<number, string>();
   private pendingDoc: string | null = null;
 
@@ -199,6 +202,50 @@ class Lexer {
   private token(): void {
     const start = this.here();
     const character = this.peekChar();
+    if (character === "(") {
+      const prev = this.tokens[this.tokens.length - 1];
+      const isParticipant = prev?.kind === "Participant" && prev.span.end.line === start.line;
+      this.parens.push(isParticipant ? "participant" : "normal");
+      this.skipAscii(1);
+      return this.push({ kind: "(", ...this.base(start) });
+    }
+    if (character === ")") {
+      this.parens.pop();
+      this.skipAscii(1);
+      return this.push({ kind: ")", ...this.base(start) });
+    }
+    if (this.parens[this.parens.length - 1] === "participant" && /[a-z]/.test(character)) {
+      const prev = this.tokens[this.tokens.length - 1];
+      if (prev && (prev.kind === "(" || prev.kind === ",")) {
+        const keyMatch = this.match(COMPACT_PARTICIPANT_KEY);
+        if (keyMatch !== null) {
+          this.skipAscii(keyMatch[0].length);
+          this.push({ kind: "Ident", ...this.base(start) });
+          const colonStart = this.here();
+          this.skipAscii(1);
+          this.push({ kind: ":", ...this.base(colonStart) });
+          const nextChar = this.peekChar();
+          if (
+            nextChar !== "" && nextChar !== '"' && nextChar !== "`" && nextChar !== "(" &&
+            nextChar !== "," && nextChar !== ")" && nextChar !== " " && nextChar !== "\t" &&
+            nextChar !== "\r" && nextChar !== "\n"
+          ) {
+            const valueStart = this.here();
+            while (this.offset < this.source.length) {
+              const ch = this.peekChar();
+              if (
+                ch === " " || ch === "\t" || ch === "\r" || ch === "\n" ||
+                ch === "," || ch === ")" || ch === '"' || ch === "`"
+              ) break;
+              this.advance();
+            }
+            const value = this.source.slice(valueStart.offset, this.offset);
+            this.push({ kind: "BareValue", value, ...this.base(valueStart) });
+          }
+          return;
+        }
+      }
+    }
     if (/[A-Za-z_]/.test(character)) return this.word(start);
     if (/[0-9]/.test(character)) return this.number(start);
     if (character === '"') return this.push({ kind: "String", value: this.quoted(start), ...this.base(start) });

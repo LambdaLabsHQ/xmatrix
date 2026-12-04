@@ -175,8 +175,19 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
       source.ws.close();
       // Admission now waits for the daemon's stop confirmation. Answer it
       // below while this request is in flight, as a real daemon does.
-      sleepingHandoff = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/messages`, {
-        method: "POST", headers, body: JSON.stringify({ body: `@claude:${resting.channel_instance_id}:handoff:@auto` }) });
+      sleepingHandoff = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/collaborators/reconcile`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          action: {
+            kind: "handoff",
+            target: `claude:${resting.channel_instance_id}`,
+            instanceId: launch.instanceId,
+            to: { agent: "auto" },
+          },
+          requestId: randomUUID(),
+        }),
+      });
     }
 
     // Its provider account runs out, or the owner hands off its sleeping work.
