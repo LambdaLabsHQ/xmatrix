@@ -2659,7 +2659,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         </div>
       )}
       {(props.showAttachButton ?? props.mode === "insert") && (props.onUploadFile || props.onUploadImage) && (
-        <div ref={attachMenuRef} className="relative mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+        <div
+          ref={attachMenuRef}
+          className={cn(
+            "relative mt-2 flex items-center gap-2 text-xs text-muted-foreground",
+            props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
+          )}
+        >
           <button
             type="button"
             aria-label="Attach files"
