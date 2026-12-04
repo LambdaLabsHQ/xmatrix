@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, insertHandoffIntoDraft, summonConditionCandidates, summonStartCandidates } = require("./auto-launch-completion.ts");
+const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, insertHandoffIntoDraft, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
 
 test("runtime picks are top-level addresses and their conditions continue at the caret", () => {
   assert.equal(completeLaunchFragment("@cod", { start: 0, tokenEnd: 4 }, { harness: "codex" }).value, "@codex ");
@@ -474,4 +474,47 @@ test("newlines end summon continuation so later lines never reopen launch condit
     assert.equal(SINGLE_HORIZONTAL_SPACE_END_RE.test(draft), true, `single space matches: ${JSON.stringify(draft)}`);
     assert.equal(SINGLE_HORIZONTAL_SPACE_END_RE.test(`${draft}${space}`), false, `double space stops boundary continuation: ${JSON.stringify(draft + space)}`);
   }
+});
+
+test("typing a field prefix like m after machine: ranks model: first instead of unrelated repos, directories, or param.*", () => {
+  const catalog = [
+    {
+      key: { ownerUserId: "u", machineId: "machine:srv", harness: "antigravity" },
+      machineName: "srv2006562",
+      state: "enabled",
+      routingReady: true,
+      models: ["gemini-4-neon"],
+      parameterModel: "gemini-4-neon",
+      modelCatalog: [{ model: "gemini-4-neon", efforts: [{ value: "medium" }, { value: "high" }] }],
+      parameters: [
+        { id: "thought_level", label: "Thought", options: ["low", "medium", "high"] },
+        { id: "mode", label: "Mode", options: ["default", "plan"] },
+      ],
+    },
+  ];
+  const spaceTargets = {
+    repos: [
+      { value: "LambdaLabsHQ/xmatrix" },
+      { value: "LambdaLabsHQ/deepmarket" },
+      { value: "MadeByRobot/monorepo" },
+    ],
+    workspaces: [
+      { canonicalCwd: "/home/daniel/work/xmatrix", ownerUserId: "u", machineId: "machine:srv", hostName: "srv2006562" },
+    ],
+  };
+  const choices = autoLaunchCandidates(spaceTargets, { harness: "antigravity", machine: "srv2006562" }, catalog)
+    .filter(item => item.id !== "launch:auto");
+  const forM = launchFieldCandidates(choices, "m").map(item => item.name);
+  assert.equal(forM[0], "model:gemini-4-neon");
+  assert.ok(!forM.includes("repo:LambdaLabsHQ/xmatrix"), "substring m inside repo org must not bury model:");
+  assert.ok(!forM.includes("param.thought_level:low"), "substring m inside param. prefix must not match thought_level");
+  assert.ok(forM.includes("param.mode:default"), "param.mode matches m via its parameter id");
+  assert.ok(forM.includes("effort:medium"), "effort:medium matches m via its value prefix");
+
+  // Mid-summon edits detect trailing fields so already-set conditions are never offered twice.
+  const midEdit = "@antigravity m model:gemini-4-neon effort:high";
+  const active = findLaunchFieldCompletion(midEdit, "@antigravity m".length);
+  assert.ok(active);
+  assert.deepEqual([...trailingSummonFields(midEdit, active.tokenEnd)], ["model", "effort"]);
+  assert.deepEqual([...trailingSummonFields("@antigravity m\nmodel:gemini-4-neon", "@antigravity m".length)], []);
 });

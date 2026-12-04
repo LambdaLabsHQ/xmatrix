@@ -407,10 +407,14 @@ export class ChannelBlockDoHost {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (session.hasPendingEdits) {
-      await session.flush({ notifyAgents: true, reason: "pause" });
+    const activeClients = this.ctx.getWebSockets().filter(isChannelBlockSocket).length;
+    if (session.hasPendingEdits && (activeClients === 0 || !session.shouldDeferIdleFlush())) {
+      await session.flush({
+        notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
+        reason: "pause",
+      });
     }
-    if (this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0) {
+    if (activeClients === 0) {
       await session.destroy();
     }
   }
