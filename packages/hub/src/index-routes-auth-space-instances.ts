@@ -1,3 +1,4 @@
+import { personalSpaceCreateDecision } from "@xmatrix/core-mbt";
 import { Hono, type Context } from "hono";
 import {
   HUB_ROUTES, isAgentStatus, isTerminalRunStatus, sha256Hex, hasControlCharacter,
@@ -637,7 +638,13 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
   app.post(HUB_ROUTES.personal_space, (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const principal = { kind: "user" as const, id: authUser.id };
-    if ((await listSpaces(c.env, principal)).length > 0) return c.json({ space: null });
+    const existing = await listSpaces(c.env, principal);
+    const decision = personalSpaceCreateDecision({
+      isAgentRun: Boolean((authUser as { agentRun?: unknown }).agentRun),
+      existingSpaceCount: existing.length,
+    });
+    if (decision === "deny_agent") return c.json({ error: "Agent runs cannot create a personal Space" }, 401);
+    if (decision !== "create_personal") return c.json({ space: null });
     const spaceId = await personalSpaceId(authUser.id);
     try {
       await createSpace(c.env, {

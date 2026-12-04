@@ -1,3 +1,4 @@
+import { readThroughSequenceValid, runAttributionIdentityMatches } from "@xmatrix/core-mbt";
 import type { Context, Hono } from "hono";
 import { runtimeRepository } from "./runtime";
 import {
@@ -216,8 +217,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       const placement = parsePlacementAnchors(body, false);
       if (!placement.ok) return c.json({ error: placement.error }, 400);
       const { afterMessageId, underMessageId } = placement;
-      if (body.readThroughSequence !== undefined &&
-          (!Number.isSafeInteger(body.readThroughSequence) || (body.readThroughSequence as number) < 0)) {
+      if (!readThroughSequenceValid(body.readThroughSequence)) {
         return c.json({ error: "readThroughSequence must be a non-negative safe integer" }, 400);
       }
       if (body.finalReplyExecutionId !== undefined) {
@@ -239,14 +239,13 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           undefined,
         );
       }
-      if (
-        principal &&
-        ((body.senderAgentId && body.senderAgentId !== principal.agentId) ||
-          (body.senderRunId && body.senderRunId !== principal.runId) ||
-          (body.senderExecutionKey && body.senderExecutionKey !== principal.executionKey) ||
-          (principal.instanceId && body.senderAgentInstanceId &&
-            body.senderAgentInstanceId !== principal.instanceId))
-      ) {
+      if (!runAttributionIdentityMatches({
+        hasPrincipal: Boolean(principal),
+        agentMatch: !body.senderAgentId || body.senderAgentId === principal?.agentId,
+        runMatch: !body.senderRunId || body.senderRunId === principal?.runId,
+        execKeyMatch: !body.senderExecutionKey || body.senderExecutionKey === principal?.executionKey,
+        instanceMatch: !principal?.instanceId || !body.senderAgentInstanceId || body.senderAgentInstanceId === principal.instanceId,
+      })) {
         return c.json({ error: "Sender identity does not match the Agent run token" }, 403);
       }
         const messageId = body.clientMessageId?.trim() || crypto.randomUUID();

@@ -60,14 +60,6 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/agent-attributed-owner-send.e2e.mjs": {
-      "durationMs": 28100,
-      "peakRssBytes": null,
-      "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
     "test/agent-channel-ack-cursor-replay.test.mjs": {
       "durationMs": 1240,
       "peakRssBytes": 99947519,
@@ -784,14 +776,6 @@
       "durationMs": 1270,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
-    "test/channel-history-content-revision.e2e.mjs": {
-      "durationMs": 21470,
-      "peakRssBytes": 501253115,
-      "peakFdCount": 39,
       "samples": 2,
       "failures": 0,
       "timeouts": 0
@@ -3004,26 +2988,10 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/personal-space.e2e.mjs": {
-      "durationMs": 10400,
-      "peakRssBytes": null,
-      "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
     "test/phone-push.test.mjs": {
       "durationMs": 2050,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
-    "test/platform-admin-overview-access.e2e.mjs": {
-      "durationMs": 23600,
-      "peakRssBytes": 512137511,
-      "peakFdCount": 37,
       "samples": 2,
       "failures": 0,
       "timeouts": 0
@@ -3720,14 +3688,6 @@
       "durationMs": 900,
       "peakRssBytes": 83127993,
       "peakFdCount": 20,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
-    "test/space-member-creation-policy.e2e.mjs": {
-      "durationMs": 36980,
-      "peakRssBytes": 501685789,
-      "peakFdCount": 55,
       "samples": 2,
       "failures": 0,
       "timeouts": 0

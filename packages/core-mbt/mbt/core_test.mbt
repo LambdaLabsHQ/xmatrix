@@ -492,3 +492,41 @@ test "space_policy: governance role preservation and Agent Run Space boundaries"
   assert_eq(@core.space_agent_run_channel_move_allowed(true, false), true)
   assert_eq(@core.space_agent_run_channel_move_allowed(false, true), true)
 }
+
+///|
+test "hub_access_policy: platform admin, member creation, personal space, attribution, and content revision" {
+  // Platform admin: Agent Runs are never admins; unset allowlist + no pinned Space grants nobody.
+  assert_eq(@core.platform_admin_access_allowed(true, true, true, true), false)
+  assert_eq(@core.platform_admin_access_allowed(false, true, false, false), true)
+  assert_eq(@core.platform_admin_access_allowed(false, false, true, true), true)
+  assert_eq(@core.platform_admin_access_allowed(false, false, true, false), false)
+  assert_eq(@core.platform_admin_access_allowed(false, false, false, true), false)
+
+  // Space member creation: non-owner always denied regardless of role; admins-only blocks members and agent runs.
+  assert_eq(@core.space_member_creation_decision(false, 4, false, false), 1)
+  assert_eq(@core.space_member_creation_decision(true, 2, false, true), 2)
+  assert_eq(@core.space_member_creation_decision(true, 4, true, true), 2)
+  assert_eq(@core.space_member_creation_decision(true, 3, false, true), 0)
+  assert_eq(@core.space_member_creation_decision(true, 2, false, false), 0)
+
+  // Personal Space: Agent Runs denied; existing Spaces return noop; zero Spaces create once.
+  assert_eq(@core.personal_space_create_decision(true, 0), 0)
+  assert_eq(@core.personal_space_create_decision(false, 1), 1)
+  assert_eq(@core.personal_space_create_decision(false, 0), 2)
+
+  // Run attribution and readThroughSequence validation.
+  assert_eq(@core.run_attribution_identity_matches(false, false, false, false, false), true)
+  assert_eq(@core.run_attribution_identity_matches(true, true, true, true, true), true)
+  assert_eq(@core.run_attribution_identity_matches(true, true, true, false, true), false)
+  assert_eq(@core.read_through_sequence_valid(false, false, -1L), true)
+  assert_eq(@core.read_through_sequence_valid(true, true, 0L), true)
+  assert_eq(@core.read_through_sequence_valid(true, true, -1L), false)
+
+  // Content revision: read/append keep rev; edit/reaction/recall/hard_delete strictly increment.
+  assert_eq(@core.content_revision_advance(5L, 0), 5L)
+  assert_eq(@core.content_revision_advance(5L, 1), 5L)
+  assert_eq(@core.content_revision_advance(5L, 2), 6L)
+  assert_eq(@core.content_revision_advance(5L, 3), 6L)
+  assert_eq(@core.content_revision_advance(5L, 4), 6L)
+  assert_eq(@core.content_revision_advance(5L, 5), 6L)
+}

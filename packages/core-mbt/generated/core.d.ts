@@ -284,6 +284,32 @@ export function history_plan_compaction(total_len: MoonBit.Int,
                                         max_messages: MoonBit.Int,
                                         is_pinned: MoonBit.Bool): any;
 
+export function content_revision_advance(prev_rev: MoonBit.Int64,
+                                         mutation_kind: MoonBit.Int): MoonBit.Int64;
+
+export function read_through_sequence_valid(has_value: MoonBit.Bool,
+                                            is_safe_int: MoonBit.Bool,
+                                            seq: MoonBit.Int64): MoonBit.Bool;
+
+export function run_attribution_identity_matches(has_principal: MoonBit.Bool,
+                                                 agent_match: MoonBit.Bool,
+                                                 run_match: MoonBit.Bool,
+                                                 exec_key_match: MoonBit.Bool,
+                                                 instance_match: MoonBit.Bool): MoonBit.Bool;
+
+export function personal_space_create_decision(is_agent_run: MoonBit.Bool,
+                                               existing_space_count: MoonBit.Int): MoonBit.Int;
+
+export function space_member_creation_decision(is_machine_owner: MoonBit.Bool,
+                                               role_code: MoonBit.Int,
+                                               by_agent: MoonBit.Bool,
+                                               policy_admins_only: MoonBit.Bool): MoonBit.Int;
+
+export function platform_admin_access_allowed(is_agent_run: MoonBit.Bool,
+                                              email_in_allowlist: MoonBit.Bool,
+                                              has_pinned_space: MoonBit.Bool,
+                                              is_pinned_space_member: MoonBit.Bool): MoonBit.Bool;
+
 export function iv_burst_velocity_milli(delta_milli: MoonBit.Int64): MoonBit.Int;
 
 export function iv_should_dismiss(offset_milli: MoonBit.Int64,
