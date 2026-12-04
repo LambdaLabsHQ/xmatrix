@@ -11,6 +11,7 @@ import {
   machineTagSelects,
   parseAutoLaunchMentions,
   parseHandoffInstanceMentions,
+  parseLaunchConditions,
   routingModelOptionNamed,
   routingModelWrittenName,
   type AutoLaunchField,
@@ -75,17 +76,62 @@ function launchValueMatches(candidate: MentionCandidate, typed: string): boolean
 }
 
 /**
+ * Fields already declared after `afterOffset` on the same summon (before any
+ * newline or prose), so editing in the middle of an existing summon never
+ * offers duplicate conditions that Hub would reject.
+ */
+export function trailingSummonFields(body: string, afterOffset: number): ReadonlySet<AutoLaunchField> {
+  if (afterOffset < 0 || afterOffset >= body.length) return new Set();
+  const tail = body.slice(afterOffset);
+  if (!/^[\t\p{Zs}]+/u.test(tail)) return new Set();
+  const parsed = parseLaunchConditions(tail, 0);
+  const fields = new Set<AutoLaunchField>();
+  for (const condition of parsed.conditions) {
+    fields.add(condition.field);
+  }
+  return fields;
+}
+
+/** Whether a candidate's own launch field key (or `param.<id>` key) starts with `typed`. */
+function launchFieldKeyMatches(candidate: MentionCandidate, typed: string): boolean {
+  const field = candidate.launchField;
+  if (!field) return false;
+  if (field !== "parameters") return field.startsWith(typed);
+  const colon = candidate.name.indexOf(":");
+  const key = (colon >= 0 ? candidate.name.slice(0, colon) : candidate.name).toLowerCase();
+  const paramId = key.startsWith("param.") ? key.slice(6) : key;
+  return key.startsWith(typed) || paramId.startsWith(typed);
+}
+
+/**
  * Candidates for a word typed after a summon. A field name or `field:value`
- * filters as before; a bare value (`Lap`) finds every condition whose value
+ * filters by field; a bare value (`Lap`) finds every condition whose value
  * it names, so the second condition needs no more typing than the first.
+ * When `query` is a field prefix (e.g. `m`, `mo`, `ma`, `ef`), matching
+ * launch-field keys rank ahead of `param.*` and value-prefix matches instead
+ * of falling back to arbitrary substring matches across `repo:`/`pwd:` names.
  */
 export function launchFieldCandidates(candidates: MentionCandidate[], query: string): MentionCandidate[] {
   if (!query || query.includes(":")) return filterLaunchCandidates(candidates, query);
   const typed = query.toLowerCase();
   const byValue = candidates.filter(candidate => candidate.id !== "launch:auto" && launchValueMatches(candidate, typed));
   if (!launchFieldPrefix(query)) return byValue;
-  const byField = filterLaunchCandidates(candidates, query);
-  return [...byField, ...byValue.filter(candidate => !byField.includes(candidate))];
+  const byPrimaryField = candidates.filter(
+    candidate => candidate.launchField && candidate.launchField !== "parameters" && candidate.launchField.startsWith(typed),
+  );
+  const byParamField = candidates.filter(
+    candidate => candidate.launchField === "parameters" && launchFieldKeyMatches(candidate, typed),
+  );
+  const ordered: MentionCandidate[] = [];
+  const seen = new Set<MentionCandidate>();
+  for (const group of [byPrimaryField, byParamField, byValue]) {
+    for (const candidate of group) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      ordered.push(candidate);
+    }
+  }
+  return ordered;
 }
 
 export function filterLaunchCandidates(candidates: MentionCandidate[], query: string): MentionCandidate[] {
