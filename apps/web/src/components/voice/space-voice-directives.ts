@@ -1,5 +1,5 @@
 import { pageApi } from "@/lib/pages/page-client";
-import { fetchVoiceChannelHistory, sendVoiceMessageToChannel } from "./codex-voice-client";
+import { fetchVoiceChannelHistory } from "./codex-voice-client";
 import {
   formatChannelContentForVoice,
   formatPageContentForVoice,
@@ -13,6 +13,13 @@ import {
 } from "./space-voice-context";
 import type { ViewportController, VoiceDirective } from "./viewport-bridge";
 
+export interface PendingVoiceSend {
+  channelId: string;
+  channelTitle: string;
+  body: string;
+  underMessageId?: string;
+}
+
 export interface SpaceVoiceDirectiveEnv {
   spaceId: string;
   spaceName: string;
@@ -25,6 +32,7 @@ export interface SpaceVoiceDirectiveEnv {
   viewport: ViewportController | null;
   onFocusBlockId: (id: string | undefined) => void;
   onStatusLabel: (label: string) => void;
+  onStageSend: (draft: PendingVoiceSend) => void;
   onOpenPage: (pageId: string) => void;
   onOpenChannel: (channelId: string) => void;
   onPagesLoaded?: (pages: VoiceSpacePageSummary[]) => void;
@@ -204,20 +212,23 @@ export async function executeSpaceVoiceDirectives(
         replyParts.push(msg);
         continue;
       }
-      try {
-        await sendVoiceMessageToChannel({
-          channelId: targetChannelId,
-          body: directive.text,
-          token: env.token,
-          underMessageId: env.focusedBlockId,
-        });
-        env.onStatusLabel("Sent to channel");
-        replyParts.push(`Sent message to channel: ${directive.text}`);
-        executed = true;
-      } catch {
-        env.onStatusLabel("Failed to send message");
-        replyParts.push("Failed to send message to the active channel.");
-      }
+      const targetChannelTitle =
+        env.activeSurface.kind === "channel"
+          ? env.activeSurface.title
+          : env.channels.find((c) => c.id === targetChannelId)?.name ?? targetChannelId;
+      // P0#2 boundary: model-emitted [[send]] directives can originate from untrusted
+      // Channel/Page content in model context, so always stage for explicit user click.
+      env.onStageSend({
+        channelId: targetChannelId,
+        channelTitle: targetChannelTitle,
+        body: directive.text,
+        ...(env.focusedBlockId ? { underMessageId: env.focusedBlockId } : {}),
+      });
+      env.onStatusLabel(`Confirm send to #${targetChannelTitle}`);
+      replyParts.push(
+        `Staged message draft for #${targetChannelTitle} awaiting explicit user confirmation in the Voice dock (not sent yet): ${directive.text}`,
+      );
+      executed = true;
       continue;
     }
 

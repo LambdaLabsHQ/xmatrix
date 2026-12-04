@@ -1,12 +1,13 @@
 "use client";
 
 import { createPortal } from "react-dom";
-import { ChevronDown, ChevronUp, Mic, MicOff, PhoneOff } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, Mic, MicOff, PhoneOff, Send } from "lucide-react";
 import { actionClass } from "@/components/ui/action-tone";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import type { VoiceTranscriptEntry } from "./codex-voice-client";
 import { MICROPHONE_LEVEL_STEPS } from "./microphone-level";
+import type { PendingVoiceSend } from "./space-voice-directives";
 
 export type VoiceUiState = "idle" | "connecting" | "live" | "muted" | "error";
 
@@ -20,6 +21,10 @@ export function CodexVoiceDock({
   microphoneLevel,
   transcripts,
   transcriptOpen,
+  pendingSend,
+  sendingPending,
+  onConfirmPendingSend,
+  onCancelPendingSend,
   onToggleTranscript,
   onToggleMute,
   onStop,
@@ -31,6 +36,10 @@ export function CodexVoiceDock({
   microphoneLevel: number | null;
   transcripts: readonly VoiceTranscriptEntry[];
   transcriptOpen: boolean;
+  pendingSend?: PendingVoiceSend | null;
+  sendingPending?: boolean;
+  onConfirmPendingSend?: () => void;
+  onCancelPendingSend?: () => void;
   onToggleTranscript: () => void;
   onToggleMute: () => void;
   onStop: () => void;
@@ -129,6 +138,42 @@ export function CodexVoiceDock({
           <PhoneOff className="size-4" />
         </button>
       </div>
+      {pendingSend && (
+        <div
+          data-testid="codex-voice-pending-send"
+          className="border-t border-border bg-muted/40 px-3 py-2 text-xs"
+        >
+          <p className="font-medium text-foreground">
+            Confirm send to #{pendingSend.channelTitle}
+          </p>
+          <p className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-muted-foreground">
+            {pendingSend.body}
+          </p>
+          <div className="mt-2 flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              disabled={sendingPending}
+              onClick={onCancelPendingSend}
+              className="rounded px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={sendingPending}
+              onClick={onConfirmPendingSend}
+              className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {sendingPending ? (
+                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Send className="size-3" aria-hidden="true" />
+              )}
+              Send
+            </button>
+          </div>
+        </div>
+      )}
       {transcriptOpen && transcripts.length > 0 && (
         <div className="max-h-44 space-y-1.5 overflow-y-auto border-t border-border px-3 py-2 text-xs">
           {transcripts.map((entry) => (

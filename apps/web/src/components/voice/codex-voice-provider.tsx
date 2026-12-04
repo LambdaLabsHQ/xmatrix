@@ -28,6 +28,7 @@ import {
   fetchCodexVoicePreference,
   fetchCodexVoiceStatus,
   fetchVoiceChannelHistory,
+  sendVoiceMessageToChannel,
   type VoiceSessionTransport,
   type VoiceTranscriptEntry,
 } from "./codex-voice-client";
@@ -47,7 +48,7 @@ import {
   type VoiceSpaceChannelSummary,
   type VoiceSpacePageSummary,
 } from "./space-voice-context";
-import { executeSpaceVoiceDirectives } from "./space-voice-directives";
+import { executeSpaceVoiceDirectives, type PendingVoiceSend } from "./space-voice-directives";
 import {
   buildVoiceSystemInstructions,
   captureViewportSnapshot,
@@ -132,6 +133,8 @@ export function CodexVoiceProvider({
   const [detail, setDetail] = useState<string | null>(null);
   const [microphoneLevel, setMicrophoneLevel] = useState<number | null>(null);
   const [lastAction, setLastAction] = useState<string | null>(null);
+  const [pendingSend, setPendingSend] = useState<PendingVoiceSend | null>(null);
+  const [sendingPending, setSendingPending] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
 
@@ -214,6 +217,8 @@ export function CodexVoiceProvider({
     setUiState("idle");
     setDetail(null);
     setLastAction(null);
+    setPendingSend(null);
+    setSendingPending(false);
     if (active) await active.stop();
   }, []);
 
@@ -258,6 +263,7 @@ export function CodexVoiceProvider({
         focusedBlockIdRef.current = id;
       },
       onStatusLabel: setLastAction,
+      onStageSend: setPendingSend,
       onOpenPage: current.onOpenPage,
       onOpenChannel: current.onOpenChannel,
       onPagesLoaded: (loaded) => {
@@ -646,6 +652,42 @@ export function CodexVoiceProvider({
     [firstRunMachine, launchVoiceSession, queryClient, saveVoicePreference, token, user?.id],
   );
 
+  const confirmPendingSend = useCallback(async () => {
+    const draft = pendingSend;
+    const currentToken = liveRef.current.token;
+    if (!draft || !currentToken || sendingPending) return;
+    setSendingPending(true);
+    try {
+      await sendVoiceMessageToChannel({
+        channelId: draft.channelId,
+        body: draft.body,
+        token: currentToken,
+        underMessageId: draft.underMessageId,
+      });
+      setPendingSend(null);
+      setLastAction(`Sent to #${draft.channelTitle}`);
+      void sessionRef.current?.appendContext(
+        "developer",
+        `[User Confirmed] Posted message to #${draft.channelTitle}: ${draft.body}`,
+      );
+    } catch {
+      setLastAction(`Failed to send to #${draft.channelTitle}`);
+    } finally {
+      setSendingPending(false);
+    }
+  }, [pendingSend, sendingPending]);
+
+  const cancelPendingSend = useCallback(() => {
+    const draft = pendingSend;
+    setPendingSend(null);
+    if (!draft) return;
+    setLastAction("Cancelled pending message");
+    void sessionRef.current?.appendContext(
+      "developer",
+      `[User Cancelled] Did not send staged message to #${draft.channelTitle}.`,
+    );
+  }, [pendingSend]);
+
   const contextValue = useMemo<CodexVoiceContextValue>(
     () => ({
       spaceId,
@@ -686,6 +728,10 @@ export function CodexVoiceProvider({
         microphoneLevel={microphoneLevel}
         transcripts={transcripts}
         transcriptOpen={transcriptOpen}
+        pendingSend={pendingSend}
+        sendingPending={sendingPending}
+        onConfirmPendingSend={() => void confirmPendingSend()}
+        onCancelPendingSend={cancelPendingSend}
         onToggleTranscript={() => setTranscriptOpen((open) => !open)}
         onToggleMute={() => sessionRef.current?.setMuted(uiState !== "muted")}
         onStop={() => void stopVoice()}
