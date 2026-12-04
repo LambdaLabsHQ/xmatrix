@@ -4,9 +4,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { run as runNodeTestStream } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const runnerFile = fileURLToPath(import.meta.url);
+const webDir = path.resolve(path.dirname(runnerFile), "..");
 const SKIP_DIRS = new Set(["node_modules", ".next", ".open-next", "e2e", "dist", "coverage"]);
 const TEST_FILE_RE = /\.test\.(?:cjs|mjs|js)$/u;
 // Files that register top-level hooks or mutate process/global state keep full process isolation.
@@ -23,73 +25,99 @@ function discoverTests(dir, out = []) {
   return out;
 }
 
-function runNodeTest(args) {
+function execSubprocess(args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--test", ...args], {
+    const child = spawn(process.execPath, args, {
       cwd: webDir,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const out = [];
+    const err = [];
+    child.stdout.on("data", (chunk) => out.push(chunk));
+    child.stderr.on("data", (chunk) => err.push(chunk));
     child.on("error", reject);
-    child.on("close", (code, signal) => resolve({ code: code ?? 1, signal, stdout, stderr }));
+    child.on("close", (code, signal) => resolve({
+      code: code ?? 1,
+      signal,
+      stdout: Buffer.concat(out).toString("utf8"),
+      stderr: Buffer.concat(err).toString("utf8"),
+    }));
   });
 }
 
-const explicitArgs = process.argv.slice(2);
-if (explicitArgs.length > 0) {
-  const result = await runNodeTest(explicitArgs);
+async function runPooledWorker(relativeFiles) {
+  const absFiles = relativeFiles.map((file) => path.resolve(webDir, file));
+  let passCount = 0;
+  let failCount = 0;
+  for await (const event of runNodeTestStream({ files: absFiles, isolation: "none", concurrency: false })) {
+    if (event.type === "test:pass") {
+      if (!event.data.skip) passCount += 1;
+    } else if (event.type === "test:fail") {
+      failCount += 1;
+      const err = event.data.details?.error;
+      const where = event.data.file ? path.relative(webDir, event.data.file) : "unknown";
+      process.stderr.write(`✖ ${where} > ${event.data.name}\n${err?.stack ?? err?.message ?? String(err)}\n`);
+    }
+  }
+  process.stdout.write(`WEB_POOL_SUMMARY pass=${passCount} fail=${failCount}\n`);
+  process.exit(failCount > 0 ? 1 : 0);
+}
+
+const cliArgs = process.argv.slice(2);
+if (cliArgs[0] === "--pooled-worker") {
+  await runPooledWorker(cliArgs.slice(1));
+} else if (cliArgs.length > 0) {
+  const result = await execSubprocess(["--test", ...cliArgs]);
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   process.exit(result.code);
-}
-
-const allFiles = discoverTests(webDir).sort();
-const pooled = [];
-const isolated = [];
-for (const file of allFiles) {
-  const source = readFileSync(path.join(webDir, file), "utf8");
-  if (ISOLATION_RE.test(source)) isolated.push(file);
-  else pooled.push(file);
-}
-
-const cpuCount = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
-const poolWorkers = Math.max(1, Math.min(4, cpuCount, pooled.length));
-const buckets = Array.from({ length: poolWorkers }, () => []);
-pooled.forEach((file, index) => buckets[index % poolWorkers].push(file));
-
-const startedAt = Date.now();
-const tasks = [
-  ...buckets.filter((b) => b.length > 0).map((files) => runNodeTest(["--test-isolation=none", ...files])),
-  ...(isolated.length > 0 ? [runNodeTest(isolated)] : []),
-];
-const results = await Promise.all(tasks);
-
-let totalTests = 0;
-let totalPass = 0;
-let totalFail = 0;
-let failed = false;
-
-for (const result of results) {
-  if (result.code !== 0) {
-    failed = true;
-    if (result.stdout) process.stdout.write(result.stdout);
-    if (result.stderr) process.stderr.write(result.stderr);
+} else {
+  const allFiles = discoverTests(webDir).sort();
+  const pooled = [];
+  const isolated = [];
+  for (const file of allFiles) {
+    if (ISOLATION_RE.test(readFileSync(path.join(webDir, file), "utf8"))) isolated.push(file);
+    else pooled.push(file);
   }
-  const testsMatch = result.stdout.match(/^[ℹ#]\s+tests\s+(\d+)/mu);
-  const passMatch = result.stdout.match(/^[ℹ#]\s+pass\s+(\d+)/mu);
-  const failMatch = result.stdout.match(/^[ℹ#]\s+fail\s+(\d+)/mu);
-  if (testsMatch) totalTests += Number(testsMatch[1]);
-  if (passMatch) totalPass += Number(passMatch[1]);
-  if (failMatch) totalFail += Number(failMatch[1]);
-}
 
-const elapsedMs = Date.now() - startedAt;
-console.log(
-  `[web-unit] ${allFiles.length} files (${pooled.length} pooled in ${poolWorkers} workers, ${isolated.length} isolated): `
-  + `${totalPass}/${totalTests} passed, ${totalFail} failed in ${elapsedMs}ms`,
-);
-process.exit(failed ? 1 : 0);
+  const cpuCount = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+  const poolWorkers = Math.max(1, Math.min(4, cpuCount, pooled.length));
+  const buckets = Array.from({ length: poolWorkers }, () => []);
+  pooled.forEach((file, index) => buckets[index % poolWorkers].push(file));
+
+  const startedAt = Date.now();
+  const results = await Promise.all([
+    ...buckets.filter((b) => b.length > 0).map((files) => execSubprocess([runnerFile, "--pooled-worker", ...files])),
+    ...(isolated.length > 0 ? [execSubprocess(["--test", ...isolated])] : []),
+  ]);
+
+  let totalPass = 0;
+  let totalFail = 0;
+  let failed = false;
+
+  for (const result of results) {
+    if (result.code !== 0) {
+      failed = true;
+      if (result.stdout) process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+    }
+    const poolSummary = result.stdout.match(/WEB_POOL_SUMMARY pass=(\d+) fail=(\d+)/u);
+    if (poolSummary) {
+      totalPass += Number(poolSummary[1]);
+      totalFail += Number(poolSummary[2]);
+    } else {
+      const passMatch = result.stdout.match(/^[ℹ#]\s+pass\s+(\d+)/mu);
+      const failMatch = result.stdout.match(/^[ℹ#]\s+fail\s+(\d+)/mu);
+      if (passMatch) totalPass += Number(passMatch[1]);
+      if (failMatch) totalFail += Number(failMatch[1]);
+    }
+  }
+
+  const elapsedMs = Date.now() - startedAt;
+  console.log(
+    `[web-unit] ${allFiles.length} files (${pooled.length} pooled in ${poolWorkers} workers, ${isolated.length} isolated): `
+    + `${totalPass} passed, ${totalFail} failed in ${elapsedMs}ms`,
+  );
+  process.exit(failed ? 1 : 0);
+}
