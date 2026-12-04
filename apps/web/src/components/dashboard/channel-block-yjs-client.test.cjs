@@ -460,3 +460,100 @@ test("ChannelBlockYjsSession buffers uncommitted IME pinyin updates and sends on
     serverDoc.destroy();
   }
 });
+
+test("ChannelBlockYjsSession refuses SyncStep1 on disjoint crdtEpoch reconnect to prevent Yjs text duplication, and resumes on matching epoch", async () => {
+  const serverDoc1 = new Y.Doc();
+  prosemirrorToYXmlFragment(
+    markdownToPageDoc("全部执行\n\nxmatrix 不是 ade 这个可以作为 slogan"),
+    serverDoc1.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT),
+  );
+  // Disjoint freshly hydrated server doc (new random clientID, same initial markdown).
+  const serverDoc2 = new Y.Doc();
+  prosemirrorToYXmlFragment(
+    markdownToPageDoc("全部执行\n\nxmatrix 不是 ade 这个可以作为 slogan"),
+    serverDoc2.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT),
+  );
+
+  const sockets = [];
+  const events = [];
+  const session = new ChannelBlockYjsSession({
+    channelId: "ch-1",
+    blockId: "blk-epoch",
+    token: "tok",
+    user: { id: "u1", name: "Daniel", color: "#2563eb" },
+    requestTicket: async () => ({
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}ticket-epoch`,
+      socketPath: "/ws/channels/ch-1/blocks/blk-epoch/yjs",
+      canEdit: true,
+      entityVersion: 2,
+      fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+      heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+    }),
+    createSocket: () => {
+      const sock = createFakeSocket();
+      sockets.push(sock);
+      return sock;
+    },
+  });
+
+  const syncWithServer = (sock, serverDoc, crdtEpoch) => {
+    sock.receiveBinary(encodeNotice({
+      type: "session",
+      channelId: "ch-1",
+      blockId: "blk-epoch",
+      canEdit: true,
+      entityVersion: 2,
+      crdtEpoch,
+    }));
+    const serverStep1 = encoding.createEncoder();
+    encoding.writeVarUint(serverStep1, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeSyncStep1(serverStep1, serverDoc);
+    sock.receiveBinary(encoding.toUint8Array(serverStep1));
+    for (const frame of sock.sent) {
+      const dec = decoding.createDecoder(frame);
+      if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_SYNC) continue;
+      const reply = encoding.createEncoder();
+      encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
+      syncProtocol.readSyncMessage(dec, reply, serverDoc, "client");
+      if (encoding.length(reply) > 1) sock.receiveBinary(encoding.toUint8Array(reply));
+    }
+  };
+
+  try {
+    session.on((event) => events.push(event));
+    session.start();
+    await flushMicrotasks();
+    assert.equal(sockets.length, 1);
+    sockets[0].open();
+    syncWithServer(sockets[0], serverDoc1, "epoch-1");
+    assert.equal(session.synced, true);
+
+    // Local progressive edit: replace "slogan" with "文章标题".
+    session.doc.transact(() => {
+      const p2 = session.fragment.get(1);
+      const text = p2.get(0);
+      text.delete(text.length - 6, 6);
+      text.insert(text.length, "文章标题");
+    }, ySyncPluginKey);
+    assert.equal(fragmentToMarkdown(session.fragment), "全部执行\n\nxmatrix 不是 ade 这个可以作为 文章标题");
+
+    // Transient disconnect -> reconnect to a freshly hydrated server with a DIFFERENT crdtEpoch ("epoch-2").
+    sockets[0].close(1006);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    assert.equal(sockets.length, 2, "ReconnectingSocket should open a second socket");
+    sockets[1].open();
+    assert.equal(sockets[1].sent.length, 0, "must hold SyncStep1 on reconnect until crdtEpoch is verified");
+
+    // Server sends session notice with disjoint epoch-2 followed by its SyncStep1.
+    syncWithServer(sockets[1], serverDoc2, "epoch-2");
+    assert.equal(sockets[1].sent.length, 0, "must NEVER send SyncStep1 across disjoint CRDT epochs");
+    assert.equal(session.fallback, true);
+    assert.ok(events.some((e) => e.type === "fallback" && e.reason === "crdt_epoch_reset"));
+    // Local document text remains strictly intact with ZERO back-to-back duplication!
+    assert.equal(fragmentToMarkdown(session.fragment), "全部执行\n\nxmatrix 不是 ade 这个可以作为 文章标题");
+  } finally {
+    session.destroy();
+    serverDoc1.destroy();
+    serverDoc2.destroy();
+  }
+});

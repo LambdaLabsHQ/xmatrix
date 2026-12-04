@@ -17,6 +17,8 @@ export function isLiveBlockCodeSelection(state: EditorState): boolean {
 }
 
 export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_500;
+/** Extra quiet window after a silent CRDT edit persist before waking Agents, so progressive edits settle cleanly. */
+export const LIVE_BLOCK_AGENT_SETTLE_MS = 2_000;
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 60;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
 export const LIVE_BLOCK_CRDT_ATTACH_QUIET_MS = 350;

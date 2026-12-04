@@ -11,6 +11,9 @@
 // External edit plan codes:
 //   0 = ignore_inactive, 1 = ignore_stale, 2 = direct_apply,
 //   3 = sole_author_word_merge, 4 = conflict_merge
+// CRDT reconnect action codes:
+//   0 = sync (safe: fresh client or shared CRDT epoch),
+//   1 = reset_epoch (disjoint CRDT ancestry: refuse SyncStep1 to prevent Yjs text duplication)
 
 ///|
 #export_name("block_session_should_refill_after_wait")
@@ -111,5 +114,27 @@ pub fn block_session_external_edit_plan(
     3
   } else {
     4
+  }
+}
+
+///|
+#export_name("block_session_crdt_reconnect_action")
+pub fn block_session_crdt_reconnect_action(
+  has_synced_once : Bool,
+  has_server_epoch : Bool,
+  epoch_matches : Bool,
+) -> Int where {
+    proof_ensure: result => result >= 0 && result <= 1,
+    proof_ensure: result => if !has_synced_once { result == 0 } else { true },
+    proof_ensure: result => if has_synced_once && has_server_epoch && epoch_matches { result == 0 } else { true },
+    proof_ensure: result => if has_synced_once && !has_server_epoch { result == 1 } else { true },
+    proof_ensure: result => if has_synced_once && !epoch_matches { result == 1 } else { true },
+} {
+  if !has_synced_once {
+    0
+  } else if has_server_epoch && epoch_matches {
+    0
+  } else {
+    1
   }
 }

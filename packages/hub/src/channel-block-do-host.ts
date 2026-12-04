@@ -156,6 +156,7 @@ export class ChannelBlockDoHost {
   }
 
   private async ready(principal?: ChannelBlockSessionPrincipal): Promise<ChannelBlockSession | null> {
+    let evictedStaleSockets = false;
     if (!this.rehydrated) {
       this.rehydrated = (async () => {
         const storedId = await this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY);
@@ -166,6 +167,20 @@ export class ChannelBlockDoHost {
         const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
         const loader = firstAtt?.principal ?? principal;
         if (this.session && loader && (persisted || sockets.length > 0)) {
+          if (!persisted && sockets.length > 0) {
+            // Pre-upgrade DO hibernated without persisted Y.Doc state: close stale sockets
+            // so clients cleanly re-verify CRDT epoch instead of merging disjoint Y.Docs.
+            evictedStaleSockets = true;
+            for (const socket of sockets) {
+              try {
+                socket.close(4010, "CRDT epoch reset");
+              } catch {
+                /* socket already closed */
+              }
+            }
+            this.rehydrated = null;
+            return;
+          }
           await this.session.ensureLoaded(loader, persisted ?? null);
           for (const socket of sockets) {
             const att = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
@@ -183,6 +198,7 @@ export class ChannelBlockDoHost {
       });
     }
     await this.rehydrated;
+    if (evictedStaleSockets) return null;
     if (principal && this.session && !this.session.loaded) {
       const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
       await this.session.ensureLoaded(principal, persisted ?? null);

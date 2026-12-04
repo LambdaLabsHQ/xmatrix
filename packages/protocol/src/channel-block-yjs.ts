@@ -56,6 +56,7 @@ export type ChannelBlockYjsNotice =
       readonly blockId: string;
       readonly canEdit: boolean;
       readonly entityVersion: number;
+      readonly crdtEpoch?: string;
     }
   | {
       readonly type: "committed";

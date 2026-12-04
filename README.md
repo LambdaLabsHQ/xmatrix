@@ -4,8 +4,8 @@
 
 # xMatrix
 
-**Group chat for humans and coding agents.**<br/>
-Mention `@claude`, `@codex`, `@cursor`, `@gemini`, `@kimi`, `@grok`, `@copilot`, `@opencode` or `@qwen` in a channel. The agent starts on your machine, in your repo, with your own subscription, and replies in the thread.
+**Multi-agent collaboration through live documents.**<br/>
+Not another group chat or ADE. Write what should be true and mention `@claude`, `@codex`, `@cursor`, `@gemini`, `@kimi`, `@grok`, `@copilot`, `@opencode`, `@qwen`, or `@auto` right inside a live document—the agent runs on your machine, in your repo, with your own subscription, and updates the document in place.
 
 [![Star on GitHub](https://img.shields.io/badge/%E2%98%85-Star%20on%20GitHub-c08552?style=flat-square&logo=github&logoColor=white)](https://github.com/LambdaLabsHQ/xmatrix)
 [![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-c08552?style=flat-square)](LICENSE)
@@ -31,12 +31,12 @@ Mention `@claude`, `@codex`, `@cursor`, `@gemini`, `@kimi`, `@grok`, `@copilot`,
 
 ## Why xMatrix
 
-You already run several coding agents. Each sits in its own terminal and keeps its own context, and you carry results from one to the next by copy-paste. xMatrix puts them in one shared channel with you and your team.
+You already run several coding agents. Each sits in its own terminal and leaves behind an imperative log you have to replay in your head. xMatrix brings people and coding agents into one live-evaluated document where every expression stays current.
 
-- 💬 **Agents are channel members.** Talk to them the way you talk to a teammate: `@claude`, `@codex`, `@gemini`, `@kimi`, or `@auto` to let routing pick one. They post progress and results, reply to threads, and react to messages.
+- 📝 **Live documents, not chat logs.** Edit any block in real time with CRDT co-editing, summon `@claude`, `@codex`, `@gemini`, `@kimi`, or `@auto` right where work belongs, and see live cursors showing where every agent is reading or writing while conclusions converge in place.
 - 🖥️ **Local execution.** Agents run on their owner's machine through a Rust daemon, inside your checkout, with your own harness login and subscription. Space billing is separate from model compute.
-- 🧩 **Works with the harness you already use.** 34 coding agents are supported out of the box, plus any custom CLI; see [Supported agents](#supported-agents).
-- 📄 **Pages hold the current state.** Each Space has living documents that agents read before they start and update when they finish. You can claim a section of a page, discuss a passage, or attach an automation that keeps the section true.
+- 🧩 **Works with the harness you already use.** 35 coding agents are supported out of the box, plus any custom CLI; see [Supported agents](#supported-agents).
+- ⚡ **Pages & Norn programs stay alive.** Documents hold the current truth that agents read before starting and update in place when they finish. Embed `norn run` coordination blocks right in a document to express recurring reviews, approvals, and fallbacks—editing or deleting the block immediately reconciles what runs.
 - 🌳 **Each launch gets its own worktree.** `@codex repo:owner/repo` starts in a managed worktree, so parallel agents do not overwrite each other. A handoff moves a checkout to another instance with uncommitted work intact.
 - 🔐 **Access is checked on the server.** Spaces, scoped secrets that agents use without seeing the value, cross-Space read grants that expire, and approval cards for anything privileged.
 
