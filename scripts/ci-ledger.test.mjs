@@ -365,6 +365,16 @@ test("a job split over a matrix is recorded only when every entry passed", () =>
   assert.deepEqual(passedLedgerJobs([job("rust-cli (clippy)"), job("rust-cli (test)", "skipped")]), []);
   assert.equal(ledgerJobOf("rust-cli-windows"), "rust-cli-windows");
   assert.equal(ledgerJobOf("hub (static)"), HUB_SUITE_LEDGER_JOB);
+  assert.equal(ledgerJobOf("hub (packages)"), HUB_SUITE_LEDGER_JOB);
+  assert.equal(ledgerJobOf("hub (tests)"), HUB_SUITE_LEDGER_JOB);
+  assert.deepEqual(
+    passedLedgerJobs([job("hub (static)"), job("hub (packages)"), job("hub (tests)")]),
+    [HUB_SUITE_LEDGER_JOB],
+  );
+  assert.deepEqual(
+    passedLedgerJobs([job("hub (static)"), job("hub (packages)"), job("hub (tests)", "failure")]),
+    [],
+  );
   // The current hosted layout: the primary web shard also runs the unit tests.
   assert.deepEqual(
     passedLedgerJobs([1, 2, 3, 4].map((shard) => job(`web (${shard}/4)`))),

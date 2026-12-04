@@ -395,6 +395,85 @@ async fn antigravity_turn_silent_on_its_subagents_reports_a_wait_not_a_stall() {
     .expect("antigravity in-turn subagent fixture must not hang");
 }
 
+/// Sets the ACP turn timeout to one second for the test's lifetime.
+struct ScopedAcpTurnTimeout(Option<std::ffi::OsString>);
+
+impl ScopedAcpTurnTimeout {
+    fn one_second() -> Self {
+        let previous = xmatrix_cli_core::run_env::var_os("XMATRIX_ACP_TURN_TIMEOUT_SECS");
+        unsafe {
+            std::env::set_var("XMATRIX_ACP_TURN_TIMEOUT_SECS", "1");
+        }
+        Self(previous)
+    }
+}
+
+impl Drop for ScopedAcpTurnTimeout {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(value) => unsafe { std::env::set_var("XMATRIX_ACP_TURN_TIMEOUT_SECS", value) },
+            None => unsafe { std::env::remove_var("XMATRIX_ACP_TURN_TIMEOUT_SECS") },
+        }
+    }
+}
+
+async fn run_silent_turn(name: &str, tool: &str, mode: &str) -> super::CodexTurnResult {
+    let _env_guard = crate::tests::test_process_env_lock();
+    let _app_data = ScopedAppDataDir::new("xmatrix-acp-silent-turn");
+    let _timeout = ScopedAcpTurnTimeout::one_second();
+    let config = AcpVendorConfig::generic(tool);
+    let (agent, relay, _frames, mut app) = spawn_acp_waiting_fixture(name, tool, mode, config).await;
+    let runtime_state = AgentRuntimeStateTracker::new("acp");
+    let _turn_guard = runtime_state.begin_turn(Some("channel-1"), None);
+    let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
+        .await
+        .expect("silent ACP turn");
+    app.shutdown().await;
+    turn
+}
+
+#[tokio::test]
+async fn antigravity_turn_silent_on_a_background_command_outlives_the_turn_timeout() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let turn = run_silent_turn(
+            "antigravity-bg-cmd",
+            "antigravity",
+            "antigravity-background-command",
+        )
+        .await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+    })
+    .await
+    .expect("antigravity background command fixture must not hang");
+}
+
+#[tokio::test]
+async fn acp_turn_silent_on_an_open_tool_call_outlives_the_turn_timeout() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let turn = run_silent_turn("generic-long-tool", "copilot", "long-open-tool").await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+    })
+    .await
+    .expect("open tool call fixture must not hang");
+}
+
+#[tokio::test]
+async fn acp_turn_silent_with_nothing_running_still_times_out() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let turn = run_silent_turn("generic-silent", "copilot", "silent-no-tool").await;
+        assert!(turn.failed);
+        assert!(
+            turn.failure_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("without agent events")),
+            "{:?}",
+            turn.failure_detail
+        );
+    })
+    .await
+    .expect("silent turn fixture must not hang");
+}
+
 #[tokio::test]
 async fn antigravity_subagent_killed_without_wakeup_settles_back_to_idle() {
     tokio::time::timeout(Duration::from_secs(15), async {

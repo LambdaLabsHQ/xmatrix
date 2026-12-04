@@ -503,6 +503,46 @@ export function live_stream_frame_action(reply_abandoned: MoonBit.Bool,
                                          held_other_reply: MoonBit.Bool,
                                          is_idle_no_reply: MoonBit.Bool): MoonBit.Int;
 
+export function marked_turn_end_bare_flush_admitted(turn_outcome: MoonBit.Int,
+                                                    bare_non_ws_chars: MoonBit.Int,
+                                                    has_paragraph_break: MoonBit.Bool): MoonBit.Bool;
+
+export function marked_patch_body_admitted(is_patch: MoonBit.Bool,
+                                           patch_applied: MoonBit.Bool,
+                                           has_non_empty_result: MoonBit.Bool): MoonBit.Bool;
+
+export function marked_parser_boundary_next_active(active_kind: MoonBit.Int,
+                                                   boundary_kind: MoonBit.Int): MoonBit.Int;
+
+export function marked_parser_boundary_outcome(active_kind: MoonBit.Int,
+                                               boundary_kind: MoonBit.Int): MoonBit.Int;
+
+export function marked_parser_boundary_next_code(active_kind: MoonBit.Int,
+                                                 code_state: MoonBit.Int,
+                                                 boundary_kind: MoonBit.Int): MoonBit.Int;
+
+export function marked_parser_code_after_fence_char(active_kind: MoonBit.Int,
+                                                    code_state: MoonBit.Int,
+                                                    is_backtick: MoonBit.Bool,
+                                                    run_len: MoonBit.Int,
+                                                    at_line_start: MoonBit.Bool,
+                                                    open_len: MoonBit.Int,
+                                                    same_mark: MoonBit.Bool): MoonBit.Int;
+
+export function marked_live_preview_admitted(active_kind: MoonBit.Int,
+                                             targets_local_channel: MoonBit.Bool,
+                                             is_patch: MoonBit.Bool,
+                                             is_control: MoonBit.Bool,
+                                             is_page_cowrite: MoonBit.Bool): MoonBit.Bool;
+
+export function marked_channel_body_admitted(event_kind: MoonBit.Int,
+                                             is_page_cowrite: MoonBit.Bool,
+                                             is_closed: MoonBit.Bool,
+                                             has_valid_target: MoonBit.Bool,
+                                             has_non_empty_body: MoonBit.Bool,
+                                             is_control: MoonBit.Bool,
+                                             bare_char_count: MoonBit.Int): MoonBit.Bool;
+
 export function position_mid_digit(a: MoonBit.Int,
                                    b: MoonBit.Int): MoonBit.Int;
 

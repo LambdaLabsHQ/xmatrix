@@ -226,11 +226,17 @@ const HUB_CAPTURE_ERROR_REPORTS_PATTERN = /\bcaptureErrorReports\b/u;
 
 const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)|Headers\.prototype|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
 
-const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b/u;
+const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b|\bwithHandoffFixture\b/u;
 const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartHubWorker\s*\(|\bunstable_dev\b|GOOGLE_CLIENT_ID|GITHUB_APP_CLIENT_ID|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)/u;
-// Asserts exact global user/space/channel counts across the entire database.
-const HUB_E2E_ISOLATED_DATABASE_FILES = new Set([
+// Pure HTTP + PostgreSQL E2Es that never open WebSockets or exercise Workerd
+// runtime specifics: run them in-process against the real Hono entrypoint and
+// real PostgreSQL instead of booting Wrangler/Workerd child processes.
+const HUB_IN_PROCESS_HTTP_E2E_FILES = new Set([
   "test/platform-admin-overview.e2e.mjs",
+  "test/channel-family-authority.e2e.mjs",
+  "test/authority-product-pagination.e2e.mjs",
+  "test/channel-history-page-window.e2e.mjs",
+  "test/secret-request-card.e2e.mjs",
 ]);
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
@@ -322,7 +328,7 @@ function classifyHubTestFile(relativeFile) {
   if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";
   const absolutePath = path.join(hubDir, relativeFile);
   if (relativeFile.endsWith(".e2e.mjs")) {
-    if (HUB_E2E_ISOLATED_DATABASE_FILES.has(relativeFile)) return "runtime-isolated";
+    if (HUB_IN_PROCESS_HTTP_E2E_FILES.has(relativeFile)) return "in-process-e2e";
     try {
       const source = readFileSync(absolutePath, "utf8");
       if (
@@ -367,6 +373,7 @@ function packBatchesByWeight(files, batchCount, fileWeight) {
 
 function buildHubPoolTasks(files, workerFloor, history) {
   const isolated = [];
+  const inProcessE2e = [];
   const e2eShared = [];
   const pgBatched = [];
   const pgErrorBatched = [];
@@ -381,6 +388,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
     else if (kind === "process-batch") processBatched.push(file);
     else if (kind === "pg-batch") pgBatched.push(file);
     else if (kind === "pg-error-batch") pgErrorBatched.push(file);
+    else if (kind === "in-process-e2e") inProcessE2e.push(file);
     else if (kind === "e2e-shared") e2eShared.push(file);
     else {
       isolated.push({
@@ -391,9 +399,24 @@ function buildHubPoolTasks(files, workerFloor, history) {
       });
     }
   }
+  const inProcessE2eBatches = [];
+  if (inProcessE2e.length > 0) {
+    const batchCount = Math.max(1, Math.min(inProcessE2e.length, 2));
+    const bins = packBatchesByWeight(inProcessE2e, batchCount, (file) => knownDuration(file, 4_000));
+    bins.forEach((bin, index) => {
+      inProcessE2eBatches.push({
+        kind: "in-process-e2e",
+        label: `http-inproc#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 2_000 + bin.weight,
+      });
+    });
+  }
   const e2eSharedBatches = [];
   if (e2eShared.length > 0) {
-    const batchCount = Math.max(1, Math.min(e2eShared.length, Math.ceil(e2eShared.length / 4)));
+    // Cap batch count at workerFloor so an un-sharded Hub run boots at most
+    // one pre-warmed Workerd per worker slot (6 instead of 12 across 2 shards).
+    const batchCount = Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
     const bins = packBatchesByWeight(e2eShared, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
       e2eSharedBatches.push({
@@ -464,6 +487,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   // sits alone at workers=1 as a tail straggler.
   const tasks = [
     ...isolated,
+    ...inProcessE2eBatches,
     ...e2eSharedBatches,
     ...pgBatches,
     ...errorReportingBatches,
@@ -473,6 +497,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
   return {
     tasks,
     isolatedCount: isolated.length,
+    inProcessE2eFileCount: inProcessE2e.length,
+    inProcessE2eBatchCount: inProcessE2eBatches.length,
     e2eSharedFileCount: e2eShared.length,
     e2eSharedBatchCount: e2eSharedBatches.length,
     pgBatchFileCount: pgBatched.length + pgErrorBatched.length,
@@ -490,19 +516,22 @@ let prebundleEnv = {};
 // One file per short-lived runner process for stateful/Workerd/e2e files so
 // completed Workerd fixtures can never accumulate, and its orphans are
 // reclaimed as soon as it ends. Strictly pure unit files share a tsx worker,
-// while non-Workerd mock/global-mutating unit files run in process-isolated
+// HTTP-only E2Es run in-process against the real Hono app + real PostgreSQL,
+// and non-Workerd mock/global-mutating unit files run in process-isolated
 // Node batches without per-file bash orphan cleanup.
 async function runTask(task, batchId, currentWorkers) {
   const startedAt = process.hrtime.bigint();
   const needsCleanup = task.kind === "isolated" || task.kind === "e2e-shared";
   const batchEnvironment = task.kind === "e2e-shared"
     ? { ...prebundleEnv, XMATRIX_HUB_SHARED_E2E_WORKER: "1", XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
-    : task.kind === "isolated"
-      ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
-      : undefined;
+    : task.kind === "in-process-e2e"
+      ? { ...prebundleEnv, XMATRIX_HUB_IN_PROCESS_HTTP_E2E: "1" }
+      : task.kind === "isolated"
+        ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+        : undefined;
   const result = task.kind === "pure-batch" || task.kind === "pg-batch"
     ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" })
-    : task.kind === "e2e-shared"
+    : task.kind === "e2e-shared" || task.kind === "in-process-e2e"
       ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
       : task.kind === "process-batch"
         ? await telemetry.runLaneAsync(task.label, 1, task.files)
@@ -551,7 +580,7 @@ const scheduledFiles = telemetry.orderFiles(suiteFiles);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled

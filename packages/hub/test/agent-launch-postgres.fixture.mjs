@@ -37,6 +37,7 @@ import {
   registerTestAgent,
 } from "./registration-launch.fixture.mjs";
 import { registerFileScopedWorkerStop, registerWorkerMockUsers } from "./e2e-utils.mjs";
+import { startInProcessPgHubWorker } from "./support/in-process-hub.mjs";
 
 export { REGISTERED_DAEMON_CAPABILITIES, admitRegisteredSpawn, isSpawnOf, registerTestAgent };
 
@@ -154,6 +155,22 @@ function sharedWorkerPayloadFromVars(vars) {
  * controlled local Jev decision model (candidate_0).
  */
 export async function startPgHubWorker({ vars = {}, _bypassShared = false } = {}) {
+  if (!_bypassShared && process.env.XMATRIX_HUB_IN_PROCESS_HTTP_E2E === "1") {
+    const database = await createTestWorkerDatabase();
+    const worker = await startInProcessPgHubWorker({ vars, database });
+    const url = database.url;
+    workerDatabaseUrl = url;
+    const stop = worker.stop.bind(worker);
+    Object.defineProperty(worker, "stop", {
+      configurable: true,
+      value: async (...args) => {
+        try { return await stop(...args); } finally {
+          if (workerDatabaseUrl === url) workerDatabaseUrl = undefined;
+        }
+      },
+    });
+    return worker;
+  }
   if (!_bypassShared && process.env.XMATRIX_HUB_SHARED_E2E_WORKER === "1") {
     const sharedPayload = sharedWorkerPayloadFromVars(vars);
     if (sharedPayload) return borrowSharedMockUserWorker(sharedPayload);

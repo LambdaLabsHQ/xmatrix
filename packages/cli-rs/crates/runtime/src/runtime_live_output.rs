@@ -224,21 +224,11 @@ pub(crate) struct Reporter {
     outbox: VecDeque<LiveOutputFrame>,
     /// Active-turn live-sync watchdog for mid-turn nudges and unmarked-turn recovery.
     live_sync: LiveSyncWatchdog,
-    /// Bare narration outside markers, posted into the turn's progress block
-    /// once it is a real update (a paragraph, a tool boundary, or turn end).
-    bare_progress: String,
-    /// Last bare-progress segment posted, so the same paragraph is not appended twice.
-    last_progress_body: String,
     /// Active backend assistant message/item id (when the harness provides one) so
     /// switching to a new message after a mid-turn steer cleanly abandons any
     /// interrupted draft or code-fence state from the previous message.
     active_message_id: Option<String>,
 }
-
-/// Non-whitespace characters before bare narration is posted as progress.
-const PROGRESS_BARE_MIN_CHARS: usize = 40;
-/// Cap one progress segment so a long narration cannot blow the block limit.
-const PROGRESS_SEGMENT_MAX_CHARS: usize = 2_000;
 
 impl Reporter {
     pub(crate) fn new(channel_id: &str) -> Self {
@@ -264,8 +254,6 @@ impl Reporter {
             dirty: false,
             outbox: VecDeque::new(),
             live_sync: LiveSyncWatchdog::default(),
-            bare_progress: String::new(),
-            last_progress_body: String::new(),
             active_message_id: None,
         }
     }
@@ -315,64 +303,23 @@ impl Reporter {
     /// Ends any in-flight assistant message at a message/tool/thinking boundary.
     /// Abandons any steer-interrupted `⟦doc⟧`/`⟦say⟧` draft silently (without
     /// emitting a mid-turn `ReplyEnd::Unclosed` refusal), closes any unclosed
-    /// `⟦status⟧`, resets `SayParser` code/held state, and flushes ≥40-char bare
-    /// narration.
+    /// `⟦status⟧`, emits local errors for unclosed `InvalidDoc`, and resets
+    /// `SayParser` code/held state. Never commits bare text as a Channel body.
     pub(crate) fn finish_message_boundary(&mut self) -> Vec<ReplyEnd> {
         self.active_message_id = None;
         let mut ends = self.finish_text();
         ends.retain(|end| !matches!(end, ReplyEnd::Unclosed));
-        ends.extend(self.flush_bare_progress());
         ends
     }
 
-    pub(crate) fn thinking(&mut self) {
-        let _ = self.finish_message_boundary();
+    pub(crate) fn thinking(&mut self) -> Vec<ReplyEnd> {
+        let ends = self.finish_message_boundary();
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
+        ends
     }
 
-    /// Post buffered bare narration as one progress segment, if it is long enough.
-    pub(crate) fn flush_bare_progress(&mut self) -> Vec<ReplyEnd> {
-        let body = std::mem::take(&mut self.bare_progress);
-        if progress_non_ws(body.trim()) < PROGRESS_BARE_MIN_CHARS {
-            return Vec::new();
-        }
-        self.emit_progress(body).into_iter().collect()
-    }
-
-    fn flush_completed_paragraphs(&mut self) -> Vec<ReplyEnd> {
-        let Some(idx) = self.bare_progress.rfind("\n\n") else {
-            return Vec::new();
-        };
-        let completed = self.bare_progress[..idx].trim();
-        if progress_non_ws(completed) < PROGRESS_BARE_MIN_CHARS {
-            return Vec::new();
-        }
-        let completed = completed.to_string();
-        self.bare_progress = self.bare_progress[idx + 2..].to_string();
-        self.emit_progress(completed).into_iter().collect()
-    }
-
-    fn emit_progress(&mut self, body: String) -> Option<ReplyEnd> {
-        let mut body = body.trim().to_string();
-        if body.is_empty() || body == self.last_progress_body {
-            return None;
-        }
-        if body.chars().count() > PROGRESS_SEGMENT_MAX_CHARS {
-            body = body.chars().take(PROGRESS_SEGMENT_MAX_CHARS).collect();
-            body.push('…');
-        }
-        self.last_progress_body = body.clone();
-        self.live_sync
-            .on_channel_say(std::time::Instant::now(), false);
-        let closed = self.unplaced_closed(body, None);
-        if self.pending_own_block_id.is_none() {
-            self.pending_own_block_id = Some(closed.reply.message_id.clone());
-        }
-        Some(ReplyEnd::Closed(closed))
-    }
-
-    /// A progress segment or a marker-less control, with no placement of its own.
+    /// A marker-less control, with no placement of its own.
     fn unplaced_closed(&self, body: String, control: Option<Box<MarkedControl>>) -> ClosedReply {
         ClosedReply {
             reply: ReplyRef {
@@ -396,11 +343,17 @@ impl Reporter {
         }
     }
 
-    pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>, diff: Option<&str>) {
-        // End any in-flight assistant message (unclosed `⟦status⟧` or a
-        // steer-interrupted `⟦doc …⟧` draft) so it cannot leak across the tool
-        // boundary and corrupt later `⟦doc …⟧` blocks.
-        let _ = self.finish_message_boundary();
+    pub(crate) fn tool(
+        &mut self,
+        name: Option<&str>,
+        detail: Option<&str>,
+        diff: Option<&str>,
+    ) -> Vec<ReplyEnd> {
+        // End any in-flight assistant message (unclosed `⟦status⟧`, malformed
+        // `InvalidDoc`, or a steer-interrupted `⟦doc …⟧` draft) and reset
+        // code-quoting state so nothing before this tool call can swallow or
+        // corrupt subsequent `⟦doc …⟧` blocks.
+        let ends = self.finish_message_boundary();
         self.live_sync.on_tool();
         let name = name
             .map(|name| {
@@ -455,6 +408,7 @@ impl Reporter {
             }
         }
         self.set_state(LiveOutputState::Tool, name, live_detail, live_diff);
+        ends
     }
 
     /// Enriches the active tool step with late-arriving detail/diff (such as
@@ -467,12 +421,13 @@ impl Reporter {
         detail: Option<&str>,
         diff: Option<&str>,
         finish_after: bool,
-    ) {
+    ) -> Vec<ReplyEnd> {
+        let mut ends = Vec::new();
         let detail = detail.and_then(sanitize_tool_detail);
         let diff = diff.and_then(|raw| sanitize_tool_diff(raw, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS));
         if detail.is_some() || diff.is_some() {
             if self.work.as_ref().is_none_or(|work| work.steps.is_empty()) {
-                self.tool(name, detail.as_deref(), diff.as_deref());
+                ends.extend(self.tool(name, detail.as_deref(), diff.as_deref()));
             } else if let Some(work) = self.work.as_mut() {
                 let fitted_diff = work.fit_last_diff(diff);
                 let mut enriched_frame_data = None;
@@ -509,8 +464,9 @@ impl Reporter {
             }
         }
         if finish_after {
-            self.thinking();
+            ends.extend(self.thinking());
         }
+        ends
     }
 
     /// Updates the triggering Channel message id used as the final `blockId` fallback.
@@ -526,7 +482,6 @@ impl Reporter {
     /// A turn begins: whatever the last one left open is over.
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
-        self.bare_progress.clear();
         self.active_message_id = None;
         self.finish_work_span();
         self.pending_own_block_id = None;
@@ -549,8 +504,7 @@ impl Reporter {
     }
 
     pub(crate) fn turn_ended_with_summary(&mut self) -> (Vec<ReplyEnd>, UnmarkedTurnSummary) {
-        let mut ends = self.finish_text();
-        ends.extend(self.flush_bare_progress());
+        let ends = self.finish_text();
         self.active_message_id = None;
         let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
@@ -774,11 +728,8 @@ impl Reporter {
                         self.ensure_work_span();
                         self.set_state(LiveOutputState::Writing, None, None, None);
                     }
-                    self.bare_progress.push_str(&text);
-                    ends.extend(self.flush_completed_paragraphs());
                 }
                 SayEvent::ReplyOpened(attrs) => {
-                    ends.extend(self.flush_bare_progress());
                     let targets_local = attrs.targets_channel(&self.channel_id);
                     let coalesced_target =
                         crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
@@ -885,9 +836,6 @@ impl Reporter {
                         );
                         self.live_sync.on_cursor_status();
                     }
-                    // A paragraph written before the status line is still a
-                    // Channel update. The status line itself stays on the cursor.
-                    ends.extend(self.flush_bare_progress());
                 }
                 SayEvent::InvalidMarker { header, reason } => {
                     ends.push(ReplyEnd::Invalid { header, reason });
@@ -1661,11 +1609,7 @@ pub(crate) fn thinking(
     agent: &SerializedAgent,
     channel_id: &str,
 ) {
-    let ends = report(relay, channel_id, |reporter| {
-        let ends = reporter.finish_message_boundary();
-        reporter.thinking();
-        ends
-    });
+    let ends = report(relay, channel_id, Reporter::thinking);
     crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
 }
 
@@ -1678,29 +1622,23 @@ pub(crate) fn tool(
     detail: Option<&str>,
     diff: Option<&str>,
 ) {
-    let ends = report(relay, channel_id, |reporter| {
-        let ends = reporter.finish_message_boundary();
-        reporter.tool(name, detail, diff);
-        ends
-    });
+    let ends = report(relay, channel_id, |reporter| reporter.tool(name, detail, diff));
     crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
-}
-
-fn progress_non_ws(text: &str) -> usize {
-    text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
 
 fn enrich_tool(
     relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
     channel_id: &str,
     name: Option<&str>,
     detail: Option<&str>,
     diff: Option<&str>,
     finish_after: bool,
 ) {
-    report(relay, channel_id, |reporter| {
+    let ends = report(relay, channel_id, |reporter| {
         reporter.enrich_tool(name, detail, diff, finish_after)
     });
+    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
 }
 
 /// Returns a mid-turn live-sync nudge when `channel_id`'s active turn has gone
@@ -1793,6 +1731,7 @@ pub(crate) fn observe_trace(
             if detail.is_some() || diff.is_some() || finished {
                 enrich_tool(
                     relay,
+                    agent,
                     channel_id,
                     field("/update/kind"),
                     detail.as_deref(),
@@ -1818,6 +1757,7 @@ pub(crate) fn observe_trace(
                     let name = field("/toolName").or_else(|| field("/itemType"));
                     enrich_tool(
                         relay,
+                        agent,
                         channel_id,
                         name,
                         detail.as_deref(),
@@ -3154,26 +3094,108 @@ mod tests {
     }
 
     #[test]
-    fn bare_narration_is_posted_once_it_is_a_real_update() {
-        let mut reporter = reporter();
-        reporter.turn_started();
-        let during = reporter.text(
-            "Checked the two latest channels. Both runs wrote progress only as local text, so nobody saw it.",
-        );
-        assert!(
-            during.is_empty(),
-            "a single paragraph waits for a tool, a blank line, or the end of the turn"
-        );
-        let ended = reporter.turn_ended();
-        let progress = closed(ended);
-        assert!(progress.body.contains("two latest channels"));
+    fn unmarked_text_and_provider_quota_errors_never_enter_channel_body() {
+        let adversarial_inputs = [
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 82h38m6s.",
+            "截图显示状态和补丁标记进了正文。我会核对 Channel 回读，再把原验收块改成实际结果。",
+            "Checked the two latest channels. Both runs wrote progress only as local text, so nobody saw it.\n\nSecond bare paragraph with more than forty non-whitespace characters.",
+            "Use `⟦doc edit:self⟧quoted inside inline code⟦/doc⟧` to reply.\n\n```md\n⟦doc append⟧quoted inside fenced code⟦/doc⟧\n```",
+            "⟦status⟧Cursor status with `tick` and more than forty non-whitespace characters here",
+            "⟦doc⟧missing target with more than forty non-whitespace characters inside invalid block⟦/doc⟧",
+            "⟦doc edit:self⟧Unclosed block with more than forty non-whitespace characters that never closes",
+            "<<<\nraw patch hunk outside any doc marker with plenty of text\n===\nreplacement\n>>>",
+        ];
 
-        reporter.turn_started();
-        assert!(reporter.text("Looking.").is_empty());
-        assert!(
-            reporter.turn_ended().is_empty(),
-            "a short aside stays local"
-        );
+        for input in adversarial_inputs {
+            let mut reporter = reporter();
+            reporter.turn_started();
+            // Stream chunk-by-chunk (2 chars per chunk) across a paragraph break, tool call,
+            // thinking boundary, and turn end: NO Closed reply and NO streamed preview append
+            // may ever be emitted from any unmarked or unclosed/invalid input.
+            let mut all_ends = Vec::new();
+            let chars: Vec<char> = input.chars().collect();
+            for chunk in chars.chunks(2) {
+                let s: String = chunk.iter().collect();
+                all_ends.extend(reporter.text(&s));
+                let emitted_frames = frames(&mut reporter);
+                if !input.starts_with("⟦doc edit:self⟧") {
+                    assert!(
+                        emitted_frames.iter().all(|f| f.append.is_none()),
+                        "non-doc input must never stream preview text: {input:?} -> {emitted_frames:?}"
+                    );
+                }
+            }
+            all_ends.extend(reporter.tool(Some("Bash"), Some("git status"), None));
+            all_ends.extend(reporter.thinking());
+            let (turn_ends, _) = reporter.turn_ended_with_summary();
+            all_ends.extend(turn_ends);
+            assert!(
+                !all_ends.iter().any(|e| matches!(e, ReplyEnd::Closed(_))),
+                "unmarked/invalid/unclosed input leaked a Closed Channel reply: {input:?} -> {all_ends:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn beta_286_unclosed_backtick_or_doc_before_tool_never_leaks_status_or_patch_markup() {
+        let leaking_prefixes = [
+            "`xmatrix --version",
+            "```sh\nxmatrix --version",
+            "⟦doc edit:self⟧`xmatrix --version",
+            "⟦doc⟧missing target `xmatrix --version",
+            "⟦status⟧old status `xmatrix --version",
+        ];
+
+        for prefix in leaking_prefixes {
+            let mut reporter = reporter();
+            reporter.set_default_reply_under(Some("trigger-1".into()));
+            reporter.turn_started();
+
+            // First, establish a real living block via `edit:self`.
+            let init = closed(reporter.text("⟦doc edit:self⟧步骤 3：已原地更新裸段落进度块⟦/doc⟧"));
+            assert_eq!(init.edit.as_deref(), Some("self"));
+            assert_eq!(init.body, "步骤 3：已原地更新裸段落进度块");
+
+            // Now emit a broken/unclosed prefix right before a tool call (exact `#beta.286`
+            // `#3` failure family).
+            let pre_ends = reporter.text(prefix);
+            assert!(
+                !pre_ends.iter().any(|e| matches!(e, ReplyEnd::Closed(_))),
+                "prefix {prefix:?} must not close a reply"
+            );
+            let tool_ends = reporter.tool(Some("Bash"), Some("xmatrix --version"), None);
+            assert!(
+                !tool_ends.iter().any(|e| matches!(e, ReplyEnd::Closed(_))),
+                "tool boundary after {prefix:?} must never commit a reply"
+            );
+
+            // Immediately emit an unclosed status with backticks followed by `patch:self final`.
+            let tail = "⟦status⟧验证含反引号 `tick` 的未闭合状态\n⟦doc patch:self final⟧\n<<<\n步骤 3：已原地更新裸段落进度块\n===\n`xmatrix --version` 输出 `xmatrix 4.16.1-beta.286`。\n>>>\n⟦/doc⟧";
+            let patch_ends = reporter.text(tail);
+            let patch_reply = closed(patch_ends);
+            assert_eq!(
+                patch_reply.patch.as_deref(),
+                Some("self"),
+                "prefix {prefix:?}: patch:self final must parse cleanly after tool boundary"
+            );
+            assert!(patch_reply.final_reply);
+            assert!(
+                !patch_reply.body.contains("⟦status⟧")
+                    && !patch_reply.body.contains("⟦doc patch:self final⟧"),
+                "prefix {prefix:?}: raw marker syntax leaked into patch body: {:?}",
+                patch_reply.body
+            );
+            // Live frames for `patch:` must NEVER stream raw `<<<`/`===`/`>>>` syntax.
+            let patch_frames = frames(&mut reporter);
+            assert!(
+                patch_frames.iter().all(|f| f.append.is_none()),
+                "prefix {prefix:?}: patch: block must never stream raw hunk text in live preview"
+            );
+            assert!(
+                reporter.turn_ended().is_empty(),
+                "prefix {prefix:?}: turn_ended must emit nothing extra"
+            );
+        }
     }
 
     #[test]

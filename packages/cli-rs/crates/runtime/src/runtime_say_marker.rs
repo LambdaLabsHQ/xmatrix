@@ -161,8 +161,12 @@ impl SayParser {
         self.advance(chunk, false)
     }
 
-    /// The text ended: what was held is text after all, and an open reply
-    /// was never closed. The state returned is ready for the next text.
+    /// Reset parser state at a message, tool, thinking, or turn boundary so
+    /// neither an unclosed marker (`⟦status⟧`, `⟦doc …⟧`, `⟦say …⟧`, malformed
+    /// `⟦doc …⟧`) nor an unclosed inline/fenced code span can leak across and
+    /// swallow subsequent `⟦doc …⟧` blocks. Fails closed: never commits a
+    /// Channel body (matches Z3-proved `marked_parser_boundary_outcome` and
+    /// `marked_parser_boundary_next_code`).
     pub(crate) fn finish(mut self) -> (Self, Vec<SayEvent>) {
         if matches!(self.active, Some(ActiveMarker::Status(_)))
             && self.held.starts_with(MARK_START)
@@ -172,6 +176,11 @@ impl SayParser {
         let (parser, mut events) = self.advance("", true);
         finish_active_marker(parser.active, false, &mut events);
         (Self::default(), events)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_non_text_boundary(self) -> (Self, Vec<SayEvent>) {
+        self.finish()
     }
 
     fn advance(mut self, chunk: &str, ended: bool) -> (Self, Vec<SayEvent>) {
@@ -206,17 +215,24 @@ impl SayParser {
                 }
                 Scan::Open(marker, attrs, len) => {
                     self.active = Some(marker);
+                    self.code = Code::None;
+                    self.past_line_start = true;
                     if let Some(attrs) = attrs {
                         events.push(SayEvent::ReplyOpened(attrs));
                     }
                     at += len;
                 }
                 Scan::Control(control, len) => {
+                    self.past_line_start = true;
                     events.push(SayEvent::Control(control));
                     at += len;
                 }
                 Scan::Close(len) => {
                     finish_active_marker(self.active.take(), true, &mut events);
+                    self.code = Code::None;
+                    if len > 0 {
+                        self.past_line_start = true;
+                    }
                     at += len;
                 }
             }
@@ -238,7 +254,12 @@ impl SayParser {
                 }
                 Scan::Text(1)
             }
-            '`' | '~' if !matches!(self.active, Some(ActiveMarker::Status(_))) => {
+            '`' | '~'
+                if !matches!(
+                    self.active,
+                    Some(ActiveMarker::Status(_) | ActiveMarker::InvalidDoc { .. })
+                ) =>
+            {
                 let run = rest.chars().take_while(|&c| c == first).count();
                 if run == rest.len() && !ended {
                     return Scan::Hold;
@@ -257,10 +278,14 @@ impl SayParser {
                     if !ended && close.starts_with(rest) {
                         return Scan::Hold;
                     }
-                    // An unclosed `⟦status⟧` cursor hint must never swallow a
-                    // subsequent `⟦doc …⟧`, `⟦say …⟧`, `⟦status⟧`, or `⟦move …⟧`
-                    // block: close the status at 0-width and re-scan the opener.
-                    if matches!(active, ActiveMarker::Status(_)) {
+                    // An unclosed `⟦status⟧` cursor hint or malformed `⟦doc …⟧`
+                    // must never swallow a subsequent `⟦doc …⟧`, `⟦say …⟧`,
+                    // `⟦status⟧`, or `⟦move …⟧` block: close at 0-width and
+                    // re-scan the opener.
+                    if matches!(
+                        active,
+                        ActiveMarker::Status(_) | ActiveMarker::InvalidDoc { .. }
+                    ) {
                         match open_marker(rest) {
                             OpenMarker::Whole(..) | OpenMarker::Action(..) => {
                                 return Scan::Close(0);
@@ -2245,6 +2270,111 @@ mod tests {
                 ReplyClosed,
             ],
         );
+    }
+
+    #[test]
+    fn unclosed_invalid_doc_with_backticks_auto_closes_before_valid_doc() {
+        let (_, events) = parse_finish(
+            "⟦doc⟧stray `tick\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered doc.⟦/doc⟧",
+        );
+        assert_eq!(events.len(), 4, "got {events:?}");
+        assert!(matches!(
+            &events[0],
+            SayEvent::InvalidMarker { header, .. } if header == "⟦doc⟧"
+        ));
+        assert_eq!(
+            &events[1..],
+            &[
+                ReplyOpened(SayAttrs {
+                    edit: Some("self".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Recovered doc."),
+                ReplyClosed,
+            ]
+        );
+    }
+
+    #[test]
+    fn non_text_boundary_resets_code_state_and_fails_closed_for_all_parser_states() {
+        // Exhaustively cover (active_kind × code_state) before a tool/thinking
+        // boundary to mirror the Z3-proved `marked_parser_boundary_outcome` and
+        // `marked_parser_boundary_next_code` laws.
+        let prefixes: &[(&str, &str)] = &[
+            ("local-plain", "Checking status without tags"),
+            ("local-inline-code", "`xmatrix --version"),
+            ("local-fence-code", "```sh\nxmatrix --version"),
+            ("local-held-mark", "Checking ⟦"),
+            ("doc-plain", "⟦doc edit:self⟧Unclosed progress"),
+            ("doc-inline-code", "⟦doc edit:self⟧`xmatrix --version"),
+            ("doc-fence-code", "⟦doc edit:self⟧\n```sh\nxmatrix --version"),
+            ("say-plain", "⟦say⟧Unclosed legacy say"),
+            ("say-inline-code", "⟦say⟧`unclosed"),
+            ("say-fence-code", "⟦say⟧\n```txt\nunclosed"),
+            ("status-plain", "⟦status⟧Running check"),
+            ("status-inline-code", "⟦status⟧Checking `tick"),
+            ("status-fence-code", "⟦status⟧Checking\n```rs\nlet x = 1;"),
+            ("invalid-doc-plain", "⟦doc⟧Missing target"),
+            ("invalid-doc-inline-code", "⟦doc⟧Missing `tick"),
+            ("invalid-doc-fence-code", "⟦doc⟧\n```rs\nlet x = 1;"),
+        ];
+
+        for &(label, prefix) in prefixes {
+            let (parser, pre_events) = SayParser::default().push(prefix);
+            assert!(
+                !pre_events.iter().any(|e| matches!(e, ReplyClosed)),
+                "case {label}: unclosed prefix must never close a reply: {pre_events:?}"
+            );
+
+            let (parser, boundary_events) = parser.on_non_text_boundary();
+            assert!(
+                !boundary_events.iter().any(|e| matches!(e, ReplyClosed)),
+                "case {label}: non-text boundary must never commit a reply: {boundary_events:?}"
+            );
+            if label.starts_with("doc-") || label.starts_with("say-") {
+                assert!(
+                    boundary_events
+                        .iter()
+                        .any(|e| matches!(e, SayEvent::ReplyUnclosed)),
+                    "case {label}: unclosed Doc/Say must fail-closed as ReplyUnclosed: {boundary_events:?}"
+                );
+            } else if label.starts_with("status-") {
+                assert!(
+                    boundary_events
+                        .iter()
+                        .any(|e| matches!(e, SayEvent::Status(_))),
+                    "case {label}: unclosed Status must flush cursor-only: {boundary_events:?}"
+                );
+            } else if label.starts_with("invalid-doc-") {
+                assert!(
+                    boundary_events
+                        .iter()
+                        .any(|e| matches!(e, SayEvent::InvalidMarker { .. })),
+                    "case {label}: unclosed InvalidDoc must emit InvalidMarker: {boundary_events:?}"
+                );
+            }
+
+            // After ANY boundary, the parser must be completely clean (`Code::None`,
+            // `active == None`, `past_line_start == false`) so a subsequent unclosed
+            // status with backticks + `patch:self final` parses cleanly.
+            let (_, post_events) = parser.push(
+                "⟦status⟧验证含反引号 `tick` 的未闭合状态\n⟦doc patch:self final⟧\n<<<\nold\n===\nnew\n>>>\n⟦/doc⟧",
+            );
+            assert_eq!(
+                post_events,
+                [
+                    SayEvent::Status("验证含反引号 `tick` 的未闭合状态".into()),
+                    ReplyOpened(SayAttrs {
+                        patch: Some("self".into()),
+                        final_reply: true,
+                        ..SayAttrs::default()
+                    }),
+                    reply("\n<<<\nold\n===\nnew\n>>>\n"),
+                    ReplyClosed,
+                ],
+                "case {label}: parser state leaked across non-text boundary"
+            );
+        }
     }
 
     fn parse_finish(input: &str) -> (SayParser, Vec<SayEvent>) {

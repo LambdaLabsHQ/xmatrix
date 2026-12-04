@@ -209,7 +209,7 @@ export function registerWorkerMockUsers(worker, users) {
 }
 
 /** The user each mock token signs in as, read from the worker's vars as the Hub reads them (src/auth.ts). */
-function mockUserIds(vars) {
+export function mockUserIds(vars) {
   const users = new Map();
   const token = vars.XMATRIX_MOCK_AUTH_TOKEN?.trim();
   if (token) users.set(token, vars.XMATRIX_MOCK_AUTH_USER_ID?.trim() || "mock-user");

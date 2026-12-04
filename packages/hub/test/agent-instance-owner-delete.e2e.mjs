@@ -190,6 +190,7 @@ test("owner delete fences an in-flight remote-repo spawn before abandoning its p
       (message) => message.type === "machine_spawn_agent" &&
         message.channelId === channelId && isSpawnOf(message, registration),
       "remote-repo spawn before concurrent delete",
+      30_000,
     );
     assert.equal(typeof spawn.instanceId, "string");
     // Admitted: from here the daemon may be starting the process.
