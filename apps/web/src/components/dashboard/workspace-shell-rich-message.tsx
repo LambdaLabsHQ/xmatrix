@@ -358,33 +358,48 @@ interface CachedStableBlock {
 
 const STABLE_BLOCK_CACHE_LIMIT = 256;
 const stableBlockCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
+const STATIC_MESSAGE_CACHE_LIMIT = 256;
+const staticMessageCacheByComponents = new WeakMap<Components, Map<string, CachedStableBlock>>();
 
-function getStableBlockCache(components: Components): Map<string, CachedStableBlock> {
-  let cache = stableBlockCacheByComponents.get(components);
+function getComponentsMarkdownCache(
+  byComponents: WeakMap<Components, Map<string, CachedStableBlock>>,
+  components: Components,
+): Map<string, CachedStableBlock> {
+  let cache = byComponents.get(components);
   if (!cache) {
     cache = new Map();
-    stableBlockCacheByComponents.set(components, cache);
+    byComponents.set(components, cache);
   }
   return cache;
 }
 
-function renderCachedStableBlock(
-  blockBody: string,
-  baseComponents: Components,
-  resolvedComponents: Components,
-  nornStartIndex: number,
-): CachedStableBlock {
-  const cache = getStableBlockCache(baseComponents);
-  const key = `${nornStartIndex}\0${blockBody}`;
+function renderCachedMarkdownEntry(params: {
+  readonly byComponents: WeakMap<Components, Map<string, CachedStableBlock>>;
+  readonly limit: number;
+  readonly key: string;
+  readonly source: string;
+  readonly baseComponents: Components;
+  readonly resolvedComponents: Components;
+  readonly nornStartIndex: number;
+  readonly refreshLru?: boolean;
+}): CachedStableBlock {
+  const { byComponents, limit, key, source, baseComponents, resolvedComponents, nornStartIndex, refreshLru } = params;
+  const cache = getComponentsMarkdownCache(byComponents, baseComponents);
   const hit = cache.get(key);
-  if (hit) return hit;
+  if (hit) {
+    if (refreshLru) {
+      cache.delete(key);
+      cache.set(key, hit);
+    }
+    return hit;
+  }
 
   const blockPictures = new Set<number>();
   const blockNorn = { count: nornStartIndex };
   const rehypePlugins = [[recordMessagePictures, blockPictures]];
 
   const node = renderMarkdown({
-    children: blockBody,
+    children: source,
     remarkPlugins: [...markdownRemarkPlugins, [remarkNornRunBlocks, blockNorn]],
     rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
     urlTransform: messageUrlTransform,
@@ -396,12 +411,46 @@ function renderCachedStableBlock(
     picturedPlaces: Array.from(blockPictures),
     nornRunBlockCount: blockNorn.count - nornStartIndex,
   };
-  if (cache.size >= STABLE_BLOCK_CACHE_LIMIT) {
+  if (cache.size >= limit) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, entry);
   return entry;
+}
+
+function renderCachedStaticMessage(
+  markdownBody: string,
+  baseComponents: Components,
+  resolvedComponents: Components,
+): CachedStableBlock {
+  return renderCachedMarkdownEntry({
+    byComponents: staticMessageCacheByComponents,
+    limit: STATIC_MESSAGE_CACHE_LIMIT,
+    key: markdownBody,
+    source: markdownBody,
+    baseComponents,
+    resolvedComponents,
+    nornStartIndex: 0,
+    refreshLru: true,
+  });
+}
+
+function renderCachedStableBlock(
+  blockBody: string,
+  baseComponents: Components,
+  resolvedComponents: Components,
+  nornStartIndex: number,
+): CachedStableBlock {
+  return renderCachedMarkdownEntry({
+    byComponents: stableBlockCacheByComponents,
+    limit: STABLE_BLOCK_CACHE_LIMIT,
+    key: `${nornStartIndex}\0${blockBody}`,
+    source: blockBody,
+    baseComponents,
+    resolvedComponents,
+    nornStartIndex,
+  });
 }
 
 /** Prepare the displayed body and the attachments it actually draws together.
@@ -523,6 +572,11 @@ export function prepareRichMessageContent({
             ) : null)}
         </>
       );
+    } else if (!streaming && !collaborativeCursor && activeSelections.length === 0) {
+      const cached = renderCachedStaticMessage(markdownBody, components, baseComponents);
+      for (const place of cached.picturedPlaces) picturedPlaces.add(place);
+      nornRunBlocks.count += cached.nornRunBlockCount;
+      prose = cached.node;
     } else {
       prose = renderActiveChunk(markdownBody, useIncrementalBlocks ? undefined : markdownBody);
     }

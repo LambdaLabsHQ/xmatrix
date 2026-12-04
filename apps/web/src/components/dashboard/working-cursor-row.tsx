@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { FaceOf, WorkingPresenceRecord } from "@xmatrix/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Face } from "./face";
@@ -302,7 +302,7 @@ function edgeMeasurementsEqual(a: EdgeMeasurements, b: EdgeMeasurements): boolea
  * visible region. Each off-viewport cursor holds the same horizontal position it
  * has while on screen; clicking jumps straight to that collaborator's block.
  */
-export function WorkingCursorEdgeCounter({
+export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
   direction,
   blockIds,
   items,
@@ -515,4 +515,4 @@ export function WorkingCursorEdgeCounter({
       {carriage}
     </div>
   );
-}
+});

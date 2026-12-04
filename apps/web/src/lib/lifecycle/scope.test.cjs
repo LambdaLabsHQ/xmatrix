@@ -240,3 +240,29 @@ test("randomized open/close/nest/transfer/resource sequence leaves zero leaked r
     URL.revokeObjectURL = origRevoke;
   }
 });
+
+test("Scope allocates AbortController lazily and returns an aborted signal after dispose", () => {
+  const baselineScopes = activeScopeCount();
+  const baselineResources = activeScopeResourceCount();
+
+  const untouched = createScope("visit", "lazy-untouched");
+  untouched.dispose();
+  assert.equal(untouched.alive, false);
+  // Accessing .signal after dispose still returns a valid aborted AbortSignal.
+  assert.equal(untouched.signal.aborted, true);
+  assert.equal(untouched.signal, untouched.signal);
+
+  const observed = createScope("visit", "lazy-observed");
+  const sig = observed.signal;
+  assert.equal(sig.aborted, false);
+  let abortEvents = 0;
+  sig.addEventListener("abort", () => {
+    abortEvents += 1;
+  });
+  observed.dispose();
+  assert.equal(sig.aborted, true);
+  assert.equal(abortEvents, 1);
+
+  assert.equal(activeScopeCount(), baselineScopes);
+  assert.equal(activeScopeResourceCount(), baselineResources);
+});
