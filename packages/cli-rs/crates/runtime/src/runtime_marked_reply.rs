@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
-    MarkedControl, MarkedReply, ReplyAuthor, edit_marked_reply, execute_marked_control,
+    MarkedControl, MarkedReply, MoveTarget, ReplyAuthor, edit_marked_reply, execute_marked_control,
     send_marked_question, send_marked_reply,
 };
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
@@ -76,6 +76,211 @@ const MAX_RECOVERED_UNMARKED_EXECUTIONS: usize = 64;
 static RECOVERED_UNMARKED_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(Default::default);
 
+const MAX_INDEXED_BLOCKS_PER_CHANNEL: usize = 256;
+
+#[derive(Default)]
+struct ChannelBlockIndex {
+    seq_to_id: HashMap<u64, String>,
+    bodies: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+static BLOCK_INDEX: LazyLock<Mutex<HashMap<String, ChannelBlockIndex>>> =
+    LazyLock::new(Default::default);
+
+/// Records a Channel block's sequence -> messageId and latest body so short
+/// `#seq` references (`edit:#109`, `patch:#109`, `after:#109`) and `patch:`
+/// hunks resolve locally with zero extra Hub round-trips.
+pub(crate) fn remember_channel_block(
+    channel_id: &str,
+    message_id: &str,
+    sequence: Option<u64>,
+    body: Option<&str>,
+) {
+    if channel_id.is_empty() || message_id.is_empty() {
+        return;
+    }
+    let mut index = locked(&BLOCK_INDEX);
+    let entry = index.entry(channel_id.to_string()).or_default();
+    if let Some(seq) = sequence {
+        entry.seq_to_id.insert(seq, message_id.to_string());
+    }
+    if let Some(body) = body {
+        let is_new = !entry.bodies.contains_key(message_id);
+        entry.bodies.insert(message_id.to_string(), body.to_string());
+        if is_new {
+            entry.order.push_back(message_id.to_string());
+            while entry.order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
+                if let Some(evicted) = entry.order.pop_front() {
+                    entry.bodies.remove(&evicted);
+                }
+            }
+        }
+    }
+}
+
+/// Resolves `#<seq>` to its known `messageId` in `channel_id`, or returns
+/// non-`#` identifiers unchanged. Returns `None` when a `#<seq>` is unknown.
+pub(crate) fn resolve_known_block_id(channel_id: &str, raw_ref: &str) -> Option<String> {
+    if let Some(digits) = raw_ref.strip_prefix('#') {
+        let seq = digits.parse::<u64>().ok()?;
+        return locked(&BLOCK_INDEX)
+            .get(channel_id)
+            .and_then(|entry| entry.seq_to_id.get(&seq).cloned());
+    }
+    Some(raw_ref.to_string())
+}
+
+fn resolve_block_ref(channel_id: &str, raw_ref: &str) -> Result<String, String> {
+    resolve_known_block_id(channel_id, raw_ref).ok_or_else(|| {
+        format!("Unknown block reference {raw_ref} in this Channel; use its messageId or read channel history first")
+    })
+}
+
+fn known_block_body(channel_id: &str, message_id: &str) -> Option<String> {
+    locked(&BLOCK_INDEX)
+        .get(channel_id)
+        .and_then(|entry| entry.bodies.get(message_id).cloned())
+}
+
+fn is_patch_open(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == "<<<"
+        || trimmed == "<<< OLD"
+        || trimmed == "<<<<<<<"
+        || trimmed.starts_with("<<<<<<< ")
+}
+
+fn is_patch_mid(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == "===" || trimmed == "======="
+}
+
+fn is_patch_close(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == ">>>"
+        || trimmed == ">>> NEW"
+        || trimmed == ">>>>>>>"
+        || trimmed.starts_with(">>>>>>> ")
+}
+
+/// Applies one or more `<<< / === / >>>` (or `<<<<<<< / ======= / >>>>>>>`)
+/// search/replace hunks onto `current_body`. Fails closed if any hunk is
+/// malformed, missing, or ambiguous (matches more than once).
+pub(crate) fn apply_doc_patch(current_body: &str, patch_spec: &str) -> Result<String, String> {
+    enum State {
+        Seek,
+        Old(Vec<String>),
+        New(Vec<String>, Vec<String>),
+    }
+    let mut hunks: Vec<(String, String)> = Vec::new();
+    let mut state = State::Seek;
+    for raw_line in patch_spec.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        match &mut state {
+            State::Seek => {
+                if is_patch_open(line) {
+                    state = State::Old(Vec::new());
+                }
+            }
+            State::Old(old_lines) => {
+                if is_patch_mid(line) {
+                    let old = std::mem::take(old_lines);
+                    state = State::New(old, Vec::new());
+                } else {
+                    old_lines.push(line.to_string());
+                }
+            }
+            State::New(old_lines, new_lines) => {
+                if is_patch_close(line) {
+                    hunks.push((old_lines.join("\n"), new_lines.join("\n")));
+                    state = State::Seek;
+                } else {
+                    new_lines.push(line.to_string());
+                }
+            }
+        }
+    }
+    if !matches!(state, State::Seek) || hunks.is_empty() {
+        return Err(
+            "Invalid patch body: wrap each replacement in <<<\\nold text\\n===\\nnew text\\n>>>."
+                .to_string(),
+        );
+    }
+    let mut working = current_body.replace("\r\n", "\n");
+    for (idx, (old, new)) in hunks.iter().enumerate() {
+        if old.is_empty() {
+            return Err(format!("Patch hunk {} has an empty target block.", idx + 1));
+        }
+        let matches: Vec<_> = working.match_indices(old.as_str()).collect();
+        match matches.len() {
+            0 => {
+                return Err(format!(
+                    "Patch hunk {} target text not found in block; reread the block or use edit:.",
+                    idx + 1
+                ));
+            }
+            1 => {
+                let (at, _) = matches[0];
+                working.replace_range(at..at + old.len(), new);
+            }
+            n => {
+                return Err(format!(
+                    "Patch hunk {} matched {n} places in block; include more surrounding context.",
+                    idx + 1
+                ));
+            }
+        }
+    }
+    Ok(working)
+}
+
+fn resolve_control_refs(channel_id: &str, control: &MarkedControl) -> Result<MarkedControl, String> {
+    match control {
+        MarkedControl::DeleteMessage {
+            message_id,
+            channel,
+            permanent,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(channel_id);
+            Ok(MarkedControl::DeleteMessage {
+                message_id: resolve_block_ref(target_channel, message_id)?,
+                channel: channel.clone(),
+                permanent: *permanent,
+            })
+        }
+        MarkedControl::MoveMessage { message_id, target } => {
+            let resolved_id = resolve_block_ref(channel_id, message_id)?;
+            let resolved_target = match target {
+                MoveTarget::After(anchor) => {
+                    MoveTarget::After(resolve_block_ref(channel_id, anchor)?)
+                }
+                MoveTarget::Under(anchor) => {
+                    MoveTarget::Under(resolve_block_ref(channel_id, anchor)?)
+                }
+                MoveTarget::Revert => MoveTarget::Revert,
+            };
+            Ok(MarkedControl::MoveMessage {
+                message_id: resolved_id,
+                target: resolved_target,
+            })
+        }
+        MarkedControl::ReactMessage {
+            message_id,
+            emoji,
+            channel,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(channel_id);
+            Ok(MarkedControl::ReactMessage {
+                message_id: resolve_block_ref(target_channel, message_id)?,
+                emoji: emoji.clone(),
+                channel: channel.clone(),
+            })
+        }
+        other => Ok(other.clone()),
+    }
+}
+
 /// The Run's execution changed. `reference`: the Channel it answers, and its id.
 pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
     if let Some((channel_id, execution_id)) = reference.as_ref() {
@@ -100,11 +305,13 @@ fn final_reference(channel_id: &str) -> Option<String> {
 fn attrs_eligible_for_progress_coalesce(attrs: &SayAttrs) -> bool {
     !attrs.final_reply
         && attrs.edit.is_none()
+        && attrs.patch.is_none()
         && attrs.control.is_none()
         && attrs.reply_to.is_none()
         && attrs.channel.is_none()
         && !attrs.launch
         && !attrs.wait
+        && !attrs.explicit_append
         && attrs.after.is_none()
         && attrs.under.is_none()
         && attrs.attachments.is_empty()
@@ -113,6 +320,7 @@ fn attrs_eligible_for_progress_coalesce(attrs: &SayAttrs) -> bool {
 fn reply_eligible_for_progress_coalesce(reply: &ClosedReply, body: &str) -> bool {
     !reply.final_reply
         && reply.edit.is_none()
+        && reply.patch.is_none()
         && reply.control.is_none()
         && reply.reply.reply_to.is_none()
         && reply.channel.is_none()
@@ -384,7 +592,7 @@ pub(crate) fn ended(
                     .targets_channel(channel_id)
                     .then(|| final_reference(channel_id))
                     .flatten();
-                let final_for = (reply.final_reply && reply.edit.is_none())
+                let final_for = (reply.final_reply && reply.edit.is_none() && reply.patch.is_none())
                     .then(|| execution_id.clone())
                     .flatten();
                 enqueue(Job::Send(Box::new(Outgoing {
@@ -399,14 +607,19 @@ pub(crate) fn ended(
             ReplyEnd::Empty => notify(
                 relay,
                 channel_id,
-                "[Reply] Your ⟦say⟧ block was empty, so nothing was sent.".into(),
+                "[Reply] Your marked block was empty, so nothing was sent.".into(),
             ),
             ReplyEnd::Unclosed if tell_unclosed => notify(
                 relay,
                 channel_id,
-                "[Reply] Your turn ended inside a ⟦say⟧ block that was never closed with ⟦/say⟧, so that reply was not sent. Write it again and close it.".into(),
+                "[Reply] Your turn ended inside a marked block that was never closed with ⟦/doc⟧ (or ⟦/say⟧), so that reply was not sent. Write it again and close it.".into(),
             ),
             ReplyEnd::Unclosed => {}
+            ReplyEnd::Invalid { header, reason } => notify(
+                relay,
+                channel_id,
+                format!("[Doc] {reason} ({header})"),
+            ),
         }
     }
 }
@@ -557,6 +770,17 @@ async fn deliver(send: Outgoing) {
                 }
             }
             other => {
+                let resolved_control = match resolve_control_refs(&channel_id, other) {
+                    Ok(resolved) => resolved,
+                    Err(reason) => {
+                        notify(
+                            &relay,
+                            &channel_id,
+                            format!("[Control] Your {} action failed: {reason}.", other.label()),
+                        );
+                        return;
+                    }
+                };
                 let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
                     let author = ReplyAuthor {
                         agent_name: &agent.name,
@@ -565,9 +789,17 @@ async fn deliver(send: Outgoing) {
                     };
                     let channel_id = &channel_id;
                     let body = &reply.body;
+                    let resolved_control = &resolved_control;
                     async move {
-                        execute_marked_control(&hub_url, &token, channel_id, author, other, body)
-                            .await
+                        execute_marked_control(
+                            &hub_url,
+                            &token,
+                            channel_id,
+                            author,
+                            resolved_control,
+                            body,
+                        )
+                        .await
                     }
                 })
                 .await;
@@ -577,7 +809,7 @@ async fn deliver(send: Outgoing) {
                             message_id,
                             channel,
                             ..
-                        } = other
+                        } = &resolved_control
                         {
                             let target = channel.as_deref().unwrap_or(&channel_id);
                             let mut blocks = locked(&PROGRESS_BLOCKS);
@@ -665,18 +897,94 @@ async fn deliver(send: Outgoing) {
             }
         }
     }
-    let delivered_id = reply.edit.as_deref().unwrap_or(&reply.reply.message_id);
+    let resolved_edit_id = match reply.edit.as_deref() {
+        Some(raw) => match resolve_block_ref(target_channel, raw) {
+            Ok(id) => Some(id),
+            Err(reason) => {
+                notify(&relay, &channel_id, refusal_prompt(raw, &reason));
+                return;
+            }
+        },
+        None => None,
+    };
+    let resolved_patch = match reply.patch.as_deref() {
+        Some(raw) => {
+            let id = match resolve_block_ref(target_channel, raw) {
+                Ok(id) => id,
+                Err(reason) => {
+                    notify(&relay, &channel_id, refusal_prompt(raw, &reason));
+                    return;
+                }
+            };
+            let current = match known_block_body(target_channel, &id) {
+                Some(body) => body,
+                None => {
+                    notify(
+                        &relay,
+                        &channel_id,
+                        refusal_prompt(
+                            &id,
+                            "Current text for this block is not in local context; reread history or use edit:",
+                        ),
+                    );
+                    return;
+                }
+            };
+            match apply_doc_patch(&current, &rendered_body) {
+                Ok(patched) => Some((id, patched)),
+                Err(reason) => {
+                    notify(&relay, &channel_id, refusal_prompt(&id, &reason));
+                    return;
+                }
+            }
+        }
+        None => None,
+    };
+    let resolve_optional_target = |raw: Option<&str>| -> Result<Option<String>, String> {
+        raw.map(|value| resolve_block_ref(target_channel, value))
+            .transpose()
+    };
+    let (resolved_after, resolved_under, resolved_reply_to) = match (
+        resolve_optional_target(reply.after.as_deref()),
+        resolve_optional_target(reply.under.as_deref()),
+        resolve_optional_target(reply.reply.reply_to.as_deref()),
+    ) {
+        (Ok(after), Ok(under), Ok(reply_to)) => (after, under, reply_to),
+        (Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
+            if local_streamed {
+                crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+            }
+            notify(
+                &relay,
+                &channel_id,
+                refusal_prompt(&reply.reply.message_id, &reason),
+            );
+            return;
+        }
+    };
+    let effective_edit_id = resolved_patch
+        .as_ref()
+        .map(|(id, _)| id.as_str())
+        .or(resolved_edit_id.as_deref());
+    let effective_body = resolved_patch
+        .as_ref()
+        .map(|(_, body)| body.as_str())
+        .unwrap_or(&rendered_body);
+    let delivered_id = effective_edit_id.unwrap_or(&reply.reply.message_id);
     let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
     let sent = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
-        let edit_id = reply.edit.as_deref();
-        let rendered_body = &rendered_body;
+        let edit_id = effective_edit_id;
+        let effective_body = effective_body;
         let attachment_paths = &attachment_paths;
         let reply = &reply;
         let agent = &agent;
         let final_for = final_for.as_deref();
+        let resolved_reply_to = resolved_reply_to.as_deref();
+        let resolved_after = resolved_after.as_deref();
+        let resolved_under = resolved_under.as_deref();
         async move {
             if let Some(edit_id) = edit_id {
-                edit_marked_reply(&hub_url, &token, target_channel, edit_id, rendered_body)
+                edit_marked_reply(&hub_url, &token, target_channel, edit_id, effective_body)
                     .await
                     .map(|()| None)
             } else {
@@ -691,10 +999,10 @@ async fn deliver(send: Outgoing) {
                     },
                     MarkedReply {
                         message_id: &reply.reply.message_id,
-                        body: rendered_body,
-                        reply_to: reply.reply.reply_to.as_deref(),
-                        after: reply.after.as_deref(),
-                        under: reply.under.as_deref(),
+                        body: effective_body,
+                        reply_to: resolved_reply_to,
+                        after: resolved_after,
+                        under: resolved_under,
                         final_for,
                         launch: reply.launch,
                         wait: reply.wait,
@@ -708,11 +1016,12 @@ async fn deliver(send: Outgoing) {
     .await;
     match sent {
         Ok(notice) => {
-            if let Some(edit_id) = reply.edit.as_deref() {
+            remember_channel_block(target_channel, delivered_id, None, Some(effective_body));
+            if let Some(edit_id) = effective_edit_id {
                 if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(target_channel)
                     && block.message_id == edit_id
                 {
-                    block.body = rendered_body;
+                    block.body = effective_body.to_string();
                 }
             } else if let Some(exec_id) = coalesce_exec_id {
                 locked(&PROGRESS_BLOCKS).insert(
@@ -720,7 +1029,7 @@ async fn deliver(send: Outgoing) {
                     ProgressBlock {
                         execution_id: exec_id.to_string(),
                         message_id: reply.reply.message_id.clone(),
-                        body: rendered_body,
+                        body: effective_body.to_string(),
                     },
                 );
             } else if reply.final_reply
@@ -734,7 +1043,7 @@ async fn deliver(send: Outgoing) {
                     blocks.remove(&channel_id);
                 }
             }
-            self::sent(&channel_id, delivered_id, &reply.body);
+            self::sent(&channel_id, delivered_id, effective_body);
             if let Some(notice) = notice {
                 notify(&relay, &channel_id, format!("[Reply] {notice}"));
             }
@@ -1268,5 +1577,32 @@ mod tests {
             "recovery notice must fire at most once per execution reference"
         );
         set_final_reference(None);
+    }
+
+    #[test]
+    fn block_index_resolves_short_seq_and_apply_doc_patch_replaces_uniquely() {
+        let channel = "chan-patch-test";
+        remember_channel_block(channel, "msg-uuid-109", Some(109), Some("## Plan\n- step 1: pending\n- step 2: pending"));
+        assert_eq!(
+            resolve_known_block_id(channel, "#109").as_deref(),
+            Some("msg-uuid-109")
+        );
+        assert_eq!(resolve_known_block_id(channel, "#999"), None);
+        assert_eq!(
+            resolve_known_block_id(channel, "msg-uuid-109").as_deref(),
+            Some("msg-uuid-109")
+        );
+
+        let patched = apply_doc_patch(
+            known_block_body(channel, "msg-uuid-109").unwrap().as_str(),
+            "<<<\n- step 1: pending\n===\n- step 1: done\n>>>",
+        )
+        .expect("unique patch succeeds");
+        assert_eq!(patched, "## Plan\n- step 1: done\n- step 2: pending");
+
+        // Missing or ambiguous hunks fail closed.
+        assert!(apply_doc_patch(&patched, "<<<\nmissing\n===\nx\n>>>").is_err());
+        assert!(apply_doc_patch("dup\ndup", "<<<\ndup\n===\none\n>>>").is_err());
+        assert!(apply_doc_patch(&patched, "not a patch").is_err());
     }
 }
