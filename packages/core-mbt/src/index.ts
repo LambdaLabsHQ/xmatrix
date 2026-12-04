@@ -1267,3 +1267,140 @@ export function pageGitHubFileReadGate(i: {
   const code = mbt.page_github_file_read_gate(i.hasValidRef, i.isReferenced, i.hasConfiguredConnection);
   return PAGE_GITHUB_FILE_READ_GATES[code] ?? "deny_invalid_ref";
 }
+
+// --- Formally verified O(n) single-pass text scanners (Z3-proved termination & bounds) ---
+
+function toUtf16Codes(text: string): number[] {
+  const codes: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    codes.push(text.charCodeAt(i));
+  }
+  return codes;
+}
+
+export type MarkdownFenceKind = "none" | "backtick" | "tilde";
+
+const FENCE_KINDS = ["none", "backtick", "tilde"] as const;
+
+export function markdownParseFenceLine(line: string): {
+  readonly kind: MarkdownFenceKind;
+  readonly kindCode: number;
+  readonly markerLen: number;
+  readonly info: string;
+  readonly isCloseOnly: boolean;
+} {
+  const raw = mbt.markdown_parse_fence_line(toUtf16Codes(line)) as {
+    kind: number;
+    marker_len: number;
+    info_start: number;
+    info_end: number;
+    is_close_only: boolean;
+  };
+  return {
+    kind: FENCE_KINDS[raw.kind] ?? "none",
+    kindCode: raw.kind,
+    markerLen: raw.marker_len,
+    info: raw.kind > 0 && raw.info_start < raw.info_end ? line.slice(raw.info_start, raw.info_end) : "",
+    isCloseOnly: raw.is_close_only,
+  };
+}
+
+export function collaboratorFenceStep(i: {
+  readonly openKindCode: number;
+  readonly openLen: number;
+  readonly activeStart: number;
+  readonly lineIndex: number;
+  readonly lineKindCode: number;
+  readonly lineMarkerLen: number;
+  readonly lineIsCloseOnly: boolean;
+  readonly lineIsCollabInfo: boolean;
+}): {
+  readonly nextOpenKindCode: number;
+  readonly nextOpenLen: number;
+  readonly nextActiveStart: number;
+  readonly emittedSpan: boolean;
+  readonly spanStart: number;
+  readonly spanEnd: number;
+} {
+  const raw = mbt.collaborator_fence_step(
+    int(i.openKindCode),
+    nat(i.openLen),
+    int(i.activeStart),
+    nat(i.lineIndex),
+    int(i.lineKindCode),
+    nat(i.lineMarkerLen),
+    i.lineIsCloseOnly,
+    i.lineIsCollabInfo,
+  ) as {
+    next_open_kind: number;
+    next_open_len: number;
+    next_active_start: number;
+    emitted_span: boolean;
+    span_start: number;
+    span_end: number;
+  };
+  return {
+    nextOpenKindCode: raw.next_open_kind,
+    nextOpenLen: raw.next_open_len,
+    nextActiveStart: raw.next_active_start,
+    emittedSpan: raw.emitted_span,
+    spanStart: raw.span_start,
+    spanEnd: raw.span_end,
+  };
+}
+
+function trimHorizontalWhitespace(text: string, side: "start" | "end"): string {
+  if (!text) return text;
+  const bounds = mbt.trim_horizontal_ws_bounds(toUtf16Codes(text)) as {
+    span_start: number;
+    span_end: number;
+  };
+  if (side === "start") {
+    return bounds.span_start === 0 ? text : text.slice(bounds.span_start);
+  }
+  return bounds.span_end === text.length ? text : text.slice(0, bounds.span_end);
+}
+
+export const trimHorizontalWhitespaceStart = (text: string): string => trimHorizontalWhitespace(text, "start");
+export const trimHorizontalWhitespaceEnd = (text: string): string => trimHorizontalWhitespace(text, "end");
+
+export function nornStripTrailingRecommended(text: string): {
+  readonly matched: boolean;
+  readonly text: string;
+} {
+  if (!text) return { matched: false, text };
+  const res = mbt.norn_strip_trailing_recommended_end(toUtf16Codes(text)) as {
+    matched: boolean;
+    trimmed_end: number;
+  };
+  return res.matched
+    ? { matched: true, text: text.slice(0, res.trimmed_end) }
+    : { matched: false, text };
+}
+
+export function nornSplitAnswerTokens(
+  text: string,
+  options: { readonly allowNewline: boolean; readonly allowIdeographicComma: boolean },
+): string[] {
+  if (!text) return [];
+  const codes = toUtf16Codes(text);
+  const tokens: string[] = [];
+  let cursor = 0;
+  while (cursor < codes.length) {
+    const step = mbt.norn_split_next_token(
+      codes,
+      cursor,
+      options.allowNewline,
+      options.allowIdeographicComma,
+    ) as {
+      found: boolean;
+      token_start: number;
+      token_end: number;
+      next_index: number;
+    };
+    if (!step.found) break;
+    tokens.push(text.slice(step.token_start, step.token_end));
+    cursor = step.next_index;
+  }
+  return tokens;
+}
