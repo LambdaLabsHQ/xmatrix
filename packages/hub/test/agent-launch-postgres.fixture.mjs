@@ -109,19 +109,32 @@ async function createTestWorkerDatabase() {
 export async function startPgHubWorker({ vars = {} } = {}) {
   const database = await createTestWorkerDatabase();
   const url = database.url;
-  const directory = mkdtempSync(join(tmpdir(), "xmatrix-hub-pg-fixture-"));
-  const configPath = join(directory, "wrangler.toml");
-  const decisionModel = resolve(hubDir, "test/fixtures/local-routing-decision.mjs");
-  writeFileSync(
-    configPath,
-    `${readFileSync(join(hubDir, "wrangler.test.toml"), "utf8")}\n[alias]\n` +
-      `"@xmatrix/decision-model" = ${JSON.stringify(decisionModel)}\n`,
-  );
+  const prebundledEntry = process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY;
+  const prebundledConfig = process.env.XMATRIX_HUB_PREBUNDLED_PG_CONFIG;
+  let configPath;
+  let entrypoint;
+  let bundle;
+  if (prebundledEntry && prebundledConfig) {
+    configPath = prebundledConfig;
+    entrypoint = prebundledEntry;
+    bundle = false;
+  } else {
+    const directory = mkdtempSync(join(tmpdir(), "xmatrix-hub-pg-fixture-"));
+    configPath = join(directory, "wrangler.toml");
+    const decisionModel = resolve(hubDir, "test/fixtures/local-routing-decision.mjs");
+    writeFileSync(
+      configPath,
+      `${readFileSync(join(hubDir, "wrangler.test.toml"), "utf8")}\n[alias]\n` +
+        `"@xmatrix/decision-model" = ${JSON.stringify(decisionModel)}\n`,
+    );
+    entrypoint = resolve(hubDir, "src/index-scoped-authority-test.ts");
+  }
   let worker;
   try {
     worker = await startHubWorker({
       config: configPath,
-      entrypoint: resolve(hubDir, "src/index-scoped-authority-test.ts"),
+      entrypoint,
+      ...(bundle !== undefined ? { bundle } : {}),
       vars: {
         AUTH_AUTHORITY: "postgres",
         SCOPED_CONTROL_FACT_MATERIALIZATION: "suppressed",
