@@ -8,11 +8,35 @@ import { syncHumanProfile } from "./human-profile-sync";
 
 export * from "./index";
 
+let mockAuthOverride: { token: string; id: string; email: string; name: string } | null = null;
+
 export default {
   async fetch(request: Request, env: Env, executionCtx: ExecutionContext): Promise<Response> {
     const redirect = redirectInsecureRequest(request);
     if (redirect) return redirect;
     const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/__test/mock-auth-identity") {
+      const value = await request.json() as {
+        token?: unknown;
+        id?: unknown;
+        email?: unknown;
+        name?: unknown;
+      } | null;
+      if (!value) {
+        mockAuthOverride = null;
+        return Response.json({ cleared: true });
+      }
+      if (
+        typeof value.token !== "string" || !value.token
+        || typeof value.id !== "string" || !value.id
+        || typeof value.email !== "string" || !value.email
+        || typeof value.name !== "string" || !value.name
+      ) {
+        return Response.json({ code: "invalid_test_mock_auth" }, { status: 400 });
+      }
+      mockAuthOverride = { token: value.token, id: value.id, email: value.email, name: value.name };
+      return Response.json({ ok: true });
+    }
     if (request.method === "POST" && url.pathname === "/__test/postgres-channel-coordinator-rpc") {
       const input = await request.json() as {
         channelId: string;
@@ -64,7 +88,19 @@ export default {
         });
       }
     }
-    return production.fetch(request, env, executionCtx);
+    const effectiveEnv = mockAuthOverride
+      ? new Proxy(env, {
+          get(target, prop) {
+            if (prop === "XMATRIX_MOCK_AUTH_TOKEN") return mockAuthOverride!.token;
+            if (prop === "XMATRIX_MOCK_AUTH_USER_ID") return mockAuthOverride!.id;
+            if (prop === "XMATRIX_MOCK_AUTH_EMAIL") return mockAuthOverride!.email;
+            if (prop === "XMATRIX_MOCK_AUTH_NAME") return mockAuthOverride!.name;
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        })
+      : env;
+    return production.fetch(request, effectiveEnv, executionCtx);
   },
   queue: production.queue,
 } satisfies ExportedHandler<Env>;

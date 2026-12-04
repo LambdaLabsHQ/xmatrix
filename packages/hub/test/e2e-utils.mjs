@@ -99,6 +99,11 @@ after(async () => {
   throw new Error(`Hub e2e resource leak detected:\n${details.join("\n")}`);
 });
 
+/** Register a process-wide worker stop callback so it always runs before the leak audit. */
+export function registerFileScopedWorkerStop(stop) {
+  fileScopedWorkerStops.add(stop);
+}
+
 /**
  * File-scoped shared worker for multi-test e2e files that use identical
  * startHubWorker options and do not require empty storage between cases.
@@ -197,6 +202,11 @@ export async function startHubWorker(options = {}) {
 }
 
 const mockUsersByWorker = new WeakMap();
+
+/** Register mock token->userId mappings for a borrowed/proxied worker handle. */
+export function registerWorkerMockUsers(worker, users) {
+  mockUsersByWorker.set(worker, users);
+}
 
 /** The user each mock token signs in as, read from the worker's vars as the Hub reads them (src/auth.ts). */
 function mockUserIds(vars) {
