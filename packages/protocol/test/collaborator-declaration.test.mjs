@@ -3,12 +3,14 @@ import { test } from "node:test";
 import {
   collaboratorFactsFromPresence,
   describeCollaboratorAction,
+  diffBirthplaceSummonDelta,
   diffCollaboratorDeclarations,
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
   formatCollaboratorDeclaration,
   HUB_ROUTES,
   parseCollaboratorDeclaration,
+  rewriteBirthplaceSummonExpression,
   WEB_PROXY_ROUTES,
 } from "../dist/index.js";
 
@@ -244,4 +246,201 @@ test("extractCollaboratorDeclarationBlocks and diffInlineCollaboratorBlocks impl
     { agent: "claude", ordinal: 9, instanceId: "ch:9", machine: "srv", model: "sonnet" },
   ]);
   assert.deepEqual(noDoubleSpawn, { actions: [], errors: [] });
+});
+
+test("rewriteBirthplaceSummonExpression mutates prose summons and inline fences in place at birthplace", () => {
+  // 1) Bare prose summon -> appends effort/model right at birthplace without touching surrounding text.
+  const bare = "请 @antigravity 帮我看看这个 PR";
+  assert.equal(
+    rewriteBirthplaceSummonExpression(bare, {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "update", effort: "xhigh" },
+    }),
+    "请 @antigravity effort:xhigh 帮我看看这个 PR",
+  );
+
+  // 2) Existing conditions -> replaces existing condition span in place and appends new ones.
+  const existing = "@antigravity model:gemini-3-pro effort:high 帮我查一下";
+  assert.equal(
+    rewriteBirthplaceSummonExpression(existing, {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "update", effort: "xhigh", machine: "Mac Studio" },
+    }),
+    '@antigravity model:gemini-3-pro effort:xhigh machine:"Mac Studio" 帮我查一下',
+  );
+
+  // 3) Condition-first summon (@machine:Laptop) preserves leading '@' when updating machine.
+  assert.equal(
+    rewriteBirthplaceSummonExpression("@machine:Laptop effort:low 检查构建", {
+      selectionIndex: 0,
+      agentName: "codex",
+      mode: { kind: "update", machine: "srv-box", effort: "high" },
+    }),
+    "@machine:srv-box effort:high 检查构建",
+  );
+
+  // 4) Multiple summons in one birthplace block: selectionIndex targets only the matching instance.
+  const multi = "@antigravity effort:low 和 @codex effort:medium 一起看";
+  assert.equal(
+    rewriteBirthplaceSummonExpression(multi, {
+      selectionIndex: 1,
+      agentName: "codex",
+      mode: { kind: "update", effort: "high", model: "gpt-5.4" },
+    }),
+    "@antigravity effort:low 和 @codex effort:high model:gpt-5.4 一起看",
+  );
+
+  // 5) Idempotent no-op returns null.
+  assert.equal(
+    rewriteBirthplaceSummonExpression("@antigravity effort:high", {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "update", effort: "high" },
+    }),
+    null,
+  );
+
+  // 6) Removing a summon with surrounding prose strips only the summon; standalone summon becomes non-operational code-strikethrough.
+  assert.equal(
+    rewriteBirthplaceSummonExpression("先看文档 @antigravity effort:high 再总结", {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "remove" },
+    }),
+    "先看文档 再总结",
+  );
+  assert.equal(
+    rewriteBirthplaceSummonExpression("@antigravity effort:high", {
+      selectionIndex: 0,
+      agentName: "antigravity",
+      mode: { kind: "remove" },
+    }),
+    "`~~@antigravity effort:high~~`",
+  );
+
+  // 7) Inline collaborators fence updates or removes the matching ordinal line in place.
+  const fenced = [
+    "团队分工：",
+    "```collaborators",
+    "@antigravity:6  machine:Mac  model:opus  effort:high",
+    "@codex:7  machine:srv  model:gpt-5.4",
+    "```",
+  ].join("\n");
+  assert.equal(
+    rewriteBirthplaceSummonExpression(fenced, {
+      agentName: "antigravity",
+      ordinal: 6,
+      mode: { kind: "update", effort: "xhigh", model: "sonnet" },
+    }),
+    [
+      "团队分工：",
+      "```collaborators",
+      "@antigravity:6  machine:Mac  model:sonnet  effort:xhigh",
+      "@codex:7  machine:srv  model:gpt-5.4",
+      "```",
+    ].join("\n"),
+  );
+  assert.equal(
+    rewriteBirthplaceSummonExpression(fenced, {
+      agentName: "codex",
+      ordinal: 7,
+      mode: { kind: "remove" },
+    }),
+    [
+      "团队分工：",
+      "```collaborators",
+      "@antigravity:6  machine:Mac  model:opus  effort:high",
+      "```",
+    ].join("\n"),
+  );
+});
+
+test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace summons without double-launching", () => {
+  const born = [
+    {
+      instanceId: "ch:6",
+      selectionIndex: 0,
+      agent: "antigravity",
+      ordinal: 6,
+      machine: "srv-a",
+      model: "gemini-3-pro",
+      effort: "high",
+    },
+  ];
+
+  // 1) Editing surrounding prose only -> zero actions, zero modified summons.
+  assert.deepEqual(
+    diffBirthplaceSummonDelta(
+      "@antigravity effort:high 帮我看 bug",
+      "@antigravity effort:high 帮我看紧急 bug",
+      born,
+    ),
+    { actions: [], modifiedSummonTexts: [] },
+  );
+
+  // 2) Editing effort/model in place -> reconfigure + marks summon text as modified in place.
+  assert.deepEqual(
+    diffBirthplaceSummonDelta(
+      "@antigravity effort:high 帮我看 bug",
+      "@antigravity effort:xhigh model:claude-opus-4-6 帮我看 bug",
+      born,
+    ),
+    {
+      actions: [
+        {
+          kind: "reconfigure",
+          target: "antigravity:6",
+          ordinal: 6,
+          instanceId: "ch:6",
+          model: "claude-opus-4-6",
+          effort: "xhigh",
+        },
+      ],
+      modifiedSummonTexts: ["@antigravity effort:xhigh model:claude-opus-4-6"],
+    },
+  );
+
+  // 3) Changing harness or machine -> handoff.
+  assert.deepEqual(
+    diffBirthplaceSummonDelta(
+      "@antigravity machine:srv-a effort:high",
+      "@codex machine:srv-b effort:high",
+      born,
+    ),
+    {
+      actions: [
+        {
+          kind: "handoff",
+          target: "antigravity:6",
+          ordinal: 6,
+          instanceId: "ch:6",
+          to: {
+            agent: "codex",
+            ordinal: 6,
+            machine: "srv-b",
+            model: "gemini-3-pro",
+            effort: "high",
+          },
+        },
+      ],
+      modifiedSummonTexts: ["@codex machine:srv-b effort:high"],
+    },
+  );
+
+  // 4) Deleting the summon -> stop.
+  assert.deepEqual(
+    diffBirthplaceSummonDelta(
+      "@antigravity effort:high 帮我看 bug",
+      "我自己看 bug",
+      born,
+    ),
+    {
+      actions: [
+        { kind: "stop", target: "antigravity:6", ordinal: 6, instanceId: "ch:6" },
+      ],
+      modifiedSummonTexts: [],
+    },
+  );
 });
