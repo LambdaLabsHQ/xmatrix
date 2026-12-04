@@ -186,9 +186,13 @@ pub fn page_diff_should_bridge_kept(Int32, Int32, Int32) -> Bool
 
 pub fn page_diff_word_share_meets_half(Int32, Int32) -> Bool
 
+pub fn page_github_file_read_gate(Bool, Bool, Bool) -> Int32
+
 pub fn page_pos_midpoint(Int32, Int32) -> Int32
 
 pub fn page_publish_gate_status(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn page_section_edit_gate(Bool, Bool, Bool) -> Int32
 
 pub fn personal_space_create_decision(Bool, Int32) -> Int32
 

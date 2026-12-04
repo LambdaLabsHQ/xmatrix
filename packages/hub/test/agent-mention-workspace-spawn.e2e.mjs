@@ -1,5 +1,4 @@
-import { stopAgentWorker } from "./support/agent-worker.mjs";
-import { startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import {
   assert,
   connectAgent,
@@ -19,19 +18,67 @@ import {
   acceptSpaceInvite, channelSpaceId, connectDaemon, createClosedChannel, createSpace, createWorkspace, inviteToSpace,
   isSpawnOf, registerTestAgent, startPgHubWorker, testMachine,
   homeSpaceId,
-  testPostgresUrl,
 } from "./agent-launch-postgres.fixture.mjs";
 
+const BARE_TOKEN = `agent-summon-bare-token-${randomUUID()}`;
+const SUMMON_TOKEN = `agent-summon-token-${randomUUID()}`;
+const SUMMON_USER_ID = `agent-summon-e2e-${randomUUID()}`;
+const OWNER_TOKEN = `owner-token-${randomUUID()}`;
+const MEMBER_TOKEN = `member-token-${randomUUID()}`;
+const OUTSIDER_TOKEN = `outsider-token-${randomUUID()}`;
+const OWNER_USER_ID = `workspace-owner-${randomUUID()}`;
+const MEMBER_USER_ID = `workspace-member-${randomUUID()}`;
+const PREFLIGHT_TOKEN = `preflight-token-${randomUUID()}`;
+
+const sharedWorkspaceSpawnWorker = createFileScopedHubWorker({}, () =>
+  startPgHubWorker({
+    vars: {
+      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
+      XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
+        [BARE_TOKEN]: {
+          id: `agent-summon-bare-${randomUUID()}`,
+          email: "agent-summon-bare@example.com",
+          name: "Agent Summon Bare E2E",
+        },
+        [SUMMON_TOKEN]: {
+          id: SUMMON_USER_ID,
+          email: "agent-summon-e2e@example.com",
+          name: "Agent Summon E2E",
+        },
+        [OWNER_TOKEN]: {
+          id: OWNER_USER_ID,
+          email: `${OWNER_USER_ID}@example.com`,
+          name: "Workspace Owner",
+        },
+        [MEMBER_TOKEN]: {
+          id: MEMBER_USER_ID,
+          email: `${MEMBER_USER_ID}@example.com`,
+          name: "Workspace Member",
+        },
+        [OUTSIDER_TOKEN]: {
+          id: `workspace-outsider-${randomUUID()}`,
+          email: "workspace-outsider@example.com",
+          name: "Workspace Outsider",
+        },
+        [PREFLIGHT_TOKEN]: {
+          id: `preflight-${randomUUID()}`,
+          email: "preflight@example.test",
+          name: "Preflight E2E",
+        },
+      }),
+    },
+  }));
+
 test("bare @agent:new is rejected with a system notice and does not spawn", async () => {
-  const userId = `agent-summon-bare-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "agent-summon-bare@example.com", name: "Agent Summon Bare E2E" });
+  const worker = await sharedWorkspaceSpawnWorker.get();
   let daemon;
   try {
-    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
+    const token = BARE_TOKEN;
+    const auth = { Authorization: `Bearer ${token}` };
     const { hostId, machineId } = testMachine("agent-summon-bare");
-    const channelId = (await createClosedChannel(worker, `agent-summon-bare-${randomUUID()}`)).id;
-    daemon = await connectDaemon(worker, { machineId, hostId });
-    const registration = await registerTestAgent(worker, { token: MOCK_TOKEN,
+    const channelId = (await createClosedChannel(worker, `agent-summon-bare-${randomUUID()}`, token)).id;
+    daemon = await connectDaemon(worker, { machineId, hostId }, token);
+    const registration = await registerTestAgent(worker, { token,
       spaceId: await channelSpaceId(channelId), machineId, displayName: "codex-bare-route" });
 
     let sawSpawn = false;
@@ -60,7 +107,7 @@ test("bare @agent:new is rejected with a system notice and does not spawn", asyn
 
     const notice = await waitForChannelHistoryMessage(
       worker,
-      MOCK_TOKEN,
+      token,
       channelId,
       (message) =>
         typeof message.body === "string"
@@ -88,30 +135,30 @@ test("bare @agent:new is rejected with a system notice and does not spawn", asyn
     assert.equal(agentSpawnMessages.length, 0, "bare :new must not produce agent channel messages");
   } finally {
     if (daemon) daemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("tagged Auto workspace launch completes daemon spawn, mock Agent registration, join, and reply", async () => {
-  const userId = `agent-summon-e2e-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "agent-summon-e2e@example.com", name: "Agent Summon E2E" });
+  const userId = SUMMON_USER_ID;
+  const token = SUMMON_TOKEN;
+  const worker = await sharedWorkspaceSpawnWorker.get();
   let daemon;
   let agent;
   try {
-    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
+    const auth = { Authorization: `Bearer ${token}` };
     const { hostId, machineId } = testMachine("agent-summon");
     const canonicalCwd = `/tmp/xmatrix agent summon ${randomUUID()}`;
-    const channelId = (await createClosedChannel(worker, `agent-summon-${randomUUID()}`)).id;
-    daemon = await connectDaemon(worker, { machineId, hostId });
-    const workspace = await createWorkspace(worker, { machineId, hostId, canonicalCwd, displayName: "agent-summon-workspace" });
-    const registration = await registerTestAgent(worker, { token: MOCK_TOKEN,
+    const channelId = (await createClosedChannel(worker, `agent-summon-${randomUUID()}`, token)).id;
+    daemon = await connectDaemon(worker, { machineId, hostId }, token);
+    const workspace = await createWorkspace(worker, { machineId, hostId, canonicalCwd, displayName: "agent-summon-workspace" }, token);
+    const registration = await registerTestAgent(worker, { token,
       spaceId: await channelSpaceId(channelId), machineId, displayName: "codex-current-route", canonicalCwd });
     const spawn = daemon.inbox.waitFor(
       (message) => message.channelId === channelId && isSpawnOf(message, registration),
       "Authority-owned machine spawn",
     );
     // No pwd: the registered directory and a private one are both offered, so Jev is asked where the work runs.
-    await postChannelMessage(worker, MOCK_TOKEN, channelId, `@auto harness:codex machine:${machineId} investigate the failure`);
+    await postChannelMessage(worker, token, channelId, `@auto harness:codex machine:${machineId} investigate the failure`);
     const command = await spawn;
     assert.equal(command.agentName, "codex-current-route");
     assert.equal(command.workspace.machineId, machineId);
@@ -136,7 +183,7 @@ test("tagged Auto workspace launch completes daemon spawn, mock Agent registrati
     // spawn without it starts a turn whose missing reply nothing can report.
     assert.deepEqual([command.context?.initialMessageSource?.channelId, command.context?.initialMessageSource?.messageId],
       [channelId, summoningMessage.messageId]);
-    const evidenceDatabase = new Client({ connectionString: testPostgresUrl() });
+    const evidenceDatabase = new Client({ connectionString: worker.postgresUrl });
     await evidenceDatabase.connect();
     try {
       const stored = await evidenceDatabase.query(`SELECT r.ref_id,r.root_set_id,o.storage_key
@@ -160,7 +207,7 @@ test("tagged Auto workspace launch completes daemon spawn, mock Agent registrati
       assert.equal((await agentDownload.json()).sourceMessageId, summoningMessage.messageId);
       const target = (await json(await worker.fetch("/api/channels", {
         method: "POST", headers: { ...auth, "content-type": "application/json" },
-        body: JSON.stringify({ spaceId: await homeSpaceId(worker), mode: "open", name: `collaboration-${randomUUID()}`, access: [] }),
+        body: JSON.stringify({ spaceId: await homeSpaceId(worker, token), mode: "open", name: `collaboration-${randomUUID()}`, access: [] }),
       }))).channel;
       assert.equal((await worker.fetch(`/api/channels/${target.id}/join`, {
         method: "POST", headers: { ...agentAuth, "content-type": "application/json" }, body: "{}",
@@ -222,7 +269,7 @@ test("tagged Auto workspace launch completes daemon spawn, mock Agent registrati
         SELECT (jsonb_populate_record(NULL::data.content_refs, to_jsonb(r) ||
           jsonb_build_object('ref_id','retained-current-decision','owner_id','other-source-message','created_at',now()))).*
         FROM data.content_refs r WHERE r.ref_id=$1`, [listing.records[0].refId]);
-      const maintenance = createAuthorityDatabase({ connectionString: testPostgresUrl(), shardId: "shard-0" }).openSession();
+      const maintenance = createAuthorityDatabase({ connectionString: worker.postgresUrl, shardId: "shard-0" }).openSession();
       try {
         const content = new PostgresContentRepository(maintenance, "shard-0");
         const spaceId = (await evidenceDatabase.query('SELECT space_id FROM data.channels WHERE channel_id=$1', [channelId])).rows[0].space_id;
@@ -253,7 +300,7 @@ test("tagged Auto workspace launch completes daemon spawn, mock Agent registrati
           [spaceId,uploadScope,target.content_hash,target.storage_key]);
         assert.equal(await claim(), null, 'even an expired intent needs retirement before bytes can be collected');
         await evidenceDatabase.query("DELETE FROM data.blob_upload_intents WHERE intent_id='gc-inflight'");
-        const otherSession = createAuthorityDatabase({ connectionString: testPostgresUrl(), shardId: 'shard-0' }).openSession();
+        const otherSession = createAuthorityDatabase({ connectionString: worker.postgresUrl, shardId: 'shard-0' }).openSession();
         let lease;
         try {
           const claims = await Promise.all([claim(), new PostgresContentRepository(otherSession, 'shard-0')
@@ -306,38 +353,17 @@ test("tagged Auto workspace launch completes daemon spawn, mock Agent registrati
 
     } finally { await evidenceDatabase.end(); }
   } finally {
-    await stopAgentWorker(worker, agent, daemon);
+    agent?.ws.close();
+    daemon?.ws.close();
   }
 });
 
 test("Space members and their Agent Runs can discover and launch each other's Agents", async () => {
-  const ownerToken = `owner-token-${randomUUID()}`;
-  const memberToken = `member-token-${randomUUID()}`;
-  const outsiderToken = `outsider-token-${randomUUID()}`;
-  const ownerUserId = `workspace-owner-${randomUUID()}`;
-  const memberUserId = `workspace-member-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
-        [ownerToken]: {
-          id: ownerUserId,
-          email: `${ownerUserId}@example.com`,
-          name: "Workspace Owner",
-        },
-        [memberToken]: {
-          id: memberUserId,
-          email: `${memberUserId}@example.com`,
-          name: "Workspace Member",
-        },
-        [outsiderToken]: {
-          id: `workspace-outsider-${randomUUID()}`,
-          email: "workspace-outsider@example.com",
-          name: "Workspace Outsider",
-        },
-      }),
-    },
-  });
+  const ownerToken = OWNER_TOKEN;
+  const memberToken = MEMBER_TOKEN;
+  const outsiderToken = OUTSIDER_TOKEN;
+  const ownerUserId = OWNER_USER_ID;
+  const worker = await sharedWorkspaceSpawnWorker.get();
   let daemon;
   let memberDaemon;
   let sourceAgent;
@@ -497,34 +523,32 @@ test("Space members and their Agent Runs can discover and launch each other's Ag
     if (sourceAgent) sourceAgent.ws.close();
     if (memberDaemon) memberDaemon.ws.close();
     if (daemon) daemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("tagged rejection is persisted and queryable through the real Hub without a Run", async () => {
-  const worker = await startMockUserHubWorker({ id: `preflight-${randomUUID()}`, email: 'preflight@example.test', name: 'Preflight E2E' });
-  try {
-    const headers = { Authorization: `Bearer ${MOCK_TOKEN}`, 'content-type': 'application/json' };
-    const channel = await json(await worker.fetch('/api/channels', { method: 'POST', headers,
-      body: JSON.stringify({ spaceId: await homeSpaceId(worker), mode: 'closed', name: `preflight-${randomUUID()}`, access: [] }) }));
-    const channelId = channel.channel.id;
-    const body = '@auto machine:nonexistent-observability-test';
-    await json(await worker.fetch(`/api/channels/${channelId}/messages`, {
-      method: 'POST', headers, body: JSON.stringify({ launch: true, body }) }));
-    const history = await json(await worker.fetch(`/api/channels/${channelId}/history?limit=20`, { headers }));
-    const sourceMessageId = history.messages.find(message => message.body === body)?.messageId;
-    assert.equal(typeof sourceMessageId, 'string');
-    // The refusal is recorded against the mention, where the message shows it.
-    let result;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      result = await json(await worker.fetch(`/api/channels/${channelId}/agent-launches/query`, {
-        method: 'POST', headers, body: JSON.stringify({ sourceMessageIds: [sourceMessageId], pageSize: 20 }) }));
-      if (result.rejections?.length) break;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    assert.deepEqual(result.launches, []);
-    assert.equal(result.rejections.length, 1);
-    assert.equal(result.rejections[0].sourceMention, body);
-    assert.equal(result.rejections[0].code, 'registration_not_found');
-  } finally { await worker.stop(); }
+  const worker = await sharedWorkspaceSpawnWorker.get();
+  const token = PREFLIGHT_TOKEN;
+  const headers = { Authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const channel = await json(await worker.fetch('/api/channels', { method: 'POST', headers,
+    body: JSON.stringify({ spaceId: await homeSpaceId(worker, token), mode: 'closed', name: `preflight-${randomUUID()}`, access: [] }) }));
+  const channelId = channel.channel.id;
+  const body = '@auto machine:nonexistent-observability-test';
+  await json(await worker.fetch(`/api/channels/${channelId}/messages`, {
+    method: 'POST', headers, body: JSON.stringify({ launch: true, body }) }));
+  const history = await json(await worker.fetch(`/api/channels/${channelId}/history?limit=20`, { headers }));
+  const sourceMessageId = history.messages.find(message => message.body === body)?.messageId;
+  assert.equal(typeof sourceMessageId, 'string');
+  // The refusal is recorded against the mention, where the message shows it.
+  let result;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    result = await json(await worker.fetch(`/api/channels/${channelId}/agent-launches/query`, {
+      method: 'POST', headers, body: JSON.stringify({ sourceMessageIds: [sourceMessageId], pageSize: 20 }) }));
+    if (result.rejections?.length) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.deepEqual(result.launches, []);
+  assert.equal(result.rejections.length, 1);
+  assert.equal(result.rejections[0].sourceMention, body);
+  assert.equal(result.rejections[0].code, 'registration_not_found');
 });

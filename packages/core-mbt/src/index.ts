@@ -1230,3 +1230,29 @@ export function pagePublishGateStatus(i: {
 export function workspaceLaunchTargetAllowed(isXmatrixOwnedDir: boolean): boolean {
   return mbt.workspace_launch_target_allowed(isXmatrixOwnedDir);
 }
+
+const PAGE_SECTION_EDIT_GATES = ["allow", "deny_heading_required", "deny_section_not_found"] as const;
+const PAGE_GITHUB_FILE_READ_GATES = [
+  "allow",
+  "deny_invalid_ref",
+  "deny_not_referenced",
+  "deny_connection_required",
+] as const;
+
+export function pageSectionEditGate(i: {
+  readonly hasSectionId: boolean;
+  readonly hasHeadingLine: boolean;
+  readonly sectionFound: boolean;
+}): (typeof PAGE_SECTION_EDIT_GATES)[number] {
+  const code = mbt.page_section_edit_gate(i.hasSectionId, i.hasHeadingLine, i.sectionFound);
+  return PAGE_SECTION_EDIT_GATES[code] ?? "deny_section_not_found";
+}
+
+export function pageGitHubFileReadGate(i: {
+  readonly hasValidRef: boolean;
+  readonly isReferenced: boolean;
+  readonly hasConfiguredConnection: boolean;
+}): (typeof PAGE_GITHUB_FILE_READ_GATES)[number] {
+  const code = mbt.page_github_file_read_gate(i.hasValidRef, i.isReferenced, i.hasConfiguredConnection);
+  return PAGE_GITHUB_FILE_READ_GATES[code] ?? "deny_invalid_ref";
+}
