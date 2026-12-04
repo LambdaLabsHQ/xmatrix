@@ -10,6 +10,8 @@ import {
   liveMediaShouldClearEditorBuffer,
 } from "@xmatrix/core-mbt";
 import {
+  hasIncompleteAgentDeclaration,
+  shouldBufferCollaborationDeclarationEdit,
   summonMentions,
   type AgentInvocationSelection,
   type ChannelAttachment,
@@ -103,7 +105,6 @@ import {
   editableMarkdownOf,
   filterMentionCandidates,
   isDeferrableImeDecorationTransaction,
-  isIncompleteLiveTrigger,
   isLiveBlockCodeSelection,
   isLiveBlockImeInputEvent,
   isLiveBlockImeKeyEvent,
@@ -116,6 +117,7 @@ import {
   markdownCursorOffsetsOf,
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
+  shouldBufferLiveBlockAutoCommit,
   shouldDeferLiveBlockCommit,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
@@ -777,10 +779,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   };
   const applyExternalDraftRef = useRef<(next: string) => void>(() => {});
   const resumeAutoCommitRef = useRef<() => void>(() => {});
+  const applyBufferedCommitRef = useRef<() => void>(() => {});
+  const cancelBufferedEditRef = useRef<() => void>(() => {});
+  const [baselineDraftText, setBaselineDraftText] = useState(() => props.initialBaselineBody ?? props.initialBody);
   const [baselineSummonKeys, setBaselineSummonKeys] = useState<readonly string[]>(() =>
     summonMentions(props.initialBaselineBody ?? props.initialBody).map((item) => item.text.trim().toLowerCase()),
   );
   const updateBaselineSummonKeys = (markdown: string) => {
+    setBaselineDraftText(markdown);
     const next = summonMentions(markdown).map((item) => item.text.trim().toLowerCase());
     setBaselineSummonKeys((prev) => (
       prev.length === next.length && prev.every((item, idx) => item === next[idx]) ? prev : next
@@ -793,9 +799,21 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const launchToken = props.completion?.token ?? null;
   const hasNewEditSummon = useMemo(() => {
     if (props.mode !== "edit") return false;
+    const currentSummons = summonMentions(draftText);
+    if (baselineSummonKeys.length > 0 && currentSummons.length <= baselineSummonKeys.length) {
+      return false;
+    }
     const baseSet = new Set(baselineSummonKeys);
-    return summonMentions(draftText).some((item) => !baseSet.has(item.text.trim().toLowerCase()));
+    return currentSummons.some((item) => !baseSet.has(item.text.trim().toLowerCase()));
   }, [props.mode, baselineSummonKeys, draftText]);
+  const declarationEditBuffered = useMemo(
+    () => props.mode === "edit" && shouldBufferCollaborationDeclarationEdit(baselineDraftText, draftText),
+    [props.mode, baselineDraftText, draftText],
+  );
+  const declarationEditIncomplete = useMemo(
+    () => declarationEditBuffered && hasIncompleteAgentDeclaration(draftText),
+    [declarationEditBuffered, draftText],
+  );
   const launchPreviewEnabled = Boolean(
     completionEnabled
     && launchSpaceId
@@ -1104,12 +1122,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
     };
 
-    const buildCommitPayload = (rawMd: string, reason: LiveBlockCommitMeta["reason"], attachments: readonly ChannelAttachment[]) => {
+    const buildCommitPayload = (
+      rawMd: string,
+      reason: LiveBlockCommitMeta["reason"],
+      attachments: readonly ChannelAttachment[],
+      notifyAgents = true,
+    ) => {
       const trimmed = rawMd.trim();
       const sent = trimmed ? composerSendDraft(picksRef.current, trimmed) : { body: "", selections: [] };
       const meta: LiveBlockCommitMeta = {
         reason,
-        notifyAgents: true,
+        notifyAgents,
         ...(sent.selections.length > 0 ? { selections: sent.selections } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       };
@@ -1244,6 +1267,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         return false;
       }
+      const incompleteDeclaration = (propsRef.current.mode === "edit" || isBoundInsert)
+        && hasIncompleteAgentDeclaration(rawMd);
+      if (incompleteDeclaration && reason === "shortcut") {
+        setCommitError("Finish the agent declaration parameters before applying, or press Esc to cancel.");
+        return false;
+      }
+      const notifyAgents = !incompleteDeclaration;
       const launchMaterialized = applyLaunchMaterialization(rawMd, reason, closeAfter);
       const md = launchMaterialized.body;
 
@@ -1302,13 +1332,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const flushReason = reason === "keepup" ? "pause" : reason;
         if (!hasExplicitSelections) {
-          const sent = crdtSession!.flush({ notifyAgents: true, reason: flushReason });
+          const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
           if (sent) {
             baselineMarkdown = md;
             updateBaselineSummonKeys(md);
             hasUserDocChange = false;
             setCommitError(null);
-            const { body, meta } = buildCommitPayload(md, reason, attachments);
+            const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
             if (closeAfter) {
               flushedBeforeDestroy = true;
               dismissed = true;
@@ -1322,7 +1352,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const prevBaseline = baselineMarkdown;
           const prevDirty = hasUserDocChange;
           const prevPicks = picksRef.current;
-          const { body, meta } = buildCommitPayload(md, reason, attachments);
+          const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
           const selectedTargets = meta.selections ?? [];
           baselineMarkdown = md;
           hasUserDocChange = false;
@@ -1332,7 +1362,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             .then((invocationSelections) => {
               if (!dismissed && isCrdtActive()) {
                 const sent = crdtSession!.flush({
-                  notifyAgents: true,
+                  notifyAgents,
                   reason: flushReason,
                   invocationSelections,
                 });
@@ -1390,7 +1420,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         clearTimers();
         emitDraft(false, true);
       }
-      const { body: builtBody, meta } = buildCommitPayload(md, reason, attachments);
+      const { body: builtBody, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
       const wireBody = isBoundInsert ? normalizeAttachmentRefs(builtBody, allAttachments) : builtBody;
       const effectiveMeta: LiveBlockCommitMeta = {
         ...meta,
@@ -1480,7 +1510,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       !isAnyCompletionOpen() &&
       uploadingCountRef.current === 0 &&
       !(launchPreviewRef.current.intent?.mode === "explicit-summon" && launchPreviewRef.current.loading) &&
-      !isIncompleteLiveTrigger(currentMarkdown())
+      !shouldBufferLiveBlockAutoCommit(
+        propsRef.current.mode === "edit" || boundBlockId !== null ? "edit" : "insert",
+        baselineMarkdown,
+        currentMarkdown(),
+      )
     );
 
     const scheduleAutoCommit = () => {
@@ -1502,6 +1536,31 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }, delay);
     };
     resumeAutoCommitRef.current = scheduleAutoCommit;
+
+    const cancelAndRevertIfBuffered = () => {
+      if (
+        propsRef.current.mode === "edit"
+        && hasUserDocChange
+        && !view.isDestroyed
+        && shouldBufferCollaborationDeclarationEdit(baselineMarkdown, currentMarkdown())
+      ) {
+        const baselineDoc = buildInitialDoc(baselineMarkdown);
+        const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, baselineDoc.content);
+        tr.setMeta("liveBlockExternal", true);
+        tr.setMeta("liveBlockSync", true);
+        view.dispatch(tr);
+        hasUserDocChange = false;
+        setDraftText(baselineMarkdown);
+      }
+      setCommitError(null);
+      dismissAndClose();
+    };
+    applyBufferedCommitRef.current = () => {
+      if (!dismissed && !view.isDestroyed) {
+        commitIfDirty("shortcut", true);
+      }
+    };
+    cancelBufferedEditRef.current = cancelAndRevertIfBuffered;
 
     const activePendingUploads = pendingUploadsRef.current;
     const findImagePosBySrc = (src: string): { pos: number; node: DocNode } | null => {
@@ -1929,7 +1988,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             commitIfDirty("shortcut", true);
             return true;
           }
-          dismissAndClose();
+          cancelAndRevertIfBuffered();
           return true;
         },
         Tab: () => {
@@ -2023,6 +2082,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const syncedMd = editableMarkdownOf(view.state.doc);
       baselineMarkdown = syncedMd;
       lastConfirmedServerBody = syncedMd;
+      updateBaselineSummonKeys(syncedMd);
       if (crdtSyncWaitTimer !== null) {
         window.clearTimeout(crdtSyncWaitTimer);
         crdtSyncWaitTimer = null;
@@ -2892,6 +2952,41 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             onUpdateOverrides={launchPreview.updateOverrides}
             onRestoreFocus={() => viewRef.current?.focus()}
           />
+        </div>
+      )}
+      {declarationEditBuffered && (
+        <div
+          data-testid="live-block-declaration-buffer-bar"
+          className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground"
+        >
+          <span>
+            {declarationEditIncomplete
+              ? "Editing agent declaration — finish parameters before applying"
+              : "Buffered declaration edit — click outside or press ⌘↵ to apply"}
+          </span>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onMouseDown={(event) => {
+                event.preventDefault();
+                cancelBufferedEditRef.current();
+              }}
+              className="text-muted-foreground transition-colors hover:text-foreground"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={declarationEditIncomplete}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                applyBufferedCommitRef.current();
+              }}
+              className="font-medium text-foreground transition-colors hover:text-primary disabled:opacity-45"
+            >
+              Apply
+            </button>
+          </div>
         </div>
       )}
       {commitError && (

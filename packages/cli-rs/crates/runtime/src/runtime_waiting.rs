@@ -90,6 +90,12 @@ impl ToolWaits {
         self.open.is_empty()
     }
 
+    /// Whether a call other than those in `except` (long-running daemons the
+    /// agent does not wait on) is still open.
+    pub(crate) fn has_open_except(&self, except: &HashSet<String>) -> bool {
+        self.open.keys().any(|id| !except.contains(id))
+    }
+
     /// Drain still-open calls ordered oldest-first (used when a turn ends with
     /// background tasks still in progress).
     pub(crate) fn drain_open(&mut self) -> Vec<(String, ToolWait, u64)> {
@@ -467,6 +473,105 @@ pub(crate) fn read_antigravity_subagent_state(
         active_count,
         read_report_count,
     }
+}
+
+/// Longest an ACP turn may stay silent because a command it started is still
+/// running (an open tool call or a background command) before the turn
+/// timeout applies again.
+pub(crate) const SILENT_COMMAND_WAIT_MAX: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// A background command whose log has not changed for this long no longer
+/// counts as running: a task killed without a finish message must not keep a
+/// turn open forever.
+pub(crate) const ANTIGRAVITY_TASK_STALE_AFTER: Duration = SILENT_COMMAND_WAIT_MAX;
+
+/// Background commands (`run_command` past `WaitMsBeforeAsync`) of this
+/// Antigravity session that are still running.
+///
+/// Antigravity completes the ACP tool call as soon as the command moves to the
+/// background and then keeps the turn open, silent, until the command's
+/// "Task id … finished" message wakes the model. Every background command
+/// writes `.system_generated/tasks/task-<step>.log`; its end is a message from
+/// sender `<session>/task-<step>` under `.system_generated/messages` (or
+/// `messages/undelivered`). A server restart stops every task without such a
+/// message, so logs not written since the latest restart notice are ignored,
+/// as are logs untouched for [`ANTIGRAVITY_TASK_STALE_AFTER`].
+pub(crate) fn read_antigravity_running_task_count(brain_dir: &Path, session_id: &str) -> u32 {
+    read_antigravity_running_task_count_at(brain_dir, session_id, std::time::SystemTime::now())
+}
+
+fn read_antigravity_running_task_count_at(
+    brain_dir: &Path,
+    session_id: &str,
+    now: std::time::SystemTime,
+) -> u32 {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return 0;
+    }
+    let sys = brain_dir.join(session_id).join(".system_generated");
+    let Ok(entries) = std::fs::read_dir(sys.join("tasks")) else {
+        return 0;
+    };
+    let mut logs: Vec<(String, i128)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(task) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".log"))
+            .filter(|task| task.starts_with("task-"))
+        else {
+            continue;
+        };
+        let Some(modified) = entry.metadata().ok().and_then(|meta| meta.modified().ok()) else {
+            continue;
+        };
+        if now
+            .duration_since(modified)
+            .is_ok_and(|age| age > ANTIGRAVITY_TASK_STALE_AFTER)
+        {
+            continue;
+        }
+        let modified_nanos = modified
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as i128)
+            .unwrap_or(0);
+        logs.push((task.to_string(), modified_nanos));
+    }
+    if logs.is_empty() {
+        return 0;
+    }
+    let sender_prefix = format!("{session_id}/");
+    let mut finished: HashSet<String> = HashSet::new();
+    let mut restarted_at: Option<i128> = None;
+    let messages = sys.join("messages");
+    for dir in [messages.clone(), messages.join("undelivered")] {
+        for_each_json_in_dir(&dir, true, |path, value| {
+            let sender = value
+                .get("sender")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(task) = sender.strip_prefix(&sender_prefix) {
+                finished.insert(task.to_string());
+            } else if sender == "system"
+                && value
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains("stopped due to server restart"))
+            {
+                let ts = message_timestamp_nanos(&value, path);
+                restarted_at = Some(restarted_at.map_or(ts, |prev| prev.max(ts)));
+            }
+        });
+    }
+    let running = logs
+        .iter()
+        .filter(|(task, modified)| {
+            !finished.contains(task) && restarted_at.is_none_or(|restart| *modified > restart)
+        })
+        .count();
+    u32::try_from(running).unwrap_or(u32::MAX)
 }
 
 fn for_each_json_in_dir(dir: &Path, skip_read_json: bool, mut visit: impl FnMut(&Path, Value)) {
@@ -924,6 +1029,73 @@ mod tests {
         assert_eq!(bg.count(), 1);
         assert!(bg.remove("c2"));
         assert_eq!(bg.waiting(), None);
+    }
+
+    #[test]
+    fn antigravity_running_tasks_count_background_commands_until_they_finish() {
+        let root =
+            std::env::temp_dir().join(format!("xmatrix-agy-task-test-{}", uuid::Uuid::new_v4()));
+        let brain = root.join("brain");
+        let session = "parent-session";
+        let sys = brain.join(session).join(".system_generated");
+        let write = |path: PathBuf, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        let now = std::time::SystemTime::now();
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            0
+        );
+
+        // Two background commands start; neither has finished.
+        write(sys.join("tasks/task-39.log"), "");
+        write(sys.join("tasks/task-64.log"), "");
+        write(sys.join("tasks/notes.txt"), "");
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            2
+        );
+
+        // task-39 finishes: its message may still be undelivered.
+        let finished = json!({
+            "id": "m1",
+            "sender": format!("{session}/task-39"),
+            "recipient": session,
+            "timestamp": "2026-12-04T21:05:56Z",
+            "content": format!("Task id \"{session}/task-39\" finished with result:")
+        });
+        write(
+            sys.join("messages/undelivered/m1.json"),
+            &finished.to_string(),
+        );
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            1
+        );
+
+        // A log untouched for longer than the stale window no longer counts.
+        let later = now + ANTIGRAVITY_TASK_STALE_AFTER + Duration::from_secs(60);
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, later),
+            0
+        );
+
+        // A server restart stops every task written before it.
+        let restart = json!({
+            "id": "m2",
+            "sender": "system",
+            "recipient": session,
+            "timestamp": "2999-01-01T00:00:00Z",
+            "content": "[Notice] All your subagents and background tasks have been stopped due to server restart."
+        });
+        write(sys.join("messages/m2.json"), &restart.to_string());
+        assert_eq!(
+            read_antigravity_running_task_count_at(&brain, session, now),
+            0
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

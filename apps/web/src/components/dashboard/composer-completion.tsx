@@ -52,7 +52,7 @@ import { SlashCommandPanel } from "@/components/dashboard/slash-command-panel";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
-import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, handoffSuccessorConditionCandidates, summonAtCompletion, summonConditionCandidates, summonStartCandidates } from "./auto-launch-completion";
+import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, handoffSuccessorConditionCandidates, summonAtCompletion, summonConditionCandidates, summonStartCandidates, trailingSummonFields } from "./auto-launch-completion";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
@@ -428,8 +428,24 @@ export function useComposerCompletion({
     if (!fieldCompletion && registrationMentionCompletion.stage !== "target" ||
         !launchActive && !continuingLaunch) return registrationMentionCompletion;
     const query = launchActive?.query ?? "";
-    const allChoices = autoLaunchCandidates(bodySummon?.handoffPrefix ? undefined : launchTargets,
+    const trailingFields = bodySummon && launchActive
+      ? trailingSummonFields(draft, launchActive.tokenEnd)
+      : undefined;
+    const editingField = fieldCompletion?.query.includes(":")
+      ? fieldCompletion.query.slice(0, fieldCompletion.query.indexOf(":")).toLowerCase()
+      : undefined;
+    const rawChoices = autoLaunchCandidates(bodySummon?.handoffPrefix ? undefined : launchTargets,
       bodySummon?.tags ?? {}, registrationCatalog.data?.registrations, profileCopy.auto);
+    const allChoices = trailingFields && trailingFields.size > 0
+      ? rawChoices.filter((item) => {
+          const field = item.launchField;
+          if (!field || field === "parameters" || field === editingField) return true;
+          if ((field === "repo" || field === "pwd") && (trailingFields.has("repo") || trailingFields.has("pwd"))) {
+            return false;
+          }
+          return !trailingFields.has(field);
+        })
+      : rawChoices;
     // auto starts a summon; it is not a condition on one. After a summon it is
     // offered only to an `@` typed there, which begins the next summon.
     const typingSummon = !fieldCompletion && Boolean(registrationMentionCompletion.active);
@@ -448,7 +464,7 @@ export function useComposerCompletion({
     return { ...registrationMentionCompletion, stage: "target" as const,
       active: launchActive ?? { start: cursor, end: cursor, tokenEnd: cursor, query: "" },
       candidates: [...choices, ...(continuingLaunch || fieldCompletion ? [] : references)] };
-  }, [bodySummon, launchTargets, registrationCatalog.data, registrationMentionCompletion,
+  }, [bodySummon, draft, launchTargets, registrationCatalog.data, registrationMentionCompletion,
     continuingLaunch, cursor, fieldCompletion, launchActive, profileCopy.auto]);
   const mentionDynamicValueLoaded = mentionDynamicQuery.isSuccess;
   const mentionDynamicLoadState: MentionDynamicLoadState | undefined = mentionDynamicQuery.isError

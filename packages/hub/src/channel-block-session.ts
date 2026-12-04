@@ -10,9 +10,11 @@ import {
   CHANNEL_BLOCK_YJS_MSG_FLUSH,
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
+  hasIncompleteAgentDeclaration,
   mergePagePreservingConflicts,
   mergePageWords,
   parseChannelBlockYjsFlushPayload,
+  shouldBufferCollaborationDeclarationEdit,
   type ChannelBlockYjsFlushReason,
   type ChannelBlockYjsNotice,
 } from "@xmatrix/protocol";
@@ -167,6 +169,22 @@ export class ChannelBlockSession {
 
   currentMarkdown(): string {
     return this.fragment ? readShardFragment(this.fragment) : "";
+  }
+
+  /**
+   * True when the live Y.Doc holds an uncommitted agent collaboration
+   * declaration edit or incomplete launch trigger that must be buffered
+   * against automatic idle-alarm flushes until explicit commit (`blur` / `⌘↵`).
+   */
+  shouldDeferIdleFlush(): boolean {
+    if (!this.dirty || !this.fragment) return false;
+    return shouldBufferCollaborationDeclarationEdit(this.committedBody, this.currentMarkdown());
+  }
+
+  /** True when the live Y.Doc currently holds a half-typed or malformed agent declaration. */
+  hasIncompleteDeclaration(): boolean {
+    if (!this.fragment) return false;
+    return hasIncompleteAgentDeclaration(this.currentMarkdown());
   }
 
   /** Hydrates this block's isolated `Y.Doc` strictly on demand. */
@@ -655,7 +673,7 @@ export class ChannelBlockSession {
       if (this.dirty) {
         await this.flush({
           principal: leaving?.principal ?? this.lastEditor,
-          notifyAgents: true,
+          notifyAgents: !this.hasIncompleteDeclaration(),
           reason: "blur",
         });
       }
