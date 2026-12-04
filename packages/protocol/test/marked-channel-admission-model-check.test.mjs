@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  markedChannelBodyAdmitted,
-  markedLivePreviewAdmitted,
-  markedParserBoundaryNextCode,
-  markedParserBoundaryOutcome,
-  markedPatchBodyAdmitted,
-  markedTurnEndBareFlushAdmitted,
-} from "@xmatrix/core-mbt";
+  marked_channel_body_admitted,
+  marked_live_preview_admitted,
+  marked_parser_boundary_next_active,
+  marked_parser_boundary_next_code,
+  marked_parser_boundary_outcome,
+  marked_parser_code_after_fence_char,
+  marked_patch_body_admitted,
+  marked_turn_end_bare_flush_admitted,
+} from "../../core-mbt/generated/core.js";
 
 /**
  * Exhaustive model checker for xMatrix's marked Channel body admission and
@@ -15,40 +17,17 @@ import {
  * `packages/core-mbt/mbt/marked_channel_admission.mbt`).
  */
 
-const EVENT_KINDS = [
-  "local_text",
-  "status",
-  "invalid_marker",
-  "unclosed_reply",
-  "empty_reply",
-  "control_action",
-  "closed_body_reply",
-];
-
-const ACTIVE_KINDS = ["none", "doc", "say", "status", "invalid_doc"];
-const CODE_STATES = ["none", "inline", "fence"];
-const BOUNDARY_KINDS = ["tool_call", "thinking", "turn_end", "turn_start", "unquoted_opener"];
-const CODE_BOUNDARY_KINDS = [
-  "tool_call",
-  "thinking",
-  "turn_end",
-  "turn_start",
-  "marker_open",
-  "marker_close",
-  "newline",
-];
-const TURN_OUTCOMES = ["completed", "failed", "interrupted", "cancelled"];
 const BOOLS = [false, true];
 
 test("exhaustive tag-only Channel body admission matrix", () => {
-  for (const eventKind of EVENT_KINDS) {
+  for (let eventKind = 0; eventKind <= 6; eventKind++) {
     for (const isPageCowrite of BOOLS) {
       for (const isClosed of BOOLS) {
         for (const hasValidTarget of BOOLS) {
           for (const hasNonEmptyBody of BOOLS) {
             for (const isControl of BOOLS) {
               for (const bareCharCount of [0, 39, 40, 90, 2000]) {
-                const admitted = markedChannelBodyAdmitted({
+                const admitted = marked_channel_body_admitted(
                   eventKind,
                   isPageCowrite,
                   isClosed,
@@ -56,9 +35,9 @@ test("exhaustive tag-only Channel body admission matrix", () => {
                   hasNonEmptyBody,
                   isControl,
                   bareCharCount,
-                });
+                );
                 const expected =
-                  eventKind === "closed_body_reply" &&
+                  eventKind === 6 &&
                   !isPageCowrite &&
                   isClosed &&
                   hasValidTarget &&
@@ -75,20 +54,20 @@ test("exhaustive tag-only Channel body admission matrix", () => {
 });
 
 test("exhaustive live preview containment matrix", () => {
-  for (const activeKind of ACTIVE_KINDS) {
+  for (let activeKind = 0; activeKind <= 4; activeKind++) {
     for (const targetsLocalChannel of BOOLS) {
       for (const isPatch of BOOLS) {
         for (const isControl of BOOLS) {
           for (const isPageCowrite of BOOLS) {
-            const admitted = markedLivePreviewAdmitted({
+            const admitted = marked_live_preview_admitted(
               activeKind,
               targetsLocalChannel,
               isPatch,
               isControl,
               isPageCowrite,
-            });
+            );
             const expected =
-              (activeKind === "doc" || activeKind === "say") &&
+              (activeKind === 1 || activeKind === 2) &&
               targetsLocalChannel &&
               !isPatch &&
               !isControl &&
@@ -102,31 +81,60 @@ test("exhaustive live preview containment matrix", () => {
 });
 
 test("exhaustive parser boundary isolation and fail-closed outcome matrix", () => {
-  for (const activeKind of ACTIVE_KINDS) {
-    for (const codeState of CODE_STATES) {
-      for (const boundaryKind of CODE_BOUNDARY_KINDS) {
-        const nextCode = markedParserBoundaryNextCode({ activeKind, codeState, boundaryKind });
-        if (boundaryKind !== "newline") {
-          assert.equal(nextCode, "none");
-        } else if (activeKind === "status" || activeKind === "invalid_doc" || codeState === "inline") {
-          assert.equal(nextCode, "none");
+  for (let activeKind = 0; activeKind <= 4; activeKind++) {
+    for (let codeState = 0; codeState <= 2; codeState++) {
+      for (const isBacktick of BOOLS) {
+        for (const runLen of [1, 2, 3, 4]) {
+          for (const atLineStart of BOOLS) {
+            for (const openLen of [0, 1, 3]) {
+              for (const sameMark of BOOLS) {
+                const next = marked_parser_code_after_fence_char(
+                  activeKind,
+                  codeState,
+                  isBacktick,
+                  runLen,
+                  atLineStart,
+                  openLen,
+                  sameMark,
+                );
+                assert.ok(next >= 0 && next <= 2);
+                if (activeKind === 3 || activeKind === 4) {
+                  assert.equal(next, 0);
+                }
+              }
+            }
+          }
+        }
+      }
+      for (let boundaryKind = 0; boundaryKind <= 6; boundaryKind++) {
+        const nextCode = marked_parser_boundary_next_code(activeKind, codeState, boundaryKind);
+        if (boundaryKind !== 6) {
+          assert.equal(nextCode, 0);
+        } else if (activeKind === 3 || activeKind === 4 || codeState === 1) {
+          assert.equal(nextCode, 0);
         } else {
           assert.equal(nextCode, codeState);
         }
       }
     }
-    for (const boundaryKind of BOUNDARY_KINDS) {
-      const outcome = markedParserBoundaryOutcome({ activeKind, boundaryKind });
-      if (activeKind === "none") {
-        assert.equal(outcome, "noop");
-      } else if (activeKind === "status") {
-        assert.equal(outcome, "flush_status");
-      } else if (activeKind === "invalid_doc") {
-        assert.equal(outcome, "emit_invalid_marker");
-      } else if (boundaryKind === "unquoted_opener") {
-        assert.equal(outcome, "noop");
+    for (let boundaryKind = 0; boundaryKind <= 4; boundaryKind++) {
+      const outcome = marked_parser_boundary_outcome(activeKind, boundaryKind);
+      const nextActive = marked_parser_boundary_next_active(activeKind, boundaryKind);
+      if (activeKind === 0) {
+        assert.equal(outcome, 0);
+        assert.equal(nextActive, 0);
+      } else if (activeKind === 3) {
+        assert.equal(outcome, 1);
+        assert.equal(nextActive, 0);
+      } else if (activeKind === 4) {
+        assert.equal(outcome, 3);
+        assert.equal(nextActive, 0);
+      } else if (boundaryKind === 4) {
+        assert.equal(outcome, 0);
+        assert.equal(nextActive, activeKind);
       } else {
-        assert.equal(outcome, "abort_unclosed_reply");
+        assert.equal(outcome, 2);
+        assert.equal(nextActive, 0);
       }
     }
   }
@@ -137,17 +145,17 @@ test("exhaustive patch containment and turn-end bare-text silence matrix", () =>
     for (const patchApplied of BOOLS) {
       for (const hasNonEmptyResult of BOOLS) {
         assert.equal(
-          markedPatchBodyAdmitted({ isPatch, patchApplied, hasNonEmptyResult }),
+          marked_patch_body_admitted(isPatch, patchApplied, hasNonEmptyResult),
           isPatch ? patchApplied && hasNonEmptyResult : hasNonEmptyResult,
         );
       }
     }
   }
-  for (const turnOutcome of TURN_OUTCOMES) {
+  for (let turnOutcome = 0; turnOutcome <= 3; turnOutcome++) {
     for (const bareNonWsChars of [0, 1, 40, 90, 5000]) {
       for (const hasParagraphBreak of BOOLS) {
         assert.equal(
-          markedTurnEndBareFlushAdmitted({ turnOutcome, bareNonWsChars, hasParagraphBreak }),
+          marked_turn_end_bare_flush_admitted(turnOutcome, bareNonWsChars, hasParagraphBreak),
           false,
         );
       }
