@@ -264,6 +264,8 @@ jobs:
         run: node scripts/ci-ledger.mjs lookup node-checks
       - uses: ./.github/actions/setup-pnpm-node
         if: steps.ledger.outputs.hit != 'true'
+        with:
+          setup-node: "false"
       - uses: ./.github/actions/setup-moonbit-prover
         if: steps.ledger.outputs.hit != 'true' && contains(matrix.partitions, 'node-checks')
       # The Chrome extension test packages apps/web through Babel's React
@@ -322,6 +324,8 @@ jobs:
       - *select_ci_ref
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup web
@@ -424,6 +428,8 @@ jobs:
       - *setup_node
       - *select_ci_ref
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup hub-suite
