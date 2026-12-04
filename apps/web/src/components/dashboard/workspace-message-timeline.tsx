@@ -290,6 +290,7 @@ import {
   messageCopyText,
   resolveNextFirstItemIndex,
   shareMapValues,
+  timelineRowMemberKeys,
   useChannelAgentLaunches,
 } from "./timeline-view-model";
 import { TimelineVirtuosoScroller } from "./timeline-virtuoso-scroller";
@@ -865,7 +866,28 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [timelineScrollRoot, setTimelineScrollRootElement] = useState<HTMLDivElement | null>(null);
   const timelineUserGestureRef = useRef(false);
   const [timelineFirstItemIndex, setTimelineFirstItemIndex] = useState(1_000_000);
-  const previousTimelineRef = useRef<{ channelId?: string; itemIds: string[] }>({ itemIds: [] });
+  const previousTimelineRef = useRef<{
+    channelId?: string;
+    itemIds: string[];
+    itemMemberKeys?: string[][];
+  }>({ itemIds: [] });
+  const prependSettlingRef = useRef(false);
+  const prependSettleFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
+  const autoFillStateRef = useRef<{ channelId?: string; count: number }>({ count: 0 });
+  const autoFillBottomPinRef = useRef(false);
+  const autoFillPinFramesRef = useRef<{ f1: number; f2: number }>({ f1: 0, f2: 0 });
+  const cancelAutoFillPin = useCallback(() => {
+    autoFillBottomPinRef.current = false;
+    cancelAnimationFrame(autoFillPinFramesRef.current.f1);
+    cancelAnimationFrame(autoFillPinFramesRef.current.f2);
+    autoFillPinFramesRef.current = { f1: 0, f2: 0 };
+  }, []);
+  const cancelPrependSettle = useCallback(() => {
+    cancelAnimationFrame(prependSettleFramesRef.current.f1);
+    cancelAnimationFrame(prependSettleFramesRef.current.f2);
+    prependSettleFramesRef.current = { f1: 0, f2: 0 };
+    prependSettlingRef.current = false;
+  }, []);
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
   const workingCursors = useWorkingCursors();
@@ -1247,13 +1269,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   useLayoutEffect(() => {
     wasNearBottomRef.current = true;
     timelineUserGestureRef.current = false;
+    cancelPrependSettle();
+    cancelAutoFillPin();
+    autoFillStateRef.current = { channelId: channel?.id, count: 0 };
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
     jumpStartRef.current = null;
     arrivalsRef.current = { at: new Map() };
     readingAnchor.setReadingMode(false);
     readingAnchor.release();
-  }, [channel?.id, readingAnchor]);
+    return () => {
+      cancelPrependSettle();
+      cancelAutoFillPin();
+    };
+  }, [cancelAutoFillPin, cancelPrependSettle, channel?.id, readingAnchor]);
 
   useLayoutEffect(() => {
     readingAnchor.setReadingMode(!opening && !settling && !wasNearBottomRef.current);
@@ -1345,10 +1374,25 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const lastObservedTimelineScrollTopRef = useRef(0);
 
+  const requestOlderHistoryIfEligible = useStableCallback(() => {
+    if (
+      loading ||
+      olderLoading ||
+      prependSettlingRef.current ||
+      !hasOlderMessages ||
+      timeline.length === 0 ||
+      !timelineUserGestureRef.current
+    ) return;
+    stableOnNearTop();
+  });
+
   const handleTimelineScrollGesture = useStableCallback(() => {
     timelineUserGestureRef.current = true;
+    cancelAutoFillPin();
     stableOnScrollGesture();
-    if (timelineScrollRoot && timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) stableOnNearTop();
+    if (timelineScrollRoot && timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) {
+      requestOlderHistoryIfEligible();
+    }
   });
   const handleTimelineScrollStart = useStableCallback(() => { if (settling) handleOpeningSettled(); });
   const handleTimelineKeyDown = useStableCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -1371,23 +1415,182 @@ export const MessageTimeline = memo(function MessageTimeline({
   const nonTailStructureChanged = hasNonTailRowStructureChange(
     previousTimelineRef.current, channel?.id, rows,
   );
-  if (prependedCount > 0 || (nonTailStructureChanged && !opening && !wasNearBottomRef.current)) {
+  const autoFillBottomPin =
+    !opening &&
+    autoFillBottomPinRef.current &&
+    !timelineUserGestureRef.current &&
+    wasNearBottomRef.current;
+  if (
+    !autoFillBottomPin &&
+    (prependedCount > 0 || (nonTailStructureChanged && !opening && (!wasNearBottomRef.current || timelineUserGestureRef.current)))
+  ) {
     readingAnchor.snapshot(rows);
   }
   useLayoutEffect(() => {
-    previousTimelineRef.current = { channelId: channel?.id, itemIds: rows.map((m) => m.id) };
-    readingAnchor.apply(rows);
+    previousTimelineRef.current = {
+      channelId: channel?.id,
+      itemIds: rows.map((m) => m.id),
+      itemMemberKeys: rows.map(timelineRowMemberKeys),
+    };
+    const isPrependCommit = prependedCount > 0 || (nonTailStructureChanged && !opening);
+    if (prependedCount > 0) {
+      // Hold near-top pagination until Virtuoso's 2-frame prepend `scrollBy` +
+      // `recalcInProgress` settle completes so pre-shift `scrollTop` cannot chain
+      // a runaway second page load. Stored in a ref so the synchronous
+      // `setTimelineFirstItemIndex` re-render below never cancels the settle guard.
+      cancelPrependSettle();
+      prependSettlingRef.current = true;
+      prependSettleFramesRef.current.f1 = requestAnimationFrame(() => {
+        prependSettleFramesRef.current.f2 = requestAnimationFrame(() => {
+          prependSettlingRef.current = false;
+        });
+      });
+    }
+    if (autoFillBottomPin && isPrependCommit) {
+      cancelAutoFillPin();
+      readingAnchor.release();
+      const pinBottom = () => {
+        if (timelineUserGestureRef.current || !timelineScrollRoot) return;
+        timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+        scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
+      };
+      pinBottom();
+      autoFillPinFramesRef.current.f1 = requestAnimationFrame(() => {
+        pinBottom();
+        autoFillPinFramesRef.current.f2 = requestAnimationFrame(pinBottom);
+      });
+      if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
+      return;
+    }
+    readingAnchor.apply(rows, {
+      resolveRowId: (rowId) => {
+        if (!rowId.startsWith("message:")) return rowId;
+        if (rows.some((row) => messageAnchorId(row) === rowId)) return rowId;
+        const rawId = rowId.slice("message:".length);
+        const hostRow = rows.find((row) => timelineRowMemberKeys(row).includes(rawId));
+        return (hostRow && messageAnchorId(hostRow)) || rowId;
+      },
+      onMissingAnchor: (rowId, offset) => {
+        const list = timelineVirtuosoRef.current;
+        if (!list || !rowId.startsWith("message:")) return;
+        const rawId = rowId.slice("message:".length);
+        const index = rows.findIndex(
+          (row) => messageAnchorId(row) === rowId || timelineRowMemberKeys(row).includes(rawId),
+        );
+        if (index < 0) return;
+        list.scrollToIndex({ index, align: "start", offset: -Math.round(offset) });
+      },
+    });
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
-  }, [channel?.id, nextTimelineFirstItemIndex, readingAnchor, rows, timelineFirstItemIndex]);
+  }, [
+    autoFillBottomPin,
+    cancelAutoFillPin,
+    cancelPrependSettle,
+    channel?.id,
+    messagesEndRef,
+    nextTimelineFirstItemIndex,
+    nonTailStructureChanged,
+    opening,
+    prependedCount,
+    readingAnchor,
+    rows,
+    timelineFirstItemIndex,
+    timelineScrollRoot,
+  ]);
 
-  const requestOlderHistoryIfEligible = useStableCallback(() => {
-    if (loading || olderLoading || !hasOlderMessages || timeline.length === 0 || !timelineUserGestureRef.current) return;
-    stableOnNearTop();
-  });
   const hasTimelineRows = timeline.length > 0;
+  // When an initial 10-message tail folds/filters down to fewer lines than the
+  // viewport while older history exists, automatically fill the viewport using
+  // the pre-warmed older page while keeping the newest messages anchored at the bottom.
   useEffect(() => {
-    if (!hasOlderMessages || loading || olderLoading || opening || !hasTimelineRows || !timelineScrollRoot || timelineScrollRoot.scrollTop > olderPrefetchThresholdPx) return;
-    requestOlderHistoryIfEligible();
+    if (
+      !hasOlderMessages ||
+      loading ||
+      olderLoading ||
+      opening ||
+      settling ||
+      !hasTimelineRows ||
+      !timelineScrollRoot ||
+      timelineUserGestureRef.current ||
+      !wasNearBottomRef.current
+    ) return;
+    if (autoFillStateRef.current.channelId !== channel?.id) {
+      autoFillStateRef.current = { channelId: channel?.id, count: 0 };
+    }
+    if (autoFillStateRef.current.count >= 2) return;
+    let cancelled = false;
+    let f1 = 0;
+    let f2 = 0;
+    f1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      f2 = requestAnimationFrame(() => {
+        if (
+          cancelled ||
+          prependSettlingRef.current ||
+          timelineUserGestureRef.current ||
+          !wasNearBottomRef.current ||
+          autoFillStateRef.current.count >= 2
+        ) return;
+        if (timelineScrollRoot.scrollHeight <= timelineScrollRoot.clientHeight + 120) {
+          autoFillStateRef.current.count += 1;
+          autoFillBottomPinRef.current = true;
+          stableOnNearTop();
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(f1);
+      cancelAnimationFrame(f2);
+    };
+  }, [
+    channel?.id,
+    hasOlderMessages,
+    hasTimelineRows,
+    loading,
+    olderLoading,
+    opening,
+    rows.length,
+    settling,
+    stableOnNearTop,
+    timelineScrollRoot,
+  ]);
+
+  // Chained near-top pagination after a page finishes or eligibility arrives:
+  // wait 3 frames so Virtuoso's 2-frame prepend `scrollBy` + `recalcInProgress`
+  // settle updates `scrollTop` before checking whether the reader is still near top.
+  useEffect(() => {
+    if (
+      !hasOlderMessages ||
+      loading ||
+      olderLoading ||
+      opening ||
+      !hasTimelineRows ||
+      !timelineScrollRoot ||
+      !timelineUserGestureRef.current
+    ) return;
+    let cancelled = false;
+    let f1 = 0;
+    let f2 = 0;
+    let f3 = 0;
+    f1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      f2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        f3 = requestAnimationFrame(() => {
+          if (cancelled || prependSettlingRef.current) return;
+          if (timelineScrollRoot.scrollTop <= olderPrefetchThresholdPx) {
+            requestOlderHistoryIfEligible();
+          }
+        });
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(f1);
+      cancelAnimationFrame(f2);
+      cancelAnimationFrame(f3);
+    };
   }, [hasOlderMessages, hasTimelineRows, loading, olderLoading, olderPrefetchThresholdPx, opening, requestOlderHistoryIfEligible, timeline.length, timelineScrollRoot]);
 
   const handleTimelineAtTopStateChange = useStableCallback((atTop: boolean) => { if (atTop) requestOlderHistoryIfEligible(); });
@@ -2677,6 +2880,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   wasNearBottomRef.current = nearBottom;
                   if (!opening && !settling && !nearBottom && movedUp) {
                     timelineUserGestureRef.current = true;
+                    cancelAutoFillPin();
                   }
                   readingAnchor.setReadingMode(!opening && !settling && !nearBottom);
                   stableOnScrollPositionChange(nearBottom, scrollTop);
