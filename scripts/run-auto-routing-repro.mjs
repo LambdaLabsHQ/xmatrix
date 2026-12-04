@@ -179,7 +179,7 @@ try {
       // lanes with zero global advisory-lock serialization.
       const dbConcurrency = Math.min(
         dbSuite.parallel.length,
-        Math.min(6, Math.max(4, os.availableParallelism?.() || 4)),
+        Math.min(8, Math.max(6, os.availableParallelism?.() || 4)),
       );
       // Place multi-DB and migration-heavy files across distinct lanes first so
       // no single lane accumulates the heaviest files by alphabetical order.
