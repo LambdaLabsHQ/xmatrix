@@ -216,7 +216,7 @@ function runBatchProcessCleanup(batchEnvironment) {
 // files into cold one-per-process bash cleanup loops.
 const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']pg["']|from\s+["']node:child_process["']|from\s+["']node:http["']|from\s+["']node:https["']|from\s+["']node:net["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|startPgHubWorker|startHubWorker|createServer|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|isolatedPostgres|spaceSecretFixture|withProgram/u;
 
-const HUB_PURE_BATCH_UNSAFE_PATTERN = /WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval|sqlite|DatabaseSync|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env|process\.exit|error-reporting|startErrorReporting|mock\.timers|Date\.now\s*=|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
 const hubTestSafetyCache = new Map();
@@ -291,8 +291,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(Math.min(pure.length, Math.max(2, workerFloor)), Math.ceil(pure.length / 16));
-    const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 1_500));
+    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 28))));
+    const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
         kind: "pure-batch",
@@ -304,15 +304,14 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const processBatches = [];
   if (processBatched.length > 0) {
-    const batchCount = Math.max(Math.min(processBatched.length, Math.max(2, workerFloor)), Math.ceil(processBatched.length / 8));
-    const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 2_000));
+    const batchCount = Math.max(1, Math.min(processBatched.length, Math.ceil(processBatched.length / 8)));
+    const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 1_500));
     bins.forEach((bin, index) => {
       processBatches.push({
         kind: "process-batch",
         label: `unit-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        // Runs with lane concurrency=2 internally.
-        estimatedMs: 2_000 + Math.ceil(bin.weight / 2),
+        estimatedMs: 2_000 + bin.weight,
       });
     });
   }
@@ -344,7 +343,7 @@ async function runTask(task, batchId, currentWorkers) {
   const result = task.kind === "pure-batch"
     ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" })
     : task.kind === "process-batch"
-      ? await telemetry.runLaneAsync(task.label, 2, task.files)
+      ? await telemetry.runLaneAsync(task.label, 1, task.files)
       : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;

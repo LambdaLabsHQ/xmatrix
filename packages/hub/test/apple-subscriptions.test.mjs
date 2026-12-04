@@ -45,12 +45,13 @@ test("a multiseat purchase gives its Space as many seats as Apple says were boug
 });
 
 test("expiry, refunds, retry and grace use Apple facts, not the client's success screen", () => {
-  assert.equal(subscriptionFact(config, "Production", 1, { ...transaction, expiresDate: now - 1 }, renewal).active, false);
-  assert.equal(subscriptionFact(config, "Production", 1, { ...transaction, revocationDate: now - 1 }, renewal).active, false);
+  const current = Date.now();
+  assert.equal(subscriptionFact(config, "Production", 1, { ...transaction, expiresDate: current - 1 }, renewal).active, false);
+  assert.equal(subscriptionFact(config, "Production", 1, { ...transaction, revocationDate: current - 1 }, renewal).active, false);
   assert.equal(subscriptionFact(config, "Production", 5, transaction, renewal).active, false);
   const retry = subscriptionFact(config, "Production", 3, transaction, renewal);
   assert.equal(retry.active, false); assert.equal(retry.retrying, true);
-  assert.equal(subscriptionFact(config, "Production", 4, { ...transaction, expiresDate: now - 1 }, { ...renewal, gracePeriodExpiresDate: now + 10000 }).active, true);
+  assert.equal(subscriptionFact(config, "Production", 4, { ...transaction, expiresDate: current - 1 }, { ...renewal, gracePeriodExpiresDate: current + 60_000 }).active, true);
   assert.equal(subscriptionFact(config, "Production", 1, transaction, { ...renewal, autoRenewStatus: 0 }).active, true, "cancelling renewal does not revoke the paid period");
 });
 
