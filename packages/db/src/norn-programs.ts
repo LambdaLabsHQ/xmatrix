@@ -863,6 +863,44 @@ export class PostgresNornProgramRepository {
         text: String(row.text ?? ""), by: row.by_millis === null ? null : new Date(Number(row.by_millis)).toISOString(),
         held: row.held === true, asked: row.asked === true })));
   }
+
+  /**
+   * Open question cards (`ask`/`confirm`/`choose`) waiting on `holderUserId` in `channelId`,
+   * grouped by the asking Agent's `instanceId`. Used on human prose replies so the asking
+   * Agent can semantically settle answered cards instead of leaving zombie cards open.
+   */
+  async openQuestionCardsByAsker(input: {
+    requestId: string;
+    channelId: string;
+    holderUserId: string;
+  }): Promise<Record<string, { requestRef: string; text: string }[]>> {
+    const rows = await this.transaction(input.requestId, "open-question-cards-by-asker", async tx =>
+      tx.query<QueryResultRow>({
+        name: "norn_open_question_cards_by_asker_v1",
+        text: `SELECT r.request_ref, p.author_id AS asker_instance_id,
+            p.ledger_json->'requests'->r.request_id->>'text' AS text
+          FROM data.norn_requests r
+          JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
+          WHERE r.space_id=$1 AND r.channel_id=$2 AND r.holder_user_id=$3
+            AND r.settled_at IS NULL AND p.author_kind='agent'
+            AND p.program_id LIKE 'norn-ask:%'
+          ORDER BY r.created_at DESC LIMIT 20`,
+        values: [this.placement.spaceId, input.channelId, input.holderUserId],
+        maxRows: 20,
+      }),
+    );
+    const byAsker: Record<string, { requestRef: string; text: string }[]> = {};
+    for (const row of rows) {
+      const asker = typeof row.asker_instance_id === "string" ? row.asker_instance_id.trim() : "";
+      const requestRef = typeof row.request_ref === "string" ? row.request_ref.trim() : "";
+      if (!asker || !requestRef) continue;
+      const list = (byAsker[asker] ??= []);
+      if (list.length < 5) {
+        list.push({ requestRef, text: String(row.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 120) });
+      }
+    }
+    return byAsker;
+  }
 }
 
 class NornSpaceError extends ControlError {

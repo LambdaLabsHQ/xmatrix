@@ -176,7 +176,7 @@ export async function recordedRead(env: Env, call: {
     commandId: `connector-call:${input.messageId}`, messageId: input.messageId,
     channelId: call.channelId, body: call.command, principal: call.principal,
     ...(call.agentRunProof ? { agentRunProof: call.agentRunProof } : {}),
-    residual: { appMetadata: { xmatrixConnectorResultVisibility: call.visibility } },
+    residual: { appMetadata: { xmatrixConnectorResultVisibility: call.visibility, xmatrixAgentContext: true } },
   });
   if (!appended.ok) throw new ProviderRequestError(appended.status, "The call's Channel record could not be saved");
   const publish = async (status: "completed" | "failed" | "blocked", summary: string, masked = PRIVATE_CONNECTOR_RESULT) => {

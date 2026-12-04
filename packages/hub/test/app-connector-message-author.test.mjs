@@ -12,6 +12,7 @@ import {
   agentChannelMessageDeliveryIntent,
   agentChannelMessageRequestsInterrupt,
   channelMessage,
+  shouldResolveDefaultWorkTarget,
 } from "../src/runtime-transport/channel-message-frame.ts";
 
 test("every connector provider resolves one stable App message author", () => {
@@ -51,5 +52,33 @@ test("a subscribed App event queues for existing Instances without interpreting 
     const recipient = { agentName: "codex", instanceId: "instance-3", channelInstanceId: "3" };
     assert.equal(agentChannelMessageDeliveryIntent(event, recipient), "work", body);
     assert.equal(agentChannelMessageRequestsInterrupt(event, recipient), false, body);
+  }
+});
+
+test("recorded read-only connector calls stay context-only run trace and never wake peer Agents", () => {
+  for (const visibility of ["public", "private"]) {
+    const readCall = channelMessage({
+      channelId: "ch-1",
+      messageId: `call-${visibility}`,
+      sequence: 11,
+      from: { kind: "agent", label: "claude:1", agentId: "agent:claude", instanceId: "ch-1:1" },
+      body: "@stripe:list_invoices:* limit=5",
+      sentAt: "2026-12-04T00:35:00.000Z",
+      metadata: { xmatrixConnectorResultVisibility: visibility },
+    });
+    const peer = { agentName: "codex", instanceId: "ch-1:2", channelInstanceId: "2" };
+    assert.equal(agentChannelMessageDeliveryIntent(readCall, peer), "context", visibility);
+    assert.equal(agentChannelMessageRequestsInterrupt(readCall, peer), false, visibility);
+    assert.equal(
+      shouldResolveDefaultWorkTarget({
+        body: readCall.body,
+        messageId: readCall.messageId,
+        messageKind: "xmatrix.message.text",
+        senderKind: "agent",
+        metadata: { xmatrixConnectorResultVisibility: visibility },
+      }),
+      false,
+      visibility,
+    );
   }
 });
