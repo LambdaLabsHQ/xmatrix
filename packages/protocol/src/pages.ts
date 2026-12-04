@@ -3,6 +3,7 @@
 import type { LiveAgentStatus } from "./authority-foundation.js";
 import type { MessageSender } from "./authority-runtime.js";
 import { externalAppSource, type ExternalAppSource } from "./external-app-source.js";
+import type { NornRequestCardMetadata } from "./norn-request-card.js";
 
 export interface PageSummary {
   pageId: string;
@@ -740,6 +741,15 @@ export interface PageProgramStatus {
   next: PageProgramStep[];
   /** Per-branch isolated conversations and status for programs that fan out via `each` / `forEach(~per)` / `spawn(~key)`. */
   branches?: PageProgramBranchStatus[];
+  /** Open Norn request cards waiting on the viewer directly under this `norn run` block. */
+  openCards?: PageProgramOpenCard[];
   /** 0-based position among the `norn run` blocks of the Channel message that started this program. */
   blockIndex?: number;
+}
+
+/** An open Norn request card rendered inline under its `norn run` block on a Page. */
+export interface PageProgramOpenCard {
+  channelId: string;
+  messageId: string;
+  card: NornRequestCardMetadata;
 }

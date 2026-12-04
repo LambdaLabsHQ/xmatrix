@@ -356,7 +356,8 @@ function buildBranchStatuses(
 function programStatus(name: string, source: string, problem: string | undefined,
   program: { channelId: string; state: string; ledger: unknown } | undefined,
   catalog?: SpaceLibraryCatalog,
-  pageTitles?: ReadonlyMap<string, string>): PageProgramStatus {
+  pageTitles?: ReadonlyMap<string, string>,
+  openCards?: PageProgramStatus["openCards"]): PageProgramStatus {
   const ledger = program?.ledger as ProgramLedger | undefined;
   const pinned = program?.state === "running" && ledger?.pinnedLibraries && Object.keys(ledger.pinnedLibraries).length
     ? ledger.pinnedLibraries : undefined;
@@ -377,6 +378,7 @@ function programStatus(name: string, source: string, problem: string | undefined
       .sort((a, b) => a.openedAt - b.openedAt).map(formatProgramRequest),
     next: "refusal" in checked ? [] : nornFlow(checked.code, ledger ?? nornStartLedger(now), now),
     ...(branches.length ? { branches } : {}),
+    ...(openCards?.length ? { openCards } : {}),
   };
 }
 
@@ -386,12 +388,35 @@ export async function pageProgramStatus(
   input: { spaceId: string; pageId: string; body: string; principal?: PagePrincipal },
 ): Promise<PageProgramStatus[]> {
   const db = database(env);
-  const [programs, catalog] = await Promise.all([
+  const [programs, catalog, openRequests] = await Promise.all([
     readPageNornPrograms(db, { requestId: crypto.randomUUID(), spaceId: input.spaceId, pageId: input.pageId }),
     input.principal
       ? loadSpaceLibraryCatalog(env, { spaceId: input.spaceId, principal: input.principal, override: { pageId: input.pageId, body: input.body } }, db)
       : Promise.resolve(collectSpaceLibraries([{ pageId: input.pageId, body: input.body }])),
+    input.principal?.kind === "user"
+      ? readNornRequestsOfPerson(db, { requestId: crypto.randomUUID(), spaceId: input.spaceId, userId: input.principal.id })
+          .catch(() => [])
+      : Promise.resolve([]),
   ]);
+  const openCardsByProgram = new Map<string, NonNullable<PageProgramStatus["openCards"]>>();
+  if (input.principal?.kind === "user" && openRequests.length > 0) {
+    for (const item of openRequests) {
+      if (item.pageId !== input.pageId || !item.pageName) continue;
+      const req = item.request as LedgerRequest | null | undefined;
+      if (!req || req.reply !== null) continue;
+      const list = openCardsByProgram.get(item.pageName) ?? [];
+      list.push({
+        channelId: item.channelId,
+        messageId: item.deliveryMessageId,
+        card: nornRequestCard(req, item.requestRef, input.principal.id, nornAsking({
+          authorMention: item.authorMention,
+          source: item.source,
+          askedWithCommand: item.programId.startsWith(NORN_ASK_MESSAGE_PREFIX),
+        })),
+      });
+      openCardsByProgram.set(item.pageName, list);
+    }
+  }
   const blocks = nornBlocks(input.body);
   const deleted = await deletedBlocks(db, input.spaceId, input.pageId, blocks.map(block => block.name));
   // Resolve Space Page titles for branch partition labels that reference Page IDs.
@@ -418,7 +443,7 @@ export async function pageProgramStatus(
     block.problem ?? (deleted.has(block.name) ? DELETED_PROBLEM : undefined),
     // A deleted conversation is cleared away over minutes: its program is gone from the page at once.
     deleted.has(block.name) ? undefined : programs.find(candidate => candidate.name === block.name),
-    catalog, pageTitles));
+    catalog, pageTitles, deleted.has(block.name) ? undefined : openCardsByProgram.get(block.name)));
 }
 
 function sampleReplyFor(request: LedgerRequest): Reply {

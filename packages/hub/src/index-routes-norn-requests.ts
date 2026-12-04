@@ -4,7 +4,7 @@ import { requireAgentRunChannelDelegation } from "./agent-run-channel-delegation
 import { jsonErrors, readBoundedRequestBody, requireAuth } from "./index-shared";
 import { messageProgramStatuses, nornRequestsOfPerson, nornRequestView } from "./norn-page-programs";
 import { answerNornRequest, answerNornRequestAsPerson, askNornQuestion, callOffNornQuestion, delegateNornRequest, openNornRequests,
-  reclaimNornRequest } from "./norn-programs";
+  reclaimNornRequest, reopenNornRequest } from "./norn-programs";
 import type { Env } from "./types";
 
 const NO_STORE = { "cache-control": "private, no-store" };
@@ -31,6 +31,14 @@ function delegation(body: Record<string, unknown> | null): { to: string; reason?
  * the Run a request was delivered to holds it; the repository checks that
  * against the delivery, never against a name the caller gives.
  */
+function parseAnswersMap(raw: unknown): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>)
+    .map(([k, v]) => [k, Array.isArray(v) ? v.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : []] as const)
+    .filter(([, v]) => v.length > 0);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 export function registerNornRequestRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get(HUB_ROUTES.norn_requests, c => jsonErrors(c, async () => {
     const run = (await requireAuth(c.req.raw, c.env)).agentRun;
@@ -153,16 +161,45 @@ export function registerNornRequestRoutes(app: Hono<{ Bindings: Env }>): void {
     const auth = await requireAuth(c.req.raw, c.env);
     if (auth.agentRun) return c.json({ error: "A request of a person is answered by that person" }, 403, NO_STORE);
     const bytes = await readBoundedRequestBody(c.req.raw, 64 * 1024);
-    let body: { outcome?: unknown; text?: unknown } | null = null;
+    let body: { outcome?: unknown; text?: unknown; answers?: unknown } | null = null;
     try { body = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null; } catch { /* refused below */ }
     const outcome = (["answered", "refused"] as const).find(value => value === body?.outcome);
     const requestRef = c.req.param("requestRef") ?? "", channelId = c.req.param("channelId") ?? "";
     if (!body || !/^r[a-z0-9]{6,40}$/u.test(requestRef) || !outcome || typeof body.text !== "string" || !body.text.trim()) {
       return c.json({ error: "Give the answer, or the reason you decline" }, 400, NO_STORE);
     }
+    const answers = parseAnswersMap(body.answers);
     const result = await answerNornRequestAsPerson(c.env, { channelId, userId: auth.id,
-      requestRef, outcome, text: body.text.trim() });
+      requestRef, outcome, text: body.text.trim(), ...(answers ? { answers } : {}) });
     return result ? c.json(result, 200, NO_STORE) : c.json({ error: "This request is not open for you" }, 404, NO_STORE);
+  }));
+  // A person revises an already-settled Norn question card in place and wakes the asking Agent (Phase 3B).
+  const personReopen = HUB_ROUTES.channel_norn_request_reopen(":channelId", ":requestRef")
+    .replace("%3AchannelId", ":channelId").replace("%3ArequestRef", ":requestRef");
+  app.post(personReopen, c => jsonErrors(c, async () => {
+    const auth = await requireAuth(c.req.raw, c.env);
+    if (auth.agentRun) return c.json({ error: "A settled card is revised by a person" }, 403, NO_STORE);
+    const requestRef = c.req.param("requestRef") ?? "", channelId = c.req.param("channelId") ?? "";
+    const body = await objectBody(c.req.raw);
+    const answer = typeof body?.answer === "string" ? body.answer.trim() : "";
+    if (!REQUEST_REF.test(requestRef) || !answer) {
+      return c.json({ error: "Give the revised answer" }, 400, NO_STORE);
+    }
+    const selectedValues = Array.isArray(body?.selectedValues)
+      ? body.selectedValues.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : undefined;
+    const formAnswers = parseAnswersMap(body?.answers);
+    const reason = typeof body?.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 1000) : undefined;
+    const result = await reopenNornRequest(c.env, {
+      channelId,
+      requestRef,
+      userId: auth.id,
+      answer,
+      ...(selectedValues?.length ? { selectedValues } : {}),
+      ...(formAnswers ? { formAnswers } : {}),
+      ...(reason ? { reason } : {}),
+    });
+    return result ? c.json(result, 200, NO_STORE) : c.json({ error: "No such settled request" }, 404, NO_STORE);
   }));
   // The person who holds a request delegates it from its card; the one who delegated it takes it back. Each is found
   // by their id on the request's index row, never by a name.

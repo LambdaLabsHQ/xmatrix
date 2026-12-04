@@ -25,6 +25,24 @@ export interface NornRequestOption {
 
 export type NornRequestSelectionMode = "single" | "multiple";
 
+/** One structured question inside a multi-question Norn form / harness questionnaire card. */
+export interface NornRequestFormQuestion {
+  id: string;
+  label: string;
+  header?: string;
+  selectionMode: NornRequestSelectionMode;
+  allowOther: boolean;
+  options: NornRequestOption[];
+}
+
+/** Links a Norn request ledger entry back to a parked harness tool call (Claude/Codex/ACP). */
+export interface NornRequestHarnessBridge {
+  requestKey: string;
+  harness?: string;
+  source?: string;
+  cardMessageId?: string;
+}
+
 export interface NornRequestCardPresentation {
   /** Short category badge (like Claude Code's `header`, e.g. "方向确认"). */
   header?: string;
@@ -34,6 +52,10 @@ export interface NornRequestCardPresentation {
   allowOther?: boolean;
   /** Rich option specs for `choose` / `confirm`. */
   richOptions?: NornRequestOption[];
+  /** Multi-question form items (unified with Claude AskUserQuestion / Codex request_user_input / ACP). */
+  questions?: NornRequestFormQuestion[];
+  /** Harness callback bridge metadata when this card originated from a harness tool call. */
+  harnessBridge?: NornRequestHarnessBridge;
   /** Quick-pick suggestion chips for open `ask` questions. */
   suggestions?: string[];
 }
@@ -68,6 +90,12 @@ export interface NornRequestResolution {
   answerMessageId?: string;
   /** Timeout default applied when status === "no_reply". */
   otherwise?: string;
+  /** True when a person revised an already-settled decision in place. */
+  revised?: boolean;
+  /** Previous answer text recorded when `revised === true`. */
+  previousText?: string;
+  /** Structured per-question answers for multi-question forms. */
+  formAnswers?: Record<string, string[]>;
   at?: string;
 }
 
@@ -96,6 +124,8 @@ export interface NornRequestCardMetadata {
   selectionMode?: NornRequestSelectionMode;
   allowOther?: boolean;
   richOptions?: NornRequestOption[];
+  questions?: NornRequestFormQuestion[];
+  harnessBridge?: NornRequestHarnessBridge;
   suggestions?: string[];
 }
 
@@ -198,6 +228,37 @@ export function parseNornRequestOptionShorthand(raw: string): NornRequestOption 
   };
 }
 
+function normalizeFormQuestion(raw: unknown, index: number): NornRequestFormQuestion | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const label = trimBounded(rec.label, MAX_DESC_LEN);
+  if (!label) return null;
+  const id = trimBounded(rec.id, 80) ?? `q${index + 1}`;
+  const header = trimBounded(rec.header, MAX_HEADER_LEN);
+  const selectionMode: NornRequestSelectionMode = rec.selectionMode === "multiple" ? "multiple" : "single";
+  const options = Array.isArray(rec.options)
+    ? rec.options.slice(0, MAX_OPTIONS).map(normalizeRichOption).filter((item): item is NornRequestOption => item !== null)
+    : [];
+  const allowOther = rec.allowOther === true || options.length === 0;
+  return { id, label, ...(header ? { header } : {}), selectionMode, allowOther, options };
+}
+
+function normalizeHarnessBridge(raw: unknown): NornRequestHarnessBridge | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const requestKey = trimBounded(rec.requestKey, 200);
+  if (!requestKey) return undefined;
+  const harness = trimBounded(rec.harness, 80);
+  const source = trimBounded(rec.source, 80);
+  const cardMessageId = trimBounded(rec.cardMessageId, 240);
+  return {
+    requestKey,
+    ...(harness ? { harness } : {}),
+    ...(source ? { source } : {}),
+    ...(cardMessageId ? { cardMessageId } : {}),
+  };
+}
+
 export function normalizeNornCardPresentation(raw: unknown): NornRequestCardPresentation | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const rec = raw as Record<string, unknown>;
@@ -208,18 +269,26 @@ export function normalizeNornCardPresentation(raw: unknown): NornRequestCardPres
   const richOptions = Array.isArray(rec.richOptions)
     ? rec.richOptions.slice(0, MAX_OPTIONS).map(normalizeRichOption).filter((item): item is NornRequestOption => item !== null)
     : undefined;
+  const questions = Array.isArray(rec.questions)
+    ? rec.questions.slice(0, 8).map(normalizeFormQuestion).filter((item): item is NornRequestFormQuestion => item !== null)
+    : undefined;
+  const harnessBridge = normalizeHarnessBridge(rec.harnessBridge);
   const suggestions = Array.isArray(rec.suggestions)
     ? rec.suggestions.slice(0, MAX_SUGGESTIONS)
         .map((item) => trimBounded(item, MAX_LABEL_LEN))
         .filter((item): item is string => Boolean(item))
     : undefined;
-  const hasAny = Boolean(header || selectionMode || allowOther !== undefined || richOptions?.length || suggestions?.length);
+  const hasAny = Boolean(
+    header || selectionMode || allowOther !== undefined || richOptions?.length || questions?.length || harnessBridge || suggestions?.length,
+  );
   if (!hasAny) return undefined;
   return {
     ...(header ? { header } : {}),
     ...(selectionMode ? { selectionMode } : {}),
     ...(allowOther !== undefined ? { allowOther } : {}),
     ...(richOptions?.length ? { richOptions } : {}),
+    ...(questions?.length ? { questions } : {}),
+    ...(harnessBridge ? { harnessBridge } : {}),
     ...(suggestions?.length ? { suggestions } : {}),
   };
 }
@@ -273,6 +342,21 @@ export function parseNornRequestResolution(raw: unknown): NornRequestResolution 
   const delegatedTo = trimBounded(rec.delegatedTo, 160);
   const answerMessageId = trimBounded(rec.answerMessageId, 240);
   const otherwise = trimBounded(rec.otherwise, MAX_LABEL_LEN);
+  const revised = rec.revised === true ? true : undefined;
+  const previousText = trimBounded(rec.previousText, 4000);
+  const formAnswers = rec.formAnswers && typeof rec.formAnswers === "object" && !Array.isArray(rec.formAnswers)
+    ? Object.fromEntries(
+        Object.entries(rec.formAnswers as Record<string, unknown>)
+          .slice(0, 12)
+          .map(([k, v]) => [
+            k,
+            Array.isArray(v)
+              ? v.slice(0, MAX_OPTIONS).map((item) => trimBounded(item, MAX_LABEL_LEN)).filter((item): item is string => Boolean(item))
+              : [],
+          ])
+          .filter(([, values]) => values.length > 0),
+      )
+    : undefined;
   const at = trimBounded(rec.at, 64);
   return {
     status: rec.status as NornRequestResolutionStatus,
@@ -285,6 +369,9 @@ export function parseNornRequestResolution(raw: unknown): NornRequestResolution 
     ...(delegatedTo ? { delegatedTo } : {}),
     ...(answerMessageId ? { answerMessageId } : {}),
     ...(otherwise ? { otherwise } : {}),
+    ...(revised ? { revised: true } : {}),
+    ...(previousText ? { previousText } : {}),
+    ...(formAnswers && Object.keys(formAnswers).length > 0 ? { formAnswers } : {}),
     ...(at ? { at } : {}),
   };
 }
@@ -331,8 +418,57 @@ export function parseNornRequestCardMetadata(metadata: Record<string, unknown> |
     ...(presentation?.selectionMode ? { selectionMode: presentation.selectionMode } : {}),
     ...(presentation?.allowOther !== undefined ? { allowOther: presentation.allowOther } : {}),
     ...(presentation?.richOptions?.length ? { richOptions: presentation.richOptions } : {}),
+    ...(presentation?.questions?.length ? { questions: presentation.questions } : {}),
+    ...(presentation?.harnessBridge ? { harnessBridge: presentation.harnessBridge } : {}),
     ...(presentation?.suggestions?.length ? { suggestions: presentation.suggestions } : {}),
   };
+}
+
+/**
+ * Decodes a submitted answer (structured formAnswers, JSON map, or readable lines)
+ * into per-question `Record<string, string[]>` for bridging back to a parked harness.
+ */
+export function parseNornFormAnswers(
+  answerText: string,
+  questions: readonly NornRequestFormQuestion[],
+  explicitAnswers?: Record<string, string[]>,
+): Record<string, string[]> {
+  if (explicitAnswers && Object.keys(explicitAnswers).length > 0) {
+    const normalized: Record<string, string[]> = {};
+    for (const q of questions) {
+      const vals = explicitAnswers[q.id]?.map((v) => v.trim()).filter(Boolean) ?? [];
+      if (vals.length > 0) normalized[q.id] = vals;
+    }
+    if (Object.keys(normalized).length > 0) return normalized;
+  }
+  const trimmed = answerText.trim();
+  if (!trimmed || questions.length === 0) return {};
+  if (questions.length === 1) {
+    const only = questions[0]!;
+    if (only.selectionMode === "multiple") {
+      const parts = trimmed.split(/\s*(?:\n|[,，;；])\s*/u).map((p) => p.trim()).filter(Boolean);
+      return parts.length ? { [only.id]: parts } : {};
+    }
+    return { [only.id]: [trimmed] };
+  }
+  const result: Record<string, string[]> = {};
+  const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const sep = line.indexOf(":");
+    if (sep <= 0) continue;
+    const key = line.slice(0, sep).trim();
+    const val = line.slice(sep + 1).trim();
+    if (!val) continue;
+    const q = questions.find((cand) => cand.id === key || cand.label === key || cand.header === key);
+    if (!q) continue;
+    result[q.id] = q.selectionMode === "multiple"
+      ? val.split(/\s*[,，;；]\s*/u).map((p) => p.trim()).filter(Boolean)
+      : [val];
+  }
+  if (Object.keys(result).length === 0) {
+    result[questions[0]!.id] = [trimmed];
+  }
+  return result;
 }
 
 /**

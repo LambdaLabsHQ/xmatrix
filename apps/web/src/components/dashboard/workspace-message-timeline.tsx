@@ -3019,7 +3019,11 @@ const MessageRow = memo(function MessageRow({
   const crossSpaceRead = crossSpaceReadMetadata(hubMetadata);
   const supportHandoff = supportHandoffCardOf(hubMetadata);
   useSupportAccessNoteRefresh(hubMetadata, message.body);
-  const nornRequest = nornRequestMetadata(hubMetadata ?? (message.senderKind === "system" ? message.metadata : undefined));
+  const nornRequest = nornRequestMetadata(
+    hubMetadata
+    ?? (message.senderKind === "system" ? message.metadata : undefined)
+    ?? (message.metadata?.kind === "xmatrix.questionnaire.v1" ? message.metadata : undefined),
+  );
   const secretRequest = crossSpaceRead ? null : secretRequestMetadata(hubMetadata);
   const secretAccessRequest = crossSpaceRead ? null : secretAccessRequestMetadata(hubMetadata);
   const settingsRequest = settingsCardOf(hubMetadata);
