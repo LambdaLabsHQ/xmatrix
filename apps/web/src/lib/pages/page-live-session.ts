@@ -58,9 +58,6 @@ export class PageLiveSession {
   /** Left while being made: it closes once what was written since has reached the made page. */
   private leaving = false;
   private destroyed = false;
-  private composing = false;
-  private pendingMakeAfterIme = false;
-  private pendingFrames: Uint8Array[] = [];
   /** The page's document (docs/design/pages-live-document.md §4.1), which the editor binds. */
   readonly fragment = this.doc.getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
   readonly awareness = new awarenessProtocol.Awareness(this.doc);
@@ -85,19 +82,25 @@ export class PageLiveSession {
   }) {
     this.token = input.token;
     this.pageId = input.pageId;
+    // A new page starts directly as a materialized h1 document (not a <p> that later
+    // morphs into <h1> via setNodeMarkup) so there is only ONE state from frame 0
+    // and zero DOM node replacement mid-typing. Seeded with origin === this so an
+    // untouched page never triggers `make()`.
+    if (this.pageId === null && this.fragment.length === 0) {
+      this.doc.transact(() => {
+        const title = new Y.XmlElement("heading");
+        // y-prosemirror stores numeric node attrs directly on Y.XmlElement (its .d.ts only types string).
+        (title as unknown as { setAttribute(name: string, value: unknown): void }).setAttribute("level", 1);
+        this.fragment.insert(0, [title]);
+      }, this);
+    }
     this.awareness.setLocalStateField("user", { ...input.user, kind: "user" });
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === this) return;
       this.send(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
       // This person's own edit, for the page's "Saving… / Saved" line.
       this.emit({ type: "local-edit" });
-      if (this.pageId === null && Date.now() >= this.retryAt) {
-        if (this.composing) {
-          this.pendingMakeAfterIme = true;
-        } else {
-          void this.make().catch(() => undefined);
-        }
-      }
+      if (this.pageId === null && Date.now() >= this.retryAt) void this.make().catch(() => undefined);
     });
     this.awareness.on(
       "update",
@@ -227,43 +230,7 @@ export class PageLiveSession {
     return socket;
   }
 
-  /**
-   * Buffers incoming sync/awareness frames and defers copy-on-write page creation
-   * while an IME composition (e.g. CJK Pinyin) is active so `SyncStep2` / awareness
-   * never mutates `contenteditable` mid-composition.
-   */
-  setComposing(active: boolean): void {
-    if (this.destroyed || this.composing === active) return;
-    this.composing = active;
-    if (active) return;
-    if (this.pendingMakeAfterIme) {
-      this.pendingMakeAfterIme = false;
-      if (this.pageId === null && Date.now() >= this.retryAt) {
-        void this.make().catch(() => undefined);
-      }
-    }
-    if (this.pendingFrames.length > 0) {
-      const queued = this.pendingFrames;
-      this.pendingFrames = [];
-      for (const frame of queued) {
-        if (this.destroyed || this.composing) {
-          this.pendingFrames.push(frame);
-          break;
-        }
-        this.applyFrame(frame);
-      }
-    }
-  }
-
   private receive(data: Uint8Array): void {
-    if (this.composing) {
-      this.pendingFrames.push(data);
-      return;
-    }
-    this.applyFrame(data);
-  }
-
-  private applyFrame(data: Uint8Array): void {
     const decoder = decoding.createDecoder(data);
     const type = decoding.readVarUint(decoder);
     if (type === MESSAGE_SYNC) {
@@ -305,9 +272,6 @@ export class PageLiveSession {
   private close(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.composing = false;
-    this.pendingMakeAfterIme = false;
-    this.pendingFrames = [];
     // Tell the others this person left while the socket is still up.
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
     this.connection.stop();

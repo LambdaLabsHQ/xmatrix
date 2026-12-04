@@ -103,11 +103,13 @@ import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
+  buildBoundEditOptions,
   buildInlineBlockCommitInput,
   DocumentComposeContext,
   DocumentJumpToTail,
   GoalCommandReceiptBar,
   isTimelineItemSuppressedByLiveInsert,
+  resolveBoundTimelineItem,
   useLiveInsertCommitOwner,
   type DocumentInlinePlacement,
 } from "./document-block-controls";
@@ -451,6 +453,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout = false,
   mobileHeaderSlot,
   desktopDocumentFlow = false,
+  draftChannelMode = false,
   suppressedClientMessageIds,
   tailSlot,
   onOpenTailDraft,
@@ -497,6 +500,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   compactLayout?: boolean;
   mobileHeaderSlot?: ReactNode;
   desktopDocumentFlow?: boolean;
+  /** True while drafting a brand-new conversation inside this unified channel surface. */
+  draftChannelMode?: boolean;
   suppressedClientMessageIds?: ReadonlySet<string>;
   tailSlot?: ReactNode;
   onOpenTailDraft?: () => void;
@@ -1201,8 +1206,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [timelineListKey]);
 
   const effectiveTailSlot = activeLiveInsert ? undefined : tailSlot;
+  const hasSuppressedTailBlock = Boolean(suppressedClientMessageIds && suppressedClientMessageIds.size > 0);
   const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
-  const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && channel);
+  const keepTailDraftHost = Boolean((desktopDocumentFlow || effectiveTailSlot) && (channel || draftChannelMode));
   if (keepTailDraftHost && typeof document !== "undefined" && !tailDraftHostRef.current) {
     tailDraftHostRef.current = document.createElement("div");
   }
@@ -2034,19 +2040,13 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onCommit={async (body, meta) => (
                   await commitActiveInsert(activeLiveInsert, activeLiveInsert.anchorBlockId, body, meta)
                 )}
-                onPromotedToBlock={(blockId, handoff) => {
-                  flushSync(() => {
-                    closeLiveInsert();
-                    if (handoff.hadFocus) {
-                      openLiveEditBlock(
-                        blockId,
-                        { kind: "offset", offset: handoff.caretOffset },
-                        handoff.unsyncedBody,
-                        handoff.unsyncedBody !== undefined ? handoff.committedBody : undefined,
-                      );
-                    }
-                  });
-                }}
+                onBindBlock={(blockId) => inlineInsertOwner.bindBlock(blockId)}
+                onEditBoundBlock={(blockId, body, meta) => stableOnEdit(
+                  resolveBoundTimelineItem(timeline, blockId, channel?.id, currentUserIdentityId),
+                  body,
+                  buildBoundEditOptions(meta),
+                )}
+                onReleaseBoundBlock={(blockId) => inlineInsertOwner.release(blockId)}
                 onCancel={closeLiveInsert}
                 onMergeWithPrevious={(currentBody): boolean => {
                   if (currentBody.trim().length > 0) return false;
@@ -2690,20 +2690,20 @@ export const MessageTimeline = memo(function MessageTimeline({
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
                 )}
               >
-                {loading && !hasTimelineContent && (
+                {!draftChannelMode && loading && !hasTimelineContent && (
                   <MessageTimelineSkeleton
                     messageCount={channel?.messageCount}
                     compactLayout={compactLayout}
                     reserveDesktopTail={showDesktopTailTrigger}
                   />
                 )}
-                {!loading && !hasChannels && (
+                {!draftChannelMode && !loading && !hasChannels && (
                   <EmptyConversation title="No conversations yet" body="Start one with New conversation, then mention an agent in it." />
                 )}
-                {!loading && hasChannels && !channel && (
+                {!draftChannelMode && !loading && hasChannels && !channel && (
                   <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
                 )}
-                {!loading && hasChannels && channel && !hasTimelineContent && (
+                {!draftChannelMode && !hasSuppressedTailBlock && !loading && hasChannels && channel && !hasTimelineContent && (
                   <div>
                     {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
                     <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
@@ -2723,7 +2723,17 @@ export const MessageTimeline = memo(function MessageTimeline({
                   </div>
                 )}
                 {tailDraftHost && (
-                  <section ref={emptyTailSlotRef} data-tail-empty-slot="" />
+                  <section
+                    ref={emptyTailSlotRef}
+                    data-tail-empty-slot=""
+                    className={cn(
+                      (draftChannelMode || hasSuppressedTailBlock)
+                        && !hasTimelineContent
+                        && !compactLayout
+                        && !inPageMargin
+                        && TIMELINE_TOP_PADDING_CLASS_NAME,
+                    )}
+                  />
                 )}
                 {(tailMounted || (keepListForTailHandover && heldOpeningForHandoverRef.current)) && timelineScrollRoot && (
                   <TimelineOpeningTail

@@ -418,10 +418,6 @@ export function live_draft_valid_offsets(body_len: MoonBit.Int,
                                          has_sel_end: MoonBit.Bool,
                                          sel_end: MoonBit.Int): MoonBit.Bool;
 
-export function live_insert_promotion_wait_ms(ime_busy: MoonBit.Bool,
-                                              since_last_input_ms: MoonBit.Int,
-                                              quiet_ms: MoonBit.Int): MoonBit.Int;
-
 export function live_insert_scope_edit_action(scope_changed: MoonBit.Bool,
                                               has_pending_edit: MoonBit.Bool): MoonBit.Int;
 
@@ -438,10 +434,9 @@ export function live_insert_commit_resolved_action(is_insert: MoonBit.Bool,
                                                    dismissed: MoonBit.Bool,
                                                    queued_close_after: MoonBit.Bool,
                                                    has_block_id: MoonBit.Bool,
-                                                   has_promote_handler: MoonBit.Bool,
-                                                   ime_busy: MoonBit.Bool): MoonBit.Int;
+                                                   has_bind_handler: MoonBit.Bool): MoonBit.Int;
 
-export function live_insert_commit_start(seamless_promote: MoonBit.Bool): any;
+export function live_insert_commit_start(seamless_bind: MoonBit.Bool): any;
 
 export function live_insert_rendered_copies(phase: MoonBit.Int,
                                             timeline_has_row: MoonBit.Bool): MoonBit.Int;

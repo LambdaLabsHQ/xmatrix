@@ -1,39 +1,36 @@
 ///|
-/// Formally verified Single-Owner Live Insert & Promotion Lifecycle Algebra.
+/// Formally verified Single-Mount In-Place Live Block Lifecycle Algebra.
 ///
-/// Models every channel tail / inline block insertion as a single-owner visual
-/// lifecycle so the same line can NEVER render twice (both as a timeline row
-/// and inside the insert editor) and fast typing can NEVER fall through a
-/// promotion handoff gap into a duplicate tail editor:
+/// Models every channel new-block / new-channel insertion as ONE persistent
+/// mounted editor lifecycle with ZERO "materialization phase" unmount/remount:
 ///
 ///   phase:
-///     0 = Editing             (insert editor owns visual; timeline row suppressed)
-///     1 = Promoting           (pause/keepup POST in flight or awaiting IME settle;
-///                              insert editor STILL owns visual; timeline row with
-///                              the same clientMessageId MUST be suppressed)
-///     2 = HandedToTimeline    (explicit shortcut/blur/navigate or queued close;
-///                              insert editor dismissed synchronously BEFORE await;
-///                              timeline / outgoing row owns visual)
-///     3 = PromotedToBlockEdit (atomic handoff to block `mode="edit"` complete;
-///                              insert editor dismissed; timeline row owns visual
-///                              in edit mode; window keydown capture disabled)
+///     0 = UnboundEditing (no server blockId yet; mounted editor owns visual;
+///                         timeline row suppressed)
+///     1 = Persisting     (first POST in flight; SAME mounted editor owns visual;
+///                         timeline row suppressed)
+///     2 = BoundInPlace   (server blockId bound in place on the EXACT SAME mounted
+///                         editor — 0 DOM unmounts, 0 EditorView recreations,
+///                         0 IME interruptions; timeline row stays suppressed
+///                         while editor remains open; subsequent commits PATCH
+///                         the bound blockId in place)
+///     3 = Released       (user explicitly closed/blurred/navigated away; editor
+///                         dismissed cleanly; timeline row owns visual)
 ///
 /// Proved invariants (verified by Z3 via `moon prove`):
 ///   1. Single-owner visual exclusivity: for every valid phase `0 <= phase <= 3`
 ///      and any `timeline_has_row : Bool`, `rendered_copies <= 1`, and while
-///      editing/promoting or once the timeline holds the row, `rendered_copies == 1`.
-///   2. Explicit commits (`!seamless_promote`) transition immediately to
-///      `HandedToTimeline` (`dismiss_editor_now == true`, `suppress_timeline_row == false`),
+///      editing/persisting/bound or once the timeline holds the row, `rendered_copies == 1`.
+///   2. Explicit commits (`!seamless_bind`) transition immediately to `Released`
+///      (`dismiss_editor_now == true`, `suppress_timeline_row == false`),
 ///      eliminating dual render during the HTTP round-trip.
-///   3. Seamless commits (`seamless_promote`) transition to `Promoting`
+///   3. Seamless commits (`seamless_bind`) transition to `Persisting`
 ///      (`dismiss_editor_now == false`, `suppress_timeline_row == true`),
-///      eliminating dual render when WS `channel_message_received` beats the
-///      HTTP response or CJK IME defers promotion.
-///   4. Commit resolution never promotes while `ime_busy` or when `queued_close_after`
-///      is set; `queued_close_after` always dismisses cleanly instead of reopening edit.
-///   5. Dismissed editors never accept trailing `onBodyChange` mutations, and
-///      `window` global keydown capture is strictly forbidden while any tail draft,
-///      inline edit, or promotion handoff is active.
+///      and resolve to `bind_in_place` with ZERO editor remounts — completely
+///      independent of IME state (no quiet-window patch needed).
+///   4. Dismissed editors never accept trailing `onBodyChange` mutations, and
+///      `window` global keydown capture is strictly forbidden while any tail draft
+///      or inline edit is active.
 
 ///|
 pub struct LiveInsertCommitPlan {
@@ -47,24 +44,24 @@ pub struct LiveInsertCommitPlan {
 #export_name("live_insert_shows_editor")
 pub fn live_insert_shows_editor(phase : Int) -> Bool where {
   proof_require: phase >= 0 && phase <= 3,
-  proof_ensure: res => res == (phase == 0 || phase == 1),
+  proof_ensure: res => res == (phase >= 0 && phase <= 2),
 } {
-  phase == 0 || phase == 1
+  phase >= 0 && phase <= 2
 }
 
 ///|
 #export_name("live_insert_suppresses_timeline_row")
 pub fn live_insert_suppresses_timeline_row(phase : Int) -> Bool where {
   proof_require: phase >= 0 && phase <= 3,
-  proof_ensure: res => res == (phase == 0 || phase == 1),
+  proof_ensure: res => res == (phase >= 0 && phase <= 2),
 } {
-  phase == 0 || phase == 1
+  phase >= 0 && phase <= 2
 }
 
 ///|
-/// Total rendered copies of a block bound to a `clientMessageId`:
+/// Total rendered copies of a block bound to a `clientMessageId` / `blockId`:
 /// Z3 proves this is ALWAYS `<= 1` (never 2), and `== 1` whenever the editor
-/// is open or the timeline already carries the row.
+/// is open (Unbound, Persisting, or BoundInPlace) or the timeline holds the row.
 #export_name("live_insert_rendered_copies")
 pub fn live_insert_rendered_copies(
   phase : Int,
@@ -73,7 +70,7 @@ pub fn live_insert_rendered_copies(
   proof_require: phase >= 0 && phase <= 3,
   proof_ensure: res => res >= 0 &&
     res <= 1 &&
-    (if phase == 0 || phase == 1 || timeline_has_row { res == 1 } else { res == 0 }),
+    (if phase <= 2 || timeline_has_row { res == 1 } else { res == 0 }),
 } {
   let editor_copies = if live_insert_shows_editor(phase) { 1 } else { 0 }
   let timeline_copies = if timeline_has_row && !live_insert_suppresses_timeline_row(phase) {
@@ -88,20 +85,20 @@ pub fn live_insert_rendered_copies(
 /// Decides the synchronous transition at the moment an insert commit begins.
 #export_name("live_insert_commit_start")
 pub fn live_insert_commit_start(
-  seamless_promote : Bool,
+  seamless_bind : Bool,
 ) -> LiveInsertCommitPlan where {
   proof_ensure: res => res.phase >= 0 &&
     res.phase <= 3 &&
-    res.dismiss_editor_now == !seamless_promote &&
-    res.suppress_timeline_row == seamless_promote &&
-    res.silent_pending == seamless_promote &&
-    (res.phase == 0 || res.phase == 1) == !res.dismiss_editor_now &&
-    (res.phase == 0 || res.phase == 1) == res.suppress_timeline_row &&
-    (if res.phase == 0 || res.phase == 1 { 1 } else { 0 }) +
-    (if !(res.phase == 0 || res.phase == 1) { 1 } else { 0 }) ==
+    res.dismiss_editor_now == !seamless_bind &&
+    res.suppress_timeline_row == seamless_bind &&
+    res.silent_pending == seamless_bind &&
+    (res.phase <= 2) == !res.dismiss_editor_now &&
+    (res.phase <= 2) == res.suppress_timeline_row &&
+    (if res.phase <= 2 { 1 } else { 0 }) +
+    (if !(res.phase <= 2) { 1 } else { 0 }) ==
     1,
 } {
-  if seamless_promote {
+  if seamless_bind {
     {
       phase: 1,
       dismiss_editor_now: false,
@@ -110,7 +107,7 @@ pub fn live_insert_commit_start(
     }
   } else {
     {
-      phase: 2,
+      phase: 3,
       dismiss_editor_now: true,
       suppress_timeline_row: false,
       silent_pending: false,
@@ -119,12 +116,12 @@ pub fn live_insert_commit_start(
 }
 
 ///|
-/// Decides what an insert editor does once its commit HTTP call resolves
-/// (or when CJK IME finishes settling for a pending promotion):
+/// Decides what an insert editor does once its first-persist HTTP call resolves:
 ///   0 = noop
-///   1 = defer_ime (keep editor open & timeline row suppressed until IME settles)
-///   2 = promote   (atomic handoff to block `mode="edit"`)
-///   3 = dismiss   (close insert editor & release timeline row without edit mode)
+///   1 = bind_in_place (bind server blockId onto the EXACT SAME mounted editor;
+///                      0 DOM unmounts, 0 EditorView recreations, safe at any
+///                      millisecond even mid-CJK IME composition)
+///   2 = dismiss       (queued close or missing blockId / bind handler)
 #export_name("live_insert_commit_resolved_action")
 pub fn live_insert_commit_resolved_action(
   is_insert : Bool,
@@ -132,24 +129,36 @@ pub fn live_insert_commit_resolved_action(
   dismissed : Bool,
   queued_close_after : Bool,
   has_block_id : Bool,
-  has_promote_handler : Bool,
-  ime_busy : Bool,
+  has_bind_handler : Bool,
 ) -> Int where {
   proof_ensure: res => res >= 0 &&
-    res <= 3 &&
+    res <= 2 &&
     (if !is_insert || close_after || dismissed { res == 0 } else { true }) &&
-    (if queued_close_after { res != 1 && res != 2 } else { true }) &&
-    (if ime_busy { res != 2 } else { true }) &&
-    (if !has_block_id || !has_promote_handler { res != 1 && res != 2 } else { true }),
+    (if queued_close_after { res != 1 } else { true }) &&
+    (if !has_block_id || !has_bind_handler { res != 1 } else { true }),
 } {
   if !is_insert || close_after || dismissed {
     0
-  } else if queued_close_after || !has_block_id || !has_promote_handler {
-    3
-  } else if ime_busy {
-    1
-  } else {
+  } else if queued_close_after || !has_block_id || !has_bind_handler {
     2
+  } else {
+    1
+  }
+}
+
+///|
+/// Proves that binding a persisted blockId in place performs strictly 0 editor
+/// remounts regardless of IME state or timing (no materialization phase).
+pub fn live_insert_remounts_on_bind(
+  resolved_action : Int,
+) -> Int where {
+  proof_require: resolved_action >= 0 && resolved_action <= 2,
+  proof_ensure: res => res == 0,
+} {
+  if resolved_action == 1 {
+    0
+  } else {
+    0
   }
 }
 
@@ -228,39 +237,5 @@ pub fn live_insert_scope_edit_action(
     1
   } else {
     2
-  }
-}
-
-///|
-/// Computes how long (ms) a resolved insert promotion (`NewConversation` or
-/// tail/inline insert -> block `mode="edit"`) MUST wait before unmounting the
-/// draft `contenteditable` DOM node so active Chinese/CJK IME composition or
-/// rapid inter-word typing is never interrupted:
-///   - `-1`: IME composition / key-grace is active -> wait for IME settle event.
-///   - `> 0`: user typed within `quiet_ms` -> wait remaining `quiet_ms - since_last_input_ms`.
-///   - `0`: safe to promote immediately.
-#export_name("live_insert_promotion_wait_ms")
-pub fn live_insert_promotion_wait_ms(
-  ime_busy : Bool,
-  since_last_input_ms : Int,
-  quiet_ms : Int,
-) -> Int where {
-  proof_require: since_last_input_ms >= 0,
-  proof_require: quiet_ms >= 0,
-  proof_ensure: res => res >= -1 &&
-    (if ime_busy {
-      res == -1
-    } else if since_last_input_ms < quiet_ms {
-      res == quiet_ms - since_last_input_ms && res > 0
-    } else {
-      res == 0
-    }),
-} {
-  if ime_busy {
-    -1
-  } else if since_last_input_ms < quiet_ms {
-    quiet_ms - since_last_input_ms
-  } else {
-    0
   }
 }

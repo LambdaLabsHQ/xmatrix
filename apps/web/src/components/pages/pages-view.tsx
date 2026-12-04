@@ -1074,7 +1074,7 @@ function PagesView({
                 </div>
               ) : (
                 <div className="flex gap-6">
-                  <div ref={docColumn} className={cn("relative min-w-0 max-w-3xl flex-1", !pending && "page-byline-room [&_.page-document>h1:first-of-type]:mb-[46px]")}>
+                  <div ref={docColumn} className="page-byline-room relative min-w-0 max-w-3xl flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
                     <PagePens pens={edgePens} room={penRoom} onJump={jumpTo} onOpen={(p) => setDialog({ kind: "agent", key: p.key })} />
                     {suggestionMark && suggestedBy && (
                       <PageChangeMark top={suggestionMark.top} away={suggestionMark.away} testId="page-suggestions"
