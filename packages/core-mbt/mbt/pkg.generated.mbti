@@ -54,6 +54,8 @@ pub fn compat_compare_prerelease_presence(Bool, Bool) -> Int32
 
 pub fn connector_edit_should_replay(Bool, Bool) -> Bool
 
+pub fn content_revision_advance(Int64, Int32) -> Int64
+
 pub fn cursor_clamp_anchor_x(Int32, Int32, Int32) -> Int32
 
 pub fn cursor_ink_span_bounds(Int32, Int32, Int32) -> InkSpan
@@ -182,6 +184,10 @@ pub fn page_diff_word_share_meets_half(Int32, Int32) -> Bool
 
 pub fn page_pos_midpoint(Int32, Int32) -> Int32
 
+pub fn personal_space_create_decision(Bool, Int32) -> Int32
+
+pub fn platform_admin_access_allowed(Bool, Bool, Bool, Bool) -> Bool
+
 pub fn position_base62_rank(Int32) -> Int32
 
 pub fn position_clamp_max_len(Int32, Int32) -> Int32
@@ -224,6 +230,8 @@ pub fn quota_refusal_attribution_mode(Bool, Int32, Int32, Bool, Int32) -> Int32
 
 pub fn quota_reset_matches(Int64, Int64) -> Bool
 
+pub fn read_through_sequence_valid(Bool, Bool, Int64) -> Bool
+
 pub fn reading_selection_phase(Int64, Int64, Int64, Bool) -> Int32
 
 pub fn retry_backoff_ms(Int32) -> Int32
@@ -237,6 +245,8 @@ pub fn routing_quota_verdict_state(Bool, Int64, Int64, Int32) -> Int32
 pub fn routing_resolve_headroom_bp(Int32, Bool, Int32, Bool, Int32, Bool, Int32) -> Int32
 
 pub fn routing_window_expiry(Int64, Int64, Bool, Bool, Int64, Int32, Int64, Int64) -> QuotaWindowExpiry
+
+pub fn run_attribution_identity_matches(Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn run_transition_valid(Int32, Int32) -> Bool
 
@@ -259,6 +269,8 @@ pub fn space_agent_run_channel_move_allowed(Bool, Bool) -> Bool
 pub fn space_catalog_cache_admitted(Bool, Bool, Int32) -> Bool
 
 pub fn space_governance_participation_decision(Int32, Bool, Bool) -> Int32
+
+pub fn space_member_creation_decision(Bool, Int32, Bool, Bool) -> Int32
 
 pub fn tail_begin_read_mark(Bool, Int64) -> Int64
 

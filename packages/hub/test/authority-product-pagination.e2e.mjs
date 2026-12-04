@@ -35,23 +35,24 @@ test("a directory larger than one Authority page is read complete", async () => 
     };
     const machineId = `machine:pagination-${randomUUID()}`;
     const hostId = `pagination-host-${randomUUID()}`;
-    const expected = [];
-    for (let index = 0; index < ROWS; index += 1) {
-      // Zero-padded so lexical order matches creation order, making a skipped or
-      // repeated page boundary legible in the failure diff.
-      const canonicalCwd = `/tmp/xmatrix-pagination/${String(index).padStart(4, "0")}`;
-      expected.push(canonicalCwd);
-      await json(await worker.fetch("/api/workspaces", {
-        method: "POST",
-        headers: auth,
-        body: JSON.stringify({
-          machineId,
-          hostId,
-          hostName: hostId,
-          canonicalCwd,
-          displayName: `pagination-${index}`,
-          runtime: "codex",
-        }),
+    const expected = Array.from(
+      { length: ROWS },
+      (_, index) => `/tmp/xmatrix-pagination/${String(index).padStart(4, "0")}`,
+    );
+    for (let start = 0; start < expected.length; start += 25) {
+      await Promise.all(expected.slice(start, start + 25).map(async (canonicalCwd, offset) => {
+        await json(await worker.fetch("/api/workspaces", {
+          method: "POST",
+          headers: auth,
+          body: JSON.stringify({
+            machineId,
+            hostId,
+            hostName: hostId,
+            canonicalCwd,
+            displayName: `pagination-${start + offset}`,
+            runtime: "codex",
+          }),
+        }));
       }));
     }
 

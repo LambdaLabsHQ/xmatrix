@@ -1078,3 +1078,77 @@ export function spaceAgentRunChannelMoveAllowed(i: {
 }): boolean {
   return mbt.space_agent_run_channel_move_allowed(i.isAgentRun, i.hasSpacePatch);
 }
+
+// --- 31. Hub access, member creation, personal Space, run attribution & readThrough validation ---
+
+const SPACE_MEMBER_CREATION_DECISIONS = [
+  "allow",
+  "deny_owner_required",
+  "deny_creation_restricted",
+] as const;
+
+const PERSONAL_SPACE_CREATE_DECISIONS = [
+  "deny_agent",
+  "noop_has_space",
+  "create_personal",
+] as const;
+
+export function platformAdminAccessAllowed(i: {
+  readonly isAgentRun: boolean;
+  readonly emailInAllowlist: boolean;
+  readonly hasPinnedSpace: boolean;
+  readonly isPinnedSpaceMember: boolean;
+}): boolean {
+  return mbt.platform_admin_access_allowed(
+    i.isAgentRun,
+    i.emailInAllowlist,
+    i.hasPinnedSpace,
+    i.isPinnedSpaceMember,
+  );
+}
+
+export function spaceMemberCreationDecision(i: {
+  readonly isMachineOwner: boolean;
+  readonly role: string | null | undefined;
+  readonly byAgent: boolean;
+  readonly policyAdminsOnly: boolean;
+}): (typeof SPACE_MEMBER_CREATION_DECISIONS)[number] {
+  const roleCode = i.role ? (SPACE_ROLE_CODES[i.role] ?? 1) : 0;
+  const code = mbt.space_member_creation_decision(
+    i.isMachineOwner,
+    roleCode,
+    i.byAgent,
+    i.policyAdminsOnly,
+  );
+  return SPACE_MEMBER_CREATION_DECISIONS[code] ?? "deny_creation_restricted";
+}
+
+export function personalSpaceCreateDecision(i: {
+  readonly isAgentRun: boolean;
+  readonly existingSpaceCount: number;
+}): (typeof PERSONAL_SPACE_CREATE_DECISIONS)[number] {
+  const code = mbt.personal_space_create_decision(i.isAgentRun, nat(i.existingSpaceCount));
+  return PERSONAL_SPACE_CREATE_DECISIONS[code] ?? "deny_agent";
+}
+
+export function runAttributionIdentityMatches(i: {
+  readonly hasPrincipal: boolean;
+  readonly agentMatch: boolean;
+  readonly runMatch: boolean;
+  readonly execKeyMatch: boolean;
+  readonly instanceMatch: boolean;
+}): boolean {
+  return mbt.run_attribution_identity_matches(
+    i.hasPrincipal,
+    i.agentMatch,
+    i.runMatch,
+    i.execKeyMatch,
+    i.instanceMatch,
+  );
+}
+
+export function readThroughSequenceValid(value: unknown): boolean {
+  if (value === undefined) return mbt.read_through_sequence_valid(false, false, i64(0));
+  const isSafe = typeof value === "number" && Number.isSafeInteger(value);
+  return mbt.read_through_sequence_valid(true, isSafe, isSafe ? i64(value) : i64(-1));
+}

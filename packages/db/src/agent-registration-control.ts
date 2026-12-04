@@ -1,5 +1,5 @@
 import { agentLaunchAccess, agentPresetById, harnessParameterObservation, machineResourceObservation, hasControlCharacter,
-  routingModelOptionNamed } from "@xmatrix/protocol";
+  routingModelOptionNamed, spaceMemberCreationDecision } from "@xmatrix/protocol";
 import { ACTIVE_RUN_STATUS_SQL, digestCanonicalCloneCborV1, parseSpaceAgentRegistrationKey, parseSpaceAgentConfiguration,
   registrationLimitsWithin, spaceConfigurationResources,
   parseRegistrationResourceLimits, intersectRegistrationLimits,
@@ -84,13 +84,17 @@ async function requireMember(tx: DatabaseTransaction, spaceId: string, actor: st
  * never an admin's exception to the Space's creation policy. */
 async function requireOfferAuthority(tx: DatabaseTransaction, key: SpaceAgentRegistrationKey, actor: string,
   byAgent = false) {
-  const role = byAgent ? (await requireMember(tx, key.spaceId, actor), "member") : await requireMember(tx, key.spaceId, actor);
-  if (actor !== key.ownerUserId) throw new RegistrationAccessError("registration_owner_required", 403);
+  const role = await requireMember(tx, key.spaceId, actor);
   const policy = await tx.query({ name: "registration_creation_policy_v2", text: `SELECT agent_creation_policy
     FROM data.space_member_creation_policies WHERE space_id=$1 FOR SHARE`, values: [key.spaceId], maxRows: 1 });
-  if (policy[0] && policy[0].agent_creation_policy !== "members" && !["owner", "admin"].includes(role)) {
-    throw new RegistrationAccessError("registration_creation_restricted", 403);
-  }
+  const decision = spaceMemberCreationDecision({
+    isMachineOwner: actor === key.ownerUserId,
+    role,
+    byAgent,
+    policyAdminsOnly: Boolean(policy[0] && policy[0].agent_creation_policy !== "members"),
+  });
+  if (decision === "deny_owner_required") throw new RegistrationAccessError("registration_owner_required", 403);
+  if (decision === "deny_creation_restricted") throw new RegistrationAccessError("registration_creation_restricted", 403);
 }
 
 /** Space placement is resolved by the owning gateway. This repository never

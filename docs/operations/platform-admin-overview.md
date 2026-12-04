@@ -225,7 +225,8 @@ lookups rather than failing the entire read.
 - App views: `apps/web/src/components/dashboard/workspace-platform-admin-tabs.tsx`
   and the `platform-admin-*` and `admin-table` modules beside it
 - Tests: `packages/hub/test/platform-admin-overview.e2e.mjs`,
-  `packages/hub/test/platform-admin-overview-access.e2e.mjs`,
+  `packages/core-mbt/mbt/hub_access_policy.mbt`,
+  `packages/hub/test/hub-access-policy.test.mjs`,
   `packages/hub/test/postgres-admin-user-detail.test.mjs`,
   `apps/web/e2e/platform-admin.spec.ts`,
   `packages/hub/test/admin-platform-access.test.mjs`,

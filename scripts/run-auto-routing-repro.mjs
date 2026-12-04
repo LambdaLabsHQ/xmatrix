@@ -71,7 +71,7 @@ function spawnBuffered(command, args, extraEnv = {}) {
 const runtimeRole = `${role}_runtime`;
 const cleanTemplate = "routing_repro_clean_template";
 const workerTemplate = "routing_repro_worker_template";
-const needsWorkerTemplate = lifecycle || lifecycleTerminal || lifecycleFailure || lifecycleWorkspace || hubSuiteFiles;
+const needsWorkerTemplate = lifecycle || lifecycleTerminal || lifecycleFailure || lifecycleWorkspace || hubSuiteFiles || hubSuitePackages;
 const needsCleanTemplate = hubSuitePackages || hubSuiteFiles;
 const packagePostgresEnv = {
   XMATRIX_REQUIRE_POSTGRES_TEST: "true",
@@ -152,12 +152,43 @@ try {
       // Leave one core for the parallel two-cluster DingTalk PostgreSQL run
       // so timing-sensitive lock-fence assertions never starve on 4-CPU runners.
       const dbConcurrency = Math.max(2, (os.availableParallelism?.() || 4) - 1);
-      run("node", ["--test", `--test-concurrency=${dbConcurrency}`, ...dbSuite.parallel], packagePostgresEnv);
-      for (const serialFile of dbSuite.serial) {
-        run("node", ["--test", serialFile], packagePostgresEnv);
+      // Clone a private database from workerTemplate for each file that wipes
+      // tables on XMATRIX_TEST_POSTGRES_URL (and for other workspace packages'
+      // PostgreSQL tests) so every suite runs concurrently without sharing state.
+      const cloneDatabaseUrl = (dbName) => {
+        run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", workerTemplate, dbName]);
+        const fileUrl = new URL(`postgresql://${role}@localhost/${dbName}`);
+        fileUrl.searchParams.set("host", directory);
+        fileUrl.searchParams.set("port", port);
+        return fileUrl.toString();
+      };
+      const serialPromises = dbSuite.serial.map((serialFile, index) => {
+        const dbUrl = cloneDatabaseUrl(`routing_repro_serial_${index}`);
+        return spawnBuffered("node", ["--test", serialFile], {
+          ...packagePostgresEnv,
+          XMATRIX_TEST_POSTGRES_URL: dbUrl,
+        }).then((result) => ({ label: serialFile, result }));
+      });
+      const otherPackagesPromise = spawnBuffered(
+        "pnpm",
+        ["--recursive", "--filter", "!@xmatrix/db", "--if-present", "run", "test:postgres"],
+        {
+          ...packagePostgresEnv,
+          XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
+        },
+      ).then((result) => ({ label: "workspace test:postgres", result }));
+      const parallelPromise = spawnBuffered(
+        "node",
+        ["--test", `--test-concurrency=${dbConcurrency}`, ...dbSuite.parallel],
+        packagePostgresEnv,
+      ).then((result) => ({ label: "db parallel suite", result }));
+      const suiteResults = await Promise.all([parallelPromise, ...serialPromises, otherPackagesPromise]);
+      for (const { label, result } of suiteResults) {
+        if (result.output.length > 0) process.stdout.write(result.output);
+        if (result.status !== 0) {
+          throw new Error(`${label} exited ${result.status ?? result.signal}`);
+        }
       }
-      // Other workspace packages declaring test:postgres (e.g. packages/billing-official).
-      run("pnpm", ["--recursive", "--filter", "!@xmatrix/db", "--if-present", "run", "test:postgres"], packagePostgresEnv);
     } catch (error) {
       primaryError = error;
     }

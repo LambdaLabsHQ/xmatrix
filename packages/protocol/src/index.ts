@@ -300,3 +300,4 @@ export * from "./channel-block-yjs.js";
 export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
+export { spaceMemberCreationDecision } from "@xmatrix/core-mbt";
