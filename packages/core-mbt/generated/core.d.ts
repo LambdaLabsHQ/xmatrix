@@ -772,6 +772,8 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
 
+export function parse_stopped_collaborator_comment(codes: MoonBit.FixedArray<MoonBit.Int>): any;
+
 export function find_trailing_condition_summon_field(codes: MoonBit.FixedArray<MoonBit.Int>): any;
 
 export function has_trailing_handoff_incomplete(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Bool;

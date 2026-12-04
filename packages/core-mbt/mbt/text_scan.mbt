@@ -43,6 +43,14 @@ pub struct TokenScanStep {
 }
 
 ///|
+pub struct StoppedCommentParse {
+  matched : Bool
+  indent_end : Int
+  body_start : Int
+  body_end : Int
+}
+
+///|
 fn is_horizontal_ws_code(c : Int) -> Bool where {
   proof_ensure: res => res || !res,
 } {
@@ -747,6 +755,96 @@ pub fn find_trailing_condition_summon_field(
         } else {
           { span_start: 0, span_end: 0 }
         }
+      }
+    }
+  }
+}
+
+///|
+fn is_stopped_ascii_at(codes : FixedArray[Int], start : Int) -> Bool where {
+  proof_require: start >= 0 && start + 7 <= codes.length(),
+  proof_ensure: res => res || !res,
+} {
+  ascii_lower_code(codes[start]) == 0x73 && // s
+  ascii_lower_code(codes[start + 1]) == 0x74 && // t
+  ascii_lower_code(codes[start + 2]) == 0x6F && // o
+  ascii_lower_code(codes[start + 3]) == 0x70 && // p
+  ascii_lower_code(codes[start + 4]) == 0x70 && // p
+  ascii_lower_code(codes[start + 5]) == 0x65 && // e
+  ascii_lower_code(codes[start + 6]) == 0x64 // d
+}
+
+///|
+/// Single-pass O(n) parser for `# stopped @agent...` placeholder lines (#138).
+/// Replaces `/^(\s*)#\s*stopped\s+([@＠][^\s]+.*)$/iu` with Z3-proved bounds.
+#export_name("parse_stopped_collaborator_comment")
+pub fn parse_stopped_collaborator_comment(
+  codes : FixedArray[Int],
+) -> StoppedCommentParse where {
+  proof_ensure: res => if res.matched {
+    res.indent_end >= 0 &&
+    res.indent_end < res.body_start &&
+    res.body_start + 1 < res.body_end &&
+    res.body_end <= codes.length()
+  } else {
+    res.indent_end == 0 && res.body_start == 0 && res.body_end == 0
+  },
+} {
+  let len = codes.length()
+  let indent_end = for i = 0; i < len; i = i + 1 {
+    if !is_js_ws_code(codes[i]) {
+      break i
+    }
+  } nobreak {
+    i
+  } where {
+    proof_invariant: i >= 0 && i <= len,
+    proof_yield: r => r >= 0 && r <= len,
+  }
+  if indent_end >= len || codes[indent_end] != 0x23 {
+    { matched: false, indent_end: 0, body_start: 0, body_end: 0 }
+  } else {
+    let word_start = for i = indent_end + 1; i < len; i = i + 1 {
+      if !is_js_ws_code(codes[i]) {
+        break i
+      }
+    } nobreak {
+      i
+    } where {
+      proof_invariant: i >= indent_end + 1 && i <= len,
+      proof_yield: r => r >= indent_end + 1 && r <= len,
+    }
+    if word_start + 7 >= len || !is_stopped_ascii_at(codes, word_start) {
+      { matched: false, indent_end: 0, body_start: 0, body_end: 0 }
+    } else {
+      let after_word = word_start + 7
+      let body_start = for i = after_word; i < len; i = i + 1 {
+        if !is_js_ws_code(codes[i]) {
+          break i
+        }
+      } nobreak {
+        i
+      } where {
+        proof_invariant: i >= after_word && i <= len,
+        proof_yield: r => r >= after_word && r <= len,
+      }
+      if body_start == after_word || body_start + 1 >= len {
+        { matched: false, indent_end: 0, body_start: 0, body_end: 0 }
+      } else if !is_at_code(codes[body_start]) || is_js_ws_code(codes[body_start + 1]) {
+        { matched: false, indent_end: 0, body_start: 0, body_end: 0 }
+      } else {
+        let min_end = body_start + 2
+        let body_end = for offset = 0; offset < len - min_end; offset = offset + 1 {
+          if !is_js_ws_code(codes[len - 1 - offset]) {
+            break len - offset
+          }
+        } nobreak {
+          min_end
+        } where {
+          proof_invariant: offset >= 0 && offset <= len - min_end,
+          proof_yield: r => r >= min_end && r <= len,
+        }
+        { matched: true, indent_end, body_start, body_end }
       }
     }
   }

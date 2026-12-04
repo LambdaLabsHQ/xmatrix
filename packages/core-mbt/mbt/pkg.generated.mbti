@@ -244,6 +244,8 @@ pub fn page_publish_gate_status(Bool, Bool, Bool, Bool) -> Int32
 
 pub fn page_section_edit_gate(Bool, Bool, Bool) -> Int32
 
+pub fn parse_stopped_collaborator_comment(FixedArray[Int32]) -> StoppedCommentParse
+
 pub fn personal_space_create_decision(Bool, Int32) -> Int32
 
 pub fn platform_admin_access_allowed(Bool, Bool, Bool, Bool) -> Bool
@@ -490,6 +492,13 @@ pub(all) struct ScrollReadingScrollEventPlan {
 pub struct SpanBounds {
   span_start : Int32
   span_end : Int32
+}
+
+pub struct StoppedCommentParse {
+  matched : Bool
+  indent_end : Int32
+  body_start : Int32
+  body_end : Int32
 }
 
 pub struct TokenScanStep {

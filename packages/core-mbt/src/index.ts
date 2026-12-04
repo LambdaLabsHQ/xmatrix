@@ -1566,3 +1566,21 @@ export const hasTrailingHandoffIncomplete = (text: string): boolean =>
 
 export const findTrailingConditionSummonField = (text: string): string | null =>
   text && text.includes(":") ? sliceScanBounds(text, mbt.find_trailing_condition_summon_field) : null;
+
+export function parseStoppedCollaboratorComment(line: string): {
+  readonly indent: string;
+  readonly body: string;
+} | null {
+  if (!line || !line.includes("#")) return null;
+  const raw = mbt.parse_stopped_collaborator_comment(toUtf16Codes(line)) as {
+    matched: boolean;
+    indent_end: number;
+    body_start: number;
+    body_end: number;
+  };
+  if (!raw.matched) return null;
+  return {
+    indent: line.slice(0, raw.indent_end),
+    body: line.slice(raw.body_start, raw.body_end),
+  };
+}
