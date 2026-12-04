@@ -1,19 +1,26 @@
 /**
- * Detects an unescaped top-level `⟦say …⟧ … ⟦/say⟧` marker block outside
- * inline code spans and fenced code blocks.
+ * Detects an unescaped top-level `⟦say …⟧ … ⟦/say⟧`, `⟦doc …⟧ … ⟦/doc⟧`, or
+ * `⟦status⟧ … ⟦/status⟧` marker block outside inline code spans and fenced
+ * code blocks.
  *
- * A marker-capable runtime strips `⟦say …⟧` and `⟦/say⟧` before posting to
- * the Hub, and a valid marked reply can never contain a non-code closing
- * `⟦/say⟧` inside its own body. Any Agent message arriving with both a
- * top-level opening `⟦say` and closing `⟦/say⟧` is therefore a raw marker
- * mistakenly passed into a retired send command by an older runtime.
+ * A marker-capable runtime strips reply/doc/status markers before posting to
+ * the Hub, so any Agent message arriving with raw top-level open+close tags is
+ * an unstripped marker leak.
  */
 export function containsRawSayMarker(body: string | undefined): boolean {
-  if (!body || !body.includes("⟦say") || !body.includes("⟦/say⟧")) return false;
+  if (!body || !body.includes("⟦")) return false;
+  const mayHaveSay = body.includes("⟦say") && body.includes("⟦/say⟧");
+  const mayHaveDoc = body.includes("⟦doc") && body.includes("⟦/doc⟧");
+  const mayHaveStatus = body.includes("⟦status") && body.includes("⟦/status⟧");
+  if (!mayHaveSay && !mayHaveDoc && !mayHaveStatus) return false;
   let fenceChar = "";
   let fenceLen = 0;
-  let hasOpen = false;
-  let hasClose = false;
+  let hasSayOpen = false;
+  let hasSayClose = false;
+  let hasDocOpen = false;
+  let hasDocClose = false;
+  let hasStatusOpen = false;
+  let hasStatusClose = false;
 
   for (const line of body.split(/\r?\n/u)) {
     const trimmed = line.replace(/^ {0,3}/u, "");
@@ -49,9 +56,15 @@ export function containsRawSayMarker(body: string | undefined): boolean {
       plain += line[i]!;
       i += 1;
     }
-    if (/⟦say(?:[ \t][^\n⟦⟧]*|)?⟧/u.test(plain)) hasOpen = true;
-    if (plain.includes("⟦/say⟧")) hasClose = true;
-    if (hasOpen && hasClose) return true;
+    if (/⟦say(?:[ \t][^\n⟦⟧]*|)?⟧/u.test(plain)) hasSayOpen = true;
+    if (plain.includes("⟦/say⟧")) hasSayClose = true;
+    if (/⟦doc(?:[ \t][^\n⟦⟧]*|)?⟧/u.test(plain)) hasDocOpen = true;
+    if (plain.includes("⟦/doc⟧")) hasDocClose = true;
+    if (/⟦status[ \t]*⟧/u.test(plain)) hasStatusOpen = true;
+    if (plain.includes("⟦/status⟧")) hasStatusClose = true;
+    if ((hasSayOpen && hasSayClose) || (hasDocOpen && hasDocClose) || (hasStatusOpen && hasStatusClose)) {
+      return true;
+    }
   }
   return false;
 }

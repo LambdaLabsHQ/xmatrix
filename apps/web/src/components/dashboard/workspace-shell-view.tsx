@@ -375,6 +375,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     sendNewConversationMessage,
     updateChannelVisibility,
     stopAgentInstance,
+    interruptAgentInstance,
     rebornAgentInstance,
     handoffAgentInstance,
     renameChannel,
@@ -1245,25 +1246,23 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace]);
   const rebornDockInstance = useStableCallback((...args: Parameters<typeof rebornAgentInstance>) =>
     void rebornAgentInstance(...args));
+  const interruptDockInstance = useStableCallback((target: string, instanceId?: string, ordinal?: number) =>
+    void interruptAgentInstance(target, instanceId, ordinal));
   const handoffDockInstance = useStableCallback((
     agentId: string,
     instance: SerializedAgentInstance,
     agentLabel: string,
   ) => {
-    const channelInstanceId = instance.channelInstanceId?.trim();
-    const mentionName = (agentLabel || agentId.replace(/^agent:/, "")).trim().replace(/^@+/, "");
-    if (
-      canUseSelectedChannel
-      && channelInstanceId
-      && /^[1-9]\d*$/u.test(channelInstanceId)
-      && mentionName
-      && mentionName.toLowerCase() !== "xmatrix"
-    ) {
-      closeAgentTraceStable();
-      openTailDraft({ initialBody: `@${mentionName}:${channelInstanceId}:handoff:@`, initialDirty: false });
-      return;
-    }
+    closeAgentTraceStable();
     handoffAgentInstance(agentId, instance, agentLabel);
+  });
+  const handoffCursorInstance = useStableCallback((instanceId: string, name: string) => {
+    const inst = selectedChannel
+      ? model.realtimeChannels.get(selectedChannel.id)?.presence?.instances.get(presenceInstanceId(instanceId))
+      : undefined;
+    if (inst) {
+      handoffAgentInstance(inst.id, inst as unknown as SerializedAgentInstance, inst.agentName || name);
+    }
   });
   const [tailDraftState, setTailDraftState] = useState<{
     readonly channelId: string;
@@ -2410,6 +2409,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       <MessageTimeline
         channel={isDraftSurface ? null : selectedChannel}
         onRunChannelCommand={!isDraftSurface && canUseSelectedChannel ? sendSelectedChannelCommand : undefined}
+        onInterruptAgentInstance={!isDraftSurface && canUseSelectedChannel ? interruptDockInstance : undefined}
+        onHandoffCursorInstance={!isDraftSurface && canUseSelectedChannel ? handoffCursorInstance : undefined}
         onComposeMention={!isDraftSurface && canUseSelectedChannel ? handleDocumentComposeMention : undefined}
         space={currentSpace}
         token={token ?? null}
@@ -2527,6 +2528,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       stoppingAgentInstanceIds={stoppingAgentInstanceIds}
       reborningAgentInstanceIds={reborningAgentInstanceIds}
       onStopAgentInstance={stopDockInstance}
+      onInterruptAgentInstance={interruptDockInstance}
       onRebornAgentInstance={rebornDockInstance}
       onHandoffAgentInstance={handoffDockInstance}
       onOpenAgentTrace={openAgentTraceStable}

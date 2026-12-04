@@ -2086,6 +2086,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   stoppingAgentInstanceIds,
   reborningAgentInstanceIds,
   onStopAgentInstance,
+  onInterruptAgentInstance,
   onRebornAgentInstance,
   onHandoffAgentInstance,
   onOpenAgentTrace,
@@ -2443,6 +2444,7 @@ export const ChannelDetails = memo(function ChannelDetails({
             stoppingAgentInstanceIds={stoppingAgentInstanceIds}
             reborningAgentInstanceIds={reborningAgentInstanceIds}
             onStopAgentInstance={onStopAgentInstance}
+            onInterruptAgentInstance={onInterruptAgentInstance}
             onRebornAgentInstance={onRebornAgentInstance}
             onHandoffAgentInstance={handleHandoffInDetails}
             onRunChannelCommand={handleRunCommandInDetails}
