@@ -46,7 +46,7 @@ async function readSourceMessageVersion(
   sourceMessageId: string,
 ): Promise<number> {
   const row = (await tx.query<QueryResultRow>({
-    name: "registration_continuation_source_message_version_v1",
+    name: "registration_continuation_source_message_version_v2",
     text: `SELECT entity_version FROM data.messages
       WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
         AND deleted_at IS NULL AND recalled_at IS NULL
