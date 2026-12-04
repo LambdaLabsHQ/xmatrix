@@ -85,7 +85,8 @@ pub(crate) enum SayEvent {
     ReplyOpened(SayAttrs),
     ReplyText(String),
     ReplyClosed,
-    /// Ephemeral cursor-only status (`⟦status⟧ … ⟦/status⟧`) — never creates a Channel block.
+    /// Cursor status (`⟦status⟧ … ⟦/status⟧`). The live reporter also appends
+    /// the line to the turn's progress block so people can read it later.
     Status(String),
     /// A `⟦doc …⟧` marker rejected for missing a required target/position parameter.
     InvalidMarker { header: String, reason: String },
@@ -425,7 +426,15 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
     if !(inner.is_empty() || inner.starts_with([' ', '\t'])) || inner.contains('\n') {
         return None;
     }
-    let attrs = parse_block_attrs(inner, true)?;
+    let Some(attrs) = parse_block_attrs(inner, true) else {
+        return Some((
+            ActiveMarker::InvalidDoc {
+                header: format!("⟦doc{inner}⟧"),
+                reason: "Could not parse this ⟦doc⟧ header. Use edit:, patch:, under:, after:, append, reply:, or a control (ask, confirm, choose, request, card, …). after:, under:, and append are allowed on a control.".to_string(),
+            },
+            None,
+        ));
+    };
     let has_target = attrs.control.is_some()
         || attrs.edit.is_some()
         || attrs.patch.is_some()
@@ -494,10 +503,13 @@ fn parse_block_attrs(inner: &str, allow_doc_extensions: bool) -> Option<SayAttrs
     }
     let trimmed = inner.trim_start_matches([' ', '\t']);
     if !trimmed.is_empty()
-        && let Some(control) = try_control_attrs(trimmed)?
+        && let Some((control, placement)) = try_control_attrs(trimmed)?
     {
         return Some(SayAttrs {
             control: Some(Box::new(control)),
+            after: placement.after,
+            under: placement.under,
+            explicit_append: placement.explicit_append,
             ..SayAttrs::default()
         });
     }
@@ -592,18 +604,46 @@ fn next_word(rest: &str) -> Option<(&str, &str)> {
     Some((&rest[..end], &rest[end..]))
 }
 
+/// Placement words that may sit on a control header (`after:#1`, `under:#2`,
+/// `append`) without making the control fail to parse.
+#[derive(Debug, Default)]
+struct ControlPlacement {
+    after: Option<String>,
+    under: Option<String>,
+    explicit_append: bool,
+}
+
+impl ControlPlacement {
+    fn occupied(&self) -> bool {
+        self.after.is_some() || self.under.is_some() || self.explicit_append
+    }
+}
+
 /// Parses a control header if `trimmed` begins with a control verb.
-/// Returns `Ok(None)` (as `Some(None)`) when `trimmed` is a normal reply header,
-/// `Some(Some(control))` on valid control syntax, and `None` on malformed control syntax.
-fn try_control_attrs(trimmed: &str) -> Option<Option<MarkedControl>> {
+/// Returns `Some(None)` when `trimmed` is a normal reply header,
+/// `Some(Some((control, placement)))` on valid control syntax, and `None` on
+/// malformed control syntax.
+fn try_control_attrs(trimmed: &str) -> Option<Option<(MarkedControl, ControlPlacement)>> {
     let Some((first, rest)) = next_word(trimmed) else {
         return Some(None);
     };
     let control = match first {
-        "ask" => MarkedControl::Question(question_attrs(QuestionVerb::Ask, false, rest)?),
-        "confirm" => MarkedControl::Question(question_attrs(QuestionVerb::Confirm, false, rest)?),
-        "choose" => MarkedControl::Question(question_attrs(QuestionVerb::Choose, false, rest)?),
-        "choose-many" => MarkedControl::Question(question_attrs(QuestionVerb::Choose, true, rest)?),
+        "ask" => {
+            let (question, placement) = question_attrs(QuestionVerb::Ask, false, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
+        "confirm" => {
+            let (question, placement) = question_attrs(QuestionVerb::Confirm, false, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
+        "choose" => {
+            let (question, placement) = question_attrs(QuestionVerb::Choose, false, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
+        "choose-many" => {
+            let (question, placement) = question_attrs(QuestionVerb::Choose, true, rest)?;
+            return Some(Some((MarkedControl::Question(question), placement)));
+        }
         "request" => parse_request_control(rest)?,
         "card" => parse_card_control(rest)?,
         "channel" => parse_channel_control(rest)?,
@@ -621,7 +661,7 @@ fn try_control_attrs(trimmed: &str) -> Option<Option<MarkedControl>> {
         }
         _ => return Some(None),
     };
-    Some(Some(control))
+    Some(Some((control, ControlPlacement::default())))
 }
 
 fn parse_delete_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
@@ -985,11 +1025,12 @@ fn question_attrs(
     verb: QuestionVerb,
     default_multiple: bool,
     rest: &str,
-) -> Option<MarkedQuestion> {
+) -> Option<(MarkedQuestion, ControlPlacement)> {
     let (who, mut remaining) = next_word(rest)?;
     if !who.starts_with('@') || who.len() == 1 {
         return None;
     }
+    let mut placement = ControlPlacement::default();
     let mut attrs = MarkedQuestion {
         verb,
         who: who.to_string(),
@@ -1056,6 +1097,33 @@ fn question_attrs(
             }
             attrs.otherwise = Some(value);
             remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("after:") {
+            if placement.occupied() {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if !is_message_ref(&value) {
+                return None;
+            }
+            placement.after = Some(value);
+            remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("under:") {
+            if placement.occupied() {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if !is_message_ref(&value) {
+                return None;
+            }
+            placement.under = Some(value);
+            remaining = next;
+        } else if remaining.starts_with("append") {
+            let (word, next) = next_word(remaining)?;
+            if word != "append" || placement.occupied() {
+                return None;
+            }
+            placement.explicit_append = true;
+            remaining = next;
         } else {
             let (word, next) = next_word(remaining)?;
             match word {
@@ -1070,7 +1138,7 @@ fn question_attrs(
             remaining = next;
         }
     }
-    Some(attrs)
+    Some((attrs, placement))
 }
 
 /// Parses either a double-quoted path (`"path with spaces"`, supporting `\"`
@@ -1367,6 +1435,41 @@ mod tests {
                 reply("选哪几个？"),
                 ReplyClosed,
             ],
+        );
+    }
+
+    #[test]
+    fn question_marker_keeps_after_placement_and_suggestion() {
+        // Channel 319f6515 dropped this card: `after:` on `ask` used to fail
+        // the whole header, so the question never left the Run.
+        assert_however_cut(
+            "⟦doc ask @Daniel after:#1 suggest:\"写明对象\"⟧要提高哪一项？⟦/doc⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
+                        verb: QuestionVerb::Ask,
+                        who: "@Daniel".into(),
+                        options: Vec::new(),
+                        header: None,
+                        multiple: false,
+                        allow_other: false,
+                        suggestions: vec!["写明对象".into()],
+                        by: None,
+                        otherwise: None,
+                    }))),
+                    after: Some("#1".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("要提高哪一项？"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦doc nope⟧body⟦/doc⟧",
+            &[SayEvent::InvalidMarker {
+                header: "⟦doc nope⟧".into(),
+                reason: "Could not parse this ⟦doc⟧ header. Use edit:, patch:, under:, after:, append, reply:, or a control (ask, confirm, choose, request, card, …). after:, under:, and append are allowed on a control.".into(),
+            }],
         );
     }
 

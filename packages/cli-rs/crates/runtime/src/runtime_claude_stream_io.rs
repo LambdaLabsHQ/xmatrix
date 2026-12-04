@@ -1541,6 +1541,7 @@ fn observe_claude_activity(
 /// thinking, or a tool, of which only the name is reported live.
 fn observe_claude_block_start(
     relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
+    agent: &protocol::SerializedAgent,
     channel_id: &str,
     value: &Value,
 ) {
@@ -1557,6 +1558,7 @@ fn observe_claude_block_start(
         }
         _ if claude_is_tool_use_block(block) => crate::runtime_live_output::tool(
             relay,
+            agent,
             channel_id,
             claude_tool_name(block).as_deref(),
             None,
@@ -1595,7 +1597,7 @@ pub(crate) async fn publish_claude_stream_trace(
         // Whoever watches the Channel sees the turn as it comes, ahead of the
         // trace's gathered pieces.
         crate::runtime_live_output::text(relay, agent, channel_id, &delta);
-        observe_claude_block_start(relay, channel_id, value);
+        observe_claude_block_start(relay, agent, channel_id, value);
         state.partial_buffer.push_str(&delta);
     }
     // A reply writing into a page goes out as it comes, for the page to show it so: a `⟦write⟧`

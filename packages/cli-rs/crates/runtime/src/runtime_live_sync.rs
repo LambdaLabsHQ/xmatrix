@@ -188,7 +188,7 @@ impl LiveSyncWatchdog {
         if bare_narration_due {
             self.record_nudge(now);
             return Some(
-                "[xMatrix live-sync] Your previous assistant text was outside `⟦doc …⟧` / `⟦status⟧`, so people in the Channel could not see it. Use `⟦status⟧one-line progress⟦/status⟧` for cursor-only status (never appends a log block) or `⟦doc edit:#seq⟧` / `⟦doc patch:#seq⟧` for document updates, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] Your previous assistant text was outside `⟦doc …⟧` / `⟦status⟧`, so it was easy to miss. Write `⟦status⟧what you found and the next step⟦/status⟧` — that line is appended to this turn's progress block — or update an existing block with `⟦doc edit:#seq⟧` / `⟦doc patch:#seq⟧`, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
                     .to_string(),
             );
         }
@@ -201,7 +201,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with no `⟦status⟧` or `⟦doc …⟧` update yet. Refresh your cursor with `⟦status⟧concise status⟦/status⟧` (zero document blocks) or reconcile an existing block in place with `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧`, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with no progress line in the Channel yet. Write `⟦status⟧what you found and the next step⟦/status⟧` so it is appended to this turn's progress block, or reconcile an existing block with `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧`, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         if self.channel_say_count > 0
@@ -213,7 +213,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last update. Refresh your cursor with `⟦status⟧concise status⟦/status⟧` or update an existing block in place with `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧`, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last update. Write `⟦status⟧what changed and the next step⟦/status⟧` so it is appended to this turn's progress block, or update an existing block with `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧`, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         None

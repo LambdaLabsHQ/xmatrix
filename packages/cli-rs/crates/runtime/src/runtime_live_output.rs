@@ -221,7 +221,17 @@ pub(crate) struct Reporter {
     outbox: VecDeque<LiveOutputFrame>,
     /// Active-turn live-sync watchdog for mid-turn nudges and unmarked-turn recovery.
     live_sync: LiveSyncWatchdog,
+    /// Bare narration outside markers, posted into the turn's progress block
+    /// once it is a real update (a paragraph, a tool boundary, or turn end).
+    bare_progress: String,
+    /// Last progress segment posted, so a repeated status line is not appended twice.
+    last_progress_body: String,
 }
+
+/// Non-whitespace characters before bare narration is posted as progress.
+const PROGRESS_BARE_MIN_CHARS: usize = 40;
+/// Cap one progress segment so a long narration cannot blow the block limit.
+const PROGRESS_SEGMENT_MAX_CHARS: usize = 2_000;
 
 impl Reporter {
     pub(crate) fn new(channel_id: &str) -> Self {
@@ -246,6 +256,8 @@ impl Reporter {
             dirty: false,
             outbox: VecDeque::new(),
             live_sync: LiveSyncWatchdog::default(),
+            bare_progress: String::new(),
+            last_progress_body: String::new(),
         }
     }
 
@@ -270,6 +282,71 @@ impl Reporter {
     pub(crate) fn thinking(&mut self) {
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
+    }
+
+    /// Post buffered bare narration as one progress segment, if it is long enough.
+    pub(crate) fn flush_bare_progress(&mut self) -> Vec<ReplyEnd> {
+        let body = std::mem::take(&mut self.bare_progress);
+        if progress_non_ws(body.trim()) < PROGRESS_BARE_MIN_CHARS {
+            return Vec::new();
+        }
+        self.emit_progress(body).into_iter().collect()
+    }
+
+    fn flush_completed_paragraphs(&mut self) -> Vec<ReplyEnd> {
+        let Some(idx) = self.bare_progress.rfind("\n\n") else {
+            return Vec::new();
+        };
+        let completed = self.bare_progress[..idx].trim();
+        if progress_non_ws(completed) < PROGRESS_BARE_MIN_CHARS {
+            return Vec::new();
+        }
+        let completed = completed.to_string();
+        self.bare_progress = self.bare_progress[idx + 2..].to_string();
+        self.emit_progress(completed).into_iter().collect()
+    }
+
+    fn emit_progress(&mut self, body: String) -> Option<ReplyEnd> {
+        let mut body = body.trim().to_string();
+        if body.is_empty() || body == self.last_progress_body {
+            return None;
+        }
+        if body.chars().count() > PROGRESS_SEGMENT_MAX_CHARS {
+            body = body.chars().take(PROGRESS_SEGMENT_MAX_CHARS).collect();
+            body.push('…');
+        }
+        self.last_progress_body = body.clone();
+        self.live_sync
+            .on_channel_say(std::time::Instant::now(), false);
+        Some(ReplyEnd::Closed(ClosedReply {
+            reply: ReplyRef {
+                message_id: new_id(),
+                reply_to: None,
+                segment_id: self.segment_id.clone(),
+            },
+            after: None,
+            under: None,
+            explicit_placement: false,
+            final_reply: false,
+            launch: false,
+            wait: false,
+            channel: None,
+            attachments: Vec::new(),
+            edit: None,
+            patch: None,
+            control: None,
+            body,
+            streamed: false,
+        }))
+    }
+
+    /// A `⟦status⟧` line is an explicit progress update, even when it is short.
+    fn emit_status_progress(&mut self, body: String) -> Option<ReplyEnd> {
+        let body = body.trim().to_string();
+        if progress_non_ws(&body) == 0 {
+            return None;
+        }
+        self.emit_progress(body)
     }
 
     pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>, diff: Option<&str>) {
@@ -418,7 +495,8 @@ impl Reporter {
     }
 
     pub(crate) fn turn_ended_with_summary(&mut self) -> (Vec<ReplyEnd>, UnmarkedTurnSummary) {
-        let ends = self.finish_text();
+        let mut ends = self.finish_text();
+        ends.extend(self.flush_bare_progress());
         let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
         self.anchor_message_id = None;
@@ -641,8 +719,11 @@ impl Reporter {
                         self.ensure_work_span();
                         self.set_state(LiveOutputState::Writing, None, None, None);
                     }
+                    self.bare_progress.push_str(&text);
+                    ends.extend(self.flush_completed_paragraphs());
                 }
                 SayEvent::ReplyOpened(attrs) => {
+                    ends.extend(self.flush_bare_progress());
                     let targets_local = attrs.targets_channel(&self.channel_id);
                     if targets_local {
                         self.live_sync
@@ -726,8 +807,10 @@ impl Reporter {
                             Some(trimmed),
                             None,
                         );
-                        self.live_sync
-                            .on_channel_say(std::time::Instant::now(), false);
+                    }
+                    ends.extend(self.flush_bare_progress());
+                    if let Some(end) = self.emit_status_progress(summary) {
+                        ends.push(end);
                     }
                 }
                 SayEvent::InvalidMarker { header, reason } => {
@@ -1513,14 +1596,22 @@ pub(crate) fn thinking(relay: &Arc<AgentInstanceConnectionClient>, channel_id: &
 /// The harness started a tool with an optional sanitized target detail and file diff.
 pub(crate) fn tool(
     relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
     channel_id: &str,
     name: Option<&str>,
     detail: Option<&str>,
     diff: Option<&str>,
 ) {
-    report(relay, channel_id, |reporter| {
-        reporter.tool(name, detail, diff)
+    let ends = report(relay, channel_id, |reporter| {
+        let ends = reporter.flush_bare_progress();
+        reporter.tool(name, detail, diff);
+        ends
     });
+    crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, true);
+}
+
+fn progress_non_ws(text: &str) -> usize {
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
 
 fn enrich_tool(
@@ -1591,6 +1682,7 @@ pub(crate) fn observe_trace(
             let diff = extract_tool_diff_from_input(tool_name, input);
             tool(
                 relay,
+                agent,
                 channel_id,
                 tool_name,
                 detail.as_deref(),
@@ -1606,6 +1698,7 @@ pub(crate) fn observe_trace(
             let diff = extract_acp_tool_diff(update);
             tool(
                 relay,
+                agent,
                 channel_id,
                 field("/update/kind"),
                 detail.as_deref(),
@@ -1639,7 +1732,7 @@ pub(crate) fn observe_trace(
                 let name = field("/toolName").or_else(|| field("/itemType"));
                 let detail = extract_codex_tool_detail(payload);
                 let diff = extract_codex_tool_diff(payload);
-                tool(relay, channel_id, name, detail.as_deref(), diff.as_deref());
+                tool(relay, agent, channel_id, name, detail.as_deref(), diff.as_deref());
             }
             (Some("tool"), Some(status @ ("delta" | "completed"))) => {
                 let finish = status == "completed";
@@ -2959,11 +3052,14 @@ mod tests {
     }
 
     #[test]
-    fn status_marker_updates_cursor_without_creating_blocks_and_bare_doc_fails_closed() {
+    fn status_marker_updates_cursor_and_posts_one_progress_block() {
         let mut reporter = reporter();
         reporter.turn_started();
         let status_ends = reporter.text("⟦status⟧Running Wave 2 tests⟦/status⟧");
-        assert!(status_ends.is_empty(), "⟦status⟧ must never create a Channel block");
+        let progress = closed(status_ends);
+        assert_eq!(progress.body, "Running Wave 2 tests");
+        assert!(!progress.final_reply);
+        assert!(progress.control.is_none());
         let status_frames = frames(&mut reporter);
         assert!(status_frames.iter().any(|frame| {
             frame.state == LiveOutputState::Tool
@@ -2979,5 +3075,28 @@ mod tests {
             ReplyEnd::Invalid { header, reason }
                 if header == "⟦doc⟧" && reason.contains("Missing required target")
         ));
+    }
+
+    #[test]
+    fn bare_narration_is_posted_once_it_is_a_real_update() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let during = reporter.text(
+            "Checked the two latest channels. Both runs wrote progress only as local text, so nobody saw it.",
+        );
+        assert!(
+            during.is_empty(),
+            "a single paragraph waits for a tool, a blank line, or the end of the turn"
+        );
+        let ended = reporter.turn_ended();
+        let progress = closed(ended);
+        assert!(progress.body.contains("two latest channels"));
+
+        reporter.turn_started();
+        assert!(reporter.text("Looking.").is_empty());
+        assert!(
+            reporter.turn_ended().is_empty(),
+            "a short aside stays local"
+        );
     }
 }

@@ -626,7 +626,7 @@ pub(crate) fn ended(
 }
 
 /// Remind the Agent at most once per execution reference if a multi-step turn
-/// completed with only unmarked local text and zero `⟦say⟧` output.
+/// completed with no Channel progress block.
 pub(crate) fn maybe_notify_unmarked_turn(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,
@@ -647,7 +647,7 @@ pub(crate) fn maybe_notify_unmarked_turn(
     notify(
         relay,
         channel_id,
-        "[Reply] Your turn completed after multi-step tool work with only unmarked local text and no `⟦say⟧` block, so nothing reached people in the Channel. Plain text outside `⟦say …⟧ … ⟦/say⟧` is invisible here. Send your concrete status or result now inside `⟦say final⟧ … ⟦/say⟧` (if you intentionally stayed silent, do nothing).".into(),
+        "[Reply] Your turn completed after multi-step tool work with no progress block in the Channel, so people saw nothing. Write `⟦status⟧what you found and the next step⟦/status⟧` (it is appended to this turn's progress block) or send the result inside `⟦say final⟧ … ⟦/say⟧` (if you intentionally stayed silent, do nothing).".into(),
     );
 }
 

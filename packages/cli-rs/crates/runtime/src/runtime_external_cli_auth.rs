@@ -1191,7 +1191,7 @@ fn report_local_turn_output(vendor: &str, local_output: &str, channel_id: Option
     eprintln!("{local_output}");
     if let Some(channel_id) = channel_id {
         eprintln!(
-            "{} {vendor} local output is not a channel message for {channel_id}; write `⟦say⟧ … ⟦/say⟧` for channel-visible replies.",
+            "{} {vendor} local output is not by itself a channel message for {channel_id}; write `⟦status⟧ … ⟦/status⟧` (posted to this turn's progress block) or `⟦doc …⟧ … ⟦/doc⟧` for channel-visible replies.",
             "○".cyan().bold()
         );
     }

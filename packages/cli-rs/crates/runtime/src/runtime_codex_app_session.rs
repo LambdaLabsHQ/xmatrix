@@ -811,7 +811,7 @@ impl AgentRuntimeStateTracker {
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         if marked_replies {
             return Some(format!(
-                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` and `⟦status⟧ … ⟦/status⟧` is invisible in the Channel. Use `⟦status⟧…⟦/status⟧` for transient cursor progress (never creates a document block); reconcile existing blocks in place with `⟦doc patch:#seq final⟧` or `⟦doc edit:#seq final⟧`, or write at an explicit target (`under:#seq`, `after:#seq`, `append`). Bare `⟦doc⟧` without a target is rejected. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
+                "xMatrix execution reference: {execution_id}. Text outside `⟦doc <target> …⟧ … ⟦/doc⟧` and `⟦status⟧ … ⟦/status⟧` stays local until a real progress paragraph is posted for you. Write `⟦status⟧what you found and the next step⟦/status⟧` after the first checks and on each milestone: it is appended to this turn's progress block and shown on the cursor. Reconcile in place with `⟦doc patch:#seq final⟧` or `⟦doc edit:#seq final⟧`, or write at an explicit target (`under:#seq`, `after:#seq`, `append`). Bare `⟦doc⟧` without a target is rejected. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
             ));
         }
         Some(format!(

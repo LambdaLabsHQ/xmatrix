@@ -487,7 +487,7 @@ mod tests {
             "⟦doc goal set⟧",
             "⟦doc ask @person⟧",
             "⟦doc confirm @person⟧",
-            "⟦doc choose @person option:Approve option:Decline⟧",
+            "⟦doc choose @person option:\"Label :: Desc\"⟧",
             "xmatrix channel subscribe channel-1",
             "skip context-only messages and others' progress",
         ] {
