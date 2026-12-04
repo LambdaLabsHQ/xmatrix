@@ -108,7 +108,6 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   onRebornAgentInstance,
   onHandoffAgentInstance,
   onRunChannelCommand,
-  onPrefillCommand,
   onOpenAgentTrace,
   onJumpToMessage,
   renderChips,
@@ -321,7 +320,6 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               onOpenTrace={() => onOpenAgentTrace(traceTarget)}
               onJumpToMessage={onJumpToMessage}
               onRunCommand={onRunChannelCommand}
-              onPrefillCommand={onPrefillCommand}
               onStop={onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined}
               onReborn={onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined}
               onHandoff={onHandoffAgentInstance ? () => onHandoffAgentInstance(item.member, instance, label) : undefined}
@@ -404,7 +402,6 @@ const RailAgentRow = memo(function RailAgentRow({
   onOpenTrace,
   onJumpToMessage,
   onRunCommand,
-  onPrefillCommand,
   onStop,
   onReborn,
   onHandoff,
@@ -441,7 +438,6 @@ const RailAgentRow = memo(function RailAgentRow({
   onOpenTrace: () => void;
   onJumpToMessage?: (messageId: string) => void;
   onRunCommand?: (body: string) => void;
-  onPrefillCommand?: (commandPrefix: string) => void;
   onStop?: () => void;
   onReborn?: () => void;
   onHandoff?: () => void;
@@ -460,6 +456,9 @@ const RailAgentRow = memo(function RailAgentRow({
     if (!armedAction && !detailsOpen) return;
     return listenForOverlayDismissal(
       (event) => {
+        if (event.target instanceof Element && event.target.closest("[data-agent-tag-selector-popover]")) {
+          return;
+        }
         if (!(event.target instanceof Node && rowRef.current?.contains(event.target))) {
           setArmedAction(null);
           setDetailsOpen(false);
@@ -540,16 +539,15 @@ const RailAgentRow = memo(function RailAgentRow({
     onRunCommand(interruptCommand);
   };
   const pendingModelBadge = pendingModelSummary ? (
-    mention && onPrefillCommand ? (
+    mention ? (
       <button
         type="button"
         data-testid="rail-agent-pending-model"
         data-pending-model={instance.pendingModel}
-        title={`下一轮起用 ${pendingModelSummary.pending}（点击改模型）`}
+        title={`下一轮起用 ${pendingModelSummary.pending}（点击查看或切换模型）`}
         onClick={(event) => {
           event.stopPropagation();
-          setDetailsOpen(false);
-          onPrefillCommand(`${mention} /model `);
+          setDetailsOpen(true);
         }}
         className={cn(
           "max-w-[9rem] shrink-0 truncate rounded px-1 py-0.5 text-[10.5px] font-medium hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-primary",

@@ -28,6 +28,7 @@ import { dispatchProductBlockRevisionCommand } from "./product-block-revision-co
 import { connectorForCommand } from "./connectors/registry";
 import {
   createChannelCollaboratorReconcilePort,
+  reconcileBirthplaceSummonEditDelta,
   reconcileInlineCollaboratorBlockDelta,
 } from "./channel-collaborators-reconcile";
 import type { Env } from "./types";
@@ -38,7 +39,7 @@ import { getChannel } from "./spaces";
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable, wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { extractCollaboratorDeclarationBlocks, pageReferencesIn } from "@xmatrix/protocol";
+import { extractCollaboratorDeclarationBlocks, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
@@ -678,6 +679,23 @@ export async function dispatchProductMessageEditPostCommit(
         }),
       }).catch((error) => {
         logPostCommitFailure("edit_post_commit.inline_collaborators", baseInput, error);
+      }),
+    );
+  }
+  if (summonMentions(input.previousBody).length > 0) {
+    tasks.push(
+      reconcileBirthplaceSummonEditDelta({
+        sourceMessageId: input.messageId,
+        previousBody: input.previousBody,
+        body: input.body,
+        port: createChannelCollaboratorReconcilePort({
+          env: input.env as Env,
+          channelId: input.channelId,
+          actorUserId: input.actorUserId,
+          requestId: `birthplace-edit:${input.messageId}:${input.editedAt || ""}`,
+        }),
+      }).catch((error) => {
+        logPostCommitFailure("edit_post_commit.birthplace_summon", baseInput, error);
       }),
     );
   }
