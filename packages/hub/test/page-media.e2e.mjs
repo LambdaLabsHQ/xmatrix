@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { createSpace, inTestTransaction, json, MOCK_TOKEN, randomUUID, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { prepareAttachmentAgentRun } from "./support/message-attachment-upload.mjs";
@@ -13,6 +13,7 @@ const sharedWorker = createFileScopedHubWorker({}, () =>
 // A file pasted into a page is the Space's private content: a page shows it to
 // whoever can read the page, only when the page shows it (or it was pasted into
 // that very page and not saved yet), and never another Space's bytes by hash.
+describe("page media", { concurrency: 2 }, () => {
 test("a page serves only media it shows and its Space holds, in part when asked", async () => {
   const worker = await sharedWorker.get();
   {
@@ -141,4 +142,5 @@ test("a live Agent uploads Page media only into a Page it and its owner may edit
     const revoked = await bind();
     assert.equal(revoked.status, 404, await revoked.text());
   }
+});
 });

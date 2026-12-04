@@ -87,7 +87,9 @@ test("no Worker module keeps a promise where another request can await it", asyn
   const found = [];
   for (const root of ROOTS) {
     for (const file of await sources(path.join(repository, root))) {
-      for (const variable of isolateSharedPromises(await readFile(file, "utf8"))) {
+      const text = await readFile(file, "utf8");
+      if (!text.includes("Promise")) continue;
+      for (const variable of isolateSharedPromises(text)) {
         found.push(`${path.relative(repository, file)}: ${variable}`);
       }
     }

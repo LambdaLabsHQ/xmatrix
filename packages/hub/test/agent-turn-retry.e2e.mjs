@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import { assert, connectAgent, MOCK_TOKEN, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 import { createPgSpawnableScenario, inTestTransaction, launchScenarioRun, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
@@ -27,6 +28,7 @@ async function eventually(testState) {
 // This is the owning PostgreSQL + authenticated socket + real Channel alarm
 // boundary. It catches lost durable work, budget resets and grant bypasses that
 // a pure policy test or provider fixture cannot observe.
+describe("agent turn retry", { concurrency: 2 }, () => {
 test("Hub persists the retry budget across replay/reconnect, exposes it, and fences cancellation/revocation", { timeout: 240_000 }, async () => {
   const worker = await sharedRetryWorker.get();
   let scenario;
@@ -177,4 +179,5 @@ test("Hub reports an error it does not retry as the turn failure, with the origi
     agent?.ws.close();
     scenario?.daemon.ws.close();
   }
+});
 });
