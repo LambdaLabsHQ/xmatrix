@@ -14,6 +14,15 @@ const daemon = {
   updated_at: new Date("2026-08-30T00:00:01.000Z"),
 };
 
+/** Completion reads the command through complete_open; renew still uses the lease lock. */
+function rowsForLockedDaemon(query, command) {
+  if (query.name.startsWith("machine_control_daemon_lock_")) return [daemon];
+  if (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") {
+    return [command];
+  }
+  return undefined;
+}
+
 test("enrollment migrates the exact pre-SHA daemon and keeps its epoch and recovery bindings", async () => {
   const ownerUserId = "user-1", machineId = `machine:${"b".repeat(64)}`, hostId = "Workstation";
   const { oldId, daemonId } = historicalDaemonIds(ownerUserId, machineId, hostId);
@@ -352,13 +361,10 @@ test("Machine claim leases queued PostgreSQL commands with exact epoch evidence"
 test("Machine renew preserves exact lease entity version across repeated heartbeats", async () => {
   const leaseOwner = "machine-daemon:user-1:machine-1:host-1:epoch:1";
   const command = leasedSpawnRow(leaseOwner);
-  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
-    ? [daemon]
-    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1")
-      ? [command]
-      : query.name === "machine_control_renew_v2"
-        ? [{ version: 2, lease_until: new Date("2099-08-30T00:02:00.000Z") }]
-        : []);
+  const db = database((query) => rowsForLockedDaemon(query, command)
+    ?? (query.name === "machine_control_renew_v2"
+      ? [{ version: 2, lease_until: new Date("2099-08-30T00:02:00.000Z") }]
+      : []));
   const repository = new PostgresMachineControlRepository(db);
   const input = (commandId) => (relayCommandRequest(leaseOwner, { commandId, action: "renew", controlId: "spawn-1" }));
 
@@ -684,13 +690,8 @@ test("Machine spawn completion validates the fields its result protocol can echo
     resumeSessionKey: "resume-1",
   };
   const command = leasedSpawnRow(leaseOwner, { payload_json: issued });
-  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
-    ? [daemon]
-    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1")
-      ? [command]
-      : query.name === "machine_control_complete_v1"
-        ? [{ command_id: "spawn-1" }]
-        : []);
+  const db = database((query) => rowsForLockedDaemon(query, command)
+    ?? (query.name === "machine_control_complete_v1" ? [{ command_id: "spawn-1" }] : []));
 
   const input = {
     commandId: "complete-spawn-1", action: "complete", controlId: "spawn-1",
