@@ -19,7 +19,15 @@ function scriptedDatabase(script, cacheMode = "disabled") {
     assert.ok(next, `unexpected query ${query.name}`);
     assert.equal(query.name, next.name);
     return next.rows ?? [];
-  }, { cacheMode, recordContext: false, checkContext: received => assert.equal(received, context) });
+  }, {
+    cacheMode,
+    recordContext: false,
+    checkContext: (received) => {
+      const { statement, ...rest } = received;
+      assert.deepEqual(rest, context);
+      if (statement !== undefined) assert.equal(statement, "single_read");
+    },
+  });
 }
 
 function preferenceWriteChecks() {
@@ -46,10 +54,8 @@ test("user preference repository requires correctness Hyperdrive and matching pl
 
 test("missing PostgreSQL preferences preserve product defaults", async () => {
   const database = scriptedDatabase([
-    { name: "user_preference_membership_v1", rows: [{ role: "owner" }] },
-    { name: "user_space_locale_preference_read_v1" },
-    { name: "user_preference_membership_v1", rows: [{ role: "owner" }] },
-    { name: "user_space_channel_view_preference_read_v2" },
+    { name: "user_space_locale_preference_read_v2", rows: [{ is_member: true, has_pref: false, display_locale: null, editing_locale: null, version: null }] },
+    { name: "user_space_channel_view_preference_read_v3", rows: [{ is_member: true, has_pref: false, follow_up_review_schedule: null, pinned_channel_ids_json: null, version: null, visible_pinned_channel_ids: [] }] },
   ]);
   const repository = new PostgresUserPreferenceRepository(database);
   assert.deepEqual(await repository.readLocale(context, "space-1", "user-1"), {

@@ -4,10 +4,11 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Eye, Loader2, X } from "lucide-react";
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
 import { actionClass } from "@/components/ui/action-tone";
 import { errorFromResponse } from "@/lib/query/api-client";
+import { hubReadResponse } from "@/lib/query/hub-read";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { AskCard, AskError, HandleInSidePanelButton } from "./ask-card";
@@ -77,7 +78,6 @@ function useGrantFetch(userId: string, token: string | null | undefined) {
  */
 export function useChannelPendingCrossSpaceReads(userId: string, channelId: string | undefined,
   token: string | null | undefined, enabled: boolean): CrossSpaceReadMetadata[] {
-  const fetch = useXMatrixQueryFetch(userId);
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["channel-pending-cross-space-reads", userId, channelId],
@@ -86,8 +86,11 @@ export function useChannelPendingCrossSpaceReads(userId: string, channelId: stri
     refetchInterval: () => refetchUnlessHumanPush(10_000),
     refetchOnWindowFocus: true,
     queryFn: async ({ signal }): Promise<CrossSpaceReadMetadata[]> => {
-      const response = await fetch(WEB_PROXY_ROUTES.channel_pending_cross_space_reads(channelId!), {
-        headers: { Authorization: `Bearer ${token}` }, signal, cache: "no-store",
+      const response = await hubReadResponse({
+        hubPath: HUB_ROUTES.channel_pending_cross_space_reads(channelId!),
+        webUrl: WEB_PROXY_ROUTES.channel_pending_cross_space_reads(channelId!),
+        token: token!,
+        signal,
       });
       // An older Hub, or a Channel this viewer cannot read, simply has nothing waiting.
       if (!response.ok) return [];

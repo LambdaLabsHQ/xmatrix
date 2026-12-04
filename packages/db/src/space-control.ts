@@ -1510,7 +1510,7 @@ export class PostgresSpaceControlRepository {
     const hydrated = (await Promise.all([...byShard.values()].map(async (group) => {
       const anchor = group[0]!;
       return this.transaction({
-      isolation: "serializable",
+        statement: "single_read",
         requestId,
         operation: "space.list-shard",
         placement: {
@@ -1519,18 +1519,79 @@ export class PostgresSpaceControlRepository {
           placementEpoch: anchor.placementEpoch,
         },
       }, async (transaction) => {
-        const rows = await transaction.query<SpaceRow>({
-          name: "space_list_shard_v2",
-          text: `SELECT space.space_id, space.owner_user_id, space.name,
-              space.metadata_json, space.created_at, space.updated_at
-            FROM data.spaces space
-            JOIN data.space_members member ON member.space_id = space.space_id
-            WHERE member.user_id = $1 AND space.space_id = ANY($2::text[])
-            ORDER BY space.space_id LIMIT $3`,
+        const rows = await transaction.query<SpaceRow & {
+          members_json: MemberRow[];
+          agent_creation_policy: string | null;
+          automation_creation_policy: string | null;
+          pending_join_request_count: number | null;
+        }>({
+          name: "space_list_shard_hydrated_v1",
+          text: `WITH target_spaces AS (
+              SELECT space.space_id, space.owner_user_id, space.name,
+                space.metadata_json, space.created_at, space.updated_at
+              FROM data.spaces space
+              JOIN data.space_members member ON member.space_id = space.space_id
+              WHERE member.user_id = $1 AND space.space_id = ANY($2::text[])
+              ORDER BY space.space_id LIMIT $3
+            ),
+            members_by_space AS (
+              SELECT m.space_id,
+                jsonb_agg(jsonb_build_object(
+                  'space_id', m.space_id,
+                  'user_id', m.user_id,
+                  'role', m.role,
+                  'email', m.email,
+                  'display_name', m.display_name,
+                  'created_at', m.created_at,
+                  'profile_name', u.name,
+                  'profile_handle', u.handle,
+                  'profile_avatar_url', u.image,
+                  'profile_bio', u.bio,
+                  'profile_time_zone', u.time_zone,
+                  'profile_version', u.profile_version
+                ) ORDER BY m.user_id) AS members_json
+              FROM data.space_members m
+              LEFT JOIN control.auth_users u ON u.id = m.user_id
+              WHERE m.space_id IN (SELECT space_id FROM target_spaces)
+              GROUP BY m.space_id
+            ),
+            pending_by_space AS (
+              SELECT member.space_id,
+                COUNT(request.join_request_id)::int AS pending_join_request_count
+              FROM data.space_members member
+              LEFT JOIN data.space_join_requests request
+                ON request.space_id = member.space_id AND request.status = 'pending'
+              WHERE member.user_id = $1 AND member.role IN ('owner', 'admin')
+                AND member.space_id IN (SELECT space_id FROM target_spaces)
+              GROUP BY member.space_id
+            )
+            SELECT s.space_id, s.owner_user_id, s.name, s.metadata_json,
+              s.created_at, s.updated_at,
+              COALESCE(mb.members_json, '[]'::jsonb) AS members_json,
+              p.agent_creation_policy, p.automation_creation_policy,
+              pb.pending_join_request_count
+            FROM target_spaces s
+            LEFT JOIN members_by_space mb ON mb.space_id = s.space_id
+            LEFT JOIN data.space_member_creation_policies p ON p.space_id = s.space_id
+            LEFT JOIN pending_by_space pb ON pb.space_id = s.space_id
+            ORDER BY s.space_id`,
           values: [principalId, group.map((route) => route.spaceId), group.length],
           maxRows: group.length,
         });
-        return this.hydrateSpaces(transaction, rows, principalId);
+        return rows.map((row) => serializeSpace(
+          row,
+          Array.isArray(row.members_json) ? row.members_json : [],
+          row.agent_creation_policy !== null || row.automation_creation_policy !== null
+            ? {
+              space_id: row.space_id,
+              agent_creation_policy: row.agent_creation_policy,
+              automation_creation_policy: row.automation_creation_policy,
+            }
+            : undefined,
+          row.pending_join_request_count === null || row.pending_join_request_count === undefined
+            ? undefined
+            : Number(row.pending_join_request_count),
+        ));
       });
     }))).flat();
     const bySpace = new Map(hydrated.map((space) => [String(space.id), space]));
