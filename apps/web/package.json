@@ -27,8 +27,8 @@
     "test:e2e:visual-review": "cross-env PLAYWRIGHT_REUSE_SERVER=0 playwright test --project=visual-review",
     "test:message-attachment-upload": "node --test src/lib/relay-v2/message-attachment-upload-client.test.cjs",
     "pretest": "pnpm --filter @xmatrix/protocol build",
-    "test": "node --test",
-    "test:ci": "node --test"
+    "test": "node scripts/run-unit-tests.mjs",
+    "test:ci": "node scripts/run-unit-tests.mjs"
   },
   "dependencies": {
     "@base-ui/react": "1.3.0",
