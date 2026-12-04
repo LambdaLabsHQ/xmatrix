@@ -9,11 +9,15 @@ export async function resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context);
 }
 
-// Wrangler imports the repository prompt documents as Text modules.
+// Wrangler imports the repository prompt documents as Text modules (both from
+// source under `/crates/core/prompts/` and inside prebundled test workers).
 export async function load(url, context, nextLoad) {
-  if (url.startsWith("file:") && new URL(url).pathname.includes("/crates/core/prompts/") && url.endsWith(".md")) {
-    return { shortCircuit: true, format: "module",
-      source: `export default ${JSON.stringify(await readFile(new URL(url), "utf8"))};` };
+  if (url.startsWith("file:") && url.endsWith(".md")) {
+    const pathname = new URL(url).pathname;
+    if (pathname.includes("/crates/core/prompts/") || pathname.includes("/xmatrix-hub-prebundle-")) {
+      return { shortCircuit: true, format: "module",
+        source: `export default ${JSON.stringify(await readFile(new URL(url), "utf8"))};` };
+    }
   }
   return nextLoad(url, context);
 }
