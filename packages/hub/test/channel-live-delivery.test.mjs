@@ -92,3 +92,31 @@ test("live update delivery accepts movedAt and movedBy alone or alongside edited
     assert.equal(parse({ ...moveUpdate, body: "", recalledAt: "2026-12-02T00:11:00.000Z" }), undefined);
   }
 });
+
+test("live edit delivery preserves bounded previousBody for both humans and agents and strips it on tombstones", () => {
+  const editUpdate = {
+    ...envelope,
+    deliveryKind: "update",
+    entityVersion: 2,
+    editedAt: "2026-12-04T10:01:39.531Z",
+    editedBy: { kind: "user", userId: "owner-1", label: "Daniel" },
+    body: "updated live spec",
+    previousBody: "original live spec",
+  };
+  for (const parse of [parseAgentChannelLiveDelivery, parseHumanChannelLiveDelivery]) {
+    assert.equal(parse(editUpdate)?.previousBody, "original live spec");
+    assert.equal(parse({ ...editUpdate, previousBody: editUpdate.body })?.previousBody, undefined);
+    assert.equal(parse({ ...editUpdate, previousBody: "x".repeat(16 * 1024 + 1) })?.previousBody, undefined);
+    const recalled = parse({
+      ...envelope,
+      deliveryKind: "update",
+      entityVersion: 3,
+      body: "",
+      metadata: undefined,
+      recalledAt: "2026-12-04T10:02:00.000Z",
+      previousBody: "must be redacted",
+    });
+    assert.ok(recalled);
+    assert.equal(recalled.previousBody, undefined);
+  }
+});

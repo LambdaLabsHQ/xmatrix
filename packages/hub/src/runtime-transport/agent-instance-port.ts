@@ -1341,6 +1341,7 @@ export type AgentChannelLiveDeliveryInput = {
   entityVersion?: number;
   bodyHash?: string;
   body: string;
+  previousBody?: string;
   from: Record<string, unknown>;
   sentAt: string;
   replyToMessageId?: string;
