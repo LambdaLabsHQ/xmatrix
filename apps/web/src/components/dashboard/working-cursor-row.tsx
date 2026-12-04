@@ -233,11 +233,16 @@ function OffscreenEdgeActorPill({
         style={{ backgroundColor: solidBg, color: "#ffffff", "--offscreen-color": solidBg } as CSSProperties}
         className={cn(
           "app-offscreen-edge-pill relative inline-flex h-[24px] max-w-full items-center gap-1.5 overflow-hidden rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none text-white transition-[filter] hover:brightness-95 motion-reduce:animate-none",
-          direction === "above"
-            ? "animate-[app-offscreen-pill-enter-above_240ms_cubic-bezier(0.22,1,0.36,1)_both]"
-            : "animate-[app-offscreen-pill-enter-below_240ms_cubic-bezier(0.22,1,0.36,1)_both]",
+          item.departing
+            ? (direction === "above"
+              ? "animate-[app-offscreen-pill-exit-above_260ms_cubic-bezier(0.22,1,0.36,1)_forwards] pointer-events-none"
+              : "animate-[app-offscreen-pill-exit-below_260ms_cubic-bezier(0.22,1,0.36,1)_forwards] pointer-events-none")
+            : (direction === "above"
+              ? "animate-[app-offscreen-pill-enter-above_240ms_cubic-bezier(0.22,1,0.36,1)_both]"
+              : "animate-[app-offscreen-pill-enter-below_240ms_cubic-bezier(0.22,1,0.36,1)_both]"),
           "group-focus-visible/edge-pill:outline-2 group-focus-visible/edge-pill:outline-offset-1 group-focus-visible/edge-pill:outline-primary",
         )}
+        data-departing={item.departing ? "true" : undefined}
       >
         <Face
           of={item.face}

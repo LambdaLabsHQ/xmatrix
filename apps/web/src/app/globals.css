@@ -4500,3 +4500,19 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
   from { opacity: 0; transform: translate3d(0, 6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
+
+/* Collaborative cursor exit: never pop out — 260ms opacity fade matching cross-block glide. */
+@keyframes app-cursor-exit {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes app-offscreen-pill-exit-above {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(0, -4px, 0); }
+}
+
+@keyframes app-offscreen-pill-exit-below {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(0, 4px, 0); }
+}

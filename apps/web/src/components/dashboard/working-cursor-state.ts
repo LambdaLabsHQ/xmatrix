@@ -414,6 +414,8 @@ export interface OffscreenActivityItem {
   /** Document-column-relative horizontal offset (px) matching the cursor's in-view X position. */
   readonly anchorX: number;
   readonly since: number;
+  /** Presence left; edge pill is playing the 260ms exit fade. */
+  readonly departing?: boolean;
 }
 
 export interface RecentOffscreenUpdate {
@@ -519,6 +521,7 @@ export function buildOffscreenActivityItems(params: {
   readonly actorColors?: ReadonlyMap<string, string>;
   readonly anchorXByActor?: ReadonlyMap<string, number>;
   readonly persistedWorkStartedAtByInstance?: ReadonlyMap<string, string>;
+  readonly fadingKeys?: ReadonlySet<string>;
   readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
 }): readonly OffscreenActivityItem[] {
   const {
@@ -529,6 +532,7 @@ export function buildOffscreenActivityItems(params: {
     actorColors,
     anchorXByActor,
     persistedWorkStartedAtByInstance,
+    fadingKeys,
     resolveActor,
   } = params;
   const byActor = new Map<string, { item: OffscreenActivityItem; verb?: string }>();
@@ -569,6 +573,7 @@ export function buildOffscreenActivityItems(params: {
         active: record.verb !== "waiting" && record.verb !== "reading",
         anchorX,
         since: record.since,
+        ...(fadingKeys?.has(actorKey) ? { departing: true } : {}),
       },
     });
   }

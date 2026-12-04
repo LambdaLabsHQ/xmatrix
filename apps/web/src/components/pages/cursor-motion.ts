@@ -20,6 +20,8 @@ export const CURSOR_GLIDE_CROSS_BLOCK_MS = 260;
 export const CURSOR_GLIDE_FAR_DISTANCE_PX = 480;
 export const CURSOR_GLIDE_FAR_CLAMP_PX = 140;
 export const CURSOR_GLIDE_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+/** Exit fade when a collaborative cursor leaves (same cadence as cross-block glide). */
+export const CURSOR_EXIT_FADE_MS = CURSOR_GLIDE_CROSS_BLOCK_MS;
 
 export interface CursorGlidePlan {
   readonly dx: number;
@@ -78,6 +80,69 @@ export function computeCursorGlide(params: {
     durationMs: CURSOR_GLIDE_CROSS_BLOCK_MS,
     easing: CURSOR_GLIDE_EASING,
     fromOpacity: 1,
+  };
+}
+
+/**
+ * One collaborative presence that has left the live stream and is still fading out
+ * so the cursor never pops out of existence (Daniel 2026-12-04: 光标不能直接消失).
+ */
+export interface FadingPresence<TRecord> {
+  readonly record: TRecord;
+  readonly fadingSince: number;
+}
+
+export interface PresenceExitFadeProjection<TRecord> {
+  /** Live records plus not-yet-expired fading ghosts, live first. */
+  readonly records: readonly TRecord[];
+  /** Actors currently playing the exit fade (subset of `records`). */
+  readonly fading: readonly FadingPresence<TRecord>[];
+  readonly fadingKeys: ReadonlySet<string>;
+}
+
+/**
+ * Steps exit-fade state from the previous projection and the new live snapshot.
+ * When a keyed presence leaves, keep its last record for `fadeMs` so the UI can
+ * fade opacity 1→0 instead of unmounting instantly. Returning within the window
+ * cancels the fade. `clearAll` (channel switch) drops ghosts immediately.
+ */
+export function stepPresenceExitFade<TRecord>(params: {
+  readonly live: readonly TRecord[];
+  readonly previous: PresenceExitFadeProjection<TRecord> | null | undefined;
+  readonly keyOf: (record: TRecord) => string;
+  readonly now: number;
+  readonly fadeMs?: number;
+  readonly clearAll?: boolean;
+}): PresenceExitFadeProjection<TRecord> {
+  const fadeMs = params.fadeMs ?? CURSOR_EXIT_FADE_MS;
+  if (params.clearAll) {
+    return { records: params.live, fading: [], fadingKeys: new Set() };
+  }
+
+  const previous = params.previous ?? { records: [], fading: [], fadingKeys: new Set<string>() };
+  const liveKeys = new Set(params.live.map((record) => params.keyOf(record)));
+  const nextFading: FadingPresence<TRecord>[] = [];
+  const fadingKeys = new Set<string>();
+
+  for (const ghost of previous.fading) {
+    const key = params.keyOf(ghost.record);
+    if (liveKeys.has(key)) continue;
+    if (params.now - ghost.fadingSince >= fadeMs) continue;
+    nextFading.push(ghost);
+    fadingKeys.add(key);
+  }
+
+  for (const record of previous.records) {
+    const key = params.keyOf(record);
+    if (liveKeys.has(key) || fadingKeys.has(key) || previous.fadingKeys.has(key)) continue;
+    nextFading.push({ record, fadingSince: params.now });
+    fadingKeys.add(key);
+  }
+
+  return {
+    records: nextFading.length === 0 ? params.live : [...params.live, ...nextFading.map((ghost) => ghost.record)],
+    fading: nextFading,
+    fadingKeys,
   };
 }
 

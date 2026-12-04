@@ -38,6 +38,8 @@ export interface CollaborativeCursorNodeOptions {
   readonly live?: boolean;
   /** True when the cursor represents a resting/parked collaborator at their last block. */
   readonly parked?: boolean;
+  /** True while the presence has left and this cursor is playing the 260ms exit fade (never pop-out). */
+  readonly departing?: boolean;
   /** True while characters are actively emerging so the caret stays steady instead of blinking. */
   readonly typing?: boolean;
   readonly statusAriaLabel?: string;
@@ -161,6 +163,7 @@ export function PageCollaborativeCursor({
   persistedWorkStartedAt,
   live = true,
   parked = false,
+  departing = false,
   typing = false,
   statusAriaLabel,
   onFlagClick,
@@ -169,7 +172,7 @@ export function PageCollaborativeCursor({
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
   useCursorGlide(rootRef, resolvedActorKey, { blockId, textOffset, streaming: streaming || typing });
-  const showFlag = Boolean(label) && (live || parked);
+  const showFlag = Boolean(label) && (live || parked || departing);
   const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
   const flagContent = (
     <>
@@ -184,13 +187,13 @@ export function PageCollaborativeCursor({
         />
       )}
       <span className="truncate">{label}</span>
-      {live && liveInstanceId ? (
+      {live && !departing && liveInstanceId ? (
         <LiveAgentCursorStatus
           instanceId={liveInstanceId}
           fallback={statusText}
           persistedStartedAt={persistedWorkStartedAt}
         />
-      ) : (live || parked) && statusText ? (
+      ) : (live || parked || departing) && statusText ? (
         <span className="truncate font-medium text-white/95">
           · {statusText}
         </span>
@@ -198,6 +201,9 @@ export function PageCollaborativeCursor({
     </>
   );
   const flagStyle = { backgroundColor: color, color: "#ffffff" };
+  const exitMotionClass = departing
+    ? "animate-[app-cursor-exit_260ms_cubic-bezier(0.22,1,0.36,1)_forwards] motion-reduce:animate-none motion-reduce:opacity-0 pointer-events-none"
+    : undefined;
   return (
     <span
       ref={rootRef}
@@ -206,11 +212,13 @@ export function PageCollaborativeCursor({
       data-working-cursor-caret="true"
       data-inline-caret-flag="true"
       data-cursor-actor-key={resolvedActorKey}
-      data-cursor-state={live ? "active" : parked ? "idle" : "settling"}
+      data-cursor-state={departing ? "departing" : live ? "active" : parked ? "idle" : "settling"}
       data-working-cursor-actor-kind={actorKind}
-      data-working-cursor-typing={typing ? "true" : undefined}
+      data-working-cursor-typing={typing && !departing ? "true" : undefined}
+      data-working-cursor-departing={departing ? "true" : undefined}
       className={cn(
         "group/caret relative ml-[3px] inline-flex min-w-[2.5px] items-center align-middle -translate-y-[0.06em] select-none",
+        exitMotionClass,
         className,
       )}
     >
@@ -219,18 +227,18 @@ export function PageCollaborativeCursor({
         className={cn(
           "ProseMirror-yjs-cursor mx-0! inline-block h-[1.25em] w-[2.5px] shrink-0 rounded-full",
           showFlag && "before:hidden",
-          !live && "opacity-85",
-          ...caretMotionClasses(live, typing),
+          !live && !departing && "opacity-85",
+          ...(departing ? [] : caretMotionClasses(live, typing)),
         )}
         data-agent={actorKind === "agent" ? "" : undefined}
-        data-live={live ? "" : undefined}
-        data-typing={typing ? "" : undefined}
+        data-live={live && !departing ? "" : undefined}
+        data-typing={typing && !departing ? "" : undefined}
         style={{ borderColor: color, borderLeftWidth: "2.5px", color }}
       >
         {"\u2060"}
       </span>
       {showFlag && (
-        onFlagClick ? (
+        onFlagClick && !departing ? (
           <button
             type="button"
             data-working-cursor-flag="true"

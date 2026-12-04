@@ -19,10 +19,12 @@ const {
   resolveWorkingActorDisplayName,
 } = require("./working-cursor-state.ts");
 const {
+  CURSOR_EXIT_FADE_MS,
   CURSOR_GLIDE_CROSS_BLOCK_MS,
   CURSOR_GLIDE_FAR_CLAMP_PX,
   CURSOR_GLIDE_SAME_LINE_MS,
   computeCursorGlide,
+  stepPresenceExitFade,
 } = require("../pages/cursor-motion.ts");
 
 test("AUTO_FOLLOW_WORKING_CURSOR defaults to false so viewport never jumps unrequested", () => {
@@ -360,6 +362,46 @@ test("Agent reading and resting idle trace cursors park quietly on lastAttendedB
   // Unanchored idle (disconnect or atomic migration to another channel/page) removes the resting cursor.
   emitAgent("idle", 51_000, undefined);
   assert.equal(store.records().length, 0);
+});
+
+test("stepPresenceExitFade keeps departed cursors for 260ms then drops them, and cancels on return", () => {
+  const keyOf = (record) => `${record.actor.kind}:${record.actor.id}`;
+  const liveA = [{
+    actor: { kind: "agent", id: "inst-1", name: "antigravity:4" },
+    blockId: "msg-1",
+    verb: "thinking",
+    since: 1_000,
+  }];
+  const first = stepPresenceExitFade({ live: liveA, previous: null, keyOf, now: 10_000 });
+  assert.equal(first.records.length, 1);
+  assert.equal(first.fading.length, 0);
+
+  const departed = stepPresenceExitFade({ live: [], previous: first, keyOf, now: 10_050 });
+  assert.equal(departed.records.length, 1);
+  assert.equal(departed.fading.length, 1);
+  assert.equal(departed.fadingKeys.has("agent:inst-1"), true);
+  assert.equal(departed.fading[0].fadingSince, 10_050);
+
+  const midFade = stepPresenceExitFade({ live: [], previous: departed, keyOf, now: 10_200 });
+  assert.equal(midFade.records.length, 1);
+  assert.equal(midFade.fading.length, 1);
+
+  const expired = stepPresenceExitFade({
+    live: [],
+    previous: departed,
+    keyOf,
+    now: 10_050 + CURSOR_EXIT_FADE_MS,
+  });
+  assert.equal(expired.records.length, 0);
+  assert.equal(expired.fading.length, 0);
+
+  const returned = stepPresenceExitFade({ live: liveA, previous: departed, keyOf, now: 10_100 });
+  assert.equal(returned.records.length, 1);
+  assert.equal(returned.fading.length, 0);
+
+  const cleared = stepPresenceExitFade({ live: [], previous: departed, keyOf, now: 10_100, clearAll: true });
+  assert.equal(cleared.records.length, 0);
+  assert.equal(cleared.fading.length, 0);
 });
 
 test("computeCursorGlide chooses 95ms same-line, 260ms cross-block, 140px clamped fade for far hops, and skips reduced motion / micro-deltas / stale anchors", () => {

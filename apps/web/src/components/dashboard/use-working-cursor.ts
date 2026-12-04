@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -17,6 +18,11 @@ import {
   type WorkingPresenceInput,
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
+import {
+  CURSOR_EXIT_FADE_MS,
+  stepPresenceExitFade,
+  type PresenceExitFadeProjection,
+} from "../pages/cursor-motion";
 import type { ChannelLive } from "./channel-live";
 import type { LiveBlockDraftStore } from "./live-block-draft-state";
 import {
@@ -66,6 +72,73 @@ export function useWorkingCursors(): readonly WorkingPresenceRecord[] {
     useCallback((store: WorkingCursorStore) => store.records(), []),
     NO_CURSORS,
   );
+}
+
+const EMPTY_EXIT_FADE: PresenceExitFadeProjection<WorkingPresenceRecord> = {
+  records: NO_CURSORS,
+  fading: [],
+  fadingKeys: new Set(),
+};
+
+/**
+ * Live working-presence records plus a short exit-fade ghost for each actor that
+ * just left, so collaborative cursors never pop out of existence.
+ * Pass `scopeKey` (focused channel id) so channel switches clear ghosts immediately.
+ */
+export function useWorkingCursorsWithExitFade(scopeKey?: string | null): {
+  readonly records: readonly WorkingPresenceRecord[];
+  readonly fadingKeys: ReadonlySet<string>;
+} {
+  const live = useWorkingCursors();
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const [projection, setProjection] = useState<PresenceExitFadeProjection<WorkingPresenceRecord>>(EMPTY_EXIT_FADE);
+  const projectionRef = useRef(projection);
+  projectionRef.current = projection;
+  const scopeRef = useRef(scopeKey);
+  const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useLayoutEffect(() => {
+    const switched = scopeRef.current !== scopeKey;
+    scopeRef.current = scopeKey;
+    const next = stepPresenceExitFade({
+      live,
+      previous: projectionRef.current,
+      keyOf: (record) => workingPresenceActorKey(record.actor),
+      now: Date.now(),
+      clearAll: switched,
+    });
+    projectionRef.current = next;
+    setProjection(next);
+
+    if (fadeTimerRef.current !== null) {
+      clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+    if (next.fading.length === 0) return;
+    const soonest = Math.min(...next.fading.map((ghost) => ghost.fadingSince + CURSOR_EXIT_FADE_MS));
+    const delay = Math.max(16, soonest - Date.now() + 1);
+    fadeTimerRef.current = setTimeout(() => {
+      fadeTimerRef.current = null;
+      const expired = stepPresenceExitFade({
+        live: liveRef.current,
+        previous: projectionRef.current,
+        keyOf: (record) => workingPresenceActorKey(record.actor),
+        now: Date.now(),
+      });
+      projectionRef.current = expired;
+      setProjection(expired);
+    }, delay);
+
+    return () => {
+      if (fadeTimerRef.current !== null) {
+        clearTimeout(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+      }
+    };
+  }, [live, scopeKey]);
+
+  return { records: projection.records, fadingKeys: projection.fadingKeys };
 }
 
 /** Active working-presence record for one Agent Instance in the focused Channel. */

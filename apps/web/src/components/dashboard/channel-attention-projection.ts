@@ -46,6 +46,8 @@ export interface InlineRowCursorDescriptor {
   readonly persistedWorkStartedAt?: string;
   readonly selectionStart?: number;
   readonly selectionEnd?: number;
+  /** Presence left; cursor is playing the 260ms exit fade instead of popping out. */
+  readonly departing?: boolean;
 }
 
 export interface PlacedAgentCursor {
@@ -185,6 +187,8 @@ export function projectChannelAttention(params: {
   readonly cursorDirectory: CursorDirectoryLike;
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly viewerUserId?: string | null;
+  /** Actor keys (`agent:id` / `user:id`) currently playing the exit fade. */
+  readonly fadingKeys?: ReadonlySet<string>;
 }): ChannelAttentionProjection {
   const {
     foldedRows,
@@ -193,6 +197,7 @@ export function projectChannelAttention(params: {
     cursorDirectory,
     workingCursorColors,
     viewerUserId,
+    fadingKeys,
   } = params;
 
   const index = indexTimelineHosts(foldedRows);
@@ -212,6 +217,7 @@ export function projectChannelAttention(params: {
         if (record.actor.kind === "user") {
           return !viewerUserId || record.actor.id !== viewerUserId;
         }
+        if (fadingKeys?.has(workingPresenceActorKey(record.actor))) return true;
         return onlineById.size === 0 || onlineById.has(record.actor.id);
       }),
     // 2. Place each record onto at most one block (or tail slot on an empty channel).
@@ -225,13 +231,14 @@ export function projectChannelAttention(params: {
         if (seenAgentIds.has(instanceId)) continue;
         seenAgentIds.add(instanceId);
 
+        const departing = Boolean(fadingKeys?.has(workingPresenceActorKey(record.actor)));
         const active = isActiveWorkingPresenceVerb(record.verb);
         const rawBlockId = record.blockId;
         const resolvedBlockId = rawBlockId
           ? (index.hostBlockIds.has(rawBlockId)
             ? rawBlockId
             : (index.workRowToHostBlock.get(rawBlockId) ?? rawBlockId))
-          : (active ? index.lastHostBlockId : undefined);
+          : (active || departing ? index.lastHostBlockId : undefined);
 
         const effectiveRecord: WorkingPresenceRecord =
           resolvedBlockId && resolvedBlockId !== record.blockId
@@ -263,6 +270,7 @@ export function projectChannelAttention(params: {
           face: display.face,
           ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
           ...(showCaret && persistedStartedAt ? { persistedWorkStartedAt: persistedStartedAt } : {}),
+          ...(departing ? { departing: true } : {}),
         };
 
         const placed: PlacedAgentCursor = {
@@ -277,7 +285,7 @@ export function projectChannelAttention(params: {
           const list = agentCursorsByBlock.get(resolvedBlockId);
           if (list) list.push(placed);
           else agentCursorsByBlock.set(resolvedBlockId, [placed]);
-        } else if (!rawBlockId && active && !index.lastHostBlockId) {
+        } else if (!rawBlockId && (active || departing) && !index.lastHostBlockId) {
           // Brand-new empty channel with no content blocks yet: render in the single tail slot.
           tailAgentCursors.push(placed);
         }
@@ -315,8 +323,9 @@ export function resolveBlockCursorAssignment(params: {
   readonly viewerUserId?: string | null;
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly cursorDirectory: CursorDirectoryLike;
+  readonly fadingKeys?: ReadonlySet<string>;
 }): BlockCursorAssignment {
-  const { row, agentCursors, humanRecords, viewerUserId, workingCursorColors, cursorDirectory } = params;
+  const { row, agentCursors, humanRecords, viewerUserId, workingCursorColors, cursorDirectory, fadingKeys } = params;
   const activeAgentSlots = (agentCursors ?? []).filter((slot) => !slot.resting);
   const restingAgentSlots = (agentCursors ?? []).filter((slot) => slot.resting);
   const humans = (humanRecords ?? []).filter(
@@ -328,6 +337,7 @@ export function resolveBlockCursorAssignment(params: {
     const label = resolveWorkingActorDisplayName(record, (r) => cursorDirectory.names.get(workingPresenceActorKey(r.actor)));
     const showCaret = record.verb === "editing" || record.verb === "writing";
     const selection = extractWorkingPresenceSelection(record);
+    const departing = Boolean(fadingKeys?.has(actorKey));
     return {
       actorKind: "user",
       actorId: record.actor.id,
@@ -337,6 +347,7 @@ export function resolveBlockCursorAssignment(params: {
       showCaret,
       face: cursorDirectory.faces.get(actorKey) ?? { kind: "user", id: record.actor.id, name: label },
       ...selection,
+      ...(departing ? { departing: true } : {}),
     };
   });
 

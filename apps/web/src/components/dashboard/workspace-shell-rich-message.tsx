@@ -69,6 +69,8 @@ export interface RichMessageCollaborativeCursor {
   readonly live: boolean;
   /** True when the cursor is parked/idle on the collaborator's latest block. */
   readonly parked?: boolean;
+  /** True while the presence has left and this cursor is playing the exit fade. */
+  readonly departing?: boolean;
   /** True while characters are actively streaming so the caret stays rock-solid instead of blinking. */
   readonly typing?: boolean;
   /** Character offset where an in-place mid-block edit begins (for caret placement only; zero text highlighting). */
@@ -290,6 +292,7 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
         persistedWorkStartedAt={cursor.persistedWorkStartedAt}
         live={cursor.live}
         parked={cursor.parked}
+        departing={cursor.departing}
         typing={cursor.typing}
         statusAriaLabel={cursor.statusAriaLabel}
         onFlagClick={cursor.onFlagClick}
@@ -310,6 +313,7 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
           persistedWorkStartedAt={extra.persistedWorkStartedAt}
           live={extra.live}
           parked={extra.parked}
+          departing={extra.departing}
           statusAriaLabel={extra.statusAriaLabel}
           onFlagClick={extra.onFlagClick}
         />

@@ -203,7 +203,7 @@ import {
   useLiveBlockDrafts,
   useRecentOffscreenUpdates,
   useReportHumanWorkingCursor,
-  useWorkingCursors,
+  useWorkingCursorsWithExitFade,
   useWorkingCursorViewportPartition,
 } from "./use-working-cursor";
 import { WorkingCursorEdgeCounter } from "./working-cursor-row";
@@ -852,7 +852,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const previousTimelineRef = useRef<{ channelId?: string; itemIds: string[] }>({ itemIds: [] });
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
-  const workingCursors = useWorkingCursors();
+  const { records: workingCursors, fadingKeys: cursorFadingKeys } = useWorkingCursorsWithExitFade(channel?.id);
   const [expandedAutoFold, setExpandedAutoFold] = useState<{ channelId?: string; ids: Set<string> }>({ ids: new Set() });
   const expandedAutoFoldIds = useMemo(
     () => (expandedAutoFold.channelId === channel?.id ? expandedAutoFold.ids : new Set<string>()),
@@ -1055,6 +1055,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       cursorDirectory,
       workingCursorColors,
       viewerUserId,
+      fadingKeys: cursorFadingKeys,
     });
 
     const sharedRows = (heldRowsRef.current = shareByKey(
@@ -1077,6 +1078,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     asksByMessage,
     inPageMargin,
     workingCursors,
+    cursorFadingKeys,
     channel,
     arrivalFoldReadSequence,
     expandedAutoFoldIds,
@@ -1593,6 +1595,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       actorColors: workingCursorColors,
       anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
+      fadingKeys: cursorFadingKeys,
       resolveActor: resolveOffscreenActor,
     });
     if (!humanAboveTarget) return items;
@@ -1633,6 +1636,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     recentOffscreenUpdates,
     viewerUserId,
     workingCursorColors,
+    cursorFadingKeys,
     resolveOffscreenActor,
   ]);
   const belowOffscreenItems = useMemo(
@@ -1644,6 +1648,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       actorColors: workingCursorColors,
       anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
+      fadingKeys: cursorFadingKeys,
       resolveActor: resolveOffscreenActor,
     }),
     [
@@ -1653,6 +1658,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       recentOffscreenUpdates,
       viewerUserId,
       workingCursorColors,
+      cursorFadingKeys,
       resolveOffscreenActor,
     ],
   );
@@ -1676,6 +1682,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           viewerUserId,
           workingCursorColors,
           cursorDirectory,
+          fadingKeys: cursorFadingKeys,
         })
       : undefined;
     const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
@@ -3671,6 +3678,7 @@ const MessageRow = memo(function MessageRow({
     readonly caretOffset?: number;
     readonly selectionStart?: number;
     readonly selectionEnd?: number;
+    readonly departing?: boolean;
   } | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
     if (remoteEditDraft) {
@@ -3697,6 +3705,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: workingCursor.liveInstanceId,
         persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
         face: workingCursor.face,
+        ...(workingCursor.departing ? { departing: true } : {}),
         ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
           ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
           : {}),
@@ -3769,6 +3778,7 @@ const MessageRow = memo(function MessageRow({
       liveInstanceId: cursor.liveInstanceId,
       persistedWorkStartedAt: cursor.persistedWorkStartedAt,
       live: true,
+      ...(cursor.departing ? { departing: true } : {}),
       onFlagClick: onCursorFlagClick
         ? (event: ReactMouseEvent<HTMLButtonElement>) =>
             onCursorFlagClick(
@@ -3794,6 +3804,7 @@ const MessageRow = memo(function MessageRow({
       face: cursor.face,
       live: false,
       parked: true,
+      ...(cursor.departing ? { departing: true } : {}),
       onFlagClick: onCursorFlagClick
         ? (event: ReactMouseEvent<HTMLButtonElement>) =>
             onCursorFlagClick(
@@ -3852,7 +3863,8 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: activeInlineCursor.liveInstanceId,
         persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
-        typing: writing && liveStream.advancing,
+        ...(activeInlineCursor.departing ? { departing: true } : {}),
+        typing: writing && liveStream.advancing && !activeInlineCursor.departing,
         ...(typeof activeInlineCursor.caretOffset === "number"
           ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
           : activeEditRange && activeEditRange.end < displayBody.length
