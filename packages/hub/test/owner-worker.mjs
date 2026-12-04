@@ -6,7 +6,7 @@ import { startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 const TEST_HUB_ISSUER = "https://xmatrix-hub.test";
 
-async function startSharedOwnerWorker() {
+export async function startJwtPgHubWorker(extraVars = {}, onStop = undefined) {
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const publicJwk = { ...(await exportJWK(publicKey)), use: "sig", alg: "ES256" };
   const jwksBody = JSON.stringify({ keys: [publicJwk] });
@@ -22,7 +22,7 @@ async function startSharedOwnerWorker() {
   const jwksUrl = `http://127.0.0.1:${address.port}/jwks`;
   let worker;
   try {
-    worker = await startPgHubWorker({ vars: { BETTER_AUTH_JWKS_URL: jwksUrl } });
+    worker = await startPgHubWorker({ vars: { ...extraVars, BETTER_AUTH_JWKS_URL: jwksUrl } });
   } catch (error) {
     server.close();
     throw error;
@@ -36,6 +36,7 @@ async function startSharedOwnerWorker() {
       } finally {
         server.closeAllConnections?.();
         await new Promise((resolve) => server.close(() => resolve()));
+        if (onStop) await onStop();
       }
     },
   });
@@ -43,7 +44,21 @@ async function startSharedOwnerWorker() {
   return worker;
 }
 
-const fileWorker = createFileScopedHubWorker({}, startSharedOwnerWorker);
+export async function signTestOwnerJwt(worker, { userId, email = `${userId}@example.com`, name }) {
+  return new SignJWT({
+    email,
+    user_metadata: { name },
+  })
+    .setProtectedHeader({ alg: "ES256", typ: "JWT" })
+    .setSubject(userId)
+    .setIssuer(TEST_HUB_ISSUER)
+    .setAudience(TEST_HUB_ISSUER)
+    .setIssuedAt()
+    .setExpirationTime("1h")
+    .sign(worker._ownerSignKey);
+}
+
+const fileWorker = createFileScopedHubWorker({}, () => startJwtPgHubWorker());
 
 /**
  * A Hub worker whose session is one signed-in owner (real ES256 Better Auth JWT),
@@ -56,17 +71,7 @@ export async function withOwnerWorker(name, check) {
   const worker = await fileWorker.get();
   const userId = `owner-user-${crypto.randomUUID()}`;
   const displayName = typeof name === "function" ? name(userId) : name;
-  const token = await new SignJWT({
-    email: `${userId}@example.com`,
-    user_metadata: { name: displayName },
-  })
-    .setProtectedHeader({ alg: "ES256", typ: "JWT" })
-    .setSubject(userId)
-    .setIssuer(TEST_HUB_ISSUER)
-    .setAudience(TEST_HUB_ISSUER)
-    .setIssuedAt()
-    .setExpirationTime("1h")
-    .sign(worker._ownerSignKey);
+  const token = await signTestOwnerJwt(worker, { userId, name: displayName });
   const headers = { Authorization: `Bearer ${token}`, "content-type": "application/json" };
   const call = async (path, { method = "GET", body, bearer, anonymous = false } = {}) => {
     const response = await worker.fetch(path, {

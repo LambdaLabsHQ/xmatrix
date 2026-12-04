@@ -177,7 +177,7 @@ export async function channelSpaceId(channelId) {
  */
 export async function createPgSpawnableScenario(
   worker,
-  { agentName, harness = "codex", unique = randomUUID() } = {},
+  { agentName, harness = "codex", unique = randomUUID(), spaceId } = {},
 ) {
   if (harness !== "codex") throw new Error("This lifecycle fixture currently supports only the Codex backend");
   const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
@@ -187,11 +187,12 @@ export async function createPgSpawnableScenario(
 
   const workspace = await createWorkspace(worker, { machineId, hostId, canonicalCwd,
     displayName: `pg-launch-${unique}`, runtime: harness });
-  const channelId = (await createClosedChannel(worker, `pg-launch-${unique}`))?.id;
+  const channelId = (await createClosedChannel(worker, `pg-launch-${unique}`, MOCK_TOKEN, spaceId))?.id;
   if (typeof channelId !== "string") throw new Error("channel id missing");
 
   const daemon = await connectDaemon(worker, { machineId, hostId });
-  const registration = await registerTestAgent(worker, { token: MOCK_TOKEN, spaceId: await channelSpaceId(channelId),
+  const resolvedSpaceId = spaceId ?? await channelSpaceId(channelId);
+  const registration = await registerTestAgent(worker, { token: MOCK_TOKEN, spaceId: resolvedSpaceId,
     ownerUserId: await testUserId(worker), machineId, hostId, harness, displayName: agentName,
     canonicalCwd });
 
@@ -314,10 +315,10 @@ export function homeSpaceId(worker, token = MOCK_TOKEN) {
 }
 
 /** A closed Channel the token's Human creates. */
-export async function createClosedChannel(worker, name, token = MOCK_TOKEN) {
+export async function createClosedChannel(worker, name, token = MOCK_TOKEN, spaceId) {
   return (await json(await worker.fetch("/api/channels", {
     method: "POST", headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ spaceId: await homeSpaceId(worker, token), mode: "closed", name, access: [] }),
+    body: JSON.stringify({ spaceId: spaceId ?? await homeSpaceId(worker, token), mode: "closed", name, access: [] }),
   }))).channel;
 }
 
