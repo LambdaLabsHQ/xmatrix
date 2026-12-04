@@ -12,6 +12,7 @@ public final class BridgeScriptTest {
 
     assertTrue(source.contains("client: 'android'"));
     assertTrue(source.contains("platform: 'android'"));
+    assertTrue(source.contains("version: '0.15.68-test'"));
     assertTrue(source.contains("window.xmatrixNative.onmessage"));
     assertTrue(source.contains("window.xmatrixNative.postMessage"));
     assertTrue(source.contains("onBackRequested: (listener)"));
