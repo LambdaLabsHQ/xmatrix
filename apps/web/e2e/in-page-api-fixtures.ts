@@ -23,7 +23,7 @@ import { expect, type Page } from "@playwright/test";
  */
 
 export type FixtureResponder =
-  | { kind: "static"; status?: number; json: unknown; delayMs?: number; echoRequestId?: boolean; headers?: Record<string, string> }
+  | { kind: "static"; status?: number; json: unknown; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> }
   /**
    * Keyset history: `beforeSequence` is exclusive, newest page first.
    *
@@ -519,8 +519,27 @@ function installInterceptor({
           if (delayMs) {
             await new Promise((resolve) => setTimeout(resolve, delayMs));
           }
+          let responseJson = rule.responder.json;
+          if (rule.responder.echoChannelId === true && responseJson && typeof responseJson === "object") {
+            const chMatch = /\/api\/xmatrix\/channels\/([^/?#]+)/u.exec(url.pathname);
+            const echoedChannelId = chMatch ? decodeURIComponent(chMatch[1]!) : undefined;
+            if (echoedChannelId) {
+              const copy = { ...(responseJson as Record<string, unknown>) };
+              if (copy.message && typeof copy.message === "object") {
+                copy.message = { ...(copy.message as Record<string, unknown>), channelId: echoedChannelId };
+              }
+              if (Array.isArray(copy.messages)) {
+                copy.messages = copy.messages.map((item) =>
+                  item && typeof item === "object"
+                    ? { ...(item as Record<string, unknown>), channelId: echoedChannelId }
+                    : item
+                );
+              }
+              responseJson = copy;
+            }
+          }
           return jsonResponse(
-            rule.responder.json,
+            responseJson,
             (rule.responder.status as number | undefined) ?? 200,
             rule.responder.headers as Record<string, string> | undefined
           );
@@ -658,13 +677,13 @@ export async function fixtureJson(
   id: string,
   pattern: string | RegExp,
   json: unknown,
-  options: { status?: number; method?: string; delayMs?: number; echoRequestId?: boolean; headers?: Record<string, string> } = {}
+  options: { status?: number; method?: string; delayMs?: number; echoRequestId?: boolean; echoChannelId?: boolean; headers?: Record<string, string> } = {}
 ): Promise<void> {
   await fixtureRule(page, {
     id,
     pattern,
     method: options.method,
-    responder: { kind: "static", status: options.status, json, delayMs: options.delayMs, echoRequestId: options.echoRequestId, headers: options.headers },
+    responder: { kind: "static", status: options.status, json, delayMs: options.delayMs, echoRequestId: options.echoRequestId, echoChannelId: options.echoChannelId, headers: options.headers },
   });
 }
 

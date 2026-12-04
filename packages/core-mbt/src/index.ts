@@ -195,6 +195,20 @@ const RECALL_WINNERS = ["normal", "incoming_recalled", "held_recalled"] as const
 export const historyMergeRecallWinner = (heldRecalled: boolean, incomingRecalled: boolean): (typeof RECALL_WINNERS)[number] =>
   RECALL_WINNERS[mbt.history_merge_recall_winner(heldRecalled, incomingRecalled)] ?? "normal";
 
+export const historyResolveHasOlder = (i: {
+  readonly explicitHasOlder: boolean | undefined;
+  readonly heldHasOlder: boolean | undefined;
+  readonly firstSequence: number | undefined;
+}): boolean =>
+  mbt.history_resolve_has_older(
+    i.explicitHasOlder !== undefined,
+    i.explicitHasOlder ?? false,
+    i.heldHasOlder !== undefined,
+    i.heldHasOlder ?? false,
+    i.firstSequence !== undefined && Number.isFinite(i.firstSequence),
+    i.firstSequence !== undefined && Number.isFinite(i.firstSequence) ? int(i.firstSequence) : 0,
+  );
+
 // --- 6. Live block draft validation & TTL expiry ---
 
 export const liveDraftValidOffsets = (i: {
@@ -788,6 +802,19 @@ export const liveInsertWindowKeydownEligible = (
   inlineActive: boolean,
   promotingHandoff: boolean,
 ): boolean => mbt.live_insert_window_keydown_eligible(tailOpen, inlineActive, promotingHandoff);
+
+const NEW_CONVERSATION_CANCEL_ACTIONS = ["close_draft", "activate_created"] as const;
+export const liveInsertNewConversationCancelAction = (
+  hasCreatedChannel: boolean,
+): (typeof NEW_CONVERSATION_CANCEL_ACTIONS)[number] =>
+  NEW_CONVERSATION_CANCEL_ACTIONS[mbt.live_insert_new_conversation_cancel_action(hasCreatedChannel)] ?? "close_draft";
+
+const SCOPE_EDIT_ACTIONS = ["keep_current", "adopt_pending", "clear_edit"] as const;
+export const liveInsertScopeEditAction = (
+  scopeChanged: boolean,
+  hasPendingEdit: boolean,
+): (typeof SCOPE_EDIT_ACTIONS)[number] =>
+  SCOPE_EDIT_ACTIONS[mbt.live_insert_scope_edit_action(scopeChanged, hasPendingEdit)] ?? "clear_edit";
 
 // --- 25. Collaborator Declaration reconciliation & Connector replay-guard algebra ---
 

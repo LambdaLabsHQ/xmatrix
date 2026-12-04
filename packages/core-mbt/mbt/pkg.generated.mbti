@@ -102,6 +102,8 @@ pub fn history_merge_recall_winner(Bool, Bool) -> Int32
 
 pub fn history_plan_compaction(Int32, Bool, Int32, Bool) -> HistoryCompactionPlan
 
+pub fn history_resolve_has_older(Bool, Bool, Bool, Bool, Bool, Int32) -> Bool
+
 pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
 
 pub fn iv_burst_velocity_milli(Int64) -> Int32
@@ -140,7 +142,11 @@ pub fn live_insert_commit_resolved_action(Bool, Bool, Bool, Bool, Bool, Bool, Bo
 
 pub fn live_insert_commit_start(Bool) -> LiveInsertCommitPlan
 
+pub fn live_insert_new_conversation_cancel_action(Bool) -> Int32
+
 pub fn live_insert_rendered_copies(Int32, Bool) -> Int32
+
+pub fn live_insert_scope_edit_action(Bool, Bool) -> Int32
 
 pub fn live_insert_shows_editor(Int32) -> Bool
 

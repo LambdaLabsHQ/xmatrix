@@ -17,7 +17,7 @@ import {
   type CollaboratorReconcileResponse,
   type LiveChannel,
 } from "@xmatrix/protocol";
-import { Loader2, Plus, Square } from "lucide-react";
+import { Loader2, Square } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -287,7 +287,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     }
   };
 
-  if (currentFacts.length === 0 && !canEdit && !editing) {
+  if (currentFacts.length === 0 && !editing) {
     return null;
   }
 
@@ -321,14 +321,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
               data-testid="channel-collaborators-edit-trigger"
             >
-              {currentFacts.length === 0 ? (
-                <>
-                  <Plus className="size-3" aria-hidden="true" />
-                  Add collaborator
-                </>
-              ) : (
-                "Edit"
-              )}
+              Edit
             </button>
           ) : null}
         </div>
@@ -426,7 +419,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
               </p>
             )}
           </div>
-        ) : currentFacts.length > 0 ? (
+        ) : (
           <div
             role={canEdit ? "button" : undefined}
             tabIndex={canEdit ? 0 : undefined}
@@ -479,14 +472,6 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
               );
             })}
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={openEditor}
-            className="w-full text-left font-mono text-[12px] text-muted-foreground/65 hover:text-muted-foreground"
-          >
-            No active collaborators — click to declare @antigravity, @codex, or @claude…
-          </button>
         )}
 
         {submitError && (

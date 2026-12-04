@@ -219,6 +219,13 @@ export function gh_pr_next_state_ci_running(prior: MoonBit.Int): MoonBit.Int;
 
 export function gh_pr_is_settled(state: MoonBit.Int): MoonBit.Bool;
 
+export function history_resolve_has_older(has_explicit: MoonBit.Bool,
+                                          explicit_has_older: MoonBit.Bool,
+                                          has_held: MoonBit.Bool,
+                                          held_has_older: MoonBit.Bool,
+                                          has_first_sequence: MoonBit.Bool,
+                                          first_sequence: MoonBit.Int): MoonBit.Bool;
+
 export function history_merge_recall_winner(held_recalled: MoonBit.Bool,
                                             incoming_recalled: MoonBit.Bool): MoonBit.Int;
 
@@ -320,6 +327,11 @@ export function live_draft_valid_offsets(body_len: MoonBit.Int,
                                          sel_start: MoonBit.Int,
                                          has_sel_end: MoonBit.Bool,
                                          sel_end: MoonBit.Int): MoonBit.Bool;
+
+export function live_insert_scope_edit_action(scope_changed: MoonBit.Bool,
+                                              has_pending_edit: MoonBit.Bool): MoonBit.Int;
+
+export function live_insert_new_conversation_cancel_action(has_created_channel: MoonBit.Bool): MoonBit.Int;
 
 export function live_insert_window_keydown_eligible(tail_open: MoonBit.Bool,
                                                     inline_active: MoonBit.Bool,
