@@ -589,7 +589,7 @@
       "timeouts": 0
     },
     "test/authority-product-pagination.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 2000,
       "peakRssBytes": 500786018,
       "peakFdCount": 43,
       "samples": 5,
@@ -837,7 +837,7 @@
       "timeouts": 0
     },
     "test/channel-family-authority.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 7000,
       "peakRssBytes": 670600845,
       "peakFdCount": 48,
       "samples": 5,
@@ -853,7 +853,7 @@
       "timeouts": 0
     },
     "test/channel-history-page-window.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 2500,
       "peakRssBytes": 512393173,
       "peakFdCount": 43,
       "samples": 5,
@@ -3141,7 +3141,7 @@
       "timeouts": 0
     },
     "test/platform-admin-overview.e2e.mjs": {
-      "durationMs": 30000,
+      "durationMs": 12000,
       "peakRssBytes": 512137511,
       "peakFdCount": 37,
       "samples": 5,
@@ -3741,7 +3741,7 @@
       "timeouts": 0
     },
     "test/secret-request-card.e2e.mjs": {
-      "durationMs": 3500,
+      "durationMs": 2000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,

@@ -424,12 +424,14 @@ jobs:
     # the ledgered names, so a train whose content is the tree this pull
     # request tested reuses the result instead of running the suite again.
     # Waiting for the selector costs seconds and keeps the hosted jobs free
-    # for other runs: the account runs at most 20 at once. Hosted runners
-    # split it into static/packages jobs and two duration-balanced shards of the
-    # test files; together they run exactly the `hub` partition. With shared
-    # pre-warmed Workerd E2Es, pure/PG/error-reporting batching, and overlapped
-    # Worker prebundling, two shards keep Hub wall time around one minute while
-    # freeing six hosted runner slots per PR against the 20-runner account cap.
+    # for other runs: the account runs at most 20 at once. Hosted runners run
+    # three orthogonal non-sharded jobs (`hub (static)`, `hub (packages)`, and
+    # `hub (tests)`); together they run the complete `hub` partition. With
+    # in-process HTTP+PostgreSQL E2Es, DO-aware shared pre-warmed Workerd
+    # batches, pure/PG/error-reporting batching, and overlapped Worker
+    # prebundling, the entire 501-file Hub test suite runs un-sharded on one
+    # runner — freeing seven hosted runner slots per PR vs the original 8-shard
+    # layout and keeping queue waits under five seconds.
     # A persistent runner's file pool widens with the host's headroom
     # (packages/hub/test/hub-test-pool.mjs).
     needs: changes
@@ -438,7 +440,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (1/2)","partition":"hub-files","shard":"1/2","postgres":true},{"name":"hub (2/2)","partition":"hub-files","shard":"2/2","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
+        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (tests)","partition":"hub-files","shard":"","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
     runs-on: *linux_runner
     permissions:
       contents: read
