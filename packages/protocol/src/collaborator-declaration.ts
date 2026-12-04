@@ -997,7 +997,7 @@ export function rewriteBirthplaceSummonExpression(
     let candidate: string;
     if (/[\t\p{Zs}]$/u.test(before) && /^[\t\p{Zs}]/u.test(after)) {
       candidate = `${before}${after.replace(/^[\t\p{Zs}]+/u, "")}`;
-    } else if (before.length === 0 || /\n$/u.test(before)) {
+    } else if (before.length === 0 || before.endsWith("\n")) {
       candidate = `${before}${after.replace(/^[\t\p{Zs}]+/u, "")}`;
     } else {
       candidate = `${before.replace(/[\t\p{Zs}]+$/u, "")}${after}`;
