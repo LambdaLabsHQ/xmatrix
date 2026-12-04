@@ -364,7 +364,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     // A handoff that went through says nothing more.
     const history = await channelHistory(worker, ownerToken, channel.id);
     assert.equal(history.messages.filter(message => / \[(?:registration|handoff|invalid)_[a-z0-9_]+\]$/u.test(message.body ?? "")).length, 0);
-    assert.equal(history.messages.filter(message => /:handoff:@auto/u.test(message.body ?? "")).length, 1);
+    assert.equal(history.messages.filter(message => /:handoff:@auto/u.test(message.body ?? "")).length, sleeping ? 0 : 1);
     return { branch: stop.handoffExport.branch, successor };
   } finally {
     successorAgent?.ws?.close();

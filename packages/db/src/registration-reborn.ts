@@ -642,7 +642,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       const invocationSource = kind === "reborn" ? readContinuationSource({ schemaVersion: 1, kind: "reborn",
         sourceMessageId: input.sourceMessageId, sourceMessageVersion: 1, sourceMention: input.sourceMention,
         sourceInstanceId: input.sourceInstanceId, sourceRunId: source.runId,
-        sourceName: /^[@＠](.+):[1-9]\d*:reborn$/iu.exec(input.sourceMention ?? "")?.[1],
+        sourceName: /^[@＠](.+):[1-9]\d*(?::reborn)?$/iu.exec(input.sourceMention ?? "")?.[1],
         sourceOrdinal: source.channelInstanceId, targetInstanceId: input.sourceInstanceId }) : undefined;
       const run = { ...successor.run, ...(invocationSource ? { invocationSource } : {}),
         ...(input.quotaRetry ? { quotaRetry: input.quotaRetry } : {}) };
