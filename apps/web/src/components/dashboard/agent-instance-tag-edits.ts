@@ -11,6 +11,7 @@
  * Kept apart from the component so a test can run it rather than read it.
  */
 
+import { collaboratorUiControlChannel } from "@xmatrix/core-mbt";
 import {
   agentModelLabel,
   channelPresenceInstances,
@@ -96,22 +97,6 @@ export function agentInstanceTagEdits(
 }
 
 /**
- * Visible command prefix prefilled into the channel composer draft when a
- * reader clicks an editable tag (`@agent:1 /model ` or `@agent:1 /effort `).
- * The trailing space opens existing completion immediately; the reader still
- * chooses and presses Enter to send.
- */
-export function agentInstanceTagPrefillCommand(
-  mention: string,
-  edit: Pick<AgentInstanceTagEdit, "token">,
-): string | undefined {
-  const target = mention.trim().replace(/^@+/u, "");
-  const token = edit.token.trim();
-  if (!target || !token) return undefined;
-  return `@${target} ${token} `;
-}
-
-/**
  * Builds the declarative collaborator declaration text that updates a single
  * live instance's `model` or `effort` attribute in place — reconciled via
  * `POST /api/channels/:channelId/collaborators/reconcile` (which updates the
@@ -125,6 +110,15 @@ export function buildCollaboratorAttributeUpdateDeclaration(input: {
   value: string;
   machines?: readonly CollaboratorMachineInfo[];
 }): string | null {
+  if (
+    collaboratorUiControlChannel({
+      surface: "rail_popover",
+      action: input.chipId,
+      canWrite: true,
+    }) !== "reconcile_api"
+  ) {
+    return null;
+  }
   const nextValue = input.value.trim();
   if (!nextValue) return null;
   const currentFacts = collaboratorFactsFromInstances(

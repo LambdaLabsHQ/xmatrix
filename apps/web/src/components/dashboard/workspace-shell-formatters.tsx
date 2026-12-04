@@ -33,6 +33,8 @@ export type {
 } from "./workspace-shell-domain-types";
 
 import {
+  Children,
+  isValidElement,
   useEffect,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -91,6 +93,10 @@ export function collapsedMessagePreview(body: string): string {
   return lineLimited.slice(0, COLLAPSED_MESSAGE_PREVIEW_LENGTH);
 }
 
+function isTaskCheckboxElement(child: React.ReactNode): boolean {
+  return isValidElement<{ type?: unknown }>(child) && child.props.type === "checkbox";
+}
+
 const markdownComponentsByHandler = new WeakMap<(href: string) => boolean, Components>();
 
 export function createMessageMarkdownComponents(
@@ -125,11 +131,26 @@ export function createMessageMarkdownComponents(
   ),
   ul: ({ children }) => <ul className="mt-2.5 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
   ol: ({ children, start }) => <ol start={start} className="mt-2.5 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
-  li: ({ children, node, className }) => (
-    <li className={className?.includes("task-list-item") ? "list-none -ml-[1.5em] flex items-start gap-[0.5em]" : undefined}>
-      {renderMentionChildren(children, node)}
-    </li>
-  ),
+  li: ({ children, node, className }) => {
+    const rendered = renderMentionChildren(children, node);
+    if (!className?.includes("task-list-item")) {
+      return <li>{rendered}</li>;
+    }
+    const items = Children.toArray(rendered);
+    if (items.length > 0 && isTaskCheckboxElement(items[0])) {
+      return (
+        <li className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]">
+          {items[0]}
+          <div className="min-w-0 flex-1">{items.slice(1)}</div>
+        </li>
+      );
+    }
+    return (
+      <li className="task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top">
+        {rendered}
+      </li>
+    );
+  },
   a: ({ href, children }) => {
     const safeHref = typeof href === "string" && isSafeRichTextHref(href) ? href : undefined;
     if (!safeHref) return <>{children}</>;
@@ -453,10 +474,14 @@ export type Tag = {
 /**
  * Read the wire usage payload into tags — one per attribute it actually
  * reports. An attribute the payload omits produces no tag; no tag ever stands
- * in for a missing one.
+ * in for a missing one. When `model` is given, scoped windows are narrowed to
+ * the pools that constrain that model (the same rule `usageLimitSummary` uses).
  */
-export function tagsFromUsage(usage: LlmUsage): Tag[] {
-  const tags: Tag[] = providerQuotaUsages(usage).map((quota) => ({
+export function tagsFromUsage(usage: LlmUsage, model?: Pick<AgentModelInfo, "quotaScopes">): Tag[] {
+  const quotaUsages = model
+    ? providerQuotaUsages(usage).filter((quota) => !quota.scope || routingQuotaScopeConstrains(quota.scope, model))
+    : providerQuotaUsages(usage);
+  const tags: Tag[] = quotaUsages.map((quota) => ({
     key: quotaTagKey(quota),
     label: quotaLabel(quota),
     title: quotaTitle(quota),
@@ -547,7 +572,11 @@ export function usageContextPercent(usage: LlmUsage): number | undefined {
 export function normalizeQuotaUsageList(value: LlmQuotaUsage[] | undefined): LlmQuotaUsage[] {
   if (!value) return [];
   const quotaUsages = value
-    .map((quota) => ({ ...quota, percent: quotaPercent(quota) }))
+    .map((quota) => ({
+      ...quota,
+      percent: quotaPercent(quota),
+      ...(quota.resetAt && !parseQuotaResetAt(quota.resetAt) ? { resetAt: undefined } : {}),
+    }))
     .filter((quota) => !quotaResetHasPassed(quota))
     // A percentage on its own does not identify a window. Keeping those meant an
     // unnamed quota reached the renderers, which then had to invent a name for
@@ -894,13 +923,14 @@ export function parseQuotaResetAt(value: string): Date | null {
 
   const numeric = Number(trimmed);
   if (Number.isFinite(numeric)) {
+    if (numeric <= 0) return null;
     const milliseconds = numeric > 1_000_000_000_000 ? numeric : numeric * 1000;
     const date = new Date(milliseconds);
-    return Number.isNaN(date.getTime()) ? null : date;
+    return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
   }
 
   const date = new Date(trimmed);
-  return Number.isNaN(date.getTime()) ? null : date;
+  return Number.isNaN(date.getTime()) || date.getTime() <= 0 ? null : date;
 }
 
 export function formatPercent(value: number): string {

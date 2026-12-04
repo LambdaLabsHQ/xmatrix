@@ -760,17 +760,17 @@ export const launchPreviewIntentMode = (i: {
 export const launchWorkspaceOverrideMode = (hasRepoOverride: boolean, hasPwdOverride: boolean): (typeof WORKSPACE_OVERRIDES)[number] =>
   WORKSPACE_OVERRIDES[mbt.launch_workspace_override_mode(hasRepoOverride, hasPwdOverride)] ?? "keep_written";
 
-// --- 24. Single-owner live insert & promotion lifecycle algebra ---
+// --- 24. Single-mount in-place live block lifecycle algebra ---
 
-const INSERT_RESOLVED_ACTIONS = ["noop", "defer_ime", "promote", "dismiss"] as const;
+const INSERT_RESOLVED_ACTIONS = ["noop", "bind_in_place", "dismiss"] as const;
 
-export function liveInsertCommitStart(seamlessPromote: boolean): {
+export function liveInsertCommitStart(seamlessBind: boolean): {
   readonly phase: number;
   readonly dismissEditorNow: boolean;
   readonly suppressTimelineRow: boolean;
   readonly silentPending: boolean;
 } {
-  const raw = mbt.live_insert_commit_start(seamlessPromote) as {
+  const raw = mbt.live_insert_commit_start(seamlessBind) as {
     phase: number; dismiss_editor_now: boolean; suppress_timeline_row: boolean; silent_pending: boolean;
   };
   return {
@@ -787,11 +787,10 @@ export const liveInsertCommitResolvedAction = (i: {
   readonly dismissed: boolean;
   readonly queuedCloseAfter: boolean;
   readonly hasBlockId: boolean;
-  readonly hasPromoteHandler: boolean;
-  readonly imeBusy: boolean;
+  readonly hasBindHandler: boolean;
 }): (typeof INSERT_RESOLVED_ACTIONS)[number] =>
   INSERT_RESOLVED_ACTIONS[mbt.live_insert_commit_resolved_action(
-    i.isInsert, i.closeAfter, i.dismissed, i.queuedCloseAfter, i.hasBlockId, i.hasPromoteHandler, i.imeBusy,
+    i.isInsert, i.closeAfter, i.dismissed, i.queuedCloseAfter, i.hasBlockId, i.hasBindHandler,
   )] ?? "noop";
 
 export const liveInsertAcceptsBodyChange = (dismissed: boolean): boolean =>
@@ -815,16 +814,6 @@ export const liveInsertScopeEditAction = (
   hasPendingEdit: boolean,
 ): (typeof SCOPE_EDIT_ACTIONS)[number] =>
   SCOPE_EDIT_ACTIONS[mbt.live_insert_scope_edit_action(scopeChanged, hasPendingEdit)] ?? "clear_edit";
-
-export const liveInsertPromotionWaitMs = (
-  imeBusy: boolean,
-  sinceLastInputMs: number,
-  quietMs: number,
-): number => mbt.live_insert_promotion_wait_ms(
-  imeBusy,
-  Math.max(0, Math.floor(sinceLastInputMs)),
-  Math.max(0, Math.floor(quietMs)),
-);
 
 // --- 24b. Single-owner live media buffer algebra ---
 
@@ -883,6 +872,151 @@ export const connectorEditShouldReplay = (
   hadPrevConnector: boolean,
   hasNextConnector: boolean,
 ): boolean => mbt.connector_edit_should_replay(hadPrevConnector, hasNextConnector);
+
+const COLLABORATOR_UI_SURFACES = [
+  "rail_popover",
+  "mobile_sheet",
+  "cursor_popover",
+  "trace_window",
+  "pending_badge",
+  "message_sender_menu",
+] as const;
+
+const COLLABORATOR_UI_ACTIONS = [
+  "model",
+  "effort",
+  "goal",
+  "stop",
+  "interrupt",
+  "reborn",
+  "handoff",
+  "spawn",
+] as const;
+
+const COLLABORATOR_UI_CHANNELS = ["denied", "reconcile_api"] as const;
+
+export type CollaboratorUiSurface = (typeof COLLABORATOR_UI_SURFACES)[number];
+export type CollaboratorUiAction = (typeof COLLABORATOR_UI_ACTIONS)[number];
+export type CollaboratorUiChannel = (typeof COLLABORATOR_UI_CHANNELS)[number];
+
+/** Z3-proved UI control dispatch channel (`reconcile_api` when writable, never chat/prefill). */
+export function collaboratorUiControlChannel(i: {
+  readonly surface: CollaboratorUiSurface;
+  readonly action: CollaboratorUiAction;
+  readonly canWrite: boolean;
+}): CollaboratorUiChannel {
+  const surfaceCode = COLLABORATOR_UI_SURFACES.indexOf(i.surface);
+  const actionCode = COLLABORATOR_UI_ACTIONS.indexOf(i.action);
+  return COLLABORATOR_UI_CHANNELS[
+    mbt.collaborator_ui_control_channel(surfaceCode, actionCode, i.canWrite)
+  ] ?? "denied";
+}
+
+const BIRTHPLACE_ORIGINS = ["reconcile_api", "doc_edit", "agent_message"] as const;
+const BIRTHPLACE_ACTION_KINDS = [
+  "noop",
+  "spawn",
+  "reconfigure",
+  "handoff",
+  "stop",
+  "interrupt",
+  "reborn",
+] as const;
+const BIRTHPLACE_REWRITE_MODES = ["none", "update", "remove", "restore"] as const;
+
+export type BirthplaceSyncOrigin = (typeof BIRTHPLACE_ORIGINS)[number];
+export type BirthplaceActionKind = (typeof BIRTHPLACE_ACTION_KINDS)[number];
+export type BirthplaceSyncRewriteMode = (typeof BIRTHPLACE_REWRITE_MODES)[number];
+
+/** Z3-proved birthplace sync & loop-freedom planner (`notifyAgents` and `runPostCommit` are always false). */
+export function collaboratorBirthplaceSyncPlan(i: {
+  readonly origin: BirthplaceSyncOrigin;
+  readonly actionKind: BirthplaceActionKind;
+  readonly actionSucceeded: boolean;
+  readonly hasBirthplace: boolean;
+}): {
+  readonly rewriteMode: BirthplaceSyncRewriteMode;
+  readonly notifyAgents: boolean;
+  readonly runPostCommit: boolean;
+} {
+  const raw = mbt.collaborator_birthplace_sync_plan(
+    BIRTHPLACE_ORIGINS.indexOf(i.origin),
+    BIRTHPLACE_ACTION_KINDS.indexOf(i.actionKind),
+    i.actionSucceeded,
+    i.hasBirthplace,
+  ) as { rewrite_mode: number; notify_agents: boolean; run_post_commit: boolean };
+  return {
+    rewriteMode: BIRTHPLACE_REWRITE_MODES[raw.rewrite_mode] ?? "none",
+    notifyAgents: raw.notify_agents,
+    runPostCommit: raw.run_post_commit,
+  };
+}
+
+const BIRTHPLACE_EDIT_ACTIONS: Record<number, "noop" | "reconfigure" | "handoff" | "stop"> = {
+  0: "noop",
+  2: "reconfigure",
+  3: "handoff",
+  4: "stop",
+};
+
+/** Z3-proved birthplace edit dispatcher guaranteeing mutual exclusion against double-launch. */
+export function collaboratorBirthplaceEditDispatch(i: {
+  readonly isHumanAuthor: boolean;
+  readonly isLiveBornInstance: boolean;
+  readonly summonRemoved: boolean;
+  readonly identityChanged: boolean;
+  readonly configChanged: boolean;
+  readonly isNewlyAddedSummon: boolean;
+}): {
+  readonly reconcileAction: "noop" | "reconfigure" | "handoff" | "stop";
+  readonly allowNewLaunch: boolean;
+} {
+  const raw = mbt.collaborator_birthplace_edit_dispatch(
+    i.isHumanAuthor,
+    i.isLiveBornInstance,
+    i.summonRemoved,
+    i.identityChanged,
+    i.configChanged,
+    i.isNewlyAddedSummon,
+  ) as { reconcile_action: number; allow_new_launch: boolean };
+  return {
+    reconcileAction: BIRTHPLACE_EDIT_ACTIONS[raw.reconcile_action] ?? "noop",
+    allowNewLaunch: raw.allow_new_launch,
+  };
+}
+
+const RETIRED_CHAT_CONTROL_KINDS = [
+  "none",
+  "stop",
+  "kill",
+  "reborn",
+  "handoff",
+  "interrupt",
+  "model",
+  "effort",
+  "reasoning",
+  "goal",
+] as const;
+
+const CHAT_CONTROL_VERDICTS = [
+  "not_a_control",
+  "refuse_retired_syntax",
+  "allow_internal_system_handoff",
+] as const;
+
+export type RetiredChatControlKind = (typeof RETIRED_CHAT_CONTROL_KINDS)[number];
+export type ChatControlPolicyVerdict = (typeof CHAT_CONTROL_VERDICTS)[number];
+
+/** Z3-proved retired imperative chat control policy (refuses all 9 user commands; only internal auto-handoff allowed). */
+export function collaboratorChatControlPolicy(i: {
+  readonly controlKind: RetiredChatControlKind;
+  readonly isInternalSystemAutoHandoff?: boolean;
+}): ChatControlPolicyVerdict {
+  const code = RETIRED_CHAT_CONTROL_KINDS.indexOf(i.controlKind);
+  return CHAT_CONTROL_VERDICTS[
+    mbt.collaborator_chat_control_policy(code < 0 ? 0 : code, i.isInternalSystemAutoHandoff === true)
+  ] ?? "not_a_control";
+}
 
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
 
@@ -1277,4 +1411,141 @@ export function pageGitHubFileReadGate(i: {
 }): (typeof PAGE_GITHUB_FILE_READ_GATES)[number] {
   const code = mbt.page_github_file_read_gate(i.hasValidRef, i.isReferenced, i.hasConfiguredConnection);
   return PAGE_GITHUB_FILE_READ_GATES[code] ?? "deny_invalid_ref";
+}
+
+// --- Formally verified O(n) single-pass text scanners (Z3-proved termination & bounds) ---
+
+function toUtf16Codes(text: string): number[] {
+  const codes: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    codes.push(text.charCodeAt(i));
+  }
+  return codes;
+}
+
+export type MarkdownFenceKind = "none" | "backtick" | "tilde";
+
+const FENCE_KINDS = ["none", "backtick", "tilde"] as const;
+
+export function markdownParseFenceLine(line: string): {
+  readonly kind: MarkdownFenceKind;
+  readonly kindCode: number;
+  readonly markerLen: number;
+  readonly info: string;
+  readonly isCloseOnly: boolean;
+} {
+  const raw = mbt.markdown_parse_fence_line(toUtf16Codes(line)) as {
+    kind: number;
+    marker_len: number;
+    info_start: number;
+    info_end: number;
+    is_close_only: boolean;
+  };
+  return {
+    kind: FENCE_KINDS[raw.kind] ?? "none",
+    kindCode: raw.kind,
+    markerLen: raw.marker_len,
+    info: raw.kind > 0 && raw.info_start < raw.info_end ? line.slice(raw.info_start, raw.info_end) : "",
+    isCloseOnly: raw.is_close_only,
+  };
+}
+
+export function collaboratorFenceStep(i: {
+  readonly openKindCode: number;
+  readonly openLen: number;
+  readonly activeStart: number;
+  readonly lineIndex: number;
+  readonly lineKindCode: number;
+  readonly lineMarkerLen: number;
+  readonly lineIsCloseOnly: boolean;
+  readonly lineIsCollabInfo: boolean;
+}): {
+  readonly nextOpenKindCode: number;
+  readonly nextOpenLen: number;
+  readonly nextActiveStart: number;
+  readonly emittedSpan: boolean;
+  readonly spanStart: number;
+  readonly spanEnd: number;
+} {
+  const raw = mbt.collaborator_fence_step(
+    int(i.openKindCode),
+    nat(i.openLen),
+    int(i.activeStart),
+    nat(i.lineIndex),
+    int(i.lineKindCode),
+    nat(i.lineMarkerLen),
+    i.lineIsCloseOnly,
+    i.lineIsCollabInfo,
+  ) as {
+    next_open_kind: number;
+    next_open_len: number;
+    next_active_start: number;
+    emitted_span: boolean;
+    span_start: number;
+    span_end: number;
+  };
+  return {
+    nextOpenKindCode: raw.next_open_kind,
+    nextOpenLen: raw.next_open_len,
+    nextActiveStart: raw.next_active_start,
+    emittedSpan: raw.emitted_span,
+    spanStart: raw.span_start,
+    spanEnd: raw.span_end,
+  };
+}
+
+function trimHorizontalWhitespace(text: string, side: "start" | "end"): string {
+  if (!text) return text;
+  const bounds = mbt.trim_horizontal_ws_bounds(toUtf16Codes(text)) as {
+    span_start: number;
+    span_end: number;
+  };
+  if (side === "start") {
+    return bounds.span_start === 0 ? text : text.slice(bounds.span_start);
+  }
+  return bounds.span_end === text.length ? text : text.slice(0, bounds.span_end);
+}
+
+export const trimHorizontalWhitespaceStart = (text: string): string => trimHorizontalWhitespace(text, "start");
+export const trimHorizontalWhitespaceEnd = (text: string): string => trimHorizontalWhitespace(text, "end");
+
+export function nornStripTrailingRecommended(text: string): {
+  readonly matched: boolean;
+  readonly text: string;
+} {
+  if (!text) return { matched: false, text };
+  const res = mbt.norn_strip_trailing_recommended_end(toUtf16Codes(text)) as {
+    matched: boolean;
+    trimmed_end: number;
+  };
+  return res.matched
+    ? { matched: true, text: text.slice(0, res.trimmed_end) }
+    : { matched: false, text };
+}
+
+export function nornSplitAnswerTokens(
+  text: string,
+  options: { readonly allowNewline: boolean; readonly allowIdeographicComma: boolean },
+): string[] {
+  if (!text) return [];
+  const codes = toUtf16Codes(text);
+  const tokens: string[] = [];
+  let cursor = 0;
+  while (cursor < codes.length) {
+    const step = mbt.norn_split_next_token(
+      codes,
+      cursor,
+      options.allowNewline,
+      options.allowIdeographicComma,
+    ) as {
+      found: boolean;
+      token_start: number;
+      token_end: number;
+      next_index: number;
+    };
+    if (!step.found) break;
+    tokens.push(text.slice(step.token_start, step.token_end));
+    cursor = step.next_index;
+  }
+  return tokens;
 }

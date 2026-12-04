@@ -84,8 +84,12 @@ function usageTagFixture(providerQuotaUsages) {
   const quotaAccountBalance = (account) => account?.credits?.balance !== undefined && account.credits.currency
     ? { amount: account.credits.balance, currency: account.credits.currency } : undefined;
   const providerAccountBalance = compileFunction("providerAccountBalance", { quotaAccountBalance });
+  const quotaTagKey = compileFunction("quotaTagKey", { quotaLabel });
+  const quotaPercent = compileFunction("quotaPercent");
   return {
     tagsFromUsage: compileFunction("tagsFromUsage", { providerQuotaUsages, providerAccountBalance,
+      routingQuotaScopeConstrains, quotaTagKey, quotaLabel,
+      quotaTitle: (quota) => quotaLabel(quota), quotaPercent, quotaResetLabel: () => undefined,
       formatQuotaBalance: ({ amount, currency }) => `${currency} ${amount}`, BALANCE_TAG_KEY: "quota:balance",
       usageContextPercent: compileFunction("usageContextPercent") }),
     accountQuotaUsage: compileFunction("accountQuotaUsage", { providerQuotaUsages, providerAccountBalance }),
@@ -105,16 +109,23 @@ test("a prepaid balance is a tag of its own, with no meter and no window", () =>
 });
 
 test("a model's own window is shown with its scope after the account's, and is no account limit", () => {
+  const parseQuotaResetAt = compileFunction("parseQuotaResetAt");
+  const quotaResetHasPassed = compileFunction("quotaResetHasPassed", { parseQuotaResetAt });
   const normalizeQuotaUsageList = compileFunction("normalizeQuotaUsageList", {
-    quotaPercent: compileFunction("quotaPercent"), quotaResetHasPassed: () => false,
+    quotaPercent: compileFunction("quotaPercent"), parseQuotaResetAt, quotaResetHasPassed: () => false,
     isCodexQuotaUsage: () => false, quotaLabel, quotaWindowLabel,
     compareQuotaUsageForDisplay: quotaDisplayFixture().compareQuotaUsageForDisplay,
     dedupeQuotaUsagesByLabel: compileFunction("dedupeQuotaUsagesByLabel", { quotaLabel }),
   });
   const providerQuotaUsages = compileFunction("providerQuotaUsages", { normalizeQuotaUsageList });
+  const { tagsFromUsage } = usageTagFixture(providerQuotaUsages);
   const usage = { quotaSource: "provider_api", quotaUsages: [{ label: "seven_day", percent: 55 }, { label: "5h", percent: 3 }],
     scopedQuotaUsages: [{ label: "1w", percent: 100, scope: "Fable" }] };
   assert.deepEqual(providerQuotaUsages(usage).map(quotaLabel), ["5h", "1w", "Fable · 1w"]);
+  assert.deepEqual(tagsFromUsage(usage, { quotaScopes: ["Opus"] }).map((tag) => tag.label), ["5h", "1w"],
+    "Opus sees account windows without Fable's own week");
+  assert.deepEqual(tagsFromUsage(usage, { quotaScopes: ["Fable"] }).map((tag) => tag.label), ["5h", "1w", "Fable · 1w"],
+    "Fable sees both account windows and its own week");
   const usageLimitSummary = compileFunction("usageLimitSummary", {
     providerQuotaUsages, quotaPercent: compileFunction("quotaPercent"), quotaResetHasPassed: () => false,
     quotaAtLimit: compileFunction("quotaAtLimit"), formatPercent: (value) => `${value}%`,
@@ -156,6 +167,36 @@ test("a model's own window is shown with its scope after the account's, and is n
   assert.equal(geminiLimit?.severity, "limit");
   assert.equal(geminiLimit?.window, "Gemini · 1w");
   assert.equal(usageLimitSummary(antigravity, { quotaScopes: ["Claude & GPT"] }), undefined);
+  assert.deepEqual(
+    tagsFromUsage(antigravity, { quotaScopes: ["Claude & GPT"] }).map((tag) => tag.label),
+    ["Claude & GPT · 5h", "Claude & GPT · 1w"],
+    "an Antigravity Opus instance shows only Claude & GPT windows, never Gemini's exhausted week",
+  );
+  assert.deepEqual(
+    tagsFromUsage(antigravity, { quotaScopes: ["Gemini"] }).map((tag) => tag.label),
+    ["Gemini · 5h", "Gemini · 1w"],
+    "an Antigravity Gemini instance shows only Gemini windows",
+  );
+
+  // Proto3 zero timestamp ("1970-01-01T00:00:00Z") on an untouched Antigravity
+  // pool is an unset reset time, not an expired window from 1970.
+  assert.equal(parseQuotaResetAt("1970-01-01T00:00:00Z"), null);
+  assert.equal(parseQuotaResetAt("0"), null);
+  assert.equal(quotaResetHasPassed({ label: "1w", percent: 0, scope: "Claude & GPT", resetAt: "1970-01-01T00:00:00Z" }), false);
+  const liveNormalizer = compileFunction("normalizeQuotaUsageList", {
+    quotaPercent: compileFunction("quotaPercent"), parseQuotaResetAt, quotaResetHasPassed,
+    isCodexQuotaUsage: () => false, quotaLabel, quotaWindowLabel,
+    compareQuotaUsageForDisplay: quotaDisplayFixture().compareQuotaUsageForDisplay,
+    dedupeQuotaUsagesByLabel: compileFunction("dedupeQuotaUsagesByLabel", { quotaLabel }),
+  });
+  const untouched = liveNormalizer([
+    { label: "5h", percent: 0, scope: "Claude & GPT", resetAt: "1970-01-01T00:00:00Z" },
+    { label: "1w", percent: 0, scope: "Claude & GPT", resetAt: "1970-01-01T00:00:00Z" },
+  ]);
+  assert.deepEqual(untouched.map((q) => ({ label: quotaLabel(q), percent: q.percent, resetAt: q.resetAt })), [
+    { label: "Claude & GPT · 5h", percent: 0, resetAt: undefined },
+    { label: "Claude & GPT · 1w", percent: 0, resetAt: undefined },
+  ]);
 });
 
 test("an instance's model is its catalog entry: exact selector first, else any name, else the default", () => {
@@ -172,8 +213,9 @@ test("an instance's model is its catalog entry: exact selector first, else any n
 });
 
 test("an authoritative unnamed hold shows quota exhaustion without inventing a window", () => {
+  const parseQuotaResetAt = compileFunction("parseQuotaResetAt");
   const normalizeQuotaUsageList = compileFunction("normalizeQuotaUsageList", {
-    quotaPercent: compileFunction("quotaPercent"), quotaResetHasPassed: () => false,
+    quotaPercent: compileFunction("quotaPercent"), parseQuotaResetAt, quotaResetHasPassed: () => false,
     isCodexQuotaUsage: () => false, quotaLabel, quotaWindowLabel, compareQuotaUsageForDisplay: () => 0,
     dedupeQuotaUsagesByLabel: compileFunction("dedupeQuotaUsagesByLabel", { quotaLabel }),
   });

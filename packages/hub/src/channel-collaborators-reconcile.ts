@@ -1,4 +1,8 @@
-import { collaboratorInlineShouldReconcile } from "@xmatrix/core-mbt";
+import {
+  collaboratorBirthplaceSyncPlan,
+  collaboratorInlineShouldReconcile,
+  type BirthplaceSyncOrigin,
+} from "@xmatrix/core-mbt";
 import type { InstanceBirthplace } from "@xmatrix/db";
 import {
   collaboratorFactsFromPresence,
@@ -94,7 +98,8 @@ async function executeCollaboratorActions(
   port: ChannelCollaboratorReconcilePort,
   options: { readonly syncBirthplace?: boolean } = {},
 ): Promise<CollaboratorReconcileActionResult[]> {
-  const shouldSyncBirthplace = options.syncBirthplace !== false && typeof port.syncBirthplace === "function";
+  const origin: BirthplaceSyncOrigin = options.syncBirthplace === false ? "doc_edit" : "reconcile_api";
+  const hasSyncPort = typeof port.syncBirthplace === "function";
   const applied: CollaboratorReconcileActionResult[] = [];
   let spawnIndex = 0;
 
@@ -107,7 +112,13 @@ async function executeCollaboratorActions(
           ...(action.instanceId ? { instanceId: action.instanceId } : {}),
         });
         applied.push(result);
-        if (shouldSyncBirthplace && result.status === "applied") {
+        const plan = collaboratorBirthplaceSyncPlan({
+          origin,
+          actionKind: "stop",
+          actionSucceeded: result.status === "applied",
+          hasBirthplace: hasSyncPort,
+        });
+        if (plan.rewriteMode === "remove") {
           await port.syncBirthplace!({
             instanceId: result.instanceId ?? action.instanceId,
             target: action.target,
@@ -124,7 +135,13 @@ async function executeCollaboratorActions(
           to: action.to,
         });
         applied.push(result);
-        if (shouldSyncBirthplace && result.status !== "error") {
+        const plan = collaboratorBirthplaceSyncPlan({
+          origin,
+          actionKind: "handoff",
+          actionSucceeded: result.status !== "error",
+          hasBirthplace: hasSyncPort,
+        });
+        if (plan.rewriteMode === "update") {
           await port.syncBirthplace!({
             instanceId: result.instanceId ?? action.instanceId,
             target: action.target,
@@ -193,10 +210,13 @@ async function executeCollaboratorActions(
             appliedGoal = action.goal;
           }
         }
-        if (
-          shouldSyncBirthplace &&
-          (appliedModel !== undefined || appliedEffort !== undefined || appliedGoal !== undefined)
-        ) {
+        const plan = collaboratorBirthplaceSyncPlan({
+          origin,
+          actionKind: "reconfigure",
+          actionSucceeded: appliedModel !== undefined || appliedEffort !== undefined || appliedGoal !== undefined,
+          hasBirthplace: hasSyncPort,
+        });
+        if (plan.rewriteMode === "update") {
           await port.syncBirthplace!({
             instanceId: resolvedInstanceId,
             target: action.target,

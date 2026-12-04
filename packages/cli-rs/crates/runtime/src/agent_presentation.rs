@@ -535,8 +535,9 @@ fn quota_window_expired(reset_at: Option<&str>) -> bool {
                 .ok()
                 .map(|parsed| (parsed.unix_timestamp_nanos() / 1_000_000) as i64)
         });
-    // An unparseable instant is not evidence of expiry: keep declaring the tag.
-    let Some(reset_ms) = reset_ms else {
+    // An unparseable or unset epoch-zero instant (e.g. proto3 zero Timestamp
+    // "1970-01-01T00:00:00Z") is not evidence of expiry: keep declaring the tag.
+    let Some(reset_ms) = reset_ms.filter(|ms| *ms > 0) else {
         return false;
     };
     let now_ms = std::time::SystemTime::now()

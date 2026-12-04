@@ -161,29 +161,14 @@ impl SayParser {
         self.advance(chunk, false)
     }
 
-    /// Flush and close an unclosed `⟦status⟧` marker (e.g., at a tool-call
-    /// boundary) so a forgotten `⟦/status⟧` can never swallow subsequent
-    /// `⟦doc …⟧` blocks emitted after the tool returns.
-    pub(crate) fn close_unclosed_status(mut self) -> (Self, Vec<SayEvent>) {
-        let mut events = Vec::new();
-        if matches!(self.active, Some(ActiveMarker::Status(_)))
-            && let Some(ActiveMarker::Status(mut buf)) = self.active.take()
-        {
-            let held = std::mem::take(&mut self.held);
-            if !held.is_empty() && !held.starts_with(MARK_START) && buf.len() < 1_024 {
-                buf.push_str(&held);
-            }
-            push_status_event(&mut events, &buf);
-            self.code = Code::None;
-            self.past_line_start = false;
-            self.indent = 0;
-        }
-        (self, events)
-    }
-
     /// The text ended: what was held is text after all, and an open reply
     /// was never closed. The state returned is ready for the next text.
-    pub(crate) fn finish(self) -> (Self, Vec<SayEvent>) {
+    pub(crate) fn finish(mut self) -> (Self, Vec<SayEvent>) {
+        if matches!(self.active, Some(ActiveMarker::Status(_)))
+            && self.held.starts_with(MARK_START)
+        {
+            self.held.clear();
+        }
         let (parser, mut events) = self.advance("", true);
         finish_active_marker(parser.active, false, &mut events);
         (Self::default(), events)
@@ -2155,10 +2140,11 @@ mod tests {
             ],
         );
 
-        // Tool boundary flush (`close_unclosed_status`) prevents cross-tool swallowing.
-        let (parser, events) = SayParser::default().push("⟦status⟧Running cargo test");
+        // Message/tool boundary flush (`finish`) prevents cross-tool swallowing and
+        // drops a lone partial `⟦` fragment at the end of an unclosed status.
+        let (parser, events) = SayParser::default().push("⟦status⟧Running cargo test⟦");
         assert!(events.is_empty());
-        let (parser, flushed) = parser.close_unclosed_status();
+        let (parser, flushed) = parser.finish();
         assert_eq!(flushed, [SayEvent::Status("Running cargo test".into())]);
         let (_, doc_events) = parser.push("⟦doc edit:self⟧Tests passed.⟦/doc⟧");
         assert_eq!(

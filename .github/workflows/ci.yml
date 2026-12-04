@@ -264,8 +264,21 @@ jobs:
         run: node scripts/ci-ledger.mjs lookup node-checks
       - uses: ./.github/actions/setup-pnpm-node
         if: steps.ledger.outputs.hit != 'true'
+        with:
+          setup-node: "false"
       - uses: ./.github/actions/setup-moonbit-prover
         if: steps.ledger.outputs.hit != 'true' && contains(matrix.partitions, 'node-checks')
+      - name: Restore the Turbo cache
+        id: turbo-cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks')
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/turbo
+          key: turbo-${{ runner.os }}-node-${{ github.sha }}
+          restore-keys: turbo-${{ runner.os }}-node-
+      - name: Prepare the restored Turbo cache for LRU pruning
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
+        run: node scripts/turbo-cache.mjs prepare
       # The Chrome extension test packages apps/web through Babel's React
       # Compiler (~500 TSX modules, ~75s cold on hosted runners). Persist the
       # content-addressed transform cache outside node_modules and trim by LRU
@@ -292,6 +305,15 @@ jobs:
         with:
           path: ~/.cache/xmatrix/chrome-extension-build-app
           key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+      - name: Trim the Turbo cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        run: node scripts/turbo-cache.mjs prune --max-mb 32
+      - name: Save the Turbo cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix/turbo
+          key: turbo-${{ runner.os }}-node-${{ github.sha }}
 
   web:
     needs: changes
@@ -322,6 +344,8 @@ jobs:
       - *select_ci_ref
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup web
@@ -401,11 +425,11 @@ jobs:
     # request tested reuses the result instead of running the suite again.
     # Waiting for the selector costs seconds and keeps the hosted jobs free
     # for other runs: the account runs at most 20 at once. Hosted runners
-    # split it into a static job and four duration-balanced shards of the
-    # test files; together they run exactly the `hub` partition. With pure
-    # unit test batching and once-per-shard Worker prebundling, four shards
-    # match the previous eight-shard wall time while freeing four hosted
-    # runner slots per PR and release train against the 20-runner account cap.
+    # split it into static/packages jobs and two duration-balanced shards of the
+    # test files; together they run exactly the `hub` partition. With shared
+    # pre-warmed Workerd E2Es, pure/PG/error-reporting batching, and overlapped
+    # Worker prebundling, two shards keep Hub wall time around one minute while
+    # freeing six hosted runner slots per PR against the 20-runner account cap.
     # A persistent runner's file pool widens with the host's headroom
     # (packages/hub/test/hub-test-pool.mjs).
     needs: changes
@@ -414,7 +438,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (1/4)","partition":"hub-files","shard":"1/4","postgres":true},{"name":"hub (2/4)","partition":"hub-files","shard":"2/4","postgres":true},{"name":"hub (3/4)","partition":"hub-files","shard":"3/4","postgres":true},{"name":"hub (4/4)","partition":"hub-files","shard":"4/4","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
+        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (1/2)","partition":"hub-files","shard":"1/2","postgres":true},{"name":"hub (2/2)","partition":"hub-files","shard":"2/2","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
     runs-on: *linux_runner
     permissions:
       contents: read
@@ -424,6 +448,8 @@ jobs:
       - *setup_node
       - *select_ci_ref
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          setup-node: "false"
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup hub-suite

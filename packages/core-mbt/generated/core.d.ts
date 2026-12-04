@@ -168,6 +168,25 @@ export function compat_compare_core(a_maj: MoonBit.Int64,
                                     b_min: MoonBit.Int64,
                                     b_pat: MoonBit.Int64): MoonBit.Int;
 
+export function collaborator_chat_control_policy(control_kind: MoonBit.Int,
+                                                 is_internal_system_auto_handoff: MoonBit.Bool): MoonBit.Int;
+
+export function collaborator_birthplace_edit_dispatch(is_human_author: MoonBit.Bool,
+                                                      is_live_born_instance: MoonBit.Bool,
+                                                      summon_removed: MoonBit.Bool,
+                                                      identity_changed: MoonBit.Bool,
+                                                      config_changed: MoonBit.Bool,
+                                                      is_newly_added_summon: MoonBit.Bool): any;
+
+export function collaborator_birthplace_sync_plan(origin: MoonBit.Int,
+                                                  action_kind: MoonBit.Int,
+                                                  action_succeeded: MoonBit.Bool,
+                                                  has_birthplace: MoonBit.Bool): any;
+
+export function collaborator_ui_control_channel(surface_kind: MoonBit.Int,
+                                                action_kind: MoonBit.Int,
+                                                can_write: MoonBit.Bool): MoonBit.Int;
+
 export function connector_edit_should_replay(had_prev_connector: MoonBit.Bool,
                                              has_next_connector: MoonBit.Bool): MoonBit.Bool;
 
@@ -418,10 +437,6 @@ export function live_draft_valid_offsets(body_len: MoonBit.Int,
                                          has_sel_end: MoonBit.Bool,
                                          sel_end: MoonBit.Int): MoonBit.Bool;
 
-export function live_insert_promotion_wait_ms(ime_busy: MoonBit.Bool,
-                                              since_last_input_ms: MoonBit.Int,
-                                              quiet_ms: MoonBit.Int): MoonBit.Int;
-
 export function live_insert_scope_edit_action(scope_changed: MoonBit.Bool,
                                               has_pending_edit: MoonBit.Bool): MoonBit.Int;
 
@@ -438,10 +453,9 @@ export function live_insert_commit_resolved_action(is_insert: MoonBit.Bool,
                                                    dismissed: MoonBit.Bool,
                                                    queued_close_after: MoonBit.Bool,
                                                    has_block_id: MoonBit.Bool,
-                                                   has_promote_handler: MoonBit.Bool,
-                                                   ime_busy: MoonBit.Bool): MoonBit.Int;
+                                                   has_bind_handler: MoonBit.Bool): MoonBit.Int;
 
-export function live_insert_commit_start(seamless_promote: MoonBit.Bool): any;
+export function live_insert_commit_start(seamless_bind: MoonBit.Bool): any;
 
 export function live_insert_rendered_copies(phase: MoonBit.Int,
                                             timeline_has_row: MoonBit.Bool): MoonBit.Int;
@@ -717,3 +731,23 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
                                      current_epoch: MoonBit.Int64): MoonBit.Int64;
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
+
+export function norn_split_next_token(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                      start: MoonBit.Int,
+                                      allow_newline: MoonBit.Bool,
+                                      allow_ideographic_comma: MoonBit.Bool): any;
+
+export function norn_strip_trailing_recommended_end(codes: MoonBit.FixedArray<MoonBit.Int>): any;
+
+export function trim_horizontal_ws_bounds(codes: MoonBit.FixedArray<MoonBit.Int>): any;
+
+export function collaborator_fence_step(open_kind: MoonBit.Int,
+                                        open_len: MoonBit.Int,
+                                        active_start: MoonBit.Int,
+                                        line_index: MoonBit.Int,
+                                        line_kind: MoonBit.Int,
+                                        line_marker_len: MoonBit.Int,
+                                        line_is_close_only: MoonBit.Bool,
+                                        line_is_collab_info: MoonBit.Bool): any;
+
+export function markdown_parse_fence_line(codes: MoonBit.FixedArray<MoonBit.Int>): any;

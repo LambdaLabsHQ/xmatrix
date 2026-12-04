@@ -42,9 +42,19 @@ pub fn cache_entry_alive(Int64, Int64) -> Bool
 
 pub fn cache_evict_count(Int32, Int32) -> Int32
 
+pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
+
+pub fn collaborator_birthplace_sync_plan(Int32, Int32, Bool, Bool) -> BirthplaceSyncPlan
+
+pub fn collaborator_chat_control_policy(Int32, Bool) -> Int32
+
+pub fn collaborator_fence_step(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool) -> FenceScanStep
+
 pub fn collaborator_inline_should_reconcile(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn collaborator_slot_transition(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn collaborator_ui_control_channel(Int32, Int32, Bool) -> Int32
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
@@ -146,13 +156,13 @@ pub fn live_draft_valid_timestamps(Bool, Int64, Bool, Int64, Bool, Int64) -> Boo
 
 pub fn live_insert_accepts_body_change(Bool) -> Bool
 
-pub fn live_insert_commit_resolved_action(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+pub fn live_insert_commit_resolved_action(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn live_insert_commit_start(Bool) -> LiveInsertCommitPlan
 
 pub fn live_insert_new_conversation_cancel_action(Bool) -> Int32
 
-pub fn live_insert_promotion_wait_ms(Bool, Int32, Int32) -> Int32
+pub fn live_insert_remounts_on_bind(Int32) -> Int32
 
 pub fn live_insert_rendered_copies(Int32, Bool) -> Int32
 
@@ -186,9 +196,15 @@ pub fn live_stream_is_new_stretch(Bool, Bool, Bool) -> Bool
 
 pub fn live_stream_step_slice_start(Int32, Int32) -> Int32
 
+pub fn markdown_parse_fence_line(FixedArray[Int32]) -> FenceLineParse
+
 pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
 
 pub fn mention_read_state(Bool, Int32, Bool, Bool, Bool, Int64, Int64) -> Int32
+
+pub fn norn_split_next_token(FixedArray[Int32], Int32, Bool, Bool) -> TokenScanStep
+
+pub fn norn_strip_trailing_recommended_end(FixedArray[Int32]) -> TrailingBadgeMatch
 
 pub fn page_cache_admitted(Bool, Bool, Bool, Bool, Int32, Int32) -> Bool
 
@@ -308,6 +324,8 @@ pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
 
+pub fn trim_horizontal_ws_bounds(FixedArray[Int32]) -> SpanBounds
+
 pub fn turn_retry_delay_ms(Int32) -> Int64
 
 pub fn turn_retry_failure_state(Bool, Bool, Int32) -> Int32
@@ -335,6 +353,17 @@ pub(all) struct AttentionFocusDecision {
   keep_waiting_on : Bool
 }
 
+pub(all) struct BirthplaceEditDispatch {
+  reconcile_action : Int32
+  allow_new_launch : Bool
+}
+
+pub(all) struct BirthplaceSyncPlan {
+  rewrite_mode : Int32
+  notify_agents : Bool
+  run_post_commit : Bool
+}
+
 pub(all) struct ClampedObservedTime {
   valid : Bool
   observed_ms : Int64
@@ -349,6 +378,23 @@ pub(all) struct DraftSendSplitPlan {
   remaining_offset : Int32
   remaining_len : Int32
   remaining_cursor : Int32
+}
+
+pub struct FenceLineParse {
+  kind : Int32
+  marker_len : Int32
+  info_start : Int32
+  info_end : Int32
+  is_close_only : Bool
+}
+
+pub struct FenceScanStep {
+  next_open_kind : Int32
+  next_open_len : Int32
+  next_active_start : Int32
+  emitted_span : Bool
+  span_start : Int32
+  span_end : Int32
 }
 
 pub(all) struct HandoffPrecheckDecision {
@@ -417,6 +463,23 @@ pub(all) struct ScrollReadingCompensatePlan {
 pub(all) struct ScrollReadingScrollEventPlan {
   action : Int32
   correction_x10 : Int32
+}
+
+pub struct SpanBounds {
+  span_start : Int32
+  span_end : Int32
+}
+
+pub struct TokenScanStep {
+  found : Bool
+  token_start : Int32
+  token_end : Int32
+  next_index : Int32
+}
+
+pub struct TrailingBadgeMatch {
+  matched : Bool
+  trimmed_end : Int32
 }
 
 // Type aliases

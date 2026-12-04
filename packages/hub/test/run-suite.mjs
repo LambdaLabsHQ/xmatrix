@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { evaluateHubSuiteGuardrails, loadCiBudgets } from "../../../scripts/ci-budget.mjs";
 import { positiveIntegerFlag as sharedPositiveIntegerFlag } from "../../../scripts/test-telemetry/cli-flags.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -214,24 +215,65 @@ function runBatchProcessCleanup(batchEnvironment) {
 // cleanup. We follow relative test helper imports transitively (memoized) so
 // pure in-memory helpers under `test/support/` never force hundreds of unit
 // files into cold one-per-process bash cleanup loops.
-const HUB_WORKERD_OR_PROC_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']node:child_process["']|from\s+["']node:http["']|from\s+["']node:https["']|from\s+["']node:net["']|startPgHubWorker|startHubWorker|createServer|spawn\(|spawnSync|execFile|execSync|fork\(|spaceSecretFixture|withProgram/u;
+const HUB_WORKERD_OR_PROC_PATTERN = /miniflare|test-hub|hub-harness|unstable_dev|from\s+["'](?:node:)?(?:child_process|http|https|net)["']|startPgHubWorker|startHubWorker|startMockUserHubWorker|startJwtPgHubWorker|startGitHubUserWorker|createServer\s*\(/u;
 
-const HUB_PG_PATTERN = /from\s+["']pg["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|pg\.Pool|new Pool|isolatedPostgres/u;
+const HUB_PG_PATTERN = /from\s+["']pg["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|pg\.Pool|new Pool|isolatedPostgres|spaceSecretFixture/u;
 
-const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env|process\.exit|error-reporting|startErrorReporting|mock\.timers|Date\.now\s*=|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+const HUB_ENV_WRITE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env/u;
 
-const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(/u;
-const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartPgHubWorker\s*\(|\bstartHubWorker\s*\(|\bunstable_dev\b|\bconnectUser\b|\bhumanWsUrl\b|human_connect|process\.env|process\.exit|mock\.timers|Date\.now\s*=|vars\s*:/u;
+const HUB_CUSTOM_ERROR_REPORTING_PATTERN = /\bstartErrorReporting\s*\(/u;
+const HUB_CAPTURE_ERROR_REPORTS_PATTERN = /\bcaptureErrorReports\b/u;
+
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)|Headers\.prototype|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+
+const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b/u;
+const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartHubWorker\s*\(|\bunstable_dev\b|GOOGLE_CLIENT_ID|GITHUB_APP_CLIENT_ID|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)/u;
+// Asserts exact global user/space/channel counts across the entire database.
+const HUB_E2E_ISOLATED_DATABASE_FILES = new Set([
+  "test/platform-admin-overview.e2e.mjs",
+]);
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
 const hubTestSafetyCache = new Map();
 
 function scanHubTestSafety(absolutePath, visiting = new Set()) {
   if (hubTestSafetyCache.has(absolutePath)) return hubTestSafetyCache.get(absolutePath);
-  if (visiting.has(absolutePath)) return { workerdOrProc: false, pg: false, pureUnsafe: false };
+  if (visiting.has(absolutePath)) {
+    return {
+      workerdOrProc: false,
+      pg: false,
+      pureUnsafe: false,
+      ownUnsafe: false,
+      captureErrorReports: false,
+      customErrorReporting: false,
+    };
+  }
   visiting.add(absolutePath);
-  if (absolutePath.endsWith(`${path.sep}postgres-database.fixture.mjs`)) {
-    const result = { workerdOrProc: false, pg: true, pureUnsafe: false };
+  if (
+    absolutePath.endsWith(`${path.sep}postgres-database.fixture.mjs`)
+    || absolutePath.endsWith(`${path.sep}space-secret-postgres.fixture.mjs`)
+    || absolutePath.endsWith(`${path.sep}space-admission-policy-postgres.fixture.mjs`)
+  ) {
+    const result = {
+      workerdOrProc: false,
+      pg: true,
+      pureUnsafe: false,
+      ownUnsafe: false,
+      captureErrorReports: false,
+      customErrorReporting: false,
+    };
+    hubTestSafetyCache.set(absolutePath, result);
+    return result;
+  }
+  if (absolutePath.endsWith(`${path.sep}error-reports.mjs`)) {
+    const result = {
+      workerdOrProc: false,
+      pg: false,
+      pureUnsafe: false,
+      ownUnsafe: false,
+      captureErrorReports: true,
+      customErrorReporting: false,
+    };
     hubTestSafetyCache.set(absolutePath, result);
     return result;
   }
@@ -239,12 +281,21 @@ function scanHubTestSafety(absolutePath, visiting = new Set()) {
   try {
     source = readFileSync(absolutePath, "utf8");
   } catch {
-    return { workerdOrProc: true, pg: true, pureUnsafe: true };
+    return {
+      workerdOrProc: true,
+      pg: true,
+      pureUnsafe: true,
+      ownUnsafe: true,
+      captureErrorReports: false,
+      customErrorReporting: true,
+    };
   }
   let workerdOrProc = HUB_WORKERD_OR_PROC_PATTERN.test(source);
   let pg = HUB_PG_PATTERN.test(source);
-  let pureUnsafe = workerdOrProc || pg || HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
   let ownUnsafe = HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
+  let captureErrorReports = HUB_CAPTURE_ERROR_REPORTS_PATTERN.test(source);
+  let customErrorReporting = HUB_CUSTOM_ERROR_REPORTING_PATTERN.test(source);
+  let pureUnsafe = workerdOrProc || pg || ownUnsafe || customErrorReporting;
   for (const match of source.matchAll(HUB_TEST_IMPORT_PATTERN)) {
     const resolved = path.resolve(path.dirname(absolutePath), match[1]);
     if (!resolved.includes(`${path.sep}test${path.sep}`)) continue;
@@ -258,8 +309,11 @@ function scanHubTestSafety(absolutePath, visiting = new Set()) {
     if (imported.pg) pg = true;
     if (imported.pureUnsafe) pureUnsafe = true;
     if (imported.ownUnsafe) ownUnsafe = true;
+    if (imported.captureErrorReports) captureErrorReports = true;
+    if (imported.customErrorReporting) customErrorReporting = true;
   }
-  const result = { workerdOrProc, pg, pureUnsafe, ownUnsafe };
+  if (customErrorReporting) pureUnsafe = true;
+  const result = { workerdOrProc, pg, pureUnsafe, ownUnsafe, captureErrorReports, customErrorReporting };
   hubTestSafetyCache.set(absolutePath, result);
   return result;
 }
@@ -268,10 +322,19 @@ function classifyHubTestFile(relativeFile) {
   if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";
   const absolutePath = path.join(hubDir, relativeFile);
   if (relativeFile.endsWith(".e2e.mjs")) {
+    if (HUB_E2E_ISOLATED_DATABASE_FILES.has(relativeFile)) return "runtime-isolated";
     try {
       const source = readFileSync(absolutePath, "utf8");
-      if (HUB_E2E_SHARED_OK_PATTERN.test(source) && !HUB_E2E_SHARED_DISQUALIFY_PATTERN.test(source)) {
+      if (
+        HUB_E2E_SHARED_OK_PATTERN.test(source)
+        && !HUB_E2E_SHARED_DISQUALIFY_PATTERN.test(source)
+        && !HUB_ENV_WRITE_PATTERN.test(source)
+      ) {
         return "e2e-shared";
+      }
+      const safety = scanHubTestSafety(absolutePath);
+      if (!safety.workerdOrProc && safety.pg && !safety.ownUnsafe && !safety.customErrorReporting) {
+        return safety.captureErrorReports ? "pg-error-batch" : "pg-batch";
       }
     } catch {
       return "runtime-isolated";
@@ -281,8 +344,12 @@ function classifyHubTestFile(relativeFile) {
   if (!relativeFile.endsWith(".test.mjs")) return "runtime-isolated";
   const safety = scanHubTestSafety(absolutePath);
   if (safety.workerdOrProc) return "runtime-isolated";
-  if (safety.pg) return safety.ownUnsafe ? "runtime-isolated" : "pg-batch";
-  return safety.pureUnsafe ? "process-batch" : "pure";
+  if (safety.pg) {
+    if (safety.ownUnsafe || safety.customErrorReporting) return "runtime-isolated";
+    return safety.captureErrorReports ? "pg-error-batch" : "pg-batch";
+  }
+  if (safety.pureUnsafe) return "process-batch";
+  return safety.captureErrorReports ? "error-reporting-batch" : "pure";
 }
 
 function packBatchesByWeight(files, batchCount, fileWeight) {
@@ -302,14 +369,18 @@ function buildHubPoolTasks(files, workerFloor, history) {
   const isolated = [];
   const e2eShared = [];
   const pgBatched = [];
+  const pgErrorBatched = [];
+  const errorReportingBatched = [];
   const processBatched = [];
   const pure = [];
   const knownDuration = (file, fallbackMs) => history.files[file]?.durationMs ?? fallbackMs;
   for (const file of files) {
     const kind = classifyHubTestFile(file);
     if (kind === "pure") pure.push(file);
+    else if (kind === "error-reporting-batch") errorReportingBatched.push(file);
     else if (kind === "process-batch") processBatched.push(file);
     else if (kind === "pg-batch") pgBatched.push(file);
+    else if (kind === "pg-error-batch") pgErrorBatched.push(file);
     else if (kind === "e2e-shared") e2eShared.push(file);
     else {
       isolated.push({
@@ -346,6 +417,23 @@ function buildHubPoolTasks(files, workerFloor, history) {
       });
     });
   }
+  if (pgErrorBatched.length > 0) {
+    pgBatches.push({
+      kind: "pg-batch",
+      label: `pg-error-batch (${pgErrorBatched.length} files)`,
+      files: pgErrorBatched,
+      estimatedMs: 3_000 + pgErrorBatched.reduce((sum, file) => sum + knownDuration(file, 3_000), 0),
+    });
+  }
+  const errorReportingBatches = [];
+  if (errorReportingBatched.length > 0) {
+    errorReportingBatches.push({
+      kind: "pure-batch",
+      label: `error-reporting-batch (${errorReportingBatched.length} files)`,
+      files: errorReportingBatched,
+      estimatedMs: 2_000 + errorReportingBatched.reduce((sum, file) => sum + knownDuration(file, 500), 0),
+    });
+  }
   const pureBatches = [];
   if (pure.length > 0) {
     const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 45))));
@@ -374,15 +462,22 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   // Schedule every task longest-first so no multi-file batch or slow e2e ever
   // sits alone at workers=1 as a tail straggler.
-  const tasks = [...isolated, ...e2eSharedBatches, ...pgBatches, ...processBatches, ...pureBatches].sort((left, right) =>
-    right.estimatedMs - left.estimatedMs || left.label.localeCompare(right.label));
+  const tasks = [
+    ...isolated,
+    ...e2eSharedBatches,
+    ...pgBatches,
+    ...errorReportingBatches,
+    ...processBatches,
+    ...pureBatches,
+  ].sort((left, right) => right.estimatedMs - left.estimatedMs || left.label.localeCompare(right.label));
   return {
     tasks,
     isolatedCount: isolated.length,
     e2eSharedFileCount: e2eShared.length,
     e2eSharedBatchCount: e2eSharedBatches.length,
-    pgBatchFileCount: pgBatched.length,
+    pgBatchFileCount: pgBatched.length + pgErrorBatched.length,
     pgBatchCount: pgBatches.length,
+    errorReportingFileCount: errorReportingBatched.length,
     processBatchFileCount: processBatched.length,
     processBatchCount: processBatches.length,
     pureCount: pure.length,
@@ -423,6 +518,28 @@ function finish(results) {
   const evidence = telemetry.finish();
   console.log(`[hub-tests] telemetry: ${path.relative(repositoryDir, evidence.artifactFile)} sha256=${evidence.artifactSha256}`);
   console.log(`[hub-tests] next timing history: ${path.relative(repositoryDir, evidence.historyFile)} sha256=${evidence.historySha256}`);
+  try {
+    const budgets = loadCiBudgets();
+    const guardrails = evaluateHubSuiteGuardrails(
+      evidence.artifact.files,
+      timingHistory,
+      budgets.hubTestFileBudget,
+    );
+    const annotate = process.env.GITHUB_ACTIONS === "true";
+    for (const slow of guardrails.slowFiles) {
+      const message = `${slow.file} took ${slow.durationSec}s (warn budget ${guardrails.warnSec}s); consider splitting or reusing a shared Workerd/PG fixture.`;
+      console.log(`[hub-tests] SLOW FILE: ${message}`);
+      if (annotate) console.log(`::warning title=Slow Hub test file::${message}`);
+    }
+    if (guardrails.untrackedExceeded) {
+      const sample = guardrails.untrackedFiles.slice(0, 5).join(", ");
+      const message = `${guardrails.untrackedFiles.length} Hub test file(s) missing from packages/hub/test/timing-history.json (limit ${guardrails.maxUntrackedFiles}; e.g. ${sample}). Refresh timing-history.json to prevent shard skew.`;
+      console.log(`[hub-tests] TIMING DRIFT: ${message}`);
+      if (annotate) console.log(`::warning title=Hub timing-history.json drift::${message}`);
+    }
+  } catch (error) {
+    console.log(`[hub-tests] guardrail check skipped: ${error instanceof Error ? error.message : error}`);
+  }
   assertNoDescriptorLeak("complete Hub suite", suiteFdsBefore, captureOpenFileDescriptors());
   const spawnFailure = results.find((result) => result?.error);
   if (spawnFailure) throw spawnFailure.error;
@@ -434,7 +551,7 @@ const scheduledFiles = telemetry.orderFiles(suiteFiles);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled
@@ -448,6 +565,7 @@ const acquireSlot = hostSlotsEnabled
 const hostPressureGated = !resourcePlan.dedicated;
 if (!hostPressureGated) console.log("[hub-tests] host CPU-pressure admission gate: off (machine of its own)");
 const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY
   && scheduledFiles.some((file) => file.endsWith(".e2e.mjs"));
 const prebundle = needsWorkerPrebundle
   ? await prebundleHubTestWorkers({ hubDir })
