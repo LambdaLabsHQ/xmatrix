@@ -103,6 +103,20 @@ pub enum MarkedControl {
     },
     GoalSet,
     GoalClear,
+    CollaboratorsReconcile {
+        channel: Option<String>,
+    },
+    AgentAction {
+        action: String,
+        target: String,
+        to_agent: Option<String>,
+        machine: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        repo: Option<String>,
+        pwd: Option<String>,
+        channel: Option<String>,
+    },
 }
 
 impl MarkedControl {
@@ -116,6 +130,7 @@ impl MarkedControl {
                 | Self::ChannelRename { .. }
                 | Self::PageRename { .. }
                 | Self::GoalSet
+                | Self::CollaboratorsReconcile { .. }
         )
     }
 
@@ -143,6 +158,8 @@ impl MarkedControl {
             Self::PageDelete { .. } => "page delete",
             Self::GoalSet => "goal set",
             Self::GoalClear => "goal clear",
+            Self::CollaboratorsReconcile { .. } => "collaborators reconcile",
+            Self::AgentAction { .. } => "agent control",
         }
     }
 }
@@ -620,6 +637,136 @@ pub async fn execute_marked_control(
         MarkedControl::GoalSet | MarkedControl::GoalClear => {
             Err("goal actions are handled by the runtime inbox".into())
         }
+        MarkedControl::CollaboratorsReconcile { channel } => {
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let declaration = body.trim();
+            if declaration.is_empty() {
+                return Err("collaborator declaration is required".into());
+            }
+            let route = format!("/api/channels/{}/collaborators/reconcile", enc(target_channel));
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(json!({
+                    "declaration": declaration,
+                    "requestId": Uuid::new_v4().to_string(),
+                })),
+            )
+            .await?;
+            let count = answer["applied"]
+                .as_array()
+                .map(|items| items.len())
+                .unwrap_or(0);
+            Ok(format!("reconciled collaborators ({count} action(s))"))
+        }
+        MarkedControl::AgentAction {
+            action,
+            target,
+            to_agent,
+            machine,
+            model,
+            effort,
+            repo,
+            pwd,
+            channel,
+        } => {
+            let target_channel = channel.as_deref().unwrap_or(current_channel_id);
+            let clean_target = target.trim().trim_start_matches(['@', '＠']);
+            let mut payload = Map::new();
+            payload.insert("kind".into(), json!(action));
+            payload.insert("target".into(), json!(clean_target));
+            let trimmed_body = body.trim();
+            match action.as_str() {
+                "stop" | "interrupt" => {
+                    if !trimmed_body.is_empty() {
+                        payload.insert("reason".into(), json!(trimmed_body));
+                    }
+                }
+                "reconfigure" => {
+                    if let Some(m) = model {
+                        payload.insert(
+                            "model".into(),
+                            if m == "default" || m == "clear" {
+                                Value::Null
+                            } else {
+                                json!(m)
+                            },
+                        );
+                    }
+                    if let Some(e) = effort {
+                        payload.insert(
+                            "effort".into(),
+                            if e == "default" || e == "clear" {
+                                Value::Null
+                            } else {
+                                json!(e)
+                            },
+                        );
+                    }
+                    if !trimmed_body.is_empty() {
+                        payload.insert(
+                            "goal".into(),
+                            if trimmed_body.eq_ignore_ascii_case("clear") {
+                                Value::Null
+                            } else {
+                                json!(trimmed_body)
+                            },
+                        );
+                    }
+                }
+                "handoff" => {
+                    let mut to = Map::new();
+                    let next_agent = to_agent
+                        .as_deref()
+                        .unwrap_or("auto")
+                        .trim()
+                        .trim_start_matches(['@', '＠']);
+                    to.insert("agent".into(), json!(next_agent));
+                    if let Some(m) = machine {
+                        to.insert("machine".into(), json!(m));
+                    }
+                    if let Some(m) = model {
+                        to.insert("model".into(), json!(m));
+                    }
+                    if let Some(e) = effort {
+                        to.insert("effort".into(), json!(e));
+                    }
+                    if let Some(r) = repo {
+                        to.insert("repo".into(), json!(r));
+                    }
+                    if let Some(p) = pwd {
+                        to.insert("pwd".into(), json!(p));
+                    }
+                    if !trimmed_body.is_empty() {
+                        to.insert("goal".into(), json!(trimmed_body));
+                    }
+                    payload.insert("to".into(), Value::Object(to));
+                }
+                _ => {}
+            }
+            let route = format!("/api/channels/{}/collaborators/reconcile", enc(target_channel));
+            let answer = send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(json!({
+                    "action": Value::Object(payload),
+                    "requestId": Uuid::new_v4().to_string(),
+                })),
+            )
+            .await?;
+            if answer["ok"].as_bool() == Some(false) {
+                let err = answer["applied"]
+                    .as_array()
+                    .and_then(|arr| arr.iter().find(|item| item["status"] == "error"))
+                    .and_then(|item| item["detail"].as_str())
+                    .or_else(|| answer["error"].as_str())
+                    .unwrap_or("agent control failed");
+                return Err(err.into());
+            }
+            Ok(format!("agent {action} @{clean_target}"))
+        }
     }
 }
 
@@ -637,6 +784,7 @@ mod tests {
 
     #[tokio::test]
     async fn delete_react_and_request_actions_hit_existing_hub_routes() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let (hub_url, server) =
             crate::http_fixture::spawn_barrier_server(3, "application/json", |headers, body| {
                 if headers.starts_with("DELETE /api/channels/ch-1/messages/m-7?permanent=true ") {
@@ -679,6 +827,55 @@ mod tests {
         assert_eq!(deleted.unwrap(), "deleted message m-7");
         assert_eq!(reacted.unwrap(), "reacted 👍 on m-7");
         assert_eq!(cancelled.unwrap(), "cancelled request r1234567");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn collaborators_and_agent_actions_hit_reconcile_route() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (hub_url, server) =
+            crate::http_fixture::spawn_barrier_server(2, "application/json", |headers, body| {
+                if headers.starts_with("POST /api/channels/ch-1/collaborators/reconcile ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    if parsed.get("declaration").is_some() {
+                        assert_eq!(parsed["declaration"], "@claude:1(model:opus, effort:high)");
+                        return br#"{"ok":true,"applied":[]}"#.to_vec();
+                    }
+                    if let Some(action) = parsed.get("action") {
+                        assert_eq!(action["kind"], "reconfigure");
+                        assert_eq!(action["target"], "claude:1");
+                        assert_eq!(action["model"], "sonnet");
+                        assert_eq!(action["effort"], "xhigh");
+                        return br#"{"ok":true,"applied":[{"kind":"reconfigure","target":"claude:1","status":"applied"}]}"#.to_vec();
+                    }
+                }
+                panic!("unexpected request: {headers}");
+            });
+        let collab_ctrl = MarkedControl::CollaboratorsReconcile { channel: None };
+        let agent_ctrl = MarkedControl::AgentAction {
+            action: "reconfigure".into(),
+            target: "@claude:1".into(),
+            to_agent: None,
+            machine: None,
+            model: Some("sonnet".into()),
+            effort: Some("xhigh".into()),
+            repo: None,
+            pwd: None,
+            channel: None,
+        };
+        let (collab, agent) = tokio::join!(
+            execute_marked_control(
+                &hub_url,
+                "run-token",
+                "ch-1",
+                author(),
+                &collab_ctrl,
+                "@claude:1(model:opus, effort:high)",
+            ),
+            execute_marked_control(&hub_url, "run-token", "ch-1", author(), &agent_ctrl, ""),
+        );
+        assert_eq!(collab.unwrap(), "reconciled collaborators (0 action(s))");
+        assert_eq!(agent.unwrap(), "agent reconfigure @claude:1");
         server.join().unwrap();
     }
 }

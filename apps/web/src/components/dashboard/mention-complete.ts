@@ -26,7 +26,6 @@ import {
   interactionRegistry,
 } from "@xmatrix/protocol";
 import {
-  AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA,
   AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA,
   MENTION_COMMAND_COMPLETION_SCHEMA,
   MENTION_BROADCAST_NAMES,
@@ -1123,33 +1122,6 @@ function agentReferenceCandidates(
       ...(instance.status === "busy" ? { description: "Interrupts current turn" } : {}),
       completionSuffix: " ",
       schemaNodeId: "agent-reference:instance",
-    });
-    candidates.push({
-      id: `${member.id}:${instance.id}:reborn`,
-      name: `Reborn ${instance.label?.trim() || `instance ${instance.channelInstanceId || ""}`.trim()}`,
-      ...instanceIdentity,
-      mention: `${mention}:reborn`,
-      local: isLocalAgentCandidate(localMachineKeys, member, instance),
-      description:
-        instance.status === "offline"
-          ? `Start @${mention} again, keeping its context`
-          : `Stop @${mention} and start it again, keeping its context`,
-      completionSuffix: " ",
-      schemaNodeId: "agent-reference:reborn",
-    });
-    candidates.push({
-      id: `${member.id}:${instance.id}:handoff`,
-      name: `Hand off ${instance.label?.trim() || `instance ${instance.channelInstanceId || ""}`.trim()}`,
-      ...instanceIdentity,
-      mention: `${mention}:${AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA.token}`,
-      local: isLocalAgentCandidate(localMachineKeys, member, instance),
-      action: "handoff-instance",
-      description:
-        instance.status === "offline"
-          ? `Move @${mention}'s work to a new Agent`
-          : `Stop @${mention} and move its work to a new Agent`,
-      completionSuffix: AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA.next?.delimiter || ":",
-      schemaNodeId: AGENT_HANDOFF_ACTION_COMPLETION_SCHEMA.id,
     });
   }
   }

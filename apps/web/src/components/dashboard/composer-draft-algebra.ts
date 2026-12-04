@@ -11,7 +11,6 @@ import {
   sameValue,
   type AgentInvocationSelection, type ChannelAttachment,
 } from "@xmatrix/protocol";
-import { insertHandoffIntoDraft } from "./auto-launch-completion";
 import {
   selectComposerInvocation, selectComposerReference, updateComposerInvocationDraft,
   type ComposerInvocationBinding, type ComposerInvocationDraft, type ComposerReferenceBinding,
@@ -139,8 +138,6 @@ const applyInserted = (draft: ComposerDraft, next: { value: string; cursor: numb
   normalizeDraft({ ...draft, text: next.value, cursor: next.cursor, workspaceTarget: null });
 export const insertMention = (draft: ComposerDraft, mention: string): ComposerDraft =>
   applyInserted(draft, insertMentionIntoDraft(draft.text, draft.cursor, mention));
-export const insertHandoff = (draft: ComposerDraft, source: string): ComposerDraft =>
-  applyInserted(draft, insertHandoffIntoDraft(draft.text, source));
 
 export const aliasPicture = (draft: ComposerDraft, fromRef: string, toId: string): ComposerDraft =>
   !fromRef || !toId || draft.pictureAliases[fromRef] === toId

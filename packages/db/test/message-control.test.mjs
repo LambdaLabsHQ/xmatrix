@@ -813,7 +813,7 @@ test("Message append reauthorizes and commits every relational fact with one out
   assert.ok(appendSqlCount + 2 <= 12, `human message.append used ${appendSqlCount + 2} round trips (budget 12)`);
 });
 
-test("a Human stop command fences its Runs before the message's first write", async () => {
+test("retired imperative Human stop messages do not fence Runs on append", async () => {
   const append = async (input) => {
     const db = database((query) => placement(query) ?? (
       query.name === "message_append_preflight_v5"
@@ -835,31 +835,14 @@ test("a Human stop command fences its Runs before the message's first write", as
     return { db, result };
   };
 
-  const { db, result } = await append({ attentionBody: "/kill all" });
-  assert.equal(result.messageId, "message-1");
-  const fence = db.calls.findIndex((call) => call.name === "channel_stop_fence_v4");
-  assert.ok(fence >= 0);
-  assert.deepEqual([...db.calls[fence].values.slice(0, 3), ...db.calls[fence].values.slice(4)],
-    ["space-1", "channel-1", "user-1", null]);
-  assert.ok(fence < db.calls.findIndex((call) => call.name === "message_append_commit_facts_v6"),
-    "Run locks precede the append's writes, so an Agent append holding its Run cannot deadlock it");
-  assert.ok(db.calls.some((call) => call.name === "runtime_outbox_v1"));
-
-  // An exact address fences only the Run its message resolves to.
-  for (const attentionBody of ["@codex:1:stop", "/stop codex:1 wrong branch"]) {
-    const exact = await append({ attentionBody });
-    const call = exact.db.calls.find((query) => query.name === "channel_stop_fence_v4");
-    assert.deepEqual(call?.values.slice(4), ["run-1"], attentionBody);
-  }
-  // `@xMatrix:stop` addressed the retired management delegate; it fences nothing now.
-  for (const attentionBody of ["@xMatrix:stop", "please /kill all", "`/kill all`", "@codex:2:stop", "@codex:stop", "hello", undefined]) {
-    const ordinary = await append(attentionBody === undefined ? {} : { attentionBody });
-    assert.equal(ordinary.db.calls.some((call) => call.name === "channel_stop_fence_v4"), false,
-      String(attentionBody));
+  for (const attentionBody of ["/kill all", "@codex:1:stop", "/stop codex:1 wrong branch", "@xMatrix:stop", "please /kill all", "`/kill all`", "hello", undefined]) {
+    const { db, result } = await append(attentionBody === undefined ? {} : { attentionBody });
+    assert.equal(result.messageId, "message-1");
+    assert.equal(db.calls.some((call) => call.name === "channel_stop_fence_v4"), false, String(attentionBody));
   }
 });
 
-test("an Agent's stop command fences as its Run's owner before the message's first write", async () => {
+test("retired imperative Agent stop messages do not fence Runs on append", async () => {
   const append = async (attentionBody) => {
     const db = database((query) => placement(query) ?? (
       query.name === "message_append_agent_probe_v1"
@@ -887,13 +870,7 @@ test("an Agent's stop command fences as its Run's owner before the message's fir
     return db;
   };
 
-  const db = await append("/stop all verification");
-  const fence = db.calls.findIndex((call) => call.name === "channel_stop_fence_v4");
-  assert.ok(fence >= 0, "an Agent's stop takes effect when its message commits");
-  assert.deepEqual(db.calls[fence].values.slice(0, 3), ["space-1", "channel-1", "user-owner"],
-    "the stop acts with the Run owner's authority, never the Agent's");
-  assert.ok(fence < db.calls.findIndex((call) => call.name === "message_append_commit_facts_v6"));
-  for (const body of ["hello", "please /stop all", undefined]) {
+  for (const body of ["/stop all verification", "hello", "please /stop all", undefined]) {
     const ordinary = await append(body);
     assert.equal(ordinary.calls.some((call) => call.name === "channel_stop_fence_v4"), false,
       String(body));
