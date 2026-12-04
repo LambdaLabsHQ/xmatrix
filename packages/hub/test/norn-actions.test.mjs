@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
@@ -164,12 +164,28 @@ test("a read runs at once under the program author's access, returns structured 
 // The connector's command runner is loaded by the registry's providers while they are built, so nothing it imports
 // may lead back to the registry: a provider would then be built from a module that has not run yet. Each of these
 // is where a Worker, a Durable Object or a test starts loading from.
-test("the Norn host and the connectors load in any order", () => {
-  for (const entry of ["connectors/connector-commands.ts", "connectors/x-upload-executor-do.ts", "connectors/registry.ts",
-    "connectors/platform-providers.ts", "norn-actions.ts", "norn-programs.ts", "index-routes-connector-approvals.ts"]) {
-    const loaded = spawnSync(process.execPath, ["--import", "tsx", "--import", "./test/support/platform-preload.mjs", "--input-type=module",
-      "-e", `await import(${JSON.stringify(new URL(`../src/${entry}`, import.meta.url).href)});`],
-    { cwd: fileURLToPath(new URL("..", import.meta.url)), encoding: "utf8" });
-    assert.equal(loaded.status, 0, `${entry} does not load by itself:\n${loaded.stderr.split("\n").slice(0, 6).join("\n")}`);
+test("the Norn host and the connectors load in any order", async () => {
+  const cwd = fileURLToPath(new URL("..", import.meta.url));
+  const entries = [
+    "connectors/connector-commands.ts",
+    "connectors/x-upload-executor-do.ts",
+    "connectors/registry.ts",
+    "connectors/platform-providers.ts",
+    "norn-actions.ts",
+    "norn-programs.ts",
+    "index-routes-connector-approvals.ts",
+  ];
+  const results = await Promise.all(entries.map((entry) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [
+      "--import", "tsx", "--import", "./test/support/platform-preload.mjs", "--input-type=module",
+      "-e", `await import(${JSON.stringify(new URL(`../src/${entry}`, import.meta.url).href)});`,
+    ], { cwd, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ entry, status, stderr }));
+  })));
+  for (const loaded of results) {
+    assert.equal(loaded.status, 0, `${loaded.entry} does not load by itself:\n${loaded.stderr.split("\n").slice(0, 6).join("\n")}`);
   }
 });

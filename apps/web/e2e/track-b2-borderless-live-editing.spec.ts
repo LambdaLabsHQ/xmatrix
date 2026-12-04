@@ -528,6 +528,48 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const secondTopAfter = (await secondRow.boundingBox())!.y;
     expect(Math.abs(secondTopAfter - secondTopBefore)).toBeLessThanOrEqual(2);
 
+    // 1b. Local human editing renders the same pure solid 2.5px bar + 24px concentric avatar pill as AI.
+    const localCursor = firstRow.locator('[data-local-human-cursor="true"]');
+    const localBar = localCursor.locator('[data-local-human-cursor-bar="true"]');
+    const localFlag = localCursor.locator('[data-local-human-cursor-flag="true"]');
+    await expect(localCursor).toBeVisible();
+    await expect(localBar).toBeVisible();
+    await expect(localFlag).toBeVisible();
+    await expect(firstRow.locator('[data-live-block-editor="edit"][data-local-human-caret="true"]')).toHaveCount(1);
+
+    await page.keyboard.press("End");
+    await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "inline");
+    const localGeom = await localCursor.evaluate((root) => {
+      const bar = root.querySelector<HTMLElement>('[data-local-human-cursor-bar="true"]')!;
+      const flag = root.querySelector<HTMLElement>('[data-local-human-cursor-flag="true"]')!;
+      const avatar = flag.firstElementChild as HTMLElement;
+      const barBox = bar.getBoundingClientRect();
+      const flagBox = flag.getBoundingClientRect();
+      const avatarBox = avatar.getBoundingClientRect();
+      const radius = flagBox.height / 2;
+      return {
+        barWidth: barBox.width,
+        flagHeight: flagBox.height,
+        flagColor: getComputedStyle(flag).color,
+        avatarWidth: avatarBox.width,
+        avatarHeight: avatarBox.height,
+        dx: Math.abs((avatarBox.left + avatarBox.width / 2) - (flagBox.left + radius)),
+        dy: Math.abs((avatarBox.top + avatarBox.height / 2) - (flagBox.top + radius)),
+      };
+    });
+    expect(localGeom.barWidth).toBeGreaterThanOrEqual(2);
+    expect(localGeom.barWidth).toBeLessThanOrEqual(3);
+    expect(Math.abs(localGeom.flagHeight - 24)).toBeLessThanOrEqual(1);
+    expect(localGeom.flagColor).toBe("rgb(255, 255, 255)");
+    expect(Math.abs(localGeom.avatarWidth - 20)).toBeLessThanOrEqual(1);
+    expect(Math.abs(localGeom.avatarHeight - 20)).toBeLessThanOrEqual(1);
+    expect(localGeom.dx).toBeLessThanOrEqual(0.75);
+    expect(localGeom.dy).toBeLessThanOrEqual(0.75);
+
+    // Moving to the start of a non-empty line lifts the pill above so adjacent text is never obscured.
+    await page.keyboard.press("Home");
+    await expect(localCursor).toHaveAttribute("data-local-human-cursor-placement", "above");
+
     // 2. Typing ```ts + Enter opens a real code block inside LiveBlockEditor.
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
@@ -573,6 +615,8 @@ test.describe("Track B2 mobile single-tap borderless editing", () => {
     await expect(row.getByTestId("mobile-block-provenance")).toHaveCount(0);
     await expect(row.getByRole("toolbar", { name: "Message actions" })).toHaveCount(0);
     await expect(row.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await expect(row.locator('[data-local-human-cursor="true"] [data-local-human-cursor-flag="true"]')).toBeVisible();
+    await expect(row.locator('[data-live-block-editor="edit"][data-local-human-caret="true"]')).toHaveCount(0);
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(1);

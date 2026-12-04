@@ -3,9 +3,10 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2, Send, X } from "lucide-react";
-import { APP_CONNECTOR_PROVIDER_MANIFESTS, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { APP_CONNECTOR_PROVIDER_MANIFESTS, HUB_ROUTES, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { AskCard, HandleInSidePanelButton } from "./ask-card";
 import { CalendarEventPreview, calendarApprovalQuestion, calendarEventDraft, type CalendarEventDraft } from "./calendar-event-preview";
@@ -34,8 +35,11 @@ export function useConnectorActionApprovals(userId: string, channelId: string | 
     queryKey: queryKey(userId, channelId), enabled: Boolean(enabled && token && channelId && userId), retry: false,
     refetchInterval: () => refetchUnlessHumanPush(10_000),
     refetchOnWindowFocus: true,
-    queryFn: ({ signal }) => xmatrixApiRequest<{ requests: ActionApproval[] }>({
-      url: WEB_PROXY_ROUTES.channel_connector_action_requests(channelId!), token: token!, signal,
+    queryFn: ({ signal }) => xmatrixHubRead<{ requests: ActionApproval[] }>({
+      hubPath: HUB_ROUTES.channel_connector_action_requests(channelId!),
+      webUrl: WEB_PROXY_ROUTES.channel_connector_action_requests(channelId!),
+      token: token!,
+      signal,
     }).then(result => result.requests ?? []),
   });
   return query.data ?? [];

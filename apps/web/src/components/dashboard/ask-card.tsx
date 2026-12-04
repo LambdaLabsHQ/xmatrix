@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { ClientDefectAction } from "@xmatrix/protocol";
 import { PanelRightOpen } from "lucide-react";
 
@@ -6,35 +6,81 @@ import { actionClass } from "@/components/ui/action-tone";
 import { ErrorNotice } from "@/components/ui/error-notice";
 import { statusChipClass, type StatusTone } from "@/components/ui/status-tone";
 
+export type AskCardVisualState = "open" | "evaluating" | "settled";
+
 /**
- * Something an Agent asks a person: a question, a secret, a read grant. On
- * the paper a card is a slip of tinted paper laid on the page, not a box
- * lifted off it: one flat block of colour, no edge and no shadow. Its first
- * line is the question itself, the largest line it has, so the eye starts
- * where the ask is; under it who asks and about what, what the answer
- * covers, and the answer's controls last. The block is brass while it waits on the
- * reader; once answered it fades to a plain tint and a label says how it ended.
+ * A live-document Redex Block: something an Agent, program, or person asks
+ * another participant to resolve (a decision, choice, multi-select, secret,
+ * or read grant).
+ *
+ * Visually distinct from a chat bubble: it sits directly on the document paper
+ * with a crisp left state rail (brass while waiting on a person, the active
+ * Agent's solid cursor color while an AI evaluates it, and a calm neutral
+ * hairline once crystallized into its final normal form).
  */
-export function AskCard({ who, kind, icon, open, question, detail, status, aside, children }: {
-  /** The Agent or harness asking. */
+export function AskCard({
+  who,
+  kind,
+  header,
+  icon,
+  open,
+  visualState,
+  accentColor,
+  liveStatus,
+  question,
+  detail,
+  status,
+  aside,
+  children,
+}: {
+  /** The Agent, program, or harness asking. */
   who: string;
   /** What the ask is about, in a word or two. */
   kind?: string;
+  /** Optional short category badge (like Claude Code's `header`, e.g. "方向确认"). */
+  header?: string;
   icon: ReactNode;
   /** Whether it still waits on the reader's answer. */
   open: boolean;
+  /** Optional refined tri-state (`open` | `evaluating` | `settled`). Defaults from `open`. */
+  visualState?: AskCardVisualState;
+  /** Optional solid cursor color applied to the left rail while an AI evaluates the card. */
+  accentColor?: string;
+  /** Optional live AI cursor pill rendered on the card's header strip. */
+  liveStatus?: ReactNode;
   question: ReactNode;
   detail?: ReactNode;
   /** Where it stands when that is not "waiting on you": who decides, or how it ended. */
   status?: { tone: StatusTone; label: string } | false | null;
-  /** A quiet way out of the ask (Decline), at the end of the line saying who asks. */
+  /** A quiet way out of the ask (Delegate / Decline), at the end of the metadata line. */
   aside?: ReactNode;
   children?: ReactNode;
 }) {
+  const cardState: AskCardVisualState = visualState ?? (open ? "open" : "settled");
+  const railStyle: CSSProperties | undefined = accentColor || cardState === "evaluating"
+    ? ({
+        ...(accentColor ? { "--app-ask-rail": accentColor } : {}),
+        ...(cardState === "evaluating" ? { "--app-ask-ink": accentColor ?? "var(--m-ink-attention, var(--accent))" } : {}),
+      } as CSSProperties)
+    : undefined;
   return (
-    <section className="app-paper-card app-ask-card mt-1.5 w-full max-w-2xl" data-ask-card={open ? "open" : "settled"}>
-      <h3 className="text-[17px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]">{question}</h3>
-      <div className="mt-1 flex min-w-0 items-center gap-2">
+    <section
+      className="app-paper-card app-ask-card mt-1.5 w-full max-w-2xl"
+      data-ask-card={cardState}
+      style={railStyle}
+    >
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="min-w-0 flex-1">
+          {header ? (
+            <span className="mb-1.5 inline-flex items-center rounded bg-foreground/[0.07] px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-[var(--app-ask-ink)]">
+              {header}
+            </span>
+          ) : null}
+          <h3 className="text-[16.5px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]">{question}</h3>
+        </div>
+        {liveStatus ? <div className="shrink-0 pt-0.5">{liveStatus}</div> : null}
+      </div>
+      <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-2">
         <span className="app-ask-card-kicker flex min-w-0 items-center gap-1.5 text-xs font-extrabold">
           <span className="shrink-0" aria-hidden="true">{icon}</span>
           <span className="min-w-0 truncate">{[`${who} asks`, kind].filter(Boolean).join(" · ")}</span>
@@ -42,7 +88,7 @@ export function AskCard({ who, kind, icon, open, question, detail, status, aside
         {status ? <span className={statusChipClass(status.tone, "shrink-0")}>{status.label}</span> : null}
         {aside ? <span className="-my-1 ml-auto shrink-0">{aside}</span> : null}
       </div>
-      {detail ? <div className="mt-0.5 text-[13px] leading-[1.45] text-muted-foreground">{detail}</div> : null}
+      {detail ? <div className="mt-1 text-[13px] leading-[1.45] text-muted-foreground">{detail}</div> : null}
       {children}
     </section>
   );

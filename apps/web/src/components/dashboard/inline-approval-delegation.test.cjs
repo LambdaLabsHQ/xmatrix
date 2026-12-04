@@ -63,6 +63,10 @@ const commonStubs = {
   "@/components/ui/animated-icon": { AnimatedIcon: ({ icon: Icon, className }) => React.createElement(Icon, { className }) },
   "@/components/ui/error-notice": { ErrorNotice: () => null },
   "@/lib/query/use-query-fetch": { useXMatrixQueryFetch: () => async () => new Response("{}") },
+  "@/lib/query/hub-read": {
+    hubReadResponse: async () => new Response("{}"),
+    xmatrixHubRead: async () => ({}),
+  },
   "@/lib/query/api-client": { errorFromResponse: async () => new Error("err"), xmatrixApiRequest: async () => ({}) },
   "@/lib/user-facing-error": { userErrorMessage: (err) => (err ? String(err) : null) },
   "@/lib/desktop/bridge": { getDesktopBridge: () => null },
@@ -119,6 +123,7 @@ test("ConnectorActionApproval renders Handle in side panel instead of Allow once
     "@tanstack/react-query": stubQueryClient(null),
     "@xmatrix/protocol": {
       APP_CONNECTOR_PROVIDER_MANIFESTS: [{ id: "gmail", name: "Gmail" }],
+      HUB_ROUTES: { channel_connector_action_requests: () => "" },
       WEB_PROXY_ROUTES: { channel_connector_action_requests: () => "", channel_connector_action_request: () => "" },
     },
   });
@@ -314,4 +319,72 @@ test("SettingsCard and HarnessSignedOutNotice delegate controls to side panel in
 test("workspace-shell-view never mounts BrowserReadApprovalDialog inside the inline web-page popover", () => {
   const source = readFileSync(path.join(__dirname, "workspace-shell-view.tsx"), "utf8");
   assert.match(source, /\{!inlinePopover && <BrowserReadApprovalDialog \/>\}/u);
+});
+
+test("NornRequestCard renders rich multi-select options with header, descriptions, recommendations, preview, and Other", () => {
+  const { load } = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard } = load("norn-request-card.tsx");
+  const html = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: {
+      ref: "req-rich-1", verb: "choose", holder: "@Daniel", holderKind: "person", holderUserId: "u1",
+      text: "已决态怎么展示？", about: null, context: null, options: ["A", "B"], by: null,
+      asker: "antigravity:2", otherwise: null, delegatedBy: null,
+      header: "展开度", selectionMode: "multiple", allowOther: true,
+      richOptions: [
+        { value: "A", label: "保留未选项淡化", description: "3项以内直接展开", recommended: true, preview: "```md\n- [x] A\n```" },
+        { value: "B", label: "全部折叠成单行", description: "长文档信噪比最高" },
+      ],
+    },
+    channelId: "ch-1", token: "tok", userId: "u1",
+  }));
+  assert.match(html, /data-ask-card="open"/u);
+  assert.match(html, /展开度/u);
+  assert.match(html, /保留未选项淡化/u);
+  assert.match(html, /3项以内直接展开/u);
+  assert.match(html, /推荐/u);
+  assert.match(html, /role="checkbox"/u);
+  assert.match(html, /其他，直接输入你的想法/u);
+  assert.match(html, /Toggle preview/u);
+});
+
+test("NornRequestCard renders Agent-held evaluating state with live AI cursor and settles with AI attribution + proof link", () => {
+  const { load } = createLoader({ ...commonStubs, "@tanstack/react-query": stubQueryClient(null) });
+  const { NornRequestCard } = load("norn-request-card.tsx");
+  const baseRequest = {
+    ref: "req-ai-1", verb: "choose", holder: "@claude:2", holderKind: "agent", holderUserId: null, holderInstanceId: "ch-1:2",
+    text: "选择实现方案", about: null, context: null, options: ["A", "B", "C", "D"], by: null,
+    asker: "Daniel", otherwise: null, delegatedBy: null, header: "架构拍板",
+    richOptions: [
+      { value: "A", label: "方案 A", description: "统一账本" },
+      { value: "B", label: "方案 B", description: "分轨处理" },
+      { value: "C", label: "方案 C", description: "仅改前端" },
+      { value: "D", label: "方案 D", description: "暂缓" },
+    ],
+  };
+  const evaluatingHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: baseRequest, channelId: "ch-1", token: "tok", userId: "u1",
+    liveCursors: [{ actorKind: "agent", actorId: "ch-1:2", color: "#2563eb", label: "claude:2", verbText: "正在对照代码", live: true }],
+  }));
+  assert.match(evaluatingHtml, /data-ask-card="evaluating"/u);
+  assert.match(evaluatingHtml, /--app-ask-rail:#2563eb/u);
+  assert.match(evaluatingHtml, /data-testid="norn-card-live-cursors"/u);
+  assert.match(evaluatingHtml, /正在对照代码/u);
+  assert.match(evaluatingHtml, /data-testid="norn-agent-evaluating-options"/u);
+
+  const settledHtml = renderToStaticMarkup(React.createElement(NornRequestCard, {
+    request: baseRequest, channelId: "ch-1", token: "tok", userId: "u1",
+    outcome: "@claude:2 answered: A",
+    resolution: {
+      status: "answered", actorKind: "agent", actorLabel: "@claude:2", actorId: "ch-1:2",
+      selectedValues: ["A"], text: "A", delegatedBy: "@Daniel", answerMessageId: "norn-answer:req-ai-1:0",
+    },
+    onJumpToMessage: () => undefined,
+  }));
+  assert.match(settledHtml, /data-ask-card="settled"/u);
+  assert.match(settledHtml, /data-redex-option="chosen"/u);
+  assert.match(settledHtml, /data-actor-kind="agent"/u);
+  assert.match(settledHtml, /claude:2 \(AI\)/u);
+  assert.match(settledHtml, /受 Daniel 委托/u);
+  assert.match(settledHtml, /其余 3 个备选/u);
+  assert.match(settledHtml, /查看 AI 依据/u);
 });

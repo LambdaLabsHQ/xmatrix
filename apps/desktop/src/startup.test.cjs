@@ -86,3 +86,12 @@ test("quitting while the profile loads does not start background services", asyn
   await h.completion;
   assert.deepEqual(h.calls, ["profile-start", "bridge-registered", "window-load"]);
 });
+
+test("cold launch defers electron-updater import and exposes synchronous version in preload", () => {
+  assert.equal(/^\s*import\s+.*["']electron-updater["']/m.test(source), false);
+  assert.equal(source.includes('import("electron-updater")'), true);
+  assert.equal(source.includes("--xmatrix-app-version="), true);
+  const preloadSource = readDesktopSource("preload.ts");
+  assert.equal(preloadSource.includes("--xmatrix-app-version="), true);
+  assert.equal(preloadSource.includes("version: appVersion"), true);
+});

@@ -42,6 +42,7 @@ final class BridgeScript {
     "  window.xmatrixDesktop = {\n" +
     "    client: 'android',\n" +
     "    platform: 'android',\n" +
+    "    version: " + quotedVersion + ",\n" +
     "    getContext: () => invoke('getContext'),\n" +
     "    setBadge: (count) => invoke('setBadge', { count }),\n" +
     "    setTitle: (title) => invoke('setTitle', { title }),\n" +

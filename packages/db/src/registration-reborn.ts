@@ -3,7 +3,7 @@ import { assertQuotaRetryAdmission } from "./agent-quota-retry.js";
 import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
-import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits,
+import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits, PERMANENT_WAKE_REFUSAL_CODES,
   parseSpaceAgentConfiguration, registrationLaunchBindingForDaemon, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
   type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, type OfflineMachine, type QuotaExhausted, hasControlCharacter,
 } from "@xmatrix/protocol";
@@ -84,12 +84,7 @@ function registrationTriple(row: QueryResultRow): string {
 
 /** A wake refusal that no later message can change: the Instance stops resting.
  * `registration_daemon_offline` is deliberately absent: the daemon reconnects. */
-const PERMANENT_WAKE_REFUSALS = new Set(["instance_not_found", "registration_not_found",
-  "registration_reborn_unregistered", "registration_reborn_not_registered", "registration_environment_missing",
-  "registration_reborn_repo_pool_invalid", "reborn_source_fenced",
-  "handoff_source_transferred", "forbidden",
-  "registration_not_granted", "registration_revoked", "registration_disabled",
-  "registration_membership", "registration_caller", "registration_resources"]);
+const PERMANENT_WAKE_REFUSALS: ReadonlySet<string> = new Set(PERMANENT_WAKE_REFUSAL_CODES);
 
 /** The machine a resting Instance runs on is offline, so its wake is refused
  * for now: the Instance keeps resting with `rest_reason='machine_offline'`,

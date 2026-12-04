@@ -1,6 +1,9 @@
 import { websocketInbox } from "./support/websocket-inbox.mjs";
 import { unstable_dev } from "wrangler";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { after } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   REGISTERED_DAEMON_CAPABILITIES,
   launchRegisteredRun,
@@ -127,9 +130,27 @@ export function createFileScopedHubWorker(options = {}, startWorker = startHubWo
   };
 }
 
+const hubRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const defaultTestWorkerEntry = path.resolve(hubRootDir, "src/index-scoped-authority-test.ts");
+
 /** Start one Hub worker with process-local, non-shared binding state. */
 export async function startHubWorker(options = {}) {
   const { entrypoint = "src/index-scoped-authority-test.ts", persistTo, ...workerOptions } = options;
+  const useDefaultPrebundle = !workerOptions.config
+    && workerOptions.bundle === undefined
+    && (entrypoint === "src/index-scoped-authority-test.ts"
+      || path.resolve(hubRootDir, entrypoint) === defaultTestWorkerEntry)
+    && Boolean(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY)
+    && Boolean(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG)
+    && existsSync(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY)
+    && existsSync(process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG);
+  const resolvedEntrypoint = useDefaultPrebundle
+    ? process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY
+    : entrypoint;
+  const resolvedConfig = useDefaultPrebundle
+    ? process.env.XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG
+    : (workerOptions.config ?? "wrangler.test.toml");
+  const resolvedBundle = useDefaultPrebundle ? false : workerOptions.bundle;
   const creationStack = new Error("Hub worker created here").stack
     ?.split("\n")
     .slice(1, 8)
@@ -142,11 +163,12 @@ export async function startHubWorker(options = {}) {
     XMATRIX_SECRET_CATALOG_KEY: "xmatrix-hub-e2e-dedicated-secret-authority-key",
     ...workerOptions.vars,
   };
-  const worker = await unstable_dev(entrypoint, {
-    config: "wrangler.test.toml",
+  const worker = await unstable_dev(resolvedEntrypoint, {
     local: true,
     logLevel: "error",
     ...workerOptions,
+    config: resolvedConfig,
+    ...(resolvedBundle !== undefined ? { bundle: resolvedBundle } : {}),
     vars,
     ...(persistTo ? { persist: true, persistTo } : { persist: false }),
     experimental: {

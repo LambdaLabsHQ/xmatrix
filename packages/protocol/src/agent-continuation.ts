@@ -1,4 +1,6 @@
 import type { AgentLaunchActivity } from "./agent-launch.js";
+import type { OpaqueErrorCode } from "./opaque-error-code.js";
+import { rawErrorCodeForTransport } from "./opaque-error-code.js";
 
 /** A server-interpreted mention that created a successor Run. Not execution authority. */
 export interface AgentContinuationSource {
@@ -23,7 +25,7 @@ export interface AgentRebornProgress {
   state: "waiting" | "prepared" | "spawned" | "failed";
   /** Whether the predecessor was still live and had to be stopped first. */
   stopRequired: boolean;
-  errorCode?: string;
+  errorCode?: OpaqueErrorCode;
   updatedAt: string;
 }
 
@@ -45,7 +47,7 @@ export interface SerializedAgentContinuation extends AgentContinuationSource {
   activity?: AgentLaunchActivity;
 }
 
-const REBORN_FAILURE_REASONS: Record<string, string> = {
+export const REBORN_FAILURE_REASONS = {
   reborn_source_changed: "The original Instance binding changed (Run, Channel number, machine, workspace or session).",
   reborn_source_fenced: "The original Instance was deleted, transferred or cancelled.",
   reborn_expired: "Recovery expired before the original stop and resume could complete.",
@@ -61,17 +63,21 @@ const REBORN_FAILURE_REASONS: Record<string, string> = {
   reborn_spawn_status_rejected: "Access to the resume result was refused.",
   reborn_spawn_failed: "Resuming the original session failed.",
   reborn_internal_error: "xMatrix could not record the successor, and retrying would fail the same way.",
-};
+} as const;
+
+export type RebornFailureCode = keyof typeof REBORN_FAILURE_REASONS;
 
 /** Whether `code` has its own public reborn sentence (not the collapsed fallback). */
-export function isKnownRebornFailureCode(code: string | undefined): code is string {
-  return Boolean(code && Object.hasOwn(REBORN_FAILURE_REASONS, code));
+export function isKnownRebornFailureCode(code: OpaqueErrorCode | string | undefined): code is RebornFailureCode {
+  const raw = code === undefined ? undefined : rawErrorCodeForTransport(code);
+  return Boolean(raw && Object.hasOwn(REBORN_FAILURE_REASONS, raw));
 }
 
 /** A public reborn failure code and the sentence that explains it. Unknown
  *  codes collapse to `reborn_failed` so no internal code leaks. */
-export function rebornFailureReason(code: string | undefined): { code: string; reason: string } {
-  return isKnownRebornFailureCode(code)
-    ? { code, reason: REBORN_FAILURE_REASONS[code]! }
+export function rebornFailureReason(code: OpaqueErrorCode | string | undefined): { code: string; reason: string } {
+  const raw = code === undefined ? undefined : rawErrorCodeForTransport(code);
+  return isKnownRebornFailureCode(raw)
+    ? { code: raw, reason: REBORN_FAILURE_REASONS[raw] }
     : { code: "reborn_failed", reason: "Recovery could not complete." };
 }

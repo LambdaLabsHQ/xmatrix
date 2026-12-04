@@ -356,10 +356,14 @@ export function addedSummonTexts(previousBody: string, nextBody: string): string
 export function selectEditNotifyInstanceIds(
   edited: Record<string, unknown>,
   instanceRecords: readonly EditNotifyInstanceCandidate[],
-  options?: { hasNewInstanceSummon?: boolean; previousBody?: string },
+  options?: { hasNewInstanceSummon?: boolean; previousBody?: string; excludeInstanceId?: string },
 ): string[] {
+  const excluded = options?.excludeInstanceId?.trim() || undefined;
   const live = instanceRecords.filter(
-    (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
+    (record) =>
+      record.id !== excluded &&
+      record.status !== "offline" &&
+      !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
   );
   if (live.length === 0) return [];
   const scope = effectiveEditMentionScope(edited, options?.previousBody);
@@ -569,8 +573,19 @@ export async function channelMessageCommand(
         ? input.principal as { kind?: unknown; id?: unknown }
         : undefined;
       const actorUserId = principal?.kind === "user" && typeof principal.id === "string" ? principal.id : undefined;
+      const editedByRecord = edited.editedBy && typeof edited.editedBy === "object" && !Array.isArray(edited.editedBy)
+        ? edited.editedBy as { kind?: unknown; instanceId?: unknown }
+        : undefined;
+      const editingAgentInstanceId =
+        principal?.kind === "agent" && typeof editedByRecord?.instanceId === "string" && editedByRecord.instanceId.trim()
+          ? editedByRecord.instanceId.trim()
+          : undefined;
       const editedBody = typeof edited.body === "string" ? edited.body : "";
       const prevBody = typeof previousBody === "string" ? previousBody : "";
+      const editedBroadcastMessage =
+        prevBody.length > 0 && prevBody !== editedBody
+          ? { ...edited, previousBody: prevBody }
+          : edited;
       const newSummons = input.notifyAgents === true && actorUserId
         ? addedSummonTexts(prevBody, editedBody)
         : [];
@@ -578,12 +593,21 @@ export async function channelMessageCommand(
       const editMentionScope = input.notifyAgents === true
         ? effectiveEditMentionScope(edited, prevBody)
         : undefined;
-      const wakeAllOnEdit = input.notifyAgents === true && editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
+      // An Agent editing with `notifyAgents: true` wakes peer live instances
+      // symmetrically while excluding itself to prevent self-wake recursion.
+      const wakeAllOnEdit =
+        input.notifyAgents === true &&
+        !editingAgentInstanceId &&
+        editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
       let presence = input.notifyAgents === true && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
         : undefined;
       const wakeTargetIds = input.notifyAgents === true && !wakeAllOnEdit && presence
-        ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
+        ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, {
+            hasNewInstanceSummon,
+            previousBody: prevBody,
+            ...(editingAgentInstanceId ? { excludeInstanceId: editingAgentInstanceId } : {}),
+          })
         : [];
       // Pull attention cursor ONLY for operational `@` targets resolved for this edit
       // (`@all` broadcast keeps default recipient matching; unmentioned edits emit `[]`
@@ -596,7 +620,7 @@ export async function channelMessageCommand(
             ? wakeTargetIds
             : [];
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
-        env, channelId, [edited], "Message edit", scope, wakeTargetIds,
+        env, channelId, [editedBroadcastMessage], "Message edit", scope, wakeTargetIds,
         {
           wakeAllLiveAgents: wakeAllOnEdit,
           ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),

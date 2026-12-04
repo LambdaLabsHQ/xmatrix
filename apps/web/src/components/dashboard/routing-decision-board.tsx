@@ -1,8 +1,10 @@
 import { formatZonedDateTime } from "./time-display";
 import { machineNetworkText } from "./machine-network";
-import { parsePresentedRoutingDecision, routingChoiceIdentity, type LaunchParameterEvidence, routingDecisionCopy, routingExclusionText,
-  routingQuotaText, routingHarnessLabel, visibleRoutingChoiceRows, type LaunchDecisionStage, type PresentedRoutingDecision,
+import { detailsErrorCodeText, parsePresentedRoutingDecision, routingChoiceIdentity, type LaunchParameterEvidence, routingDecisionCopy, routingExclusionText,
+  routingFailureCopy, routingQuotaText, routingHarnessLabel, toDetailsErrorCode, visibleRoutingChoiceRows, type LaunchDecisionStage, type PresentedRoutingDecision,
   type RoutingChoiceRow } from "@xmatrix/protocol";
+import { useReaderLocale } from "@/lib/onboarding-locale";
+import { PROBLEM_COPY } from "@/lib/problem-copy";
 
 export { parsePresentedRoutingDecision };
 
@@ -104,15 +106,26 @@ function RoutingSection({ title, rows, ranked }: { title: string; rows: RoutingC
 export function RoutingDecisionBoard({ decision, compact = false, evidenceOnly = false }: {
   decision: PresentedRoutingDecision; compact?: boolean; evidenceOnly?: boolean;
 }) {
+  const locale = useReaderLocale();
+  const problemCopy = PROBLEM_COPY[locale];
   const copy = routingDecisionCopy(decision);
   const rows = visibleRoutingChoiceRows(decision.rows);
   const eligible = rows.filter(row => !row.excluded?.length);
   const excluded = rows.filter(row => row.excluded?.length);
+  const verdictText = decision.source === "jev-unavailable" && !rows.some(row => row.selected)
+    ? (locale === "zh"
+      ? `环境选择服务失败，未启动 Agent。${routingFailureCopy(decision.failureCode, locale)}`
+      : copy.verdict)
+    : copy.verdict;
+  const failureCodeDetails = decision.failureCode
+    ? <p className="mt-1 font-mono text-[11px]">{problemCopy.errorCode(detailsErrorCodeText(toDetailsErrorCode(decision.failureCode)))}</p>
+    : null;
   if (compact) {
     const selected = rows.find(row => row.selected);
     return <section className="app-routing-board [--invocation-color:var(--primary)] mt-1 mb-3 grid gap-2" aria-label="Routing decision">
-      <p className="app-routing-verdict m-0 text-[13px] leading-[1.45] text-foreground">{selected ? `Selected environment: ${routingChoiceIdentity(selected)}` : copy.verdict}</p>
+      <p className="app-routing-verdict m-0 text-[13px] leading-[1.45] text-foreground">{selected ? `Selected environment: ${routingChoiceIdentity(selected)}` : verdictText}</p>
       <details className="app-invocation-request my-[10px] text-[12px] text-muted-foreground [&_summary]:cursor-pointer [&_code]:mt-1.5 [&_code]:block [&_code]:[overflow-wrap:anywhere]"><summary>Candidate observations</summary>
+        {failureCodeDetails}
         {eligible.length ? <RoutingSection title="Eligible" rows={eligible} /> : null}
         {excluded.length ? <RoutingSection title="Not eligible" rows={excluded} /> : null}
       </details>
@@ -120,9 +133,13 @@ export function RoutingDecisionBoard({ decision, compact = false, evidenceOnly =
   }
   return <section className="app-routing-board [--invocation-color:var(--primary)] mt-1 mb-3 grid gap-2" aria-label="Routing decision">
     {!evidenceOnly && <>
-      <p className="app-routing-verdict m-0 text-[13px] leading-[1.45] text-foreground">{copy.verdict}</p>
+      <p className="app-routing-verdict m-0 text-[13px] leading-[1.45] text-foreground">{verdictText}</p>
       <p className="app-routing-rule m-0 text-[12px] leading-[1.45] text-muted-foreground">{copy.rule}</p>
       <p>{rows.length} candidates in the requested scope.</p>
+      {failureCodeDetails && <details className="app-invocation-request text-[12px] text-muted-foreground [&_summary]:cursor-pointer">
+        <summary>{problemCopy.detailsLabel}</summary>
+        {failureCodeDetails}
+      </details>}
     </>}
     {decision.parameters && <details className="app-invocation-request my-[10px] text-[12px] text-muted-foreground [&_summary]:cursor-pointer [&_code]:mt-1.5 [&_code]:block [&_code]:[overflow-wrap:anywhere]"><summary>Launch parameter decisions</summary>
       {decision.parameters.selections.model && <p>Model: {decision.parameters.selections.model} · Effort: {decision.parameters.selections.effort ?? "harness default"}</p>}

@@ -14,7 +14,7 @@ import { readInvocationProgress } from "./runtime-invocation-progress.js";
 import { readContinuationMachineConstraint, readContinuationSource } from "./runtime-continuation-source.js";
 import { queryMessageAgentTargets } from "./message-agent-targets.js";
 import { queryMessageExecutions, selectRunExecutionSources } from "./runtime-message-executions.js";
-import { ACTIVE_RUN_STATUS_SQL, isActiveRunStatus, isRunStatus, isTerminalRunStatus, validRunTransition, type RunStatus, PREPARATION_REJECTION_MESSAGES, REGISTRATION_PREPARATION_REJECTION_CODES, preparationRejectionMessage, parseDecisionAnswerFailure, parseHarnessTooOld, parseHarnessSignedOut, parseOfflineMachines, parseMachineAgents, parseQuotaExhausted,
+import { ACTIVE_RUN_STATUS_SQL, asOpaqueErrorCode, isActiveRunStatus, isRunStatus, isTerminalRunStatus, validRunTransition, type RunStatus, PREPARATION_REJECTION_MESSAGES, REGISTRATION_PREPARATION_REJECTION_CODES, preparationRejectionMessage, parseDecisionAnswerFailure, parseHarnessTooOld, parseHarnessSignedOut, parseOfflineMachines, parseMachineAgents, parseQuotaExhausted,
   parsePresentedRoutingDecision, rebornFailureReason, isAgentStatus,
   isLiveAgentStatus, LIVE_AGENT_STATUS_SQL, agentPresetById, type HarnessSignedOut, normalizeAgentPresetRuntime, type AgentStatus, type AgentLaunchState,
   type RuntimeOperationFailure, type SerializedAgentContinuation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection, type SerializedAgentStop, type AgentStopPhase, type AgentInvocationQueryPage, type AgentLaunchActivity, type InvocationDiagnosticsReport } from "@xmatrix/protocol";
@@ -188,7 +188,7 @@ function invocationRunActivity(row: QueryResultRow): AgentLaunchActivity | undef
       ...(typeof progress.wrapperReadyAt === "string" ? { wrapperReadyAt: progress.wrapperReadyAt } : {}),
       ...(typeof progress.wrapperVersion === "string" ? { wrapperVersion: progress.wrapperVersion } : {}),
       ...(progress.operationFailure ? { operationFailure: progress.operationFailure as RuntimeOperationFailure } : {}),
-      ...(typeof progress.errorCode === "string" ? { errorCode: progress.errorCode } : {}),
+      ...(typeof progress.errorCode === "string" ? { errorCode: asOpaqueErrorCode(progress.errorCode) } : {}),
       ...(typeof progress.diagnosticId === "string" ? { diagnosticId: progress.diagnosticId } : {}),
   };
 }
@@ -266,7 +266,7 @@ function serializeAgentContinuation(row: QueryResultRow): SerializedAgentContinu
     ...(harness ? { targetHarness: harness } : {}), createdAt: iso(row.created_at)!,
     ...(activity && row.run_created_at ? { runCreatedAt: iso(row.run_created_at) } : {}),
     ...(rebornState ? { reborn: { state: rebornState, stopRequired: row.reborn_stop_required === true,
-      ...(rebornState === "failed" ? { errorCode } : {}), updatedAt: iso(row.reborn_updated_at)! } } : {}),
+      ...(rebornState === "failed" ? { errorCode: asOpaqueErrorCode(errorCode) } : {}), updatedAt: iso(row.reborn_updated_at)! } } : {}),
     ...(activity ? { activity } : {}),
     ...(predecessorExitedAt ? { predecessorExitedAt } : {}), ...(handoffFencedAt ? { handoffFencedAt } : {}) }];
 }
@@ -308,7 +308,7 @@ function serializeAgentLaunch(row: QueryResultRow): SerializedAgentLaunch {
         (runMetadata.machineReconnect as Record<string, unknown>).controlId === row.control_id
         ? { machineReconnecting: true } : {}) } : {}),
     ...(errorStage ? { errorStage } : {}),
-    ...(errorCode ? { errorCode } : {}),
+    ...(errorCode ? { errorCode: asOpaqueErrorCode(errorCode) } : {}),
     ...(errorMessage ? { errorMessage } : {}),
     createdAt: new Date(row.created_at as string | Date).toISOString(),
     updatedAt: new Date(row.updated_at as string | Date).toISOString(),
@@ -346,7 +346,7 @@ function serializeInvocationRejections(row: QueryResultRow): SerializedAgentInvo
     const code = known || typed ? String(value.code) : "invocation.preparation_rejected";
     return [{ invocationId: `${row.command_id}:${row.rejection_ordinal === undefined ? index : Number(row.rejection_ordinal) - 1}`, channelId: String(result.channelId),
       sourceMessageId: String(result.sourceMessageId), sourceMention: value.sourceMention,
-      targetRef: value.targetRef.slice(0, 300), code,
+      targetRef: value.targetRef.slice(0, 300), code: asOpaqueErrorCode(code),
       ...(routingDecisionView(value.routingDecision) ? { routingDecision: routingDecisionView(value.routingDecision) } : {}),
       ...(code === "registration_daemon_offline" && parseOfflineMachines(value.offline)
         ? { offline: parseOfflineMachines(value.offline)! } : {}),

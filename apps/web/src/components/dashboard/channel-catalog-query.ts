@@ -1,5 +1,5 @@
 import {
-  decodeChannelCatalogPage, decodeChannelCatalogResolve, WEB_PROXY_ROUTES,
+  decodeChannelCatalogPage, decodeChannelCatalogResolve, HUB_ROUTES, WEB_PROXY_ROUTES,
   type ChannelSnapshotCatalogPage, type ChannelCatalogPage, type ChannelCatalogResolveResult,
   type ChannelCatalogPageCounts,
   type ChannelCatalogPageFilter,
@@ -9,7 +9,8 @@ import {
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
 
-import { requireJson, xmatrixRawResponse, XMatrixApiError } from "@/lib/query/api-client";
+import { requireJson, XMatrixApiError } from "@/lib/query/api-client";
+import { hubReadResponse } from "@/lib/query/hub-read";
 import { fetchChannelCatalog } from "./workspace-admin-views";
 
 export interface NormalizedChannelCatalogQuery {
@@ -69,10 +70,12 @@ async function requestCatalogPage(input: {
     }
     throw error;
   };
-  const response = await xmatrixRawResponse(`${WEB_PROXY_ROUTES.channel_catalog_page}?${input.params}`, {
-    headers: { Authorization: `Bearer ${input.token}` },
+  const query = `?${input.params}`;
+  const response = await hubReadResponse({
+    hubPath: `${HUB_ROUTES.channel_catalog_page}${query}`,
+    webUrl: `${WEB_PROXY_ROUTES.channel_catalog_page}${query}`,
+    token: input.token,
     signal,
-    cache: "no-store",
   }).catch(unanswered);
   if (response.status === 404 || response.status === 426) {
     const legacy = await fetchChannelCatalog(input.token, { spaceId: input.spaceId });
@@ -138,17 +141,18 @@ export async function fetchChannelCatalogResolve(input: {
   includeParticipants?: boolean;
   signal?: AbortSignal;
 }): Promise<ChannelSnapshotCatalogResolveResult> {
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_catalog_resolve, {
+  const response = await hubReadResponse({
+    hubPath: HUB_ROUTES.channel_catalog_resolve,
+    webUrl: WEB_PROXY_ROUTES.channel_catalog_resolve,
+    token: input.token,
     method: "POST",
-    headers: { Authorization: `Bearer ${input.token}`, "content-type": "application/json" },
-    body: JSON.stringify({
+    body: {
       spaceId: input.spaceId, channelIds: input.channelIds,
       ...(input.routeToken ? { routeToken: input.routeToken } : {}),
       includeParticipants: input.includeParticipants !== false,
       ...(input.knownInstanceIds ? { knownInstanceIds: input.knownInstanceIds } : {}),
-    }),
+    },
     signal: input.signal,
-    cache: "no-store",
   });
   if (response.status !== 404 && response.status !== 426) {
     return decodeChannelCatalogResolve(await requireJson<ChannelCatalogResolveResult>(response, input.signal));

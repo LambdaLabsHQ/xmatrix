@@ -27,17 +27,23 @@ import org.json.JSONObject;
 final class PlayBilling {
   private static final String PACKAGE = "sh.xmatrix.app";
   private final WebAppActivity activity;
-  private final BillingClient client;
+  private BillingClient client;
   /** The purchase waiting for Google Play's answer; one at a time. */
   private Consumer<String> pendingPurchase;
 
   PlayBilling(WebAppActivity activity) {
     this.activity = activity;
-    this.client = BillingClient.newBuilder(activity)
-      .setListener(this::purchasesUpdated)
-      .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
-      .enableAutoServiceReconnection()
-      .build();
+  }
+
+  private synchronized BillingClient billingClient() {
+    if (client == null) {
+      client = BillingClient.newBuilder(activity)
+        .setListener(this::purchasesUpdated)
+        .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+        .enableAutoServiceReconnection()
+        .build();
+    }
+    return client;
   }
 
   /** Base plans of one subscription with their localized price. */
@@ -79,7 +85,7 @@ final class PlayBilling {
       activity.runOnUiThread(() -> {
         if (pendingPurchase != null) { reply.accept(NativeBridge.failureJson("A purchase is already in progress.")); return; }
         pendingPurchase = reply;
-        BillingResult launched = client.launchBillingFlow(activity, params);
+        BillingResult launched = billingClient().launchBillingFlow(activity, params);
         if (launched.getResponseCode() != BillingClient.BillingResponseCode.OK) {
           pendingPurchase = null;
           reply.accept(failure(launched));
@@ -92,7 +98,7 @@ final class PlayBilling {
   void purchases(JSONObject payload, Consumer<String> reply) {
     String subscriptionId = validId(payload.optString("subscriptionId", ""));
     if (subscriptionId == null) { reply.accept(NativeBridge.failureJson("Subscription products are unavailable.")); return; }
-    connected(reply, () -> client.queryPurchasesAsync(
+    connected(reply, () -> billingClient().queryPurchasesAsync(
       QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build(),
       (result, list) -> {
         if (result.getResponseCode() != BillingClient.BillingResponseCode.OK) { reply.accept(failure(result)); return; }
@@ -141,7 +147,7 @@ final class PlayBilling {
   private interface ProductAction { void run(ProductDetails product) throws Exception; }
 
   private void details(String subscriptionId, Consumer<String> reply, ProductAction action) {
-    connected(reply, () -> client.queryProductDetailsAsync(
+    connected(reply, () -> billingClient().queryProductDetailsAsync(
       QueryProductDetailsParams.newBuilder().setProductList(Collections.singletonList(
         QueryProductDetailsParams.Product.newBuilder().setProductId(subscriptionId)
           .setProductType(BillingClient.ProductType.SUBS).build())).build(),
@@ -155,8 +161,9 @@ final class PlayBilling {
   }
 
   private void connected(Consumer<String> reply, Runnable work) {
-    if (client.isReady()) { work.run(); return; }
-    client.startConnection(new BillingClientStateListener() {
+    BillingClient activeClient = billingClient();
+    if (activeClient.isReady()) { work.run(); return; }
+    activeClient.startConnection(new BillingClientStateListener() {
       @Override public void onBillingSetupFinished(BillingResult result) {
         if (result.getResponseCode() == BillingClient.BillingResponseCode.OK) work.run();
         else reply.accept(failure(result));

@@ -158,7 +158,14 @@ export function commandResultHistoryMessage<
  * accrued after commit (reactions, thread, attachments). Undefined when the
  * message is not held, is recalled, or the held copy is a later edit already.
  */
-export function editedHistoryMessage<T extends ChannelHistoryLike & { editedAt?: string; recalledAt?: string }>(
+export function editedHistoryMessage<
+  T extends ChannelHistoryLike & {
+    body?: string;
+    previousBody?: string;
+    editedAt?: string;
+    recalledAt?: string;
+  },
+>(
   messages: readonly T[],
   edit: T,
 ): T | undefined {
@@ -171,11 +178,18 @@ export function editedHistoryMessage<T extends ChannelHistoryLike & { editedAt?:
   })) {
     return undefined;
   }
+  const previousBody =
+    typeof edit.previousBody === "string" && edit.previousBody !== edit.body
+      ? edit.previousBody
+      : typeof held.body === "string" && typeof edit.body === "string" && held.body !== edit.body
+        ? held.body
+        : held.previousBody;
   // An in-place edit never changes original creation timestamp or document placement.
   return {
     ...held,
     ...edit,
     sentAt: held.sentAt,
+    ...(previousBody !== undefined ? { previousBody } : {}),
     ...(held.position !== undefined && edit.position === undefined ? { position: held.position } : {}),
     ...(held.parentMessageId !== undefined && edit.parentMessageId === undefined
       ? { parentMessageId: held.parentMessageId } : {}),

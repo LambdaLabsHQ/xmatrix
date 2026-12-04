@@ -136,6 +136,7 @@ interface CatalogPageEnvelope extends QueryResultRow {
   principal_authorized: boolean;
   commit_sequence: string | number;
   page_rows: CatalogRow[];
+  open_space_member_ids: string[] | null;
 }
 
 interface CatalogResolveRow extends CatalogRow {
@@ -669,7 +670,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v19`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v20`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -742,7 +743,12 @@ export class PostgresChannelCatalogRepository {
           COALESCE((SELECT commit_sequence FROM data.space_control_heads
             WHERE space_id=(SELECT space_id FROM catalog_input) LIMIT 1),0) AS commit_sequence,
           COALESCE((SELECT jsonb_agg(to_jsonb(page_rows)
-            ORDER BY sort_group,pin_sort,activity_at DESC,channel_id) FROM page_rows),'[]') AS page_rows
+            ORDER BY sort_group,pin_sort,activity_at DESC,channel_id) FROM page_rows),'[]') AS page_rows,
+          CASE WHEN EXISTS (SELECT 1 FROM page_rows WHERE mode='open') THEN ARRAY(
+            SELECT user_id FROM data.space_members
+            WHERE space_id=(SELECT space_id FROM catalog_input)
+            ORDER BY user_id LIMIT 10000
+          ) ELSE NULL END AS open_space_member_ids
         FROM principal_context context`,
         values: [spaceId, principalId, input.principal.kind, query,
           cursor?.sortGroup ?? 0, cursor?.pinRank ?? 0, cursor?.ownActivityAt ?? null,
@@ -796,11 +802,14 @@ export class PostgresChannelCatalogRepository {
         transaction, spaceId, page.map((row) => row.channel_id),
       );
       const last = page.at(-1);
+      const openMemberIds = page.some((row) => row.mode === "open") && Array.isArray(envelope?.open_space_member_ids) &&
+        envelope.open_space_member_ids.length > 0
+        ? { [spaceId]: envelope.open_space_member_ids.map((id) => `user:${id}`) }
+        : {};
       return {
         protocolVersion: 1,
         catalogRevision: safeCount(envelope?.commit_sequence ?? stats?.commit_sequence ?? 0),
-        openChannelHumanMemberIdsBySpace:
-          await openChannelHumanMemberIdsBySpace(transaction, spaceId, page),
+        openChannelHumanMemberIdsBySpace: openMemberIds,
         rows: page.map((row) => ({
           channel: withChannelInstanceRecords(serialize(row, instances.memberPresence.get(row.channel_id)),
             instances, row.channel_id),
