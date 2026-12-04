@@ -20,6 +20,14 @@ function parseChannelLiveDeliveryCore(input: Record<string, unknown>): AgentChan
     return undefined;
   }
   if (utf8ByteLength(body) > 64 * 1024) return undefined;
+  const previousBody =
+    !update.recalledAt &&
+    !update.deletedAt &&
+    typeof input.previousBody === "string" &&
+    input.previousBody !== body &&
+    utf8ByteLength(input.previousBody) <= 16 * 1024
+      ? input.previousBody
+      : undefined;
   return {
     ...update,
     channelId,
@@ -35,6 +43,7 @@ function parseChannelLiveDeliveryCore(input: Record<string, unknown>): AgentChan
     // What an Agent's runtime binds its execution to: without it the Hub cannot say the Agent took the message.
     ...messagePublicationEvidence(input),
     body,
+    ...(previousBody !== undefined ? { previousBody } : {}),
     from,
     sentAt,
     ...(typeof input.replyToMessageId === "string" && input.replyToMessageId.trim()
