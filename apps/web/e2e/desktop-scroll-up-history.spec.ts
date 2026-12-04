@@ -222,6 +222,222 @@ test("opening an old channel pre-warms older history, shows an explicit earlier-
   await expect
     .poll(async () => (await requestedHistoryCursors(page)).includes(11))
     .toBe(true);
-  await timeline.evaluate((el) => { el.scrollTop = 0; });
-  await expect(timeline.getByText("Turn 1:", { exact: false })).toBeVisible();
+  await expect.poll(async () => {
+    await timeline.evaluate((el) => { el.scrollTop = 0; });
+    return await timeline.getByText("Turn 1:", { exact: false }).isVisible();
+  }).toBe(true);
+});
+
+test("under-filled large channel with folded/short tail auto-fills the viewport while staying pinned at the bottom", async ({ page }) => {
+  const baseMs = Date.parse(E2E_NOW);
+  const agentSender = {
+    kind: "agent" as const,
+    identityId: "agent:antigravity",
+    agentId: "agent:antigravity",
+    agentName: "antigravity",
+    label: "antigravity:1",
+    instanceId: "inst-ag-autofill",
+    channelInstanceId: "1",
+    instanceLabel: "antigravity:1",
+    userId: "e2e-user",
+    email: "",
+  };
+  // 90 messages total: messages 1..80 are rich prose, while the newest 10 (81..90)
+  // are compact work rows + 2 short one-liners that would leave >75% of a desktop viewport blank.
+  const messages = Array.from({ length: 90 }, (_, index) => {
+    const seq = index + 1;
+    const sentAt = new Date(baseMs + seq * 30_000).toISOString();
+    if (seq >= 81 && seq <= 88) {
+      return {
+        messageId: `short-tail-${seq}`,
+        channelId: E2E_CHANNEL.id,
+        sequence: seq,
+        sentAt,
+        reactions: [],
+        annotations: [],
+        attachments: [],
+        from: agentSender,
+        body: `Worked for ${seq - 75}s · 1 action`,
+        metadata: {
+          xmatrixProvenance: "activity",
+          xmatrixActivity: {
+            kind: "work",
+            startedAt: sentAt,
+            endedAt: new Date(baseMs + seq * 30_000 + 5_000).toISOString(),
+            steps: [{ tool: "read", target: `f-${seq}.ts`, at: sentAt }],
+          },
+        },
+      };
+    }
+    return {
+      messageId: `short-tail-${seq}`,
+      channelId: E2E_CHANNEL.id,
+      sequence: seq,
+      sentAt,
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
+      body: seq >= 89
+        ? `Final short line ${seq}.`
+        : `Section ${seq}: Earlier channel content filling the viewport cleanly above the tail.`,
+    };
+  });
+  const newest = messages[messages.length - 1]!;
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{
+      ...E2E_CHANNEL,
+      messageCount: messages.length,
+      lastMessageSequence: messages.length,
+      updatedAt: String(newest.sentAt),
+    }],
+  });
+  await routeChannelHistoryPages(page, messages);
+  await routeHumanSocket(page, () => {});
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
+    waitUntil: "domcontentloaded",
+  });
+  await conversationOpened(page);
+  const timeline = page.locator(".app-message-timeline");
+
+  // Auto-fill must load the older page (beforeSequence = 81) automatically so the screen
+  // is filled with history instead of just the last couple lines, while keeping the
+  // viewport anchored at the bottom (Final short line 90 visible, NEVER jumped to top).
+  await expect
+    .poll(async () => (await requestedHistoryCursors(page)).includes(81))
+    .toBe(true);
+  await expect(timeline.getByText("Final short line 90.", { exact: false })).toBeVisible();
+  await expect(timeline.getByText("Section 79:", { exact: false })).toBeVisible();
+  const scrollMetrics = await timeline.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight + 200);
+  expect(scrollMetrics.scrollHeight - scrollMetrics.scrollTop - scrollMetrics.clientHeight).toBeLessThanOrEqual(80);
+});
+
+test("boundary GitHub PR slip merge on upward scroll never jumps viewport to top or chains runaway pages", async ({ page }) => {
+  const baseMs = Date.parse(E2E_NOW);
+  const appSender = {
+    kind: "app" as const,
+    identityId: "app:github",
+    userId: "app:github",
+    label: "GitHub",
+    email: "",
+  };
+  const agentSender = {
+    kind: "agent" as const,
+    identityId: "agent:antigravity",
+    agentId: "agent:antigravity",
+    agentName: "antigravity",
+    label: "antigravity:1",
+    instanceId: "inst-ag-slip",
+    channelInstanceId: "1",
+    instanceLabel: "antigravity:1",
+    userId: "e2e-user",
+    email: "",
+  };
+  // 120 messages: seq 110 (top of older page) and seq 111 (bottom of initial page) are
+  // consecutive GitHub PR events that merge into a single `pull:` slip across the page boundary.
+  const messages = Array.from({ length: 120 }, (_, index) => {
+    const seq = index + 1;
+    const sentAt = new Date(baseMs + seq * 45_000).toISOString();
+    if (seq === 110 || seq === 111) {
+      return {
+        messageId: `slip-msg-${seq}`,
+        channelId: E2E_CHANNEL.id,
+        sequence: seq,
+        sentAt,
+        reactions: [],
+        annotations: [],
+        attachments: [],
+        from: appSender,
+        body: seq === 110
+          ? "Opened PR LambdaLabsHQ/xmatrix#2680"
+          : "CI passed on LambdaLabsHQ/xmatrix#2680",
+        metadata: {
+          xmatrixProvenance: "activity",
+          xmatrixGitHub: {
+            kind: "pull_request",
+            event: seq === 110 ? "opened" : "status",
+            state: seq === 110 ? "open" : "ci_passed",
+            repository: "LambdaLabsHQ/xmatrix",
+            number: 2680,
+            title: "Fix large channel scroll",
+            url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2680",
+          },
+        },
+      };
+    }
+    return {
+      messageId: `slip-msg-${seq}`,
+      channelId: E2E_CHANNEL.id,
+      sequence: seq,
+      sentAt,
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
+      body: [
+        `### Entry ${seq}`,
+        ...Array.from({ length: 5 }, (_, line) => `- Detail ${seq}.${line + 1}: verifying boundary-merge prepend anchor stability.`),
+      ].join("\n"),
+    };
+  });
+  const newest = messages[messages.length - 1]!;
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{
+      ...E2E_CHANNEL,
+      messageCount: messages.length,
+      lastMessageSequence: messages.length,
+      updatedAt: String(newest.sentAt),
+    }],
+  });
+  await routeChannelHistoryPages(page, messages);
+  await routeHumanSocket(page, () => {});
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
+    waitUntil: "domcontentloaded",
+  });
+  await conversationOpened(page);
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByText("Entry 120", { exact: false })).toBeVisible();
+
+  // Wait for pre-warm of beforeSequence=111 so the boundary-merged prepend commits immediately
+  // on upward scroll, then scroll up near the top of the initial 10-message page and verify
+  // the viewport stays anchored in the 111..120 neighborhood instead of teleporting to Entry 61.
+  await expect
+    .poll(async () => (await requestedHistoryCursors(page)).includes(111))
+    .toBe(true);
+  await timeline.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true, cancelable: true }));
+    el.scrollTop = 180;
+  });
+  await page.waitForTimeout(300);
+
+  const afterPrepend = await timeline.evaluate((el) => {
+    const rootRect = el.getBoundingClientRect();
+    const visibleText = Array.from(el.querySelectorAll<HTMLElement>("[id^='message:']"))
+      .filter((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.bottom > rootRect.top && rect.top < rootRect.bottom;
+      })
+      .map((node) => node.textContent ?? "")
+      .join("\n");
+    return {
+      scrollTop: el.scrollTop,
+      visibleText,
+    };
+  });
+
+  // Must remain anchored in the initial tail (111..120), NEVER jumped to scrollTop≈0 (Entry 61)!
+  expect(afterPrepend.scrollTop).toBeGreaterThan(1_500);
+  expect(afterPrepend.visibleText).not.toContain("Entry 61");
+  expect(afterPrepend.visibleText).toMatch(/Entry 11\d|Entry 120|2680/);
+  // Must NOT have chained a runaway commit of the second page (which would advance earliestSequence to 11
+  // and request beforeSequence = 11 after a single upward scroll).
+  const cursors = await requestedHistoryCursors(page);
+  expect(cursors).not.toContain(11);
 });
