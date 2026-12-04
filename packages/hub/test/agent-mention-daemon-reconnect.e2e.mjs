@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import {
   assert,
   connectAgent,
@@ -85,6 +86,7 @@ function renewSpawnLease(worker, daemon, requestId, relayLease) {
   });
 }
 
+describe("agent mention daemon reconnect", { concurrency: 4 }, () => {
 test("a newer daemon connection fences the prior Workstation epoch from claiming commands", async () => {
   const worker = await sharedReconnectWorker.get();
   let oldDaemon;
@@ -252,4 +254,5 @@ test("a mention to a long-offline Workstation is refused, one to a restarting Wo
     if (restarting) restarting.ws.close();
     if (firstDaemon) firstDaemon.ws.close();
   }
+});
 });

@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { inTestTransaction, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
@@ -47,6 +47,7 @@ async function start(worker, { provider = "google", redirectUri = "xmatrix://aut
   return { response, providerUrl, finish: `${finish.pathname}${finish.search}` };
 }
 
+describe("app sign-in", { concurrency: 5 }, () => {
 test("a browser already signed in on the web finishes the app without a provider", async () => {
   const worker = await sharedAppSignInWorker.get();
   const email = `app-sign-in-${randomUUID()}@example.test`;
@@ -156,4 +157,5 @@ test("an app's sign-in refused at the provider, or with a foreign callback, give
   assert.equal(refused.status, 302);
   assert.equal(refused.headers.get("location"),
     `http://127.0.0.1:53682/callback?error=access_denied&state=${state}`);
+});
 });

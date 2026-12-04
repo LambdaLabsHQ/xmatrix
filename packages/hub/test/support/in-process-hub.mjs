@@ -4,29 +4,25 @@ import { ALLOWANCE_RULES, TokenBucket } from "../../src/request-allowance.ts";
 import { mockUserIds, registerWorkerMockUsers } from "../e2e-utils.mjs";
 
 const IN_PROCESS_CLIENT_COMPATIBILITY_HEADERS = Object.freeze({
+  "cf-connecting-ip": "127.0.0.1",
   "x-xmatrix-client-component": "app",
   "x-xmatrix-client-version": "0.16.698",
   "x-xmatrix-client-protocol": "2",
 });
 
-let cachedTestEntrypointPromise = null;
-async function loadTestEntrypoint() {
-  if (!cachedTestEntrypointPromise) {
-    const prebundled = process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY?.trim();
-    cachedTestEntrypointPromise = (async () => {
+let cachedTestModulePromise = null;
+async function loadTestModule() {
+  if (!cachedTestModulePromise) {
+    const prebundled = process.env.XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY?.trim();
+    cachedTestModulePromise = (async () => {
       if (prebundled) {
-        try {
-          const mod = await import(pathToFileURL(prebundled).href);
-          if (typeof mod?.default?.fetch === "function") return mod.default;
-        } catch {
-          // Fall back to direct TS source import when prebundle cannot load in Node.
-        }
+        const mod = await import(pathToFileURL(prebundled).href);
+        if (typeof mod?.default?.fetch === "function") return mod;
       }
-      const mod = await import("../../src/index-scoped-authority-test.ts");
-      return mod.default;
+      return import("../../src/index-scoped-authority-test.ts");
     })();
   }
-  return cachedTestEntrypointPromise;
+  return cachedTestModulePromise;
 }
 
 function createMemoryR2Bucket() {
@@ -171,6 +167,112 @@ function createAllowanceNamespace() {
   });
 }
 
+const ALLOW_IN_PROCESS_DO_SYMBOL = Symbol.for("xmatrix.allowInProcessDoConstruction");
+
+export function createMemoryDurableObjectStorage() {
+  const store = new Map();
+  let alarmAt = null;
+  const cloneEntry = (value) => structuredClone(value);
+  return {
+    async get(keyOrKeys) {
+      if (Array.isArray(keyOrKeys)) {
+        const result = new Map();
+        for (const key of keyOrKeys) {
+          if (store.has(key)) result.set(key, cloneEntry(store.get(key)));
+        }
+        return result;
+      }
+      return store.has(keyOrKeys) ? cloneEntry(store.get(keyOrKeys)) : undefined;
+    },
+    async put(keyOrEntries, value) {
+      const entries = typeof keyOrEntries === "string"
+        ? [[keyOrEntries, value]]
+        : keyOrEntries && typeof keyOrEntries === "object"
+          ? Object.entries(keyOrEntries)
+          : [];
+      for (const [key, entry] of entries) store.set(key, cloneEntry(entry));
+    },
+    async delete(keyOrKeys) {
+      if (Array.isArray(keyOrKeys)) {
+        let removed = 0;
+        for (const key of keyOrKeys) {
+          if (store.delete(key)) removed += 1;
+        }
+        return removed;
+      }
+      return store.delete(keyOrKeys);
+    },
+    async deleteAll() {
+      store.clear();
+      alarmAt = null;
+    },
+    async list({ prefix, start, startAfter, end, limit, reverse = false } = {}) {
+      let keys = [...store.keys()].sort();
+      if (prefix !== undefined) keys = keys.filter((key) => key.startsWith(prefix));
+      if (start !== undefined) keys = keys.filter((key) => key >= start);
+      if (startAfter !== undefined) keys = keys.filter((key) => key > startAfter);
+      if (end !== undefined) keys = keys.filter((key) => key < end);
+      if (reverse) keys.reverse();
+      if (typeof limit === "number") keys = keys.slice(0, limit);
+      const result = new Map();
+      for (const key of keys) result.set(key, cloneEntry(store.get(key)));
+      return result;
+    },
+    async getAlarm() { return alarmAt; },
+    async setAlarm(scheduledTime) {
+      alarmAt = scheduledTime instanceof Date ? scheduledTime.getTime() : Number(scheduledTime);
+    },
+    async deleteAlarm() { alarmAt = null; },
+  };
+}
+
+function createMemoryDurableObjectState(id, executionCtx) {
+  return {
+    id,
+    storage: createMemoryDurableObjectStorage(),
+    waitUntil: (promise) => executionCtx.waitUntil(promise),
+    blockConcurrencyWhile: (fn) => Promise.resolve().then(fn),
+    getWebSockets: () => [],
+    setWebSocketAutoResponse() {},
+  };
+}
+
+function createInProcessDurableObjectNamespace(DoClass, getEnv, executionCtx) {
+  if (typeof globalThis.WebSocketRequestResponsePair !== "function") {
+    globalThis.WebSocketRequestResponsePair = class WebSocketRequestResponsePair {
+      constructor(request, response) {
+        this.request = request;
+        this.response = response;
+      }
+    };
+  }
+  return createStubDurableObjectNamespace((key) => {
+    const id = { toString: () => key, name: key };
+    const ctx = createMemoryDurableObjectState(id, executionCtx);
+    globalThis[ALLOW_IN_PROCESS_DO_SYMBOL] = true;
+    let instance;
+    try {
+      instance = new DoClass(ctx, getEnv());
+    } finally {
+      globalThis[ALLOW_IN_PROCESS_DO_SYMBOL] = false;
+    }
+    return new Proxy(instance, {
+      get(target, property, receiver) {
+        if (property === "fetch") {
+          return (input, init) => {
+            const request = input instanceof Request
+              ? (init ? new Request(input, init) : input)
+              : new Request(String(input), init);
+            return target.fetch(request);
+          };
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+}
+
 const NOOP_ANALYTICS_ENGINE = Object.freeze({ writeDataPoint() {} });
 
 /**
@@ -178,7 +280,8 @@ const NOOP_ANALYTICS_ENGINE = Object.freeze({ writeDataPoint() {} });
  * surface as `startPgHubWorker`, for HTTP-only E2Es that do not exercise Workerd/WebSockets.
  */
 export async function startInProcessPgHubWorker({ vars = {}, database }) {
-  const testEntrypoint = await loadTestEntrypoint();
+  const testModule = await loadTestModule();
+  const testEntrypoint = testModule.default;
   const mergedVars = {
     APP_URL: "https://xmatrix.test",
     HUB_URL: "https://xmatrix-hub.test",
@@ -193,8 +296,26 @@ export async function startInProcessPgHubWorker({ vars = {}, database }) {
     JEV_AI_GATEWAY_API_KEY: "local-fixture-not-a-provider-credential",
     ...vars,
   };
+  const pendingWaitUntil = new Set();
+  const executionCtx = {
+    waitUntil(promise) {
+      const tracked = Promise.resolve(promise).catch(() => undefined).finally(() => {
+        pendingWaitUntil.delete(tracked);
+      });
+      pendingWaitUntil.add(tracked);
+    },
+    passThroughOnException() {},
+  };
   const noopDo = createNoopDurableObjectNamespace();
-  const env = {
+  let env;
+  const getEnv = () => env;
+  const pageSessionDo = typeof testModule.RelayPageSession === "function"
+    ? createInProcessDurableObjectNamespace(testModule.RelayPageSession, getEnv, executionCtx)
+    : noopDo;
+  const deviceAuthDo = typeof testModule.DeviceAuthBroker === "function"
+    ? createInProcessDurableObjectNamespace(testModule.DeviceAuthBroker, getEnv, executionCtx)
+    : noopDo;
+  env = {
     ATTACHMENT_BUCKET: createMemoryR2Bucket(),
     RELAY_PAYLOAD_BUCKET: createMemoryR2Bucket(),
     DIAGNOSTICS_AE: NOOP_ANALYTICS_ENGINE,
@@ -208,7 +329,7 @@ export async function startInProcessPgHubWorker({ vars = {}, database }) {
     RELAY_POSTGRES_BACKGROUND_ADMISSION: noopDo,
     RELAY_SPACE_DELETION_CLOCK: noopDo,
     RELAY_SUMMON_DECISION_CLOCK: noopDo,
-    RELAY_PAGE_SESSION: noopDo,
+    RELAY_PAGE_SESSION: pageSessionDo,
     RELAY_POSTGRES_CHANNEL_COORDINATOR: noopDo,
     RELAY_SCOPED_CONTROL_AUTHORITY: noopDo,
     RELAY_CHANNEL_FAMILY_DATA: noopDo,
@@ -229,21 +350,10 @@ export async function startInProcessPgHubWorker({ vars = {}, database }) {
     RELAY_SPACE_PROJECTION: noopDo,
     RELAY_SPACE_CAPACITY_AUTHORITY: noopDo,
     RELAY_SPACE_ROOT_AUTHORITY: noopDo,
-    DEVICE_AUTH: noopDo,
+    DEVICE_AUTH: deviceAuthDo,
     GITHUB_SUBSCRIPTION_INDEX: noopDo,
     RELAY_X_UPLOAD_EXECUTOR: noopDo,
     ...mergedVars,
-  };
-
-  const pendingWaitUntil = new Set();
-  const executionCtx = {
-    waitUntil(promise) {
-      const tracked = Promise.resolve(promise).catch(() => undefined).finally(() => {
-        pendingWaitUntil.delete(tracked);
-      });
-      pendingWaitUntil.add(tracked);
-    },
-    passThroughOnException() {},
   };
 
   const worker = {
