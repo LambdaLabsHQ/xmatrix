@@ -9,9 +9,9 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { WEB_PROXY_ROUTES, type AuthCapabilities, type MeResponse } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES, type AuthCapabilities, type MeResponse } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 
 export function useAuthCapability(capability: keyof AuthCapabilities, token?: string): boolean {
@@ -20,8 +20,8 @@ export function useAuthCapability(capability: keyof AuthCapabilities, token?: st
     queryKey: xmatrixQueryKeys.domain(
       { userId: user?.id ?? "anonymous" }, "auth-capabilities",
     ),
-    queryFn: ({ signal }) => xmatrixApiRequest<Partial<MeResponse>>({
-      url: WEB_PROXY_ROUTES.me, token, signal,
+    queryFn: ({ signal }) => xmatrixHubRead<Partial<MeResponse>>({
+      hubPath: HUB_ROUTES.me, webUrl: WEB_PROXY_ROUTES.me, token: token!, signal,
     }),
     enabled: Boolean(token && user?.id),
     staleTime: 60_000,

@@ -17,13 +17,14 @@ import {
   type PostgresMessageSenderIdentity,
   type PostgresMessageAgentRunIdentity,
   type PostgresMessagePlacement,
+  type SpacePlacement,
   type MessageSearchCandidate,
   XMATRIX_SYSTEM_AUTHOR_ID,
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, isNornAskProgramMessage, mergePagePreservingConflicts, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
-  questionnaireStateOf, commandResultOf, sha256Hex, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
+  questionnaireStateOf, commandResultOf, SettledCache, sha256Hex, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -802,25 +803,53 @@ type PostgresMessageHistoryInput = {
   principal: AuthorityPrincipal;
 };
 
+const CHANNEL_SPACE_HINT_TTL_MS = 5 * 60_000;
+const CHANNEL_SPACE_HINT_MAX_ENTRIES = 2_048;
+type CachedChannelSpacePlacement = {
+  spaceId: string;
+  placement: SpacePlacement;
+};
+const channelSpaceHintsByDatabase = new WeakMap<object, SettledCache<string, CachedChannelSpacePlacement>>();
+
+function channelSpaceHints(db: object): SettledCache<string, CachedChannelSpacePlacement> {
+  let cache = channelSpaceHintsByDatabase.get(db);
+  if (!cache) {
+    cache = new SettledCache(CHANNEL_SPACE_HINT_MAX_ENTRIES);
+    channelSpaceHintsByDatabase.set(db, cache);
+  }
+  return cache;
+}
+
 export async function postgresMessageHistory(
   env: Env,
   input: PostgresMessageHistoryInput,
   dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown>> {
-  // The Channel's route and its Space placement arrive in one directory read;
-  // the page read still takes that placement's fence and checks the reader.
+  // The Channel's route and its Space placement are non-authoritative routing
+  // hints cached per isolate database; the history read itself still takes the
+  // placement fence and checks the reader's membership/grants in PostgreSQL.
   const actor = principal(input.principal);
   const requestId = `message-history:${crypto.randomUUID()}`;
   const channelId = bounded(input.channelId, "channelId");
   const authorityDatabase = dependencies.database ?? database(env);
-  const { spaceId, placement } = await new PostgresSpaceControlRepository(
-    authorityDatabase, configuredShardId(env),
-  ).resolveChannelSpacePlacement({ requestId, channelId });
+  const hints = channelSpaceHints(authorityDatabase);
+  const freshHint = hints.get(channelId);
+  const resolveRoute = async (): Promise<CachedChannelSpacePlacement> => {
+    const resolved = await new PostgresSpaceControlRepository(
+      authorityDatabase, configuredShardId(env),
+    ).resolveChannelSpacePlacement({ requestId, channelId });
+    hints.set(
+      channelId,
+      { spaceId: resolved.spaceId, placement: resolved.placement },
+      Date.now() + CHANNEL_SPACE_HINT_TTL_MS,
+    );
+    return resolved;
+  };
   const repository = new PostgresMessageRepository(
     authorityDatabase, dependencies.requestScoped === true,
   );
-  const result = await repository.history({
-    requestId, spaceId, channelId, principal: actor, resolvedPlacement: placement,
+  const runHistory = (route: CachedChannelSpacePlacement) => repository.history({
+    requestId, spaceId: route.spaceId, channelId, principal: actor, resolvedPlacement: route.placement,
     before: input.before,
     beforeSequence: input.beforeSequence,
     afterSequence: input.afterSequence,
@@ -832,6 +861,23 @@ export async function postgresMessageHistory(
     limit: input.limit,
     authorKind: input.senderKind,
   });
+  let result: Awaited<ReturnType<typeof runHistory>>;
+  if (freshHint) {
+    try {
+      result = await runHistory(freshHint);
+    } catch (error) {
+      // A Channel transfer or placement migration invalidates the cached route;
+      // evict and fall back to an authoritative directory read once.
+      hints.delete(channelId);
+      const status = error && typeof error === "object" && "status" in error
+        ? Number((error as { status?: unknown }).status)
+        : 0;
+      if (status === 403) throw error;
+      result = await runHistory(await resolveRoute());
+    }
+  } else {
+    result = await runHistory(await resolveRoute());
+  }
   const candidates = result.messages.map(postgresProductMessage);
   const forward = input.afterSequence !== undefined || input.afterPosition !== undefined;
   const ordered = forward ? candidates : candidates.slice().reverse();

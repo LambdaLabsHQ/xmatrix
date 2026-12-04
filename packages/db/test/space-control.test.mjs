@@ -464,21 +464,22 @@ test("Space listing fans the global membership page into the routed physical sha
         user_id: "user-1", space_id: "space-1", role: "owner", shard_id: "shard-1",
         placement_epoch: 4, membership_version: 1, route_version: 8,
       }]
-    : query.name === "space_list_shard_v2"
+    : query.name === "space_list_shard_hydrated_v1"
       ? [{
           space_id: "space-1", owner_user_id: "user-1", name: "One",
           metadata_json: {}, created_at: "2026-08-30T00:00:00.000Z",
           updated_at: "2026-08-30T00:00:00.000Z",
-        }]
-    : query.name === "space_members_hydrate_v2"
-      ? [{
+          members_json: [{
             space_id: "space-1", user_id: "user-1", role: "owner", version: 1,
-            email: null, display_name: null,
+            email: null, display_name: null, profile_name: null, profile_handle: null,
+            profile_avatar_url: null, profile_bio: null, profile_time_zone: null, profile_version: null,
             created_at: "2026-08-30T00:00:00.000Z",
-          }]
-        : query.name === "space_join_request_counts_hydrate_v1"
-          ? [{ space_id: "space-1", pending_join_request_count: "2" }]
-        : []);
+          }],
+          agent_creation_policy: null,
+          automation_creation_policy: null,
+          pending_join_request_count: 2,
+        }]
+      : []);
   const result = await new PostgresSpaceControlRepository(db, "shard-0").listSpaces({
     requestId: "space-list", principal: { kind: "user", id: "user-1" }, limit: 20,
   });
@@ -489,13 +490,14 @@ test("Space listing fans the global membership page into the routed physical sha
   assert.equal("managementAgent" in result.spaces[0], false);
   assert.equal(db.calls.some((call) => /space_management_configs/u.test(call.text ?? "")), false);
   const shardContext = db.calls.find((call) => call.context?.operation === "space.list-shard");
+  assert.equal(shardContext.context.statement, "single_read");
   assert.deepEqual(shardContext.context.placement, {
     spaceId: "space-1", shardId: "shard-1", placementEpoch: 4,
   });
-  const counts = db.calls.find((call) => call.name === "space_join_request_counts_hydrate_v1");
-  assert.match(counts.text, /member\.role IN \('owner','admin'\)/u);
-  assert.match(counts.text, /request\.status = 'pending'/u);
-  assert.deepEqual(counts.values, ["user-1", ["space-1"], 1]);
+  const hydrated = db.calls.find((call) => call.name === "space_list_shard_hydrated_v1");
+  assert.match(hydrated.text, /member\.role IN \('owner', 'admin'\)/u);
+  assert.match(hydrated.text, /request\.status = 'pending'/u);
+  assert.deepEqual(hydrated.values, ["user-1", ["space-1"], 1]);
 });
 
 const at = "2026-09-11T00:00:00.000Z";
