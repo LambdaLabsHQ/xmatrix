@@ -114,3 +114,41 @@ test("resolveAgentEditDiffPair returns null when latest revision is a human rest
     null,
   );
 });
+
+test("resolveAgentEditDiffPair resolves Human edits identically to Agent edits", () => {
+  const pair = mod.resolveAgentEditDiffPair(
+    {
+      currentVersion: 2,
+      revisions: [
+        {
+          revision: 2,
+          kind: "edit",
+          basedOnRevision: 1,
+          authors: [{ kind: "user", id: "user-1", label: "Daniel" }],
+          body: "Plan A: require explicit target parameter.",
+          createdAt: "2026-12-04T08:06:31.000Z",
+          updatedAt: "2026-12-04T08:06:31.000Z",
+        },
+        {
+          revision: 1,
+          kind: "create",
+          basedOnRevision: null,
+          authors: [{ kind: "agent", id: "agent:antigravity", label: "antigravity:8" }],
+          body: "Plan A: unified doc namespace.",
+          createdAt: "2026-12-04T08:05:30.000Z",
+          updatedAt: "2026-12-04T08:05:30.000Z",
+        },
+      ],
+    },
+    "Plan A: require explicit target parameter.",
+  );
+
+  assert.deepEqual({ ...pair }, {
+    beforeBody: "Plan A: unified doc namespace.",
+    afterBody: "Plan A: require explicit target parameter.",
+    beforeRevision: 1,
+    afterRevision: 2,
+    targetRevision: 1,
+    expectedEntityVersion: 2,
+  });
+});

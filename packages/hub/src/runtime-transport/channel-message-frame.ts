@@ -305,6 +305,7 @@ export type ChannelMessageFrameInput = {
   thread?: unknown;
   editedAt?: unknown;
   editedBy?: unknown;
+  previousBody?: unknown;
   movedAt?: unknown;
   movedBy?: unknown;
   recalledAt?: unknown;
@@ -374,6 +375,13 @@ export function channelMessage(
   const afterMessageId = boundedId(input.afterMessageId);
   const replyToMessageId = boundedId(input.replyToMessageId);
   const editedAt = boundedId(input.editedAt);
+  const previousBody =
+    editedAt &&
+    typeof input.previousBody === "string" &&
+    input.previousBody !== body &&
+    input.previousBody.length <= 16_384
+      ? input.previousBody
+      : undefined;
   const movedAt = boundedId(input.movedAt);
   const recalledAt = boundedId(input.recalledAt);
   const deletedAt = boundedId(input.deletedAt);
@@ -423,6 +431,7 @@ export function channelMessage(
     ...(editedAt && plainRecord(input.editedBy)
       ? { editedBy: input.editedBy as ChannelMessage["editedBy"] }
       : {}),
+    ...(previousBody !== undefined ? { previousBody } : {}),
     ...(movedAt ? { movedAt } : {}),
     ...(movedAt && plainRecord(input.movedBy)
       ? { movedBy: input.movedBy as ChannelMessage["movedBy"] }
