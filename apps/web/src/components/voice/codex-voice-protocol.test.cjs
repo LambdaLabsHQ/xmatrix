@@ -4,6 +4,7 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
   CODEX_VOICE_CONTEXT_MAX_BYTES,
+  DEFAULT_MAX_CONTEXT_CHUNKS,
   buildCodexVoiceOptions,
   chunkVoiceContextUtf8,
   formatCodexVoiceLabel,
@@ -15,9 +16,9 @@ const {
 const encoder = new TextEncoder();
 
 test("chunks multi-byte CJK and emoji viewport context strictly under 500 UTF-8 bytes", () => {
-  const cjk = "当前页面讨论全双工实时语音连接、共享视口高亮与代理协作。😀".repeat(40);
+  const cjk = "当前页面讨论全双工实时语音连接、共享视口高亮与代理协作。😀".repeat(80);
   const chunks = chunkVoiceContextUtf8(cjk);
-  assert.ok(chunks.length >= 2 && chunks.length <= 4);
+  assert.ok(chunks.length >= 2 && chunks.length <= DEFAULT_MAX_CONTEXT_CHUNKS);
   for (const chunk of chunks) {
     assert.ok(
       encoder.encode(chunk).length <= CODEX_VOICE_CONTEXT_MAX_BYTES,
@@ -25,6 +26,7 @@ test("chunks multi-byte CJK and emoji viewport context strictly under 500 UTF-8 
     );
     assert.ok(chunk.length > 0);
   }
+  assert.equal(chunkVoiceContextUtf8(cjk, CODEX_VOICE_CONTEXT_MAX_BYTES, 4).length, 4);
 });
 
 test("returns empty array for blank context", () => {

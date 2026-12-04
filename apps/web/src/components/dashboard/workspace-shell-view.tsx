@@ -74,6 +74,8 @@ import { channelReferences, MessageReferenceCatalogProvider, type ChannelReferen
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
 import { sameValue } from "../../lib/same-value";
 import { ManageSecretsProvider } from "./secret-request-card";
+import { CodexVoiceProvider } from "@/components/voice/codex-voice-provider";
+import type { VoiceActiveSurface } from "@/components/voice/space-voice-context";
 import { machinesInSpace, spaceChannelIdSet } from "./space-scoped-tool-content";
 import { channelHasWorkInHand } from "./workspace-shell-chrome";
 import { useBrowserBackEntry, useSystemBackHandler } from "./use-system-back";
@@ -736,6 +738,31 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pageTree = usePageTree(currentSpaceId, token ?? "", { live: view === "pages" });
   // The Space's conversations, for what waits on the reader in the Overview.
   const spaceChannels = useMemo(() => channels.filter((channel) => channel.spaceId === currentSpaceId), [channels, currentSpaceId]);
+  const voicePages = useMemo(
+    () => (pageTree.data ?? []).map((p) => ({
+      pageId: p.pageId, parentPageId: p.parentPageId, title: p.title, position: p.position,
+    })),
+    [pageTree.data],
+  );
+  const voiceChannels = useMemo(
+    () => spaceChannels.map((ch) => ({
+      id: ch.id, name: channelTitle(ch), topic: ch.topic ?? null, summary: ch.summary ?? null,
+    })),
+    [spaceChannels],
+  );
+  const voiceActiveSurface = useMemo<VoiceActiveSurface>(() => {
+    if (view === "pages" && selectedPageId && selectedPageId !== NEW_PAGE_ID && selectedPageId !== OVERVIEW_PAGE_ID) {
+      return {
+        kind: "page",
+        id: selectedPageId,
+        title: pageTree.data?.find((p) => p.pageId === selectedPageId)?.title ?? "Page",
+      };
+    }
+    if (selectedChannel) {
+      return { kind: "channel", id: selectedChannel.id, title: channelTitle(selectedChannel) };
+    }
+    return { kind: "space", id: currentSpaceId ?? "", title: currentSpace?.name ?? "Space" };
+  }, [currentSpace?.name, currentSpaceId, pageTree.data, selectedChannel, selectedPageId, view]);
   const searchPages = useMemo(() => {
     if (!token || !currentSpaceId) return undefined;
     return (query: string) => searchWorkspacePages({ token, spaceId: currentSpaceId, query });
@@ -2454,6 +2481,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <MessageReferenceCatalogProvider catalog={messageReferenceCatalog}>
     <MachineLinkProvider links={machineLinks}>
     <ManageSecretsProvider value={manageSecrets}>
+    <CodexVoiceProvider
+      spaceId={currentSpaceId ?? ""}
+      spaceName={currentSpace?.name ?? "Space"}
+      activeSurface={voiceActiveSurface}
+      activeChannelId={selectedChannel?.id ?? null}
+      pages={voicePages}
+      channels={voiceChannels}
+      activeChannelMessages={renderableHistory}
+      onOpenPage={openPage}
+      onOpenChannel={selectSearchChannel}
+    >
       {/* One live root subscription per loaded Space. Renders nothing. */}
       {channelCatalogPaging.roots}
       {children}
@@ -2783,6 +2821,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onConfirm={confirmDesktopUpdate}
       />
     </div>
+    </CodexVoiceProvider>
     </ManageSecretsProvider>
     </MachineLinkProvider>
     </MessageReferenceCatalogProvider>
