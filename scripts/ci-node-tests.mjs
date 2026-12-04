@@ -13,6 +13,7 @@ const pureContractFiles = Object.freeze([
   "scripts/ci-android-toolchain.test.mjs",
   "scripts/ci-areas.test.mjs",
   "scripts/ci-cargo-fetch.test.mjs",
+  "scripts/ci-playwright-port.test.mjs",
   "scripts/cli-release-toolchain.test.mjs",
   "scripts/configure-release-storage.test.mjs",
   "scripts/deploy-config.test.mjs",
@@ -29,6 +30,7 @@ const pureContractFiles = Object.freeze([
   "scripts/ios-app-store.test.mjs",
   "scripts/kache-env.test.mjs",
   "scripts/mcp-edge-policy.test.mjs",
+  "scripts/next-build-cache.test.mjs",
   "scripts/playwright-linux-deps.test.mjs",
   "scripts/playwright-runtime-policy.test.mjs",
   "scripts/postgres-connection-report.test.mjs",
@@ -38,7 +40,9 @@ const pureContractFiles = Object.freeze([
   "scripts/production-deployment-config.test.mjs",
   "scripts/prune-actions-caches.test.mjs",
   "scripts/prune-r2-release-assets.test.mjs",
+  "scripts/r2-release-download.test.mjs",
   "scripts/release-asset-handoff.test.mjs",
+  "scripts/release-commit.test.mjs",
   "scripts/release-dependencies.test.mjs",
   "scripts/release-notes.test.mjs",
   "scripts/release-publication-policy.test.mjs",
@@ -49,9 +53,12 @@ const pureContractFiles = Object.freeze([
   "scripts/sparse-checkout-imports.test.mjs",
   "scripts/stable-web-compatibility.test.mjs",
   "scripts/test-postgres-tools.test.mjs",
+  "scripts/test-telemetry.test.mjs",
   "scripts/turbo-cache.test.mjs",
   "scripts/ui-visual-review-comment.test.mjs",
+  "scripts/web-release-handoff.test.mjs",
   "scripts/workflow-source.test.mjs",
+  "scripts/wrangler-d1-readback.test.mjs",
 ]);
 
 const childProcessFiles = Object.freeze([

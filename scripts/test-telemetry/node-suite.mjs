@@ -439,15 +439,27 @@ export function createNodeSuiteTelemetry({
     // A focused runner test may itself execute under node:test. The child is a
     // new top-level test run and must receive its own NODE_TEST_CONTEXT.
     delete childEnvironment.NODE_TEST_CONTEXT;
-    const args = [
-      orderedRunnerPath,
-      ...[...imports, resourceProbeImport].map((specifier) => `--test-import=${specifier}`),
-      `--test-concurrency=${laneConcurrency}`,
-      `--test-timeout=${timeoutMs}`,
-      `--events-file=${eventsFile}`,
-      "--",
-      ...files,
-    ];
+    const inProcess = options.isolation === "none";
+    const args = inProcess
+      ? [
+          ...imports.map((specifier) => `--import=${specifier}`),
+          orderedRunnerPath,
+          "--test-isolation=none",
+          `--test-concurrency=${laneConcurrency}`,
+          `--test-timeout=${timeoutMs}`,
+          `--events-file=${eventsFile}`,
+          "--",
+          ...files,
+        ]
+      : [
+          orderedRunnerPath,
+          ...[...imports, resourceProbeImport].map((specifier) => `--test-import=${specifier}`),
+          `--test-concurrency=${laneConcurrency}`,
+          `--test-timeout=${timeoutMs}`,
+          `--events-file=${eventsFile}`,
+          "--",
+          ...files,
+        ];
     const spawnOptions = {
       cwd: rootDirectory,
       env: {
