@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: machine completion stays inside the connection-round-trip budget
+
+`machine-control.complete` was the only operation over the 12 round-trip connection budget (24h average 12.04; Connection Budget run 47429520484). Every completion read the account-deletion fence on its own, then read the stored replay and locked the command as two more statements, and an ungranted quota clear repeated a lookup, a lock and up to three writes for each pool. The fence now travels with the daemon lock, the replay and the command lock are one statement, and every pool on a machine is cleared in one statement. A harness completion that folds one item and clears an ungranted pool is held to 12 round trips in CI. Hub only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: buffered in-place agent collaboration declaration edits and field-first completion
 
 Fixes in-place editing of agent collaboration declarations (birthplace summons and inline `collaborators` blocks) committing half-typed parameters mid-edit and failing to rank the intended completion fields:
