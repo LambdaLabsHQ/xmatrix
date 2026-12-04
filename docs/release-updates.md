@@ -10,6 +10,16 @@ Fixes in-place editing of agent collaboration declarations (birthplace summons a
 
 Protocol, Hub, and Web. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: strict tag-only Channel body admission, boundary-isolated marker parser, and Z3 formal proof
+
+Stops unmarked text (provider quota warnings such as `⚠ Individual quota reached…`, local commentary, and misparsed markup) from ever leaking into Channel bodies, and proves the admission and parser boundary invariants formally:
+
+- **Formal Z3 proof (`packages/core-mbt/mbt/marked_channel_admission.mbt`)**: proves via `moon prove --deny-warn` that only explicitly closed, non-empty, non-control `⟦doc <target> …⟧ … ⟦/doc⟧` (or legacy `⟦say …⟧ … ⟦/say⟧`) blocks outside page co-write turns may enter the Channel body; live streaming preview never streams unmarked text, status hints, invalid markers, control cards, or raw `patch:` hunks; every tool/thinking/turn/marker boundary resets code-quoting state and fails closed on unclosed markers; failed patches never fall back to raw diff text; and turn termination never flushes bare text.
+- **Tag-only Channel body enforcement (`runtime_live_output.rs`, `runtime_say_marker.rs`)**: removes `bare_progress` auto-posting so `SayEvent::LocalText` stays strictly local and restores accurate `LiveSyncWatchdog` tracking; resets `SayParser` code-quoting state (`Code::None`) and fails closed on unclosed `Doc`/`Say`/`Status`/`InvalidDoc` at message, tool, and thinking boundaries; auto-closes unclosed `InvalidDoc` with backticks/fences before subsequent valid markers.
+- **Codex delta deduplication (`runtime_codex_app_session.rs`)**: records `itemId` on `item/agentMessage/delta` in `raw_response_streamed_items` so `rawResponseItem/completed` does not re-emit already-streamed commentary items.
+
+CLI and core-mbt only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: scheduled connection-budget alert
 
 The daily connection-time budget check no longer needs an Agent run to execute a script that is almost always within budget. `.github/workflows/connection-budget.yml` runs `scripts/postgres-connection-report.mjs --hours 24` against the primary Hyperdrive origin at 01:07 UTC with a read-only Cloudflare analytics token (`CLOUDFLARE_ANALYTICS_API_TOKEN`; the Hyperdrive id is the `CONNECTION_BUDGET_HYPERDRIVE_ID` secret). The script already exits 1 on an exceeded budget, so the run failing on the default branch is the alert; the Page program listens through `GitHub.ciFailed` and only then asks an Agent to find and fix the cause. Budgets and assertions are unchanged.

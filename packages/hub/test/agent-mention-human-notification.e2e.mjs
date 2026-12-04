@@ -33,10 +33,11 @@ test("a registered Agent's @mention notifies the Human with their attention summ
     assert.equal((await requestJson(worker, TARGET, `/api/space-invites/${encodeURIComponent(invite.token)}/accept`,
       { method: "POST" })).response.status, 200);
     // A Human's handle lives on their auth identity, which mock sign-in never writes.
+    const targetHandle = `mention-target-${randomUUID().slice(0, 8)}`;
     await inWorkerTransaction(worker, tx => tx.query({ text: `INSERT INTO control.auth_users
         (id,name,email,created_at,updated_at,handle,profile_version) VALUES ($1,$2,$3,now(),now(),$4,1)
       ON CONFLICT (id) DO UPDATE SET handle=EXCLUDED.handle`,
-    values: [TARGET.id, "Mention Target", TARGET.email, "mention-target"] }));
+    values: [TARGET.id, "Mention Target", TARGET.email, targetHandle] }));
     const channel = (await requestJson(worker, OWNER, "/api/channels", { method: "POST",
       body: JSON.stringify({ spaceId: space.id, name: "agent-mention", mode: "open" }) })).payload.channel;
 
@@ -51,7 +52,7 @@ test("a registered Agent's @mention notifies the Human with their attention summ
         hostId: `host-${randomUUID()}` } }, OWNER.token);
     const messageId = randomUUID();
     const sent = await requestJson(worker, { token: agent.token }, `/api/channels/${encodeURIComponent(channel.id)}/messages`,
-      { method: "POST", body: JSON.stringify({ body: "Agent asks @mention-target to review", clientMessageId: messageId }) });
+      { method: "POST", body: JSON.stringify({ body: `Agent asks @${targetHandle} to review`, clientMessageId: messageId }) });
     assert.equal(sent.response.status, 200, JSON.stringify(sent.payload));
 
     const deadline = Date.now() + 15_000;

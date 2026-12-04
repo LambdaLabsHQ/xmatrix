@@ -1,7 +1,11 @@
 import {
   collaboratorBirthplaceEditDispatch,
   collaboratorChatControlPolicy,
+  collaboratorFenceStep,
   collaboratorSlotTransition,
+  markdownParseFenceLine,
+  trimHorizontalWhitespaceEnd,
+  trimHorizontalWhitespaceStart,
   type RetiredChatControlKind,
 } from "@xmatrix/core-mbt";
 import {
@@ -421,35 +425,28 @@ function scanCollaboratorFencesWithState(lines: readonly string[]): {
   readonly hasUnclosed: boolean;
 } {
   const spans: CollaboratorFenceSpan[] = [];
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLen = 0;
+  let openKindCode = 0;
+  let openLen = 0;
   let activeStart = -1;
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (fenceChar === null) {
-      const open = /^\s{0,3}(`{3,}|~{3,})\s*(.*?)\s*$/u.exec(line);
-      if (!open) continue;
-      const marker = open[1]!;
-      const info = open[2]!;
-      if (marker[0] === "`" && info.includes("`")) continue;
-      fenceChar = marker[0] as "`" | "~";
-      fenceLen = marker.length;
-      activeStart = COLLABORATOR_FENCE_INFO_RE.test(info) ? i : -1;
-      continue;
+    const parsed = markdownParseFenceLine(lines[i]!);
+    const step = collaboratorFenceStep({
+      openKindCode,
+      openLen,
+      activeStart,
+      lineIndex: i,
+      lineKindCode: parsed.kindCode,
+      lineMarkerLen: parsed.markerLen,
+      lineIsCloseOnly: parsed.isCloseOnly,
+      lineIsCollabInfo: openKindCode === 0 && parsed.kindCode > 0 && COLLABORATOR_FENCE_INFO_RE.test(parsed.info),
+    });
+    if (step.emittedSpan) {
+      spans.push({ startLine: step.spanStart, endLine: step.spanEnd });
     }
-
-    const closePattern = fenceChar === "`"
-      ? new RegExp(`^\\s{0,3}\`{${fenceLen},}\\s*$`, "u")
-      : new RegExp(`^\\s{0,3}~{${fenceLen},}\\s*$`, "u");
-    if (closePattern.test(line)) {
-      if (activeStart !== -1) {
-        spans.push({ startLine: activeStart, endLine: i });
-      }
-      fenceChar = null;
-      fenceLen = 0;
-      activeStart = -1;
-    }
+    openKindCode = step.nextOpenKindCode;
+    openLen = step.nextOpenLen;
+    activeStart = step.nextActiveStart;
   }
 
   return { spans, hasUnclosed: activeStart !== -1 };
@@ -1037,13 +1034,15 @@ export function rewriteBirthplaceSummonExpression(
   if (input.mode.kind === "remove") {
     const before = body.slice(0, target.start);
     const after = body.slice(target.end);
+    const beforeTrimmedEnd = trimHorizontalWhitespaceEnd(before);
+    const afterTrimmedStart = trimHorizontalWhitespaceStart(after);
     let candidate: string;
-    if (/[\t\p{Zs}]$/u.test(before) && /^[\t\p{Zs}]/u.test(after)) {
-      candidate = `${before}${after.replace(/^[\t\p{Zs}]+/u, "")}`;
+    if (beforeTrimmedEnd.length < before.length && afterTrimmedStart.length < after.length) {
+      candidate = `${before}${afterTrimmedStart}`;
     } else if (before.length === 0 || before.endsWith("\n")) {
-      candidate = `${before}${after.replace(/^[\t\p{Zs}]+/u, "")}`;
+      candidate = `${before}${afterTrimmedStart}`;
     } else {
-      candidate = `${before.replace(/[\t\p{Zs}]+$/u, "")}${after}`;
+      candidate = `${beforeTrimmedEnd}${after}`;
     }
     if (!candidate.trim()) {
       const struck = `${body.slice(0, target.start)}\`~~${target.text}~~\`${body.slice(target.end)}`;

@@ -682,3 +682,157 @@ test "live_media_buffer & ime promotion gate: zero media disappearance and safe 
   assert_eq(@core.live_media_can_revoke_local_url(true, true), false)
   assert_eq(@core.live_media_can_revoke_local_url(false, false), true)
 }
+
+///|
+test "marked_channel_admission: tag-only body admission and fail-closed parser boundaries" {
+  // LocalText (0), Status (1), InvalidMarker (2), UnclosedReply (3), EmptyReply (4),
+  // ControlAction (5) are never admitted as Channel body, regardless of bare char count.
+  for event_kind in 0..<6 {
+    assert_eq(
+      @core.marked_channel_body_admitted(event_kind, false, true, true, true, false, 90),
+      false,
+    )
+    assert_eq(
+      @core.marked_channel_body_admitted(event_kind, false, true, true, true, false, 5000),
+      false,
+    )
+  }
+  // Only ClosedBodyReply (6) with closed + valid target + non-empty + non-control + non-page-cowrite.
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, true, false, 0), true)
+  assert_eq(@core.marked_channel_body_admitted(6, true, true, true, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, false, true, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, false, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, false, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, true, true, 0), false)
+
+  // Live preview streams only local non-patch, non-control Doc/Say bodies outside page co-write.
+  assert_eq(@core.marked_live_preview_admitted(0, true, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, false, false), true)
+  assert_eq(@core.marked_live_preview_admitted(2, true, false, false, false), true)
+  assert_eq(@core.marked_live_preview_admitted(1, true, true, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, true, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, false, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, false, true), false)
+  assert_eq(@core.marked_live_preview_admitted(3, true, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(4, true, false, false, false), false)
+
+  // Backticks inside Status (3) never enter code mode; every non-newline boundary resets code to 0.
+  assert_eq(@core.marked_parser_code_after_fence_char(3, 0, true, 1, false, 0, true), 0)
+  assert_eq(@core.marked_parser_code_after_fence_char(3, 0, true, 3, true, 0, true), 0)
+  assert_eq(@core.marked_parser_code_after_fence_char(0, 0, true, 1, false, 0, true), 1)
+  assert_eq(@core.marked_parser_code_after_fence_char(0, 0, true, 3, true, 0, true), 2)
+  for b in 0..<6 {
+    assert_eq(@core.marked_parser_boundary_next_code(0, 1, b), 0)
+    assert_eq(@core.marked_parser_boundary_next_code(0, 2, b), 0)
+    assert_eq(@core.marked_parser_boundary_next_code(1, 2, b), 0)
+  }
+  assert_eq(@core.marked_parser_boundary_next_code(0, 1, 6), 0)
+  assert_eq(@core.marked_parser_boundary_next_code(1, 2, 6), 2)
+
+  // Boundary outcomes: never commit a body; unclosed Doc/Say aborts at tool/thinking/turn boundaries;
+  // InvalidDoc closes on every boundary including UnquotedOpener (4); Status always flushes cursor-only.
+  assert_eq(@core.marked_parser_boundary_outcome(0, 0), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(0, 2), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 0), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 1), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 2), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 3), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 4), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(3, 0), 1)
+  assert_eq(@core.marked_parser_boundary_outcome(3, 4), 1)
+  assert_eq(@core.marked_parser_boundary_outcome(4, 0), 3)
+  assert_eq(@core.marked_parser_boundary_outcome(4, 4), 3)
+  assert_eq(@core.marked_parser_boundary_next_active(1, 0), 0)
+  assert_eq(@core.marked_parser_boundary_next_active(1, 4), 1)
+  assert_eq(@core.marked_parser_boundary_next_active(4, 4), 0)
+
+  // Patch containment and universal turn-end bare-text rejection.
+  assert_eq(@core.marked_patch_body_admitted(true, false, true), false)
+  assert_eq(@core.marked_patch_body_admitted(true, true, true), true)
+  assert_eq(@core.marked_patch_body_admitted(true, true, false), false)
+  for outcome in 0..<4 {
+    assert_eq(@core.marked_turn_end_bare_flush_admitted(outcome, 90, true), false)
+    assert_eq(@core.marked_turn_end_bare_flush_admitted(outcome, 0, false), false)
+  }
+}
+
+///|
+test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and norn card scanners" {
+  // 1) Opening backtick fence with leading spaces and trimmed info string: "  ``` collaborators "
+  let open_codes : FixedArray[Int] = [
+    0x20, 0x20, 0x60, 0x60, 0x60, 0x20, 0x63, 0x6F, 0x6C, 0x20,
+  ]
+  let open_parse = @core.markdown_parse_fence_line(open_codes)
+  assert_eq(open_parse.kind, 1)
+  assert_eq(open_parse.marker_len, 3)
+  assert_eq(open_parse.info_start, 6)
+  assert_eq(open_parse.info_end, 9)
+  assert_eq(open_parse.is_close_only, false)
+
+  // Backtick fence whose info string contains another backtick is rejected.
+  let bad_bt : FixedArray[Int] = [0x60, 0x60, 0x60, 0x61, 0x60]
+  assert_eq(@core.markdown_parse_fence_line(bad_bt).kind, 0)
+
+  // Closing fence line: "````  "
+  let close_codes : FixedArray[Int] = [0x60, 0x60, 0x60, 0x60, 0x20, 0x09]
+  let close_parse = @core.markdown_parse_fence_line(close_codes)
+  assert_eq(close_parse.kind, 1)
+  assert_eq(close_parse.marker_len, 4)
+  assert_eq(close_parse.is_close_only, true)
+
+  // Fence state transitions: open -> ignore shorter/different close -> emit span on valid close.
+  let s1 = @core.collaborator_fence_step(0, 0, -1, 2, 1, 4, false, true)
+  assert_eq(s1.next_open_kind, 1)
+  assert_eq(s1.next_open_len, 4)
+  assert_eq(s1.next_active_start, 2)
+  assert_eq(s1.emitted_span, false)
+
+  let s2 = @core.collaborator_fence_step(1, 4, 2, 3, 1, 3, true, false)
+  assert_eq(s2.next_open_kind, 1)
+  assert_eq(s2.emitted_span, false)
+
+  let s3 = @core.collaborator_fence_step(1, 4, 2, 4, 1, 4, true, false)
+  assert_eq(s3.next_open_kind, 0)
+  assert_eq(s3.emitted_span, true)
+  assert_eq(s3.span_start, 2)
+  assert_eq(s3.span_end, 4)
+
+  // Non-collaborator fence never emits a span when closed.
+  let non_collab = @core.collaborator_fence_step(1, 3, -1, 5, 1, 3, true, false)
+  assert_eq(non_collab.next_open_kind, 0)
+  assert_eq(non_collab.emitted_span, false)
+
+  // 2) Horizontal whitespace bounds preserve newlines, trim tabs and Unicode Zs (0x3000).
+  let hws : FixedArray[Int] = [0x0009, 0x3000, 0x0041, 0x000A, 0x0020]
+  let bounds = @core.trim_horizontal_ws_bounds(hws)
+  assert_eq(bounds.span_start, 2)
+  assert_eq(bounds.span_end, 4)
+
+  // 3) Trailing [推荐] and (Recommended) detection + preceding whitespace trim.
+  let rec_cjk : FixedArray[Int] = [0x0041, 0x0020, 0x0009, 0x005B, 0x63A8, 0x8350, 0x005D]
+  let m1 = @core.norn_strip_trailing_recommended_end(rec_cjk)
+  assert_eq(m1.matched, true)
+  assert_eq(m1.trimmed_end, 1)
+
+  let no_rec : FixedArray[Int] = [0x0009, 0x0009, 0x0078]
+  let m2 = @core.norn_strip_trailing_recommended_end(no_rec)
+  assert_eq(m2.matched, false)
+  assert_eq(m2.trimmed_end, 3)
+
+  // 4) Norn answer token splitting with CJK comma and ideographic comma.
+  let ans : FixedArray[Int] = [0x0020, 0x0041, 0x0020, 0xFF0C, 0x0009, 0x0042, 0x3001, 0x0043]
+  let t1 = @core.norn_split_next_token(ans, 0, true, true)
+  assert_eq(t1.found, true)
+  assert_eq(t1.token_start, 1)
+  assert_eq(t1.token_end, 2)
+  let t2 = @core.norn_split_next_token(ans, t1.next_index, true, true)
+  assert_eq(t2.found, true)
+  assert_eq(t2.token_start, 5)
+  assert_eq(t2.token_end, 6)
+  let t3 = @core.norn_split_next_token(ans, t2.next_index, true, true)
+  assert_eq(t3.found, true)
+  assert_eq(t3.token_start, 7)
+  assert_eq(t3.token_end, 8)
+  let t4 = @core.norn_split_next_token(ans, t3.next_index, true, true)
+  assert_eq(t4.found, false)
+}

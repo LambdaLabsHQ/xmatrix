@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import os from "node:os";
 import path, { join } from "node:path";
 import process from "node:process";
@@ -11,6 +11,7 @@ import { createServer } from "node:net";
 import { resolveTestPostgresTools } from "./test-postgres-tools.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
 import { postgresSuitePlan } from "../packages/db/scripts/package-tests.mjs";
+import { prebundleHubTestWorkers } from "../packages/hub/test/support/prebundle-worker.mjs";
 
 if (process.argv[2] === "--shared-lane") {
   const laneFiles = process.argv.slice(3).map((file) => path.resolve(file));
@@ -104,6 +105,15 @@ const hubPostgresEnv = {
   } : {}),
 };
 let started = false;
+let prebundle = null;
+const canOverlapPrebundle = hubSuiteFiles
+  && process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY
+  && existsSync(join(root, "packages/protocol/dist/index.js"))
+  && existsSync(join(root, "packages/db/dist/index.js"));
+const prebundlePromise = canOverlapPrebundle
+  ? prebundleHubTestWorkers({ hubDir: join(root, "packages/hub") })
+  : null;
 try {
   // Throwaway test cluster: skip crash-recovery fsyncs (non-durable mode) while
   // keeping identical PostgreSQL SQL, MVCC, lock, index and constraint semantics.
@@ -164,13 +174,40 @@ try {
     try {
       const dbSuite = postgresSuitePlan();
       // Run the 119 parallel PostgreSQL files across `dbConcurrency` shared
-      // `isolation: "none"` worker processes instead of spawning 119 cold Node
-      // processes, cutting process-startup overhead while keeping lock-wait
-      // timing assertions free from CPU oversubscription.
-      const dbConcurrency = Math.max(3, os.availableParallelism?.() || 4);
-      const parallelBuckets = Array.from({ length: Math.min(dbConcurrency, dbSuite.parallel.length) }, () => []);
-      dbSuite.parallel.forEach((file, index) => {
+      // `isolation: "none"` worker processes, each with its own template
+      // snapshot so `CREATE DATABASE ... TEMPLATE` runs concurrently across
+      // lanes with zero global advisory-lock serialization.
+      const dbConcurrency = Math.min(
+        dbSuite.parallel.length,
+        Math.min(8, Math.max(6, os.availableParallelism?.() || 4)),
+      );
+      // Place multi-DB and migration-heavy files across distinct lanes first so
+      // no single lane accumulates the heaviest files by alphabetical order.
+      const heavyDbFiles = new Set([
+        "client-postgres.test.mjs",
+        "postgres-fixture-lifecycle.test.mjs",
+        "release-migrations-postgres.test.mjs",
+        "drop-automations-migration-postgres.test.mjs",
+        "migration-index-drift-postgres.test.mjs",
+        "machine-harness-action-postgres.test.mjs",
+        "machine-rehost-postgres.test.mjs",
+        "machine-resource-history-postgres.test.mjs",
+        "machine-harness-inventory-postgres.test.mjs",
+        "account-deletion-postgres.test.mjs",
+      ]);
+      const orderedParallel = [...dbSuite.parallel].sort((left, right) => {
+        const leftHeavy = heavyDbFiles.has(path.basename(left)) ? 0 : 1;
+        const rightHeavy = heavyDbFiles.has(path.basename(right)) ? 0 : 1;
+        return leftHeavy - rightHeavy || left.localeCompare(right);
+      });
+      const parallelBuckets = Array.from({ length: dbConcurrency }, () => []);
+      orderedParallel.forEach((file, index) => {
         parallelBuckets[index % parallelBuckets.length].push(file);
+      });
+      const laneTemplates = parallelBuckets.map((_, index) => {
+        const name = `${cleanTemplate}_${index}`;
+        run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", cleanTemplate, name]);
+        return name;
       });
       const cloneDatabaseUrl = (dbName) => {
         run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", workerTemplate, dbName]);
@@ -198,7 +235,10 @@ try {
         spawnBuffered(
           "node",
           [fileURLToPath(import.meta.url), "--shared-lane", ...bucket],
-          packagePostgresEnv,
+          {
+            ...packagePostgresEnv,
+            XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE: laneTemplates[index],
+          },
         ).then((result) => ({ label: `db parallel lane#${index + 1} (${bucket.length} files)`, result })));
       const suiteResults = await Promise.all([...parallelPromises, ...serialPromises, otherPackagesPromise]);
       for (const { label, result } of suiteResults) {
@@ -217,11 +257,19 @@ try {
       throw new Error(`@xmatrix/db test:postgres exited ${crossClusterResult.status ?? crossClusterResult.signal}`);
     }
   }
-  if (hubSuiteFiles) run("pnpm", ["--dir", "packages/hub", "exec", "node", "test/run-suite.mjs",
-    "--test-concurrency=auto", "--test-timeout=300000"], {
-    ...hubPostgresEnv,
-  }, 30 * 60 * 1000);
+  if (hubSuiteFiles) {
+    if (prebundlePromise) prebundle = await prebundlePromise;
+    run("pnpm", ["--dir", "packages/hub", "exec", "node", "test/run-suite.mjs",
+      "--test-concurrency=auto", "--test-timeout=300000"], {
+      ...hubPostgresEnv,
+      ...prebundle?.env,
+    }, 30 * 60 * 1000);
+  }
 } finally {
+  if (prebundle) prebundle.cleanup();
+  else if (prebundlePromise) {
+    await prebundlePromise.then((built) => built?.cleanup?.(), () => undefined);
+  }
   if (started) run("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
   console.log(`Reproduction database and PostgreSQL log retained at ${directory}; no production data was used.`);
 }
