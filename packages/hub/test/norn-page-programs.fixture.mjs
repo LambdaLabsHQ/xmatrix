@@ -1,4 +1,4 @@
-import { createPgSpawnableScenario, createSpace, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createPgSpawnableScenario, createSpace, startMockUserHubWorker, testUserId } from "./agent-launch-postgres.fixture.mjs";
 import { assert, MOCK_TOKEN, randomUUID } from "./agent-mention-spawn.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 
@@ -39,7 +39,7 @@ export async function pageScene(name, body) {
       }
       throw new Error(`timed out waiting for ${what}`);
     };
-    await body({ worker, scenario, daemon, call, until,
+    await body({ worker, scenario, daemon, call, until, userId: await testUserId(worker),
       pages: `/api/spaces/${encodeURIComponent(space.id)}/pages` });
   } finally {
     daemon?.ws.close();

@@ -26,25 +26,18 @@ async function historyPage(worker, channelId, params) {
   );
 }
 
-async function postMessagesInBatches(worker, channelId, count, makeBody, batchSize = 6) {
+async function postMessages(worker, channelId, count, makeBody) {
   const posted = [];
-  for (let start = 1; start <= count; start += batchSize) {
-    const end = Math.min(count, start + batchSize - 1);
-    const batch = [];
-    for (let index = start; index <= end; index += 1) {
-      batch.push(postChannelMessage(worker, MOCK_TOKEN, channelId, makeBody(index)));
-    }
-    const results = await Promise.all(batch);
-    for (const result of results) posted.push(result.message);
+  for (let index = 1; index <= count; index += 1) {
+    posted.push((await postChannelMessage(worker, MOCK_TOKEN, channelId, makeBody(index))).message);
   }
-  posted.sort((left, right) => left.sequence - right.sequence);
   return posted;
 }
 
 test("one history request serves more than one internal SQL batch", async () => {
   const worker = await sharedHistoryWorker.get();
   const channel = await createClosedChannel(worker, `history-window-${randomUUID()}`);
-  const posted = await postMessagesInBatches(worker, channel.id, 60, (index) => `window ${index}`);
+  const posted = await postMessages(worker, channel.id, 60, (index) => `window ${index}`);
 
   const full = await historyPage(worker, channel.id, { limit: "200" });
   assert.equal(full.hasMore, false, "60 messages fit one 200-row window");
@@ -79,7 +72,7 @@ test("a page of oversized payloads stops at the byte budget, not the row count",
   // the 4 MiB page byte budget near the sixty-eighth row — a 200-row
   // request must truncate early and report hasMore.
   const bigBody = "x".repeat(60 * 1024);
-  const posted = await postMessagesInBatches(worker, channel.id, 72, (index) => `${index}:${bigBody}`);
+  const posted = await postMessages(worker, channel.id, 72, (index) => `${index}:${bigBody}`);
 
   const first = await historyPage(worker, channel.id, { limit: "200" });
   assert.equal(first.hasMore, true, "the byte budget must stop the page early");

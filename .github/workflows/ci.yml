@@ -400,12 +400,11 @@ jobs:
     # request tested reuses the result instead of running the suite again.
     # Waiting for the selector costs seconds and keeps the hosted jobs free
     # for other runs: the account runs at most 20 at once. Hosted runners
-    # split it into a static job and three duration-balanced shards of the
+    # split it into a static job and four duration-balanced shards of the
     # test files; together they run exactly the `hub` partition. With pure
-    # unit test batching, once-per-shard Worker prebundling, formal retry
-    # verification, and file-scoped shared workers, three shards stay under
-    # ~3 min wall time while freeing five hosted runner slots per PR and
-    # release train against the 20-runner account cap.
+    # unit test batching and once-per-shard Worker prebundling, four shards
+    # match the previous eight-shard wall time while freeing four hosted
+    # runner slots per PR and release train against the 20-runner account cap.
     # A persistent runner's file pool widens with the host's headroom
     # (packages/hub/test/hub-test-pool.mjs).
     needs: changes
@@ -414,7 +413,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-static","shard":""},{"name":"hub (1/3)","partition":"hub-files","shard":"1/3"},{"name":"hub (2/3)","partition":"hub-files","shard":"2/3"},{"name":"hub (3/3)","partition":"hub-files","shard":"3/3"}]' || '[{"name":"hub","partition":"hub","shard":""}]') }}
+        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-static","shard":""},{"name":"hub (1/4)","partition":"hub-files","shard":"1/4"},{"name":"hub (2/4)","partition":"hub-files","shard":"2/4"},{"name":"hub (3/4)","partition":"hub-files","shard":"3/4"},{"name":"hub (4/4)","partition":"hub-files","shard":"4/4"}]' || '[{"name":"hub","partition":"hub","shard":""}]') }}
     runs-on: *linux_runner
     permissions:
       contents: read
