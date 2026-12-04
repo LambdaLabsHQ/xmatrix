@@ -20,6 +20,7 @@ import {
   PAGE_REFERENCE_CHIP_ICON_CLASS,
   PAGE_REFERENCE_CHIP_LABEL_CLASS,
   PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS,
+  splitChipLead,
 } from "@/components/dashboard/page-reference-chip";
 
 /**
@@ -120,12 +121,31 @@ function referenceChip(span: PageSideReference, label: string, targets: PageRefe
   if (span.kind === "page") chip.dataset.pageId = span.pageId;
   else chip.dataset.channelId = span.channelId;
   chip.setAttribute("aria-label", available ? `Open ${span.kind} ${label}` : label);
-  chip.innerHTML = `<span class="${PAGE_REFERENCE_CHIP_ICON_CLASS}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" `
+  const iconHtml = `<span class="${PAGE_REFERENCE_CHIP_ICON_CLASS}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" `
     + `stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[span.kind]}</svg></span>`;
-  const text = document.createElement("span");
-  text.className = PAGE_REFERENCE_CHIP_LABEL_CLASS;
-  text.textContent = label;
-  chip.append(text);
+  const lead = splitChipLead(label);
+  if (lead) {
+    const head = document.createElement("span");
+    head.className = "whitespace-nowrap";
+    head.innerHTML = iconHtml;
+    const headText = document.createElement("span");
+    headText.className = PAGE_REFERENCE_CHIP_LABEL_CLASS;
+    headText.textContent = lead[0];
+    head.append(headText);
+    chip.append(head);
+    if (lead[1]) {
+      const rest = document.createElement("span");
+      rest.className = PAGE_REFERENCE_CHIP_LABEL_CLASS;
+      rest.textContent = lead[1];
+      chip.append(rest);
+    }
+  } else {
+    chip.innerHTML = iconHtml;
+    const text = document.createElement("span");
+    text.className = PAGE_REFERENCE_CHIP_LABEL_CLASS;
+    text.textContent = label;
+    chip.append(text);
+  }
   if (!available) return chip;
   // The click opens the target and leaves the editor's selection where it was.
   chip.addEventListener("mousedown", (event) => event.preventDefault());

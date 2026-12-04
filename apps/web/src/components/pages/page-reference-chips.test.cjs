@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { pluginState } = require("./page-plugin-state.cjs");
 const { pageMentions, referenceChips } = require("./page-reference-chips.ts");
+const { splitChipLead } = require("../dashboard/page-reference-chip.tsx");
 
 const CHANNEL = "019a0b4c-1d2e-7f30-8a41-b5c6d7e8f901";
 
@@ -43,4 +44,11 @@ test("an @ that called an Agent is drawn with its call, and only that @", () => 
   assert.equal(keys.length, 2);
   assert.equal(keys[0], "summon:one");
   assert.match(keys[1], /^mention:@claude:claude:/);
+});
+
+test("splitChipLead glues the inline chip icon to a short leading token without blocking multi-line wrap", () => {
+  assert.deepEqual(splitChipLead("Lambda Labs › 推进与决策 · r290"), ["Lambda", " Labs › 推进与决策 · r290"]);
+  assert.deepEqual(splitChipLead("手册 › 定时巡检 · r83"), ["手册", " › 定时巡检 · r83"]);
+  assert.deepEqual(splitChipLead("实时文档哲学与渐进规约"), ["实时", "文档哲学与渐进规约"]);
+  assert.equal(splitChipLead(""), null);
 });
