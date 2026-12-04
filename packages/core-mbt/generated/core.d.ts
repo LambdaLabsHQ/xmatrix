@@ -115,6 +115,29 @@ export function cache_evict_count(current_size: MoonBit.Int,
 export function cache_entry_alive(expires_at_ms: MoonBit.Int64,
                                   now_ms: MoonBit.Int64): MoonBit.Bool;
 
+export function warmup_dispatch_count(eligible_count: MoonBit.Int,
+                                      in_flight: MoonBit.Int,
+                                      max_concurrency: MoonBit.Int,
+                                      max_channels: MoonBit.Int): MoonBit.Int;
+
+export function page_cache_admitted(owner_match: MoonBit.Bool,
+                                    space_match: MoonBit.Bool,
+                                    page_match: MoonBit.Bool,
+                                    has_known_server_rev: MoonBit.Bool,
+                                    cached_rev: MoonBit.Int,
+                                    server_rev: MoonBit.Int): MoonBit.Bool;
+
+export function space_catalog_cache_admitted(owner_match: MoonBit.Bool,
+                                             space_match: MoonBit.Bool,
+                                             channel_count: MoonBit.Int): MoonBit.Bool;
+
+export function decide_channel_switch_read(force_refresh: MoonBit.Bool,
+                                           has_manifest_gap: MoonBit.Bool,
+                                           focus_answered: MoonBit.Bool,
+                                           has_preload: MoonBit.Bool,
+                                           has_painted_window: MoonBit.Bool,
+                                           socket_will_serve: MoonBit.Bool): MoonBit.Int;
+
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
                                     version_cmp_valid: MoonBit.Bool,

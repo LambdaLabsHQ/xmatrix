@@ -406,6 +406,30 @@ test "problem_surface: primary_kind, code-shape guard, and non-leakage" {
 }
 
 ///|
+test "cache_switch_algebra: zero-delay uncached switch and fail-closed page/space caches" {
+  // Uncached channel click NEVER waits in socket grace even when WS is live.
+  assert_eq(@core.decide_channel_switch_read(false, false, false, false, false, true), 1)
+  // Painted channel with live socket waits for WS grace instead of duplicating HTTP.
+  assert_eq(@core.decide_channel_switch_read(false, false, false, false, true, true), 2)
+  // Already-answered focus skips HTTP.
+  assert_eq(@core.decide_channel_switch_read(false, false, true, false, true, true), 0)
+  // Force refresh or manifest gap always starts HTTP immediately.
+  assert_eq(@core.decide_channel_switch_read(true, false, true, false, true, true), 1)
+  assert_eq(@core.decide_channel_switch_read(false, true, true, false, true, true), 1)
+  // Fail-closed space catalog and page cache admission.
+  assert_eq(@core.space_catalog_cache_admitted(true, true, 3), true)
+  assert_eq(@core.space_catalog_cache_admitted(false, true, 3), false)
+  assert_eq(@core.space_catalog_cache_admitted(true, true, 0), false)
+  assert_eq(@core.page_cache_admitted(true, true, true, true, 5, 5), true)
+  assert_eq(@core.page_cache_admitted(true, true, true, true, 4, 5), false)
+  assert_eq(@core.page_cache_admitted(true, false, true, false, 5, 0), false)
+  // Bounded warmup concurrency.
+  assert_eq(@core.warmup_dispatch_count(10, 1, 3, 16), 2)
+  assert_eq(@core.warmup_dispatch_count(10, 3, 3, 16), 0)
+  assert_eq(@core.warmup_dispatch_count(1, 0, 3, 16), 1)
+}
+
+///|
 test "live_insert & history_window: seamless first-block promotion and genesis has_older invariants" {
   // New conversation cancel activates an already-created channel rather than dropping it.
   assert_eq(@core.live_insert_new_conversation_cancel_action(false), 0)
