@@ -30,6 +30,8 @@ test("the person a program asks answers on its card, and the card says what they
   await expect(asked).toHaveAttribute("data-ask-card", "open");
   await expect(asked).toContainText("A program asks · Release 4.2");
   await expect(asked).toContainText("Without an answer by then it counts as no reply.");
+  await expect(asked).toHaveCSS("box-shadow", "none");
+  await expect(asked).toHaveCSS("border-left-width", "0px");
   await page.screenshot({ path: test.info().outputPath("norn-request-open.png") });
   await asked.getByRole("button", { name: "Yes" }).click();
   await expect(asked).toContainText("You answered: Yes");

@@ -13,10 +13,9 @@ export type AskCardVisualState = "open" | "evaluating" | "settled";
  * another participant to resolve (a decision, choice, multi-select, secret,
  * or read grant).
  *
- * Visually distinct from a chat bubble: it sits directly on the document paper
- * with a crisp left state rail (brass while waiting on a person, the active
- * Agent's solid cursor color while an AI evaluates it, and a calm neutral
- * hairline once crystallized into its final normal form).
+ * Pure paper slip laid directly on the document ground — one flat rounded tint
+ * with no border, no shadow, and no left highlight arc. State is carried by the
+ * paper tint, kicker ink, and (while an AI evaluates it) its live cursor pill.
  */
 export function AskCard({
   who,
@@ -45,7 +44,7 @@ export function AskCard({
   open: boolean;
   /** Optional refined tri-state (`open` | `evaluating` | `settled`). Defaults from `open`. */
   visualState?: AskCardVisualState;
-  /** Optional solid cursor color applied to the left rail while an AI evaluates the card. */
+  /** Optional solid cursor color applied to the kicker ink while an AI evaluates the card. */
   accentColor?: string;
   /** Optional live AI cursor pill rendered on the card's header strip. */
   liveStatus?: ReactNode;
@@ -60,17 +59,14 @@ export function AskCard({
   children?: ReactNode;
 }) {
   const cardState: AskCardVisualState = visualState ?? (open ? "open" : "settled");
-  const railStyle: CSSProperties | undefined = accentColor || cardState === "evaluating"
-    ? ({
-        ...(accentColor ? { "--app-ask-rail": accentColor } : {}),
-        ...(cardState === "evaluating" ? { "--app-ask-ink": accentColor ?? "var(--m-ink-attention, var(--accent))" } : {}),
-      } as CSSProperties)
+  const accentStyle: CSSProperties | undefined = cardState === "evaluating"
+    ? ({ "--app-ask-ink": accentColor ?? "var(--m-ink-attention, var(--accent))" } as CSSProperties)
     : undefined;
   return (
     <section
       className="app-paper-card app-ask-card mt-1.5 w-full min-w-0 max-w-2xl"
       data-ask-card={cardState}
-      style={railStyle}
+      style={accentStyle}
     >
       <div className="flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">

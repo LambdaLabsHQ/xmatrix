@@ -71,8 +71,8 @@ export function UnifiedDiffView({ text, className }: { text: string; className?:
             key={index}
             className={cn(
               "whitespace-pre-wrap pl-2.5 pr-2 [overflow-wrap:anywhere]",
-              kind === "added" && "app-diff-line-added [--app-diff-line-ink:var(--m-ink-settled,var(--muted-foreground))] bg-[var(--m-notice-bg,oklch(0_0_0/0.05))] shadow-[inset_var(--m-notice-rail,3px)_0_0_var(--app-diff-line-ink,transparent)] text-foreground",
-              kind === "removed" && "app-diff-line-removed [--app-diff-line-ink:var(--m-ink-alert,var(--destructive))] bg-[var(--m-notice-bg,oklch(0_0_0/0.05))] shadow-[inset_var(--m-notice-rail,3px)_0_0_var(--app-diff-line-ink,transparent)] text-foreground",
+              kind === "added" && "app-diff-line-added [--app-diff-line-ink:var(--m-ink-settled,var(--muted-foreground))] bg-[var(--m-notice-bg,oklch(0_0_0/0.045))] shadow-[inset_3px_0_0_var(--app-diff-line-ink,transparent)] text-foreground",
+              kind === "removed" && "app-diff-line-removed [--app-diff-line-ink:var(--m-ink-alert,var(--destructive))] bg-[var(--m-notice-bg,oklch(0_0_0/0.045))] shadow-[inset_3px_0_0_var(--app-diff-line-ink,transparent)] text-foreground",
               kind === "hunk" && "text-muted-foreground/70",
               kind === "context" && "text-muted-foreground"
             )}

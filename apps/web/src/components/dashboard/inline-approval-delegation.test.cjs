@@ -366,7 +366,8 @@ test("NornRequestCard renders Agent-held evaluating state with live AI cursor an
     liveCursors: [{ actorKind: "agent", actorId: "ch-1:2", color: "#2563eb", label: "claude:2", verbText: "正在对照代码", live: true }],
   }));
   assert.match(evaluatingHtml, /data-ask-card="evaluating"/u);
-  assert.match(evaluatingHtml, /--app-ask-rail:#2563eb/u);
+  assert.match(evaluatingHtml, /--app-ask-ink:#2563eb/u);
+  assert.doesNotMatch(evaluatingHtml, /--app-ask-rail/u);
   assert.match(evaluatingHtml, /data-testid="norn-card-live-cursors"/u);
   assert.match(evaluatingHtml, /正在对照代码/u);
   assert.match(evaluatingHtml, /data-testid="norn-agent-evaluating-options"/u);
