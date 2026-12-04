@@ -6,6 +6,8 @@ name: Connection Budget
 # run failing on the default branch is the alert: the Norn program on the
 # "百万用户架构" Page listens for it through GitHub.ciFailed and only then asks
 # an Agent to find and fix the cause. A run within budget costs no Agent.
+# Account, primary Hyperdrive id and the read-only analytics token are
+# secrets: deployment identifiers stay out of tracked files (deny-scan).
 on:
   schedule:
     - cron: "7 1 * * *"
@@ -28,6 +30,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
       - name: Report connection time against the budgets
         env:
-          CLOUDFLARE_ACCOUNT_ID: 62f1e0f519808138b6af98701de57753
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_API_TOKEN }}
-        run: node scripts/postgres-connection-report.mjs --hours 24 --config 9fd0e345934740ac85ef0c7a6ec71b8b
+          HYPERDRIVE_ID: ${{ secrets.CONNECTION_BUDGET_HYPERDRIVE_ID }}
+        run: node scripts/postgres-connection-report.mjs --hours 24 --config "$HYPERDRIVE_ID"
