@@ -1,6 +1,5 @@
 # Release Updates
 
-<<<<<<< HEAD
 ## Unreleased: proactive older-history prefetch, scrollbar-drag pagination, and top cue for Channels
 
 Prevents old Channels from feeling truncated or hitting a hard wall when scrolling upward, and makes unloaded earlier history visibly clear in the UI:
@@ -10,7 +9,7 @@ Prevents old Channels from feeling truncated or hitting a hard wall when scrolli
 - **Visible top earlier-messages cue (`workspace-message-timeline.tsx`)**: replaces the blank `older-history-loader` spacer with a quiet document-native top indicator showing `"Loading earlier messages…"` while fetching and a clickable `"↑ Earlier messages"` button whenever earlier history exists above.
 
 Web only. Recovery is a CI-validated beta reverting this change.
-=======
+
 ## Unreleased: Space-level persistent Codex Voice companion with full context, live diffs, and Space-wide reading/navigation
 
 Upgrades Codex Voice from a viewport-only per-view widget into a persistent Space-level voice companion that stays connected across Channels and Pages:
@@ -20,7 +19,6 @@ Upgrades Codex Voice from a viewport-only per-view widget into a persistent Spac
 - **Space-wide read, navigation, and confirmed channel collaboration (`space-voice-directives.ts`, `codex-voice-dock.tsx`, `viewport-bridge.ts`, `codex-voice-client.ts`)**: adds `[[read_page:...]]`, `[[open_page:...]]`, `[[read_channel:...]]`, `[[open_channel:...]]`, and `[[list_space]]` directives (plus natural-language delegation parsing) strictly under the caller's Space access, and stages model-emitted `[[send:...]]` messages in the Voice dock for explicit user click confirmation before posting (with `launch: true` once confirmed) so untrusted Channel/Page text cannot auto-post or launch Agents.
 
 Protocol, Hub, and Web. Recovery is a CI-validated beta reverting this change.
->>>>>>> origin/main
 
 ## Unreleased: smooth upward scrolling and older-history pagination in document Channels
 
