@@ -1,3 +1,7 @@
+import {
+  spaceAgentRunChannelCreateAllowed,
+  spaceAgentRunChannelMoveAllowed,
+} from "@xmatrix/core-mbt";
 import { registerChannelMetadataRoutes } from "./index-routes-channel-metadata.js";
 import { ControlError, PostgresAgentChannelAccessRepository } from "@xmatrix/db";
 import { acceptSpaceInvite, changeMembership, configureChannel, createChannel, getChannel, getSpaceInvite, listSpaces, readVisibleLiveAgentPresence } from "./spaces";
@@ -363,7 +367,7 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     let spaceId = typeof body.spaceId === "string" ? body.spaceId.trim() : "";
     if (run) {
       // A Run belongs to one Space; it never creates elsewhere.
-      if (spaceId && spaceId !== run.spaceId) {
+      if (!spaceAgentRunChannelCreateAllowed({ requestedSpaceId: spaceId, runSpaceId: run.spaceId })) {
         return c.json({ error: "An Agent Run creates Channels only in its own Space", code: "agent_run_space_mismatch" }, 403);
       }
       spaceId = run.spaceId;
@@ -459,7 +463,10 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     if (run) {
       // Cross-Space moves go through transfer proposals, which a Run may file
       // but only a human acknowledges.
-      if (Object.prototype.hasOwnProperty.call(patch, "spaceId")) {
+      if (!spaceAgentRunChannelMoveAllowed({
+        isAgentRun: true,
+        hasSpacePatch: Object.prototype.hasOwnProperty.call(patch, "spaceId"),
+      })) {
         return c.json({ error: "An Agent Run moves Channels between Spaces by transfer proposal", code: "agent_run_space_mismatch" }, 403);
       }
       const denied = await agentRunDelegationDenied(c.env, run, [channelId]);

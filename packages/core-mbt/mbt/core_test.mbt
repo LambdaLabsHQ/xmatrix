@@ -473,3 +473,22 @@ test "agent_turn_retry: schedule delays, retry caps, and terminal transitions" {
   assert_eq(@core.turn_retry_terminal_action_state(0, false, 0), 0)
   assert_eq(@core.turn_retry_terminal_action_state(4, true, 0), 4)
 }
+
+///|
+test "space_policy: governance role preservation and Agent Run Space boundaries" {
+  // Existing members keep their role regardless of open_participation or GitHub link.
+  assert_eq(@core.space_governance_participation_decision(4, false, false), 0)
+  assert_eq(@core.space_governance_participation_decision(2, true, false), 0)
+  // Outsiders require open_participation first, then linked GitHub.
+  assert_eq(@core.space_governance_participation_decision(0, false, true), 2)
+  assert_eq(@core.space_governance_participation_decision(0, true, false), 3)
+  assert_eq(@core.space_governance_participation_decision(0, true, true), 1)
+
+  // Agent Runs only create Channels in their own Space and never move Channels across Spaces.
+  assert_eq(@core.space_agent_run_channel_create_allowed(false, false), true)
+  assert_eq(@core.space_agent_run_channel_create_allowed(true, true), true)
+  assert_eq(@core.space_agent_run_channel_create_allowed(true, false), false)
+  assert_eq(@core.space_agent_run_channel_move_allowed(true, true), false)
+  assert_eq(@core.space_agent_run_channel_move_allowed(true, false), true)
+  assert_eq(@core.space_agent_run_channel_move_allowed(false, true), true)
+}
