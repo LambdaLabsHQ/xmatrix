@@ -83,7 +83,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { errorFromResponse, xmatrixApiRequest, requireResponseOk, xmatrixRawResponse, unexpectedResponse, requireJson } from "@/lib/query/api-client";
-import { hubReadResponse } from "@/lib/query/hub-read";
+import { hubReadResponse, xmatrixHubRead } from "@/lib/query/hub-read";
 
 import { recordOnboardingStep } from "@/lib/onboarding-funnel";
 import { ChannelPresenceConflict, decodeChannelSnapshot, emptyChannelPresence, HUB_ROUTES, presenceInstanceId, reduceChannelPresence, WEB_PROXY_ROUTES, type AgentInstancePresence, type ChannelPresence, type LiveChannel, type SerializedChannel } from "@xmatrix/protocol";
@@ -359,8 +359,10 @@ export async function fetchEvents(
   signal?: AbortSignal,
 ): Promise<ObservabilityEvent[]> {
   const params = new URLSearchParams({ limit: String(limit) });
-  const data = await xmatrixApiRequest<{ events?: ObservabilityEvent[] }>({
-    url: `${WEB_PROXY_ROUTES.observable_events}?${params.toString()}`,
+  const query = `?${params.toString()}`;
+  const data = await xmatrixHubRead<{ events?: ObservabilityEvent[] }>({
+    hubPath: `${HUB_ROUTES.observable_events}${query}`,
+    webUrl: `${WEB_PROXY_ROUTES.observable_events}${query}`,
     token,
     signal,
   });
@@ -387,8 +389,9 @@ export async function fetchMachineDaemons(
   token: string,
   signal?: AbortSignal,
 ): Promise<SerializedMachineDaemon[]> {
-  const data = await xmatrixApiRequest<{ daemons?: SerializedMachineDaemon[] }>({
-    url: WEB_PROXY_ROUTES.machine_daemons,
+  const data = await xmatrixHubRead<{ daemons?: SerializedMachineDaemon[] }>({
+    hubPath: HUB_ROUTES.machine_daemons,
+    webUrl: WEB_PROXY_ROUTES.machine_daemons,
     token,
     signal,
   });
@@ -420,8 +423,11 @@ export async function removeMachine(token: string, machineId: string): Promise<v
 }
 
 export async function fetchSpaces(token: string, signal?: AbortSignal): Promise<SerializedSpace[]> {
-  const data = await xmatrixApiRequest<{ spaces?: SerializedSpace[] }>({
-    url: WEB_PROXY_ROUTES.spaces, token, signal,
+  const data = await xmatrixHubRead<{ spaces?: SerializedSpace[] }>({
+    hubPath: HUB_ROUTES.spaces,
+    webUrl: WEB_PROXY_ROUTES.spaces,
+    token,
+    signal,
   });
   return sortSpaces(data.spaces || []);
 }
@@ -450,8 +456,11 @@ export async function fetchProjects(
   token: string,
   signal?: AbortSignal,
 ): Promise<SerializedWorkspace[]> {
-  const data = await xmatrixApiRequest<{ workspaces?: SerializedWorkspace[] }>({
-    url: WEB_PROXY_ROUTES.workspaces, token, signal,
+  const data = await xmatrixHubRead<{ workspaces?: SerializedWorkspace[] }>({
+    hubPath: HUB_ROUTES.workspaces,
+    webUrl: WEB_PROXY_ROUTES.workspaces,
+    token,
+    signal,
   });
   return sortProjects(data.workspaces || []);
 }
@@ -1216,8 +1225,10 @@ export { channelReadCountsStorageKey } from "./workspace-shell-search-model";
 
 export async function fetchWorkingSpace(token: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    const data = await xmatrixApiRequest<{ value?: unknown; found?: boolean }>({
-      url: `${WEB_PROXY_ROUTES.shared_memory}?key=${encodeURIComponent(WORKING_SPACE_KV_KEY)}`,
+    const query = `?key=${encodeURIComponent(WORKING_SPACE_KV_KEY)}`;
+    const data = await xmatrixHubRead<{ value?: unknown; found?: boolean }>({
+      hubPath: `${HUB_ROUTES.shared_memory}${query}`,
+      webUrl: `${WEB_PROXY_ROUTES.shared_memory}${query}`,
       token,
       signal,
     });
