@@ -21,6 +21,21 @@ export function activity_work_diff_admits(step_diff_len: MoonBit.Int,
 
 export function activity_is_agent_context(provenance_code: MoonBit.Int): MoonBit.Bool;
 
+export function turn_retry_terminal_action_state(prev_state: MoonBit.Int,
+                                                 same_operation: MoonBit.Bool,
+                                                 action_code: MoonBit.Int): MoonBit.Int;
+
+export function turn_retry_next_attempt(next_state: MoonBit.Int,
+                                        used: MoonBit.Int): MoonBit.Int;
+
+export function turn_retry_failure_state(is_capacity: MoonBit.Bool,
+                                         safe_to_continue: MoonBit.Bool,
+                                         used: MoonBit.Int): MoonBit.Int;
+
+export function turn_retry_is_active(state: MoonBit.Int): MoonBit.Bool;
+
+export function turn_retry_delay_ms(used: MoonBit.Int): MoonBit.Int64;
+
 export function attention_is_presence_alive(is_user: MoonBit.Bool,
                                             now: MoonBit.Int64,
                                             since: MoonBit.Int64,
