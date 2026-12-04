@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { positiveIntegerFlag as sharedPositiveIntegerFlag } from "../../../scripts/test-telemetry/cli-flags.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -209,25 +209,53 @@ function runBatchProcessCleanup(batchEnvironment) {
   });
 }
 
-// Strictly pure unit test files (no Workerd/Miniflare/Postgres/subprocesses/
-// servers/global mutation) share one tsx worker process per batch via
-// `isolation: "none"`, eliminating ~280 redundant Node+tsx+bash cold starts
-// while preserving strict process isolation for every runtime/e2e/stateful file.
-const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']pg["']|from\s+["']node:child_process["']|from\s+["']node:http["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|startPgHubWorker|startHubWorker|createServer|postgres-test|test-postgres|withPostgres|createPostgresTest|openTestDatabase|db-harness|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|fixture\.mjs|\/support\//u;
+// Runtime/process-heavy files that may spawn Workerd, Postgres, HTTP servers,
+// or child processes keep dedicated one-file-per-task isolation plus orphan
+// cleanup. We follow relative test helper imports transitively (memoized) so
+// pure in-memory helpers under `test/support/` never force hundreds of unit
+// files into cold one-per-process bash cleanup loops.
+const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']pg["']|from\s+["']node:child_process["']|from\s+["']node:http["']|from\s+["']node:https["']|from\s+["']node:net["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|startPgHubWorker|startHubWorker|createServer|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|isolatedPostgres|spaceSecretFixture|withProgram/u;
 
-const HUB_PURE_BATCH_UNSAFE_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|unstable_|from\s+["']pg["']|from\s+["']node:child_process["']|from\s+["']node:http["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|startPgHubWorker|startHubWorker|createServer|postgres-test|test-postgres|withPostgres|createPostgresTest|openTestDatabase|db-harness|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|fixture\.mjs|\/support\/|WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval/u;
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval|sqlite|DatabaseSync|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+
+const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
+const hubTestSafetyCache = new Map();
+
+function scanHubTestSafety(absolutePath, visiting = new Set()) {
+  if (hubTestSafetyCache.has(absolutePath)) return hubTestSafetyCache.get(absolutePath);
+  if (visiting.has(absolutePath)) return { heavy: false, pureUnsafe: false };
+  visiting.add(absolutePath);
+  let source;
+  try {
+    source = readFileSync(absolutePath, "utf8");
+  } catch {
+    return { heavy: true, pureUnsafe: true };
+  }
+  let heavy = HUB_RUNTIME_HEAVY_PATTERN.test(source);
+  let pureUnsafe = heavy || HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
+  for (const match of source.matchAll(HUB_TEST_IMPORT_PATTERN)) {
+    const resolved = path.resolve(path.dirname(absolutePath), match[1]);
+    if (!resolved.includes(`${path.sep}test${path.sep}`)) continue;
+    try {
+      if (!statSync(resolved).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const imported = scanHubTestSafety(resolved, visiting);
+    if (imported.heavy) heavy = true;
+    if (imported.pureUnsafe) pureUnsafe = true;
+  }
+  const result = { heavy, pureUnsafe };
+  hubTestSafetyCache.set(absolutePath, result);
+  return result;
+}
 
 function classifyHubTestFile(relativeFile) {
   if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";
   if (!relativeFile.endsWith(".test.mjs")) return "runtime-isolated";
-  try {
-    const source = readFileSync(path.join(hubDir, relativeFile), "utf8");
-    if (!HUB_PURE_BATCH_UNSAFE_PATTERN.test(source)) return "pure";
-    if (!HUB_RUNTIME_HEAVY_PATTERN.test(source)) return "process-batch";
-    return "runtime-isolated";
-  } catch {
-    return "runtime-isolated";
-  }
+  const safety = scanHubTestSafety(path.join(hubDir, relativeFile));
+  if (safety.heavy) return "runtime-isolated";
+  return safety.pureUnsafe ? "process-batch" : "pure";
 }
 
 function packBatchesByWeight(files, batchCount, fileWeight) {
@@ -263,7 +291,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(Math.min(pure.length, Math.max(2, workerFloor)), Math.ceil(pure.length / 12));
+    const batchCount = Math.max(Math.min(pure.length, Math.max(2, workerFloor)), Math.ceil(pure.length / 16));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 1_500));
     bins.forEach((bin, index) => {
       pureBatches.push({
@@ -276,7 +304,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const processBatches = [];
   if (processBatched.length > 0) {
-    const batchCount = Math.max(Math.min(processBatched.length, Math.max(2, workerFloor)), Math.ceil(processBatched.length / 5));
+    const batchCount = Math.max(Math.min(processBatched.length, Math.max(2, workerFloor)), Math.ceil(processBatched.length / 8));
     const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 2_000));
     bins.forEach((bin, index) => {
       processBatches.push({

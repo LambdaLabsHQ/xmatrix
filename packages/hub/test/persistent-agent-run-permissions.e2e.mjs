@@ -1,7 +1,7 @@
 import { uploadAdmittedTestBlob, bindFreshTestMessageAttachment, prepareAttachmentAgentRun, admitTestAttachment } from "./support/message-attachment-upload.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 
 import {
   createFileScopedHubWorker,
@@ -36,6 +36,7 @@ function intentBody(channelId, contentHash = "a".repeat(64), encodedSize = 12, v
   };
 }
 
+describe("persistent agent run permissions", { concurrency: 2 }, () => {
 test("a registered Run uploads into any Channel it may write to, and only there", async () => {
   const worker = await sharedWorker.get();
   {
@@ -269,4 +270,5 @@ test("an Agent Run reads open Channels across its Space and writes where it and 
     );
     assert.equal(otherHistoryResponse.status, 403, await otherHistoryResponse.text());
   }
+});
 });

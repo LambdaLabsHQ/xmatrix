@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import {
   assert,
   connectAgent,
@@ -39,6 +40,7 @@ function registrationPresence(channel, key) {
   return { instances: members.flatMap(member => member.instances ?? []), usage: members[0]?.usage };
 }
 
+describe("agent mention daemon lifecycle", { concurrency: 3 }, () => {
 test("a recoverable spawn failure keeps the Run live so reconnect can mint a token", async () => {
   const worker = await sharedLifecycleWorker.get();
   let firstDaemon;
@@ -554,4 +556,5 @@ test("a historical instance reborn mention reuses its durable session key after 
     if (human) human.ws.close();
     if (daemon) daemon.ws.close();
   }
+});
 });
