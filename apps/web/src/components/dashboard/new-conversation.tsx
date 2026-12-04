@@ -18,11 +18,11 @@ import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { Face } from "./face";
 import { sentPictures } from "./inline-attachments";
 import {
-  LiveBlockEditor,
+  LazyLiveBlockEditor as LiveBlockEditor,
   type LiveBlockCommitMeta,
   type LiveBlockCompletionContext,
   type LiveBlockPromotionHandoff,
-} from "./live-block-editor";
+} from "./lazy-live-block-editor";
 import type { MentionLocalContext } from "./mention-complete";
 import {
   CHANNEL_HEADER_BAR_CLASS_NAME,

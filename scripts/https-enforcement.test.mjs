@@ -104,6 +104,54 @@ test("Web sends anything but the site at the site origin to the app origin, afte
   }
 });
 
+test("Web caches settled prerendered /app shell HTML in isolate memory and answers matching ETag with 304", async () => {
+  const dir = await webWorkerFixture("xmatrix-shell-fastpath-", `
+    let calls = 0;
+    export default {
+      fetch: () => {
+        calls += 1;
+        return new Response("<!doctype html><html><body>shell-" + calls + "</body></html>", {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "s-maxage=31536000, stale-while-revalidate=2592000",
+            etag: '"shell-v1"',
+            "x-nextjs-prerender": "1",
+          },
+        });
+      },
+    };
+  `);
+  try {
+    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+    const first = await worker.fetch(new Request("https://xmatrix.sh/app"), env, {});
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+    assert.equal(await first.text(), "<!doctype html><html><body>shell-1</body></html>");
+
+    // Second canonical /app* route reuses the settled shell without re-entering OpenNext.
+    const second = await worker.fetch(new Request("https://xmatrix.sh/app/acme/channels/general--1"), env, {});
+    assert.equal(second.status, 200);
+    assert.equal(await second.text(), "<!doctype html><html><body>shell-1</body></html>");
+
+    // Matching If-None-Match returns 304 Not Modified with empty body.
+    const notModified = await worker.fetch(new Request("https://xmatrix.sh/app", {
+      headers: { "if-none-match": '"shell-v1"' },
+    }), env, {});
+    assert.equal(notModified.status, 304);
+    assert.equal(await notModified.text(), "");
+
+    // RSC flight requests bypass the HTML fast-path and still reach OpenNext.
+    const rsc = await worker.fetch(new Request("https://xmatrix.sh/app", {
+      headers: { rsc: "1" },
+    }), env, {});
+    assert.equal(rsc.status, 200);
+    assert.equal(await rsc.text(), "<!doctype html><html><body>shell-2</body></html>");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("Web makes every cache revalidate prerendered pages", async () => {
   const dir = await webWorkerFixture("xmatrix-prerendered-", `export default { fetch: (request) => {
       const path = new URL(request.url).pathname;

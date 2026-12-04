@@ -111,13 +111,13 @@ import {
 import {
   hasNonEmptyDocumentSelection,
   isInlineEditBypassTarget,
-} from "./live-block-editor-helpers";
+} from "./live-block-dom-helpers";
 import {
-  LiveBlockEditor,
+  LazyLiveBlockEditor as LiveBlockEditor,
   type LiveBlockCaretTarget,
   type LiveBlockCommitMeta,
   type LiveBlockCrdtSessionConfig,
-} from "./live-block-editor";
+} from "./lazy-live-block-editor";
 import { toggleMarkdownTaskCheckbox } from "./live-block-node-views";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";

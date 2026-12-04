@@ -6,7 +6,9 @@ import {
   admitAppCompatibility,
   admitRememberedAppCompatibility,
   detectAppCompatibilityIdentity,
+  detectSyncAppCompatibilityIdentity,
 } from "@/lib/app-client-compatibility";
+import { registerAppShellServiceWorker } from "@/lib/app-shell-sw";
 import { xmatrixHubOrigin } from "@/lib/query/api-client";
 import { StartupShell } from "@/components/dashboard/workspace-channel-sidebar";
 import { appRouteInfo, currentBrowserLocation, type AppView } from "@/components/dashboard/workspace-shell-navigation";
@@ -15,6 +17,15 @@ import { markStartup } from "@/lib/startup-timing";
 
 const RETRY_DELAY_MS = 2000;
 
+function serverRememberedReady(): boolean {
+  return false;
+}
+
+function clientRememberedReady(): boolean {
+  const syncIdentity = detectSyncAppCompatibilityIdentity();
+  return Boolean(syncIdentity && admitRememberedAppCompatibility(syncIdentity));
+}
+
 export function AppPreparationGate(props: { children: React.ReactNode }) {
   // Admission contains no user data. Keep its observers stable when AuthProvider
   // replaces the account-scoped QueryClient, so admitted children do not unmount
@@ -22,6 +33,7 @@ export function AppPreparationGate(props: { children: React.ReactNode }) {
   const [admissionClient] = useState(() => new QueryClient());
   useEffect(() => () => admissionClient.clear(), [admissionClient]);
   const hubOrigin = xmatrixHubOrigin();
+  const syncRemembered = useSyncExternalStore(noSubscription, clientRememberedReady, serverRememberedReady);
   const identity = useQuery({
     queryKey: ["app-client-identity", hubOrigin],
     queryFn: async () => {
@@ -47,14 +59,19 @@ export function AppPreparationGate(props: { children: React.ReactNode }) {
     retryDelay: RETRY_DELAY_MS,
     staleTime: Infinity,
   }, admissionClient);
-  const ready = compatibility.data === true || (compatibility.data === undefined && identity.data?.remembered === true);
+  const ready =
+    compatibility.data === true ||
+    (compatibility.data === undefined && (syncRemembered || identity.data?.remembered === true));
 
   // The server cannot see a native shell or the browser URL; both land right after hydration.
   const frame = useSyncExternalStore(noSubscription, nativeFrame, browserFrame);
   const view = useSyncExternalStore(noSubscription, clientStartupView, serverStartupView);
 
   useEffect(() => {
-    if (ready) markStartup("shell");
+    if (ready) {
+      markStartup("shell");
+      registerAppShellServiceWorker();
+    }
   }, [ready]);
 
   if (ready) return props.children;

@@ -53,7 +53,7 @@ Module._resolveFilename = function resolve(request, parent, ...rest) {
   if (request.startsWith("@/")) return resolveFilename.call(this, path.join(__dirname, "../..", request.slice(2)), parent, ...rest);
   return resolveFilename.call(this, request, parent, ...rest);
 };
-const { PageLiveSession } = require("./page-client.ts");
+const { PageLiveSession } = require("./page-live-session.ts");
 Module._resolveFilename = resolveFilename;
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));

@@ -13,6 +13,7 @@ const CATALOG_KEY = "current";
 const CATALOG_CHANNEL_LIMIT = 2_000;
 const LAST_CATALOG_USER_STORAGE_KEY = "xmatrix-product-tail-cache:last-catalog-user";
 const EVICTION_CHECK_EVERY_PUTS = 25;
+const OPEN_EVICTION_DELAY_MS = 5_000;
 
 export interface ProductTailCacheStoreNamespace {
   hubOrigin: string;
@@ -57,6 +58,8 @@ function awaitTransaction(tx: IDBTransaction): Promise<void> {
  */
 export class ProductTailCacheStore {
   private putCount = 0;
+  private evictionTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
 
   private constructor(
     private readonly db: IDBDatabase,
@@ -82,7 +85,9 @@ export class ProductTailCacheStore {
       };
       const db = await request(openRequest);
       const store = new ProductTailCacheStore(db, namespace.userId);
-      await store.enforceBudget();
+      // Defer full-store LRU eviction off the critical startup path so open()
+      // completes immediately and lets the first catalog/history paint land.
+      store.scheduleIdleEviction();
       return store;
     } catch {
       return null;
@@ -194,14 +199,30 @@ export class ProductTailCacheStore {
     }
   }
 
+  private scheduleIdleEviction(): void {
+    if (this.closed || this.evictionTimer !== null) return;
+    this.evictionTimer = setTimeout(() => {
+      this.evictionTimer = null;
+      if (!this.closed) void this.enforceBudget().catch(() => undefined);
+    }, OPEN_EVICTION_DELAY_MS);
+  }
+
   private async enforceBudget(): Promise<void> {
+    if (this.closed) return;
     const entries = await this.readAll();
+    if (this.closed) return;
     for (const channelId of planProductTailCacheEviction(entries)) {
+      if (this.closed) return;
       await this.delete(channelId);
     }
   }
 
   close(): void {
+    this.closed = true;
+    if (this.evictionTimer !== null) {
+      clearTimeout(this.evictionTimer);
+      this.evictionTimer = null;
+    }
     try {
       this.db.close();
     } catch {

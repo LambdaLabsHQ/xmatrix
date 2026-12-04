@@ -86,6 +86,8 @@ export type DesktopBridge = {
   appleManage?: () => Promise<void>;
   client?: NativeBridgeClient;
   platform: NativeBridgePlatform;
+  /** Optional synchronous shell version injected by native preload/document-start scripts. */
+  version?: string;
   getContext: () => Promise<DesktopContext>;
   setBadge: (state: DesktopBadgeState) => Promise<void>;
   setTitle: (title: string) => Promise<void>;

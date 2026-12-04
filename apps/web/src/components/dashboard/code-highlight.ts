@@ -6,9 +6,20 @@ import { setBounded } from "@/lib/bounded-collection";
 
 // highlight.js and its grammars load after the first code block appears, so a conversation without code never
 // downloads them; a block draws as plain ink until they arrive and then takes its colours in place.
-const loaderState: { highlighter: HLJSApi | null; loading: Promise<HLJSApi> | null } = {
+const loaderState: {
+  core: HLJSApi | null;
+  coreLoading: Promise<HLJSApi> | null;
+  highlighter: HLJSApi | null;
+  loading: Promise<HLJSApi> | null;
+  languages: Map<string, Promise<void>>;
+  detectedLoading: Promise<void> | null;
+} = {
+  core: null,
+  coreLoading: null,
   highlighter: null,
   loading: null,
+  languages: new Map(),
+  detectedLoading: null,
 };
 const highlightCache = new Map<string, string | null>();
 const HIGHLIGHT_CACHE_LIMIT = 256;
@@ -40,23 +51,100 @@ const GRAMMARS = {
   yaml: () => import("highlight.js/lib/languages/yaml"),
 };
 
+type GrammarName = keyof typeof GRAMMARS;
+
+const LANGUAGE_TO_GRAMMAR: Record<string, GrammarName> = {
+  bash: "bash", sh: "bash", zsh: "bash",
+  shell: "shell", console: "shell", shellsession: "shell",
+  c: "c", h: "c",
+  cpp: "cpp", cc: "cpp", cxx: "cpp", hpp: "cpp", "c++": "cpp",
+  css: "css",
+  diff: "diff", patch: "diff",
+  dockerfile: "dockerfile", docker: "dockerfile",
+  go: "go", golang: "go",
+  ini: "ini", toml: "ini",
+  java: "java",
+  javascript: "javascript", js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
+  json: "json", jsonc: "json",
+  kotlin: "kotlin", kt: "kotlin", kts: "kotlin",
+  markdown: "markdown", md: "markdown",
+  norn: "norn",
+  php: "php",
+  python: "python", py: "python",
+  ruby: "ruby", rb: "ruby",
+  rust: "rust", rs: "rust",
+  sql: "sql",
+  swift: "swift",
+  typescript: "typescript", ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
+  xml: "xml", html: "xml", xhtml: "xml", svg: "xml",
+  yaml: "yaml", yml: "yaml",
+};
+
 // A fence that names no language is coloured only when one of these clearly claims it; a table, a log or prose
 // in a fence stays plain ink rather than taking a guess's colours.
-const DETECTED = ["bash", "json", "typescript", "python", "yaml", "sql", "diff", "swift", "rust", "go", "css", "xml"];
+const DETECTED: GrammarName[] = ["bash", "json", "typescript", "python", "yaml", "sql", "diff", "swift", "rust", "go", "css", "xml"];
 const DETECTION_RELEVANCE = 4;
 
-/** highlight.js once it has loaded, else null. */
+async function loadCore(): Promise<HLJSApi> {
+  if (loaderState.core) return loaderState.core;
+  loaderState.coreLoading ??= import("highlight.js/lib/core")
+    .then(({ default: hljs }) => {
+      loaderState.core = hljs;
+      return hljs;
+    })
+    .catch((error) => {
+      loaderState.coreLoading = null;
+      throw error;
+    });
+  return loaderState.coreLoading;
+}
+
+async function ensureGrammar(hljs: HLJSApi, name: GrammarName): Promise<void> {
+  if (hljs.getLanguage(name)) return;
+  let pending = loaderState.languages.get(name);
+  if (!pending) {
+    pending = GRAMMARS[name]()
+      .then(({ default: grammar }) => {
+        if (!hljs.getLanguage(name)) hljs.registerLanguage(name, grammar);
+      })
+      .catch((error) => {
+        loaderState.languages.delete(name);
+        throw error;
+      });
+    loaderState.languages.set(name, pending);
+  }
+  await pending;
+}
+
+async function loadHighlighterForLanguage(language: string): Promise<HLJSApi | null> {
+  const key = language.trim().toLowerCase();
+  if (key) {
+    const grammar = LANGUAGE_TO_GRAMMAR[key];
+    if (!grammar) return null;
+    const hljs = await loadCore();
+    await ensureGrammar(hljs, grammar);
+    return hljs;
+  }
+  const hljs = await loadCore();
+  loaderState.detectedLoading ??= Promise.all(DETECTED.map((name) => ensureGrammar(hljs, name)))
+    .then(() => undefined)
+    .catch((error) => {
+      loaderState.detectedLoading = null;
+      throw error;
+    });
+  await loaderState.detectedLoading;
+  return hljs;
+}
+
+/** highlight.js once all grammars have loaded, else null. */
 export function loadedHighlighter(): HLJSApi | null {
   return loaderState.highlighter;
 }
 
 export function loadHighlighter(): Promise<HLJSApi> {
   loaderState.loading ??= (async () => {
-    const [{ default: hljs }, grammars] = await Promise.all([
-      import("highlight.js/lib/core"),
-      Promise.all(Object.entries(GRAMMARS).map(async ([name, load]) => [name, (await load()).default] as const)),
-    ]);
-    for (const [name, grammar] of grammars) hljs.registerLanguage(name, grammar);
+    const hljs = await loadCore();
+    await Promise.all((Object.keys(GRAMMARS) as GrammarName[]).map((name) => ensureGrammar(hljs, name)));
     loaderState.highlighter = hljs;
     return hljs;
   })().catch((error) => {
@@ -116,20 +204,38 @@ export function highlightRuns(hljs: HLJSApi, text: string, language: string): Co
 
 /** The block's highlighted markup (escaped by highlight.js), or null while loading or when nothing claims it. */
 export function useHighlightedCode(text: string, language: string): string | null {
-  const [hljs, setHljs] = useState(loaderState.highlighter);
+  const [loadedLanguage, setLoadedLanguage] = useState<string | null>(null);
+  const key = language.trim().toLowerCase();
+  const grammar = key ? LANGUAGE_TO_GRAMMAR[key] : undefined;
+  const currentCore = loaderState.core;
+  const ready = Boolean(
+    currentCore && (key ? (grammar ? currentCore.getLanguage(grammar) : false) : DETECTED.every((name) => currentCore.getLanguage(name))),
+  );
+  const needsLoad = !ready && (!key || Boolean(grammar));
   useEffect(() => {
-    if (hljs) return;
+    if (!needsLoad) return;
     let live = true;
-    void loadHighlighter()
+    void loadHighlighterForLanguage(language)
       .then((loaded) => {
-        if (live) setHljs(() => loaded);
+        if (live && loaded) setLoadedLanguage(key || "*");
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [hljs]);
-  return useMemo(() => (hljs ? highlightCode(hljs, text, language) : null), [hljs, text, language]);
+  }, [key, language, needsLoad]);
+  const activeReady = ready || loadedLanguage === (key || "*");
+  return useMemo(() => {
+    if (!activeReady) return null;
+    const hljs = loaderState.core;
+    if (!hljs) return null;
+    if (key) {
+      if (!grammar || !hljs.getLanguage(grammar)) return null;
+      return highlightCode(hljs, text, grammar);
+    }
+    if (!DETECTED.every((name) => hljs.getLanguage(name))) return null;
+    return highlightCode(hljs, text, "");
+  }, [activeReady, grammar, key, text]);
 }
 
 const LANGUAGE_NAMES: Record<string, string> = {
