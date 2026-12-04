@@ -486,3 +486,41 @@ test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace su
     { kind: "reconfigure", target: "antigravity:6", ordinal: 6, instanceId: "ch:6", effort: null, goal: null },
   ]);
 });
+
+test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression stay O(n) on adversarial inputs", () => {
+  // Tilde fences, longer backtick fences containing inner triple-backticks, and backtick-in-info rejection.
+  const nestedDoc = [
+    "~~~collaborators",
+    "@antigravity:1  model:opus",
+    "~~~",
+    "````collaborators",
+    "@codex:2  model:gpt-5.4",
+    "```",
+    "@claude:3",
+    "````",
+    "```collaborators`injected",
+    "@gemini:4",
+    "```",
+  ].join("\n");
+  const blocks = extractCollaboratorDeclarationBlocks(nestedDoc);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0], "@antigravity:1  model:opus");
+  assert.equal(blocks[1], "@codex:2  model:gpt-5.4\n```\n@claude:3");
+
+  // Adversarial polynomial-ReDoS payloads with 25k repeated tabs must complete in linear time.
+  const tabs = "\t".repeat(25_000);
+  const start = performance.now();
+  assert.deepEqual(extractCollaboratorDeclarationBlocks(`\`\`\`${tabs}\r\n@antigravity:1\n\`\`\``), []);
+  assert.deepEqual(
+    extractCollaboratorDeclarationBlocks(`\`\`\`${tabs}collaborators${tabs}\n@antigravity:1\n\`\`\`${tabs}`),
+    ["@antigravity:1"],
+  );
+  const removed = rewriteBirthplaceSummonExpression(`prefix${tabs}@antigravity effort:high${tabs}suffix`, {
+    selectionIndex: 0,
+    agentName: "antigravity",
+    mode: { kind: "remove" },
+  });
+  assert.equal(removed, `prefix${tabs}suffix`);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 500, `expected linear-time scanning, took ${elapsedMs.toFixed(1)}ms`);
+});

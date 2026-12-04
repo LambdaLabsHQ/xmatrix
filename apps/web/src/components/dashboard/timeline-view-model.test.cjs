@@ -16,6 +16,7 @@ const {
   selectInvocationPlaceholderData,
   shareMapValues,
   timelineBelongsToChannel,
+  timelineRowMemberKeys,
 } = require("./timeline-view-model.ts");
 
 test("Law 1: groupBySourceMessageId partitions records preserving order per message", () => {
@@ -268,4 +269,57 @@ test("Law 11: expandInvocationScope prefetches trailing sources in one page and 
   assert.equal(capped.length, 5);
   assert.equal(capped.includes("m-0"), true);
   assert.equal(capped.includes("m-1"), true);
+});
+
+test("Law 12: resolveNextFirstItemIndex preserves exact prepend shift across boundary merges, PR auto-fold, absorbed receipts, and position interleaves", () => {
+  const olderPrefix = Array.from({ length: 48 }, (_, i) => ({ id: `m-${i + 1}`, messageId: `m-${i + 1}` }));
+  const row = (n, extra = {}) => ({ id: `m-${n}`, messageId: `m-${n}`, ...extra });
+  const assertShift = (prevRows, nextRows, expectedCount) => {
+    assert.deepEqual(
+      resolveNextFirstItemIndex(
+        {
+          channelId: "ch-1",
+          itemIds: prevRows.map((r) => r.id),
+          itemMemberKeys: prevRows.map(timelineRowMemberKeys),
+        },
+        "ch-1",
+        nextRows,
+        1_000_000,
+      ),
+      { prependedCount: expectedCount, nextFirstItemIndex: 1_000_000 - expectedCount },
+    );
+  };
+
+  // 1. Boundary GitHub slip merge: old first row `pull:m-50` absorbs older `m-49` and renames to `pull:m-49`.
+  assertShift(
+    [{ id: "pull:m-50", messageId: "m-50", folded: [row(50)] }, row(51), row(52)],
+    [...olderPrefix, { id: "pull:m-49", messageId: "m-50", folded: [row(49), row(50)] }, row(51), row(52)],
+    48,
+  );
+
+  // 2. Boundary connector receipt absorbed into newly prepended command (`m-50` moves into `m-49.connectorResults`).
+  assertShift(
+    [row(50), row(51), row(52)],
+    [...olderPrefix, row(49, { connectorResults: [row(50)] }), row(51), row(52)],
+    48,
+  );
+
+  // 3. Mid-window PR event collapses into multi-event `autoFold` once an earlier event for the same PR loads.
+  assertShift(
+    [row(50), { id: "pull:m-51", messageId: "m-51", folded: [row(51)] }, row(52)],
+    [
+      ...olderPrefix,
+      row(50),
+      { id: "fold-pr:org/repo#42", messageId: "fold-pr:org/repo#42", autoFold: { items: [row(10), row(51)] } },
+      row(52),
+    ],
+    48,
+  );
+
+  // 4. Document-placed block (`m-53`) interleaves earlier while the rest of the previous window shifts by +49.
+  assertShift(
+    [row(50), row(51), row(52), row(53)],
+    [...olderPrefix.slice(0, 20), row(53), ...olderPrefix.slice(20), row(50), row(51), row(52)],
+    49,
+  );
 });

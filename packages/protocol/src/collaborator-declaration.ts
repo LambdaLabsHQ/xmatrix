@@ -1,4 +1,13 @@
-import { collaboratorSlotTransition } from "@xmatrix/core-mbt";
+import {
+  collaboratorBirthplaceEditDispatch,
+  collaboratorChatControlPolicy,
+  collaboratorFenceStep,
+  collaboratorSlotTransition,
+  markdownParseFenceLine,
+  trimHorizontalWhitespaceEnd,
+  trimHorizontalWhitespaceStart,
+  type RetiredChatControlKind,
+} from "@xmatrix/core-mbt";
 import {
   isChannelResidentInstance,
   type SerializedAgentInstance,
@@ -292,6 +301,20 @@ function tokenizeAttributes(
   };
 }
 
+function detectRetiredChatControlKind(line: string): RetiredChatControlKind {
+  const trimmed = line.trim();
+  if (/^\/stop\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:stop\b/iu.test(trimmed)) return "stop";
+  if (/^\/kill\b/iu.test(trimmed)) return "kill";
+  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:reborn\b/iu.test(trimmed)) return "reborn";
+  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:handoff:/iu.test(trimmed)) return "handoff";
+  if (/^\/interrupt\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:interrupt\b/iu.test(trimmed)) return "interrupt";
+  if (/(?:^|\s)\/model\b/iu.test(trimmed)) return "model";
+  if (/(?:^|\s)\/effort\b/iu.test(trimmed)) return "effort";
+  if (/(?:^|\s)\/reasoning\b/iu.test(trimmed)) return "reasoning";
+  if (/(?:^|\s)\/goal\b/iu.test(trimmed)) return "goal";
+  return "none";
+}
+
 /**
  * Parses a Collaborator Declaration Block into normalized `CollaboratorFact`
  * entries. Blank lines and `#` comment lines are ignored. Any malformed line
@@ -308,6 +331,16 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
     const rawLine = lines[i]!;
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const retiredKind = detectRetiredChatControlKind(trimmed);
+    if (collaboratorChatControlPolicy({ controlKind: retiredKind }) === "refuse_retired_syntax") {
+      errors.push({
+        line: lineNumber,
+        text: rawLine,
+        message: `Imperative control "${retiredKind}" is retired in declarative collaborator blocks; edit slot attributes directly`,
+      });
+      continue;
+    }
 
     if (!trimmed.startsWith("@") && !trimmed.startsWith("＠")) {
       errors.push({
@@ -456,35 +489,28 @@ interface CollaboratorFenceSpan {
 
 function scanCollaboratorFences(lines: readonly string[]): CollaboratorFenceSpan[] {
   const spans: CollaboratorFenceSpan[] = [];
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLen = 0;
+  let openKindCode = 0;
+  let openLen = 0;
   let activeStart = -1;
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (fenceChar === null) {
-      const open = /^\s{0,3}(`{3,}|~{3,})\s*(.*?)\s*$/u.exec(line);
-      if (!open) continue;
-      const marker = open[1]!;
-      const info = open[2]!;
-      if (marker[0] === "`" && info.includes("`")) continue;
-      fenceChar = marker[0] as "`" | "~";
-      fenceLen = marker.length;
-      activeStart = COLLABORATOR_FENCE_INFO_RE.test(info) ? i : -1;
-      continue;
+    const parsed = markdownParseFenceLine(lines[i]!);
+    const step = collaboratorFenceStep({
+      openKindCode,
+      openLen,
+      activeStart,
+      lineIndex: i,
+      lineKindCode: parsed.kindCode,
+      lineMarkerLen: parsed.markerLen,
+      lineIsCloseOnly: parsed.isCloseOnly,
+      lineIsCollabInfo: openKindCode === 0 && parsed.kindCode > 0 && COLLABORATOR_FENCE_INFO_RE.test(parsed.info),
+    });
+    if (step.emittedSpan) {
+      spans.push({ startLine: step.spanStart, endLine: step.spanEnd });
     }
-
-    const closePattern = fenceChar === "`"
-      ? new RegExp(`^\\s{0,3}\`{${fenceLen},}\\s*$`, "u")
-      : new RegExp(`^\\s{0,3}~{${fenceLen},}\\s*$`, "u");
-    if (closePattern.test(line)) {
-      if (activeStart !== -1) {
-        spans.push({ startLine: activeStart, endLine: i });
-      }
-      fenceChar = null;
-      fenceLen = 0;
-      activeStart = -1;
-    }
+    openKindCode = step.nextOpenKindCode;
+    openLen = step.nextOpenLen;
+    activeStart = step.nextActiveStart;
   }
 
   return spans;
@@ -1182,13 +1208,15 @@ export function rewriteBirthplaceSummonExpression(
   if (input.mode.kind === "remove") {
     const before = body.slice(0, target.start);
     const after = body.slice(target.end);
+    const beforeTrimmedEnd = trimHorizontalWhitespaceEnd(before);
+    const afterTrimmedStart = trimHorizontalWhitespaceStart(after);
     let candidate: string;
-    if (/[\t\p{Zs}]$/u.test(before) && /^[\t\p{Zs}]/u.test(after)) {
-      candidate = `${before}${after.replace(/^[\t\p{Zs}]+/u, "")}`;
+    if (beforeTrimmedEnd.length < before.length && afterTrimmedStart.length < after.length) {
+      candidate = `${before}${afterTrimmedStart}`;
     } else if (before.length === 0 || before.endsWith("\n")) {
-      candidate = `${before}${after.replace(/^[\t\p{Zs}]+/u, "")}`;
+      candidate = `${before}${afterTrimmedStart}`;
     } else {
-      candidate = `${before.replace(/[\t\p{Zs}]+$/u, "")}${after}`;
+      candidate = `${beforeTrimmedEnd}${after}`;
     }
     if (!candidate.trim()) {
       const struck = `${body.slice(0, target.start)}\`~~${target.text}~~\`${body.slice(target.end)}`;
@@ -1323,20 +1351,26 @@ export function diffBirthplaceSummonDelta(
 
     const target = `${inst.agent}:${inst.ordinal}`;
     if (!nextSpan) {
-      stops.push({
-        kind: "stop",
-        target,
-        ordinal: inst.ordinal,
-        instanceId: inst.instanceId,
+      const decision = collaboratorBirthplaceEditDispatch({
+        isHumanAuthor: true,
+        isLiveBornInstance: true,
+        summonRemoved: true,
+        identityChanged: false,
+        configChanged: false,
+        isNewlyAddedSummon: false,
       });
+      if (decision.reconcileAction === "stop") {
+        stops.push({
+          kind: "stop",
+          target,
+          ordinal: inst.ordinal,
+          instanceId: inst.instanceId,
+        });
+      }
       continue;
     }
 
     if (nextSpan.parsed.error) continue;
-
-    if (prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
-      modifiedSummonTexts.push(nextSpan.text.trim());
-    }
 
     const prevTags: AutoLaunchTags = prevSpan.parsed.tags;
     const nextTags: AutoLaunchTags = nextSpan.parsed.tags;
@@ -1360,28 +1394,6 @@ export function diffBirthplaceSummonDelta(
       !sameExact(prevTags.pwd, nextTags.pwd) &&
       !sameExact(inst.pwd, nextTags.pwd);
 
-    if (harnessChanged || machineChanged || repoChanged || pwdChanged) {
-      const nextParams = nextTags.parameters ? launchHarnessParameters(nextTags) : undefined;
-      handoffs.push({
-        kind: "handoff",
-        target,
-        ordinal: inst.ordinal,
-        instanceId: inst.instanceId,
-        to: {
-          agent: nextHarness || inst.agent,
-          ordinal: inst.ordinal,
-          ...(nextTags.machine ?? inst.machine ? { machine: nextTags.machine ?? inst.machine } : {}),
-          ...(nextTags.model ?? inst.model ? { model: nextTags.model ?? inst.model } : {}),
-          ...(nextTags.effort ?? inst.effort ? { effort: nextTags.effort ?? inst.effort } : {}),
-          ...(nextTags.repo ?? inst.repo ? { repo: nextTags.repo ?? inst.repo } : {}),
-          ...(nextTags.pwd ?? inst.pwd ? { pwd: nextTags.pwd ?? inst.pwd } : {}),
-          ...(nextTags.goal ?? inst.goal ? { goal: nextTags.goal ?? inst.goal } : {}),
-          ...(nextParams && Object.keys(nextParams).length > 0 ? { parameters: nextParams } : {}),
-        },
-      });
-      continue;
-    }
-
     const modelCleared = Boolean(prevTags.model && !nextTags.model);
     const effortCleared = Boolean(prevTags.effort && !nextTags.effort);
     const goalCleared = Boolean(prevTags.goal && !nextTags.goal);
@@ -1401,7 +1413,39 @@ export function diffBirthplaceSummonDelta(
         !sameExact(prevTags.goal, nextTags.goal) &&
         !sameExact(inst.goal, nextTags.goal));
 
-    if (modelChanged || effortChanged || goalChanged) {
+    const decision = collaboratorBirthplaceEditDispatch({
+      isHumanAuthor: true,
+      isLiveBornInstance: true,
+      summonRemoved: false,
+      identityChanged: harnessChanged || machineChanged || repoChanged || pwdChanged,
+      configChanged: modelChanged || effortChanged || goalChanged,
+      isNewlyAddedSummon: false,
+    });
+
+    if (!decision.allowNewLaunch && prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
+      modifiedSummonTexts.push(nextSpan.text.trim());
+    }
+
+    if (decision.reconcileAction === "handoff") {
+      const nextParams = nextTags.parameters ? launchHarnessParameters(nextTags) : undefined;
+      handoffs.push({
+        kind: "handoff",
+        target,
+        ordinal: inst.ordinal,
+        instanceId: inst.instanceId,
+        to: {
+          agent: nextHarness || inst.agent,
+          ordinal: inst.ordinal,
+          ...(nextTags.machine ?? inst.machine ? { machine: nextTags.machine ?? inst.machine } : {}),
+          ...(nextTags.model ?? inst.model ? { model: nextTags.model ?? inst.model } : {}),
+          ...(nextTags.effort ?? inst.effort ? { effort: nextTags.effort ?? inst.effort } : {}),
+          ...(nextTags.repo ?? inst.repo ? { repo: nextTags.repo ?? inst.repo } : {}),
+          ...(nextTags.pwd ?? inst.pwd ? { pwd: nextTags.pwd ?? inst.pwd } : {}),
+          ...(nextTags.goal ?? inst.goal ? { goal: nextTags.goal ?? inst.goal } : {}),
+          ...(nextParams && Object.keys(nextParams).length > 0 ? { parameters: nextParams } : {}),
+        },
+      });
+    } else if (decision.reconcileAction === "reconfigure") {
       reconfigures.push({
         kind: "reconfigure",
         target,

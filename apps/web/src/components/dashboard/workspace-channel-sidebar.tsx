@@ -26,6 +26,7 @@ import {
   CHANNEL_ROW_TIME_CLASS_NAME,
   CHANNEL_ROW_TITLE_CLASS_NAME,
   CHANNEL_ROW_TITLE_LINE_CLASS_NAME,
+  PAGE_COLUMN_CLASS_NAME,
 } from "./row-frames";
 import { channelRowIndentPx, DESKTOP_SIDEBAR_DEFAULT_WIDTH_PX, SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME } from "./workspace-shell-constants";
 
@@ -1147,10 +1148,10 @@ export function StartupShell({
               </div>
               <div className="hidden min-h-0 min-w-0 flex-1 flex-col md:flex">
                 <div className="app-page-band shrink-0 px-6 lg:px-12">
-                  <header className="mx-auto max-w-3xl app-band-header flex items-center" aria-hidden="true" />
+                  <header className={cn(PAGE_COLUMN_CLASS_NAME, "app-band-header flex items-center")} aria-hidden="true" />
                 </div>
                 <article className="app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pt-4 pb-6 lg:px-12">
-                  <div className="mx-auto max-w-3xl">
+                  <div className={PAGE_COLUMN_CLASS_NAME}>
                     <PageDocumentSkeleton label="Loading page" />
                     <StartupStatus />
                   </div>

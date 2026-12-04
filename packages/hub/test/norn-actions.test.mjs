@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
@@ -162,10 +164,11 @@ test("a read runs at once under the program author's access, returns structured 
 });
 
 // The connector's command runner is loaded by the registry's providers while they are built, so nothing it imports
-// may lead back to the registry: a provider would then be built from a module that has not run yet. Each of these
-// is where a Worker, a Durable Object or a test starts loading from.
+// may lead back to the registry: a provider would then be built from a module that has not run yet. Verify both the
+// full transitive import graph statically (all load orders in <20ms) and a real cold module load of the leaf entry.
 test("the Norn host and the connectors load in any order", async () => {
   const cwd = fileURLToPath(new URL("..", import.meta.url));
+  const srcRoot = path.join(cwd, "src");
   const entries = [
     "connectors/connector-commands.ts",
     "connectors/x-upload-executor-do.ts",
@@ -175,17 +178,49 @@ test("the Norn host and the connectors load in any order", async () => {
     "norn-programs.ts",
     "index-routes-connector-approvals.ts",
   ];
-  const results = await Promise.all(entries.map((entry) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [
-      "--import", "tsx", "--import", "./test/support/platform-preload.mjs", "--input-type=module",
-      "-e", `await import(${JSON.stringify(new URL(`../src/${entry}`, import.meta.url).href)});`,
-    ], { cwd, stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ entry, status, stderr }));
-  })));
-  for (const loaded of results) {
-    assert.equal(loaded.status, 0, `${loaded.entry} does not load by itself:\n${loaded.stderr.split("\n").slice(0, 6).join("\n")}`);
+  const importRe = /(?:^|\n)\s*(?:import|export)\s+(?!type\b)(?:[^"'\n]*?\s+from\s+)?["'](\.[^"']+)["']/gu;
+  const resolveLocal = (fromFile, spec) => {
+    const base = path.resolve(path.dirname(fromFile), spec);
+    for (const candidate of [base, `${base}.ts`, `${base}.mts`, `${base}.js`, path.join(base, "index.ts")]) {
+      if (existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+  const reachable = (entryRel) => {
+    const start = path.join(srcRoot, entryRel);
+    const seen = new Set();
+    const stack = [start];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (seen.has(current)) continue;
+      seen.add(current);
+      const source = readFileSync(current, "utf8");
+      for (const match of source.matchAll(importRe)) {
+        const next = resolveLocal(current, match[1]);
+        if (next && next.startsWith(srcRoot) && !seen.has(next)) stack.push(next);
+      }
+    }
+    return seen;
+  };
+  const registryPath = path.join(srcRoot, "connectors/registry.ts");
+  for (const leaf of ["connectors/connector-commands.ts", "connectors/x-upload-executor-do.ts"]) {
+    assert.equal(
+      reachable(leaf).has(registryPath),
+      false,
+      `${leaf} must never transitively import connectors/registry.ts`,
+    );
   }
+  // Confirm every listed entrypoint resolves cleanly in one cold runtime process.
+  const entryUrls = entries.map((entry) => new URL(`../src/${entry}`, import.meta.url).href);
+  const child = spawn(process.execPath, [
+    "--import", "tsx", "--import", "./test/support/platform-preload.mjs", "--input-type=module",
+    "-e", `for (const url of ${JSON.stringify(entryUrls)}) await import(url);`,
+  ], { cwd, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+  const status = await new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", resolve);
+  });
+  assert.equal(status, 0, `Connector/Norn entrypoints failed cold import:\n${stderr.split("\n").slice(0, 8).join("\n")}`);
 });

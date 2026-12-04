@@ -1,13 +1,12 @@
-const { hash } = require("node:crypto");
+const { hash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const Module = require("node:module");
-const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 
 let installed = false;
 let tsModule = null;
-const cacheDir = path.join(os.tmpdir(), "xmatrix-ts-require-cache-v1");
+const cacheDir = path.resolve(__dirname, "../../../node_modules/.cache/xmatrix-ts-require-v1");
 let cacheDirReady = false;
 
 Module.enableCompileCache?.();
@@ -26,17 +25,26 @@ function readCachedTranspile(cacheKey) {
 }
 
 function writeCachedTranspile(cacheKey, outputText) {
+  let tmp = null;
   try {
     if (!cacheDirReady) {
-      fs.mkdirSync(cacheDir, { recursive: true });
+      fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
       cacheDirReady = true;
     }
     const target = path.join(cacheDir, `${cacheKey}.cjs`);
-    const tmp = `${target}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-    fs.writeFileSync(tmp, outputText, "utf8");
+    tmp = path.join(cacheDir, `${cacheKey}.${process.pid}.${randomUUID()}.tmp`);
+    fs.writeFileSync(tmp, outputText, { encoding: "utf8", flag: "wx", mode: 0o600 });
     fs.renameSync(tmp, target);
+    tmp = null;
   } catch {
-    // Disk cache is purely opportunistic; never fail a test on tmpdir contention.
+    if (tmp) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // Best-effort cleanup of partial temp file.
+      }
+    }
+    // Disk cache is purely opportunistic; never fail a test on cache contention.
   }
 }
 

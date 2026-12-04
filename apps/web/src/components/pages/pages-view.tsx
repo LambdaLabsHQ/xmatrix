@@ -28,6 +28,7 @@ import {
 import { PageLiveSession } from "@/lib/pages/page-live-session";
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
+import { PAGE_COLUMN_CLASS_NAME, PAGE_COLUMN_ROOMY_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Face } from "@/components/dashboard/face";
@@ -1008,7 +1009,7 @@ function PagesView({
       <span>{conversationName(backTo.channelId) ?? "Back to the conversation"}</span>
     </button>
   ) : <span className="mr-auto" />;
-  const column = cn("mx-auto max-w-3xl", roomy && "max-w-[calc(48rem+21.5rem)]");
+  const column = roomy ? PAGE_COLUMN_ROOMY_CLASS_NAME : PAGE_COLUMN_CLASS_NAME;
 
   return (
     <div className={cn("relative flex min-h-0 min-w-0 flex-1 overflow-hidden", marginOn && "pages-margin-on")} data-testid="pages-view">
@@ -1056,7 +1057,7 @@ function PagesView({
               )}
               {mode === "history" && page ? (
                 <div className={cn("flex gap-6", phone && history.news.length > 0 && "pb-28")}>
-                  <div className="page-byline-room relative min-w-0 max-w-3xl flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
+                  <div className="page-byline-room relative min-w-0 flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
                     {!roomy && !history.replay && historyRail}
                     {history.replay && history.revisions.find((r) => r.revision === history.since) ? (
                       <PageReplayStage spaceId={spaceId} pageId={page.pageId} token={token}
@@ -1074,7 +1075,7 @@ function PagesView({
                 </div>
               ) : (
                 <div className="flex gap-6">
-                  <div ref={docColumn} className={cn("relative min-w-0 max-w-3xl flex-1", !pending && "page-byline-room [&_.page-document>h1:first-of-type]:mb-[46px]")}>
+                  <div ref={docColumn} className="page-byline-room relative min-w-0 flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
                     <PagePens pens={edgePens} room={penRoom} onJump={jumpTo} onOpen={(p) => setDialog({ kind: "agent", key: p.key })} />
                     {suggestionMark && suggestedBy && (
                       <PageChangeMark top={suggestionMark.top} away={suggestionMark.away} testId="page-suggestions"

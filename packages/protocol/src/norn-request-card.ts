@@ -1,3 +1,8 @@
+import {
+  nornSplitAnswerTokens,
+  nornStripTrailingRecommended,
+} from "@xmatrix/core-mbt";
+
 /**
  * Canonical schema and pure parsers for Norn live-document Redex Cards
  * (`nornRequest` metadata + `nornResolution` settled attribution).
@@ -189,10 +194,10 @@ export function parseNornRequestOptionShorthand(raw: string): NornRequestOption 
     recommended = true;
     rest = rest.slice(leadingRec[0].length).trim();
   }
-  const trailingRec = /\s*(?:\[(?:推荐|recommended)\]|\((?:推荐|recommended)\))$/iu.exec(rest);
-  if (trailingRec) {
+  const trailingRec = nornStripTrailingRecommended(rest);
+  if (trailingRec.matched) {
     recommended = true;
-    rest = rest.slice(0, -trailingRec[0].length).trim();
+    rest = trailingRec.text.trim();
   }
   let description: string | undefined;
   const splitSep = rest.includes("::") ? "::" : rest.includes(" | ") ? " | " : null;
@@ -209,10 +214,10 @@ export function parseNornRequestOptionShorthand(raw: string): NornRequestOption 
     label = eqMatch[2]!.trim();
   }
   // Check trailing (Recommended) / (推荐) on the label part as well.
-  const labelRec = /\s*(?:\[(?:推荐|recommended)\]|\((?:推荐|recommended)\))$/iu.exec(label);
-  if (labelRec) {
+  const labelRec = nornStripTrailingRecommended(label);
+  if (labelRec.matched) {
     recommended = true;
-    label = label.slice(0, -labelRec[0].length).trim();
+    label = labelRec.text.trim();
     if (!eqMatch) value = label;
   }
   const boundedLabel = trimBounded(label, MAX_LABEL_LEN);
@@ -446,7 +451,7 @@ export function parseNornFormAnswers(
   if (questions.length === 1) {
     const only = questions[0]!;
     if (only.selectionMode === "multiple") {
-      const parts = trimmed.split(/\s*(?:\n|[,，;；])\s*/u).map((p) => p.trim()).filter(Boolean);
+      const parts = nornSplitAnswerTokens(trimmed, { allowNewline: true, allowIdeographicComma: false });
       return parts.length ? { [only.id]: parts } : {};
     }
     return { [only.id]: [trimmed] };
@@ -462,7 +467,7 @@ export function parseNornFormAnswers(
     const q = questions.find((cand) => cand.id === key || cand.label === key || cand.header === key);
     if (!q) continue;
     result[q.id] = q.selectionMode === "multiple"
-      ? val.split(/\s*[,，;；]\s*/u).map((p) => p.trim()).filter(Boolean)
+      ? nornSplitAnswerTokens(val, { allowNewline: false, allowIdeographicComma: false })
       : [val];
   }
   if (Object.keys(result).length === 0) {
@@ -491,7 +496,7 @@ export function inferSelectedValuesFromAnswer(
     if (byCtor) return [byCtor.value];
   }
   if (selectionMode === "multiple") {
-    const parts = trimmed.split(/\s*(?:\n|[,，;；、])\s*/u).map((part) => part.trim()).filter(Boolean);
+    const parts = nornSplitAnswerTokens(trimmed, { allowNewline: true, allowIdeographicComma: true });
     const matched: string[] = [];
     for (const part of parts) {
       const opt = options.find((candidate) => candidate.value === part || candidate.label === part);

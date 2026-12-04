@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  agentModelEntry,
   channelPresenceInstances,
   type ChannelMessage,
   type ChannelSnapshot,
@@ -372,7 +373,15 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
               Live
             </p>
           ) : null}
-          {trace.latestUsage ? <TagRow tags={tagsFromUsage(trace.latestUsage)} className="mt-3" /> : null}
+          {trace.latestUsage ? (
+            <TagRow
+              tags={tagsFromUsage(
+                trace.latestUsage,
+                matchedLiveInstance ? agentModelEntry(matchedLiveInstance.match.models, matchedLiveInstance.match.model) : undefined,
+              )}
+              className="mt-3"
+            />
+          ) : null}
         </div>
       ) : traceFirstPageLoading ? (
         <AgentTraceTimelineSkeleton />
@@ -381,7 +390,15 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
           <div className="app-agent-instance-content app-agent-trace-content bg-muted/40 p-4 text-sm leading-6 text-foreground [overflow-wrap:anywhere]">
             <RichMessageContent body={traceFallbackStream} />
           </div>
-          {trace.latestUsage ? <TagRow tags={tagsFromUsage(trace.latestUsage)} className="mt-3" /> : null}
+          {trace.latestUsage ? (
+            <TagRow
+              tags={tagsFromUsage(
+                trace.latestUsage,
+                matchedLiveInstance ? agentModelEntry(matchedLiveInstance.match.models, matchedLiveInstance.match.model) : undefined,
+              )}
+              className="mt-3"
+            />
+          ) : null}
         </div>
       ) : fallbackStatus ? (
         <div className="p-4">

@@ -209,7 +209,7 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.launch_tier_compare(false, false, true, false, false, false), -1)
 
   let explicit = @core.live_insert_commit_start(false)
-  assert_eq(explicit.phase, 2)
+  assert_eq(explicit.phase, 3)
   assert_eq(explicit.dismiss_editor_now, true)
   assert_eq(explicit.suppress_timeline_row, false)
   assert_eq(@core.live_insert_rendered_copies(explicit.phase, true), 1)
@@ -218,10 +218,12 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(seamless.dismiss_editor_now, false)
   assert_eq(seamless.suppress_timeline_row, true)
   assert_eq(@core.live_insert_rendered_copies(seamless.phase, true), 1)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, true), 1)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, false), 2)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, false), 3)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, true), 3)
+  assert_eq(@core.live_insert_rendered_copies(2, true), 1)
+  assert_eq(@core.live_insert_rendered_copies(3, true), 1)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true), 1)
+  assert_eq(@core.live_insert_remounts_on_bind(1), 0)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true), 2)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, false, true), 2)
   assert_eq(@core.live_insert_accepts_body_change(true), false)
   assert_eq(@core.live_insert_window_keydown_eligible(false, false, true), false)
 }
@@ -592,6 +594,71 @@ test "page_and_github_policy: page section edit and embedded github file read ga
 }
 
 ///|
+test "collaborator_reconcile: declarative UI channels, birthplace loop-freedom, zero double-launch, and retired chat refusal" {
+  // 1) Every valid UI surface (0..5) x control action (0..7) routes strictly to reconcile_api (1) when writable, denied (0) when read-only.
+  for surface in 0..<=5 {
+    for action in 0..<=7 {
+      assert_eq(@core.collaborator_ui_control_channel(surface, action, true), 1)
+      assert_eq(@core.collaborator_ui_control_channel(surface, action, false), 0)
+    }
+  }
+  assert_eq(@core.collaborator_ui_control_channel(6, 0, true), 0)
+  assert_eq(@core.collaborator_ui_control_channel(0, 8, true), 0)
+
+  // 2) Birthplace sync plan: loop-freedom (doc_edit -> 0), non-recursion (!notify && !post_commit), transient purity (interrupt -> 0).
+  let p_reconfig = @core.collaborator_birthplace_sync_plan(0, 2, true, true)
+  assert_eq(p_reconfig.rewrite_mode, 1)
+  assert_eq(p_reconfig.notify_agents, false)
+  assert_eq(p_reconfig.run_post_commit, false)
+
+  let p_stop = @core.collaborator_birthplace_sync_plan(0, 4, true, true)
+  assert_eq(p_stop.rewrite_mode, 2)
+  assert_eq(p_stop.notify_agents, false)
+  assert_eq(p_stop.run_post_commit, false)
+
+  let p_reborn = @core.collaborator_birthplace_sync_plan(0, 6, true, true)
+  assert_eq(p_reborn.rewrite_mode, 3)
+
+  assert_eq(@core.collaborator_birthplace_sync_plan(1, 2, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 5, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 1, true, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 2, false, true).rewrite_mode, 0)
+  assert_eq(@core.collaborator_birthplace_sync_plan(0, 2, true, false).rewrite_mode, 0)
+
+  // 3) Birthplace edit dispatch: mutual exclusion between reconcile and new launch.
+  let e_reconfig = @core.collaborator_birthplace_edit_dispatch(true, true, false, false, true, false)
+  assert_eq(e_reconfig.reconcile_action, 2)
+  assert_eq(e_reconfig.allow_new_launch, false)
+
+  let e_handoff = @core.collaborator_birthplace_edit_dispatch(true, true, false, true, true, false)
+  assert_eq(e_handoff.reconcile_action, 3)
+  assert_eq(e_handoff.allow_new_launch, false)
+
+  let e_stop = @core.collaborator_birthplace_edit_dispatch(true, true, true, false, false, false)
+  assert_eq(e_stop.reconcile_action, 4)
+  assert_eq(e_stop.allow_new_launch, false)
+
+  let e_prose = @core.collaborator_birthplace_edit_dispatch(true, true, false, false, false, false)
+  assert_eq(e_prose.reconcile_action, 0)
+  assert_eq(e_prose.allow_new_launch, false)
+
+  let e_added = @core.collaborator_birthplace_edit_dispatch(true, false, false, false, false, true)
+  assert_eq(e_added.reconcile_action, 0)
+  assert_eq(e_added.allow_new_launch, true)
+
+  let e_agent = @core.collaborator_birthplace_edit_dispatch(false, true, false, false, true, false)
+  assert_eq(e_agent.reconcile_action, 0)
+  assert_eq(e_agent.allow_new_launch, false)
+
+  // 4) Retired imperative chat control policy: ALL 9 retired controls refused for users; only internal auto-handoff permitted.
+  assert_eq(@core.collaborator_chat_control_policy(0, false), 0)
+  for kind in 1..<=9 {
+    assert_eq(@core.collaborator_chat_control_policy(kind, false), 1)
+    assert_eq(@core.collaborator_chat_control_policy(kind, true), if kind == 4 { 2 } else { 1 })
+  }
+}
+
+///|
 test "live_media_buffer & ime promotion gate: zero media disappearance and safe CJK handoff" {
   // Single-owner rendered copies across all 4 phases (0=Uploading, 1=UploadedLocal, 2=Committing, 3=HandedOff).
   assert_eq(@core.live_media_rendered_copies(0, true, false), 1)
@@ -614,11 +681,85 @@ test "live_media_buffer & ime promotion gate: zero media disappearance and safe 
   assert_eq(@core.live_media_can_revoke_local_url(false, true), false)
   assert_eq(@core.live_media_can_revoke_local_url(true, true), false)
   assert_eq(@core.live_media_can_revoke_local_url(false, false), true)
+}
 
-  // IME-safe promotion wait: -1 during IME, remaining quiet ms while typing, 0 when quiet.
-  assert_eq(@core.live_insert_promotion_wait_ms(true, 0, 350), -1)
-  assert_eq(@core.live_insert_promotion_wait_ms(true, 1000, 350), -1)
-  assert_eq(@core.live_insert_promotion_wait_ms(false, 100, 350), 250)
-  assert_eq(@core.live_insert_promotion_wait_ms(false, 350, 350), 0)
-  assert_eq(@core.live_insert_promotion_wait_ms(false, 1500, 350), 0)
+///|
+test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and norn card scanners" {
+  // 1) Opening backtick fence with leading spaces and trimmed info string: "  ``` collaborators "
+  let open_codes : FixedArray[Int] = [
+    0x20, 0x20, 0x60, 0x60, 0x60, 0x20, 0x63, 0x6F, 0x6C, 0x20,
+  ]
+  let open_parse = @core.markdown_parse_fence_line(open_codes)
+  assert_eq(open_parse.kind, 1)
+  assert_eq(open_parse.marker_len, 3)
+  assert_eq(open_parse.info_start, 6)
+  assert_eq(open_parse.info_end, 9)
+  assert_eq(open_parse.is_close_only, false)
+
+  // Backtick fence whose info string contains another backtick is rejected.
+  let bad_bt : FixedArray[Int] = [0x60, 0x60, 0x60, 0x61, 0x60]
+  assert_eq(@core.markdown_parse_fence_line(bad_bt).kind, 0)
+
+  // Closing fence line: "````  "
+  let close_codes : FixedArray[Int] = [0x60, 0x60, 0x60, 0x60, 0x20, 0x09]
+  let close_parse = @core.markdown_parse_fence_line(close_codes)
+  assert_eq(close_parse.kind, 1)
+  assert_eq(close_parse.marker_len, 4)
+  assert_eq(close_parse.is_close_only, true)
+
+  // Fence state transitions: open -> ignore shorter/different close -> emit span on valid close.
+  let s1 = @core.collaborator_fence_step(0, 0, -1, 2, 1, 4, false, true)
+  assert_eq(s1.next_open_kind, 1)
+  assert_eq(s1.next_open_len, 4)
+  assert_eq(s1.next_active_start, 2)
+  assert_eq(s1.emitted_span, false)
+
+  let s2 = @core.collaborator_fence_step(1, 4, 2, 3, 1, 3, true, false)
+  assert_eq(s2.next_open_kind, 1)
+  assert_eq(s2.emitted_span, false)
+
+  let s3 = @core.collaborator_fence_step(1, 4, 2, 4, 1, 4, true, false)
+  assert_eq(s3.next_open_kind, 0)
+  assert_eq(s3.emitted_span, true)
+  assert_eq(s3.span_start, 2)
+  assert_eq(s3.span_end, 4)
+
+  // Non-collaborator fence never emits a span when closed.
+  let non_collab = @core.collaborator_fence_step(1, 3, -1, 5, 1, 3, true, false)
+  assert_eq(non_collab.next_open_kind, 0)
+  assert_eq(non_collab.emitted_span, false)
+
+  // 2) Horizontal whitespace bounds preserve newlines, trim tabs and Unicode Zs (0x3000).
+  let hws : FixedArray[Int] = [0x0009, 0x3000, 0x0041, 0x000A, 0x0020]
+  let bounds = @core.trim_horizontal_ws_bounds(hws)
+  assert_eq(bounds.span_start, 2)
+  assert_eq(bounds.span_end, 4)
+
+  // 3) Trailing [推荐] and (Recommended) detection + preceding whitespace trim.
+  let rec_cjk : FixedArray[Int] = [0x0041, 0x0020, 0x0009, 0x005B, 0x63A8, 0x8350, 0x005D]
+  let m1 = @core.norn_strip_trailing_recommended_end(rec_cjk)
+  assert_eq(m1.matched, true)
+  assert_eq(m1.trimmed_end, 1)
+
+  let no_rec : FixedArray[Int] = [0x0009, 0x0009, 0x0078]
+  let m2 = @core.norn_strip_trailing_recommended_end(no_rec)
+  assert_eq(m2.matched, false)
+  assert_eq(m2.trimmed_end, 3)
+
+  // 4) Norn answer token splitting with CJK comma and ideographic comma.
+  let ans : FixedArray[Int] = [0x0020, 0x0041, 0x0020, 0xFF0C, 0x0009, 0x0042, 0x3001, 0x0043]
+  let t1 = @core.norn_split_next_token(ans, 0, true, true)
+  assert_eq(t1.found, true)
+  assert_eq(t1.token_start, 1)
+  assert_eq(t1.token_end, 2)
+  let t2 = @core.norn_split_next_token(ans, t1.next_index, true, true)
+  assert_eq(t2.found, true)
+  assert_eq(t2.token_start, 5)
+  assert_eq(t2.token_end, 6)
+  let t3 = @core.norn_split_next_token(ans, t2.next_index, true, true)
+  assert_eq(t3.found, true)
+  assert_eq(t3.token_start, 7)
+  assert_eq(t3.token_end, 8)
+  let t4 = @core.norn_split_next_token(ans, t3.next_index, true, true)
+  assert_eq(t4.found, false)
 }

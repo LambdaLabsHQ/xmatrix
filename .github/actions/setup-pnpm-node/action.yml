@@ -13,6 +13,10 @@ inputs:
       out (504).
     required: false
     default: "false"
+  setup-node:
+    description: When false, reuse Node 22 already installed by an earlier step in the job.
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -24,6 +28,7 @@ runs:
       run: bash .github/scripts/cleanup-stale-actions-processes.sh
 
     - uses: actions/setup-node@v6
+      if: inputs.setup-node == 'true'
       with:
         node-version: 22
         # setup-node v6 enables package-manager caching by default when the

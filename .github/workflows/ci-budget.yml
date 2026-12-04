@@ -1,0 +1,76 @@
+name: CI Budget
+
+# Records queue-free fast-tier PR execution timings from completed CI runs into
+# the bounded orphan Git ref `refs/ci-metrics/history` and evaluates sliding
+# window budgets, step regressions, and Hub shard skew (`scripts/ci-budget.mjs`).
+#
+# Runs only from the default branch — never inside pull request CI, which holds
+# no write token. When an uncooled actionable breach occurs, this workflow
+# finishes with `failure` on `main`, which GitHub delivers to xMatrix Hub as
+# `workflow_run.completed` (`GitHub.ciFailed`) to wake the event-driven Norn
+# delivery-pipeline program.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "report (read-only summary) or seed (backfill recent PR runs)"
+        required: false
+        default: report
+        type: choice
+        options:
+          - report
+          - seed
+      count:
+        description: "Number of recent PR CI runs to scan when mode=seed (1-50)"
+        required: false
+        default: "30"
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+# Bound recording to one runner so bursts of finished PR runs do not compete
+# with active CI jobs for the account's hosted-runner concurrency cap.
+concurrency:
+  group: ci-budget
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Evaluate CI execution budgets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          DISPATCH_MODE: ${{ inputs.mode }}
+          SEED_COUNT: ${{ inputs.count }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$DISPATCH_MODE" = "seed" ]; then
+              node scripts/ci-budget.mjs seed "$SEED_COUNT"
+            else
+              node scripts/ci-budget.mjs report
+            fi
+          else
+            node scripts/ci-budget.mjs record-and-check "$RUN_ID"
+          fi

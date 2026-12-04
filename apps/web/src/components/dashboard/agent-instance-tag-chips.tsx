@@ -25,7 +25,6 @@ import { cn } from "@/lib/utils";
 import {
   agentInstancePendingTagValue,
   agentInstanceTagEdits,
-  agentInstanceTagPrefillCommand,
   type AgentInstanceTagEdit,
 } from "./agent-instance-tag-edits";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
@@ -41,29 +40,20 @@ const POPOVER_MAX_WIDTH = 260;
 export function AgentInstanceTagChips({
   instance,
   chips,
-  mention,
   onSelectTagOption,
-  onPrefillCommand,
-  onAfterPrefill,
 }: {
   instance: SerializedAgentInstance;
   chips: StatusChip[];
-  /** `@agent:<n>`, the address the instance carries in this Channel. */
-  mention?: string;
   /**
    * Declarative reconciler callback: updates `model` / `effort` on the live
    * instance and rewrites its birthplace expression in place in the document.
    */
   onSelectTagOption?: (selection: AgentInstanceTagSelection) => void | Promise<void>;
-  /** Legacy fallback only when `onSelectTagOption` is not supplied. */
-  onPrefillCommand?: (commandPrefix: string) => void;
-  onAfterPrefill?: () => void;
 }) {
   const declarativeMode = Boolean(onSelectTagOption);
-  const editable = declarativeMode || Boolean(mention && onPrefillCommand);
   const edits = useMemo(
-    () => (editable ? agentInstanceTagEdits(instance) : []),
-    [editable, instance],
+    () => (declarativeMode ? agentInstanceTagEdits(instance) : []),
+    [declarativeMode, instance],
   );
 
   const [openChipId, setOpenChipId] = useState<"model" | "effort" | null>(null);
@@ -136,7 +126,6 @@ export function AgentInstanceTagChips({
       {chips.map((chip) => {
         const edit = edits.find((candidate) => candidate.chipId === chip.id);
         const isDeclarativeChip = declarativeMode && edit && (edit.chipId === "model" || edit.chipId === "effort");
-        const prefill = !declarativeMode && mention && edit ? agentInstanceTagPrefillCommand(mention, edit) : undefined;
         const pending = agentInstancePendingTagValue(instance, chip.id);
         const expanded = isDeclarativeChip ? openChipId === edit.chipId : undefined;
 
@@ -159,14 +148,7 @@ export function AgentInstanceTagChips({
                     setOpenChipId(nextId);
                   },
                 }
-              : prefill && onPrefillCommand
-                ? {
-                    onToggleEditor: () => {
-                      onPrefillCommand(prefill);
-                      onAfterPrefill?.();
-                    },
-                  }
-                : {})}
+              : {})}
           />
         );
 

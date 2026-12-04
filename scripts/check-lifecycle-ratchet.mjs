@@ -45,10 +45,10 @@ export function lifecycleShapes(text) {
 }
 
 /** What a tree of counts owes its budget: files over it (a regression) and files under it (a budget to lower). */
-export function compareToBudget(counts, budget) {
+export function compareToBudget(counts, budget, shapes = Object.keys(SHAPES)) {
   const over = [];
   const under = [];
-  for (const shape of Object.keys(SHAPES)) {
+  for (const shape of shapes) {
     const files = new Set([...Object.keys(counts[shape] ?? {}), ...Object.keys(budget[shape] ?? {})]);
     for (const file of [...files].sort()) {
       const found = counts[shape]?.[file] ?? 0;

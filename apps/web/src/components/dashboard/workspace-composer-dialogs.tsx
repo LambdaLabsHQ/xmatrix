@@ -31,6 +31,7 @@ import {
 } from "./composer-draft-algebra";
 import { createComposerDraftAtom, type ComposerDraftAtom } from "./composer-draft-atom";
 import {
+  agentModelEntry,
   agentModelLabel,
   type AgentInvocationSelection,
   type CollaboratorReconcileResponse,
@@ -2211,7 +2212,7 @@ export const ChannelDetails = memo(function ChannelDetails({
     [channel, collaboratorMachines, token],
   );
   const renderAgentChips = useCallback(
-    ({ instance, usageLimit, mention, onAfterPrefill }: {
+    ({ instance, usageLimit }: {
       instance: SerializedAgentInstance;
       usageLimit?: UsageLimitSummary;
       mention?: string;
@@ -2220,13 +2221,11 @@ export const ChannelDetails = memo(function ChannelDetails({
       <LiveAgentPresentationChips
         instance={instance}
         usageLimit={usageLimit}
-        mention={mention}
         onSelectTagOption={
           canEditCollaborators && token
             ? (selection) => handleSelectCollaboratorTagOption(instance, selection)
             : undefined
         }
-        onAfterPrefill={onAfterPrefill}
       />
     ),
     [canEditCollaborators, handleSelectCollaboratorTagOption, token],
@@ -2665,25 +2664,19 @@ export const ChannelDetails = memo(function ChannelDetails({
 const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   instance,
   usageLimit,
-  mention,
   onSelectTagOption,
-  onPrefillCommand,
-  onAfterPrefill,
 }: {
   instance: SerializedAgentInstance;
   /** Shown on the tag of the window it is about, not as a tag of its own. */
   usageLimit?: UsageLimitSummary;
-  /** `@agent:<n>` — absent for an instance this channel cannot address. */
-  mention?: string;
   onSelectTagOption?: (selection: AgentInstanceTagSelection) => void | Promise<void>;
-  onPrefillCommand?: (commandPrefix: string) => void;
-  onAfterPrefill?: () => void;
 }) {
   const limitChipId = usageLimit?.window ? `quota:${usageLimit.window.toLowerCase()}` : undefined;
   const noteTone = usageLimit?.credits ? "yellow" as const : usageLimit?.severity === "limit" ? "red" as const : undefined;
   const verdict = { ...(usageLimit?.note ? { note: usageLimit.note } : {}), ...(noteTone ? { noteTone } : {}) };
   const withVerdict = (tag: Omit<Tag, "title">): Tag => ({ ...tag, title: usageLimit?.title ?? "", ...verdict });
   const existingModelChip = instance.statusChips?.find((chip) => chip.id?.toLowerCase() === "model")?.value;
+  const activeModel = agentModelEntry(instance.models, instance.model);
   const modelLabel = instance.model ? agentModelLabel(instance.model, instance.models, existingModelChip) : undefined;
   const statusChips = cleanStatusChips(instance.statusChips, modelLabel, instance.effort)
     ?.map((chip) => chip.id === limitChipId ? { ...chip, ...verdict } : chip);
@@ -2693,7 +2686,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   // Preserve reported quota/context meters here too, so a partial presentation
   // update cannot make the live instance card look as if it has no usage.
   const usageMeterTags = instance.usage
-    ? tagsFromUsage(instance.usage).filter((tag) => {
+    ? tagsFromUsage(instance.usage, activeModel).filter((tag) => {
         if (tag.key === BALANCE_TAG_KEY) return true;
         if (tag.percent === undefined) return false;
         const statusChipId = tag.key === "ctx" ? "ctx" : `quota:${tag.label.toLowerCase()}`;
@@ -2721,10 +2714,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
         <AgentInstanceTagChips
           instance={instance}
           chips={statusChips}
-          mention={mention}
           onSelectTagOption={onSelectTagOption}
-          onPrefillCommand={onPrefillCommand}
-          onAfterPrefill={onAfterPrefill}
         />
       ) : null}
       <TagRow tags={usageMeterTags} compact />

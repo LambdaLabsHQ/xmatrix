@@ -210,7 +210,9 @@ waited for a connection, and any session opened inside another transaction.
 It exits 1 when a budget in `CONNECTION_BUDGETS` is exceeded (requests waiting
 in more than 5% of minutes, background work above 25% of connection time, any
 nested session, an operation above 12 round trips per session), so a scheduled
-run is the alert. Raise a budget only with the measurement that justifies it.
+run is the alert: `.github/workflows/connection-budget.yml` runs it daily with a
+read-only analytics token, and its failure on the default branch is what wakes an
+Agent. Raise a budget only with the measurement that justifies it.
 
 ### Connections held at once
 
