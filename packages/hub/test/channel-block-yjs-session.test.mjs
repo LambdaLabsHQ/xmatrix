@@ -985,3 +985,56 @@ test("ChannelBlockSession preserves diffPreviousBody across silent-then-notify f
     daniel.destroy();
   }
 });
+
+test("ChannelBlockSession defers idle auto-flush while editing an agent collaboration declaration and suppresses notify on incomplete disconnect", async () => {
+  const h = createHarness({
+    initialBody: "@antigravity machine:srv2006562 model:claude-opus-5-5",
+    initialVersion: 1,
+  });
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // User backspaces model value leaving incomplete `model:`
+    const incompleteFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      const cur = text.toString();
+      text.delete(cur.indexOf("claude-opus-5-5"), "claude-opus-5-5".length);
+    });
+    await h.session.receive(daniel.id, incompleteFrame);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv2006562 model:");
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+    assert.equal(h.session.hasIncompleteDeclaration(), true);
+
+    // User finishes typing complete new model -> still buffered for idle alarm until explicit blur/apply
+    const completeFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      text.insert(text.length, "gemini-4-neon");
+    });
+    await h.session.receive(daniel.id, completeFrame);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv2006562 model:gemini-4-neon");
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+    assert.equal(h.session.hasIncompleteDeclaration(), false);
+
+    // Explicit flush commits atomically with notifyAgents: true.
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "blur" }));
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].body, "@antigravity machine:srv2006562 model:gemini-4-neon");
+    assert.equal(h.commits[0].notifyAgents, true);
+    assert.equal(h.session.shouldDeferIdleFlush(), false);
+
+    // Editing into an incomplete declaration and disconnecting (abandoned tab) persists safely with notifyAgents: false.
+    const abandonedFrame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      const cur = text.toString();
+      text.delete(cur.indexOf("gemini-4-neon"), "gemini-4-neon".length);
+    });
+    await h.session.receive(daniel.id, abandonedFrame);
+    assert.equal(h.session.hasIncompleteDeclaration(), true);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    daniel.destroy();
+  }
+  assert.equal(h.commits.length, 2);
+  assert.equal(h.commits[1].body, "@antigravity machine:srv2006562 model:");
+  assert.equal(h.commits[1].notifyAgents, false);
+});

@@ -8,9 +8,11 @@ import {
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
   formatCollaboratorDeclaration,
+  hasIncompleteAgentDeclaration,
   HUB_ROUTES,
   parseCollaboratorDeclaration,
   rewriteBirthplaceSummonExpression,
+  shouldBufferCollaborationDeclarationEdit,
   WEB_PROXY_ROUTES,
 } from "../dist/index.js";
 
@@ -442,5 +444,84 @@ test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace su
       ],
       modifiedSummonTexts: [],
     },
+  );
+
+  // 5) Half-edited malformed birthplace summon (e.g. `model:` with empty value) ->
+  //    emits zero reconcile actions AND still records modifiedSummonTexts so Hub
+  //    never mis-dispatches it as a brand-new summon (`invalid_registration_launch`).
+  assert.deepEqual(
+    diffBirthplaceSummonDelta(
+      "@antigravity machine:srv-a model:gemini-3-pro",
+      "@antigravity machine:srv-a model:",
+      born,
+    ),
+    {
+      actions: [],
+      modifiedSummonTexts: ["@antigravity machine:srv-a"],
+    },
+  );
+});
+
+test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit buffer declaration edits while keeping prose live", () => {
+  for (const incomplete of [
+    "@antigravity machine:srv2006562 model:",
+    "@antigravity machine:srv2006562 m",
+    "@antigravity machine:srv2006562 mo",
+    "@antigravity machine:",
+    '@antigravity pwd:"/work/my',
+    "@model:",
+    "@codex:1:handoff:@",
+    "```collaborators\n@antigravity:1 model:opus",
+    "```collaborators\n@antigravity:1 model:\n```",
+  ]) {
+    assert.equal(hasIncompleteAgentDeclaration(incomplete), true, `expected incomplete: ${JSON.stringify(incomplete)}`);
+  }
+
+  for (const complete of [
+    "",
+    "hello world",
+    "@antigravity machine:srv2006562 model:gemini-4-neon",
+    "@antigravity fix this bug",
+    "@antigravity review the PR",
+    "```collaborators\n@antigravity:1 model:gemini-4-neon\n```",
+  ]) {
+    assert.equal(hasIncompleteAgentDeclaration(complete), false, `expected complete: ${JSON.stringify(complete)}`);
+  }
+
+  assert.equal(shouldBufferCollaborationDeclarationEdit("hello", "hello world"), false);
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "@antigravity machine:srv2006562 model:opus 帮我看 bug",
+      "@antigravity machine:srv2006562 model:opus 帮我看紧急 bug",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "@antigravity machine:srv2006562 model:opus",
+      "@antigravity machine:srv2006562 model:gemini-4-neon",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "@antigravity machine:srv2006562 model:opus",
+      "@antigravity machine:srv2006562 m",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "@antigravity machine:srv2006562 model:opus",
+      "",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "```collaborators\n@antigravity:1 model:opus\n```",
+      "```collaborators\n@antigravity:1 model:gemini-4-neon\n```",
+    ),
+    true,
   );
 });

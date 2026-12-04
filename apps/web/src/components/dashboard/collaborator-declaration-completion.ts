@@ -1,6 +1,7 @@
 import {
   COLLABORATOR_DECLARATION_FIELDS,
   machineMentionValue,
+  routingModelWrittenName,
   type AgentInstancePresence,
   type AgentRegistrationSummary,
   type CollaboratorMachineInfo,
@@ -278,11 +279,26 @@ function modelCandidates(
         const regMachine = machineMentionValue(reg.key?.machineId || "", reg.machineName || "").toLowerCase();
         if (regMachine !== targetMachine && reg.machineName.toLowerCase() !== targetMachine) continue;
       }
-      for (const item of reg.modelCatalog ?? []) {
-        addModel(item.model, item.description);
-      }
-      for (const item of reg.models ?? []) {
-        addModel(item);
+      const allowed = reg.models ?? [];
+      const native = !allowed.length && reg.nativeModels === true;
+      const observed = (reg.modelCatalog ?? []).filter((item) =>
+        item.model && (allowed.length ? allowed.includes(item.model) : native || item.model === reg.parameterModel),
+      );
+      if (observed.length > 0 && (allowed.length || native)) {
+        for (const item of observed) {
+          const written = native ? routingModelWrittenName(item, observed) : item.model;
+          const desc = item.description || item.names?.find((name) => name.trim() && name.trim() !== written);
+          addModel(written, desc);
+        }
+      } else {
+        for (const item of reg.modelCatalog ?? []) {
+          if (!allowed.length || allowed.includes(item.model)) {
+            addModel(item.model, item.description);
+          }
+        }
+        for (const item of allowed) {
+          addModel(item);
+        }
       }
     }
   }
@@ -335,18 +351,25 @@ export function resolveCollaboratorCompletion(
 ): CollaboratorCompletionResult | null {
   const safeCursor = Math.max(0, Math.min(cursor, text.length));
   const lineStart = text.lastIndexOf("\n", Math.max(0, safeCursor - 1)) + 1;
-  const linePrefix = text.slice(lineStart, safeCursor);
+  const lineEndIdx = text.indexOf("\n", safeCursor);
+  const fullLine = text.slice(lineStart, lineEndIdx === -1 ? text.length : lineEndIdx);
+  const cursorInLine = safeCursor - lineStart;
+  const linePrefix = fullLine.slice(0, cursorInLine);
   if (linePrefix.trimStart().startsWith("#")) return null;
   if (/\s$/u.test(linePrefix)) return null;
 
-  const { tokens, inQuote } = tokenizeLinePrefix(linePrefix);
-  if (tokens.length === 0 || inQuote) return null;
+  const { tokens: prefixTokens, inQuote } = tokenizeLinePrefix(linePrefix);
+  if (prefixTokens.length === 0 || inQuote) return null;
 
-  const active = tokens[tokens.length - 1]!;
+  const active = prefixTokens[prefixTokens.length - 1]!;
+  const { tokens: fullTokens } = tokenizeLinePrefix(fullLine);
+  const fullActive = fullTokens[prefixTokens.length - 1];
   const replaceStart = lineStart + active.start;
-  const replaceEnd = safeCursor;
+  const replaceEnd = fullActive && fullActive.start === active.start
+    ? Math.max(safeCursor, lineStart + fullActive.end)
+    : safeCursor;
 
-  if (tokens.length === 1) {
+  if (prefixTokens.length === 1) {
     if (!active.raw.startsWith("@")) return null;
     if (active.raw.includes(":")) return null;
     const candidates = agentCandidates(active.raw.slice(1).toLowerCase(), context);
@@ -355,13 +378,15 @@ export function resolveCollaboratorCompletion(
       : null;
   }
 
-  const lineTarget = parseSlotToken(tokens[0]!.raw);
+  const lineTarget = parseSlotToken(prefixTokens[0]!.raw);
   if (!lineTarget) return null;
 
   const usedFields = new Set<string>();
   let lineMachine: string | undefined;
-  for (let i = 1; i < tokens.length - 1; i += 1) {
-    const raw = tokens[i]!.raw;
+  const activeIdx = prefixTokens.length - 1;
+  for (let i = 1; i < fullTokens.length; i += 1) {
+    if (i === activeIdx) continue;
+    const raw = fullTokens[i]!.raw;
     const colon = raw.indexOf(":");
     if (colon <= 0) continue;
     const key = raw.slice(0, colon).toLowerCase();

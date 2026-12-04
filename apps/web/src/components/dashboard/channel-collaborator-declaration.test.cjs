@@ -139,6 +139,21 @@ test("resolveCollaboratorCompletion suggests harnesses, machines, models, effort
   assert.equal(resolveCollaboratorCompletion("@antigravity:5 ", "@antigravity:5 ".length, context), null);
   assert.equal(resolveCollaboratorCompletion("# @ant", 6, context), null);
   assert.equal(resolveCollaboratorCompletion('@antigravity:5 goal:"m', '@antigravity:5 goal:"m'.length, context), null);
+
+  // Editing in the middle of an existing line replaces the full active token and excludes trailing used fields.
+  const midLine = "@antigravity machine:Ma model:claude-opus-4-6";
+  const midCursor = "@antigravity machine:Ma".length;
+  const midMachine = resolveCollaboratorCompletion(midLine, midCursor, context);
+  assert.equal(midMachine?.kind, "machine");
+  assert.deepEqual(applyCollaboratorCompletion(midLine, midMachine, midMachine.candidates[0]), {
+    value: '@antigravity machine:"Mac Studio" model:claude-opus-4-6',
+    cursor: '@antigravity machine:"Mac Studio"'.length,
+  });
+
+  const midField = "@antigravity m model:claude-opus-4-6";
+  const midFieldResult = resolveCollaboratorCompletion(midField, "@antigravity m".length, context);
+  assert.equal(midFieldResult?.kind, "field");
+  assert.deepEqual(midFieldResult?.candidates.map((c) => c.label), ["machine:"]);
 });
 
 test("collaboratorCaretForLine places the caret on the clicked line for in-place editing", () => {

@@ -10,7 +10,14 @@ import {
 } from "./authority-foundation.js";
 import type { ChannelMemberPresence } from "./authority-runtime.js";
 import type { AgentInstancePresence } from "./channel-presence.js";
-import { machineMentionValue, isConditionSummonText, type AutoLaunchTags } from "./agent-auto-mention.js";
+import {
+  AUTO_LAUNCH_FIELDS,
+  isConditionSummonText,
+  machineMentionValue,
+  parseAutoLaunchMentions,
+  type AutoLaunchTags,
+} from "./agent-auto-mention.js";
+import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
 
 /**
@@ -409,7 +416,10 @@ interface CollaboratorFenceSpan {
   readonly endLine: number;
 }
 
-function scanCollaboratorFences(lines: readonly string[]): CollaboratorFenceSpan[] {
+function scanCollaboratorFencesWithState(lines: readonly string[]): {
+  readonly spans: readonly CollaboratorFenceSpan[];
+  readonly hasUnclosed: boolean;
+} {
   const spans: CollaboratorFenceSpan[] = [];
   let fenceChar: "`" | "~" | null = null;
   let fenceLen = 0;
@@ -442,7 +452,11 @@ function scanCollaboratorFences(lines: readonly string[]): CollaboratorFenceSpan
     }
   }
 
-  return spans;
+  return { spans, hasUnclosed: activeStart !== -1 };
+}
+
+function scanCollaboratorFences(lines: readonly string[]): readonly CollaboratorFenceSpan[] {
+  return scanCollaboratorFencesWithState(lines).spans;
 }
 
 /**
@@ -1157,7 +1171,10 @@ export function diffBirthplaceSummonDelta(
       continue;
     }
 
-    if (nextSpan.parsed.error) continue;
+    if (nextSpan.parsed.error) {
+      modifiedSummonTexts.push(nextSpan.text.trim());
+      continue;
+    }
 
     const prevTags: AutoLaunchTags = prevSpan.parsed.tags;
     const nextTags: AutoLaunchTags = nextSpan.parsed.tags;
@@ -1235,4 +1252,112 @@ export function diffBirthplaceSummonDelta(
     actions: [...stops, ...handoffs, ...reconfigures],
     modifiedSummonTexts,
   };
+}
+
+const TRAILING_CONDITION_SUMMON_PREFIX_RE =
+  /(?:^|[\s([{])[@＠](?:repo|pwd|machine|model|effort|harness|fast|param(?:\.[A-Za-z0-9_-]*)?):(?:"(?:[^"]|"")*)?$/u;
+const TRAILING_HANDOFF_INCOMPLETE_RE =
+  /(?:^|[\s([{])[@＠][^\s:]+:[1-9]\d*:handoff:(?:[@＠][^\s]*)?$/u;
+const TRAILING_FIELD_PREFIX_WORD_RE = /^[\t\p{Zs}]+([A-Za-z][A-Za-z0-9_.-]*)$/u;
+
+function isLaunchFieldPrefixWord(word: string): boolean {
+  const lower = word.toLowerCase();
+  if (lower.startsWith("param.") || "param".startsWith(lower) || "fast".startsWith(lower)) {
+    return true;
+  }
+  return AUTO_LAUNCH_FIELDS.some((key) => key !== "parameters" && key.startsWith(lower));
+}
+
+function hasUnclosedOrMalformedCollaboratorFence(markdown: string): boolean {
+  if (!markdown || (!markdown.includes("```") && !markdown.includes("~~~"))) return false;
+  const lines = markdown.split(/\r?\n/u);
+  const { spans, hasUnclosed } = scanCollaboratorFencesWithState(lines);
+  if (hasUnclosed) return true;
+  return spans.some(
+    (span) => parseCollaboratorDeclaration(lines.slice(span.startLine + 1, span.endLine).join("\n")).errors.length > 0,
+  );
+}
+
+/**
+ * Pure predicate identifying half-typed or malformed agent collaboration
+ * declarations (`@antigravity machine:srv model:`, `@antigravity machine:srv m`,
+ * `@model:`, `@codex:1:handoff:@`, unclosed/invalid ` ```collaborators ` blocks)
+ * that must never be auto-committed on pause or idle timers.
+ */
+export function hasIncompleteAgentDeclaration(markdown: string): boolean {
+  if (!markdown || !markdown.trim()) return false;
+  if (hasUnclosedOrMalformedCollaboratorFence(markdown)) return true;
+
+  const trimmedEnd = markdown.trimEnd();
+  if (TRAILING_CONDITION_SUMMON_PREFIX_RE.test(trimmedEnd)) return true;
+  if (TRAILING_HANDOFF_INCOMPLETE_RE.test(trimmedEnd)) {
+    const handoffs = parseHandoffInstanceMentions(trimmedEnd);
+    const completeAtEnd = handoffs.some((item) => item.end === trimmedEnd.length && !item.error);
+    if (!completeAtEnd) return true;
+  }
+
+  const autoMentions = parseAutoLaunchMentions(markdown);
+  for (const mention of autoMentions) {
+    if (mention.error) return true;
+    if (mention.end < markdown.length) {
+      const tail = markdown.slice(mention.end);
+      const wordMatch = TRAILING_FIELD_PREFIX_WORD_RE.exec(tail);
+      if (wordMatch && isLaunchFieldPrefixWord(wordMatch[1]!)) {
+        return true;
+      }
+    }
+  }
+
+  const handoffMentions = parseHandoffInstanceMentions(markdown);
+  for (const handoff of handoffMentions) {
+    if (handoff.error) return true;
+    if (handoff.end < markdown.length) {
+      const tail = markdown.slice(handoff.end);
+      const wordMatch = TRAILING_FIELD_PREFIX_WORD_RE.exec(tail);
+      if (wordMatch && isLaunchFieldPrefixWord(wordMatch[1]!)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function collaborationDeclarationSignature(markdown: string): {
+  readonly hasAny: boolean;
+  readonly key: string;
+} {
+  const autoTexts = parseAutoLaunchMentions(markdown).map((item) => item.text.trim().toLowerCase());
+  const handoffTexts = parseHandoffInstanceMentions(markdown).map((item) =>
+    markdown.slice(item.start, item.end).trim().toLowerCase(),
+  );
+  const fenceBlocks = extractCollaboratorDeclarationBlocks(markdown).map((block) => block.trim());
+  const hasAny = autoTexts.length > 0 || handoffTexts.length > 0 || fenceBlocks.length > 0;
+  return {
+    hasAny,
+    key: JSON.stringify([autoTexts, handoffTexts, fenceBlocks]),
+  };
+}
+
+/**
+ * Pure single-source-of-truth buffering rule shared by Web (`LiveBlockEditor`)
+ * and Hub (`ChannelBlockDoHost` / `ChannelBlockSession`):
+ *
+ * Returns `true` when an in-place edit modifies an agent collaboration
+ * declaration (birthplace summon, handoff, or inline ` ```collaborators ` block)
+ * or holds an incomplete/malformed declaration, so pause/idle auto-commit
+ * buffers the draft until explicit commit (`blur` / `⌘↵` / `Apply`).
+ *
+ * Editing ordinary prose around an unchanged declaration stays live (returns `false`).
+ */
+export function shouldBufferCollaborationDeclarationEdit(
+  baselineMarkdown: string,
+  currentMarkdown: string,
+): boolean {
+  if (hasIncompleteAgentDeclaration(currentMarkdown)) return true;
+  if (baselineMarkdown === currentMarkdown) return false;
+  const prev = collaborationDeclarationSignature(baselineMarkdown);
+  const next = collaborationDeclarationSignature(currentMarkdown);
+  if (!prev.hasAny && !next.hasAny) return false;
+  return prev.key !== next.key;
 }
