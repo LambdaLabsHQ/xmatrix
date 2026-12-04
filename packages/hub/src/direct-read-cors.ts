@@ -16,7 +16,7 @@ import type { Env } from "./types";
  * never a cookie, so this widens no access: each route still authorizes the
  * bearer exactly as it does through the Web.
  */
-const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT"; path: RegExp }> = [
+const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT" | "PATCH"; path: RegExp }> = [
   // Startup & navigation bootstrap reads (skip Web Worker proxy hop).
   { method: "GET", path: /^\/api\/auth\/me$/u },
   { method: "GET", path: /^\/api\/spaces$/u },
@@ -53,6 +53,8 @@ const DIRECT_ROUTES: ReadonlyArray<{ method: "GET" | "POST" | "PUT"; path: RegEx
   // A ticket names no more than the bearer's own access, and lapses unused within a minute.
   { method: "POST", path: /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/live$/u },
   { method: "POST", path: /^\/api\/channels\/[^/]+\/blocks\/[^/]+\/yjs$/u },
+  // Direct collaborative block edits skip the Web Worker proxy hop for instant diff wake-up.
+  { method: "PATCH", path: /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u },
   // The bytes of an upload its intent admitted, into that intent's own scope.
   { method: "PUT", path: /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/scope\/[^/]+$/u },
 ];

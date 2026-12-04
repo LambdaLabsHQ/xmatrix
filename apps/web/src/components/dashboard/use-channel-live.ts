@@ -13,7 +13,8 @@ export const InstanceLiveContext = createContext<InstanceLiveStore | null>(null)
 const noSubscription = () => () => {};
 
 function liveInstanceDirectoryKey(channel: LiveChannel | null): string {
-  return [...(channel?.presence?.instances.values() ?? [])]
+  if (!channel?.presence) return "\u0000";
+  return [...channel.presence.instances.values()]
     .filter((instance) => isLiveAgentStatus(instance.status))
     .map((instance) => {
       const displayName = instance.channelInstanceId
@@ -34,9 +35,10 @@ export function useChannelLiveWatch(live: ChannelLive, channel: ChannelSnapshot 
   const channelId = channel?.id ?? null;
   const directoryKey = useRealtimeChannelValue(channel, liveInstanceDirectoryKey, source);
   useEffect(() => {
+    const rosterKnown = directoryKey !== "\u0000";
     const ids = new Set<string>();
     const names = new Map<string, string>();
-    if (directoryKey) {
+    if (rosterKnown && directoryKey) {
       for (const line of directoryKey.split("\n")) {
         const sep = line.indexOf("\t");
         const id = sep >= 0 ? line.slice(0, sep) : line;
@@ -46,7 +48,7 @@ export function useChannelLiveWatch(live: ChannelLive, channel: ChannelSnapshot 
         if (name) names.set(id, name);
       }
     }
-    live.instances(channelId, ids, names);
+    live.instances(channelId, ids, names, rosterKnown);
   }, [live, channelId, directoryKey]);
   useEffect(() => {
     const sync = () => live.visible(document.visibilityState === "visible");

@@ -16,12 +16,10 @@ export function isLiveBlockCodeSelection(state: EditorState): boolean {
   );
 }
 
-export const LIVE_BLOCK_AUTOCOMMIT_MS = 1_500;
-/** Extra quiet window after a silent CRDT edit persist before waking Agents, so progressive edits settle cleanly. */
-export const LIVE_BLOCK_AGENT_SETTLE_MS = 2_000;
-export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 60;
+export const LIVE_BLOCK_AUTOCOMMIT_MS = 450;
+export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 16;
 export const LIVE_BLOCK_KEEPALIVE_MS = 10_000;
-export const LIVE_BLOCK_CRDT_ATTACH_QUIET_MS = 350;
+export const LIVE_BLOCK_CRDT_ATTACH_QUIET_MS = 120;
 /** Minimum quiet window after the last keystroke before an in-place insert promotion unmounts `contenteditable` (protects continuous CJK IME phrases). */
 export const LIVE_BLOCK_PROMOTE_QUIET_MS = 350;
 export const LIVE_BLOCK_CRDT_SYNC_WAIT_MS = 2_000;

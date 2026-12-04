@@ -145,3 +145,19 @@ test("an unsubscribed view hears nothing more", () => {
   assert.equal(heard, 1);
   assert.equal(h.store.label("instance-1"), "Read");
 });
+
+test("unhydrated channel roster (rosterKnown=false) accepts early instance_live frames until roster lands", () => {
+  let scheduled = null;
+  const store = createInstanceLiveStore({
+    schedule: (flush) => { scheduled = flush; return () => { scheduled = null; }; },
+    now: () => 1_000,
+  });
+  store.focus("channel-1");
+  store.instances("channel-1", new Set(), false);
+  store.receive(frame({ seq: 1, state: "tool", toolName: "status", toolDetail: "CI running" }));
+  scheduled?.();
+  assert.equal(store.label("instance-1"), "status");
+  // Once rosterKnown=true arrives without instance-1, it clears as usual.
+  store.instances("channel-1", new Set(), true);
+  assert.equal(store.label("instance-1"), undefined);
+});

@@ -45,7 +45,7 @@ export const PAGE_SESSION_SUBPROTOCOL_PREFIX = "xmatrix-page-v2.";
 export const PAGE_SESSION_HEARTBEAT_PING = "ping";
 const PAGE_SESSION_HEARTBEAT_PONG = "pong";
 const TICKET_TTL_MS = 60_000;
-const COMMIT_IDLE_MS = 5_000;
+const COMMIT_IDLE_MS = 800;
 const REVALIDATE_MS = 60_000;
 /** How long one sync of a page's programs may take, and how long after a failed one the next is made (doubling). */
 const PROGRAMS_SYNC_MS = 45_000;

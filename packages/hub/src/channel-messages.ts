@@ -139,11 +139,19 @@ async function broadcastMessageUpdateFrames(
     attentionTargetInstanceIds?: readonly string[];
     fallbackWakeOnZeroWork?: boolean;
     contentAuthority?: { protocolVersion: 1; contentRevision: number };
+    precomputedRouting?: LiveRouting;
   },
 ): Promise<string[]> {
   if (messages.length === 0) return [];
   try {
-    const audience = await postgresMessageLiveAudience(env, channelId, scope);
+    const finalRouting: LiveRouting = options?.precomputedRouting ?? await (async () => {
+      const audience = await postgresMessageLiveAudience(env, channelId, scope);
+      return {
+        recipientUserIds: audience.recipientUserIds,
+        recipientNotifications: [],
+        instanceOwnerUserIds: audience.instanceOwnerUserIds,
+      };
+    })();
     const woken = new Set<string>();
     const wakeAll = options?.wakeAllLiveAgents === true;
     const contentAuthority = options?.contentAuthority;
@@ -160,10 +168,10 @@ async function broadcastMessageUpdateFrames(
           ? { wakeSubscriberInstanceIds }
           : {}),
         ...(attentionTargets !== undefined ? { attentionTargetInstanceIds: attentionTargets } : {}),
-      }, {
-        recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
-        instanceOwnerUserIds: audience.instanceOwnerUserIds,
-      }, undefined, { fallbackWakeOnZeroWork: options?.fallbackWakeOnZeroWork === true });
+      }, finalRouting, undefined, {
+        fallbackWakeOnZeroWork: options?.fallbackWakeOnZeroWork === true,
+        scope,
+      });
       for (const id of delivery.wokenInstanceIds) woken.add(id);
     }
     return [...woken];
@@ -563,7 +571,7 @@ export async function channelMessageCommand(
       ? { ...input, sealedAttachments: await sealAttachments(env, channelId, input) }
       : input;
     const result = await postgresMessageMutation(env, family, command, scope);
-    const { tombstoneMessage, editedMessage, fanoutSpaceId, previousBody, ...receipt } = result;
+    const { tombstoneMessage, editedMessage, fanoutSpaceId, previousBody, liveRouting, ...receipt } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
       // Every edit reaches both the people reading the Channel and its live
@@ -585,7 +593,12 @@ export async function channelMessageCommand(
           ? editedByRecord.instanceId.trim()
           : undefined;
       const editedBody = typeof edited.body === "string" ? edited.body : "";
-      const prevBody = typeof previousBody === "string" ? previousBody : "";
+      const storedPrevBody = typeof previousBody === "string" ? previousBody : "";
+      // Preserve the caller's last-notified body when a notify-only flush follows
+      // an earlier silent save so the waking Agent still receives the true diff.
+      const prevBody = storedPrevBody === editedBody && typeof input.diffPreviousBody === "string"
+        ? input.diffPreviousBody
+        : storedPrevBody;
       const editedBroadcastMessage =
         prevBody.length > 0 && prevBody !== editedBody
           ? { ...edited, previousBody: prevBody }
@@ -597,11 +610,11 @@ export async function channelMessageCommand(
       const editMentionScope = input.notifyAgents === true
         ? effectiveEditMentionScope(edited, prevBody)
         : undefined;
-      // An Agent editing with `notifyAgents: true` wakes peer live instances
-      // symmetrically while excluding itself to prevent self-wake recursion.
+      // Both Human and Agent unmentioned edits with `notifyAgents: true` use
+      // `wakeAllLiveAgents: true` directly without an extra presence DB round-trip;
+      // `agent-instance-port.ts` always excludes the editing Agent itself.
       const wakeAllOnEdit =
         input.notifyAgents === true &&
-        !editingAgentInstanceId &&
         editWakesAllLiveAgents(edited, { hasNewInstanceSummon, previousBody: prevBody });
       let presence = input.notifyAgents === true && !wakeAllOnEdit
         ? await resolveEditPresence(env, channelId, scope)
@@ -623,34 +636,49 @@ export async function channelMessageCommand(
           : editMentionScope?.hasExact
             ? wakeTargetIds
             : [];
+      const editPrecomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
       const wokenInstanceIds = await broadcastMessageUpdateFrames(
         env, channelId, [editedBroadcastMessage], "Message edit", scope, wakeTargetIds,
         {
           wakeAllLiveAgents: wakeAllOnEdit,
           ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),
           contentAuthority: contentAuthorityFromReceipt(receipt),
+          ...(editPrecomputedRouting ? { precomputedRouting: editPrecomputedRouting } : {}),
         },
       );
-      if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
-        if (!presence && (wokenInstanceIds.length === 0 || Boolean(editMentionScope?.hasBroadcast))) {
-          presence = await resolveEditPresence(env, channelId, scope);
-        }
-        const restingPlan = presence
-          ? selectEditRestingWakePlan(edited, presence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
-          : { mode: "none" as const };
-        const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
-        const restingWokenIds = await wakeEditRestingInstances(env, {
-          channelId,
-          messageId: edited.messageId,
-          entityVersion,
-          body: editedBody,
-          plan: restingPlan,
-        });
-        for (const id of restingWokenIds) {
-          if (!wokenInstanceIds.includes(id)) wokenInstanceIds.push(id);
-        }
-      }
       const launchRejections: MessageLaunchRejection[] = [];
+      let presencePromise: Promise<typeof presence> | null = null;
+      const ensurePresence = () => {
+        if (presence !== undefined) return Promise.resolve(presence);
+        presencePromise ??= resolveEditPresence(env, channelId, scope).then((resolved) => {
+          presence = resolved;
+          return resolved;
+        });
+        return presencePromise;
+      };
+      const postWakeTasks: Promise<unknown>[] = [];
+      if (input.notifyAgents === true && actorUserId && typeof edited.messageId === "string") {
+        const editedMessageId = edited.messageId;
+        const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
+        postWakeTasks.push((async () => {
+          const resolvedPresence = wokenInstanceIds.length === 0 || Boolean(editMentionScope?.hasBroadcast)
+            ? await ensurePresence()
+            : presence;
+          const restingPlan = resolvedPresence
+            ? selectEditRestingWakePlan(edited, resolvedPresence.instanceRecords, { hasNewInstanceSummon, previousBody: prevBody })
+            : { mode: "none" as const };
+          const restingWokenIds = await wakeEditRestingInstances(env, {
+            channelId,
+            messageId: editedMessageId,
+            entityVersion,
+            body: editedBody,
+            plan: restingPlan,
+          });
+          for (const id of restingWokenIds) {
+            if (!wokenInstanceIds.includes(id)) wokenInstanceIds.push(id);
+          }
+        })());
+      }
       // Only newly added summon texts may stage a launch. `invocationSelections`
       // alone still wakes peers via hasNewInstanceSummon, but re-dispatching every
       // selection at the new entityVersion would create duplicate Runs once the
@@ -660,75 +688,75 @@ export async function channelMessageCommand(
       if (input.skipLaunchDispatch !== true && newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
-        let launchableSummons = newSummons;
-        if (summonMentions(prevBody).length > 0) {
-          const born = await runtimeRepository(env).listBirthplaceInstances({
-            requestId: `edit-birthplace-check:${editedMessageId}:${entityVersion}`.slice(0, 200),
-            channelId,
-            sourceMessageId: editedMessageId,
-          }).catch(() => []);
-          if (born.length > 0) {
-            if (!presence) {
-              presence = await resolveEditPresence(env, channelId, scope);
-            }
-            const liveById = new Map(
-              (presence?.instanceRecords ?? [])
-                .filter((record) => isChannelResidentInstance(record))
-                .map((record) => [record.id, record] as const),
-            );
-            const liveBorn: BirthplaceLiveInstance[] = [];
-            for (const entry of born) {
-              const live = liveById.get(entry.instanceId);
-              if (!live || entry.ordinal === undefined) continue;
-              liveBorn.push({
-                instanceId: entry.instanceId,
-                ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
-                agent: entry.agentName || live.label || "agent",
-                ordinal: entry.ordinal,
-              });
-            }
-            if (liveBorn.length > 0) {
-              const { modifiedSummonTexts } = diffBirthplaceSummonDelta(prevBody, editedBody, liveBorn);
-              if (modifiedSummonTexts.length > 0) {
-                const modifiedCounts = new Map<string, number>();
-                for (const text of modifiedSummonTexts) {
-                  const key = text.trim().toLowerCase();
-                  if (key) modifiedCounts.set(key, (modifiedCounts.get(key) ?? 0) + 1);
-                }
-                launchableSummons = [];
-                for (const summonText of newSummons) {
-                  const key = summonText.trim().toLowerCase();
-                  const skip = modifiedCounts.get(key) ?? 0;
-                  if (skip > 0) {
-                    modifiedCounts.set(key, skip - 1);
-                  } else {
-                    launchableSummons.push(summonText);
+        postWakeTasks.push((async () => {
+          let launchableSummons = newSummons;
+          if (summonMentions(prevBody).length > 0) {
+            const born = await runtimeRepository(env).listBirthplaceInstances({
+              requestId: `edit-birthplace-check:${editedMessageId}:${entityVersion}`.slice(0, 200),
+              channelId,
+              sourceMessageId: editedMessageId,
+            }).catch(() => []);
+            if (born.length > 0) {
+              const resolvedPresence = await ensurePresence();
+              const liveById = new Map(
+                (resolvedPresence?.instanceRecords ?? [])
+                  .filter((record) => isChannelResidentInstance(record))
+                  .map((record) => [record.id, record] as const),
+              );
+              const liveBorn: BirthplaceLiveInstance[] = [];
+              for (const entry of born) {
+                const live = liveById.get(entry.instanceId);
+                if (!live || entry.ordinal === undefined) continue;
+                liveBorn.push({
+                  instanceId: entry.instanceId,
+                  ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
+                  agent: entry.agentName || live.label || "agent",
+                  ordinal: entry.ordinal,
+                });
+              }
+              if (liveBorn.length > 0) {
+                const { modifiedSummonTexts } = diffBirthplaceSummonDelta(prevBody, editedBody, liveBorn);
+                if (modifiedSummonTexts.length > 0) {
+                  const modifiedCounts = new Map<string, number>();
+                  for (const text of modifiedSummonTexts) {
+                    const key = text.trim().toLowerCase();
+                    if (key) modifiedCounts.set(key, (modifiedCounts.get(key) ?? 0) + 1);
+                  }
+                  launchableSummons = [];
+                  for (const summonText of newSummons) {
+                    const key = summonText.trim().toLowerCase();
+                    const skip = modifiedCounts.get(key) ?? 0;
+                    if (skip > 0) {
+                      modifiedCounts.set(key, skip - 1);
+                    } else {
+                      launchableSummons.push(summonText);
+                    }
                   }
                 }
               }
             }
           }
-        }
-        if (launchableSummons.length > 0) {
-          const dispatched = await dispatchRegistrationLaunchesAfterMessage({
-            env,
-            channelId,
-            messageId: editedMessageId,
-            body: editedBody,
-            actorUserId,
-            sourceRevision: entityVersion,
-            allowedSummonTexts: launchableSummons,
-          }).catch((error: unknown) => {
-            captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
+          if (launchableSummons.length > 0) {
+            const dispatched = await dispatchRegistrationLaunchesAfterMessage({
+              env,
               channelId,
               messageId: editedMessageId,
+              body: editedBody,
+              actorUserId,
+              sourceRevision: entityVersion,
+              allowedSummonTexts: launchableSummons,
+            }).catch((error: unknown) => {
+              captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
+                channelId,
+                messageId: editedMessageId,
+              });
+              return undefined;
             });
-            return undefined;
-          });
-          if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
-        }
+            if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
+          }
+        })());
       }
-      await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
+      postWakeTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited));
       if (
         input.skipYjsSync !== true &&
         typeof edited.messageId === "string" &&
@@ -751,15 +779,18 @@ export async function channelMessageCommand(
           (typeof editedBy?.userId === "string" && editedBy.userId) ||
           (typeof from?.userId === "string" && from.userId) ||
           undefined;
-        await syncLiveChannelBlockEdit(env, {
-          channelId,
-          blockId: edited.messageId,
-          entityVersion: edited.entityVersion,
-          body: edited.body,
-          authorLabel,
-          ...(authorId ? { authorId } : {}),
-        });
+        postWakeTasks.push(
+          syncLiveChannelBlockEdit(env, {
+            channelId,
+            blockId: edited.messageId,
+            entityVersion: edited.entityVersion,
+            body: edited.body,
+            authorLabel,
+            ...(authorId ? { authorId } : {}),
+          }),
+        );
       }
+      if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
       if (input.notifyAgents === true) {
         const editReceipt = { ...receipt, body: editedBody, wokenInstanceIds };
         if (actorUserId && typeof edited.messageId === "string") {
@@ -1267,17 +1298,21 @@ function collectDeliveryAgentResponse(
 
 async function openQuestionCardsAskedOfUser(
   env: Env,
-  input: { channelId: string; holderUserId: string },
+  input: {
+    channelId: string;
+    holderUserId: string;
+    scope?: Parameters<typeof postgresMessageLiveAudience>[2];
+  },
 ): Promise<Record<string, { requestRef: string; text: string }[]>> {
   const requestId = `norn-open-questions:${input.channelId}:${input.holderUserId}`.slice(0, 160);
   try {
-    const db = createPostgresAuthorityDatabase(env, {
+    const db = input.scope?.database ?? createPostgresAuthorityDatabase(env, {
       applicationName: "xmatrix-channel-open-questions",
       statementTimeoutMs: 2_000,
       transactionTimeoutMs: 4_000,
       lockTimeoutMs: 1_000,
     });
-    const route = await postgresMessageRoute(env, input.channelId, requestId, { database: db });
+    const route = input.scope?.placement ?? await postgresMessageRoute(env, input.channelId, requestId, { database: db });
     return await new PostgresNornProgramRepository(db, route).openQuestionCardsByAsker({
       requestId,
       channelId: input.channelId,
@@ -1293,7 +1328,10 @@ export async function deliverChannelMessage(
   payload: Omit<Record<string, unknown>, "recipientUserIds">,
   routing: LiveRouting,
   self?: RuntimeLiveDeliverySelf,
-  options?: { fallbackWakeOnZeroWork?: boolean },
+  options?: {
+    fallbackWakeOnZeroWork?: boolean;
+    scope?: Parameters<typeof postgresMessageLiveAudience>[2];
+  },
 ): Promise<{ interruptedInstances: Omit<CommandResultInterrupt, "at">[]; wokenInstanceIds: string[] }> {
   const notifications = new Map(routing.recipientNotifications.flatMap((entry) =>
     typeof entry.userId === "string" ? [[entry.userId, entry] as const] : []));
@@ -1318,8 +1356,16 @@ export async function deliverChannelMessage(
     else delete next.metadata;
     return next;
   })();
-  // When a human posts or edits prose in a Channel with live Agents, attach any open question
-  // cards each asking Instance has waiting on that human so answered cards close semantically.
+  const isUpdate = payload.deliveryKind === "update";
+  const collectWoken =
+    payload.wakeAllLiveAgents === true ||
+    (Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0);
+  const allowFallbackWake = isUpdate
+    ? options?.fallbackWakeOnZeroWork === true
+    : routing.workTarget?.mode === "live";
+  // When a human posts or edits prose in a Channel with live Agents that will wake,
+  // attach any open question cards each asking Instance has waiting on that human.
+  // Prefer the zero-RTT snapshot already fetched inside the commit transaction.
   const payloadFrom = payload.from && typeof payload.from === "object" && !Array.isArray(payload.from)
     ? payload.from as Record<string, unknown>
     : undefined;
@@ -1329,10 +1375,22 @@ export async function deliverChannelMessage(
       : typeof payloadFrom.id === "string" ? payloadFrom.id.trim() : "")
     : "";
   const channelIdStr = typeof payload.channelId === "string" ? payload.channelId.trim() : "";
-  const openQuestionsByInstance =
-    (audience.instanceOwners?.length ?? 0) > 0 && humanSenderId && channelIdStr && !payload.recalledAt && !payload.deletedAt
-      ? await openQuestionCardsAskedOfUser(env, { channelId: channelIdStr, holderUserId: humanSenderId })
-      : undefined;
+  const needsOpenQuestions =
+    (!isUpdate || collectWoken || allowFallbackWake) &&
+    (audience.instanceOwners?.length ?? 0) > 0 &&
+    Boolean(humanSenderId) &&
+    Boolean(channelIdStr) &&
+    !payload.recalledAt &&
+    !payload.deletedAt;
+  const openQuestionsByInstance = needsOpenQuestions
+    ? (routing.openQuestionsByInstance !== undefined
+        ? routing.openQuestionsByInstance
+        : await openQuestionCardsAskedOfUser(env, {
+            channelId: channelIdStr,
+            holderUserId: humanSenderId,
+            ...(options?.scope ? { scope: options.scope } : {}),
+          }))
+    : undefined;
   const hasOpenQuestions = Boolean(openQuestionsByInstance && Object.keys(openQuestionsByInstance).length > 0);
   const sink = {
     interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
@@ -1340,13 +1398,6 @@ export async function deliverChannelMessage(
     workDelivered: new Set<string>(),
     connected: new Map<string, LiveConnectedCandidate>(),
   };
-  const isUpdate = payload.deliveryKind === "update";
-  const collectWoken =
-    payload.wakeAllLiveAgents === true ||
-    (Array.isArray(payload.wakeSubscriberInstanceIds) && payload.wakeSubscriberInstanceIds.length > 0);
-  const allowFallbackWake = isUpdate
-    ? options?.fallbackWakeOnZeroWork === true
-    : routing.workTarget?.mode === "live";
   await deliverToAudience({
     env, audience, label: "Channel", ...(self ? { self } : {}),
     request: (share) => {

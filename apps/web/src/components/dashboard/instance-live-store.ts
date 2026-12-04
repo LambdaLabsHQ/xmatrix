@@ -54,7 +54,11 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
   const progressHeld = new Map<string, InstanceLiveProgress>();
   const blockEditHeld = new Map<string, LiveBlockEditView>();
   let focusedChannelId: string | null = null;
-  let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: noInstances };
+  let live: { channelId: string | null; ids: ReadonlySet<string>; rosterKnown: boolean } = {
+    channelId: null,
+    ids: noInstances,
+    rosterKnown: false,
+  };
   let pending: unknown[] = [];
   let cancelFlush: Cancel | null = null;
   let cancelExpiry: Cancel | null = null;
@@ -77,11 +81,12 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
     const frames = pending;
     pending = [];
     const at = now();
+    const enforceLiveIds = live.channelId === focusedChannelId && (live.rosterKnown || live.ids.size > 0);
     const ids = liveIds();
     let next = expireLiveReplies(state, at);
     for (const frame of frames) {
       // Checked when applied, not when received: the focus or the Instance may have gone in between.
-      if (!isInstanceLiveFrame(frame) || frame.channelId !== focusedChannelId || !ids.has(frame.instanceId)) continue;
+      if (!isInstanceLiveFrame(frame) || frame.channelId !== focusedChannelId || (enforceLiveIds && !ids.has(frame.instanceId))) continue;
       next = applyInstanceLive(next, frame, at);
     }
     commit(next);
@@ -110,9 +115,11 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
       reset();
     },
     /** The live Instances of a Channel, as its presence says now. */
-    instances(channelId: string | null, ids: ReadonlySet<string>): void {
-      live = { channelId, ids };
-      commit(keepLiveInstances(state, liveIds()));
+    instances(channelId: string | null, ids: ReadonlySet<string>, rosterKnown = true): void {
+      live = { channelId, ids, rosterKnown };
+      if (channelId !== focusedChannelId || rosterKnown || ids.size > 0) {
+        commit(keepLiveInstances(state, liveIds()));
+      }
     },
     /** A Channel message arrived: if it is a reply being drawn live, it stands in its place from now on. */
     committed(messageId: string): void {
