@@ -410,6 +410,38 @@ function serializedInstance(row: QueryResultRow) {
 /** A Run names at most this many repositories it checked out itself. */
 const MAX_RUN_CHECKOUTS = 32;
 
+export interface InstanceBirthplace {
+  readonly instanceId: string;
+  readonly sourceMessageId: string;
+  readonly selectionIndex?: number;
+  readonly agentName?: string;
+  readonly ordinal?: number;
+}
+
+function birthplaceFromRow(row: QueryResultRow | undefined): InstanceBirthplace | null {
+  if (!row || typeof row.instance_id !== "string" || typeof row.source_message_id !== "string") return null;
+  const sourceMessageId = row.source_message_id.trim();
+  if (!sourceMessageId) return null;
+  const selectionIndex = typeof row.selection_index === "number" && Number.isInteger(row.selection_index)
+    ? row.selection_index
+    : typeof row.selection_index === "string" && /^\d+$/u.test(row.selection_index)
+      ? Number(row.selection_index)
+      : undefined;
+  const ordinal = typeof row.channel_instance_id === "number" && Number.isInteger(row.channel_instance_id)
+    ? row.channel_instance_id
+    : typeof row.channel_instance_id === "string" && /^[1-9]\d*$/u.test(row.channel_instance_id)
+      ? Number(row.channel_instance_id)
+      : undefined;
+  const agentName = typeof row.agent_name === "string" && row.agent_name.trim() ? row.agent_name.trim() : undefined;
+  return {
+    instanceId: row.instance_id,
+    sourceMessageId,
+    ...(selectionIndex !== undefined ? { selectionIndex } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(ordinal !== undefined ? { ordinal } : {}),
+  };
+}
+
 export class PostgresRuntimeRepository {
   private readonly channelDirectory: PostgresChannelSpaceDirectory;
   private readonly entityDirectory: PostgresEntitySpaceDirectory;
@@ -1918,5 +1950,142 @@ export class PostgresRuntimeRepository {
       if (!rows[0]) throw new RuntimeControlError("not_found", 404, "Instance not found");
       return { instance: serializedInstance(rows[0]) };
     });
+  }
+
+  /**
+   * Locates the document block where a Channel Agent Instance was originally
+   * summoned (`source_message_id` + optional `selection_index`), so declarative
+   * state edits can rewrite its expression in place at its birthplace.
+   */
+  async findInstanceBirthplace(input: {
+    requestId: string;
+    channelId: string;
+    instanceId?: string;
+    ordinal?: number;
+  }): Promise<InstanceBirthplace | null> {
+    const requestId = text(input.requestId, "requestId", 200);
+    const channelId = text(input.channelId, "channelId", 300);
+    const effectiveInstanceId = input.instanceId?.trim()
+      || (input.ordinal !== undefined && Number.isInteger(input.ordinal) && input.ordinal >= 1
+        ? `${channelId}:${input.ordinal}`
+        : "");
+    if (!effectiveInstanceId) return null;
+    const placement = await this.channelPlacement(
+      requestId,
+      channelId,
+      "runtime.birthplace.locate",
+      "runtime.birthplace.placement",
+    );
+    return this.spaces.transaction(
+      requestId,
+      "runtime.birthplace.find",
+      placement,
+      async (tx) => {
+        const rows = await tx.query<QueryResultRow>({
+          name: "runtime_find_instance_birthplace_v1",
+          text: `SELECT
+            i.instance_id,
+            i.channel_instance_id,
+            COALESCE(
+              NULLIF(intent.source_message_id, ''),
+              NULLIF(launch.initial_source_json->>'sourceMessageId', ''),
+              NULLIF(launch.trigger_id, '')
+            ) AS source_message_id,
+            intent.selection_index,
+            COALESCE(
+              NULLIF(intent.display_name, ''),
+              NULLIF(launch.spawn_payload_json->>'agentName', ''),
+              NULLIF(r.metadata_json->>'agentName', '')
+            ) AS agent_name
+          FROM data.instances i
+          JOIN data.runs r ON r.run_id = i.run_id
+          LEFT JOIN data.agent_launches launch
+            ON launch.instance_id = i.instance_id AND launch.channel_id = i.channel_id
+          LEFT JOIN data.registration_launch_intents intent
+            ON intent.instance_id = i.instance_id AND intent.channel_id = i.channel_id AND intent.state <> 'aborted'
+          WHERE i.channel_id = $1 AND i.instance_id = $2
+          LIMIT 1`,
+          values: [channelId, effectiveInstanceId],
+          maxRows: 1,
+        });
+        return birthplaceFromRow(rows[0]);
+      },
+    );
+  }
+
+  /**
+   * Lists all Agent Instances born from a given document block (`sourceMessageId`),
+   * using index-driven lookups on `registration_launch_intents` and `agent_launches`.
+   */
+  async listBirthplaceInstances(input: {
+    requestId: string;
+    channelId: string;
+    sourceMessageId: string;
+  }): Promise<InstanceBirthplace[]> {
+    const requestId = text(input.requestId, "requestId", 200);
+    const channelId = text(input.channelId, "channelId", 300);
+    const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
+    const placement = await this.channelPlacement(
+      requestId,
+      channelId,
+      "runtime.birthplace-list.locate",
+      "runtime.birthplace-list.placement",
+    );
+    return this.spaces.transaction(
+      requestId,
+      "runtime.birthplace.list",
+      placement,
+      async (tx) => {
+        const rows = await tx.query<QueryResultRow>({
+          name: "runtime_list_birthplace_instances_v1",
+          text: `WITH born AS (
+            SELECT
+              intent.instance_id,
+              intent.source_message_id,
+              intent.selection_index,
+              intent.display_name AS agent_name
+            FROM data.registration_launch_intents intent
+            WHERE intent.channel_id = $1
+              AND intent.source_message_id = $2
+              AND intent.state <> 'aborted'
+            UNION ALL
+            SELECT
+              launch.instance_id,
+              COALESCE(NULLIF(launch.initial_source_json->>'sourceMessageId', ''), launch.trigger_id) AS source_message_id,
+              NULL::integer AS selection_index,
+              launch.spawn_payload_json->>'agentName' AS agent_name
+            FROM data.agent_launches launch
+            WHERE launch.channel_id = $1
+              AND launch.trigger_id = $2
+          ),
+          dedup AS (
+            SELECT DISTINCT ON (instance_id)
+              instance_id,
+              source_message_id,
+              selection_index,
+              agent_name
+            FROM born
+            ORDER BY instance_id, selection_index ASC NULLS LAST
+          )
+          SELECT
+            d.instance_id,
+            i.channel_instance_id,
+            d.source_message_id,
+            d.selection_index,
+            COALESCE(NULLIF(d.agent_name, ''), NULLIF(r.metadata_json->>'agentName', '')) AS agent_name
+          FROM dedup d
+          JOIN data.instances i ON i.instance_id = d.instance_id AND i.channel_id = $1
+          JOIN data.runs r ON r.run_id = i.run_id
+          ORDER BY d.selection_index ASC NULLS LAST, i.created_at ASC
+          LIMIT 32`,
+          values: [channelId, sourceMessageId],
+          maxRows: 32,
+        });
+        return rows.flatMap((row) => {
+          const parsed = birthplaceFromRow(row);
+          return parsed ? [parsed] : [];
+        });
+      },
+    );
   }
 }

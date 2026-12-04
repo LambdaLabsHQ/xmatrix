@@ -191,6 +191,7 @@ export {
 export {
   PostgresRuntimeRepository,
   RuntimeControlError,
+  type InstanceBirthplace,
 } from "./runtime-control.js";
 export {
   allocateInstanceOrdinals, instanceOrdinalFor, naturalInstanceOrdinal, NaturalKeyError, reserveNaturalKey,
