@@ -1,4 +1,4 @@
-import { stopAgentWorker } from "./support/agent-worker.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import {
   assert,
@@ -51,23 +51,36 @@ async function connectTerminalRun(worker, daemon, spawn, channelId, pid) {
   return { agent, runToken };
 }
 
-test("daemon exit retires an Agent Instance when Agent unregister never arrives", async () => {
+const sharedTerminalCleanupWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({
+    id: `agent-terminal-cleanup-${randomUUID()}`,
+    email: "agent-terminal-cleanup@example.com",
+    name: "Agent Terminal Cleanup",
+  }));
+
+async function withTerminalCleanupScenario(agentName, run) {
   const unique = randomUUID();
-  const userId = `Agent-terminal-cleanup-${unique}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "Agent-terminal-cleanup@example.com", name: "Agent Terminal Cleanup" });
+  const worker = await sharedTerminalCleanupWorker.get();
   let daemon;
   let agent;
   try {
-    const scenario = await createPgSpawnableScenario(worker, {
-      unique, agentName: "codex-Agent-terminal-cleanup",
-    });
+    const scenario = await createPgSpawnableScenario(worker, { unique, agentName });
     ({ daemon } = scenario);
-    const { auth, channelId } = scenario;
+    return await run({ worker, scenario, setAgent: (connected) => { agent = connected; } });
+  } finally {
+    agent?.ws?.close();
+    daemon?.ws?.close();
+  }
+}
+
+test("daemon exit retires an Agent Instance when Agent unregister never arrives", () =>
+  withTerminalCleanupScenario("codex-Agent-terminal-cleanup", async ({ worker, scenario, setAgent }) => {
+    const { auth, channelId, daemon } = scenario;
 
     const spawn = await spawnTerminalRun(worker, scenario, "finish exactly one task", "Agent spawn");
     assert.equal(spawn.exitAfterInitialMessage, undefined);
-    const { agent: connectedAgent } = await connectTerminalRun(worker, daemon, spawn, channelId, 4242);
-    agent = connectedAgent;
+    const { agent } = await connectTerminalRun(worker, daemon, spawn, channelId, 4242);
+    setAgent(agent);
     const instanceId = agent.agent.instanceId || agent.agent.id;
 
     const liveBeforeExit = await json(await worker.fetch("/api/agent-instances", {
@@ -97,27 +110,15 @@ test("daemon exit retires an Agent Instance when Agent unregister never arrives"
     await shutdown;
 
     await assertInstanceRetired(worker, auth, channelId, instanceId, "authenticated Agent exit must clear Runtime and Authority Instance presence");
-  } finally {
-    await stopAgentWorker(worker, agent, daemon);
-  }
-});
+  }));
 
-test("an Agent continues after a PR progress reply and stops only when it chooses", async () => {
-  const unique = randomUUID();
-  const userId = `terminal-stop-stale-presence-${unique}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "terminal-stop-stale-presence@example.com", name: "Terminal Stop Stale Presence" });
-  let daemon;
-  let agent;
-  try {
-    const scenario = await createPgSpawnableScenario(worker, {
-      unique, agentName: "codex-terminal-stop-stale-presence",
-    });
-    ({ daemon } = scenario);
-    const { auth, channelId } = scenario;
+test("an Agent continues after a PR progress reply and stops only when it chooses", () =>
+  withTerminalCleanupScenario("codex-terminal-stop-stale-presence", async ({ worker, scenario, setAgent }) => {
+    const { auth, channelId, daemon } = scenario;
 
     const spawn = await spawnTerminalRun(worker, scenario, "remain available after the first task", "persistent spawn for terminal cleanup");
-    const { runToken, agent: connectedAgent } = await connectTerminalRun(worker, daemon, spawn, channelId, 4343);
-    agent = connectedAgent;
+    const { runToken, agent } = await connectTerminalRun(worker, daemon, spawn, channelId, 4343);
+    setAgent(agent);
     const instanceId = agent.agent.instanceId || agent.agent.id;
 
     const shutdown = agent.inbox.waitFor(
@@ -148,7 +149,4 @@ test("an Agent continues after a PR progress reply and stops only when it choose
     await shutdown;
 
     await assertInstanceRetired(worker, auth, channelId, instanceId, "an authenticated self-stop must clear Runtime and Authority Instance presence");
-  } finally {
-    await stopAgentWorker(worker, agent, daemon);
-  }
-});
+  }));

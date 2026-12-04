@@ -83,6 +83,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          filter: blob:none
 
       # Self-hosted runners may retain sparse-checkout cones that hide new paths
       # (including local composite actions) until sparse mode is disabled.
