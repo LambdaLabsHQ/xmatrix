@@ -76,7 +76,7 @@ import {
   initialPageSession, isPageSessionDrawn, projectPageViewport, stepPageSession, type PageSessionView,
 } from "./page-session-state";
 import {
-  pageDocumentQuery, pageLinksQuery, preloadPageChunks, usePageAgents, usePageTree,
+  hydrateCachedPageDocument, pageDocumentQuery, pageLinksQuery, preloadPageChunks, usePageAgents, usePageTree,
 } from "./page-tree-panel";
 
 const PageEditor = dynamic(() => import("./page-editor").then((m) => m.PageEditor), { ssr: false, loading: () => null });
@@ -397,7 +397,7 @@ function PagesView({
   const links = useQuery({
     ...pageLinksQuery(userId, spaceId ?? "", pageId ?? "", token),
     enabled: Boolean(spaceId && pageId),
-    refetchInterval: paneActive ? 30_000 : false,
+    refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
   });
 
   const [startedLinks, setStartedLinks] = useState<PageLink[]>([]);
@@ -468,7 +468,7 @@ function PagesView({
   const awareness = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-awareness", [spaceId, pageId]),
     enabled: Boolean(spaceId && pageId && token),
-    refetchInterval: paneActive ? 30_000 : false,
+    refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
     queryFn: ({ signal }) => pageApi.awareness(spaceId!, pageId!, token, signal),
   });
   const lastEdit = useMemo(() => {
@@ -566,6 +566,12 @@ function PagesView({
     return notes;
   }, [atEdge, conversations]);
 
+  useScopedEffect("visit", "page-document-cache-hydrate", (scope) => {
+    if (!spaceId || !pageId || !userId) return;
+    void scope.run(async () => {
+      await hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, page?.headRevision);
+    });
+  }, [page?.headRevision, pageId, queryClient, spaceId, userId]);
   const document = useQuery({ ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token), enabled: Boolean(spaceId && pageId && token) });
   const [hasProgram, setHasProgram] = useState(false);
   const programs = useQuery({

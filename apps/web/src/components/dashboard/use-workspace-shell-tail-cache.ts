@@ -151,8 +151,28 @@ export function useWorkspaceShellTailCache(deps: {
   const productTailCachePersistTimersRef = useRef<Map<string, number>>(new Map());
   const productTailCacheLastPersistAtRef = useRef<Map<string, number>>(new Map());
   const broadcastRef = useRef<SharedWorkspaceBroadcastHandle | null>(null);
-  // Presentation-only cold-start catalog (disk rows shown before auth resolves).
+  const requestedSpaceIdRef = useRef<string | null>(null);
+  // Presentation-only cold-start & per-Space switch catalog (disk rows shown before live catalog resolves).
   const [cachedCatalogChannels, setCachedCatalogChannels] = useState<ChannelSnapshot[]>([]);
+
+  const mergeCachedSpaceCatalog = useCallback((spaceId: string, rows: ChannelSnapshot[]) => {
+    if (rows.length === 0) return;
+    setCachedCatalogChannels((current) => {
+      const others = current.filter((channel) => channel.spaceId !== spaceId);
+      return sortChannels([...others, ...rows]);
+    });
+  }, []);
+
+  const hydrateSpaceCatalog = useCallback((spaceId: string | null) => {
+    requestedSpaceIdRef.current = spaceId;
+    if (!spaceId) return;
+    const store = productTailCacheStoreRef.current;
+    if (!store) return;
+    void store.readSpaceCatalog(spaceId).then((rows) => {
+      if (productTailCacheStoreRef.current !== store || rows.length === 0) return;
+      mergeCachedSpaceCatalog(spaceId, rows);
+    });
+  }, [mergeCachedSpaceCatalog]);
 
   // Read the last same-device catalog in parallel with native-session auth.
   // Only the inert list is rendered from this path; no token or authority is
@@ -437,12 +457,20 @@ export function useWorkspaceShellTailCache(deps: {
         return;
       }
       productTailCacheStoreRef.current = store;
-      const [entries, cachedCatalog] = await Promise.all([store.readAll(), store.readCatalog()]);
+      const requestedSpaceId = requestedSpaceIdRef.current;
+      const [entries, cachedCatalog, requestedSpaceCatalog] = await Promise.all([
+        store.readAll(),
+        store.readCatalog(),
+        requestedSpaceId ? store.readSpaceCatalog(requestedSpaceId) : Promise.resolve<ChannelSnapshot[]>([]),
+      ]);
       if (life.signal.aborted) return;
       if (channelsRef.current.length > 0 && hasAuthoritativeCatalogRef.current) {
         void store.putCatalog(channelsRef.current);
       } else {
         setCachedCatalogChannels(sortChannels(cachedCatalog));
+      }
+      if (requestedSpaceId && requestedSpaceCatalog.length > 0) {
+        mergeCachedSpaceCatalog(requestedSpaceId, requestedSpaceCatalog);
       }
       productTailCacheCandidatesRef.current = new Map(
         entries.map((entry) => [entry.channelId, entry]),
@@ -468,6 +496,7 @@ export function useWorkspaceShellTailCache(deps: {
     selectedChannelIdRef,
     setChannels,
     setOutgoingMessages,
+    mergeCachedSpaceCatalog,
   ]);
 
   // Close the durable store and drop any pending persist timers on true unmount
@@ -489,7 +518,19 @@ export function useWorkspaceShellTailCache(deps: {
   useEffect(() => {
     if (channels.length === 0 || !hasAuthoritativeCatalog) return;
     const timer = window.setTimeout(() => {
-      void productTailCacheStoreRef.current?.putCatalog(channels);
+      const store = productTailCacheStoreRef.current;
+      if (!store) return;
+      void store.putCatalog(channels);
+      const bySpace = new Map<string, ChannelSnapshot[]>();
+      for (const channel of channels) {
+        if (!channel.spaceId) continue;
+        const list = bySpace.get(channel.spaceId);
+        if (list) list.push(channel);
+        else bySpace.set(channel.spaceId, [channel]);
+      }
+      for (const [spaceId, spaceRows] of bySpace) {
+        void store.putSpaceCatalog(spaceId, spaceRows);
+      }
     }, PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [channels, hasAuthoritativeCatalog]);
@@ -619,5 +660,6 @@ export function useWorkspaceShellTailCache(deps: {
     broadcastOutgoingRemove,
     broadcastHistoryMessages,
     purgeProductTailCacheChannel,
+    hydrateSpaceCatalog,
   };
 }

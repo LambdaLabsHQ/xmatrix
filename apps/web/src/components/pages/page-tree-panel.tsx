@@ -26,15 +26,39 @@ import { PageTreeRow } from "./page-tree-row";
 import { usePageRowDrag } from "./page-tree-drag";
 import { pageTreeAfterDrop, type PageDrop } from "./page-tree-move";
 import { userErrorMessage } from "@/lib/user-facing-error";
+import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
+import {
+  readCachedPageDocument,
+  readCachedPageTree,
+  writeCachedPageDocument,
+  writeCachedPageTree,
+} from "@/lib/pages/page-presentation-cache";
 
 export function usePageTree(spaceId: string | null, token: string, options: { live?: boolean } = {}) {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const userId = user?.id ?? null;
+  const queryKey = xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-tree", [spaceId]);
+  // Seed the Page tree from the user-scoped IndexedDB cache on mount/Space switch
+  // so reopening Pages paints in < 5ms while the Hub read reconciles in background.
+  useScopedEffect("visit", "page-tree-cache-hydrate", (scope) => {
+    if (!spaceId || !userId) return;
+    if (queryClient.getQueryData(queryKey)) return;
+    void scope.run(async (signal) => {
+      const cached = await readCachedPageTree(userId, spaceId);
+      if (signal.aborted || !cached || queryClient.getQueryData(queryKey)) return;
+      queryClient.setQueryData(queryKey, cached, { updatedAt: 0 });
+    });
+  }, [queryClient, spaceId, userId]);
   return useQuery({
-    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-tree", [spaceId]),
-    enabled: Boolean(spaceId && token && user?.id),
-    staleTime: 5_000,
-    ...(options.live !== false ? { refetchInterval: 30_000 } : {}),
-    queryFn: ({ signal }) => pageApi.tree(spaceId!, token, signal).then((r) => r.pages),
+    queryKey,
+    enabled: Boolean(spaceId && token && userId),
+    staleTime: 30_000,
+    ...(options.live !== false ? { refetchInterval: () => refetchUnlessHumanPush(30_000) } : {}),
+    queryFn: ({ signal }) => pageApi.tree(spaceId!, token, signal).then((r) => {
+      void writeCachedPageTree(userId, spaceId!, r.pages);
+      return r.pages;
+    }),
   });
 }
 
@@ -48,8 +72,8 @@ export function usePageAgents(spaceId: string | null, token: string, options: { 
   return useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-tree-agents", [spaceId]),
     enabled: Boolean(spaceId && token && user?.id),
-    staleTime: 5_000,
-    ...(options.live !== false ? { refetchInterval: 15_000 } : {}),
+    staleTime: 30_000,
+    ...(options.live !== false ? { refetchInterval: () => refetchUnlessHumanPush(15_000) } : {}),
     queryFn: ({ signal }) => pageApi.agents(spaceId!, token, signal).then((r): PageTreeActivities => ({
       agents: new Map(r.pages.map((p) => [p.pageId, p.agents])),
       discussions: new Map(r.pages.map((p) => [p.pageId, p.discussions])),
@@ -61,8 +85,28 @@ export function pageDocumentQuery(userId: string | null, spaceId: string, pageId
   return {
     queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "page-document", [spaceId, pageId]),
     staleTime: 60_000,
-    queryFn: ({ signal }: { signal: AbortSignal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((r) => r.page),
+    queryFn: ({ signal }: { signal: AbortSignal }) => pageApi.read(spaceId, pageId, token, undefined, signal).then((r) => {
+      void writeCachedPageDocument(userId, spaceId, r.page);
+      return r.page;
+    }),
   };
+}
+
+/** Hydrates an already-cached Page document from IndexedDB into React Query for 0-RTT preview paint. */
+export async function hydrateCachedPageDocument(
+  queryClient: ReturnType<typeof useQueryClient>,
+  userId: string | null,
+  spaceId: string,
+  pageId: string,
+  knownServerRevision?: number,
+): Promise<void> {
+  if (!userId || !spaceId || !pageId) return;
+  const queryKey = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]);
+  if (queryClient.getQueryData(queryKey)) return;
+  const cached = await readCachedPageDocument(userId, spaceId, pageId, knownServerRevision);
+  if (cached && !queryClient.getQueryData(queryKey)) {
+    queryClient.setQueryData(queryKey, cached, { updatedAt: 0 });
+  }
 }
 
 export function pageLinksQuery(userId: string | null, spaceId: string, pageId: string, token: string) {
@@ -224,9 +268,11 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
   const prefetch = useCallback((pageId: string) => {
     preloadPageChunks();
     if (!spaceId) return;
+    const summary = tree.data?.find((page) => page.pageId === pageId);
+    void hydrateCachedPageDocument(queryClient, userId, spaceId, pageId, summary?.headRevision);
     void queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, pageId, token));
     void queryClient.prefetchQuery(pageLinksQuery(userId, spaceId, pageId, token));
-  }, [queryClient, spaceId, token, userId]);
+  }, [queryClient, spaceId, token, tree.data, userId]);
 
   const prefetchLimit = layout === "phone" ? PHONE_PREFETCHED_PAGES : PREFETCHED_PAGES;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {

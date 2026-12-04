@@ -64,6 +64,8 @@ pub fn cursor_offscreen_priority(Bool, Int32, Bool) -> Int32
 
 pub fn cursor_viewport_bucket(Int32, Int32, Int32, Int32) -> Int32
 
+pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn draft_clamp_cursor(Int32, Int32) -> Int32
 
 pub fn draft_normalize_write_target_mode(Bool, Int32) -> Int32
@@ -162,6 +164,8 @@ pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
 
 pub fn mention_read_state(Bool, Int32, Bool, Bool, Bool, Int64, Int64) -> Int32
 
+pub fn page_cache_admitted(Bool, Bool, Bool, Bool, Int32, Int32) -> Bool
+
 pub fn page_diff_align_budget_ok(Int32, Int32) -> Bool
 
 pub fn page_diff_block_words_ok(Int32, Int32) -> Bool
@@ -240,6 +244,8 @@ pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Int32) -> Scroll
 
 pub fn selection_normalize_span(Int32, Int32, Bool, Int32) -> NormalizedSelectionSpan
 
+pub fn space_catalog_cache_admitted(Bool, Bool, Int32) -> Bool
+
 pub fn tail_begin_read_mark(Bool, Int64) -> Int64
 
 pub fn tail_claim_epoch(Int64, Int64) -> Int64
@@ -247,6 +253,8 @@ pub fn tail_claim_epoch(Int64, Int64) -> Int64
 pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
+
+pub fn warmup_dispatch_count(Int32, Int32, Int32, Int32) -> Int32
 
 pub fn working_presence_block_anchor_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
