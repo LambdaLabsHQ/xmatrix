@@ -70,6 +70,13 @@ test("a just-sent summon shows it starting, and the shimmer ends on its own", as
   const pending = page.locator(".app-mention-summon-written");
   await expect(pending).toHaveAttribute("data-reading", "true");
   await expect(pending).toContainText("Starting");
+  const pendingStyle = await pending.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { backgroundImage: cs.backgroundImage, backgroundColor: cs.backgroundColor, boxShadow: cs.boxShadow };
+  });
+  expect(pendingStyle.backgroundImage).toBe("none");
+  expect(pendingStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(pendingStyle.boxShadow).toBe("none");
   await page.screenshot({ path: "test-results/summon-starting.png", clip: { x: 0, y: 0, width: 1280, height: 900 } });
   await page.clock.runFor(31_000);
   await expect(pending).not.toHaveAttribute("data-reading", "true");
