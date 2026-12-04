@@ -221,7 +221,7 @@ function catalogOptions(input: {
     },
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
-    staleTime: 15_000,
+    staleTime: 60_000,
     ...(input.query.view === "search" ? { gcTime: 60_000 } : {}),
     // A row is the same row wherever it stands in the list (shareCatalogRows).
     structuralSharing: (held, next) => shareCatalogRows(
@@ -274,7 +274,7 @@ function SpaceCatalogRoot({ token, userId, spaceId, onRows, enabled }: {
     queryKey: xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId }),
     queryFn: ({ signal }) => fetchChannelCatalogCounts({ token, spaceId, signal }),
     enabled: rootCatalog.isSuccess && enabled,
-    staleTime: 15_000,
+    staleTime: 60_000,
   });
 
   // A memory-speed response (tests, service worker, warm browser cache) can

@@ -1,16 +1,22 @@
+import { pageCacheAdmitted, spaceCatalogCacheAdmitted } from "@xmatrix/core-mbt";
 import {
   PRODUCT_TAIL_CACHE_SCHEMA_VERSION,
   planProductTailCacheEviction,
   type ProductTailCacheEntry,
 } from "./product-tail-cache";
-import type { ChannelSnapshot } from "@xmatrix/protocol";
+import type { ChannelSnapshot, PageDocument, PageSummary } from "@xmatrix/protocol";
 
 const DB_NAME_PREFIX = "xmatrix-product-tail-cache";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const CHANNELS_STORE = "channels";
 const CATALOG_STORE = "catalog";
+const SPACE_CATALOGS_STORE = "space_catalogs";
+const PAGE_TREES_STORE = "page_trees";
+const PAGE_DOCS_STORE = "page_docs";
 const CATALOG_KEY = "current";
 const CATALOG_CHANNEL_LIMIT = 2_000;
+const SPACE_CATALOG_LIMIT = 16;
+const PAGE_DOC_LIMIT = 40;
 const LAST_CATALOG_USER_STORAGE_KEY = "xmatrix-product-tail-cache:last-catalog-user";
 const EVICTION_CHECK_EVERY_PUTS = 25;
 const OPEN_EVICTION_DELAY_MS = 5_000;
@@ -26,6 +32,33 @@ interface ProductChannelCatalogSnapshot {
   userId: string;
   cachedAt: number;
   channels: ChannelSnapshot[];
+}
+
+interface ProductSpaceCatalogSnapshot {
+  spaceId: string;
+  userId: string;
+  cachedAt: number;
+  channels: ChannelSnapshot[];
+}
+
+interface ProductPageTreeSnapshot {
+  spaceId: string;
+  userId: string;
+  cachedAt: number;
+  pages: PageSummary[];
+}
+
+interface ProductPageDocumentSnapshot {
+  key: string;
+  spaceId: string;
+  pageId: string;
+  userId: string;
+  cachedAt: number;
+  page: PageDocument;
+}
+
+function pageDocKey(spaceId: string, pageId: string): string {
+  return `${spaceId}\u0000${pageId}`;
 }
 
 function catalogChannelForDisk(channel: ChannelSnapshot): ChannelSnapshot {
@@ -81,6 +114,15 @@ export class ProductTailCacheStore {
         }
         if (!db.objectStoreNames.contains(CATALOG_STORE)) {
           db.createObjectStore(CATALOG_STORE, { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains(SPACE_CATALOGS_STORE)) {
+          db.createObjectStore(SPACE_CATALOGS_STORE, { keyPath: "spaceId" });
+        }
+        if (!db.objectStoreNames.contains(PAGE_TREES_STORE)) {
+          db.createObjectStore(PAGE_TREES_STORE, { keyPath: "spaceId" });
+        }
+        if (!db.objectStoreNames.contains(PAGE_DOCS_STORE)) {
+          db.createObjectStore(PAGE_DOCS_STORE, { keyPath: "key" });
         }
       };
       const db = await request(openRequest);
@@ -165,6 +207,124 @@ export class ProductTailCacheStore {
     }
   }
 
+  async readSpaceCatalog(spaceId: string): Promise<ChannelSnapshot[]> {
+    try {
+      const tx = this.db.transaction(SPACE_CATALOGS_STORE, "readonly");
+      const row = await request(tx.objectStore(SPACE_CATALOGS_STORE).get(spaceId)) as
+        ProductSpaceCatalogSnapshot | undefined;
+      if (!row || !Array.isArray(row.channels)) return [];
+      const admitted = spaceCatalogCacheAdmitted({
+        ownerMatch: row.userId === this.userId,
+        spaceMatch: row.spaceId === spaceId,
+        channelCount: row.channels.length,
+      });
+      return admitted ? row.channels.slice(0, CATALOG_CHANNEL_LIMIT) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async putSpaceCatalog(spaceId: string, channels: ChannelSnapshot[]): Promise<void> {
+    if (!spaceId || channels.length === 0) return;
+    try {
+      const snapshot: ProductSpaceCatalogSnapshot = {
+        spaceId,
+        userId: this.userId,
+        cachedAt: Date.now(),
+        channels: channels.slice(0, CATALOG_CHANNEL_LIMIT).map(catalogChannelForDisk),
+      };
+      const tx = this.db.transaction(SPACE_CATALOGS_STORE, "readwrite");
+      tx.objectStore(SPACE_CATALOGS_STORE).put(snapshot);
+      await awaitTransaction(tx);
+      await this.trimStoreByCachedAt(SPACE_CATALOGS_STORE, "spaceId", SPACE_CATALOG_LIMIT);
+    } catch {
+      // Presentation-only cache; network remains authoritative.
+    }
+  }
+
+  async readPageTree(spaceId: string): Promise<PageSummary[] | null> {
+    try {
+      const tx = this.db.transaction(PAGE_TREES_STORE, "readonly");
+      const row = await request(tx.objectStore(PAGE_TREES_STORE).get(spaceId)) as
+        ProductPageTreeSnapshot | undefined;
+      if (!row || row.userId !== this.userId || row.spaceId !== spaceId || !Array.isArray(row.pages)) return null;
+      return row.pages;
+    } catch {
+      return null;
+    }
+  }
+
+  async putPageTree(spaceId: string, pages: PageSummary[]): Promise<void> {
+    if (!spaceId) return;
+    try {
+      const snapshot: ProductPageTreeSnapshot = {
+        spaceId,
+        userId: this.userId,
+        cachedAt: Date.now(),
+        pages,
+      };
+      const tx = this.db.transaction(PAGE_TREES_STORE, "readwrite");
+      tx.objectStore(PAGE_TREES_STORE).put(snapshot);
+      await awaitTransaction(tx);
+      await this.trimStoreByCachedAt(PAGE_TREES_STORE, "spaceId", SPACE_CATALOG_LIMIT);
+    } catch {
+      // Presentation-only cache.
+    }
+  }
+
+  async readPageDoc(spaceId: string, pageId: string, knownServerRevision?: number): Promise<PageDocument | null> {
+    try {
+      const tx = this.db.transaction(PAGE_DOCS_STORE, "readonly");
+      const row = await request(tx.objectStore(PAGE_DOCS_STORE).get(pageDocKey(spaceId, pageId))) as
+        ProductPageDocumentSnapshot | undefined;
+      if (!row?.page) return null;
+      const admitted = pageCacheAdmitted({
+        ownerMatch: row.userId === this.userId,
+        spaceMatch: row.spaceId === spaceId,
+        pageMatch: row.pageId === pageId && row.page.pageId === pageId,
+        knownServerRevision,
+        cachedRevision: row.page.headRevision ?? 0,
+      });
+      return admitted ? row.page : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async putPageDoc(spaceId: string, page: PageDocument): Promise<void> {
+    if (!spaceId || !page?.pageId) return;
+    try {
+      const snapshot: ProductPageDocumentSnapshot = {
+        key: pageDocKey(spaceId, page.pageId),
+        spaceId,
+        pageId: page.pageId,
+        userId: this.userId,
+        cachedAt: Date.now(),
+        page,
+      };
+      const tx = this.db.transaction(PAGE_DOCS_STORE, "readwrite");
+      tx.objectStore(PAGE_DOCS_STORE).put(snapshot);
+      await awaitTransaction(tx);
+      await this.trimStoreByCachedAt(PAGE_DOCS_STORE, "key", PAGE_DOC_LIMIT);
+    } catch {
+      // Presentation-only cache.
+    }
+  }
+
+  private async trimStoreByCachedAt(storeName: string, keyField: string, maxEntries: number): Promise<void> {
+    const tx = this.db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    const rows = await request(store.getAll()) as Array<Record<string, unknown>>;
+    if (rows.length <= maxEntries) return;
+    rows.sort((left, right) => Number(left.cachedAt ?? 0) - Number(right.cachedAt ?? 0));
+    const excess = rows.length - maxEntries;
+    for (let i = 0; i < excess; i += 1) {
+      const key = rows[i]?.[keyField];
+      if (typeof key === "string") store.delete(key);
+    }
+    await awaitTransaction(tx);
+  }
+
   async delete(channelId: string): Promise<void> {
     try {
       const tx = this.db.transaction(CHANNELS_STORE, "readwrite");
@@ -187,9 +347,15 @@ export class ProductTailCacheStore {
 
   async clearAll(): Promise<void> {
     try {
-      const tx = this.db.transaction([CHANNELS_STORE, CATALOG_STORE], "readwrite");
+      const tx = this.db.transaction(
+        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE],
+        "readwrite",
+      );
       tx.objectStore(CHANNELS_STORE).clear();
       tx.objectStore(CATALOG_STORE).clear();
+      tx.objectStore(SPACE_CATALOGS_STORE).clear();
+      tx.objectStore(PAGE_TREES_STORE).clear();
+      tx.objectStore(PAGE_DOCS_STORE).clear();
       await awaitTransaction(tx);
       if (window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY) === this.userId) {
         window.localStorage.removeItem(LAST_CATALOG_USER_STORAGE_KEY);
