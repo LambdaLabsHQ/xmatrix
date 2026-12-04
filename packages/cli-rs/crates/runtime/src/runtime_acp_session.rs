@@ -1396,8 +1396,9 @@ impl AcpSession {
                                 .as_ref()
                                 .is_some_and(|goal| goal.active == Some(true));
                         if goal_in_flight
-                            && (output.contains("<!-- GOAL_COMPLETE -->")
-                                || output.contains("<!-- GOAL_CANCELLED -->"))
+                            && crate::runtime_agent_goal_status::GOAL_SENTINELS
+                                .iter()
+                                .any(|sentinel| output.contains(sentinel))
                             && let Some(goal) =
                                 acp_goal_status_from_sentinel_markers(&output, published_goal.as_ref())
                         {

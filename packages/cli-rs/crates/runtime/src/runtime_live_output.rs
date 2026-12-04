@@ -1760,6 +1760,41 @@ mod tests {
     }
 
     #[test]
+    fn goal_sentinels_never_leak_into_streamed_preview_or_committed_reply() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        reporter.next_frame(true);
+
+        reporter.text("⟦say final⟧All verified. <!-");
+        let first = reporter.next_frame(true).unwrap();
+        assert_eq!(
+            first.append.as_deref(),
+            Some("All verified. "),
+            "partial sentinel prefix must be held back from live preview"
+        );
+
+        reporter.text("- GOAL_COM");
+        assert!(
+            reporter.next_frame(true).is_none(),
+            "streaming sentinel chunks must not emit any preview frame"
+        );
+
+        let reply = closed(reporter.text("PLETE -->⟦/say⟧"));
+        assert_eq!(reply.body, "All verified.");
+        assert!(
+            frames(&mut reporter)
+                .into_iter()
+                .filter_map(|frame| frame.append)
+                .all(|chunk| !chunk.contains("GOAL_COMPLETE") && !chunk.contains("<!--")),
+            "no live frame may carry sentinel text"
+        );
+
+        // A reply containing only a goal sentinel closes as empty and sends nothing.
+        let ends = reporter.text("⟦say final⟧<!-- GOAL_COMPLETE -->⟦/say⟧");
+        assert_eq!(ends, [ReplyEnd::Empty]);
+    }
+
+    #[test]
     fn nothing_is_reported_while_no_one_watches_but_the_reply_is_still_closed() {
         let mut reporter = reporter();
         reporter.turn_started();
