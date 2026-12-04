@@ -1,4 +1,4 @@
-import { MessageAuthorityError, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
+import { MessageAuthorityError, PostgresNornProgramRepository, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
 import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
@@ -32,7 +32,7 @@ import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
 import { closeLiveChannelBlockSession, syncLiveChannelBlockEdit } from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
-import { openQuestionCardsAskedOfUser } from "./norn-programs";
+import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { channelCatalogAttention } from "./spaces";
 import {
   deliverToAudience,
@@ -1181,6 +1181,29 @@ function collectDeliveryAgentResponse(
       agentName,
       ...(ordinal ? { channelInstanceId: ordinal } : {}),
     });
+  }
+}
+
+async function openQuestionCardsAskedOfUser(
+  env: Env,
+  input: { channelId: string; holderUserId: string },
+): Promise<Record<string, { requestRef: string; text: string }[]>> {
+  const requestId = `norn-open-questions:${input.channelId}:${input.holderUserId}`.slice(0, 160);
+  try {
+    const db = createPostgresAuthorityDatabase(env, {
+      applicationName: "xmatrix-channel-open-questions",
+      statementTimeoutMs: 2_000,
+      transactionTimeoutMs: 4_000,
+      lockTimeoutMs: 1_000,
+    });
+    const route = await postgresMessageRoute(env, input.channelId, requestId, { database: db });
+    return await new PostgresNornProgramRepository(db, route).openQuestionCardsByAsker({
+      requestId,
+      channelId: input.channelId,
+      holderUserId: input.holderUserId,
+    });
+  } catch {
+    return {};
   }
 }
 
