@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { Hash, Lock, LockOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { Hash, Lock, LockOpen } from "lucide-react";
 import { liveInsertCommitStart, liveInsertNewConversationCancelAction } from "@xmatrix/core-mbt";
 import {
   automaticConversationName,
@@ -11,22 +11,18 @@ import {
   type SerializedSpace,
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
-import { SearchGlyph } from "@/components/ui/search-glyph";
 import { cn } from "@/lib/utils";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import type { ComposerField } from "./composer-editor";
-import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
-import { sentPictures } from "./inline-attachments";
+import { DraftChannelHeaderBar, prepareNewConversationSendSnapshot } from "./document-block-controls";
 import {
   LazyLiveBlockEditor as LiveBlockEditor,
   type LiveBlockCommitMeta,
   type LiveBlockCompletionContext,
-  type LiveBlockPromotionHandoff,
 } from "./lazy-live-block-editor";
 import type { MentionLocalContext } from "./mention-complete";
 import {
-  CHANNEL_HEADER_BAR_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
@@ -45,7 +41,7 @@ import { uploadDocumentAttachment, type DocumentAttachmentUploadOptions } from "
  * while keeping focus unbroken, then promotes directly into live block edit mode.
  */
 export function NewConversation({
-  space, token, workspaces, localContext, autoFocus, onCreate, onSend, onPromoteFirstBlock, onActivateCreatedChannel, onCancel, onOpenAppsForSpace,
+  space, token, workspaces, localContext, autoFocus, onCreate, onSend, onEditBoundBlock, onActivateCreatedChannel, onCancel, onOpenAppsForSpace,
   onEditHarnessProfile, onToggleDetails, onOpenSearch, detailsOpen = false, presenceLabel, initialDraft = "",
   error = null, allowance, companion = false,
 }: {
@@ -65,7 +61,7 @@ export function NewConversation({
     snapshot: ComposerSendSnapshot,
     options?: { clientMessageId?: string; deferChannelSwitch?: boolean; silentPending?: boolean },
   ) => Promise<string | null | void>;
-  onPromoteFirstBlock?: (channel: ChannelSnapshot, blockId: string, handoff?: LiveBlockPromotionHandoff) => void;
+  onEditBoundBlock?: (channel: ChannelSnapshot, blockId: string, body: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
   onActivateCreatedChannel?: (channel: ChannelSnapshot) => void;
   onCancel: () => void;
   onOpenAppsForSpace: (spaceId: string) => void;
@@ -187,29 +183,18 @@ export function NewConversation({
     try {
       const ch = await conversation(trimmed || attachments[0]?.name || "New conversation");
       lastCreatedChannelRef.current = ch;
-      const normalized = attachments.length > 0 && body.includes("](attachment:")
-        ? sentPictures(
-            { body, selections: meta.selections ? [...meta.selections] : [] },
-            (ref) => {
-              const at = attachments.findIndex((item) => item.id === ref);
-              return at < 0 ? undefined : at + 1;
-            },
-          )
-        : { body, selections: meta.selections ? [...meta.selections] : [] };
-      const invocationSelections = normalized.selections.length && space
-        ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, space.id)
-        : undefined;
+      const snapshot = await prepareNewConversationSendSnapshot({
+        channelId: ch.id,
+        spaceId: space?.id,
+        body,
+        attachments,
+        selections: meta.selections,
+        launch: meta.launch,
+        pendingLaunch: meta.pendingLaunch,
+      });
       const committedId = await onSend(
         ch,
-        {
-          body: normalized.body,
-          rawText: normalized.body,
-          channelId: ch.id,
-          attachments,
-          ...(invocationSelections ? { invocationSelections } : {}),
-          ...(meta.launch === false ? { launch: false } : {}),
-          ...(meta.pendingLaunch ? { pendingLaunch: meta.pendingLaunch } : {}),
-        },
+        snapshot,
         !commitPlan.dismissEditorNow || commitPlan.silentPending
           ? { deferChannelSwitch: !commitPlan.dismissEditorNow, silentPending: commitPlan.silentPending }
           : undefined,
@@ -238,61 +223,18 @@ export function NewConversation({
   return (
     <section className="app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card" data-testid="new-conversation">
       {!companion && (
-        <div
-          className={CHANNEL_HEADER_BAR_CLASS_NAME}
-          style={{ alignItems: "flex-start", height: "auto", minHeight: 0 }}
-        >
-          <div className="min-w-0 flex-1">
-            <div className="group flex max-w-full items-center gap-1 text-[18px] font-black leading-none md:text-[18px]">
-              <button
-                type="button"
-                title={modeLabel}
-                aria-label={modeLabel}
-                disabled={locked || sending}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setMode(mode === "closed" ? "open" : "closed")}
-                className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-              >
-                {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
-              </button>
-              <span className={cn("truncate", !draftBody.trim() && "text-muted-foreground/75")}>{headingLabel}</span>
-            </div>
-          </div>
-          <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
-            {onToggleDetails && (
-              <button
-                type="button"
-                title="Channel details"
-                aria-label="Channel details"
-                aria-expanded={detailsOpen}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={onToggleDetails}
-                className={cn(
-                  "relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground",
-                  detailsOpen && "text-foreground",
-                )}
-              >
-                {detailsOpen
-                  ? <PanelRightClose className="size-4" aria-hidden="true" />
-                  : <PanelRightOpen className="size-4" aria-hidden="true" />}
-                {presenceLabel ?? "1"}
-              </button>
-            )}
-            {onOpenSearch && (
-              <button
-                type="button"
-                title="Search (⌘F / Ctrl+F)"
-                aria-label="Search"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={onOpenSearch}
-                data-search-anchor=""
-                className="app-channel-search hidden size-8 shrink-0 items-center justify-center rounded border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground md:flex"
-              >
-                <SearchGlyph className="size-4" />
-              </button>
-            )}
-          </div>
-        </div>
+        <DraftChannelHeaderBar
+          mode={mode}
+          modeLabel={modeLabel}
+          headingLabel={headingLabel}
+          hasDraftText={Boolean(draftBody.trim())}
+          disabled={locked || sending}
+          detailsOpen={detailsOpen}
+          presenceLabel={presenceLabel}
+          onToggleMode={() => setMode(mode === "closed" ? "open" : "closed")}
+          onToggleDetails={onToggleDetails}
+          onOpenSearch={onOpenSearch}
+        />
       )}
       <div className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card">
         <div
@@ -359,9 +301,15 @@ export function NewConversation({
                   onUploadFile={uploadFile}
                   onUploadImage={uploadFile}
                   onCommit={commitDraft}
-                  onPromotedToBlock={(blockId, handoff) => {
+                  onEditBoundBlock={onEditBoundBlock
+                    ? (blockId, body, meta) => {
+                        const ch = lastCreatedChannelRef.current;
+                        if (ch) return onEditBoundBlock(ch, blockId, body, meta);
+                      }
+                    : undefined}
+                  onReleaseBoundBlock={() => {
                     const ch = lastCreatedChannelRef.current;
-                    if (ch) onPromoteFirstBlock?.(ch, blockId, handoff);
+                    if (ch && onActivateCreatedChannel) onActivateCreatedChannel(ch);
                   }}
                   onCancel={handleEditorCancel}
                 />

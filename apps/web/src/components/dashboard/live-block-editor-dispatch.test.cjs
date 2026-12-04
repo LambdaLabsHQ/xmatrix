@@ -232,13 +232,13 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
 
   // Explicit shortcut/blur commit dismisses the insert editor synchronously BEFORE await.
   assert.deepEqual(liveInsertCommitStart(false), {
-    phase: 2,
+    phase: 3,
     dismissEditorNow: true,
     suppressTimelineRow: false,
     silentPending: false,
   });
 
-  // Seamless pause/keepup promotion keeps editor mounted while suppressing the timeline row
+  // Seamless pause/keepup persist keeps editor mounted while suppressing the timeline row
   // so WS channel_message_received beating HTTP POST never draws the line twice.
   assert.deepEqual(liveInsertCommitStart(true), {
     phase: 1,
@@ -255,22 +255,18 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, undefined, suppressed), true);
   assert.equal(isTimelineItemSuppressedByLiveInsert({ id: "client:cid-1", messageId: "msg-1" }, new Set()), false);
 
-  // Commit resolution: IME defers promotion, queued closeAfter cleanly dismisses instead of reopening edit.
+  // Commit resolution: binds server blockId IN PLACE with 0 editor remounts (IME-independent).
   assert.equal(liveInsertCommitResolvedAction({
     isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: false,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: true,
-  }), "defer_ime");
-  assert.equal(liveInsertCommitResolvedAction({
-    isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: false,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
-  }), "promote");
+    hasBlockId: true, hasBindHandler: true,
+  }), "bind_in_place");
   assert.equal(liveInsertCommitResolvedAction({
     isInsert: true, closeAfter: false, dismissed: false, queuedCloseAfter: true,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
+    hasBlockId: true, hasBindHandler: true,
   }), "dismiss");
   assert.equal(liveInsertCommitResolvedAction({
     isInsert: true, closeAfter: false, dismissed: true, queuedCloseAfter: false,
-    hasBlockId: true, hasPromoteHandler: true, imeBusy: false,
+    hasBlockId: true, hasBindHandler: true,
   }), "noop");
 
   // Dismissed editors reject trailing onBodyChange; window keydown capture is blocked during handoff.
@@ -282,9 +278,8 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
   assert.equal(liveInsertWindowKeydownEligible(false, false, true), false);
 });
 
-test("live media buffer & IME promotion quiet-window MoonBit algebras prevent media disappearance and CJK interruption", () => {
+test("live media buffer MoonBit algebra prevents premature clear or blob URL revocation", () => {
   const {
-    liveInsertPromotionWaitMs,
     liveMediaCanRevokeLocalUrl,
     liveMediaShouldClearEditorBuffer,
   } = require("@xmatrix/core-mbt");
@@ -299,9 +294,4 @@ test("live media buffer & IME promotion quiet-window MoonBit algebras prevent me
   assert.equal(liveMediaCanRevokeLocalUrl(true, false), false);
   assert.equal(liveMediaCanRevokeLocalUrl(false, true), false);
   assert.equal(liveMediaCanRevokeLocalUrl(false, false), true);
-
-  // IME promotion gate: -1 while IME/key-grace busy, remaining ms during active typing, 0 once quiet.
-  assert.equal(liveInsertPromotionWaitMs(true, 500, 350), -1);
-  assert.equal(liveInsertPromotionWaitMs(false, 120, 350), 230);
-  assert.equal(liveInsertPromotionWaitMs(false, 350, 350), 0);
 });

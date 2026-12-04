@@ -7,7 +7,6 @@ import type {
   LiveBlockCompletionContext,
   LiveBlockCrdtSessionConfig,
   LiveBlockEditorProps,
-  LiveBlockPromotionHandoff,
 } from "./live-block-editor";
 
 export type {
@@ -16,7 +15,6 @@ export type {
   LiveBlockCompletionContext,
   LiveBlockCrdtSessionConfig,
   LiveBlockEditorProps,
-  LiveBlockPromotionHandoff,
 };
 
 /** Begins fetching the ProseMirror/Yjs live block editor chunk ahead of first interaction. */

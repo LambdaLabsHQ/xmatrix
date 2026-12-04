@@ -209,7 +209,7 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.launch_tier_compare(false, false, true, false, false, false), -1)
 
   let explicit = @core.live_insert_commit_start(false)
-  assert_eq(explicit.phase, 2)
+  assert_eq(explicit.phase, 3)
   assert_eq(explicit.dismiss_editor_now, true)
   assert_eq(explicit.suppress_timeline_row, false)
   assert_eq(@core.live_insert_rendered_copies(explicit.phase, true), 1)
@@ -218,10 +218,12 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(seamless.dismiss_editor_now, false)
   assert_eq(seamless.suppress_timeline_row, true)
   assert_eq(@core.live_insert_rendered_copies(seamless.phase, true), 1)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, true), 1)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true, false), 2)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, false), 3)
-  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true, true), 3)
+  assert_eq(@core.live_insert_rendered_copies(2, true), 1)
+  assert_eq(@core.live_insert_rendered_copies(3, true), 1)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true), 1)
+  assert_eq(@core.live_insert_remounts_on_bind(1), 0)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true), 2)
+  assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, false, true), 2)
   assert_eq(@core.live_insert_accepts_body_change(true), false)
   assert_eq(@core.live_insert_window_keydown_eligible(false, false, true), false)
 }
@@ -614,11 +616,4 @@ test "live_media_buffer & ime promotion gate: zero media disappearance and safe 
   assert_eq(@core.live_media_can_revoke_local_url(false, true), false)
   assert_eq(@core.live_media_can_revoke_local_url(true, true), false)
   assert_eq(@core.live_media_can_revoke_local_url(false, false), true)
-
-  // IME-safe promotion wait: -1 during IME, remaining quiet ms while typing, 0 when quiet.
-  assert_eq(@core.live_insert_promotion_wait_ms(true, 0, 350), -1)
-  assert_eq(@core.live_insert_promotion_wait_ms(true, 1000, 350), -1)
-  assert_eq(@core.live_insert_promotion_wait_ms(false, 100, 350), 250)
-  assert_eq(@core.live_insert_promotion_wait_ms(false, 350, 350), 0)
-  assert_eq(@core.live_insert_promotion_wait_ms(false, 1500, 350), 0)
 }
