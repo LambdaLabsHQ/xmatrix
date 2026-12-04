@@ -8,8 +8,29 @@ import {
   test,
 } from "./agent-mention-spawn.fixture.mjs";
 import { connectDaemon, createClosedChannel, createRoutableAgent, homeSpaceId, REGISTERED_DAEMON_CAPABILITIES,
-  startMockUserHubWorker, startPgHubWorker, testMachine } from "./agent-launch-postgres.fixture.mjs";
+  startPgHubWorker, testMachine } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { Client } from "pg";
+
+const ABOUT_PRIMARY_TOKEN = `channel-about-primary-${randomUUID()}`;
+const ABOUT_FALLBACK_TOKEN = `channel-about-fallback-${randomUUID()}`;
+const sharedAboutWorker = createFileScopedHubWorker({}, () =>
+  startPgHubWorker({
+    vars: {
+      XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
+        [ABOUT_PRIMARY_TOKEN]: {
+          id: `channel-about-e2e-${randomUUID()}`,
+          email: "channel-about-e2e@example.com",
+          name: "Channel About E2E",
+        },
+        [ABOUT_FALLBACK_TOKEN]: {
+          id: `channel-about-fallback-${randomUUID()}`,
+          email: "channel-about-fallback@example.com",
+          name: "Channel About Fallback",
+        },
+      }),
+    },
+  }));
 
 async function channelRowCount(connectionString, channelId) {
   const client = new Client({ connectionString });
@@ -47,22 +68,23 @@ test("concurrent PostgreSQL test workers never share the database their Launch c
 // A conversation's About is one text task on the Machine of someone who reads the conversation:
 // the harness is handed that conversation and nothing else, and xMatrix writes its answer.
 test("a conversation's About is written by xMatrix from one text task that reads only that conversation", async () => {
-  const worker = await startMockUserHubWorker({ id: `channel-about-e2e-${randomUUID()}`, email: "channel-about-e2e@example.com", name: "Channel About E2E" });
+  const worker = await sharedAboutWorker.get();
   let daemon;
   try {
-    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
+    const token = ABOUT_PRIMARY_TOKEN;
+    const auth = { Authorization: `Bearer ${token}` };
     const { hostId, machineId } = testMachine("channel-about");
-    const root = await createClosedChannel(worker, `channel-about-root-${randomUUID()}`);
+    const root = await createClosedChannel(worker, `channel-about-root-${randomUUID()}`, token);
     const language = await worker.fetch(`/api/spaces/${encodeURIComponent(root.spaceId)}`, {
       method: "PATCH", headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ metadata: { locale: { defaultLocale: "zh-CN", supportedLocales: ["zh-CN", "en"] } } }),
     });
     assert.equal(language.status, 200, await language.clone().text());
     daemon = await connectDaemon(worker, { machineId, hostId,
-      capabilities: [...REGISTERED_DAEMON_CAPABILITIES, "machine_text_task_v1", "machine_quota_probe_v2"] });
-    await createRoutableAgent(worker, { spaceId: root.spaceId, name: `channel-about-${randomUUID()}`, machineId, hostId });
-    const foreign = await createClosedChannel(worker, `foreign-${randomUUID()}`);
-    await postChannelMessage(worker, MOCK_TOKEN, foreign.id, "Foreign plan nobody else may read");
+      capabilities: [...REGISTERED_DAEMON_CAPABILITIES, "machine_text_task_v1", "machine_quota_probe_v2"] }, token);
+    await createRoutableAgent(worker, { token, spaceId: root.spaceId, name: `channel-about-${randomUUID()}`, machineId, hostId });
+    const foreign = await createClosedChannel(worker, `foreign-${randomUUID()}`, token);
+    await postChannelMessage(worker, token, foreign.id, "Foreign plan nobody else may read");
 
     const task = (prefix, label) => daemon.inbox.waitFor((message) => message.type === "machine_text_task" &&
       message.requestId.startsWith(`channel-about:${root.id}:${prefix}`), label);
@@ -80,14 +102,14 @@ test("a conversation's About is written by xMatrix from one text task that reads
     const firstTask = task("0:5:summary:", "the About task for the fifth message");
     const evidence = [];
     for (let index = 1; index <= 5; index += 1) {
-      evidence.push((await postChannelMessage(worker, MOCK_TOKEN, root.id, `Channel About evidence ${index}`)).message);
+      evidence.push((await postChannelMessage(worker, token, root.id, `Channel About evidence ${index}`)).message);
     }
     const first = await firstTask;
     assert.equal(first.presetId, "codex");
     assert.match(first.input, /Channel About evidence 1[\s\S]*Channel About evidence 5/u);
     assert.doesNotMatch(first.input, /Foreign plan/u, "another conversation never reaches the harness");
     assert.match(first.instruction, /Simplified Chinese/u, "the Space's language, not the conversation's");
-    assert.deepEqual((await channelHistory(worker, MOCK_TOKEN, root.id)).messages.map((message) => message.messageId),
+    assert.deepEqual((await channelHistory(worker, token, root.id)).messages.map((message) => message.messageId),
       evidence.map((message) => message.messageId), "asking for the About posts nothing");
 
     const summary = "自动整理频道 About 的端到端验证。";
@@ -105,7 +127,7 @@ test("a conversation's About is written by xMatrix from one text task that reads
     // A person's change made after a reading stands; that reading's answer is not written.
     const secondTask = task("1:10:summary:", "the About task for the tenth message");
     for (let index = 6; index <= 10; index += 1) {
-      await postChannelMessage(worker, MOCK_TOKEN, root.id, `Channel About evidence ${index}`);
+      await postChannelMessage(worker, token, root.id, `Channel About evidence ${index}`);
     }
     const second = await secondTask;
     const renamed = await worker.fetch(`/api/channels/${encodeURIComponent(root.id)}`, {
@@ -129,7 +151,6 @@ test("a conversation's About is written by xMatrix from one text task that reads
     assert.equal((await revisions())[0].summary, "频道 About 已按最新消息重写。");
   } finally {
     if (daemon) daemon.ws.close();
-    await worker.stop();
   }
 });
 
@@ -137,18 +158,19 @@ test("a conversation's About is written by xMatrix from one text task that reads
 // Hub falls back once to another Machine so auto-naming still succeeds, and the
 // failed registration's breaker keeps subsequent tasks on the healthy Machine.
 test("a failed About task falls back once to another Machine and trips the failing one", async () => {
-  const worker = await startMockUserHubWorker({ id: `channel-about-fallback-${randomUUID()}`, email: "channel-about-fallback@example.com", name: "Channel About Fallback" });
+  const worker = await sharedAboutWorker.get();
   let firstDaemon, secondDaemon;
   try {
-    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
-    const spaceId = await homeSpaceId(worker);
+    const token = ABOUT_FALLBACK_TOKEN;
+    const auth = { Authorization: `Bearer ${token}` };
+    const spaceId = await homeSpaceId(worker, token);
     const caps = [...REGISTERED_DAEMON_CAPABILITIES, "machine_text_task_v1", "machine_quota_probe_v2"];
     const firstMachine = { machineId: `machine:0001-failing-${randomUUID()}`, hostId: "failing-host" };
     const secondMachine = { machineId: `machine:9999-healthy-${randomUUID()}`, hostId: "healthy-host" };
-    firstDaemon = await connectDaemon(worker, { ...firstMachine, capabilities: caps });
-    secondDaemon = await connectDaemon(worker, { ...secondMachine, capabilities: caps });
-    await createRoutableAgent(worker, { spaceId, name: `failing-${randomUUID()}`, ...firstMachine });
-    await createRoutableAgent(worker, { spaceId, name: `healthy-${randomUUID()}`, ...secondMachine });
+    firstDaemon = await connectDaemon(worker, { ...firstMachine, capabilities: caps }, token);
+    secondDaemon = await connectDaemon(worker, { ...secondMachine, capabilities: caps }, token);
+    await createRoutableAgent(worker, { token, spaceId, name: `failing-${randomUUID()}`, ...firstMachine });
+    await createRoutableAgent(worker, { token, spaceId, name: `healthy-${randomUUID()}`, ...secondMachine });
 
     const created = await json(await worker.fetch("/api/channels", {
       method: "POST", headers: { ...auth, "content-type": "application/json" },
@@ -167,7 +189,7 @@ test("a failed About task falls back once to another Machine and trips the faili
 
     const initialTask = waitTask(firstDaemon, "0:1:name:", "first attempt on first machine");
     const fallbackTask = waitTask(secondDaemon, "0:1:name:", "fallback retry on second machine");
-    await postChannelMessage(worker, MOCK_TOKEN, channelId, "Investigate why channel title did not auto-update");
+    await postChannelMessage(worker, token, channelId, "Investigate why channel title did not auto-update");
     const initial = await initialTask;
     await report(firstDaemon, initial, { presetId: initial.presetId, status: "failed", reason: "exit 1" });
 
@@ -201,15 +223,15 @@ test("a failed About task falls back once to another Machine and trips the faili
       message.requestId.startsWith(`channel-about:${missed}:${prefix}`), label);
     const m1First = waitMissed(secondDaemon, "0:1:name:", "missed #1 attempt 1");
     const m1Retry = waitMissed(firstDaemon, "0:1:name:", "missed #1 fallback");
-    await postChannelMessage(worker, MOCK_TOKEN, missed, "First message whose About fails everywhere");
+    await postChannelMessage(worker, token, missed, "First message whose About fails everywhere");
     await report(secondDaemon, await m1First, { presetId: "codex", status: "failed", reason: "transient" });
     await report(firstDaemon, await m1Retry, { presetId: "codex", status: "failed", reason: "transient" });
 
     const m2Catchup = waitMissed(firstDaemon, "0:2:name:", "catch-up on #2");
-    await postChannelMessage(worker, MOCK_TOKEN, missed, "Second message triggers About catch-up");
+    await postChannelMessage(worker, token, missed, "Second message triggers About catch-up");
     const catchup = await m2Catchup;
     // While #2's catch-up is leased, #3 must not issue a duplicate text task.
-    await postChannelMessage(worker, MOCK_TOKEN, missed, "Third message while #2 is still running");
+    await postChannelMessage(worker, token, missed, "Third message while #2 is still running");
     await report(firstDaemon, catchup, { presetId: catchup.presetId, status: "completed",
       text: JSON.stringify({ summary: "Caught up after missed #1", name: "Recovered auto-title" }) });
     const missedRevisions = (await json(await worker.fetch(
@@ -219,6 +241,5 @@ test("a failed About task falls back once to another Machine and trips the faili
   } finally {
     if (firstDaemon) firstDaemon.ws.close();
     if (secondDaemon) secondDaemon.ws.close();
-    await worker.stop();
   }
 });

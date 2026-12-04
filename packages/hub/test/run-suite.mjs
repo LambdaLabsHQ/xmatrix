@@ -235,44 +235,70 @@ function classifyHubTestFile(relativeFile) {
   }
 }
 
-function buildHubPoolTasks(files, workerFloor) {
+function packBatchesByWeight(files, batchCount, fileWeight) {
+  const bins = Array.from({ length: batchCount }, () => ({ files: [], weight: 0 }));
+  for (const file of files) {
+    let lightest = bins[0];
+    for (let index = 1; index < bins.length; index += 1) {
+      if (bins[index].weight < lightest.weight) lightest = bins[index];
+    }
+    lightest.files.push(file);
+    lightest.weight += fileWeight(file);
+  }
+  return bins.filter((bin) => bin.files.length > 0);
+}
+
+function buildHubPoolTasks(files, workerFloor, history) {
   const isolated = [];
   const processBatched = [];
   const pure = [];
+  const knownDuration = (file, fallbackMs) => history.files[file]?.durationMs ?? fallbackMs;
   for (const file of files) {
     const kind = classifyHubTestFile(file);
     if (kind === "pure") pure.push(file);
     else if (kind === "process-batch") processBatched.push(file);
-    else isolated.push({ kind: "isolated", label: file, files: [file] });
+    else {
+      isolated.push({
+        kind: "isolated",
+        label: file,
+        files: [file],
+        estimatedMs: knownDuration(file, 20_000),
+      });
+    }
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchSize = Math.min(24, Math.max(8, Math.ceil(pure.length / Math.max(2, workerFloor))));
-    for (let index = 0; index < pure.length; index += batchSize) {
-      const slice = pure.slice(index, index + batchSize);
-      const batchNumber = Math.floor(index / batchSize) + 1;
+    const batchCount = Math.max(Math.min(pure.length, Math.max(2, workerFloor)), Math.ceil(pure.length / 12));
+    const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 1_500));
+    bins.forEach((bin, index) => {
       pureBatches.push({
         kind: "pure-batch",
-        label: `pure-batch#${batchNumber} (${slice.length} files)`,
-        files: slice,
+        label: `pure-batch#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 2_000 + bin.weight,
       });
-    }
+    });
   }
   const processBatches = [];
   if (processBatched.length > 0) {
-    const batchSize = Math.min(10, Math.max(4, Math.ceil(processBatched.length / Math.max(2, workerFloor))));
-    for (let index = 0; index < processBatched.length; index += batchSize) {
-      const slice = processBatched.slice(index, index + batchSize);
-      const batchNumber = Math.floor(index / batchSize) + 1;
+    const batchCount = Math.max(Math.min(processBatched.length, Math.max(2, workerFloor)), Math.ceil(processBatched.length / 5));
+    const bins = packBatchesByWeight(processBatched, batchCount, (file) => knownDuration(file, 2_000));
+    bins.forEach((bin, index) => {
       processBatches.push({
         kind: "process-batch",
-        label: `unit-batch#${batchNumber} (${slice.length} files)`,
-        files: slice,
+        label: `unit-batch#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        // Runs with lane concurrency=2 internally.
+        estimatedMs: 2_000 + Math.ceil(bin.weight / 2),
       });
-    }
+    });
   }
+  // Schedule every task (isolated, unit-batch, pure-batch) longest-first so no
+  // multi-file batch ever sits alone at workers=1 as a tail straggler.
+  const tasks = [...isolated, ...processBatches, ...pureBatches].sort((left, right) =>
+    right.estimatedMs - left.estimatedMs || left.label.localeCompare(right.label));
   return {
-    tasks: [...isolated, ...processBatches, ...pureBatches],
+    tasks,
     isolatedCount: isolated.length,
     processBatchFileCount: processBatched.length,
     processBatchCount: processBatches.length,
@@ -316,7 +342,7 @@ function finish(results) {
 }
 
 const scheduledFiles = telemetry.orderFiles(suiteFiles);
-const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency);
+const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
   + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,

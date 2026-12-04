@@ -16,6 +16,14 @@ import {
   channelSpaceId, connectDaemon, createClosedChannel, createWorkspace, inTestTransaction, isSpawnOf, postAutoLaunch,
   registerTestAgent, sendSpawnResult, sendStopResult, startMockUserHubWorker, stopResultFor, testMachine,
 } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
+
+const sharedLifecycleWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({
+    id: `daemon-lifecycle-${randomUUID()}`,
+    email: "daemon-lifecycle@example.com",
+    name: "Daemon Lifecycle E2E",
+  }));
 
 /** A registration's live presence in a Channel: its members are its Instances. */
 /** The Agent cards a Human frame carries: one live report, or a second's digest of them. */
@@ -32,8 +40,7 @@ function registrationPresence(channel, key) {
 }
 
 test("a recoverable spawn failure keeps the Run live so reconnect can mint a token", async () => {
-  const userId = `daemon-recoverable-spawn-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-recoverable-spawn@example.com", name: "Daemon Recoverable Spawn" });
+  const worker = await sharedLifecycleWorker.get();
   let firstDaemon;
   let daemon;
   try {
@@ -70,13 +77,11 @@ test("a recoverable spawn failure keeps the Run live so reconnect can mint a tok
   } finally {
     if (daemon) daemon.ws.close();
     if (firstDaemon) firstDaemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("a complete daemon snapshot ends the absent Run and keeps its Instance recoverable", async () => {
-  const userId = `daemon-snapshot-reconcile-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-snapshot-reconcile@example.com", name: "Daemon Snapshot Reconcile E2E" });
+  const worker = await sharedLifecycleWorker.get();
   let daemon;
   let oldAgent;
   try {
@@ -201,13 +206,11 @@ test("a complete daemon snapshot ends the absent Run and keeps its Instance reco
   } finally {
     if (oldAgent) oldAgent.ws.close();
     if (daemon) daemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("a historical instance reborn mention reuses its durable session key after host restart", async () => {
-  const userId = `daemon-reborn-e2e-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-reborn-e2e@example.com", name: "Daemon Reborn E2E" });
+  const worker = await sharedLifecycleWorker.get();
   let daemon;
   let agent;
   let human;
@@ -550,6 +553,5 @@ test("a historical instance reborn mention reuses its durable session key after 
     if (agent) agent.ws.close();
     if (human) human.ws.close();
     if (daemon) daemon.ws.close();
-    await worker.stop();
   }
 });
