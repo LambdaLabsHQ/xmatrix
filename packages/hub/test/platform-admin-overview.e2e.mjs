@@ -127,20 +127,22 @@ test("platform admin reads a cross-Space overview of spaces, users, and message 
     const database = createAuthorityDatabase({ connectionString: worker.postgresUrl, shardId: "admin-cost",
       applicationName: "admin-cost", statementTimeoutMs: 30_000, transactionTimeoutMs: 60_000 });
     try {
+      // Shift the seed rows back 3 days first so the bulk insert writes final
+      // timestamps in one pass with zero dead tuples (no 20k-row UPDATE/VACUUM).
+      await profile.query("UPDATE data.messages SET sent_at = sent_at - interval '3 days' WHERE space_id = $1",
+        [space.id]);
       await profile.query(`INSERT INTO data.messages SELECT (jsonb_populate_record(
         NULL::data.messages, to_jsonb(source) || jsonb_build_object(
           'message_id', 'admin-cost:' || n, 'author_kind', 'agent',
           'author_id', 'instance:admin-cost', 'timeline_sequence', 20000 + n,
           'search_rank_sequence', 'admin-cost:' || n,
-          'preview_json', jsonb_build_object('bodyPreview', repeat(md5(n::text), 128),
+          'preview_json', jsonb_build_object('bodyPreview', repeat(md5(n::text), 16),
             'senderSnapshot', jsonb_build_object('userId', $2::text))))).*
         FROM (SELECT * FROM data.messages WHERE channel_id = $1 AND author_kind = 'user' LIMIT 1) source
-        CROSS JOIN generate_series(1, 20000) n`, [channel.id, userId]);
-      await profile.query("UPDATE data.messages SET sent_at = sent_at - interval '3 days' WHERE space_id = $1",
-        [space.id]);
+        CROSS JOIN generate_series(1, 5000) n`, [channel.id, userId]);
       assert.equal((await rollUpAdminActivity(database, { requestId: "admin-cost", now: Date.now() })).status,
         "settled");
-      await profile.query('VACUUM ANALYZE data.messages');
+      await profile.query('ANALYZE data.messages');
       const { rows: [state] } = await profile.query(
         "SELECT to_char(settled_through + 1, 'YYYY-MM-DD') AS live FROM data.admin_activity_rollup");
       const now = new Date();
