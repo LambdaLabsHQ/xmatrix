@@ -74,7 +74,13 @@ export function admitRememberedAppCompatibility(identity: ClientCompatibilityIde
 
 let acceptedIdentity: ClientCompatibilityIdentity | undefined;
 
-export async function detectAppCompatibilityIdentity(): Promise<ClientCompatibilityIdentity> {
+/**
+ * Resolves the client compatibility identity synchronously when no native IPC
+ * round trip is needed (browser, extension embed, or a native shell whose
+ * preload/document-start script injected `version` alongside `platform`).
+ */
+export function detectSyncAppCompatibilityIdentity(): ClientCompatibilityIdentity | null {
+  if (typeof window === "undefined") return null;
   const bridge = getDesktopBridge();
   if (!bridge) {
     return {
@@ -85,7 +91,20 @@ export async function detectAppCompatibilityIdentity(): Promise<ClientCompatibil
       platform: extensionEmbedParent() ? EXTENSION_CLIENT_PLATFORM : browserPlatform(),
     };
   }
-  const context = await bridge.getContext();
+  if (!bridge.version) return null;
+  return parseClientCompatibilityIdentity({
+    component: "app",
+    version: bridge.version,
+    protocolVersion: CLIENT_COMPATIBILITY_POLICY.protocolVersion,
+    platform: bridge.platform,
+  }) ?? null;
+}
+
+export async function detectAppCompatibilityIdentity(): Promise<ClientCompatibilityIdentity> {
+  const syncIdentity = detectSyncAppCompatibilityIdentity();
+  if (syncIdentity) return syncIdentity;
+  const bridge = getDesktopBridge();
+  const context = await bridge!.getContext();
   const identity = parseClientCompatibilityIdentity({
     component: "app",
     version: context.version,

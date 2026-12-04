@@ -6,7 +6,7 @@ import * as Y from "yjs";
 import { PAGE_DOCUMENT_FRAGMENT } from "@xmatrix/protocol";
 import { PageEditor } from "@/components/pages/page-editor";
 import { PagePens, type PagePen } from "@/components/pages/page-chrome";
-import type { PageLiveSession } from "@/lib/pages/page-client";
+import type { PageLiveSession } from "@/lib/pages/page-live-session";
 import { editPageMarkdown } from "@/lib/pages/page-markdown-edit";
 import { pageMentions, type PageReferenceTargets } from "@/components/pages/page-reference-chips";
 

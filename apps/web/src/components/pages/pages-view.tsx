@@ -19,9 +19,10 @@ import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
-  PageLiveSession, pageApi, pageChildren,
+  pageApi, pageChildren,
   type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
 } from "@/lib/pages/page-client";
+import { PageLiveSession } from "@/lib/pages/page-live-session";
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
 import { PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";

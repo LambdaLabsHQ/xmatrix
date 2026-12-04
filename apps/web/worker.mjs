@@ -3,6 +3,43 @@ import { serveReleaseAssetFromWorker } from "./release-download.mjs";
 import { siteOriginRedirect } from "./site-host.mjs";
 export * from "./.open-next/worker.js";
 
+const CANONICAL_APP_SHELL_RE =
+  /^\/app(?:\/[^/]+(?:\/(?:activity|admin|agents|apps|automation|channels(?:\/[^/]+)?|local|machines|more|pages|profile|projects|search|security|settings|status|team))?)?$/;
+
+function isPlainHtmlShellNavigation(request, pathname) {
+  if (request.method !== "GET" && request.method !== "HEAD") return false;
+  if (!CANONICAL_APP_SHELL_RE.test(pathname)) return false;
+  return !request.headers.has("rsc") &&
+    !request.headers.has("next-router-prefetch") &&
+    !request.headers.has("next-router-state-tree") &&
+    !request.headers.has("next-router-segment-prefetch");
+}
+
+function etagMatches(ifNoneMatch, etag) {
+  if (!ifNoneMatch || !etag) return false;
+  const clean = (value) => value.trim().replace(/^W\//i, "").replace(/^"|"$/g, "");
+  const target = clean(etag);
+  return ifNoneMatch.split(",").some((candidate) => candidate.trim() === "*" || clean(candidate) === target);
+}
+
+// Settled-only isolate cache (never holds an in-flight Promise) for the single
+// build-immutable prerendered `/workspace` HTML bytes so warm Worker requests
+// and `If-None-Match` revalidations answer immediately without re-entering
+// OpenNext's server router/incremental cache.
+let settledAppShell = null;
+
+function buildAppShellResponse(entry, request) {
+  const headers = new Headers(entry.headers);
+  if (entry.etag && etagMatches(request.headers.get("if-none-match"), entry.etag)) {
+    headers.delete("content-length");
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(request.method === "HEAD" ? null : entry.body, {
+    status: 200,
+    headers,
+  });
+}
+
 export default {
   ...handler,
   async fetch(request, env, ctx) {
@@ -17,6 +54,7 @@ export default {
     if (toApp) return toApp;
     const releaseAsset = await serveReleaseAssetFromWorker(request, url, env, ctx);
     if (releaseAsset) return releaseAsset;
+    const isShellNav = isPlainHtmlShellNavigation(request, url.pathname);
     if (request.method === "GET" || request.method === "HEAD") {
       const asset = await env.ASSETS.fetch(request);
       if (asset.status !== 404) {
@@ -47,6 +85,9 @@ export default {
       }
       await asset.body?.cancel();
     }
+    if (isShellNav && settledAppShell && settledAppShell.origin === url.origin) {
+      return buildAppShellResponse(settledAppShell, request);
+    }
     let response = await handler.fetch(request, env, ctx);
     // A prerendered page (`/app` among them) is answered from this build's copy
     // with `s-maxage` for a year. Its HTML names this build's chunks, which the
@@ -56,6 +97,20 @@ export default {
       const revalidated = new Response(response.body, response);
       revalidated.headers.set("cache-control", "public, max-age=0, must-revalidate");
       response = revalidated;
+    }
+    if (
+      isShellNav &&
+      request.method === "GET" &&
+      response.status === 200 &&
+      response.headers.get("x-nextjs-prerender") === "1" &&
+      (response.headers.get("content-type") || "").includes("text/html") &&
+      !response.headers.has("set-cookie")
+    ) {
+      const body = new Uint8Array(await response.arrayBuffer());
+      const headers = Array.from(response.headers.entries());
+      const etag = response.headers.get("etag");
+      settledAppShell = { origin: url.origin, body, headers, etag };
+      return buildAppShellResponse(settledAppShell, request);
     }
     return withFixedContentLength(request, response, ctx);
   },
