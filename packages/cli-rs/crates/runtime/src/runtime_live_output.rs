@@ -85,6 +85,7 @@ pub(crate) struct ClosedReply {
     pub(crate) channel: Option<String>,
     pub(crate) attachments: Vec<String>,
     pub(crate) edit: Option<String>,
+    pub(crate) patch: Option<String>,
     pub(crate) control: Option<Box<MarkedControl>>,
     pub(crate) body: String,
     /// Whether live streaming frames were eligible for this draft.
@@ -108,6 +109,8 @@ pub(crate) enum ReplyEnd {
     Empty,
     /// The turn ended before its closing marker.
     Unclosed,
+    /// A `⟦doc …⟧` marker rejected for missing a required target/position parameter.
+    Invalid { header: String, reason: String },
 }
 
 struct Draft {
@@ -647,21 +650,30 @@ impl Reporter {
                     }
                     let coalesced_target =
                         crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
-                    let explicit_placement = attrs.after.is_some() || attrs.under.is_some();
-                    let placement = if let Some(edit_id) = attrs.edit.clone() {
+                    let explicit_placement =
+                        attrs.after.is_some() || attrs.under.is_some() || attrs.explicit_append;
+                    let resolve_local = |raw: &str| {
+                        crate::runtime_marked_reply::resolve_known_block_id(&self.channel_id, raw)
+                            .unwrap_or_else(|| raw.to_string())
+                    };
+                    let placement = if let Some(edit_ref) = attrs.edit.as_deref() {
                         DraftPlacement::Edit {
-                            block_id: edit_id,
+                            block_id: resolve_local(edit_ref),
                             mode: "replace",
                         }
+                    } else if attrs.patch.is_some() {
+                        DraftPlacement::Append
                     } else if let Some(target) = coalesced_target {
                         DraftPlacement::Edit {
                             block_id: target,
                             mode: "append",
                         }
-                    } else if let Some(under) = attrs.under.clone() {
-                        DraftPlacement::Under(under)
-                    } else if let Some(after) = attrs.after.clone() {
-                        DraftPlacement::After(after)
+                    } else if let Some(under) = attrs.under.as_deref() {
+                        DraftPlacement::Under(resolve_local(under))
+                    } else if let Some(after) = attrs.after.as_deref() {
+                        DraftPlacement::After(resolve_local(after))
+                    } else if attrs.explicit_append {
+                        DraftPlacement::Append
                     } else if targets_local {
                         match self.default_reply_under.clone() {
                             Some(under) => DraftPlacement::Under(under),
@@ -670,8 +682,11 @@ impl Reporter {
                     } else {
                         DraftPlacement::Append
                     };
-                    let streamed = targets_local && !matches!(placement, DraftPlacement::Edit { .. });
-                    let streamed_edit = targets_local && matches!(placement, DraftPlacement::Edit { .. });
+                    let is_patch = attrs.patch.is_some();
+                    let streamed =
+                        targets_local && !is_patch && !matches!(placement, DraftPlacement::Edit { .. });
+                    let streamed_edit =
+                        targets_local && !is_patch && matches!(placement, DraftPlacement::Edit { .. });
                     if streamed {
                         // Commit any accumulated tool work before the reply so the
                         // work entry lands in sequence order ahead of the reply it produced.
@@ -696,6 +711,27 @@ impl Reporter {
                     if streamed || streamed_edit {
                         self.dirty = true;
                     }
+                }
+                SayEvent::Status(summary) => {
+                    let trimmed: String = summary
+                        .trim()
+                        .chars()
+                        .take(LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS)
+                        .collect();
+                    if !trimmed.is_empty() {
+                        self.ensure_work_span();
+                        self.set_state(
+                            LiveOutputState::Tool,
+                            Some("status".to_string()),
+                            Some(trimmed),
+                            None,
+                        );
+                        self.live_sync
+                            .on_channel_say(std::time::Instant::now(), false);
+                    }
+                }
+                SayEvent::InvalidMarker { header, reason } => {
+                    ends.push(ReplyEnd::Invalid { header, reason });
                 }
                 SayEvent::ReplyText(text) => {
                     if let Some(draft) = self.draft.as_mut() {
@@ -740,6 +776,7 @@ impl Reporter {
                         channel: None,
                         attachments: Vec::new(),
                         edit: None,
+                        patch: None,
                         control: Some(control),
                         body: String::new(),
                         streamed: false,
@@ -845,6 +882,7 @@ impl Reporter {
             channel: draft.attrs.channel,
             attachments: draft.attrs.attachments,
             edit: draft.attrs.edit,
+            patch: draft.attrs.patch,
             control: draft.attrs.control,
             body: body.to_string(),
             streamed: is_streamed,
@@ -2718,7 +2756,7 @@ mod tests {
                 if let xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
                     xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome { prompt, .. },
                 ) = event
-                    && prompt.contains("never closed with ⟦/say⟧")
+                    && prompt.contains("never closed with ⟦/doc⟧")
                 {
                     return prompt;
                 }
@@ -2907,5 +2945,28 @@ mod tests {
             Some(LiveOutputState::Idle),
             "interrupted turn must emit Idle frame"
         );
+    }
+
+    #[test]
+    fn status_marker_updates_cursor_without_creating_blocks_and_bare_doc_fails_closed() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let status_ends = reporter.text("⟦status⟧Running Wave 2 tests⟦/status⟧");
+        assert!(status_ends.is_empty(), "⟦status⟧ must never create a Channel block");
+        let status_frames = frames(&mut reporter);
+        assert!(status_frames.iter().any(|frame| {
+            frame.state == LiveOutputState::Tool
+                && frame.tool_name.as_deref() == Some("status")
+                && frame.tool_detail.as_deref() == Some("Running Wave 2 tests")
+                && frame.reply_message_id.is_none()
+        }));
+
+        let invalid_ends = reporter.text("⟦doc⟧missing target⟦/doc⟧");
+        assert_eq!(invalid_ends.len(), 1);
+        assert!(matches!(
+            &invalid_ends[0],
+            ReplyEnd::Invalid { header, reason }
+                if header == "⟦doc⟧" && reason.contains("Missing required target")
+        ));
     }
 }

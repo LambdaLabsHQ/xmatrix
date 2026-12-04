@@ -239,6 +239,12 @@ fn inbound_channel_message_from_event(
                     }
                 }
             }
+            crate::runtime_marked_reply::remember_channel_block(
+                &channel_id,
+                &message_id,
+                sequence,
+                Some(&body),
+            );
             Ok(InboundChannelMessage {
                 message_id,
                 channel_id,
