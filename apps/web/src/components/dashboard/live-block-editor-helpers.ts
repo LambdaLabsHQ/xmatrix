@@ -1,5 +1,6 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
+import { hasIncompleteAgentDeclaration, shouldBufferCollaborationDeclarationEdit } from "@xmatrix/protocol";
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { isImeKeyDown } from "../../lib/ime-keydown";
 import type { InlineMentionCandidate } from "./document-block-controls";
@@ -112,7 +113,8 @@ export function isDeferrableImeDecorationTransaction(
 
 /**
  * Returns true when the text ends with a bare unfinished mention/reference/command
- * trigger so pause/keep-up auto-commit waits for the user to finish picking.
+ * trigger or contains a half-typed/malformed agent collaboration declaration so
+ * pause/keep-up auto-commit waits for the user to finish editing.
  */
 export function isIncompleteLiveTrigger(markdown: string): boolean {
   if (/(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$/u.test(markdown)) return true;
@@ -121,6 +123,26 @@ export function isIncompleteLiveTrigger(markdown: string): boolean {
   if (/(?:^|\s)[@＠]$/u.test(trimmedEnd)) return true;
   if (/(?:^|\s)(?:\[\[|【【)$/u.test(trimmedEnd)) return true;
   if (/(?:^|\n)[ \t]*\/$/u.test(trimmedEnd)) return true;
+  if (hasIncompleteAgentDeclaration(markdown)) return true;
+  return false;
+}
+
+/**
+ * Pure auto-commit buffering gate for `LiveBlockEditor`:
+ * - Always pauses auto-commit on bare or incomplete triggers (`@`, `#`, `[[`, `/`, `model:`, `m`).
+ * - In `edit` mode, buffers any in-place modification to an agent collaboration
+ *   declaration (birthplace summon, handoff, or ` ```collaborators ` block) until
+ *   explicit commit (`blur` / `⌘↵` / `Apply`), while keeping ordinary prose edits live.
+ */
+export function shouldBufferLiveBlockAutoCommit(
+  mode: "edit" | "insert",
+  baselineMarkdown: string,
+  currentMarkdown: string,
+): boolean {
+  if (isIncompleteLiveTrigger(currentMarkdown)) return true;
+  if (mode === "edit") {
+    return shouldBufferCollaborationDeclarationEdit(baselineMarkdown, currentMarkdown);
+  }
   return false;
 }
 
