@@ -1,4 +1,5 @@
 "use client";
+import { historyResolveHasOlder } from "@xmatrix/core-mbt";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
@@ -862,10 +863,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     summarize = true,
   ) => {
     const held = historyBook.get(channelId);
+    const merged = mergeChannelHistory(channelId, held?.messages ?? [], incoming);
+    const resolvedHasOlder = historyResolveHasOlder({
+      explicitHasOlder: nextHasOlderMessages,
+      heldHasOlder: held?.hasOlderMessages,
+      firstSequence: merged[0]?.sequence,
+    });
     return commitChannelHistory(
       channelId,
-      mergeChannelHistory(channelId, held?.messages ?? [], incoming),
-      nextHasOlderMessages ?? held?.hasOlderMessages ?? true,
+      merged,
+      resolvedHasOlder,
       summarize,
     );
   }, [commitChannelHistory, historyBook]);

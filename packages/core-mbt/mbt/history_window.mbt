@@ -128,3 +128,39 @@ pub fn history_merge_recall_winner(
     0
   }
 }
+
+///|
+/// Resolves `hasOlderMessages` when merging messages into the channel history
+/// book. When neither caller nor held cache specifies `hasOlder`, a window whose
+/// earliest message is already sequence 1 (`<= 1`) is at genesis and CANNOT have
+/// older messages (preventing phantom `older-history-loader` vertical shift on
+/// newly created channels).
+#export_name("history_resolve_has_older")
+pub fn history_resolve_has_older(
+  has_explicit : Bool,
+  explicit_has_older : Bool,
+  has_held : Bool,
+  held_has_older : Bool,
+  has_first_sequence : Bool,
+  first_sequence : Int,
+) -> Bool where {
+  proof_ensure: res => if has_explicit {
+    res == explicit_has_older
+  } else if has_held {
+    res == held_has_older
+  } else if has_first_sequence && first_sequence <= 1 {
+    !res
+  } else {
+    res
+  },
+} {
+  if has_explicit {
+    explicit_has_older
+  } else if has_held {
+    held_has_older
+  } else if has_first_sequence && first_sequence <= 1 {
+    false
+  } else {
+    true
+  }
+}
