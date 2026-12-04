@@ -60,7 +60,7 @@ fn render(listing: &Value) -> String {
         }
     }
     out.push_str(
-        "\nRun one as a Channel message (`⟦say⟧<command>⟦/say⟧`); its result replies to your message.\n",
+        "\nRun one as a Channel message (`⟦doc append⟧<command>⟦/doc⟧`); its result replies to your message.\n",
     );
     out
 }
@@ -92,7 +92,7 @@ mod tests {
         assert!(text.starts_with(
             "Gmail (gmail)\n  read   @gmail:search:* <Gmail query>\n         Search mail.\n"
         ));
-        assert!(text.contains("⟦say⟧<command>⟦/say⟧"));
+        assert!(text.contains("⟦doc append⟧<command>⟦/doc⟧"));
     }
 
     #[test]
