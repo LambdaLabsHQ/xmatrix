@@ -33,7 +33,7 @@ const HUMAN_ONLY = "Codex voice requires a signed-in Space member";
 const ACCOUNT_NOT_FOUND = "Account not found";
 const SPACE_FORBIDDEN = "You do not have access to this Space";
 const NOT_FOUND = "Codex voice action not found";
-const MAX_ACTION_BODY_BYTES = 96_000;
+const MAX_ACTION_BODY_BYTES = 160_000;
 const MAX_PREFERENCE_BODY_BYTES = 4_096;
 
 export interface CodexVoicePort extends MachineActionDelivery {

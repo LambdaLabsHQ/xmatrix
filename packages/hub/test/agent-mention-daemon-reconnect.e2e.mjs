@@ -11,10 +11,18 @@ import {
   test,
   waitForChannelHistoryMessage,
 } from "./agent-mention-spawn.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import {
   channelSpaceId, connectDaemon, createClosedChannel, createWorkspace, inTestTransaction, isSpawnOf, registerTestAgent,
   sendSpawnResult, startMockUserHubWorker, testMachine,
 } from "./agent-launch-postgres.fixture.mjs";
+
+const sharedReconnectWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({
+    id: `daemon-reconnect-${randomUUID()}`,
+    email: "daemon-reconnect@example.com",
+    name: "Daemon Reconnect",
+  }));
 
 /**
  * Launch a registered Run on the connected daemon and return the spawn
@@ -78,8 +86,7 @@ function renewSpawnLease(worker, daemon, requestId, relayLease) {
 }
 
 test("a newer daemon connection fences the prior Workstation epoch from claiming commands", async () => {
-  const userId = `daemon-epoch-fence-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-epoch-fence@example.com", name: "Daemon Epoch Fence" });
+  const worker = await sharedReconnectWorker.get();
   let oldDaemon;
   let newDaemon;
   try {
@@ -98,13 +105,11 @@ test("a newer daemon connection fences the prior Workstation epoch from claiming
   } finally {
     if (newDaemon) newDaemon.ws.close();
     if (oldDaemon) oldDaemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("a Workstation renews an exact spawn lease without rotating its completion fence", async () => {
-  const userId = `daemon-lease-renew-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-lease-renew@example.com", name: "Daemon Lease Renew" });
+  const worker = await sharedReconnectWorker.get();
   let daemon;
   try {
     const { hostId, machineId } = testMachine("lease");
@@ -123,13 +128,11 @@ test("a Workstation renews an exact spawn lease without rotating its completion 
     assert.equal(terminalRenew.status, 409);
   } finally {
     if (daemon) daemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("a Workstation renews an exact spawn lease over the live socket", async () => {
-  const userId = `daemon-socket-lease-renew-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-socket-lease-renew@example.com", name: "Daemon Socket Lease Renew" });
+  const worker = await sharedReconnectWorker.get();
   let daemon;
   try {
     const { hostId, machineId } = testMachine("socket-lease");
@@ -165,13 +168,11 @@ test("a Workstation renews an exact spawn lease over the live socket", async () 
     assert.ok(["machine_command_stale_lease", "machine_command_not_leased"].includes(terminal.failure?.code));
   } finally {
     if (daemon) daemon.ws.close();
-    await worker.stop();
   }
 });
 
 test("a mention to a long-offline Workstation is refused, one to a restarting Workstation waits and starts on reconnect", async () => {
-  const userId = `daemon-reconnect-e2e-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-reconnect-e2e@example.com", name: "Daemon Reconnect E2E" });
+  const worker = await sharedReconnectWorker.get();
   let firstDaemon;
   let restarting;
   let daemon;
@@ -250,6 +251,5 @@ test("a mention to a long-offline Workstation is refused, one to a restarting Wo
     if (daemon) daemon.ws.close();
     if (restarting) restarting.ws.close();
     if (firstDaemon) firstDaemon.ws.close();
-    await worker.stop();
   }
 });

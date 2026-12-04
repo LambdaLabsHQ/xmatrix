@@ -10,15 +10,34 @@ const {
   stripVoiceDirectives,
 } = require("./viewport-bridge.ts");
 
-test("parses viewport and channel-send voice directives and strips them from subtitles", () => {
-  const raw = "好的，我帮你往上翻一点并定位到第二段 [[scroll:up:small]] [[focus:#2]] [[send:@antigravity 请核对第二段数据]]";
+test("parses viewport, Space navigation/read, and channel-send voice directives and strips them from subtitles", () => {
+  const raw =
+    "好的，我帮你打开文档并查一下历史 [[open_page:Voice Companion RFC]] [[read_page:p-2]] [[open_channel:release]] [[read_channel:current]] [[list_space]] [[scroll:up:small]] [[focus:#2]] [[send:@antigravity 请核对第二段数据]]";
   const directives = parseVoiceDirectives(raw);
   assert.deepEqual(directives, [
+    { kind: "open_page", target: "Voice Companion RFC" },
+    { kind: "read_page", target: "p-2" },
+    { kind: "open_channel", target: "release" },
+    { kind: "read_channel", target: "current" },
+    { kind: "list_space" },
     { kind: "scroll", direction: "up", amount: "small" },
     { kind: "focus", target: "#2" },
     { kind: "send", text: "@antigravity 请核对第二段数据" },
   ]);
-  assert.equal(stripVoiceDirectives(raw), "好的，我帮你往上翻一点并定位到第二段");
+  assert.equal(stripVoiceDirectives(raw), "好的，我帮你打开文档并查一下历史");
+});
+
+test("parses natural-language Space read/navigation delegations", () => {
+  assert.deepEqual(parseDelegatedVoiceDirectives("打开页面 Voice Companion RFC"), [
+    { kind: "open_page", target: "Voice Companion RFC" },
+  ]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("read page xMatrix 不是 ADE"), [
+    { kind: "read_page", target: "xMatrix 不是 ADE" },
+  ]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("切换到频道 product-release"), [
+    { kind: "open_channel", target: "product-release" },
+  ]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("查看空间所有页面"), [{ kind: "list_space" }]);
 });
 
 test("parses natural-language delegation and short user viewport commands without false triggers", () => {
