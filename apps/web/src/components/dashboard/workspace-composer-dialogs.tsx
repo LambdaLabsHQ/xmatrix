@@ -2211,7 +2211,7 @@ export const ChannelDetails = memo(function ChannelDetails({
     [channel, collaboratorMachines, token],
   );
   const renderAgentChips = useCallback(
-    ({ instance, usageLimit, mention, onAfterPrefill }: {
+    ({ instance, usageLimit }: {
       instance: SerializedAgentInstance;
       usageLimit?: UsageLimitSummary;
       mention?: string;
@@ -2220,13 +2220,11 @@ export const ChannelDetails = memo(function ChannelDetails({
       <LiveAgentPresentationChips
         instance={instance}
         usageLimit={usageLimit}
-        mention={mention}
         onSelectTagOption={
           canEditCollaborators && token
             ? (selection) => handleSelectCollaboratorTagOption(instance, selection)
             : undefined
         }
-        onAfterPrefill={onAfterPrefill}
       />
     ),
     [canEditCollaborators, handleSelectCollaboratorTagOption, token],
@@ -2664,19 +2662,12 @@ export const ChannelDetails = memo(function ChannelDetails({
 const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   instance,
   usageLimit,
-  mention,
   onSelectTagOption,
-  onPrefillCommand,
-  onAfterPrefill,
 }: {
   instance: SerializedAgentInstance;
   /** Shown on the tag of the window it is about, not as a tag of its own. */
   usageLimit?: UsageLimitSummary;
-  /** `@agent:<n>` — absent for an instance this channel cannot address. */
-  mention?: string;
   onSelectTagOption?: (selection: AgentInstanceTagSelection) => void | Promise<void>;
-  onPrefillCommand?: (commandPrefix: string) => void;
-  onAfterPrefill?: () => void;
 }) {
   const limitChipId = usageLimit?.window ? `quota:${usageLimit.window.toLowerCase()}` : undefined;
   const noteTone = usageLimit?.credits ? "yellow" as const : usageLimit?.severity === "limit" ? "red" as const : undefined;
@@ -2721,10 +2712,7 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
         <AgentInstanceTagChips
           instance={instance}
           chips={statusChips}
-          mention={mention}
           onSelectTagOption={onSelectTagOption}
-          onPrefillCommand={onPrefillCommand}
-          onAfterPrefill={onAfterPrefill}
         />
       ) : null}
       <TagRow tags={usageMeterTags} compact />
