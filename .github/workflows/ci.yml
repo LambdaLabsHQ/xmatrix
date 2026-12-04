@@ -414,7 +414,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (1/3)","partition":"hub-files","shard":"1/3","postgres":true},{"name":"hub (2/3)","partition":"hub-files","shard":"2/3","postgres":true},{"name":"hub (3/3)","partition":"hub-files","shard":"3/3","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
+        include: ${{ fromJSON((inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"hub (static)","partition":"hub-typecheck","shard":"","postgres":false},{"name":"hub (packages)","partition":"hub-packages","shard":"","postgres":true},{"name":"hub (1/4)","partition":"hub-files","shard":"1/4","postgres":true},{"name":"hub (2/4)","partition":"hub-files","shard":"2/4","postgres":true},{"name":"hub (3/4)","partition":"hub-files","shard":"3/4","postgres":true},{"name":"hub (4/4)","partition":"hub-files","shard":"4/4","postgres":true}]' || '[{"name":"hub","partition":"hub","shard":"","postgres":true}]') }}
     runs-on: *linux_runner
     permissions:
       contents: read
