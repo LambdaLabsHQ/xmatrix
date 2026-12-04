@@ -2948,6 +2948,9 @@ impl CodexAppSession {
                 }
                 Some("item/agentMessage/delta") if same_active_turn => {
                     if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+                        if let Some(item_id) = codex_response_item_id(params) {
+                            raw_response_streamed_items.insert(item_id);
+                        }
                         let item_phase = params
                             .get("itemId")
                             .and_then(Value::as_str)
