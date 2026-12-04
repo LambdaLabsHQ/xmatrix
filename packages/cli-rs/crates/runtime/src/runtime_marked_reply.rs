@@ -17,7 +17,8 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
-    MarkedControl, MarkedReply, MoveTarget, ReplyAuthor, edit_marked_reply, execute_marked_control,
+    EditMessageOptions, MarkedControl, MarkedReply, MoveTarget, ReplyAuthor, edit_marked_reply,
+    edit_marked_reply_with_options, execute_marked_control, fetch_recent_channel_messages,
     send_marked_question, send_marked_reply,
 };
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
@@ -137,7 +138,7 @@ fn resolve_block_ref(channel_id: &str, raw_ref: &str) -> Result<String, String> 
     })
 }
 
-fn known_block_body(channel_id: &str, message_id: &str) -> Option<String> {
+pub(crate) fn known_block_body(channel_id: &str, message_id: &str) -> Option<String> {
     locked(&BLOCK_INDEX)
         .get(channel_id)
         .and_then(|entry| entry.bodies.get(message_id).cloned())
@@ -720,6 +721,62 @@ where
     }
 }
 
+const BLOCK_INDEX_REFRESH_LIMIT: u32 = 200;
+
+async fn refresh_channel_block_index(
+    relay: &AgentInstanceConnectionClient,
+    channel_id: &str,
+) -> Result<(), String> {
+    let messages = with_auth_refresh_retry(relay, AUTH_REFRESH_WAIT, |hub_url, token| {
+        let channel_id = channel_id.to_string();
+        async move {
+            fetch_recent_channel_messages(&hub_url, &token, &channel_id, BLOCK_INDEX_REFRESH_LIMIT)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    })
+    .await?;
+    for message in messages {
+        if message.recalled_at.is_none() && message.deleted_at.is_none() {
+            let key = if message.channel_id.is_empty() {
+                channel_id
+            } else {
+                &message.channel_id
+            };
+            remember_channel_block(key, &message.message_id, message.sequence, Some(&message.body));
+        }
+    }
+    Ok(())
+}
+
+async fn resolve_block_ref_with_refresh(
+    relay: &AgentInstanceConnectionClient,
+    channel_id: &str,
+    raw_ref: &str,
+) -> Result<String, String> {
+    match resolve_block_ref(channel_id, raw_ref) {
+        Ok(id) => Ok(id),
+        Err(first_err) if raw_ref.trim().starts_with('#') => {
+            let _ = refresh_channel_block_index(relay, channel_id).await;
+            resolve_block_ref(channel_id, raw_ref).map_err(|_| first_err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn resolve_optional_block_ref_with_refresh(
+    relay: &AgentInstanceConnectionClient,
+    channel_id: &str,
+    raw_ref: Option<&str>,
+) -> Result<Option<String>, String> {
+    match raw_ref {
+        Some(raw) => resolve_block_ref_with_refresh(relay, channel_id, raw)
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
 async fn deliver(send: Outgoing) {
     let Outgoing {
         relay,
@@ -772,13 +829,29 @@ async fn deliver(send: Outgoing) {
             other => {
                 let resolved_control = match resolve_control_refs(&channel_id, other) {
                     Ok(resolved) => resolved,
-                    Err(reason) => {
-                        notify(
-                            &relay,
-                            &channel_id,
-                            format!("[Control] Your {} action failed: {reason}.", other.label()),
-                        );
-                        return;
+                    Err(first_err) => {
+                        let control_channel = match other {
+                            MarkedControl::DeleteMessage { channel, .. }
+                            | MarkedControl::ReactMessage { channel, .. } => {
+                                channel.as_deref().unwrap_or(&channel_id)
+                            }
+                            _ => channel_id.as_str(),
+                        };
+                        let _ = refresh_channel_block_index(&relay, control_channel).await;
+                        match resolve_control_refs(&channel_id, other) {
+                            Ok(resolved) => resolved,
+                            Err(_) => {
+                                notify(
+                                    &relay,
+                                    &channel_id,
+                                    format!(
+                                        "[Control] Your {} action failed: {first_err}.",
+                                        other.label()
+                                    ),
+                                );
+                                return;
+                            }
+                        }
                     }
                 };
                 let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
@@ -898,7 +971,7 @@ async fn deliver(send: Outgoing) {
         }
     }
     let resolved_edit_id = match reply.edit.as_deref() {
-        Some(raw) => match resolve_block_ref(target_channel, raw) {
+        Some(raw) => match resolve_block_ref_with_refresh(&relay, target_channel, raw).await {
             Ok(id) => Some(id),
             Err(reason) => {
                 notify(&relay, &channel_id, refusal_prompt(raw, &reason));
@@ -909,6 +982,10 @@ async fn deliver(send: Outgoing) {
     };
     let resolved_patch = match reply.patch.as_deref() {
         Some(raw) => {
+            // Pull the latest Channel blocks from Hub before patching so freshly
+            // launched instances resolve `#seq`, long blocks are never truncated,
+            // and concurrent peer edits stay fresh ahead of 3-way merge.
+            let _ = refresh_channel_block_index(&relay, target_channel).await;
             let id = match resolve_block_ref(target_channel, raw) {
                 Ok(id) => id,
                 Err(reason) => {
@@ -931,7 +1008,7 @@ async fn deliver(send: Outgoing) {
                 }
             };
             match apply_doc_patch(&current, &rendered_body) {
-                Ok(patched) => Some((id, patched)),
+                Ok(patched) => Some((id, current, patched)),
                 Err(reason) => {
                     notify(&relay, &channel_id, refusal_prompt(&id, &reason));
                     return;
@@ -940,14 +1017,17 @@ async fn deliver(send: Outgoing) {
         }
         None => None,
     };
-    let resolve_optional_target = |raw: Option<&str>| -> Result<Option<String>, String> {
-        raw.map(|value| resolve_block_ref(target_channel, value))
-            .transpose()
-    };
     let (resolved_after, resolved_under, resolved_reply_to) = match (
-        resolve_optional_target(reply.after.as_deref()),
-        resolve_optional_target(reply.under.as_deref()),
-        resolve_optional_target(reply.reply.reply_to.as_deref()),
+        resolve_optional_block_ref_with_refresh(&relay, target_channel, reply.after.as_deref())
+            .await,
+        resolve_optional_block_ref_with_refresh(&relay, target_channel, reply.under.as_deref())
+            .await,
+        resolve_optional_block_ref_with_refresh(
+            &relay,
+            target_channel,
+            reply.reply.reply_to.as_deref(),
+        )
+        .await,
     ) {
         (Ok(after), Ok(under), Ok(reply_to)) => (after, under, reply_to),
         (Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
@@ -964,11 +1044,14 @@ async fn deliver(send: Outgoing) {
     };
     let effective_edit_id = resolved_patch
         .as_ref()
-        .map(|(id, _)| id.as_str())
+        .map(|(id, _, _)| id.as_str())
         .or(resolved_edit_id.as_deref());
+    let patch_base_body = resolved_patch
+        .as_ref()
+        .map(|(_, base, _)| base.as_str());
     let effective_body = resolved_patch
         .as_ref()
-        .map(|(_, body)| body.as_str())
+        .map(|(_, _, body)| body.as_str())
         .unwrap_or(&rendered_body);
     let delivered_id = effective_edit_id.unwrap_or(&reply.reply.message_id);
     let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
@@ -983,9 +1066,19 @@ async fn deliver(send: Outgoing) {
         let resolved_under = resolved_under.as_deref();
         async move {
             if let Some(edit_id) = edit_id {
-                edit_marked_reply(&hub_url, &token, target_channel, edit_id, effective_body)
-                    .await
-                    .map(|()| None)
+                edit_marked_reply_with_options(
+                    &hub_url,
+                    &token,
+                    target_channel,
+                    edit_id,
+                    effective_body,
+                    EditMessageOptions {
+                        base_body: patch_base_body,
+                        notify_agents: reply.launch,
+                    },
+                )
+                .await
+                .map(|merged_body| (None, merged_body))
             } else {
                 send_marked_reply(
                     &hub_url,
@@ -1009,18 +1102,20 @@ async fn deliver(send: Outgoing) {
                     },
                 )
                 .await
+                .map(|notice| (notice, None))
             }
         }
     })
     .await;
     match sent {
-        Ok(notice) => {
-            remember_channel_block(target_channel, delivered_id, None, Some(effective_body));
+        Ok((notice, merged_body)) => {
+            let committed_body = merged_body.as_deref().unwrap_or(effective_body);
+            remember_channel_block(target_channel, delivered_id, None, Some(committed_body));
             if let Some(edit_id) = effective_edit_id {
                 if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(target_channel)
                     && block.message_id == edit_id
                 {
-                    block.body = effective_body.to_string();
+                    block.body = committed_body.to_string();
                 }
             } else if let Some(exec_id) = coalesce_exec_id {
                 locked(&PROGRESS_BLOCKS).insert(
@@ -1028,7 +1123,7 @@ async fn deliver(send: Outgoing) {
                     ProgressBlock {
                         execution_id: exec_id.to_string(),
                         message_id: reply.reply.message_id.clone(),
-                        body: effective_body.to_string(),
+                        body: committed_body.to_string(),
                     },
                 );
             } else if reply.final_reply

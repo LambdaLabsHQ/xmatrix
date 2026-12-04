@@ -88,6 +88,15 @@ pub async fn send_marked_reply(
     }
 }
 
+/// Options for an in-place block edit (`⟦doc edit:…⟧` / `⟦doc patch:…⟧`).
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditMessageOptions<'a> {
+    /// Pre-edit snapshot used by the Hub for concurrent 3-way merge.
+    pub base_body: Option<&'a str>,
+    /// Wake newly `@mentioned` peer Agents symmetrically when `launch` is set.
+    pub notify_agents: bool,
+}
+
 /// Edit an existing Channel message in place (`⟦say edit:<messageId>⟧`).
 pub async fn edit_marked_reply(
     hub_url: &str,
@@ -96,13 +105,36 @@ pub async fn edit_marked_reply(
     message_id: &str,
     body: &str,
 ) -> std::result::Result<(), String> {
+    edit_marked_reply_with_options(
+        hub_url,
+        token,
+        channel_id,
+        message_id,
+        body,
+        EditMessageOptions::default(),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Edit an existing Channel message in place with optional 3-way merge base and
+/// peer-wake (`notifyAgents`) semantics, returning the committed body when the
+/// Hub echoes it back.
+pub async fn edit_marked_reply_with_options(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    message_id: &str,
+    body: &str,
+    options: EditMessageOptions<'_>,
+) -> std::result::Result<Option<String>, String> {
     if body.trim().is_empty() {
         return Err("a new message body is required".into());
     }
     let message_id =
         message_receipt::validated_message_id(message_id.trim()).map_err(|err| err.to_string())?;
     xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
-    edit_channel_message(hub_url, token, channel_id, message_id, body)
+    edit_channel_message(hub_url, token, channel_id, message_id, body, options)
         .await
         .map_err(|error| error.to_string())
 }

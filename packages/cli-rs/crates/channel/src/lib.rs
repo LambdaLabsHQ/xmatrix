@@ -9,7 +9,10 @@ pub use marked_control::{MarkedControl, MoveTarget, RequestOutcome, execute_mark
 mod marked_question;
 pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
 mod marked_reply;
-pub use marked_reply::{MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_reply};
+pub use marked_reply::{
+    EditMessageOptions, MarkedReply, ReplyAuthor, edit_marked_reply,
+    edit_marked_reply_with_options, send_marked_reply,
+};
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
 #[cfg(test)]
@@ -1824,14 +1827,26 @@ pub(crate) async fn edit_channel_message(
     channel_id: &str,
     message_id: &str,
     body: &str,
-) -> error::Result<()> {
+    options: EditMessageOptions<'_>,
+) -> error::Result<Option<String>> {
     let body = body.trim();
     if body.is_empty() {
         return Err(CliError::Launch("a new message body is required".into()));
     }
     let message_id = message_receipt::validated_message_id(message_id.trim())?;
     let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
-    http::request_json::<serde_json::Value>(
+    let mut payload = serde_json::Map::new();
+    payload.insert("body".into(), serde_json::Value::String(body.to_string()));
+    if let Some(base_body) = options.base_body {
+        payload.insert(
+            "baseBody".into(),
+            serde_json::Value::String(base_body.to_string()),
+        );
+    }
+    if options.notify_agents {
+        payload.insert("notifyAgents".into(), serde_json::Value::Bool(true));
+    }
+    let response = http::request_json::<serde_json::Value>(
         &with_route(
             hub_url,
             &format!(
@@ -1842,10 +1857,13 @@ pub(crate) async fn edit_channel_message(
         ),
         "PATCH",
         Some(token),
-        Some(serde_json::json!({ "body": body })),
+        Some(serde_json::Value::Object(payload)),
     )
     .await?;
-    Ok(())
+    Ok(response
+        .get("body")
+        .and_then(|value| value.as_str())
+        .map(str::to_string))
 }
 
 /// The Hub answers once it is decided, so the caller knows whether the pull
@@ -2422,6 +2440,16 @@ fn print_channel_chat_messages(
         printed += 1;
     }
     printed
+}
+
+pub async fn fetch_recent_channel_messages(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    limit: u32,
+) -> error::Result<Vec<protocol::ChannelMessage>> {
+    let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
+    fetch_channel_chat_history(hub_url, token, &resolved_channel_id, limit, None).await
 }
 
 pub(crate) async fn fetch_channel_chat_history(

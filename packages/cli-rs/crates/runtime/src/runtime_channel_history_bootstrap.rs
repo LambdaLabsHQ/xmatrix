@@ -121,6 +121,18 @@ fn apply_launch_context(channel_id: &str, context: xmatrix_cli_channel::LaunchCo
         );
     }
     if let Some(started_for) = context.started_for {
+        if started_for.recalled_at.is_none() && started_for.deleted_at.is_none() {
+            crate::runtime_marked_reply::remember_channel_block(
+                if started_for.channel_id.is_empty() {
+                    channel_id
+                } else {
+                    &started_for.channel_id
+                },
+                &started_for.message_id,
+                started_for.sequence,
+                Some(&started_for.body),
+            );
+        }
         let _ = STARTED_FOR.set(started_for);
     }
     if let Some(prompt) = context.started_for_prompt {
@@ -336,14 +348,6 @@ pub(crate) fn with_channel_history_bootstrap(bootstrap_prompt: Option<String>) -
 /// cannot be wrong about it, where one that subtracts `sentAt` from whatever
 /// clock it believes in is wrong by its machine's UTC offset.
 fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> String {
-    if message.recalled_at.is_none() && message.deleted_at.is_none() {
-        crate::runtime_marked_reply::remember_channel_block(
-            &message.channel_id,
-            &message.message_id,
-            message.sequence,
-            Some(&message.body),
-        );
-    }
     let sequence = message
         .sequence
         .map(|value| format!(" #{value}"))
@@ -479,6 +483,21 @@ pub(crate) fn render_channel_context_block_with_evictions(
     let entries: String = shown
         .iter()
         .map(|message| {
+            // Always index the full untruncated block body before building the
+            // bounded 600-char context preview so `⟦doc patch:#seq⟧` never sees
+            // a truncated snapshot in `BlockIndex`.
+            if message.recalled_at.is_none() && message.deleted_at.is_none() {
+                crate::runtime_marked_reply::remember_channel_block(
+                    if message.channel_id.is_empty() {
+                        channel_id
+                    } else {
+                        &message.channel_id
+                    },
+                    &message.message_id,
+                    message.sequence,
+                    Some(&message.body),
+                );
+            }
             let mut brief = (*message).clone();
             if brief.body.chars().count() > CONTEXT_ENTRY_MAX_CHARS {
                 brief.body = brief.body.chars().take(CONTEXT_ENTRY_MAX_CHARS).collect();
@@ -927,5 +946,23 @@ mod tests {
         assert!(rendered.contains("[diff]"), "{rendered}");
         assert!(rendered.contains("- old line"), "{rendered}");
         assert!(rendered.contains("+ new line"), "{rendered}");
+    }
+
+    #[test]
+    fn context_render_indexes_full_untruncated_body_for_long_blocks() {
+        let long_body = format!("{}TAIL_MARKER_UNTRUNCATED", "a".repeat(800));
+        let mut long_msg = message("m-long-311", 311, "antigravity:8", &long_body);
+        long_msg.channel_id = "chan-long-test".into();
+        let rendered = render_channel_context_block("chan-long-test", &[long_msg], None)
+            .expect("long context");
+        assert!(rendered.contains('…'), "context preview should still be bounded");
+        assert_eq!(
+            crate::runtime_marked_reply::resolve_known_block_id("chan-long-test", "#311").as_deref(),
+            Some("m-long-311")
+        );
+        assert_eq!(
+            crate::runtime_marked_reply::known_block_body("chan-long-test", "m-long-311").as_deref(),
+            Some(long_body.as_str())
+        );
     }
 }
