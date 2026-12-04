@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: strip Antigravity goal sentinels from outgoing `⟦say⟧` replies
+
+Fixes `<!-- GOAL_COMPLETE -->` / `<!-- GOAL_CANCELLED -->` persistent-goal sentinels leaking into Channel messages and live streaming previews when an Agent writes them inside a `⟦say …⟧ … ⟦/say⟧` block instead of outside it.
+
+- **Single-source sentinel constants & streaming strip (`runtime_agent_goal_status.rs`, `runtime_acp_session.rs`, `runtime_say_marker.rs`)**: `SayParser` skips unquoted `<!-- GOAL_COMPLETE -->` and `<!-- GOAL_CANCELLED -->` in reply prose (`replying && code == Code::None`) across arbitrary streaming chunk boundaries, while preserving inline code spans, fenced code blocks, ordinary HTML comments/angle brackets, and local text outside `⟦say⟧` (keeping raw ACP stream and `transcript.jsonl` goal observation intact).
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: eliminate repo-pool handoff self-deadlock and bound `xmatrix repo checkout` latency and timeouts
 
 Fixes a daemon-wide deadlock where a handoff stop for a resting or evicted Run caused `finalize_daemon_stop_report` to hold that repository pool's non-reentrant `PoolGuard` while calling `handoff_package_for_stop` → `retained_handoff_sources_for_session_at`, which scanned every pool and attempted to re-acquire the same pool mutex in the same task. Once triggered, that wedged pool permanently stalled subsequent `xmatrix repo checkout` requests across all repositories (via the machine-wide `repo_checkout_gate`), periodic `repo pool reclaim`, child-exit `settle_run_checkouts`, and daemon self-update checks.

@@ -344,6 +344,12 @@ pub(crate) fn acp_goal_status_record(
     }
 }
 
+/// Antigravity-style HTML sentinel markers that signal persistent-goal completion
+/// or cancellation in raw assistant output.
+pub(crate) const GOAL_COMPLETE_SENTINEL: &str = "<!-- GOAL_COMPLETE -->";
+pub(crate) const GOAL_CANCELLED_SENTINEL: &str = "<!-- GOAL_CANCELLED -->";
+pub(crate) const GOAL_SENTINELS: [&str; 2] = [GOAL_COMPLETE_SENTINEL, GOAL_CANCELLED_SENTINEL];
+
 /// Extracts goal completion or cancellation from Antigravity-style HTML
 /// sentinel markers (`<!-- GOAL_COMPLETE -->` / `<!-- GOAL_CANCELLED -->`).
 /// Only active when a goal is in progress (or a goal command was issued), so
@@ -352,8 +358,8 @@ pub(crate) fn acp_goal_status_from_sentinel_markers(
     text: &str,
     current_goal: Option<&protocol::AgentGoalStatus>,
 ) -> Option<protocol::AgentGoalStatus> {
-    let complete_pos = rfind_unquoted_marker(text, "<!-- GOAL_COMPLETE -->");
-    let cancelled_pos = rfind_unquoted_marker(text, "<!-- GOAL_CANCELLED -->");
+    let complete_pos = rfind_unquoted_marker(text, GOAL_COMPLETE_SENTINEL);
+    let cancelled_pos = rfind_unquoted_marker(text, GOAL_CANCELLED_SENTINEL);
     if let Some(c) = complete_pos
         && cancelled_pos.is_none_or(|x| c > x)
     {
