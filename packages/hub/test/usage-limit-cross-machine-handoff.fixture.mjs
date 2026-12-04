@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
-  admitRegisteredSpawn, connectAgent, createRoutableAgent, homeSpaceId, inTestTransaction, json, MOCK_TOKEN, randomUUID,
-  REGISTERED_DAEMON_CAPABILITIES, sendSpawnResult, startPgHubWorker, testPostgresUrl,
+  admitRegisteredSpawn, connectAgent, createRoutableAgent, homeSpaceId, inTestTransaction, json, randomUUID,
+  REGISTERED_DAEMON_CAPABILITIES, sendSpawnResult, testPostgresUrl,
 } from "./agent-launch-postgres.fixture.mjs";
 import { channelHistory, sleep, waitForChannelHistoryMessage } from "./agent-mention-spawn.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
+import { signTestOwnerJwt, startJwtPgHubWorker } from "./owner-worker.mjs";
 import { githubAppPrivateKey, githubInstallationCatalog, grantRegistrationRepository } from "./registration-launch.fixture.mjs";
 import { recordRegistrationUsageLimit } from "../../db/dist/agent-registration-quota-probe.js";
 import { createAuthorityDatabase, PostgresRegistrationLaunchRepository } from "@xmatrix/db";
@@ -19,9 +22,28 @@ import { createAuthorityDatabase, PostgresRegistrationLaunchRepository } from "@
 
 const repository = "LambdaLabsHQ/xmatrix";
 const installationId = "fixture-installation";
-const machineA = "machine:3ff42ec94ea778fdf762ad6636c0d11e4a418159353c602f01246d03e2a2cc30";
-const machineB = "machine:f890666a197ae125abd20d6cc0bc9f25de8579263943285e87819c555221a2e6";
 const capabilities = [...REGISTERED_DAEMON_CAPABILITIES, "machine_handoff_export_v1"];
+
+const freshMachineId = (label) => `machine:${createHash("sha256").update(`${label}:${randomUUID()}`).digest("hex")}`;
+
+const sharedHandoffWorker = createFileScopedHubWorker({}, async () => {
+  const github = await githubInstallationCatalog(installationId, [{
+    id: 1, name: "xmatrix", full_name: repository, private: true, archived: false,
+    pushed_at: "2026-09-01T00:00:00Z", owner: { login: "LambdaLabsHQ" },
+  }]);
+  try {
+    return await startJwtPgHubWorker({
+      GITHUB_API_BASE_URL: github.url,
+      GITHUB_APP_ID: "12345",
+      GITHUB_APP_PRIVATE_KEY: await githubAppPrivateKey(),
+      // The bundled local routing decision answers every question; the key only enables the path.
+      JEV_AI_GATEWAY_API_KEY: "local-routing-decision",
+    }, () => github.close());
+  } catch (error) {
+    await github.close();
+    throw error;
+  }
+});
 
 function quotaChoice(worker, channelId, id, headers) {
   const path = `/api/channels/${channelId}/quota-retries/${id}`;
@@ -46,35 +68,33 @@ async function confirmProviderQuota(userId, id) {
 export async function usageLimitedOnMachineA(answerStop, { sleeping = false, waitForQuota = false, cancelWaiting = false, initialQuota = false, pinned = false,
   modelScoped = false } = {}) {
   const userId = `cross-machine-handoff-${randomUUID()}`;
-  const github = await githubInstallationCatalog(installationId, [{
-    id: 1, name: "xmatrix", full_name: repository, private: true, archived: false,
-    pushed_at: "2026-09-01T00:00:00Z", owner: { login: "LambdaLabsHQ" },
-  }]);
-  let worker, daemonA, daemonB, source, successorAgent;
+  const machineA = freshMachineId("a");
+  const machineB = freshMachineId("b");
+  const worker = await sharedHandoffWorker.get();
+  const ownerToken = await signTestOwnerJwt(worker, {
+    userId,
+    email: "cross-machine-handoff@example.com",
+    name: "Cross Machine Handoff",
+  });
+  let daemonA, daemonB, source, successorAgent;
   try {
-    worker = await startPgHubWorker({ vars: { XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      GITHUB_API_BASE_URL: github.url, GITHUB_APP_ID: "12345", GITHUB_APP_PRIVATE_KEY: await githubAppPrivateKey(),
-      // The bundled local routing decision answers every question; the key only enables the path.
-      JEV_AI_GATEWAY_API_KEY: "local-routing-decision",
-      XMATRIX_MOCK_AUTH_USER_ID: userId, XMATRIX_MOCK_AUTH_EMAIL: "cross-machine-handoff@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Cross Machine Handoff" } });
-    const headers = { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" };
-    const spaceId = await homeSpaceId(worker);
+    const headers = { Authorization: `Bearer ${ownerToken}`, "content-type": "application/json" };
+    const spaceId = await homeSpaceId(worker, ownerToken);
     const { channel } = await json(await worker.fetch("/api/channels", { method: "POST", headers,
       body: JSON.stringify({ spaceId, mode: "closed", name: `cross-machine-handoff-${randomUUID()}`, access: [] }) }));
     const hostA = `handoff-host-a-${randomUUID()}`, hostB = `handoff-host-b-${randomUUID()}`;
     // A daemon that switches its runtime to a model of the runtime's own catalog.
     const daemon = (machineId, hostId) => connectAgent(worker, { name: `xmatrix-daemon-${hostId}`, agentType: "xmatrix_daemon",
       metadata: { kind: "daemon", machineId, hostId, hostName: hostId,
-        capabilities: modelScoped ? [...capabilities, "registration_native_model_v1"] : capabilities } });
+        capabilities: modelScoped ? [...capabilities, "registration_native_model_v1"] : capabilities } }, ownerToken);
     daemonA = await daemon(machineA, hostA);
     daemonB = await daemon(machineB, hostB);
-    const claude = await createRoutableAgent(worker, { token: MOCK_TOKEN, spaceId, name: "claude", harness: "claude",
+    const claude = await createRoutableAgent(worker, { token: ownerToken, spaceId, name: "claude", harness: "claude",
       machineId: machineA, hostId: hostA });
-    const codex = await createRoutableAgent(worker, { token: MOCK_TOKEN, spaceId, name: "codex", harness: "codex",
+    const codex = await createRoutableAgent(worker, { token: ownerToken, spaceId, name: "codex", harness: "codex",
       machineId: machineB, hostId: hostB });
     for (const { key } of [claude, codex]) {
-      await grantRegistrationRepository(worker, { token: MOCK_TOKEN, key, repository, installationId });
+      await grantRegistrationRepository(worker, { token: ownerToken, key, repository, installationId });
     }
     if (waitForQuota) await inTestTransaction(tx => recordRegistrationUsageLimit(tx, {
       ownerUserId: userId, machineId: machineB, harness: "codex", resetsAt: new Date(Date.now()+3_600_000).toISOString(),
@@ -87,7 +107,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
       const response = await worker.fetch(`/api/channels/${channel.id}/messages`, { method: "POST", headers,
         body: JSON.stringify({ launch: true, body }) });
       assert.equal(response.status, 200, await response.clone().text());
-      const notice = await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
+      const notice = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
         message => message.metadata?.kind === "xmatrix.quota-retry-offer", "initial quota wait offer", 30_000);
       const id = notice.metadata.xmatrixQuotaRetryId;
       const { pick } = quotaChoice(worker, channel.id, id, headers);
@@ -181,7 +201,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
           quotaUsages: [{ label: "1w", percent: 55, resetAt: resetsAt }],
           scopedQuotaUsages: [{ label: "1w", percent: 100, resetAt: resetsAt, scope: "Fable" }] } }));
       // No handoff: the retry its author chooses continues on Sonnet now, in the same session.
-      const notice = await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
+      const notice = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
         message => message.metadata?.kind === "xmatrix.quota-retry-offer", "model quota retry offer", 30_000);
       assert.match(notice.body, /another model that has quota/);
       const { pick } = quotaChoice(worker, channel.id, notice.metadata.xmatrixQuotaRetryId, headers);
@@ -202,7 +222,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
         values: [recovered.runId] }));
       assert.equal(run.metadata_json.originalRuntimeModel, "", "it goes back to the runtime default once that has quota");
       assert.equal(recovered.resumeSessionKey, launch.resumeSessionKey);
-      assert.equal((await channelHistory(worker, MOCK_TOKEN, channel.id)).messages
+      assert.equal((await channelHistory(worker, ownerToken, channel.id)).messages
         .filter(message => /:handoff:@auto/u.test(message.body ?? "")).length, 0);
       return { recovered };
     }
@@ -211,7 +231,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
       resetsAt: new Date(Date.now() + 3_600_000).toISOString() }));
 
     // The Channel gets the handoff itself, and nothing else.
-    const handoff = await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
+    const handoff = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
       message => /^@claude:\d+:handoff:@auto$/u.test(message.body ?? ""), "handoff message", 30_000);
     // Short ASCII ids: live delivery caps a message id at 160 characters.
     if (!sleeping) assert.match(handoff.messageId, /^system:usage-limit-handoff:[0-9a-f]{32}$/u);
@@ -239,7 +259,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     }
 
     if (waitForQuota) {
-      const notice = await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
+      const notice = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
         message => message.metadata?.kind === "xmatrix.quota-retry-offer", "quota wait offer", 30_000);
       assert.ok(notice.body.startsWith("xMatrix could not complete this claude turn: You've hit your session limit · resets 10:20am (UTC)"),
         "the recovery offer preserves the provider's original error and reset hint");
@@ -328,7 +348,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     }
 
     // A handoff that went through says nothing more.
-    const history = await channelHistory(worker, MOCK_TOKEN, channel.id);
+    const history = await channelHistory(worker, ownerToken, channel.id);
     assert.equal(history.messages.filter(message => / \[(?:registration|handoff|invalid)_[a-z0-9_]+\]$/u.test(message.body ?? "")).length, 0);
     assert.equal(history.messages.filter(message => /:handoff:@auto/u.test(message.body ?? "")).length, 1);
     return { branch: stop.handoffExport.branch, successor };
@@ -337,7 +357,5 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     source?.ws?.close();
     daemonA?.ws?.close();
     daemonB?.ws?.close();
-    await worker?.stop();
-    await github.close();
   }
 }

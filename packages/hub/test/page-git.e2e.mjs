@@ -26,8 +26,12 @@ test("a member clones, pulls and pushes their Space's pages over git", async () 
 
     const host = worker.address.includes(":") ? `[${worker.address}]` : worker.address;
     const remote = `http://git:${MOCK_TOKEN}@${host}:${worker.port}/git/${encodeURIComponent(space.id)}.git`;
-    const git = (...args) => execFileSync("git", args, { encoding: "utf8",
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+    // Avoid HTTP/1.1 keep-alive reuse across git smart-HTTP steps, which races
+    // local workerd's 5s idle socket timeout under concurrent shard load.
+    const git = (...args) => execFileSync("git", ["-c", "http.extraHeader=Connection: close", ...args], {
+      encoding: "utf8",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
     const clone = path.join(dir, "pages");
     git("clone", "-q", remote, clone);
     assert.equal(textOf(path.join(clone, "company.md")), "# Company\n\nWhere it stands.\n");

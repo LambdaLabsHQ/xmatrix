@@ -186,6 +186,7 @@ export const HUB_ENVIRONMENT = {
 
   // Local and test deployments.
   XMATRIX_MOCK_AUTH_TOKEN: test("secret", "Bearer token that signs in the mock user; never set in production."),
+  XMATRIX_TEST_TURN_RETRY_DELAY_MS: test("var", "Test-only override for model-capacity turn-retry alarm delay; ignored unless XMATRIX_MOCK_AUTH_TOKEN is set."),
   XMATRIX_MOCK_AUTH_USERS: test("var", "JSON map of mock tokens to users."),
   XMATRIX_MOCK_AUTH_USER_ID: test("var", "Mock user id."),
   XMATRIX_MOCK_AUTH_EMAIL: test("var", "Mock user email."),

@@ -107,7 +107,7 @@ test("what a program says is posted to its conversation, for whom it names", () 
   assert.equal(said.from.kind, "system");
 }));
 
-test("work on a page's program that breaks off is handed on once; failing again, its saver is told where it stopped and waited on", () => pageScene("norn-broke", async ({ worker, call, pages, until }) => {
+test("work on a page's program that breaks off is handed on once; failing again, its saver is told where it stopped and waited on", () => pageScene("norn-broke", async ({ worker, call, pages, until, userId }) => {
   // No Machine by that name runs the Agent, so no Run ever takes the request.
   const { page } = await call(pages, "POST", { title: "Cleanup", body: block(`run(@codex(~machine="absent"), "Delete the old builds")->wait`, "norn run cleanup") });
   const failed = await until(async () => (await call(`${pages}/${page.pageId}/programs`)).programs.find(program => program.state === "failed"), "the failure");
@@ -122,7 +122,7 @@ test("work on a page's program that breaks off is handed on once; failing again,
   // Nobody answered a card of this program, so whoever saved it is the one it waits on.
   const waits = await inTestTransaction(tx => tx.query({ text: `SELECT a.subject_id,a.awaiting_response FROM data.message_attention a
     WHERE a.message_id=$1`, values: [end.messageId ?? end.id] }));
-  assert.deepEqual(waits.map(wait => [wait.subject_id.startsWith("user:norn-broke-"), wait.awaiting_response]), [[true, true]]);
+  assert.deepEqual(waits.map(wait => [wait.subject_id === `user:${userId}`, wait.awaiting_response]), [[true, true]]);
 }));
 
 test("a program whose conversation a person deleted stays ended, says so on the page, and keeps no other block from starting", () => pageScene("norn-deleted", async ({ call, pages, until }) => {
