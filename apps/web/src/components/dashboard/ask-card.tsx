@@ -57,8 +57,11 @@ export function AskCard({
   children?: ReactNode;
 }) {
   const cardState: AskCardVisualState = visualState ?? (open ? "open" : "settled");
-  const railStyle: CSSProperties | undefined = accentColor
-    ? ({ "--app-ask-rail": accentColor } as CSSProperties)
+  const railStyle: CSSProperties | undefined = accentColor || cardState === "evaluating"
+    ? ({
+        ...(accentColor ? { "--app-ask-rail": accentColor } : {}),
+        ...(cardState === "evaluating" ? { "--app-ask-ink": accentColor ?? "var(--m-ink-attention, var(--accent))" } : {}),
+      } as CSSProperties)
     : undefined;
   return (
     <section
@@ -69,7 +72,7 @@ export function AskCard({
       <div className="flex min-w-0 items-start gap-2">
         <div className="min-w-0 flex-1">
           {header ? (
-            <span className="app-ask-card-badge mb-1.5 inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold tracking-wide">
+            <span className="mb-1.5 inline-flex items-center rounded bg-foreground/[0.07] px-1.5 py-0.5 text-[11px] font-bold tracking-wide text-[var(--app-ask-ink)]">
               {header}
             </span>
           ) : null}

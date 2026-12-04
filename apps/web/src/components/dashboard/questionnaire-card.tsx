@@ -231,7 +231,7 @@ export function QuestionnaireMessage({
                     key={question.id}
                     className={cn(
                       "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold",
-                      done ? "app-redex-option-chosen text-foreground" : "app-ask-card-badge text-muted-foreground",
+                      done ? "bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-foreground/15 text-foreground" : "bg-foreground/[0.07] text-muted-foreground",
                     )}
                   >
                     {done ? <Check className="size-3" aria-hidden="true" /> : null}
@@ -330,7 +330,7 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
                     <span className="block truncate text-xs text-muted-foreground">{option.description}</span>
                   ) : null}
                   {option.preview ? (
-                    <pre className="app-redex-preview mt-1.5 overflow-x-auto rounded-md px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/90">
+                    <pre className="mt-1.5 overflow-x-auto rounded-md bg-foreground/[0.04] px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/90 ring-1 ring-inset ring-foreground/10">
                       {option.preview}
                     </pre>
                   ) : null}

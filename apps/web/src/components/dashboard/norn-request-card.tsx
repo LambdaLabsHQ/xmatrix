@@ -508,8 +508,8 @@ export function NornRequestCard({
                               }
                             }}
                             className={cn(
-                              "app-redex-option flex min-w-0 flex-1 items-start gap-2.5 text-left transition-colors",
-                              isChecked && "app-redex-option-selected",
+                              isChecked ? REDEX_OPTION_CHOSEN : REDEX_OPTION_BASE,
+                              "flex min-w-0 flex-1 items-start gap-2.5 text-left transition-colors hover:bg-[var(--app-panel-paper,oklch(0.976_0.005_85))]",
                             )}
                           >
                             <Mark className="mt-[2px] size-4 shrink-0 text-[var(--app-ask-ink)]" aria-hidden="true" />
@@ -517,7 +517,7 @@ export function NornRequestCard({
                               <span className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[14px] font-bold leading-snug text-foreground">{option.label}</span>
                                 {option.recommended ? (
-                                  <span className="app-redex-rec-pill inline-flex items-center gap-0.5 rounded px-1.5 py-[1px] text-[10.5px] font-bold">
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_14%,transparent)] px-1.5 py-[1px] text-[10.5px] font-bold text-[var(--m-ink-attention,var(--accent))]">
                                     <Sparkles className="size-2.5" aria-hidden="true" />
                                     推荐
                                   </span>
@@ -536,7 +536,7 @@ export function NornRequestCard({
                               disabled={busy}
                               aria-expanded={isPreviewShown}
                               onClick={() => setPreviewOpen(isPreviewShown ? null : option.value)}
-                              className="app-redex-preview-toggle shrink-0 self-start rounded px-2 py-1.5 text-[11.5px] font-semibold text-muted-foreground hover:text-foreground"
+                              className="shrink-0 self-start rounded px-2 py-1.5 text-[11.5px] font-semibold text-muted-foreground hover:text-foreground"
                               title="Toggle preview"
                             >
                               <Eye className="size-3.5" />
@@ -544,7 +544,7 @@ export function NornRequestCard({
                           ) : null}
                         </div>
                         {option.preview && isPreviewShown ? (
-                          <div className="app-redex-preview mt-1 ml-6 rounded-md px-3 py-2 text-[12.5px] leading-relaxed">
+                          <div className="mt-1 ml-6 rounded-md bg-foreground/[0.04] px-3 py-2 text-[12.5px] leading-relaxed ring-1 ring-inset ring-foreground/10">
                             {render(option.preview)}
                           </div>
                         ) : null}
@@ -673,7 +673,7 @@ export function NornRequestCard({
                   <li
                     key={option.value}
                     data-redex-option="chosen"
-                    className="app-redex-option app-redex-option-chosen flex min-w-0 items-start gap-2.5"
+                    className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}
                   >
                     {isMultiple
                       ? <SquareCheck className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
@@ -682,7 +682,12 @@ export function NornRequestCard({
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="text-[13.5px] font-bold text-foreground">{option.label}</span>
                         <span
-                          className="app-redex-attribution inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold"
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold",
+                            isAiResolved
+                              ? "bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_13%,transparent)] text-[var(--m-ink-attention,var(--accent))]"
+                              : "bg-foreground/[0.07] text-foreground",
+                          )}
                           data-actor-kind={effectiveResolution?.actorKind ?? request.holderKind}
                         >
                           {isAiResolved
@@ -709,7 +714,7 @@ export function NornRequestCard({
                 {matchedSettledOptions.length === 0 && effectiveResolution?.text ? (
                   <li
                     data-redex-option="chosen"
-                    className="app-redex-option app-redex-option-chosen flex min-w-0 items-start gap-2.5"
+                    className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}
                   >
                     <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
                     <span className="min-w-0 flex-1">
@@ -754,11 +759,11 @@ export function NornRequestCard({
           {/* Settled freeform answer resolved by an Agent: keep concise normal form + proof-term link */}
           {isSettled && options.length === 0 && isAiResolved && effectiveResolution?.text && (
             <div className="mt-2.5 flex flex-col gap-1.5" data-testid="norn-card-settled-state">
-              <div className="app-redex-option app-redex-option-chosen flex min-w-0 items-start gap-2.5">
+              <div className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}>
                 <Bot className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="app-redex-attribution inline-flex items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold" data-actor-kind="agent">
+                    <span className="inline-flex items-center gap-1 rounded bg-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_13%,transparent)] px-1.5 py-[1px] text-[11px] font-semibold text-[var(--m-ink-attention,var(--accent))]" data-actor-kind="agent">
                       {actorDisplayLabel} (AI)
                     </span>
                   </div>
@@ -785,6 +790,9 @@ export function NornRequestCard({
   );
 }
 
+const REDEX_OPTION_BASE = "rounded-[8px] px-[11px] py-[9px] bg-[color-mix(in_oklch,var(--app-panel-paper,oklch(0.976_0.005_85))_72%,transparent)]";
+const REDEX_OPTION_CHOSEN = "rounded-[8px] px-[11px] py-[9px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-foreground/15";
+
 function StaticOptionRow({ option, multiple, muted, dataState }: {
   option: NornRequestOption;
   multiple: boolean;
@@ -794,7 +802,7 @@ function StaticOptionRow({ option, multiple, muted, dataState }: {
   return (
     <li
       {...(dataState ? { "data-redex-option": dataState } : {})}
-      className={cn("app-redex-option flex min-w-0 items-start gap-2.5", muted ? "opacity-45" : "opacity-80")}
+      className={cn(REDEX_OPTION_BASE, "flex min-w-0 items-start gap-2.5", muted ? "opacity-45" : "opacity-80")}
     >
       {multiple
         ? <Square className="mt-[2px] size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
