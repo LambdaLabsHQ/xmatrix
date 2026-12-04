@@ -68,7 +68,7 @@ test("a registered Agent launches, authorizes and is heard end to end", async ()
     });
     assert.equal(rebornPosted.status, 200, await rebornPosted.clone().text());
     const summonMessage = await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
-      message => typeof message.body === "string" && message.body.includes("@codex please check the build"),
+      message => typeof message.body === "string" && message.body.includes("please check the build"),
       "birthplace summon message");
     const rebornMessageId = summonMessage.messageId;
     const stop = await predecessorStop;

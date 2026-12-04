@@ -723,6 +723,12 @@ export function createChannelCollaboratorReconcilePort(input: {
         }
         const tags = launchTagsFromFact(to);
         delete tags.harness;
+        const metaStr = (key: string) =>
+          typeof source.metadata[key] === "string" && (source.metadata[key] as string).trim()
+            ? (source.metadata[key] as string).trim()
+            : undefined;
+        const repository = to.repo ?? metaStr("remoteRepo") ?? metaStr("checkoutRepo");
+        const directory = to.pwd ?? (!repository && !metaStr("managedWorkspaceKey") ? source.workspace?.canonicalCwd : undefined);
         const result = await launchHandoffSuccessor(env, {
           commandId: `collab-handoff:${requestId}:${ordinal}`.slice(0, 200),
           actorUserId,
@@ -733,8 +739,8 @@ export function createChannelCollaboratorReconcilePort(input: {
           sourceAddress: `@${target}`,
           ...(to.agent.toLowerCase() !== "auto" ? { harness: to.agent } : {}),
           request: to.goal ? `/goal ${to.goal}` : "",
-          ...(to.repo ? { repository: to.repo } : {}),
-          ...(to.pwd ? { directory: to.pwd } : {}),
+          ...(repository ? { repository } : directory ? { directory } : {}),
+          ...(source.launchMachineId ? { preferredMachine: source.launchMachineId } : {}),
           ...(Object.keys(tags).length > 0 ? { tags } : {}),
         });
         return {
