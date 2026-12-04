@@ -1,4 +1,5 @@
 import { recordCommandResult } from "./command-result";
+import { backfillBirthplaceLaunchConditions } from "./channel-collaborators-reconcile";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
@@ -826,7 +827,19 @@ interface MessageLaunch {
 
 interface MessageLaunchResult {
   selectionCount?: number; shardId?: string;
-  prepared?: Array<{ launchId: string }>; rejected?: MessageLaunchRejection[];
+  prepared?: Array<{
+    launchId: string;
+    resolvedConditions?: {
+      readonly selectionIndex: number;
+      readonly agent: string;
+      readonly machine?: string;
+      readonly model?: string;
+      readonly effort?: string;
+      readonly repo?: string;
+      readonly pwd?: string;
+    };
+  }>;
+  rejected?: MessageLaunchRejection[];
 }
 
 /** A summon the dispatch refused, and what it names: a program too old, offline machines,
@@ -858,6 +871,19 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
       channelId: input.channelId, launchIds: prepared.map(item => item.launchId),
       ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}),
     });
+    const backfillEntries = prepared
+      .map((item) => item.resolvedConditions)
+      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+    if (backfillEntries.length > 0) {
+      await backfillBirthplaceLaunchConditions({
+        env: input.env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        actorUserId: input.actorUserId,
+        commandId: input.commandId,
+        entries: backfillEntries,
+      }).catch(() => undefined);
+    }
   }
   return { prepared, selectionCount: Number(result.selectionCount) || 0,
     rejected: Array.isArray(result.rejected) ? result.rejected : [] };

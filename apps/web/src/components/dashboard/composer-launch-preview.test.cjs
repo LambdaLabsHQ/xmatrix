@@ -82,6 +82,16 @@ test("resolveComposerLaunchIntent activates on new conversation drafts and expli
   });
   assert.equal(direct?.mode, "explicit-summon");
   assert.deepEqual(direct?.writtenTags, { harness: "claude", effort: "high" });
+
+  // Prose BEFORE a trailing bare summon in a new channel activates explicit-summon even without trailing space.
+  const trailingAfterProse = resolveComposerLaunchIntent({
+    draft: "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity",
+    startsConversation: true,
+    hasChannelHistory: false,
+  });
+  assert.equal(trailingAfterProse?.mode, "explicit-summon");
+  assert.deepEqual(trailingAfterProse?.writtenTags, { harness: "antigravity" });
+  assert.equal(trailingAfterProse?.summonSpan?.text, "@antigravity");
 });
 
 test("reconcileComposerOverrides drops incompatible downstream pins when switching harness or model", () => {

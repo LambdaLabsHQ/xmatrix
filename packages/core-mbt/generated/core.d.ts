@@ -418,6 +418,10 @@ export function live_draft_valid_offsets(body_len: MoonBit.Int,
                                          has_sel_end: MoonBit.Bool,
                                          sel_end: MoonBit.Int): MoonBit.Bool;
 
+export function live_insert_promotion_wait_ms(ime_busy: MoonBit.Bool,
+                                              since_last_input_ms: MoonBit.Int,
+                                              quiet_ms: MoonBit.Int): MoonBit.Int;
+
 export function live_insert_scope_edit_action(scope_changed: MoonBit.Bool,
                                               has_pending_edit: MoonBit.Bool): MoonBit.Int;
 
@@ -445,6 +449,25 @@ export function live_insert_rendered_copies(phase: MoonBit.Int,
 export function live_insert_suppresses_timeline_row(phase: MoonBit.Int): MoonBit.Bool;
 
 export function live_insert_shows_editor(phase: MoonBit.Int): MoonBit.Bool;
+
+export function live_media_can_revoke_local_url(retained_in_editor: MoonBit.Bool,
+                                                seeded_in_store: MoonBit.Bool): MoonBit.Bool;
+
+export function live_media_should_clear_editor_buffer(dismiss_editor_now: MoonBit.Bool,
+                                                      commit_succeeded: MoonBit.Bool): MoonBit.Bool;
+
+export function live_media_commit_start_phase(dismiss_editor_now: MoonBit.Bool): MoonBit.Int;
+
+export function live_media_rendered_copies(phase: MoonBit.Int,
+                                           editor_mounted: MoonBit.Bool,
+                                           timeline_has_attachment: MoonBit.Bool): MoonBit.Int;
+
+export function live_media_timeline_owns(phase: MoonBit.Int,
+                                         editor_mounted: MoonBit.Bool,
+                                         timeline_has_attachment: MoonBit.Bool): MoonBit.Bool;
+
+export function live_media_editor_owns(phase: MoonBit.Int,
+                                       editor_mounted: MoonBit.Bool): MoonBit.Bool;
 
 export function live_stream_step_slice_start(total_len: MoonBit.Int,
                                              max_steps: MoonBit.Int): MoonBit.Int;
