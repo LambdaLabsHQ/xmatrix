@@ -202,6 +202,8 @@ export interface Env {
    * The deployment pins the id; clients and Spaces cannot widen this grant.
    */
   XMATRIX_MOCK_AUTH_TOKEN?: string;
+  /** Test-only override for model-capacity turn-retry alarm delay (ignored unless XMATRIX_MOCK_AUTH_TOKEN is set). */
+  XMATRIX_TEST_TURN_RETRY_DELAY_MS?: string;
   XMATRIX_RUNTIME_LOCATION_HINT?: string;
   XMATRIX_MOCK_AUTH_USERS?: string;
   XMATRIX_MOCK_AUTH_USER_ID?: string;

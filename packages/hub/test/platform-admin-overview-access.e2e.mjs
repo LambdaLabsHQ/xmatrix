@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import {
   createSpace,
   startPgHubWorker as startHubWorker,
@@ -20,6 +21,7 @@ import {
   twoUserWorkerVars,
 } from "./platform-admin-overview.fixture.mjs";
 
+describe("platform admin overview access", { concurrency: 2 }, () => {
 test("admin reads fail closed when their audit record cannot be written", async () => {
   const userId = `platform-admin-audit-failure-${randomUUID()}`;
   const { worker, auth } = await adminFixture(userId);
@@ -144,4 +146,5 @@ test("a pinned admin Space that does not exist grants nothing", async () => {
   } finally {
     await worker.stop();
   }
+});
 });

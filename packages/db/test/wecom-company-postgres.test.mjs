@@ -123,9 +123,15 @@ integration("WeCom suite token renewal is encrypted, lease-serialized and recove
 
 integration("scheduled primary maintenance erases expired prepared codes and keeps a live pending installation",async()=>fixture(async({prepare,sql,spaces,client,installs,request})=>{
   await prepare();const live=await prepare(1);
-  await sql("UPDATE data.app_wecom_install_attempts SET expires_at=clock_timestamp()-interval '1 second' WHERE space_id=$1",[spaces[0]]);
-  const result=await runLifecycleMaintenance(client,parseLifecycleOptions(["--batch-size=1","--max-rows=2"]));
-  assert.equal(result.deletedExpiredWeComInstallAttempts,1);
-  assert.equal((await sql("SELECT count(*) FROM data.app_wecom_install_attempts WHERE space_id=$1",[spaces[0]])).rows[0].count,"0");
-  assert.equal((await installs.prepared(request(live))).spaceId,spaces[1]);
+  // Serialize against concurrent lifecycle-maintenance tests sharing this database.
+  await client.query("SELECT pg_advisory_lock(728194)");
+  try {
+    await sql("UPDATE data.app_wecom_install_attempts SET expires_at=clock_timestamp()-interval '1 second' WHERE space_id=$1",[spaces[0]]);
+    const result=await runLifecycleMaintenance(client,parseLifecycleOptions(["--batch-size=1","--max-rows=2"]));
+    assert.equal(result.deletedExpiredWeComInstallAttempts,1);
+    assert.equal((await sql("SELECT count(*) FROM data.app_wecom_install_attempts WHERE space_id=$1",[spaces[0]])).rows[0].count,"0");
+    assert.equal((await installs.prepared(request(live))).spaceId,spaces[1]);
+  } finally {
+    await client.query("SELECT pg_advisory_unlock(728194)").catch(() => {});
+  }
 }));

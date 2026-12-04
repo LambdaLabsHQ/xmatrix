@@ -365,10 +365,6 @@ integration(
     fixture(async (f) => {
       await f.prepare();
       await f.prepare(1);
-      await f.sql(
-        "UPDATE data.app_dingtalk_company_attempts SET expires_at=clock_timestamp()-interval '1 second' WHERE space_id=$1",
-        [f.spaces[0]],
-      );
       const { runLifecycleMaintenance, parseLifecycleOptions } = await import(
         "../scripts/postgres-lifecycle-maintenance.mjs"
       );
@@ -376,7 +372,13 @@ integration(
       const { Client } = await import("pg");
       const client = new Client({ connectionString: process.env.XMATRIX_TEST_POSTGRES_URL });
       await client.connect();
+      // Serialize against concurrent lifecycle-maintenance tests sharing this database.
+      await client.query("SELECT pg_advisory_lock(728194)");
       try {
+        await f.sql(
+          "UPDATE data.app_dingtalk_company_attempts SET expires_at=clock_timestamp()-interval '1 second' WHERE space_id=$1",
+          [f.spaces[0]],
+        );
         const result = await runLifecycleMaintenance(client, parseLifecycleOptions(["--batch-size=1", "--max-rows=1"]));
         assert.equal(result.deletedExpiredDingTalkCompanyAttempts, 1);
         const rows = (
@@ -389,6 +391,7 @@ integration(
           [f.spaces[1]],
         );
       } finally {
+        await client.query("SELECT pg_advisory_unlock(728194)").catch(() => {});
         await client.end();
       }
     }),

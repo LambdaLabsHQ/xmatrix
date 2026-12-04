@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import { createSpace } from "./agent-launch-postgres.fixture.mjs";
 import {
   assert,
@@ -13,6 +14,7 @@ import { POSTGRES_ADMIN_OVERVIEW_QUERY } from "../src/postgres-admin-overview-qu
 import { rollUpAdminActivity } from "../src/postgres-admin-activity-rollup.ts";
 import { ADMIN_EMAIL, adminFixture, createOpenChannel } from "./platform-admin-overview.fixture.mjs";
 
+describe("platform admin overview", { concurrency: 2 }, () => {
 test("platform admin reads a cross-Space overview of spaces, users, and message volume", async () => {
   const userId = `platform-admin-e2e-${randomUUID()}`;
   const { worker, auth, jsonAuth } = await adminFixture(userId);
@@ -389,4 +391,5 @@ test("platform admin reads one Space's metadata-only detail and platform operati
   } finally {
     await worker.stop();
   }
+});
 });
