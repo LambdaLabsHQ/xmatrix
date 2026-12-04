@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { decideChannelSwitchRead } from "@xmatrix/core-mbt";
 import type { TailContiguity } from "./tail-contiguity";
 import {
   hasMissingPrivateConnectorResults,
@@ -11,7 +12,7 @@ import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage } from "./workspace-admin-views";
 import type { MobileListFixture } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
-import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, HUMAN_SOCKET_HISTORY_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
+import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
 import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { userErrorMessage } from "../../lib/user-facing-error";
@@ -175,14 +176,17 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       // anything after it deterministically over HTTP (empty when fresh)
       // instead of waiting on a socket push that only covers the newest page.
       const manifestGap = productTailCacheGapRef.current.get(channelId);
-      if (!forceRefresh && manifestGap === undefined && focusAnswered()) return true;
-      if (!forceRefresh && manifestGap === undefined && socketWillServe() &&
-          !historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId))) {
-        const deadline = performance.now() + (
-          held().length > 0
-            ? HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS
-            : HUMAN_SOCKET_HISTORY_GRACE_MS
-        );
+      const readPlan = decideChannelSwitchRead({
+        forceRefresh,
+        hasManifestGap: manifestGap !== undefined,
+        focusAnswered: focusAnswered(),
+        hasPreload: historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId)),
+        hasPaintedWindow: held().length > 0,
+        socketWillServe: socketWillServe(),
+      });
+      if (readPlan === "skip_already_fresh") return true;
+      if (readPlan === "wait_socket_painted_grace") {
+        const deadline = performance.now() + HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS;
         while (readStillCurrent(read) && performance.now() < deadline && socketWillServe()) {
           if (focusAnswered()) return true;
           await new Promise((resolve) => window.setTimeout(resolve, 8));

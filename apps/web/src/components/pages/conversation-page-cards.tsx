@@ -8,6 +8,7 @@ import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { pageApi, type PageDocument } from "@/lib/pages/page-client";
+import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
 import { pageStatusLine, ReferenceChip } from "@/components/dashboard/page-reference-chip";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { discussionTitle } from "@/components/dashboard/selection-discussion";
@@ -36,7 +37,10 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
   const identity = { userId: user?.id ?? "anonymous" };
   const links = useQuery({
     queryKey: xmatrixQueryKeys.domain(identity, "conversation-page-links", [spaceId, conversationId]),
-    enabled: Boolean(token && user?.id), refetchInterval: 30_000, retry: false,
+    enabled: Boolean(token && user?.id),
+    staleTime: 30_000,
+    refetchInterval: () => refetchUnlessHumanPush(30_000),
+    retry: false,
     queryFn: ({ signal }) => pageApi.links(spaceId, token!, { conversationId }, signal).then((result) => result.links),
   });
   const targets = useMemo(() => {
@@ -54,7 +58,9 @@ export function useConversationPages({ spaceId, conversationId, token, excludePa
     queries: targets.map(([pageId]) => ({
       queryKey: xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
       enabled: Boolean(token),
-      staleTime: 15_000, refetchInterval: 30_000, retry: false,
+      staleTime: 30_000,
+      refetchInterval: () => refetchUnlessHumanPush(30_000),
+      retry: false,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         pageApi.read(spaceId, pageId, token!, undefined, signal).then((result) => result.page),
     })),
@@ -92,7 +98,10 @@ function useSectionChange({ spaceId, page, blockId, token }: {
   const pageId = page.pageId;
   const awareness = useQuery({
     queryKey: xmatrixQueryKeys.domain(identity, "page-awareness", [spaceId, pageId, page.headRevision]),
-    enabled: Boolean(token), refetchInterval: 30_000, retry: false,
+    enabled: Boolean(token),
+    staleTime: 30_000,
+    refetchInterval: () => refetchUnlessHumanPush(30_000),
+    retry: false,
     queryFn: ({ signal }) => pageApi.awareness(spaceId, pageId, token, signal),
   });
   const updated = awareness.data?.blocks.find((block) => block.blockId === blockId)?.updated ?? null;
