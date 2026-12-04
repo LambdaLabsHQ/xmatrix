@@ -1,11 +1,14 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
+const fs = require("node:fs");
+const path = require("node:path");
 const {
   agentInstancePendingModelSummary,
   agentInstancePendingTagValue,
   agentInstanceTagEdits,
   agentInstanceTagPrefillCommand,
+  buildCollaboratorAttributeUpdateDeclaration,
 } = require("./agent-instance-tag-edits.ts");
 
 const OPUS = {
@@ -92,4 +95,100 @@ test("queued pendingModel and pendingEffort project as current → next until se
   // Cleared or matching live value -> no pending transition shown.
   assert.equal(agentInstancePendingTagValue(instance({ pendingModel: "claude-opus-5" }), "model"), undefined);
   assert.equal(agentInstancePendingModelSummary(instance()), undefined);
+});
+
+test("buildCollaboratorAttributeUpdateDeclaration updates only the target instance model or effort declaratively", () => {
+  const channel = {
+    id: "ch-1",
+    presence: {
+      channelId: "ch-1",
+      humans: new Map(),
+      instances: new Map([
+        [
+          "ch-1:6",
+          {
+            id: "ch-1:6",
+            agentId: "agent:ag",
+            agentName: "antigravity",
+            channelInstanceId: "6",
+            label: "antigravity:6",
+            connectedAt: "2026-12-04T00:00:00Z",
+            lastSeenAt: "2026-12-04T00:00:00Z",
+            status: "idle",
+            machineId: "machine:m1",
+            model: "gemini-3-pro",
+            effort: "high",
+          },
+        ],
+        [
+          "ch-1:8",
+          {
+            id: "ch-1:8",
+            agentId: "agent:ag",
+            agentName: "antigravity",
+            channelInstanceId: "8",
+            label: "antigravity:8",
+            connectedAt: "2026-12-04T00:00:00Z",
+            lastSeenAt: "2026-12-04T00:00:00Z",
+            status: "busy",
+            machineId: "machine:m1",
+            model: "claude-opus-4-6",
+            effort: "medium",
+          },
+        ],
+      ]),
+    },
+  };
+  const machines = [{ id: "machine:m1", name: "work-box" }];
+
+  assert.equal(
+    buildCollaboratorAttributeUpdateDeclaration({
+      channel,
+      instance: { id: "ch-1:6", channelInstanceId: "6" },
+      chipId: "effort",
+      value: "xhigh",
+      machines,
+    }),
+    [
+      "@antigravity:6  machine:work-box  model:gemini-3-pro  effort:xhigh",
+      "@antigravity:8  machine:work-box  model:claude-opus-4-6  effort:medium",
+    ].join("\n"),
+  );
+
+  assert.equal(
+    buildCollaboratorAttributeUpdateDeclaration({
+      channel,
+      instance: { id: "ch-1:6", channelInstanceId: "6" },
+      chipId: "model",
+      value: "claude-opus-4-6",
+      machines,
+    }),
+    [
+      "@antigravity:6  machine:work-box  model:claude-opus-4-6  effort:high",
+      "@antigravity:8  machine:work-box  model:claude-opus-4-6  effort:medium",
+    ].join("\n"),
+  );
+
+  assert.equal(
+    buildCollaboratorAttributeUpdateDeclaration({
+      channel,
+      instance: { id: "ch-1:99", channelInstanceId: "99" },
+      chipId: "effort",
+      value: "low",
+      machines,
+    }),
+    null,
+  );
+});
+
+test("Collaborators rail wires declarative PaperPopover tag selection without prefilling /model or /effort commands", () => {
+  const chipsSrc = fs.readFileSync(path.join(__dirname, "agent-instance-tag-chips.tsx"), "utf8");
+  const railSrc = fs.readFileSync(path.join(__dirname, "channel-details-agents.tsx"), "utf8");
+  const dialogsSrc = fs.readFileSync(path.join(__dirname, "workspace-composer-dialogs.tsx"), "utf8");
+
+  assert.match(chipsSrc, /<PaperPopover\b/u);
+  assert.match(chipsSrc, /data-agent-tag-selector-popover/u);
+  assert.match(dialogsSrc, /handleSelectCollaboratorTagOption/u);
+  assert.match(dialogsSrc, /WEB_PROXY_ROUTES\.channel_collaborators_reconcile/u);
+  assert.doesNotMatch(railSrc, /onPrefillCommand\(`\$\{mention\} \/model `\)/u);
 });

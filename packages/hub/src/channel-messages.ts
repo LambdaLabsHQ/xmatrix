@@ -2,12 +2,15 @@ import { MessageAuthorityError, PostgresNornProgramRepository, type MessageLiveR
 import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
+  diffBirthplaceSummonDelta,
   existingInstanceMentionScanner,
   filterOperationalMentions,
+  isChannelResidentInstance,
   messagePublicationEvidence,
   parseMessageInteraction,
   selectionLaunchConditions,
   summonMentions,
+  type BirthplaceLiveInstance,
   type CommandResultInterrupt,
 } from "@xmatrix/protocol";
 import {
@@ -34,6 +37,7 @@ import { closeLiveChannelBlockSession, syncLiveChannelBlockEdit } from "./channe
 import { postBillingNotice } from "./billing-notice";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { channelCatalogAttention } from "./spaces";
+import { runtimeRepository } from "./runtime";
 import {
   deliverToAudience,
   RUNTIME_CHANNEL_MESSAGE_URL,
@@ -651,25 +655,78 @@ export async function channelMessageCommand(
       // alone still wakes peers via hasNewInstanceSummon, but re-dispatching every
       // selection at the new entityVersion would create duplicate Runs once the
       // source unique key is revision-scoped (XMATRIX-HUB-FG).
+      // Also exclude birthplace summons whose attributes were mutated in place
+      // for a live born instance (handled by `reconcileBirthplaceSummonEditDelta`).
       if (newSummons.length > 0 && actorUserId && typeof edited.messageId === "string") {
         const editedMessageId = edited.messageId;
         const entityVersion = typeof edited.entityVersion === "number" ? edited.entityVersion : 1;
-        const dispatched = await dispatchRegistrationLaunchesAfterMessage({
-          env,
-          channelId,
-          messageId: editedMessageId,
-          body: editedBody,
-          actorUserId,
-          sourceRevision: entityVersion,
-          allowedSummonTexts: newSummons,
-        }).catch((error: unknown) => {
-          captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
+        let launchableSummons = newSummons;
+        if (summonMentions(prevBody).length > 0) {
+          const born = await runtimeRepository(env).listBirthplaceInstances({
+            requestId: `edit-birthplace-check:${editedMessageId}:${entityVersion}`.slice(0, 200),
+            channelId,
+            sourceMessageId: editedMessageId,
+          }).catch(() => []);
+          if (born.length > 0) {
+            if (!presence) {
+              presence = await resolveEditPresence(env, channelId, scope);
+            }
+            const liveById = new Map(
+              (presence?.instanceRecords ?? [])
+                .filter((record) => isChannelResidentInstance(record))
+                .map((record) => [record.id, record] as const),
+            );
+            const liveBorn: BirthplaceLiveInstance[] = [];
+            for (const entry of born) {
+              const live = liveById.get(entry.instanceId);
+              if (!live || entry.ordinal === undefined) continue;
+              liveBorn.push({
+                instanceId: entry.instanceId,
+                ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
+                agent: entry.agentName || live.label || "agent",
+                ordinal: entry.ordinal,
+              });
+            }
+            if (liveBorn.length > 0) {
+              const { modifiedSummonTexts } = diffBirthplaceSummonDelta(prevBody, editedBody, liveBorn);
+              if (modifiedSummonTexts.length > 0) {
+                const modifiedCounts = new Map<string, number>();
+                for (const text of modifiedSummonTexts) {
+                  const key = text.trim().toLowerCase();
+                  if (key) modifiedCounts.set(key, (modifiedCounts.get(key) ?? 0) + 1);
+                }
+                launchableSummons = [];
+                for (const summonText of newSummons) {
+                  const key = summonText.trim().toLowerCase();
+                  const skip = modifiedCounts.get(key) ?? 0;
+                  if (skip > 0) {
+                    modifiedCounts.set(key, skip - 1);
+                  } else {
+                    launchableSummons.push(summonText);
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (launchableSummons.length > 0) {
+          const dispatched = await dispatchRegistrationLaunchesAfterMessage({
+            env,
             channelId,
             messageId: editedMessageId,
+            body: editedBody,
+            actorUserId,
+            sourceRevision: entityVersion,
+            allowedSummonTexts: launchableSummons,
+          }).catch((error: unknown) => {
+            captureServerErrorDiagnostic("edit_message.agent_launch_dispatch", error, {
+              channelId,
+              messageId: editedMessageId,
+            });
+            return undefined;
           });
-          return undefined;
-        });
-        if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
+          if (dispatched?.rejected?.length) launchRejections.push(...dispatched.rejected);
+        }
       }
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
       if (

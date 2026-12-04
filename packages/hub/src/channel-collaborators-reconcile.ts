@@ -1,11 +1,17 @@
 import { collaboratorInlineShouldReconcile } from "@xmatrix/core-mbt";
+import type { InstanceBirthplace } from "@xmatrix/db";
 import {
   collaboratorFactsFromPresence,
+  diffBirthplaceSummonDelta,
   diffCollaboratorDeclarations,
   diffInlineCollaboratorBlocks,
   extractCollaboratorDeclarationBlocks,
   parseCollaboratorDeclaration,
+  rewriteBirthplaceSummonExpression,
+  summonMentions,
   type AutoLaunchTags,
+  type BirthplaceLiveInstance,
+  type BirthplaceRewriteMode,
   type ChannelMemberPresence,
   type CollaboratorFact,
   type CollaboratorMachineInfo,
@@ -13,13 +19,16 @@ import {
   type CollaboratorReconcileActionResult,
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
+import { channelMessageCommand } from "./channel-messages";
 import { launchHandoffSuccessor } from "./handoff-successor";
 import { listOwnerMachineDaemons, machineRepository } from "./machines";
+import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
 import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
 import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { dispatchRegistrationInput } from "./registration-launch-dispatch";
+import { runtimeRepository } from "./runtime";
 import { getChannel } from "./spaces";
 import type { Env } from "./types";
 
@@ -47,6 +56,18 @@ export interface ChannelCollaboratorReconcilePort {
     ordinal: number;
     instanceId?: string;
   }): Promise<CollaboratorReconcileActionResult>;
+  /**
+   * Rewrites an instance's summon/declaration expression IN PLACE at its
+   * birthplace block in the Channel document after a declarative mutation.
+   */
+  syncBirthplace?(input: {
+    instanceId?: string;
+    target: string;
+    ordinal: number;
+    mode: BirthplaceRewriteMode;
+  }): Promise<{ sourceMessageId: string; updated: boolean } | null>;
+  /** Lists instances born from a specific Channel document block. */
+  listBirthplaceInstances?(sourceMessageId: string): Promise<readonly InstanceBirthplace[]>;
 }
 
 export interface ReconcileChannelCollaboratorsResult {
@@ -57,46 +78,112 @@ export interface ReconcileChannelCollaboratorsResult {
 async function executeCollaboratorActions(
   actions: readonly CollaboratorReconcileAction[],
   port: ChannelCollaboratorReconcilePort,
+  options: { readonly syncBirthplace?: boolean } = {},
 ): Promise<CollaboratorReconcileActionResult[]> {
+  const shouldSyncBirthplace = options.syncBirthplace !== false && typeof port.syncBirthplace === "function";
   const applied: CollaboratorReconcileActionResult[] = [];
   let spawnIndex = 0;
 
   for (const action of actions) {
     switch (action.kind) {
-      case "stop":
-        applied.push(await port.stop({
+      case "stop": {
+        const result = await port.stop({
           target: action.target,
           ordinal: action.ordinal,
           ...(action.instanceId ? { instanceId: action.instanceId } : {}),
-        }));
+        });
+        applied.push(result);
+        if (shouldSyncBirthplace && result.status === "applied") {
+          await port.syncBirthplace!({
+            instanceId: result.instanceId ?? action.instanceId,
+            target: action.target,
+            ordinal: action.ordinal,
+            mode: { kind: "remove" },
+          }).catch(() => null);
+        }
         break;
-      case "handoff":
-        applied.push(await port.handoff({
+      }
+      case "handoff": {
+        const result = await port.handoff({
           target: action.target,
           ordinal: action.ordinal,
           to: action.to,
-        }));
+        });
+        applied.push(result);
+        if (shouldSyncBirthplace && result.status !== "error") {
+          await port.syncBirthplace!({
+            instanceId: result.instanceId ?? action.instanceId,
+            target: action.target,
+            ordinal: action.ordinal,
+            mode: {
+              kind: "update",
+              ...(action.to.agent && action.to.agent.toLowerCase() !== "auto" ? { agent: action.to.agent } : {}),
+              ...(action.to.machine ? { machine: action.to.machine } : {}),
+              ...(action.to.model ? { model: action.to.model } : {}),
+              ...(action.to.effort ? { effort: action.to.effort } : {}),
+              ...(action.to.repo ? { repo: action.to.repo } : {}),
+              ...(action.to.pwd ? { pwd: action.to.pwd } : {}),
+              ...(action.to.goal ? { goal: action.to.goal } : {}),
+            },
+          }).catch(() => null);
+        }
         break;
+      }
       case "reconfigure": {
+        let appliedModel: string | undefined;
+        let appliedEffort: string | undefined;
+        let appliedGoal: string | null | undefined;
+        let resolvedInstanceId = action.instanceId;
+
         if (action.model) {
-          applied.push(await port.switchControl({
+          const result = await port.switchControl({
             target: action.target,
             kind: "model",
             value: action.model,
-          }));
+          });
+          applied.push(result);
+          if (result.status !== "error") {
+            appliedModel = action.model;
+            if (result.instanceId) resolvedInstanceId = result.instanceId;
+          }
         }
         if (action.effort) {
-          applied.push(await port.switchControl({
+          const result = await port.switchControl({
             target: action.target,
             kind: "effort",
             value: action.effort,
-          }));
+          });
+          applied.push(result);
+          if (result.status !== "error") {
+            appliedEffort = action.effort;
+            if (result.instanceId) resolvedInstanceId = result.instanceId;
+          }
         }
         if (action.goal !== undefined) {
-          applied.push(await port.setGoal({
+          const result = await port.setGoal({
             target: action.target,
             goal: action.goal,
-          }));
+          });
+          applied.push(result);
+          if (result.status !== "error") {
+            appliedGoal = action.goal;
+          }
+        }
+        if (
+          shouldSyncBirthplace &&
+          (appliedModel !== undefined || appliedEffort !== undefined || appliedGoal !== undefined)
+        ) {
+          await port.syncBirthplace!({
+            instanceId: resolvedInstanceId,
+            target: action.target,
+            ordinal: action.ordinal,
+            mode: {
+              kind: "update",
+              ...(appliedModel !== undefined ? { model: appliedModel } : {}),
+              ...(appliedEffort !== undefined ? { effort: appliedEffort } : {}),
+              ...(appliedGoal !== undefined ? { goal: appliedGoal } : {}),
+            },
+          }).catch(() => null);
         }
         break;
       }
@@ -108,6 +195,22 @@ async function executeCollaboratorActions(
   }
 
   return applied;
+}
+
+async function reconcileWritableDocDelta(
+  port: ChannelCollaboratorReconcilePort,
+  compute: (facts: readonly CollaboratorFact[]) => {
+    readonly actions: readonly CollaboratorReconcileAction[];
+    readonly errors?: CollaboratorReconcileResponse["errors"];
+  },
+): Promise<CollaboratorReconcileResponse> {
+  const current = await port.readCurrentFacts();
+  if (!current.canWrite) return { ok: false, applied: [] };
+  const result = compute(current.facts);
+  if (result.errors?.length) return { ok: false, applied: [], errors: result.errors };
+  if (result.actions.length === 0) return { ok: true, applied: [] };
+  const applied = await executeCollaboratorActions(result.actions, port, { syncBirthplace: false });
+  return { ok: applied.every((item) => item.status !== "error"), applied };
 }
 
 /**
@@ -135,23 +238,60 @@ export async function reconcileInlineCollaboratorBlockDelta(input: {
   ) {
     return { ok: true, applied: [] };
   }
-  const current = await input.port.readCurrentFacts();
-  if (!current.canWrite) {
-    return { ok: false, applied: [] };
+  return reconcileWritableDocDelta(input.port, (facts) =>
+    diffInlineCollaboratorBlocks(input.previousBody, input.body, facts),
+  );
+}
+
+/**
+ * Direction 2 (`Doc -> Runtime`): when a Human edits a document block where one
+ * or more live Agent Instances were born (summoned), diffs their birthplace
+ * summon expressions and reconciles their live runtime state in place.
+ */
+export async function reconcileBirthplaceSummonEditDelta(input: {
+  sourceMessageId: string;
+  previousBody: string;
+  body: string;
+  port: ChannelCollaboratorReconcilePort;
+  isHumanAuthor?: boolean;
+}): Promise<CollaboratorReconcileResponse> {
+  if (
+    input.isHumanAuthor === false ||
+    input.previousBody === input.body ||
+    summonMentions(input.previousBody).length === 0
+  ) {
+    return { ok: true, applied: [] };
   }
-  const diff = diffInlineCollaboratorBlocks(input.previousBody, input.body, current.facts);
-  if (diff.errors.length > 0 || diff.actions.length === 0) {
+  const born = await input.port.listBirthplaceInstances?.(input.sourceMessageId);
+  if (!born?.length) return { ok: true, applied: [] };
+  return reconcileWritableDocDelta(input.port, (facts) => {
+    const factsByInstanceId = new Map<string, CollaboratorFact>();
+    const factsByOrdinal = new Map<number, CollaboratorFact>();
+    for (const fact of facts) {
+      if (fact.instanceId) factsByInstanceId.set(fact.instanceId, fact);
+      if (fact.ordinal !== undefined) factsByOrdinal.set(fact.ordinal, fact);
+    }
+    const liveBorn: BirthplaceLiveInstance[] = [];
+    for (const entry of born) {
+      const fact = factsByInstanceId.get(entry.instanceId)
+        ?? (entry.ordinal !== undefined ? factsByOrdinal.get(entry.ordinal) : undefined);
+      if (!fact || fact.ordinal === undefined) continue;
+      liveBorn.push({
+        instanceId: fact.instanceId ?? entry.instanceId,
+        ...(entry.selectionIndex !== undefined ? { selectionIndex: entry.selectionIndex } : {}),
+        agent: fact.agent,
+        ordinal: fact.ordinal,
+        ...(fact.machine ? { machine: fact.machine } : {}),
+        ...(fact.model ? { model: fact.model } : {}),
+        ...(fact.effort ? { effort: fact.effort } : {}),
+        ...(fact.repo ? { repo: fact.repo } : {}),
+        ...(fact.pwd ? { pwd: fact.pwd } : {}),
+      });
+    }
     return {
-      ok: diff.errors.length === 0,
-      applied: [],
-      ...(diff.errors.length > 0 ? { errors: diff.errors } : {}),
+      actions: liveBorn.length > 0 ? diffBirthplaceSummonDelta(input.previousBody, input.body, liveBorn).actions : [],
     };
-  }
-  const applied = await executeCollaboratorActions(diff.actions, input.port);
-  return {
-    ok: applied.every((item) => item.status !== "error"),
-    applied,
-  };
+  });
 }
 
 /**
@@ -495,6 +635,50 @@ export function createChannelCollaboratorReconcilePort(input: {
           detail: errorMessage(error, `Failed to stop @${target}`),
         };
       }
+    },
+
+    async syncBirthplace({ instanceId, target, ordinal, mode }) {
+      const birthplace = await runtimeRepository(env).findInstanceBirthplace({
+        requestId: `collab-birthplace-find:${requestId}:${ordinal}`.slice(0, 200),
+        channelId,
+        ...(instanceId ? { instanceId } : {}),
+        ordinal,
+      });
+      if (!birthplace) return null;
+      const block = await postgresReadCollaborativeChannelBlock(env, {
+        channelId,
+        blockId: birthplace.sourceMessageId,
+        principal,
+      }).catch(() => null);
+      if (!block) return null;
+      const agentName = birthplace.agentName ?? target.replace(/:[1-9]\d*$/u, "");
+      const nextBody = rewriteBirthplaceSummonExpression(block.body, {
+        ...(birthplace.selectionIndex !== undefined ? { selectionIndex: birthplace.selectionIndex } : {}),
+        agentName,
+        ordinal,
+        mode,
+      });
+      if (!nextBody) {
+        return { sourceMessageId: birthplace.sourceMessageId, updated: false };
+      }
+      await channelMessageCommand(env, channelId, "edit-message", {
+        commandId: `collab-birthplace-edit:${requestId}:${ordinal}:${birthplace.sourceMessageId}`.slice(0, 200),
+        messageId: birthplace.sourceMessageId,
+        channelId,
+        body: nextBody,
+        baseBody: block.body,
+        notifyAgents: false,
+        principal,
+      });
+      return { sourceMessageId: birthplace.sourceMessageId, updated: true };
+    },
+
+    async listBirthplaceInstances(birthplaceMessageId) {
+      return runtimeRepository(env).listBirthplaceInstances({
+        requestId: `collab-birthplace-list:${requestId}`.slice(0, 200),
+        channelId,
+        sourceMessageId: birthplaceMessageId,
+      });
     },
   };
 }
