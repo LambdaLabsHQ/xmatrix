@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: scheduled connection-budget alert
+
+The daily connection-time budget check no longer needs an Agent run to execute a script that is almost always within budget. `.github/workflows/connection-budget.yml` runs `scripts/postgres-connection-report.mjs --hours 24` against the primary Hyperdrive origin at 01:07 UTC with a read-only Cloudflare analytics token (`CLOUDFLARE_ANALYTICS_API_TOKEN`; the Hyperdrive id is the `CONNECTION_BUDGET_HYPERDRIVE_ID` secret). The script already exits 1 on an exceeded budget, so the run failing on the default branch is the alert; the Page program listens through `GitHub.ciFailed` and only then asks an Agent to find and fix the cause. Budgets and assertions are unchanged.
+
+CI only. Recovery is removing the workflow; the Page program can go back to its daily routine.
+
 ## Unreleased: full-viewport large-channel opening, boundary-safe prepend anchoring, and settled pagination
 
 Fixes large Channels opening onto just a few trailing lines and jumping to the top after stuttering on upward scroll:
