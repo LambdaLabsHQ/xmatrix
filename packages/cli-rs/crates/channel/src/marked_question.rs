@@ -19,6 +19,14 @@ pub struct MarkedQuestion {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
+    #[serde(rename = "allowOther", skip_serializing_if = "std::ops::Not::not")]
+    pub allow_other: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub otherwise: Option<String>,
@@ -85,6 +93,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_marked_question_is_posted_as_the_run_to_the_existing_card_api() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let (hub_url, server) =
             crate::http_fixture::spawn_barrier_server(1, "application/json", |headers, body| {
                 assert!(headers.starts_with("POST /api/norn/requests/ask HTTP/1.1\r\n"));
@@ -112,6 +121,10 @@ mod tests {
                 verb: QuestionVerb::Confirm,
                 who: "@Daniel".into(),
                 options: Vec::new(),
+                header: None,
+                multiple: false,
+                allow_other: false,
+                suggestions: Vec::new(),
                 by: Some("2h".into()),
                 otherwise: Some("No".into()),
             },
