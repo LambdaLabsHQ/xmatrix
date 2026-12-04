@@ -3,7 +3,7 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useDecorationAnimationGroup } from "@/components/ui/decoration-animation";
 import { channelAgentAttentionCount } from "./agent-work-view";
-import { useRealtimeChannelValue } from "./realtime-channels";
+import { useRealtimeChannel, useRealtimeChannelValue } from "./realtime-channels";
 
 import { normalizeChannelSearchText } from "./workspace-shell-search-model";
 import type { LiquidGlassMaterial } from "@/components/ui/liquid-glass-material";
@@ -61,6 +61,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -559,6 +560,32 @@ export function RailButton({
   );
 }
 
+type MobileCollaboratorFace = {
+  readonly key: string;
+  readonly name: string;
+  readonly harness: string | null;
+  readonly id: string;
+};
+
+function mobileCollaboratorSummary(channel: LiveChannel | null): {
+  readonly total: number;
+  readonly faces: readonly MobileCollaboratorFace[];
+} {
+  if (!channel) return { total: 0, faces: [] };
+  const items = channelOnlineAgentAvatarItems(channel);
+  const faces = items.slice(0, 3).map((item) => {
+    const presence = memberPresence(channel, item.member);
+    const harness = presence.kind === "agent" ? presence.registration?.harness ?? null : null;
+    return {
+      key: item.key,
+      name: formatMember(channel, item.member),
+      harness,
+      id: item.instance.id,
+    };
+  });
+  return { total: items.length, faces };
+}
+
 export function TopWorkspaceBar({
   page = null,
   onClosePage,
@@ -573,6 +600,7 @@ export function TopWorkspaceBar({
   onOpenMore,
   onOpenSearch,
   onShareChannel,
+  onOpenChannelCollaborators,
   onOpenChannelDetails,
   onSelectSpace,
   onClosePageConversation,
@@ -610,6 +638,7 @@ export function TopWorkspaceBar({
   onOpenSearch?: () => void;
   /* Mobile only: ChannelHeader (app-panel-header) is display:none under max-md. */
   onShareChannel?: () => void | Promise<void>;
+  onOpenChannelCollaborators?: () => void;
   onOpenChannelDetails?: () => void;
   onSelectSpace: (spaceId: string) => void;
   searching?: boolean;
@@ -621,6 +650,16 @@ export function TopWorkspaceBar({
   });
   const showMoreBack = view !== "messages" && view !== "more" && MORE_TAB_VIEWS.includes(view);
   const mobileAgentAttention = useRealtimeChannelValue(channel, channelAgentAttentionCount);
+  const liveMobileChannel = useRealtimeChannel(
+    channel,
+    channel?.id ?? "",
+    undefined,
+    Boolean(conversationOpen && channel && onOpenChannelCollaborators && !companion),
+  );
+  const mobileCollaborators = useMemo(
+    () => mobileCollaboratorSummary(liveMobileChannel),
+    [liveMobileChannel],
+  );
   const currentSpace = currentSpaceId
     ? spaces.find((space) => space.id === currentSpaceId) || null
     : null;
@@ -846,6 +885,45 @@ export function TopWorkspaceBar({
             className="app-mobile-share-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
           >
             {shareCopied ? <Check className="size-4 text-primary" /> : <Share className="size-4" />}
+          </button>
+        )}
+        {conversationOpen && channel && onOpenChannelCollaborators && !companion && (
+          <button
+            type="button"
+            title={mobileCollaborators.total > 0 ? `Collaborators (${mobileCollaborators.total})` : "Collaborators"}
+            aria-label={mobileCollaborators.total > 0 ? `Collaborators (${mobileCollaborators.total})` : "Collaborators"}
+            data-testid="mobile-collaborators-button"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenChannelCollaborators();
+            }}
+            className="app-mobile-collaborators-button relative z-10 inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+          >
+            {mobileCollaborators.faces.length > 0 ? (
+              <>
+                <span className="flex items-center -space-x-1.5">
+                  {mobileCollaborators.faces.map((face) => (
+                    <Face
+                      key={face.key}
+                      of={{ kind: "agent", name: face.name, harness: face.harness, id: face.id }}
+                      size="xs"
+                      shape="circle"
+                      showKindBadge={false}
+                      glass={false}
+                      className="ring-1 ring-background/80"
+                    />
+                  ))}
+                </span>
+                {mobileCollaborators.total > mobileCollaborators.faces.length && (
+                  <span className="text-[11px] font-medium tabular-nums text-muted-foreground">
+                    +{mobileCollaborators.total - mobileCollaborators.faces.length}
+                  </span>
+                )}
+              </>
+            ) : (
+              <Users className="size-4" aria-hidden="true" />
+            )}
           </button>
         )}
         {conversationOpen && channel && onOpenChannelDetails && !companion && (

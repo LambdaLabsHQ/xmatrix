@@ -2100,6 +2100,8 @@ export const ChannelDetails = memo(function ChannelDetails({
   mobileOverlayOpen = false,
   mobileOverlayMode = "details",
   onCloseMobileOverlay,
+  canEditCollaborators = false,
+  collaboratorMachines,
   webPages = [],
 }: ChannelDetailsAgentControlsProps & {
   /**
@@ -2130,10 +2132,12 @@ export const ChannelDetails = memo(function ChannelDetails({
   onDeleteChannel?: () => void;
   onOpenSearch?: () => void;
   wideOnly?: boolean;
-  /** Mobile "More" or Run Status Bar entry: present this rail as a full-screen sheet. */
+  /** Mobile "More" or Collaborators entry: present this rail as a full-screen paper sheet. */
   mobileOverlayOpen?: boolean;
-  mobileOverlayMode?: "details" | "runs";
+  mobileOverlayMode?: "details" | "runs" | "collaborators";
   onCloseMobileOverlay?: () => void;
+  canEditCollaborators?: boolean;
+  collaboratorMachines?: readonly { readonly id?: string; readonly machineId?: string; readonly name?: string; readonly displayName?: string }[];
 }) {
   // The catalog's copy carries no Instances; the Agents list reads the live store.
   const channel = useRealtimeChannel(catalogChannel);
@@ -2240,7 +2244,9 @@ export const ChannelDetails = memo(function ChannelDetails({
     ? channel.summary.trim().split(/\n{2,}/u)
     : [];
   const summaryBehind = summaryBehindCount(channel.summarySource, channel.historyHeadSequence);
-  const runsOnlyOverlay = Boolean(mobileOverlayOpen && mobileOverlayMode === "runs");
+  const runsOnlyOverlay = Boolean(
+    mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
+  );
   const handleJumpInDetails = mobileOverlayOpen && onCloseMobileOverlay && onJumpToMessage
     ? (messageId: string) => {
         onCloseMobileOverlay();
@@ -2394,6 +2400,8 @@ export const ChannelDetails = memo(function ChannelDetails({
             space={space}
             workspaces={workspaces}
             registrations={machineCatalog.data?.registrations ?? []}
+            machines={collaboratorMachines}
+            canEditCollaborators={canEditCollaborators}
             token={token}
             currentUserId={currentUserId}
             timeline={timeline}
@@ -2535,7 +2543,11 @@ export const ChannelDetails = memo(function ChannelDetails({
     // Precompute so the mobile sheet can show the channel name without the
     // desktop rail pattern that layout tests forbid (`#{channelTitle(...)}`).
     const mobileOverlayChannelLabel = `#${channelTitle(channel)}`;
-    const overlayHeading = runsOnlyOverlay ? "Runs" : "Channel details";
+    const overlayHeading = mobileOverlayMode === "collaborators"
+      ? "Collaborators"
+      : runsOnlyOverlay
+        ? "Runs"
+        : "Channel details";
     return createPortal(
       <div
         className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex justify-end bg-black/15"
