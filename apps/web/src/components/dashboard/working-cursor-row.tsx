@@ -1,10 +1,18 @@
 "use client";
 
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  memo,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import type { FaceOf, WorkingPresenceRecord } from "@xmatrix/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Face } from "./face";
-import { LiveAgentCursorStatus } from "../pages/collaborative-cursor";
+import { LiveAgentCursorStatus, PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import {
@@ -513,6 +521,91 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
       className={cn("group/edge-track app-offscreen-edge-track relative flex h-8 min-w-0 flex-1 items-center overflow-hidden", className)}
     >
       {carriage}
+    </div>
+  );
+});
+
+export interface BlockAttachedCursorItem {
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly color: string;
+  readonly label: string;
+  readonly verbText?: string;
+  readonly showCaret: boolean;
+  readonly face?: FaceOf;
+  readonly liveInstanceId?: string;
+  readonly persistedWorkStartedAt?: string;
+}
+
+/**
+ * Deduplicates primary, extra-active, and parked cursors assigned to one block
+ * in stable display order so non-prose cards, folded rows, event rows, and
+ * editing blocks render every assigned collaborative cursor without dropping any.
+ */
+export function collectBlockAttachedCursors(
+  primary: BlockAttachedCursorItem | undefined,
+  extraActive: readonly BlockAttachedCursorItem[] | undefined,
+  parked: readonly BlockAttachedCursorItem[] | undefined,
+): readonly BlockAttachedCursorItem[] {
+  const result: BlockAttachedCursorItem[] = [];
+  const seen = new Set<string>();
+  const add = (cursor: BlockAttachedCursorItem | undefined) => {
+    if (!cursor) return;
+    const key = `${cursor.actorKind}:${cursor.actorId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(cursor);
+  };
+  add(primary);
+  for (const item of extraActive ?? []) add(item);
+  for (const item of parked ?? []) add(item);
+  return result;
+}
+
+/**
+ * Renders unified pure solid-color `PageCollaborativeCursor` pills attached to a
+ * non-prose block (PR/GitHub slips, cards, folded rows, event rows, or blocks
+ * currently open in `LiveBlockEditor` with active Agent cursors) so scrolling to
+ * any block with an active cursor always reveals the exact same in-document cursor.
+ */
+export const BlockAttachedCursors = memo(function BlockAttachedCursors({
+  blockId,
+  cursors,
+  onCursorClick,
+  className,
+}: {
+  blockId: string;
+  cursors: readonly BlockAttachedCursorItem[];
+  onCursorClick?: (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => void;
+  className?: string;
+}) {
+  if (cursors.length === 0) return null;
+  return (
+    <div
+      data-block-attached-cursors={blockId}
+      className={cn("mt-1.5 flex flex-wrap items-center gap-1.5", className)}
+    >
+      {cursors.map((cursor) => {
+        const actorKey = `${cursor.actorKind}:${cursor.actorId}`;
+        return (
+          <PageCollaborativeCursor
+            key={actorKey}
+            actorKey={actorKey}
+            blockId={blockId}
+            color={cursor.color}
+            actorKind={cursor.actorKind}
+            label={cursor.label}
+            statusText={cursor.verbText || undefined}
+            face={cursor.face}
+            liveInstanceId={cursor.showCaret ? cursor.liveInstanceId : undefined}
+            persistedWorkStartedAt={cursor.showCaret ? cursor.persistedWorkStartedAt : undefined}
+            live={cursor.showCaret}
+            parked={!cursor.showCaret}
+            className="ml-0!"
+            onFlagClick={onCursorClick ? (event) => onCursorClick(cursor, event) : undefined}
+          />
+        );
+      })}
     </div>
   );
 });

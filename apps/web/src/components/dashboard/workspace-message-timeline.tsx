@@ -206,7 +206,12 @@ import {
   useWorkingCursors,
   useWorkingCursorViewportPartition,
 } from "./use-working-cursor";
-import { WorkingCursorEdgeCounter } from "./working-cursor-row";
+import {
+  BlockAttachedCursors,
+  collectBlockAttachedCursors,
+  WorkingCursorEdgeCounter,
+  type BlockAttachedCursorItem,
+} from "./working-cursor-row";
 import {
   activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
@@ -366,6 +371,17 @@ interface CursorFlagClickActor {
   readonly color?: string;
   readonly persistedWork?: Extract<ChannelActivity, { kind: "work" }>;
   readonly workMessageId?: string;
+}
+
+function toCursorFlagActor(cursor: BlockAttachedCursorItem): CursorFlagClickActor {
+  return {
+    actorKind: cursor.actorKind,
+    actorId: cursor.actorId,
+    label: cursor.label,
+    ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
+    face: cursor.face,
+    color: cursor.color,
+  };
 }
 
 const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVirtuosoContext> = {
@@ -1055,6 +1071,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       cursorDirectory,
       workingCursorColors,
       viewerUserId,
+      hasOlderMessages,
     });
 
     const sharedRows = (heldRowsRef.current = shareByKey(
@@ -1083,6 +1100,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     cursorDirectory,
     workingCursorColors,
     viewerUserId,
+    hasOlderMessages,
   ]);
 
   const remoteInsertDraftsMap = useMemo(
@@ -1656,13 +1674,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       resolveOffscreenActor,
     ],
   );
-  const renderLeafTimelineRow = (
-    _index: number,
-    message: TimelineItem,
-    options?: { readonly insideFold?: boolean },
-  ) => {
+  const resolveTimelineRowCursors = (message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
-    const launchWindow = launchWindowsByMessage.get(messageKey);
     const blockAgentSlots = agentCursorsByBlock.get(messageKey)
       ?? (message.id !== messageKey ? agentCursorsByBlock.get(message.id) : undefined);
     const blockHumanRecords = humanCursorsByBlock.get(messageKey)
@@ -1678,6 +1691,20 @@ export const MessageTimeline = memo(function MessageTimeline({
           cursorDirectory,
         })
       : undefined;
+    return { messageKey, cursorAssignment };
+  };
+  const handleTimelineAttachedCursorClick = (
+    cursor: BlockAttachedCursorItem,
+    event: ReactMouseEvent<HTMLButtonElement>,
+  ) => handleCursorFlagClick(toCursorFlagActor(cursor), event);
+
+  const renderLeafTimelineRow = (
+    _index: number,
+    message: TimelineItem,
+    options?: { readonly insideFold?: boolean },
+  ) => {
+    const { messageKey, cursorAssignment } = resolveTimelineRowCursors(message);
+    const launchWindow = launchWindowsByMessage.get(messageKey);
     const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
     const primaryWorkingCursor = cursorAssignment?.primaryWorkingCursor;
     const extraActiveCursors = cursorAssignment?.extraActiveCursors;
@@ -1751,8 +1778,18 @@ export const MessageTimeline = memo(function MessageTimeline({
           call.messageId === highlightMessageId
           || call.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId)),
       );
+      const groupAttachedCursors = collectBlockAttachedCursors(
+        primaryWorkingCursor,
+        extraActiveCursors,
+        parkedCursors,
+      );
       return (
-        <div key={message.id} {...rowTrackingProps} className={cn("flow-root", arrivalClass)}>
+        <div
+          key={message.id}
+          {...rowTrackingProps}
+          data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
+          className={cn("flow-root", arrivalClass)}
+        >
           <ConnectorCallsFoldRow
             message={message}
             calls={groupCalls}
@@ -1764,6 +1801,23 @@ export const MessageTimeline = memo(function MessageTimeline({
             onToggle={toggleAutoFoldGroup}
             renderItem={(child) => renderLeafTimelineRow(_index, { ...child, continuation: true }, { insideFold: true })}
           />
+          {groupAttachedCursors.length > 0 && (
+            <div
+              className={cn(
+                !compactLayout && !inPageMargin && !options?.insideFold && DOCUMENT_COLUMN_CLASS_NAME,
+                options?.insideFold
+                  ? (compactLayout ? "pl-3 pr-4" : "pl-3 pr-[var(--mobile-content-inset,1.75rem)] md:pr-[var(--app-doc-inset,1.25rem)]")
+                  : (compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"),
+                "pb-1",
+              )}
+            >
+              <BlockAttachedCursors
+                blockId={messageKey}
+                cursors={groupAttachedCursors}
+                onCursorClick={handleTimelineAttachedCursorClick}
+              />
+            </div>
+          )}
         </div>
       );
     }
@@ -2044,20 +2098,45 @@ export const MessageTimeline = memo(function MessageTimeline({
       0,
       ...fold.items.map((item) => (typeof item.sequence === "number" && Number.isFinite(item.sequence) ? item.sequence : 0)),
     );
+    const { messageKey, cursorAssignment: foldCursorAssignment } = resolveTimelineRowCursors(message);
+    const foldAttachedCursors = foldCursorAssignment
+      ? collectBlockAttachedCursors(
+          foldCursorAssignment.primaryWorkingCursor,
+          foldCursorAssignment.extraActiveCursors,
+          foldCursorAssignment.parkedCursors,
+        )
+      : [];
+    const foldCompact = compactLayout || inPageMargin;
     return (
       <div
         key={message.id}
         id={messageAnchorId(message)}
         {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
         ref={handleTimelineRowMount}
+        data-working-cursor-active={foldCursorAssignment?.hasWorkingCursor ? "true" : undefined}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={maxSeq > 0 ? maxSeq : undefined}
       >
         <PrLifecycleFoldRow
           entry={fold}
-          compactLayout={compactLayout || inPageMargin}
+          compactLayout={foldCompact}
           onToggle={toggleAutoFoldGroup}
         />
+        {foldAttachedCursors.length > 0 && (
+          <div
+            className={cn(
+              !foldCompact && DOCUMENT_COLUMN_CLASS_NAME,
+              foldCompact ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+              "pb-1",
+            )}
+          >
+            <BlockAttachedCursors
+              blockId={messageKey}
+              cursors={foldAttachedCursors}
+              onCursorClick={handleTimelineAttachedCursorClick}
+            />
+          </div>
+        )}
       </div>
     );
   };
@@ -3483,6 +3562,17 @@ const MessageRow = memo(function MessageRow({
   const subtleSupportOffer = canReportFailure && channel ? (
     <SupportHandoffOffer channelId={channel.id} subtle onHandleInSidePanel={handleThisCardInSidePanel} />
   ) : undefined;
+  const attachedCursors = useMemo(
+    () => (recalled ? [] : collectBlockAttachedCursors(workingCursor, extraActiveCursors, parkedCursors)),
+    [recalled, workingCursor, extraActiveCursors, parkedCursors],
+  );
+  const handleAttachedCursorClick = useCallback(
+    (cursor: BlockAttachedCursorItem, event: ReactMouseEvent<HTMLButtonElement>) => {
+      onCursorFlagClick?.(toCursorFlagActor(cursor), event);
+    },
+    [onCursorFlagClick],
+  );
+  const cursorBlockId = message.messageId ?? message.id;
   let baseCardBody: ReactNode = null;
   let supportOfferInCard = false;
   if (onboardingStage) {
@@ -3495,34 +3585,43 @@ const MessageRow = memo(function MessageRow({
   } else if (crossSpaceRead) {
     baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
   } else if (nornRequest && channel) {
-    const activeCardCursors: NornCardLiveCursor[] = [];
-    for (const cursor of [workingCursor, ...(extraActiveCursors ?? [])]) {
-      if (!cursor) continue;
-      activeCardCursors.push({
-        actorKind: cursor.actorKind,
-        actorId: cursor.actorId,
-        color: cursor.color,
-        label: cursor.label,
-        verbText: cursor.verbText,
-        live: true,
-        onClick: onCursorFlagClick
-          ? (event) => onCursorFlagClick({
-              actorKind: cursor.actorKind,
-              actorId: cursor.actorId,
-              label: cursor.label,
-              statusText: cursor.verbText,
-              face: cursor.face,
-              color: cursor.color,
-            }, event)
-          : undefined,
-      });
-    }
+    const activeCardCursors: NornCardLiveCursor[] = attachedCursors.map((cursor) => ({
+      actorKind: cursor.actorKind,
+      actorId: cursor.actorId,
+      color: cursor.color,
+      label: cursor.label,
+      verbText: cursor.verbText,
+      face: cursor.face,
+      liveInstanceId: cursor.liveInstanceId,
+      persistedWorkStartedAt: cursor.persistedWorkStartedAt,
+      live: cursor.showCaret,
+      onClick: onCursorFlagClick ? (event) => onCursorFlagClick(toCursorFlagActor(cursor), event) : undefined,
+    }));
     const nornNotice = message.commandNotices?.[0];
     baseCardBody = (
       <NornRequestCard request={nornRequest} channelId={channel.id} token={token} userId={viewerUserId}
         render={(text) => <RichMessageContent body={text} components={markdownComponents} />}
         onHandleInSidePanel={handleThisCardInSidePanel}
-        {...(activeCardCursors.length ? { liveCursors: activeCardCursors } : {})}
+        {...(activeCardCursors.length ? {
+          liveCursors: activeCardCursors,
+          renderAttachedCursors: (remaining) => (
+            <BlockAttachedCursors
+              blockId={cursorBlockId}
+              cursors={remaining.map((cursor) => ({
+                actorKind: cursor.actorKind,
+                actorId: cursor.actorId,
+                color: cursor.color,
+                label: cursor.label,
+                verbText: cursor.verbText,
+                showCaret: cursor.live,
+                face: cursor.face,
+                liveInstanceId: cursor.liveInstanceId,
+                persistedWorkStartedAt: cursor.persistedWorkStartedAt,
+              }))}
+              onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+            />
+          ),
+        } : {})}
         {...(nornNotice?.body ? { outcome: nornNotice.body } : {})}
         {...(nornNotice?.nornResolution ? { resolution: nornNotice.nornResolution } : {})}
         {...(onJumpToMessage ? { onJumpToMessage: (targetId: string) => onJumpToMessage(targetId) } : {})} />
@@ -3770,18 +3869,7 @@ const MessageRow = memo(function MessageRow({
       persistedWorkStartedAt: cursor.persistedWorkStartedAt,
       live: true,
       onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) =>
-            onCursorFlagClick(
-              {
-                actorKind: cursor.actorKind,
-                actorId: cursor.actorId,
-                label: cursor.label,
-                statusText: cursor.verbText,
-                face: cursor.face,
-                color: cursor.color,
-              },
-              event,
-            )
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
         : undefined,
     });
     const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
@@ -3795,18 +3883,7 @@ const MessageRow = memo(function MessageRow({
       live: false,
       parked: true,
       onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) =>
-            onCursorFlagClick(
-              {
-                actorKind: cursor.actorKind,
-                actorId: cursor.actorId,
-                label: cursor.label,
-                ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
-                face: cursor.face,
-                color: cursor.color,
-              },
-              event,
-            )
+        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
         : undefined,
     });
     const restingAgentWorkingCursor =
@@ -3955,10 +4032,19 @@ const MessageRow = memo(function MessageRow({
   if (message.isEvent) {
     const Icon = message.eventType ? EVENT_ICONS[message.eventType] || Hash : Hash;
     return (
-      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}>
-        <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
-        <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
-        <MessageTimestamp value={message.sentAt} />
+      <div className={cn("app-message-row group py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}>
+        <div className="flex items-center gap-2">
+          <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
+          <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
+          <MessageTimestamp value={message.sentAt} />
+        </div>
+        {attachedCursors.length > 0 && (
+          <BlockAttachedCursors
+            blockId={cursorBlockId}
+            cursors={attachedCursors}
+            onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+          />
+        )}
       </div>
     );
   }
@@ -4180,6 +4266,13 @@ const MessageRow = memo(function MessageRow({
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
             />
+            {attachedCursors.some((cursor) => cursor.actorKind === "agent") && (
+              <BlockAttachedCursors
+                blockId={cursorBlockId}
+                cursors={attachedCursors.filter((cursor) => cursor.actorKind === "agent")}
+                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+              />
+            )}
           </div>
         ) : (
           <div
@@ -4192,6 +4285,13 @@ const MessageRow = memo(function MessageRow({
             )}
           >
             {presentedBody}
+            {!recalled && hasCardBody && !(nornRequest && channel) && attachedCursors.length > 0 && (
+              <BlockAttachedCursors
+                blockId={cursorBlockId}
+                cursors={attachedCursors}
+                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+              />
+            )}
             {!recalled && !editing && !isOutboundPending && goalCommand && (
               <GoalCommandReceiptBar
                 statement={goalCommand}
