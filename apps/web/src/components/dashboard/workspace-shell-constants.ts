@@ -31,15 +31,11 @@ export const RELAY_PUSH_PONG_TIMEOUT_MS = 10_000;
 
 export const HUMAN_FOCUS_STABILITY_MS = 50;
 
-// The live socket is the primary first-page source: the focus request
-// (debounced by HUMAN_FOCUS_STABILITY_MS) makes the Hub push the same page an
-// HTTP bridge fetch would pull, so the bridge waits for that push before
-// issuing a duplicate request. An empty window keeps a short grace so the
-// skeleton never depends on a stalled socket; a painted window can wait the
-// full push round-trip invisibly.
-export const HUMAN_SOCKET_HISTORY_GRACE_MS = 250;
 /** How long a mouse rests on a Channel row before its history is read ahead. */
 export const CHANNEL_ROW_INTENT_DWELL_MS = 35;
+// When a painted window is already on screen, wait briefly for the live socket
+// push before issuing a duplicate HTTP read (empty windows dispatch HTTP
+// immediately per decide_channel_switch_read in core-mbt).
 export const HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS = 900;
 export const PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS = 800;
 
