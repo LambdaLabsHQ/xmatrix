@@ -139,7 +139,7 @@ test("buildCollaboratorAttributeUpdateDeclaration updates only the target instan
       ]),
     },
   };
-  const machines = [{ id: "machine:m1", name: "srv2006562" }];
+  const machines = [{ id: "machine:m1", name: "work-box" }];
 
   assert.equal(
     buildCollaboratorAttributeUpdateDeclaration({
@@ -150,8 +150,8 @@ test("buildCollaboratorAttributeUpdateDeclaration updates only the target instan
       machines,
     }),
     [
-      "@antigravity:6  machine:srv2006562  model:gemini-3-pro  effort:xhigh",
-      "@antigravity:8  machine:srv2006562  model:claude-opus-4-6  effort:medium",
+      "@antigravity:6  machine:work-box  model:gemini-3-pro  effort:xhigh",
+      "@antigravity:8  machine:work-box  model:claude-opus-4-6  effort:medium",
     ].join("\n"),
   );
 
@@ -164,8 +164,8 @@ test("buildCollaboratorAttributeUpdateDeclaration updates only the target instan
       machines,
     }),
     [
-      "@antigravity:6  machine:srv2006562  model:claude-opus-4-6  effort:high",
-      "@antigravity:8  machine:srv2006562  model:claude-opus-4-6  effort:medium",
+      "@antigravity:6  machine:work-box  model:claude-opus-4-6  effort:high",
+      "@antigravity:8  machine:work-box  model:claude-opus-4-6  effort:medium",
     ].join("\n"),
   );
 
