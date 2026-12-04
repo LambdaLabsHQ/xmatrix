@@ -1,11 +1,14 @@
 import {
   collaboratorFactsFromPresence,
   diffCollaboratorDeclarations,
+  diffInlineCollaboratorBlocks,
+  extractCollaboratorDeclarationBlocks,
   parseCollaboratorDeclaration,
   type AutoLaunchTags,
   type ChannelMemberPresence,
   type CollaboratorFact,
   type CollaboratorMachineInfo,
+  type CollaboratorReconcileAction,
   type CollaboratorReconcileActionResult,
   type CollaboratorReconcileResponse,
 } from "@xmatrix/protocol";
@@ -48,6 +51,96 @@ export interface ChannelCollaboratorReconcilePort {
 export interface ReconcileChannelCollaboratorsResult {
   readonly status: 200 | 400 | 403;
   readonly body: CollaboratorReconcileResponse & { readonly error?: string; readonly code?: string };
+}
+
+async function executeCollaboratorActions(
+  actions: readonly CollaboratorReconcileAction[],
+  port: ChannelCollaboratorReconcilePort,
+): Promise<CollaboratorReconcileActionResult[]> {
+  const applied: CollaboratorReconcileActionResult[] = [];
+  let spawnIndex = 0;
+
+  for (const action of actions) {
+    switch (action.kind) {
+      case "stop":
+        applied.push(await port.stop({
+          target: action.target,
+          ordinal: action.ordinal,
+          ...(action.instanceId ? { instanceId: action.instanceId } : {}),
+        }));
+        break;
+      case "handoff":
+        applied.push(await port.handoff({
+          target: action.target,
+          ordinal: action.ordinal,
+          to: action.to,
+        }));
+        break;
+      case "reconfigure": {
+        if (action.model) {
+          applied.push(await port.switchControl({
+            target: action.target,
+            kind: "model",
+            value: action.model,
+          }));
+        }
+        if (action.effort) {
+          applied.push(await port.switchControl({
+            target: action.target,
+            kind: "effort",
+            value: action.effort,
+          }));
+        }
+        if (action.goal !== undefined) {
+          applied.push(await port.setGoal({
+            target: action.target,
+            goal: action.goal,
+          }));
+        }
+        break;
+      }
+      case "spawn":
+        applied.push(await port.spawn(action.spec, spawnIndex));
+        spawnIndex += 1;
+        break;
+    }
+  }
+
+  return applied;
+}
+
+/**
+ * Option B reconciler for inline ` ```collaborators ` / ` ```norn facts Collaborators `
+ * blocks authored or edited anywhere in a Channel document. Short-circuits with
+ * zero Authority reads whenever collaborator blocks are absent or unchanged.
+ */
+export async function reconcileInlineCollaboratorBlockDelta(input: {
+  previousBody: string;
+  body: string;
+  port: ChannelCollaboratorReconcilePort;
+}): Promise<CollaboratorReconcileResponse> {
+  const prevJoined = extractCollaboratorDeclarationBlocks(input.previousBody).join("\n").trim();
+  const nextJoined = extractCollaboratorDeclarationBlocks(input.body).join("\n").trim();
+  if (prevJoined === nextJoined) {
+    return { ok: true, applied: [] };
+  }
+  const current = await input.port.readCurrentFacts();
+  if (!current.canWrite) {
+    return { ok: false, applied: [] };
+  }
+  const diff = diffInlineCollaboratorBlocks(input.previousBody, input.body, current.facts);
+  if (diff.errors.length > 0 || diff.actions.length === 0) {
+    return {
+      ok: diff.errors.length === 0,
+      applied: [],
+      ...(diff.errors.length > 0 ? { errors: diff.errors } : {}),
+    };
+  }
+  const applied = await executeCollaboratorActions(diff.actions, input.port);
+  return {
+    ok: applied.every((item) => item.status !== "error"),
+    applied,
+  };
 }
 
 /**
@@ -119,54 +212,7 @@ export async function reconcileChannelCollaborators(input: {
     };
   }
 
-  const applied: CollaboratorReconcileActionResult[] = [];
-  let spawnIndex = 0;
-
-  for (const action of diff.actions) {
-    switch (action.kind) {
-      case "stop":
-        applied.push(await input.port.stop({
-          target: action.target,
-          ordinal: action.ordinal,
-          ...(action.instanceId ? { instanceId: action.instanceId } : {}),
-        }));
-        break;
-      case "handoff":
-        applied.push(await input.port.handoff({
-          target: action.target,
-          ordinal: action.ordinal,
-          to: action.to,
-        }));
-        break;
-      case "reconfigure": {
-        if (action.model) {
-          applied.push(await input.port.switchControl({
-            target: action.target,
-            kind: "model",
-            value: action.model,
-          }));
-        }
-        if (action.effort) {
-          applied.push(await input.port.switchControl({
-            target: action.target,
-            kind: "effort",
-            value: action.effort,
-          }));
-        }
-        if (action.goal !== undefined) {
-          applied.push(await input.port.setGoal({
-            target: action.target,
-            goal: action.goal,
-          }));
-        }
-        break;
-      }
-      case "spawn":
-        applied.push(await input.port.spawn(action.spec, spawnIndex));
-        spawnIndex += 1;
-        break;
-    }
-  }
+  const applied = await executeCollaboratorActions(diff.actions, input.port);
 
   return {
     status: 200,

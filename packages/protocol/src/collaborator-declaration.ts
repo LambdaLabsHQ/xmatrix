@@ -371,6 +371,173 @@ function sameExact(a?: string, b?: string): boolean {
   return (a?.trim() ?? "") === (b?.trim() ?? "");
 }
 
+const COLLABORATOR_FENCE_INFO_RE = /^(?:collaborators|norn(?:\s+1)?\s+facts\s+collaborators)$/iu;
+
+/**
+ * Extracts all inline Collaborator Declaration fenced blocks (` ```collaborators `
+ * or ` ```norn [1] facts Collaborators `) from a Markdown document body.
+ */
+export function extractCollaboratorDeclarationBlocks(markdown: string): string[] {
+  if (!markdown || (!markdown.includes("```") && !markdown.includes("~~~"))) return [];
+  const lines = markdown.split(/\r?\n/u);
+  const blocks: string[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  let activeLines: string[] | null = null;
+
+  for (const line of lines) {
+    if (fenceChar === null) {
+      const open = /^\s{0,3}(`{3,}|~{3,})\s*(.*?)\s*$/u.exec(line);
+      if (!open) continue;
+      const marker = open[1]!;
+      const info = open[2]!;
+      if (marker[0] === "`" && info.includes("`")) continue;
+      fenceChar = marker[0] as "`" | "~";
+      fenceLen = marker.length;
+      activeLines = COLLABORATOR_FENCE_INFO_RE.test(info) ? [] : null;
+      continue;
+    }
+
+    const closePattern = fenceChar === "`"
+      ? new RegExp(`^\\s{0,3}\`{${fenceLen},}\\s*$`, "u")
+      : new RegExp(`^\\s{0,3}~{${fenceLen},}\\s*$`, "u");
+    if (closePattern.test(line)) {
+      if (activeLines !== null) {
+        blocks.push(activeLines.join("\n"));
+      }
+      fenceChar = null;
+      fenceLen = 0;
+      activeLines = null;
+      continue;
+    }
+
+    if (activeLines !== null) {
+      activeLines.push(line);
+    }
+  }
+
+  return blocks;
+}
+
+function diffSingleSlot(
+  prevFact: CollaboratorFact,
+  nextFact: CollaboratorFact,
+): CollaboratorReconcileAction | null {
+  const ordinal = nextFact.ordinal!;
+  const target = `${prevFact.agent}:${ordinal}`;
+  const agentChanged = !sameCaseInsensitive(prevFact.agent, nextFact.agent);
+  const machineChanged = Boolean(nextFact.machine) && !sameCaseInsensitive(prevFact.machine, nextFact.machine);
+  const repoChanged = Boolean(nextFact.repo) && !sameExact(prevFact.repo, nextFact.repo);
+  const pwdChanged = Boolean(nextFact.pwd) && !sameExact(prevFact.pwd, nextFact.pwd);
+
+  if (agentChanged || machineChanged || repoChanged || pwdChanged) {
+    return {
+      kind: "handoff",
+      target,
+      ordinal,
+      ...(prevFact.instanceId ? { instanceId: prevFact.instanceId } : {}),
+      to: nextFact,
+    };
+  }
+
+  const modelChanged = Boolean(nextFact.model) && !sameCaseInsensitive(prevFact.model, nextFact.model);
+  const effortChanged = Boolean(nextFact.effort) && !sameCaseInsensitive(prevFact.effort, nextFact.effort);
+  const goalChanged = !sameExact(prevFact.goal, nextFact.goal);
+
+  if (modelChanged || effortChanged || goalChanged) {
+    return {
+      kind: "reconfigure",
+      target,
+      ordinal,
+      ...(prevFact.instanceId ? { instanceId: prevFact.instanceId } : {}),
+      ...(modelChanged ? { model: nextFact.model } : {}),
+      ...(effortChanged ? { effort: nextFact.effort } : {}),
+      ...(goalChanged ? { goal: nextFact.goal ? nextFact.goal : null } : {}),
+    };
+  }
+
+  return null;
+}
+
+function indexFactsByOrdinal(facts: readonly CollaboratorFact[]): Map<number, CollaboratorFact> {
+  const byOrdinal = new Map<number, CollaboratorFact>();
+  for (const fact of facts) {
+    if (fact.ordinal !== undefined) {
+      byOrdinal.set(fact.ordinal, fact);
+    }
+  }
+  return byOrdinal;
+}
+
+function spawnSignature(fact: CollaboratorFact): string {
+  return formatCollaboratorDeclaration([{ ...fact, ordinal: undefined }]).toLowerCase();
+}
+
+function reconcileScopedFacts(input: {
+  baselineByOrdinal: ReadonlyMap<number, CollaboratorFact>;
+  removableOrdinals: Iterable<number>;
+  nextFacts: readonly CollaboratorFact[];
+  prevSpawnCounts?: Map<string, number>;
+}): CollaboratorDeclarationDiffResult {
+  const errors: CollaboratorDeclarationParseError[] = [];
+  const nextOrdinals = new Set<number>();
+  const stops: CollaboratorReconcileAction[] = [];
+  const handoffs: CollaboratorReconcileAction[] = [];
+  const reconfigures: CollaboratorReconcileAction[] = [];
+  const spawns: CollaboratorReconcileAction[] = [];
+
+  for (const nextFact of input.nextFacts) {
+    if (nextFact.ordinal === undefined) {
+      if (input.prevSpawnCounts) {
+        const sig = spawnSignature(nextFact);
+        const alreadyDeclared = input.prevSpawnCounts.get(sig) ?? 0;
+        if (alreadyDeclared > 0) {
+          input.prevSpawnCounts.set(sig, alreadyDeclared - 1);
+          continue;
+        }
+      }
+      spawns.push({ kind: "spawn", spec: nextFact });
+      continue;
+    }
+
+    const baseFact = input.baselineByOrdinal.get(nextFact.ordinal);
+    if (!baseFact) {
+      errors.push({
+        line: nextFact.sourceLine ?? 0,
+        text: formatCollaboratorDeclaration([nextFact]),
+        message: `Unknown instance slot @${nextFact.agent}:${nextFact.ordinal}; omit :${nextFact.ordinal} to spawn a new collaborator`,
+      });
+      continue;
+    }
+
+    nextOrdinals.add(nextFact.ordinal);
+    const delta = diffSingleSlot(baseFact, nextFact);
+    if (delta?.kind === "handoff") handoffs.push(delta);
+    else if (delta?.kind === "reconfigure") reconfigures.push(delta);
+  }
+
+  for (const ordinal of input.removableOrdinals) {
+    if (nextOrdinals.has(ordinal)) continue;
+    const baseFact = input.baselineByOrdinal.get(ordinal);
+    if (!baseFact) continue;
+    stops.push({
+      kind: "stop",
+      target: `${baseFact.agent}:${ordinal}`,
+      ordinal,
+      ...(baseFact.instanceId ? { instanceId: baseFact.instanceId } : {}),
+    });
+  }
+
+  if (errors.length > 0) {
+    return { actions: [], errors };
+  }
+
+  return {
+    actions: [...stops, ...handoffs, ...reconfigures, ...spawns],
+    errors: [],
+  };
+}
+
 /**
  * Pure functional diff `diff(prevFacts, nextFacts) -> CollaboratorReconcileAction[]`.
  *
@@ -385,89 +552,59 @@ export function diffCollaboratorDeclarations(
   prev: readonly CollaboratorFact[],
   next: readonly CollaboratorFact[],
 ): CollaboratorDeclarationDiffResult {
-  const prevByOrdinal = new Map<number, CollaboratorFact>();
-  for (const fact of prev) {
-    if (fact.ordinal !== undefined) {
-      prevByOrdinal.set(fact.ordinal, fact);
+  const prevByOrdinal = indexFactsByOrdinal(prev);
+  return reconcileScopedFacts({
+    baselineByOrdinal: prevByOrdinal,
+    removableOrdinals: prevByOrdinal.keys(),
+    nextFacts: next,
+  });
+}
+
+/**
+ * Option B pure functional scoped diff for inline ` ```collaborators ` blocks
+ * anywhere inside a document block.
+ *
+ * - Editing prose outside collaborator fences is always a zero-side-effect no-op.
+ * - Deleting a slot (or whole fence) stops ONLY slots declared in `previousMarkdown`
+ *   that are still live — never touches instances declared in other document blocks.
+ * - Adding a line without `:N` spawns once (deduplicated against `previousMarkdown`
+ *   so editing another line in the same block never double-spawns).
+ * - Syntax errors or unknown `:N` fail closed with zero actions.
+ */
+export function diffInlineCollaboratorBlocks(
+  previousMarkdown: string,
+  nextMarkdown: string,
+  liveFacts: readonly CollaboratorFact[],
+): CollaboratorDeclarationDiffResult {
+  const prevJoined = extractCollaboratorDeclarationBlocks(previousMarkdown).join("\n").trim();
+  const nextJoined = extractCollaboratorDeclarationBlocks(nextMarkdown).join("\n").trim();
+  if (prevJoined === nextJoined) {
+    return { actions: [], errors: [] };
+  }
+
+  const nextParsed = parseCollaboratorDeclaration(nextJoined);
+  if (nextParsed.errors.length > 0) {
+    return { actions: [], errors: nextParsed.errors };
+  }
+
+  const prevParsed = parseCollaboratorDeclaration(prevJoined);
+  const prevSpawnCounts = new Map<string, number>();
+  const prevOrdinals = new Set<number>();
+  for (const prevFact of prevParsed.facts) {
+    if (prevFact.ordinal !== undefined) {
+      prevOrdinals.add(prevFact.ordinal);
+    } else {
+      const sig = spawnSignature(prevFact);
+      prevSpawnCounts.set(sig, (prevSpawnCounts.get(sig) ?? 0) + 1);
     }
   }
 
-  const errors: CollaboratorDeclarationParseError[] = [];
-  const nextOrdinals = new Set<number>();
-  const stops: CollaboratorReconcileAction[] = [];
-  const handoffs: CollaboratorReconcileAction[] = [];
-  const reconfigures: CollaboratorReconcileAction[] = [];
-  const spawns: CollaboratorReconcileAction[] = [];
-
-  for (const nextFact of next) {
-    if (nextFact.ordinal === undefined) {
-      spawns.push({ kind: "spawn", spec: nextFact });
-      continue;
-    }
-    const prevFact = prevByOrdinal.get(nextFact.ordinal);
-    if (!prevFact) {
-      errors.push({
-        line: nextFact.sourceLine ?? 0,
-        text: formatCollaboratorDeclaration([nextFact]),
-        message: `Unknown instance slot @${nextFact.agent}:${nextFact.ordinal}; omit :${nextFact.ordinal} to spawn a new collaborator`,
-      });
-      continue;
-    }
-    nextOrdinals.add(nextFact.ordinal);
-    const target = `${prevFact.agent}:${nextFact.ordinal}`;
-
-    const agentChanged = !sameCaseInsensitive(prevFact.agent, nextFact.agent);
-    const machineChanged = Boolean(nextFact.machine) && !sameCaseInsensitive(prevFact.machine, nextFact.machine);
-    const repoChanged = Boolean(nextFact.repo) && !sameExact(prevFact.repo, nextFact.repo);
-    const pwdChanged = Boolean(nextFact.pwd) && !sameExact(prevFact.pwd, nextFact.pwd);
-
-    if (agentChanged || machineChanged || repoChanged || pwdChanged) {
-      handoffs.push({
-        kind: "handoff",
-        target,
-        ordinal: nextFact.ordinal,
-        ...(prevFact.instanceId ? { instanceId: prevFact.instanceId } : {}),
-        to: nextFact,
-      });
-      continue;
-    }
-
-    const modelChanged = Boolean(nextFact.model) && !sameCaseInsensitive(prevFact.model, nextFact.model);
-    const effortChanged = Boolean(nextFact.effort) && !sameCaseInsensitive(prevFact.effort, nextFact.effort);
-    const goalChanged = !sameExact(prevFact.goal, nextFact.goal);
-
-    if (modelChanged || effortChanged || goalChanged) {
-      reconfigures.push({
-        kind: "reconfigure",
-        target,
-        ordinal: nextFact.ordinal,
-        ...(prevFact.instanceId ? { instanceId: prevFact.instanceId } : {}),
-        ...(modelChanged ? { model: nextFact.model } : {}),
-        ...(effortChanged ? { effort: nextFact.effort } : {}),
-        ...(goalChanged ? { goal: nextFact.goal ? nextFact.goal : null } : {}),
-      });
-    }
-  }
-
-  for (const [ordinal, prevFact] of prevByOrdinal) {
-    if (!nextOrdinals.has(ordinal)) {
-      stops.push({
-        kind: "stop",
-        target: `${prevFact.agent}:${ordinal}`,
-        ordinal,
-        ...(prevFact.instanceId ? { instanceId: prevFact.instanceId } : {}),
-      });
-    }
-  }
-
-  if (errors.length > 0) {
-    return { actions: [], errors };
-  }
-
-  return {
-    actions: [...stops, ...handoffs, ...reconfigures, ...spawns],
-    errors: [],
-  };
+  return reconcileScopedFacts({
+    baselineByOrdinal: indexFactsByOrdinal(liveFacts),
+    removableOrdinals: prevOrdinals,
+    nextFacts: nextParsed.facts,
+    prevSpawnCounts,
+  });
 }
 
 export interface CollaboratorMachineInfo {
