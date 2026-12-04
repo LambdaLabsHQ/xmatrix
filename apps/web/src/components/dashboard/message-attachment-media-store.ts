@@ -225,6 +225,119 @@ export function commitMessageAttachmentMedia(
   return true;
 }
 
+function seededMediaIdentity(attachment: ChannelAttachment): string | undefined {
+  if (
+    typeof attachment.contentHash !== "string" ||
+    !/^[0-9a-f]{64}$/u.test(attachment.contentHash) ||
+    (attachment.objectKey !== undefined && attachment.objectKey !== `objects/${attachment.contentHash}`)
+  ) {
+    return undefined;
+  }
+  const version = Number.isSafeInteger(attachment.version) && (attachment.version ?? 0) >= 1
+    ? attachment.version!
+    : 1;
+  if (!Number.isSafeInteger(attachment.size) || attachment.size < 1) return undefined;
+  return JSON.stringify([attachment.id, version, attachment.contentHash, attachment.size]);
+}
+
+/**
+ * Seeds a channel's media store from an already-local uploaded attachment so
+ * new-channel creation, promotion, and in-place block edits paint immediately
+ * with zero R2 re-download, zero skeleton, and zero media disappearance.
+ * Creates a store-owned blob URL from `localMediaBlob` when available so editor
+ * cleanup can never revoke a live timeline/edit preview URL.
+ */
+export function seedMessageAttachmentMedia(
+  store: MessageAttachmentMediaStore,
+  localAttachment: ChannelAttachment,
+  serverAttachment?: ChannelAttachment,
+): boolean {
+  if (!store.active || store.released) return false;
+  const target = serverAttachment ?? localAttachment;
+  const identity = seededMediaIdentity(target);
+  if (!identity) return false;
+  if (store.resolved.has(identity)) {
+    const existing = store.resolved.get(identity);
+    const src = existing?.url ?? "";
+    const width = target.width ?? localAttachment.width;
+    const height = target.height ?? localAttachment.height;
+    if (src && width && height) {
+      noteMessageAttachmentVideoDimensions(store, src, { width, height });
+    }
+    return true;
+  }
+  const localBlob = (localAttachment as ChannelAttachment & { localMediaBlob?: Blob }).localMediaBlob;
+  let objectUrl: string | null = null;
+  let ownedByStore = false;
+  if (localBlob instanceof Blob && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    objectUrl = URL.createObjectURL(localBlob);
+    ownedByStore = true;
+  } else if (typeof localAttachment.url === "string" && localAttachment.url) {
+    objectUrl = localAttachment.url;
+  }
+  if (!objectUrl) return false;
+  const version = Number.isSafeInteger(target.version) && (target.version ?? 0) >= 1 ? target.version! : 1;
+  const width = target.width ?? localAttachment.width;
+  const height = target.height ?? localAttachment.height;
+  const durationMs = target.durationMs ?? localAttachment.durationMs;
+  const merged = {
+    ...localAttachment,
+    ...target,
+    version,
+    url: objectUrl,
+    ...(localBlob instanceof Blob ? { localMediaBlob: localBlob } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  } as ChannelAttachment;
+  const bytes = localBlob instanceof Blob ? localBlob.size : (target.size || localAttachment.size || 0);
+  if (ownedByStore) {
+    if (!commitMessageAttachmentMedia(store, identity, merged, objectUrl, bytes)) return false;
+  } else {
+    store.resolved.set(identity, merged);
+    store.bytes += bytes;
+    if (merged.kind === "image" && typeof Image === "function") {
+      const image = new Image();
+      image.src = objectUrl;
+      store.images.push(image);
+    }
+  }
+  store.failures.delete(identity);
+  if (width && height) {
+    noteMessageAttachmentVideoDimensions(store, objectUrl, { width, height });
+  }
+  return true;
+}
+
+/**
+ * Seeds a channel's media store for every attachment carried by a just-sent or
+ * just-edited message, optionally matching server-returned attachment records
+ * against local uploaded blobs by `id` or `contentHash`.
+ */
+export function seedChannelAttachmentMedia(
+  scope: MessageAttachmentMediaScope,
+  localAttachments: readonly ChannelAttachment[],
+  serverAttachments?: readonly ChannelAttachment[],
+): void {
+  if (!scope.channelId || localAttachments.length === 0) return;
+  const store = messageAttachmentMediaStoreFor(scope);
+  activateMessageAttachmentMediaStore(store);
+  if (serverAttachments && serverAttachments.length > 0) {
+    for (const serverAtt of serverAttachments) {
+      const localMatch = localAttachments.find((item) =>
+        item.id === serverAtt.id
+        || (Boolean(serverAtt.contentHash) && item.contentHash === serverAtt.contentHash),
+      );
+      if (localMatch) {
+        seedMessageAttachmentMedia(store, localMatch, serverAtt);
+      }
+    }
+  }
+  for (const localAtt of localAttachments) {
+    seedMessageAttachmentMedia(store, localAtt);
+  }
+}
+
 /**
  * Record a load's progress. Views redraw once per visible step — a whole
  * percent, or each MiB while the size is unknown — not on every network chunk.

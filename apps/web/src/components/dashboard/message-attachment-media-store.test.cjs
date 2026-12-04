@@ -188,3 +188,44 @@ test("progress redraws views once per visible step and stops after release", asy
   assert.equal(store.progress.size, 0);
   assert.equal(redraws, 3);
 });
+
+test("seedChannelAttachmentMedia pre-seeds local blob & video dimensions under server Relay v2 identity with zero network reload", async () => {
+  const {
+    messageAttachmentMediaStoreFor,
+    releaseMessageAttachmentMediaStores,
+    seedChannelAttachmentMedia,
+  } = await loadStore();
+  const hash = "a".repeat(64);
+  const localAttachment = {
+    id: "att-1",
+    kind: "video",
+    name: "clip.mp4",
+    mimeType: "video/mp4",
+    size: 2048,
+    url: "blob:local-clip",
+    objectKey: `objects/${hash}`,
+    contentHash: hash,
+    width: 1080,
+    height: 1920,
+  };
+  const serverAttachment = {
+    id: "att-1",
+    kind: "video",
+    name: "clip.mp4",
+    mimeType: "video/mp4",
+    size: 2048,
+    version: 1,
+    objectKey: `objects/${hash}`,
+    contentHash: hash,
+  };
+  seedChannelAttachmentMedia(SCOPE, [localAttachment], [serverAttachment]);
+  const store = messageAttachmentMediaStoreFor(SCOPE);
+  const identity = JSON.stringify(["att-1", 1, hash, 2048]);
+  const resolved = store.resolved.get(identity);
+  assert.ok(resolved, "server identity resolves synchronously from seeded local media");
+  assert.equal(resolved.url, "blob:local-clip");
+  assert.equal(resolved.width, 1080);
+  assert.equal(resolved.height, 1920);
+  assert.deepEqual(store.videoDimensions.get("blob:local-clip"), { width: 1080, height: 1920 });
+  releaseMessageAttachmentMediaStores();
+});

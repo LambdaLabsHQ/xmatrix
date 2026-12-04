@@ -184,6 +184,7 @@ export function ComposerLaunchBar({
   overrides,
   options,
   panelPlacement = "above",
+  className,
   onUpdateOverrides,
   onRestoreFocus,
 }: {
@@ -193,6 +194,7 @@ export function ComposerLaunchBar({
   overrides: ComposerLaunchOverrides;
   options: ComposerLaunchOptions;
   panelPlacement?: "above" | "below";
+  className?: string;
   onUpdateOverrides: (patch: Partial<ComposerLaunchOverrides>) => void;
   onRestoreFocus?: () => void;
 }) {
@@ -271,7 +273,7 @@ export function ComposerLaunchBar({
 
   return (
     <div
-      className={BAR_CLASS}
+      className={cn(BAR_CLASS, className)}
       data-testid="composer-launch-bar"
       data-state={stateAttr}
       data-working={loading || undefined}

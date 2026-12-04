@@ -682,3 +682,87 @@ export function createChannelCollaboratorReconcilePort(input: {
     },
   };
 }
+
+export interface ResolvedBirthplaceLaunchConditions {
+  readonly selectionIndex: number;
+  readonly agent: string;
+  readonly machine?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly repo?: string;
+  readonly pwd?: string;
+}
+
+/**
+ * Pure projection: materializes Jev-inferred launch parameters onto each bare
+ * summon expression in `body`, preserving every author-written condition and
+ * returning `null` when nothing needs to be backfilled.
+ */
+export function applyResolvedLaunchConditionsToBody(
+  body: string,
+  entries: readonly ResolvedBirthplaceLaunchConditions[],
+): string | null {
+  if (!body || entries.length === 0) return null;
+  let current = body;
+  let changed = false;
+  for (const entry of entries) {
+    if (!entry.machine && !entry.model && !entry.effort && !entry.repo && !entry.pwd) continue;
+    const rewritten = rewriteBirthplaceSummonExpression(current, {
+      selectionIndex: entry.selectionIndex,
+      agentName: entry.agent,
+      mode: {
+        kind: "update",
+        agent: entry.agent,
+        ...(entry.machine ? { machine: entry.machine } : {}),
+        ...(entry.model ? { model: entry.model } : {}),
+        ...(entry.effort ? { effort: entry.effort } : {}),
+        ...(entry.repo ? { repo: entry.repo } : {}),
+        ...(entry.pwd ? { pwd: entry.pwd } : {}),
+      },
+    });
+    if (rewritten && rewritten !== current) {
+      current = rewritten;
+      changed = true;
+    }
+  }
+  return changed ? current : null;
+}
+
+/**
+ * Backfills Hub-inferred launch parameters (`machine:`, `model:`, `effort:`,
+ * `repo:`/`pwd:`) into the birthplace message body after launch dispatch, so
+ * summons written without explicit parameters (e.g. bare `@antigravity`) always
+ * materialize their resolved parameters as live document text across Web/Yjs,
+ * Mobile, and CLI. Uses `notifyAgents: false` + `skipLaunchDispatch: true` so
+ * it never triggers a duplicate Run or re-wakes Agents.
+ */
+export async function backfillBirthplaceLaunchConditions(input: {
+  readonly env: Env;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly actorUserId: string;
+  readonly commandId: string;
+  readonly entries: readonly ResolvedBirthplaceLaunchConditions[];
+}): Promise<boolean> {
+  if (input.entries.length === 0) return false;
+  const principal = { kind: "user" as const, id: input.actorUserId };
+  const block = await postgresReadCollaborativeChannelBlock(input.env, {
+    channelId: input.channelId,
+    blockId: input.messageId,
+    principal,
+  }).catch(() => null);
+  if (!block) return false;
+  const nextBody = applyResolvedLaunchConditionsToBody(block.body, input.entries);
+  if (!nextBody) return false;
+  await channelMessageCommand(input.env, input.channelId, "edit-message", {
+    commandId: `launch-params-backfill:${input.commandId}`.slice(0, 200),
+    messageId: input.messageId,
+    channelId: input.channelId,
+    body: nextBody,
+    baseBody: block.body,
+    notifyAgents: false,
+    skipLaunchDispatch: true,
+    principal,
+  });
+  return true;
+}

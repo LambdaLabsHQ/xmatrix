@@ -152,6 +152,8 @@ pub fn live_insert_commit_start(Bool) -> LiveInsertCommitPlan
 
 pub fn live_insert_new_conversation_cancel_action(Bool) -> Int32
 
+pub fn live_insert_promotion_wait_ms(Bool, Int32, Int32) -> Int32
+
 pub fn live_insert_rendered_copies(Int32, Bool) -> Int32
 
 pub fn live_insert_scope_edit_action(Bool, Bool) -> Int32
@@ -161,6 +163,18 @@ pub fn live_insert_shows_editor(Int32) -> Bool
 pub fn live_insert_suppresses_timeline_row(Int32) -> Bool
 
 pub fn live_insert_window_keydown_eligible(Bool, Bool, Bool) -> Bool
+
+pub fn live_media_can_revoke_local_url(Bool, Bool) -> Bool
+
+pub fn live_media_commit_start_phase(Bool) -> Int32
+
+pub fn live_media_editor_owns(Int32, Bool) -> Bool
+
+pub fn live_media_rendered_copies(Int32, Bool, Bool) -> Int32
+
+pub fn live_media_should_clear_editor_buffer(Bool, Bool) -> Bool
+
+pub fn live_media_timeline_owns(Int32, Bool, Bool) -> Bool
 
 pub fn live_stream_frame_action(Bool, Bool, Bool, Bool) -> Int32
 

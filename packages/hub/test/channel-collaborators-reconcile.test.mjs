@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  applyResolvedLaunchConditionsToBody,
   reconcileBirthplaceSummonEditDelta,
   reconcileChannelCollaborators,
   reconcileInlineCollaboratorBlockDelta,
@@ -242,4 +243,43 @@ test("reconcileBirthplaceSummonEditDelta reconciles Doc -> Runtime edits on birt
   assert.deepEqual(calls, [
     { op: "switchControl", target: "antigravity:6", kind: "effort", value: "xhigh" },
   ]);
+});
+
+test("applyResolvedLaunchConditionsToBody materializes inferred launch parameters onto bare summons in place", () => {
+  // Bare @antigravity after Chinese prose gets inferred machine/model/effort/repo written into body.
+  const bare = "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity";
+  assert.equal(
+    applyResolvedLaunchConditionsToBody(bare, [
+      {
+        selectionIndex: 0,
+        agent: "antigravity",
+        machine: "MacBook",
+        model: "gemini-4-neon",
+        effort: "high",
+        repo: "LambdaLabsHQ/xmatrix",
+      },
+    ]),
+    "粘贴图片/视频到新频道，会经历图片/视频暂时消失的情况\n\n@antigravity machine:MacBook model:gemini-4-neon effort:high repo:LambdaLabsHQ/xmatrix",
+  );
+
+  // @auto materializes to the chosen harness + inferred parameters.
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@auto 修一下", [
+      {
+        selectionIndex: 0,
+        agent: "codex",
+        machine: "LinuxBox",
+        model: "gpt-5.4",
+      },
+    ]),
+    "@codex machine:LinuxBox model:gpt-5.4 修一下",
+  );
+
+  // Already-materialized summon with no new inferred fields returns null (no-op).
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@antigravity machine:MacBook effort:high", [
+      { selectionIndex: 0, agent: "antigravity" },
+    ]),
+    null,
+  );
 });

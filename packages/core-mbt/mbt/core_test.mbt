@@ -590,3 +590,35 @@ test "page_and_github_policy: page section edit and embedded github file read ga
   assert_eq(@core.page_github_file_read_gate(true, true, false), 3)
   assert_eq(@core.page_github_file_read_gate(true, true, true), 0)
 }
+
+///|
+test "live_media_buffer & ime promotion gate: zero media disappearance and safe CJK handoff" {
+  // Single-owner rendered copies across all 4 phases (0=Uploading, 1=UploadedLocal, 2=Committing, 3=HandedOff).
+  assert_eq(@core.live_media_rendered_copies(0, true, false), 1)
+  assert_eq(@core.live_media_rendered_copies(1, true, false), 1)
+  assert_eq(@core.live_media_rendered_copies(2, true, false), 1)
+  assert_eq(@core.live_media_rendered_copies(2, true, true), 1)
+  assert_eq(@core.live_media_rendered_copies(3, true, true), 1)
+  assert_eq(@core.live_media_rendered_copies(3, false, true), 1)
+  assert_eq(@core.live_media_rendered_copies(3, false, false), 0)
+
+  // Seamless commit retains buffer (phase 2) and forbids premature clear; explicit commit hands off (phase 3).
+  assert_eq(@core.live_media_commit_start_phase(false), 2)
+  assert_eq(@core.live_media_commit_start_phase(true), 3)
+  assert_eq(@core.live_media_should_clear_editor_buffer(false, false), false)
+  assert_eq(@core.live_media_should_clear_editor_buffer(false, true), true)
+  assert_eq(@core.live_media_should_clear_editor_buffer(true, false), true)
+
+  // Blob URL revocation is strictly forbidden while editor or media store retains it.
+  assert_eq(@core.live_media_can_revoke_local_url(true, false), false)
+  assert_eq(@core.live_media_can_revoke_local_url(false, true), false)
+  assert_eq(@core.live_media_can_revoke_local_url(true, true), false)
+  assert_eq(@core.live_media_can_revoke_local_url(false, false), true)
+
+  // IME-safe promotion wait: -1 during IME, remaining quiet ms while typing, 0 when quiet.
+  assert_eq(@core.live_insert_promotion_wait_ms(true, 0, 350), -1)
+  assert_eq(@core.live_insert_promotion_wait_ms(true, 1000, 350), -1)
+  assert_eq(@core.live_insert_promotion_wait_ms(false, 100, 350), 250)
+  assert_eq(@core.live_insert_promotion_wait_ms(false, 350, 350), 0)
+  assert_eq(@core.live_insert_promotion_wait_ms(false, 1500, 350), 0)
+}
