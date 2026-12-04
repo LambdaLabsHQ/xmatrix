@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pageTitleLine, reassemblePageMarkdownFromBlocks, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import {
   assemblePageHeadBodies,
@@ -1749,13 +1749,20 @@ export class PostgresPageRepository {
     return this.inSpace(bounded(input.requestId, "requestId"), "page.publish", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       this.requireStructure(actor);
-      if (actor.role !== "owner" && actor.role !== "admin") {
+      const isAdminOrOwner = actor.role === "owner" || actor.role === "admin";
+      if (pagePublishGateStatus({ isAdminOrOwner, pageExists: true, requestedPublish: input.published, openToEveryMember: true }) === 403) {
         throw new PageControlError("page_publish_admin_only", 403, "Only Space owners and admins publish pages");
       }
       const tree = await this.accessibleTree(tx, spaceId, actor);
       const row = tree.find((item) => item.page_id === pageId);
-      if (!row) throw new PageControlError("page_not_found", 404);
-      if (input.published && !openToEveryMember(tree, pageId)) {
+      const gate = pagePublishGateStatus({
+        isAdminOrOwner,
+        pageExists: Boolean(row),
+        requestedPublish: input.published,
+        openToEveryMember: row ? openToEveryMember(tree, pageId) : false,
+      });
+      if (gate === 404) throw new PageControlError("page_not_found", 404);
+      if (gate === 409) {
         throw new PageControlError("page_not_publishable", 409,
           "Only a page every member may read can be public; it or a page above it is restricted");
       }

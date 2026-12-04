@@ -1884,14 +1884,6 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/device-login-decline.e2e.mjs": {
-      "durationMs": 9500,
-      "peakRssBytes": null,
-      "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
     "test/diagnostics-consent-postgres.test.mjs": {
       "durationMs": 4830,
       "peakRssBytes": null,
@@ -2748,14 +2740,6 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/onboarding-funnel.e2e.mjs": {
-      "durationMs": 6600,
-      "peakRssBytes": null,
-      "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
     "test/onboarding-funnel.test.mjs": {
       "durationMs": 2960,
       "peakRssBytes": null,
@@ -3236,14 +3220,6 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/public-pages.e2e.mjs": {
-      "durationMs": 9440,
-      "peakRssBytes": 470200320,
-      "peakFdCount": 67,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
     "test/push-delivery.test.mjs": {
       "durationMs": 2150,
       "peakRssBytes": null,
@@ -3644,14 +3620,6 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/setup-intents.e2e.mjs": {
-      "durationMs": 6900,
-      "peakRssBytes": null,
-      "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
     "test/signup-source-postgres.test.mjs": {
       "durationMs": 3270,
       "peakRssBytes": null,
@@ -3832,14 +3800,6 @@
       "durationMs": 14600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
-    "test/workspace-registry.e2e.mjs": {
-      "durationMs": 11260,
-      "peakRssBytes": 438955548,
-      "peakFdCount": 37,
       "samples": 2,
       "failures": 0,
       "timeouts": 0

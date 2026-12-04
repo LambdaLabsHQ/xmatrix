@@ -1152,3 +1152,81 @@ export function readThroughSequenceValid(value: unknown): boolean {
   const isSafe = typeof value === "number" && Number.isSafeInteger(value);
   return mbt.read_through_sequence_valid(true, isSafe, isSafe ? i64(value) : i64(-1));
 }
+
+// --- 32. Device login, setup intent, page publication & workspace target policies ---
+
+const SETUP_INTENT_PHASES = [
+  "waiting",
+  "approval",
+  "connecting",
+  "connected",
+] as const;
+
+export function deviceWaitingRequestStatus(i: {
+  readonly exists: boolean;
+  readonly expired: boolean;
+  readonly codeMatches: boolean;
+  readonly isPending: boolean;
+}): 200 | 404 | 409 {
+  const status = mbt.device_waiting_request_status(i.exists, i.expired, i.codeMatches, i.isPending);
+  return status === 200 || status === 409 ? status : 404;
+}
+
+export function deviceApproveGateStatus(i: {
+  readonly exists: boolean;
+  readonly expired: boolean;
+  readonly codeMatches: boolean;
+  readonly ownerMatches: boolean;
+  readonly otherUserApproved: boolean;
+}): 200 | 403 | 404 | 409 | 410 {
+  const status = mbt.device_approve_gate_status(
+    i.exists,
+    i.expired,
+    i.codeMatches,
+    i.ownerMatches,
+    i.otherUserApproved,
+  );
+  return status === 200 || status === 403 || status === 409 || status === 410 ? status : 404;
+}
+
+export function setupIntentAttachStatus(i: {
+  readonly intentExists: boolean;
+  readonly hasPendingTerminal: boolean;
+}): 200 | 404 | 409 {
+  const status = mbt.setup_intent_attach_status(i.intentExists, i.hasPendingTerminal);
+  return status === 200 || status === 409 ? status : 404;
+}
+
+export function setupIntentPhase(i: {
+  readonly hasMachine: boolean;
+  readonly daemonFound: boolean;
+  readonly hasTerminal: boolean;
+  readonly terminalApproved: boolean;
+}): (typeof SETUP_INTENT_PHASES)[number] {
+  const code = mbt.setup_intent_phase_code(
+    i.hasMachine,
+    i.daemonFound,
+    i.hasTerminal,
+    i.terminalApproved,
+  );
+  return SETUP_INTENT_PHASES[code] ?? "waiting";
+}
+
+export function pagePublishGateStatus(i: {
+  readonly isAdminOrOwner: boolean;
+  readonly pageExists: boolean;
+  readonly requestedPublish: boolean;
+  readonly openToEveryMember: boolean;
+}): 200 | 403 | 404 | 409 {
+  const status = mbt.page_publish_gate_status(
+    i.isAdminOrOwner,
+    i.pageExists,
+    i.requestedPublish,
+    i.openToEveryMember,
+  );
+  return status === 200 || status === 403 || status === 409 ? status : 404;
+}
+
+export function workspaceLaunchTargetAllowed(isXmatrixOwnedDir: boolean): boolean {
+  return mbt.workspace_launch_target_allowed(isXmatrixOwnedDir);
+}

@@ -160,8 +160,8 @@ test("PostgreSQL serves Channel message mutations, attachments and membership re
   });
   assert.equal(capacityChannel.response.status, 200, JSON.stringify(capacityChannel.payload));
   const capacityChannelId = capacityChannel.payload.channel.id;
-  for (let index = 0; index < 20; index += 1) {
-    const capacityAppend = await requestJson(
+  const capacityAppends = await Promise.all(Array.from({ length: 20 }, (_, index) =>
+    requestJson(
       worker,
       `/api/channels/${encodeURIComponent(capacityChannelId)}/messages`,
       {
@@ -171,7 +171,8 @@ test("PostgreSQL serves Channel message mutations, attachments and membership re
           clientMessageId: crypto.randomUUID(),
         }),
       },
-    );
+    )));
+  for (const capacityAppend of capacityAppends) {
     assert.equal(capacityAppend.response.status, 200, JSON.stringify(capacityAppend.payload));
   }
   const growthHistory = await requestJson(worker,
