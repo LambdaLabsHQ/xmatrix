@@ -622,3 +622,76 @@ test "live_media_buffer & ime promotion gate: zero media disappearance and safe 
   assert_eq(@core.live_insert_promotion_wait_ms(false, 350, 350), 0)
   assert_eq(@core.live_insert_promotion_wait_ms(false, 1500, 350), 0)
 }
+
+///|
+test "marked_channel_admission: tag-only body admission and fail-closed parser boundaries" {
+  // LocalText (0), Status (1), InvalidMarker (2), UnclosedReply (3), EmptyReply (4),
+  // ControlAction (5) are never admitted as Channel body, regardless of bare char count.
+  for event_kind in 0..<6 {
+    assert_eq(
+      @core.marked_channel_body_admitted(event_kind, false, true, true, true, false, 90),
+      false,
+    )
+    assert_eq(
+      @core.marked_channel_body_admitted(event_kind, false, true, true, true, false, 5000),
+      false,
+    )
+  }
+  // Only ClosedBodyReply (6) with closed + valid target + non-empty + non-control + non-page-cowrite.
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, true, false, 0), true)
+  assert_eq(@core.marked_channel_body_admitted(6, true, true, true, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, false, true, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, false, true, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, false, false, 0), false)
+  assert_eq(@core.marked_channel_body_admitted(6, false, true, true, true, true, 0), false)
+
+  // Live preview streams only local non-patch, non-control Doc/Say bodies outside page co-write.
+  assert_eq(@core.marked_live_preview_admitted(0, true, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, false, false), true)
+  assert_eq(@core.marked_live_preview_admitted(2, true, false, false, false), true)
+  assert_eq(@core.marked_live_preview_admitted(1, true, true, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, true, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, false, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(1, true, false, false, true), false)
+  assert_eq(@core.marked_live_preview_admitted(3, true, false, false, false), false)
+  assert_eq(@core.marked_live_preview_admitted(4, true, false, false, false), false)
+
+  // Backticks inside Status (3) never enter code mode; every non-newline boundary resets code to 0.
+  assert_eq(@core.marked_parser_code_after_fence_char(3, 0, true, 1, false, 0, true), 0)
+  assert_eq(@core.marked_parser_code_after_fence_char(3, 0, true, 3, true, 0, true), 0)
+  assert_eq(@core.marked_parser_code_after_fence_char(0, 0, true, 1, false, 0, true), 1)
+  assert_eq(@core.marked_parser_code_after_fence_char(0, 0, true, 3, true, 0, true), 2)
+  for b in 0..<6 {
+    assert_eq(@core.marked_parser_boundary_next_code(0, 1, b), 0)
+    assert_eq(@core.marked_parser_boundary_next_code(0, 2, b), 0)
+    assert_eq(@core.marked_parser_boundary_next_code(1, 2, b), 0)
+  }
+  assert_eq(@core.marked_parser_boundary_next_code(0, 1, 6), 0)
+  assert_eq(@core.marked_parser_boundary_next_code(1, 2, 6), 2)
+
+  // Boundary outcomes: never commit a body; unclosed Doc/Say aborts at tool/thinking/turn boundaries;
+  // InvalidDoc closes on every boundary including UnquotedOpener (4); Status always flushes cursor-only.
+  assert_eq(@core.marked_parser_boundary_outcome(0, 0), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(0, 2), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 0), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 1), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 2), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 3), 2)
+  assert_eq(@core.marked_parser_boundary_outcome(1, 4), 0)
+  assert_eq(@core.marked_parser_boundary_outcome(3, 0), 1)
+  assert_eq(@core.marked_parser_boundary_outcome(3, 4), 1)
+  assert_eq(@core.marked_parser_boundary_outcome(4, 0), 3)
+  assert_eq(@core.marked_parser_boundary_outcome(4, 4), 3)
+  assert_eq(@core.marked_parser_boundary_next_active(1, 0), 0)
+  assert_eq(@core.marked_parser_boundary_next_active(1, 4), 1)
+  assert_eq(@core.marked_parser_boundary_next_active(4, 4), 0)
+
+  // Patch containment and universal turn-end bare-text rejection.
+  assert_eq(@core.marked_patch_body_admitted(true, false, true), false)
+  assert_eq(@core.marked_patch_body_admitted(true, true, true), true)
+  assert_eq(@core.marked_patch_body_admitted(true, true, false), false)
+  for outcome in 0..<4 {
+    assert_eq(@core.marked_turn_end_bare_flush_admitted(outcome, 90, true), false)
+    assert_eq(@core.marked_turn_end_bare_flush_admitted(outcome, 0, false), false)
+  }
+}

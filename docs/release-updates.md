@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: strict tag-only Channel body admission, boundary-isolated marker parser, and Z3 formal proof
+
+Stops unmarked text (provider quota warnings such as `⚠ Individual quota reached…`, local commentary, and misparsed markup) from ever leaking into Channel bodies, and proves the admission and parser boundary invariants formally:
+
+- **Formal Z3 proof (`packages/core-mbt/mbt/marked_channel_admission.mbt`)**: proves via `moon prove --deny-warn` that only explicitly closed, non-empty, non-control `⟦doc <target> …⟧ … ⟦/doc⟧` (or legacy `⟦say …⟧ … ⟦/say⟧`) blocks outside page co-write turns may enter the Channel body; live streaming preview never streams unmarked text, status hints, invalid markers, control cards, or raw `patch:` hunks; every tool/thinking/turn/marker boundary resets code-quoting state and fails closed on unclosed markers; failed patches never fall back to raw diff text; and turn termination never flushes bare text.
+- **Tag-only Channel body enforcement (`runtime_live_output.rs`, `runtime_say_marker.rs`)**: removes `bare_progress` auto-posting so `SayEvent::LocalText` stays strictly local and restores accurate `LiveSyncWatchdog` tracking; resets `SayParser` code-quoting state (`Code::None`) and fails closed on unclosed `Doc`/`Say`/`Status`/`InvalidDoc` at tool and thinking boundaries; auto-closes unclosed `InvalidDoc` with backticks/fences before subsequent valid markers.
+- **Codex delta deduplication (`runtime_codex_app_session.rs`)**: records `itemId` on `item/agentMessage/delta` in `raw_response_streamed_items` so `rawResponseItem/completed` does not re-emit already-streamed commentary items.
+
+CLI and core-mbt only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: full-viewport large-channel opening, boundary-safe prepend anchoring, and settled pagination
 
 Fixes large Channels opening onto just a few trailing lines and jumping to the top after stuttering on upward scroll:

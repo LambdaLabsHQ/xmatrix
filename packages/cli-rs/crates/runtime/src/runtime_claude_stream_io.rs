@@ -1554,7 +1554,7 @@ fn observe_claude_block_start(
     };
     match block.get("type").and_then(Value::as_str) {
         Some("thinking" | "redacted_thinking") => {
-            crate::runtime_live_output::thinking(relay, channel_id)
+            crate::runtime_live_output::thinking(relay, agent, channel_id)
         }
         _ if claude_is_tool_use_block(block) => crate::runtime_live_output::tool(
             relay,
