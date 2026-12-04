@@ -175,8 +175,19 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
       source.ws.close();
       // Admission now waits for the daemon's stop confirmation. Answer it
       // below while this request is in flight, as a real daemon does.
-      sleepingHandoff = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/messages`, {
-        method: "POST", headers, body: JSON.stringify({ body: `@claude:${resting.channel_instance_id}:handoff:@auto` }) });
+      sleepingHandoff = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/collaborators/reconcile`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          action: {
+            kind: "handoff",
+            target: `claude:${resting.channel_instance_id}`,
+            instanceId: launch.instanceId,
+            to: { agent: "auto" },
+          },
+          requestId: randomUUID(),
+        }),
+      });
     }
 
     // Its provider account runs out, or the owner hands off its sleeping work.
@@ -230,11 +241,14 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
       status: "failed", reason: "usage_limited", detail: "You've hit your session limit · resets 10:20am (UTC)",
       resetsAt: new Date(Date.now() + 3_600_000).toISOString() }));
 
-    // The Channel gets the handoff itself, and nothing else.
-    const handoff = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
-      message => /^@claude:\d+:handoff:@auto$/u.test(message.body ?? ""), "handoff message", 30_000);
-    // Short ASCII ids: live delivery caps a message id at 160 characters.
-    if (!sleeping) assert.match(handoff.messageId, /^system:usage-limit-handoff:[0-9a-f]{32}$/u);
+    // Automatic usage-limit handoff posts an internal system-fact message;
+    // declarative sleeping handoff runs via collaborator reconcile with zero chat command.
+    if (!sleeping) {
+      const handoff = await waitForChannelHistoryMessage(worker, ownerToken, channel.id,
+        message => /^@claude:\d+:handoff:@auto$/u.test(message.body ?? ""), "handoff message", 30_000);
+      // Short ASCII ids: live delivery caps a message id at 160 characters.
+      assert.match(handoff.messageId, /^system:usage-limit-handoff:[0-9a-f]{32}$/u);
+    }
 
     // Machine A is asked to stop the source and push its checkout, keeping it.
     const stop = await stopA;
@@ -350,7 +364,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     // A handoff that went through says nothing more.
     const history = await channelHistory(worker, ownerToken, channel.id);
     assert.equal(history.messages.filter(message => / \[(?:registration|handoff|invalid)_[a-z0-9_]+\]$/u.test(message.body ?? "")).length, 0);
-    assert.equal(history.messages.filter(message => /:handoff:@auto/u.test(message.body ?? "")).length, 1);
+    assert.equal(history.messages.filter(message => /:handoff:@auto/u.test(message.body ?? "")).length, sleeping ? 0 : 1);
     return { branch: stop.handoffExport.branch, successor };
   } finally {
     successorAgent?.ws?.close();

@@ -20,11 +20,13 @@ import type { AgentInstancePresence } from "./channel-presence.js";
 import {
   AUTO_LAUNCH_FIELDS,
   isConditionSummonText,
+  launchHarnessParameters,
   machineMentionValue,
   parseAutoLaunchMentions,
   type AutoLaunchTags,
 } from "./agent-auto-mention.js";
 import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
+import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
 
 /**
@@ -77,6 +79,8 @@ export interface CollaboratorFact {
   readonly pwd?: string;
   /** Persistent goal objective (`goal:"..."`). */
   readonly goal?: string;
+  /** Harness parameters (`fast:on`, `param.<id>:...`). */
+  readonly parameters?: Readonly<Record<string, string>>;
   /** Live projection metadata (ignored by parser/formatter/diff). */
   readonly status?: string;
   readonly rest?: string;
@@ -102,8 +106,10 @@ export type CollaboratorReconcileAction =
       readonly target: string;
       readonly ordinal: number;
       readonly instanceId?: string;
-      readonly model?: string;
-      readonly effort?: string;
+      /** String sets model; `null` clears override back to runtime default. */
+      readonly model?: string | null;
+      /** String sets effort; `null` clears override back to model default. */
+      readonly effort?: string | null;
       /** String sets/replaces goal; `null` clears an active goal. */
       readonly goal?: string | null;
     }
@@ -144,18 +150,28 @@ function tokenizeAttributes(
   rest: string,
   lineNumber: number,
   rawLine: string,
-): { attrs: Partial<Record<CollaboratorDeclarationField, string>>; error?: CollaboratorDeclarationParseError } {
+  options: { readonly allowCommas?: boolean } = {},
+): {
+  attrs: Partial<Record<CollaboratorDeclarationField, string>>;
+  parameters?: Record<string, string>;
+  error?: CollaboratorDeclarationParseError;
+} {
   const attrs: Partial<Record<CollaboratorDeclarationField, string>> = {};
+  const parameters: Record<string, string> = {};
   let index = 0;
   const len = rest.length;
+  const isSep = (ch: string) => /\s/u.test(ch) || (options.allowCommas === true && ch === ",");
 
   while (index < len) {
-    while (index < len && /\s/u.test(rest[index]!)) index += 1;
+    while (index < len && isSep(rest[index]!)) index += 1;
     if (index >= len) break;
 
+    const isTilde = rest[index] === "~";
+    if (isTilde) index += 1;
     const keyStart = index;
-    while (index < len && /[A-Za-z0-9_-]/u.test(rest[index]!)) index += 1;
-    if (index === keyStart || rest[index] !== ":") {
+    while (index < len && /[A-Za-z0-9_.-]/u.test(rest[index]!)) index += 1;
+    const sep = rest[index];
+    if (index === keyStart || (sep !== ":" && !(isTilde && sep === "="))) {
       return {
         attrs,
         error: {
@@ -165,37 +181,58 @@ function tokenizeAttributes(
         },
       };
     }
-    const key = rest.slice(keyStart, index).toLowerCase();
-    if (!ALLOWED_FIELD_SET.has(key)) {
+    const rawKey = rest.slice(keyStart, index);
+    const key = rawKey.toLowerCase();
+    const paramId = key === "fast" ? "fast" : key.startsWith("param.") ? rawKey.slice(6) : undefined;
+    if (paramId !== undefined) {
+      if (!isHarnessParameterId(paramId)) {
+        return {
+          attrs,
+          error: {
+            line: lineNumber,
+            text: rawLine,
+            message: `Invalid collaborator parameter "${rawKey}"`,
+          },
+        };
+      }
+      if (Object.hasOwn(parameters, paramId)) {
+        return {
+          attrs,
+          error: {
+            line: lineNumber,
+            text: rawLine,
+            message: `Duplicate attribute "${rawKey}" on line ${lineNumber}`,
+          },
+        };
+      }
+    } else if (!ALLOWED_FIELD_SET.has(key)) {
       return {
         attrs,
         error: {
           line: lineNumber,
           text: rawLine,
-          message: `Unknown collaborator attribute "${key}" (allowed: ${COLLABORATOR_DECLARATION_FIELDS.join(", ")})`,
+          message: `Unknown collaborator attribute "${key}" (allowed: ${COLLABORATOR_DECLARATION_FIELDS.join(", ")}, fast, param.<id>)`,
         },
       };
-    }
-    const field = key as CollaboratorDeclarationField;
-    if (attrs[field] !== undefined) {
+    } else if (attrs[key as CollaboratorDeclarationField] !== undefined) {
       return {
         attrs,
         error: {
           line: lineNumber,
           text: rawLine,
-          message: `Duplicate attribute "${field}" on line ${lineNumber}`,
+          message: `Duplicate attribute "${key}" on line ${lineNumber}`,
         },
       };
     }
-    index += 1; // skip ':'
+    index += 1; // skip ':' or '='
 
-    if (index >= len || /\s/u.test(rest[index]!)) {
+    if (index >= len || isSep(rest[index]!)) {
       return {
         attrs,
         error: {
           line: lineNumber,
           text: rawLine,
-          message: `Missing value for "${field}:"`,
+          message: `Missing value for "${rawKey}:"`,
         },
       };
     }
@@ -207,8 +244,13 @@ function tokenizeAttributes(
       let closed = false;
       while (index < len) {
         const ch = rest[index]!;
-        if (ch === "\\" && index + 1 < len) {
+        if (ch === "\\" && index + 1 < len && (rest[index + 1] === quote || rest[index + 1] === "\\")) {
           value += rest[index + 1]!;
+          index += 2;
+          continue;
+        }
+        if (quote === "\"" && ch === "\"" && rest[index + 1] === "\"") {
+          value += "\"";
           index += 2;
           continue;
         }
@@ -226,23 +268,23 @@ function tokenizeAttributes(
           error: {
             line: lineNumber,
             text: rawLine,
-            message: `Unclosed quote in "${field}:"`,
+            message: `Unclosed quote in "${rawKey}:"`,
           },
         };
       }
-      if (index < len && !/\s/u.test(rest[index]!)) {
+      if (index < len && !isSep(rest[index]!)) {
         return {
           attrs,
           error: {
             line: lineNumber,
             text: rawLine,
-            message: `Expected whitespace after closing quote for "${field}:"`,
+            message: `Expected whitespace after closing quote for "${rawKey}:"`,
           },
         };
       }
     } else {
       const valStart = index;
-      while (index < len && !/\s/u.test(rest[index]!)) index += 1;
+      while (index < len && !isSep(rest[index]!)) index += 1;
       value = rest.slice(valStart, index);
     }
 
@@ -253,14 +295,21 @@ function tokenizeAttributes(
         error: {
           line: lineNumber,
           text: rawLine,
-          message: `Empty value for "${field}:"`,
+          message: `Empty value for "${rawKey}:"`,
         },
       };
     }
-    attrs[field] = trimmedValue;
+    if (paramId !== undefined) {
+      parameters[paramId] = trimmedValue;
+    } else {
+      attrs[key as CollaboratorDeclarationField] = trimmedValue;
+    }
   }
 
-  return { attrs };
+  return {
+    attrs,
+    ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
+  };
 }
 
 function detectRetiredChatControlKind(line: string): RetiredChatControlKind {
@@ -313,9 +362,26 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
       continue;
     }
 
+    const parenIdx = trimmed.indexOf("(");
     const spaceIdx = trimmed.search(/\s/u);
-    const headToken = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-    const attrSegment = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1);
+    const usesParen = parenIdx !== -1 && (spaceIdx === -1 || parenIdx < spaceIdx);
+    let headToken: string;
+    let attrSegment: string;
+    if (usesParen) {
+      if (!trimmed.endsWith(")")) {
+        errors.push({
+          line: lineNumber,
+          text: rawLine,
+          message: "Unclosed parenthesized collaborator declaration",
+        });
+        continue;
+      }
+      headToken = trimmed.slice(0, parenIdx);
+      attrSegment = trimmed.slice(parenIdx + 1, -1);
+    } else {
+      headToken = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
+      attrSegment = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1);
+    }
     const withoutAt = headToken.slice(1);
     const colonIdx = withoutAt.indexOf(":");
     const agentRaw = colonIdx === -1 ? withoutAt : withoutAt.slice(0, colonIdx);
@@ -352,7 +418,7 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
       seenOrdinals.add(ordinal);
     }
 
-    const { attrs, error } = tokenizeAttributes(attrSegment, lineNumber, rawLine);
+    const { attrs, parameters, error } = tokenizeAttributes(attrSegment, lineNumber, rawLine, { allowCommas: usesParen });
     if (error) {
       errors.push(error);
       continue;
@@ -367,6 +433,7 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
       ...(attrs.repo !== undefined ? { repo: attrs.repo } : {}),
       ...(attrs.pwd !== undefined ? { pwd: attrs.pwd } : {}),
       ...(attrs.goal !== undefined ? { goal: attrs.goal } : {}),
+      ...(parameters ? { parameters } : {}),
       sourceLine: lineNumber,
     });
   }
@@ -401,6 +468,14 @@ export function formatCollaboratorDeclaration(facts: readonly CollaboratorFact[]
         const value = fact[field];
         if (typeof value === "string" && value.trim()) {
           parts.push(`${field}:${formatAttrValue(value.trim())}`);
+        }
+      }
+      if (fact.parameters) {
+        for (const [paramId, paramVal] of Object.entries(fact.parameters)) {
+          if (typeof paramVal === "string" && paramVal.trim()) {
+            const key = paramId === "fast" ? "fast" : `param.${paramId}`;
+            parts.push(`${key}:${formatAttrValue(paramVal.trim())}`);
+          }
         }
       }
       return parts.join("  ");
@@ -469,20 +544,46 @@ export function extractCollaboratorDeclarationBlocks(markdown: string): string[]
   return scanCollaboratorFences(lines).map((span) => lines.slice(span.startLine + 1, span.endLine).join("\n"));
 }
 
-function slotDeltaFields(prevFact: CollaboratorFact, nextFact: CollaboratorFact) {
+/**
+ * Removes all inline Collaborator Declaration fenced blocks from `markdown`,
+ * returning the remaining prose. Used to tell whether a message is purely a
+ * collaborator declaration block (`wholeMessage`) without waking peers as prose.
+ */
+export function stripCollaboratorDeclarationBlocks(markdown: string): string {
+  if (!markdown || (!markdown.includes("```") && !markdown.includes("~~~"))) return markdown;
+  const lines = markdown.split(/\r?\n/u);
+  const spans = scanCollaboratorFences(lines);
+  if (spans.length === 0) return markdown;
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (spans.some((span) => i >= span.startLine && i <= span.endLine)) continue;
+    kept.push(lines[i]!);
+  }
+  return kept.join("\n");
+}
+
+function slotDeltaFields(
+  prevFact: CollaboratorFact,
+  nextFact: CollaboratorFact,
+  prevDeclared?: CollaboratorFact,
+) {
   const identityChanged =
     !sameCaseInsensitive(prevFact.agent, nextFact.agent) ||
     (Boolean(nextFact.machine) && !sameCaseInsensitive(prevFact.machine, nextFact.machine)) ||
     (Boolean(nextFact.repo) && !sameExact(prevFact.repo, nextFact.repo)) ||
     (Boolean(nextFact.pwd) && !sameExact(prevFact.pwd, nextFact.pwd));
-  const modelChanged = Boolean(nextFact.model) && !sameCaseInsensitive(prevFact.model, nextFact.model);
-  const effortChanged = Boolean(nextFact.effort) && !sameCaseInsensitive(prevFact.effort, nextFact.effort);
+  const modelCleared = Boolean(prevDeclared?.model && !nextFact.model);
+  const effortCleared = Boolean(prevDeclared?.effort && !nextFact.effort);
+  const modelChanged = modelCleared || (Boolean(nextFact.model) && !sameCaseInsensitive(prevFact.model, nextFact.model));
+  const effortChanged = effortCleared || (Boolean(nextFact.effort) && !sameCaseInsensitive(prevFact.effort, nextFact.effort));
   const goalChanged = !sameExact(prevFact.goal, nextFact.goal);
   return {
     identityChanged,
     configChanged: modelChanged || effortChanged || goalChanged,
     modelChanged,
+    modelCleared,
     effortChanged,
+    effortCleared,
     goalChanged,
   };
 }
@@ -503,6 +604,7 @@ function spawnSignature(fact: CollaboratorFact): string {
 
 function reconcileScopedFacts(input: {
   baselineByOrdinal: ReadonlyMap<number, CollaboratorFact>;
+  prevDeclaredByOrdinal?: ReadonlyMap<number, CollaboratorFact>;
   removableOrdinals: Iterable<number>;
   nextFacts: readonly CollaboratorFact[];
   prevSpawnCounts?: Map<string, number>;
@@ -517,7 +619,8 @@ function reconcileScopedFacts(input: {
   for (const nextFact of input.nextFacts) {
     const hasOrdinal = nextFact.ordinal !== undefined;
     const baseFact = hasOrdinal ? input.baselineByOrdinal.get(nextFact.ordinal!) : undefined;
-    const delta = baseFact ? slotDeltaFields(baseFact, nextFact) : null;
+    const prevDeclared = hasOrdinal ? input.prevDeclaredByOrdinal?.get(nextFact.ordinal!) : undefined;
+    const delta = baseFact ? slotDeltaFields(baseFact, nextFact, prevDeclared) : null;
     const transition = collaboratorSlotTransition({
       inPrevScope: Boolean(baseFact),
       inNextScope: true,
@@ -566,8 +669,8 @@ function reconcileScopedFacts(input: {
         target,
         ordinal,
         ...(baseFact.instanceId ? { instanceId: baseFact.instanceId } : {}),
-        ...(delta.modelChanged ? { model: nextFact.model } : {}),
-        ...(delta.effortChanged ? { effort: nextFact.effort } : {}),
+        ...(delta.modelChanged ? { model: delta.modelCleared ? null : nextFact.model } : {}),
+        ...(delta.effortChanged ? { effort: delta.effortCleared ? null : nextFact.effort } : {}),
         ...(delta.goalChanged ? { goal: nextFact.goal ? nextFact.goal : null } : {}),
       });
     }
@@ -665,6 +768,7 @@ export function diffInlineCollaboratorBlocks(
 
   return reconcileScopedFacts({
     baselineByOrdinal: indexFactsByOrdinal(liveFacts),
+    prevDeclaredByOrdinal: indexFactsByOrdinal(prevParsed.facts),
     removableOrdinals: prevOrdinals,
     nextFacts: nextParsed.facts,
     prevSpawnCounts,
@@ -801,8 +905,8 @@ export function describeCollaboratorAction(action: CollaboratorReconcileAction):
     }
     case "reconfigure": {
       const parts: string[] = [];
-      if (action.model) parts.push(`model→${action.model}`);
-      if (action.effort) parts.push(`effort→${action.effort}`);
+      if (action.model !== undefined) parts.push(action.model === null ? "clear model" : `model→${action.model}`);
+      if (action.effort !== undefined) parts.push(action.effort === null ? "clear effort" : `effort→${action.effort}`);
       if (action.goal !== undefined) parts.push(action.goal === null ? "clear goal" : `goal→"${action.goal}"`);
       return `↻ @${action.target} ${parts.join(", ")}`;
     }
@@ -813,14 +917,15 @@ export type BirthplaceRewriteMode =
   | {
       readonly kind: "update";
       readonly agent?: string;
-      readonly model?: string;
-      readonly effort?: string;
-      readonly machine?: string;
-      readonly repo?: string;
-      readonly pwd?: string;
+      readonly model?: string | null;
+      readonly effort?: string | null;
+      readonly machine?: string | null;
+      readonly repo?: string | null;
+      readonly pwd?: string | null;
       readonly goal?: string | null;
     }
-  | { readonly kind: "remove" };
+  | { readonly kind: "remove" }
+  | { readonly kind: "restore" };
 
 export interface BirthplaceRewriteInput {
   /** Exact 0-based summon index recorded at launch (`registration_launch_intents.selection_index`). */
@@ -842,6 +947,7 @@ export interface BirthplaceLiveInstance {
   readonly effort?: string;
   readonly repo?: string;
   readonly pwd?: string;
+  readonly goal?: string;
 }
 
 export interface BirthplaceSummonDeltaResult {
@@ -854,7 +960,7 @@ export interface BirthplaceSummonDeltaResult {
   readonly modifiedSummonTexts: readonly string[];
 }
 
-const BIRTHPLACE_CONDITION_FIELDS = ["machine", "model", "effort", "repo", "pwd"] as const;
+const BIRTHPLACE_CONDITION_FIELDS = ["machine", "model", "effort", "repo", "pwd", "goal"] as const;
 
 function formatLaunchConditionValue(value: string): string {
   return /[\s"]/u.test(value) ? `"${value.replaceAll("\"", "\"\"")}"` : value;
@@ -876,7 +982,7 @@ function parseSummonSpan(
   body: string,
   summon: { readonly start: number; readonly end: number; readonly text: string },
 ): ParsedSummonSpan {
-  const headBreak = summon.text.search(/\s/u);
+  const headBreak = summon.text.search(/[\s(]/u);
   const headEnd = summon.start + (headBreak === -1 ? summon.text.length : headBreak);
   const headText = body.slice(summon.start, headEnd);
   const isCondition = isConditionSummonText(headText);
@@ -952,6 +1058,27 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
     }
   }
 
+  if (input.mode.kind === "restore") {
+    const nextLines = [...lines];
+    const targetLabel = input.agentName && input.ordinal !== undefined
+      ? `@${input.agentName}:${input.ordinal}`
+      : input.agentName
+        ? `@${input.agentName}`
+        : undefined;
+    for (const span of spans) {
+      for (let i = span.startLine + 1; i < span.endLine; i += 1) {
+        const match = /^(\s*)#\s*stopped\s+([@＠][^\s]+.*)$/iu.exec(lines[i]!);
+        if (!match) continue;
+        const candidateLine = match[2]!.trim();
+        if (targetLabel && !candidateLine.toLowerCase().startsWith(targetLabel.toLowerCase())) continue;
+        nextLines[i] = `${match[1]}${candidateLine}`;
+        const restoredBody = nextLines.join(eol);
+        return restoredBody === body ? null : restoredBody;
+      }
+    }
+    return null;
+  }
+
   if (candidates.length === 0) return null;
 
   let target = input.ordinal !== undefined
@@ -988,19 +1115,24 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
   } else {
     const mode = input.mode;
     const prev = target.fact;
+    const pick = (nextVal: string | null | undefined, prevVal: string | undefined): string | undefined =>
+      nextVal === null ? undefined : (nextVal?.trim() || prevVal);
+    const machine = pick(mode.machine, prev.machine);
+    const model = pick(mode.model, prev.model);
+    const effort = pick(mode.effort, prev.effort);
+    const repo = pick(mode.repo, prev.repo);
+    const pwd = pick(mode.pwd, prev.pwd);
+    const goal = pick(mode.goal, prev.goal);
     const nextFact: CollaboratorFact = {
       agent: mode.agent?.trim() || prev.agent,
       ...(prev.ordinal !== undefined ? { ordinal: prev.ordinal } : {}),
-      ...(mode.machine?.trim() || prev.machine ? { machine: mode.machine?.trim() || prev.machine } : {}),
-      ...(mode.model?.trim() || prev.model ? { model: mode.model?.trim() || prev.model } : {}),
-      ...(mode.effort?.trim() || prev.effort ? { effort: mode.effort?.trim() || prev.effort } : {}),
-      ...(mode.repo?.trim() || prev.repo ? { repo: mode.repo?.trim() || prev.repo } : {}),
-      ...(mode.pwd?.trim() || prev.pwd ? { pwd: mode.pwd?.trim() || prev.pwd } : {}),
-      ...(mode.goal === null
-        ? {}
-        : mode.goal?.trim() || prev.goal
-          ? { goal: mode.goal?.trim() || prev.goal }
-          : {}),
+      ...(machine ? { machine } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
+      ...(repo ? { repo } : {}),
+      ...(pwd ? { pwd } : {}),
+      ...(goal ? { goal } : {}),
+      ...(prev.parameters ? { parameters: prev.parameters } : {}),
     };
     const formattedLine = formatCollaboratorDeclaration([nextFact]);
     if (formattedLine === lines[target.lineIndex]!.trim()) return null;
@@ -1012,11 +1144,61 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
   return nextBody === body ? null : nextBody;
 }
 
+function rewriteParenthesizedBirthplace(
+  body: string,
+  target: ParsedSummonSpan,
+  mode: Extract<BirthplaceRewriteMode, { kind: "update" }>,
+): string | null {
+  const openParen = body.indexOf("(", target.headEnd);
+  if (openParen !== target.headEnd || !target.text.endsWith(")")) return null;
+  const closeParen = target.end - 1;
+  const atChar = target.headText.startsWith("＠") ? "＠" : "@";
+  const nextHead = mode.agent?.trim() && (target.harness || target.isAuto) && !sameCaseInsensitive(target.harness, mode.agent)
+    ? `${atChar}${mode.agent.trim()}`
+    : target.headText;
+
+  const existingEntries: Array<{ field: string; text: string }> = [];
+  for (const cond of target.parsed.conditions) {
+    if (cond.start < openParen) continue;
+    existingEntries.push({ field: cond.field, text: body.slice(cond.start, cond.end) });
+  }
+  const updates = new Map<string, string | null>();
+  if (mode.agent?.trim() && target.isCondition) {
+    updates.set("harness", mode.agent.trim());
+  }
+  for (const field of BIRTHPLACE_CONDITION_FIELDS) {
+    const val = mode[field];
+    if (val === undefined) continue;
+    updates.set(field, val === null ? null : val.trim() || null);
+  }
+  const appliedFields = new Set<string>();
+  const nextEntries: string[] = [];
+  for (const entry of existingEntries) {
+    if (!updates.has(entry.field)) {
+      nextEntries.push(entry.text);
+      continue;
+    }
+    appliedFields.add(entry.field);
+    const nextVal = updates.get(entry.field);
+    if (nextVal !== null && nextVal !== undefined) {
+      nextEntries.push(`${entry.field}:${formatLaunchConditionValue(nextVal)}`);
+    }
+  }
+  for (const [field, nextVal] of updates.entries()) {
+    if (appliedFields.has(field) || nextVal === null) continue;
+    nextEntries.push(`${field}:${formatLaunchConditionValue(nextVal)}`);
+  }
+  const replacement = nextEntries.length > 0 ? `${nextHead}(${nextEntries.join(", ")})` : nextHead;
+  const nextBody = `${body.slice(0, target.start)}${replacement}${body.slice(closeParen + 1)}`;
+  return nextBody === body ? null : nextBody;
+}
+
 /**
  * Rewrites an Agent Instance's summon/declaration expression IN PLACE at its
  * birthplace block (`Runtime -> Doc` birthplace projection).
  *
- * Supports both inline fenced ` ```collaborators ` blocks and ordinary prose
+ * Supports inline fenced ` ```collaborators ` blocks, compact parenthesized
+ * expressions `@antigravity(model:opus, effort:high)`, and prose shorthand
  * summons (`@antigravity model:... effort:...`, `@auto ...`, `@machine:...`).
  * Returns `null` when the birthplace expression cannot be safely located or
  * already reflects the requested state.
@@ -1029,6 +1211,13 @@ export function rewriteBirthplaceSummonExpression(
 
   const fenceRewritten = rewriteInlineCollaboratorFence(body, input);
   if (fenceRewritten !== null) return fenceRewritten;
+
+  if (input.mode.kind === "restore") {
+    const struckBacktick = body.replace(/`~~([@＠][^`]+)~~`/u, "$1");
+    if (struckBacktick !== body) return struckBacktick;
+    const struckPlain = body.replace(/~~([@＠][^~\n]+)~~/u, "$1");
+    return struckPlain !== body ? struckPlain : null;
+  }
 
   const spans = summonMentions(body).map((summon) => parseSummonSpan(body, summon));
   const target = locateBirthplaceSummon(spans, input);
@@ -1055,6 +1244,10 @@ export function rewriteBirthplaceSummonExpression(
   }
 
   const mode = input.mode;
+  if (body[target.headEnd] === "(" && target.text.endsWith(")")) {
+    return rewriteParenthesizedBirthplace(body, target, mode);
+  }
+
   const edits: Array<{ start: number; end: number; text: string }> = [];
   const appendParts: string[] = [];
 
@@ -1065,13 +1258,35 @@ export function rewriteBirthplaceSummonExpression(
       end: target.headEnd,
       text: `${atChar}${mode.agent.trim()}`,
     });
+  } else if (mode.agent?.trim() && target.isCondition) {
+    const existingHarness = target.parsed.conditions.find((cond) => cond.field === "harness");
+    const replacement = `harness:${formatLaunchConditionValue(mode.agent.trim())}`;
+    if (existingHarness) {
+      if (body.slice(existingHarness.start, existingHarness.end) !== replacement) {
+        edits.push({ start: existingHarness.start, end: existingHarness.end, text: replacement });
+      }
+    } else {
+      appendParts.push(replacement);
+    }
   }
 
   for (const field of BIRTHPLACE_CONDITION_FIELDS) {
-    const nextValue = mode[field]?.trim();
+    const rawVal = mode[field];
+    if (rawVal === undefined) continue;
+    const existing = target.parsed.conditions.find((cond) => cond.field === field);
+    if (rawVal === null) {
+      if (existing && existing.start > target.start + 1) {
+        let removeStart = existing.start;
+        while (removeStart > target.headEnd && /[\t\p{Zs}]/u.test(body[removeStart - 1]!)) {
+          removeStart -= 1;
+        }
+        edits.push({ start: removeStart, end: existing.end, text: "" });
+      }
+      continue;
+    }
+    const nextValue = rawVal.trim();
     if (!nextValue) continue;
     const formatted = formatLaunchConditionValue(nextValue);
-    const existing = target.parsed.conditions.find((cond) => cond.field === field);
     if (existing) {
       const currentRaw = body.slice(existing.start, existing.end);
       const replacement = `${field}:${formatted}`;
@@ -1200,21 +1415,31 @@ export function diffBirthplaceSummonDelta(
       !sameExact(prevTags.pwd, nextTags.pwd) &&
       !sameExact(inst.pwd, nextTags.pwd);
 
+    const modelCleared = Boolean(prevTags.model && !nextTags.model);
+    const effortCleared = Boolean(prevTags.effort && !nextTags.effort);
+    const goalCleared = Boolean(prevTags.goal && !nextTags.goal);
     const modelChanged =
-      Boolean(nextTags.model) &&
-      !sameCaseInsensitive(prevTags.model, nextTags.model) &&
-      !sameCaseInsensitive(inst.model, nextTags.model);
+      modelCleared ||
+      (Boolean(nextTags.model) &&
+        !sameCaseInsensitive(prevTags.model, nextTags.model) &&
+        !sameCaseInsensitive(inst.model, nextTags.model));
     const effortChanged =
-      Boolean(nextTags.effort) &&
-      !sameCaseInsensitive(prevTags.effort, nextTags.effort) &&
-      !sameCaseInsensitive(inst.effort, nextTags.effort);
+      effortCleared ||
+      (Boolean(nextTags.effort) &&
+        !sameCaseInsensitive(prevTags.effort, nextTags.effort) &&
+        !sameCaseInsensitive(inst.effort, nextTags.effort));
+    const goalChanged =
+      goalCleared ||
+      (Boolean(nextTags.goal) &&
+        !sameExact(prevTags.goal, nextTags.goal) &&
+        !sameExact(inst.goal, nextTags.goal));
 
     const decision = collaboratorBirthplaceEditDispatch({
       isHumanAuthor: true,
       isLiveBornInstance: true,
       summonRemoved: false,
       identityChanged: harnessChanged || machineChanged || repoChanged || pwdChanged,
-      configChanged: modelChanged || effortChanged,
+      configChanged: modelChanged || effortChanged || goalChanged,
       isNewlyAddedSummon: false,
     });
 
@@ -1223,6 +1448,7 @@ export function diffBirthplaceSummonDelta(
     }
 
     if (decision.reconcileAction === "handoff") {
+      const nextParams = nextTags.parameters ? launchHarnessParameters(nextTags) : undefined;
       handoffs.push({
         kind: "handoff",
         target,
@@ -1236,6 +1462,8 @@ export function diffBirthplaceSummonDelta(
           ...(nextTags.effort ?? inst.effort ? { effort: nextTags.effort ?? inst.effort } : {}),
           ...(nextTags.repo ?? inst.repo ? { repo: nextTags.repo ?? inst.repo } : {}),
           ...(nextTags.pwd ?? inst.pwd ? { pwd: nextTags.pwd ?? inst.pwd } : {}),
+          ...(nextTags.goal ?? inst.goal ? { goal: nextTags.goal ?? inst.goal } : {}),
+          ...(nextParams && Object.keys(nextParams).length > 0 ? { parameters: nextParams } : {}),
         },
       });
     } else if (decision.reconcileAction === "reconfigure") {
@@ -1244,8 +1472,9 @@ export function diffBirthplaceSummonDelta(
         target,
         ordinal: inst.ordinal,
         instanceId: inst.instanceId,
-        ...(modelChanged ? { model: nextTags.model } : {}),
-        ...(effortChanged ? { effort: nextTags.effort } : {}),
+        ...(modelChanged ? { model: modelCleared ? null : nextTags.model } : {}),
+        ...(effortChanged ? { effort: effortCleared ? null : nextTags.effort } : {}),
+        ...(goalChanged ? { goal: goalCleared ? null : nextTags.goal } : {}),
       });
     }
   }

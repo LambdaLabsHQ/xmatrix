@@ -124,17 +124,13 @@ export async function releaseDeclaredWaits(tx: DatabaseTransaction, input: {
   maxRows: 0 });
 }
 
-/** The Runs a stop message addresses, resolved with the same exact-address
- * resolver as the message's own targets. An ambiguous or unknown address
- * fences nothing; the Hub reports it. */
-export async function channelStopScope(tx: DatabaseTransaction, input: {
+/** Imperative `/stop` / `/kill` / `:stop` chat commands are retired; stop
+ * fences are established through declarative collaborator/instance APIs rather
+ * than chat message appends. */
+export async function channelStopScope(_tx: DatabaseTransaction, _input: {
   spaceId: string; channelId: string; messageId: string; body: string;
 }): Promise<ChannelStopScope | undefined> {
-  const command = parseAgentStopCommand(input.body);
-  if (!command) return undefined;
-  if (command.all) return { kind: "channel" };
-  if (!/:[1-9]\d*$/u.test(command.target)) return undefined;
-  const [target] = await resolveMessageAgentTargets(tx, { spaceId: input.spaceId, channelId: input.channelId,
-    messageId: input.messageId, body: `@${command.target}` }) ?? [];
-  return target?.resolution === "resolved" && target.runId ? { kind: "run", runId: target.runId } : undefined;
+  void parseAgentStopCommand;
+  void resolveMessageAgentTargets;
+  return undefined;
 }

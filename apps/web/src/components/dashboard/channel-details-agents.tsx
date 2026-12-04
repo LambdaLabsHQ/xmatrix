@@ -83,6 +83,7 @@ export type ChannelDetailsAgentControlsProps = {
   stoppingAgentInstanceIds?: ReadonlySet<string>;
   reborningAgentInstanceIds?: ReadonlySet<string>;
   onStopAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
+  onInterruptAgentInstance?: (target: string, instanceId?: string, ordinal?: number) => void;
   onRebornAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
   onHandoffAgentInstance?: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
   onRunChannelCommand?: (body: string) => void;
@@ -105,6 +106,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   stoppingAgentInstanceIds = NO_BUSY_INSTANCES,
   reborningAgentInstanceIds = NO_BUSY_INSTANCES,
   onStopAgentInstance,
+  onInterruptAgentInstance,
   onRebornAgentInstance,
   onHandoffAgentInstance,
   onRunChannelCommand,
@@ -320,6 +322,15 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               onOpenTrace={() => onOpenAgentTrace(traceTarget)}
               onJumpToMessage={onJumpToMessage}
               onRunCommand={onRunChannelCommand}
+              onInterrupt={
+                onInterruptAgentInstance && mention
+                  ? () => {
+                      const rawOrd = instance.channelInstanceId?.trim();
+                      const ordinal = rawOrd && /^[1-9]\d*$/u.test(rawOrd) ? Number(rawOrd) : undefined;
+                      onInterruptAgentInstance(mention, instance.id, ordinal);
+                    }
+                  : undefined
+              }
               onStop={onStopAgentInstance ? () => onStopAgentInstance(item.member, instance, label) : undefined}
               onReborn={onRebornAgentInstance ? () => onRebornAgentInstance(item.member, instance, label) : undefined}
               onHandoff={onHandoffAgentInstance ? () => onHandoffAgentInstance(item.member, instance, label) : undefined}
@@ -402,6 +413,7 @@ const RailAgentRow = memo(function RailAgentRow({
   onOpenTrace,
   onJumpToMessage,
   onRunCommand,
+  onInterrupt,
   onStop,
   onReborn,
   onHandoff,
@@ -438,6 +450,7 @@ const RailAgentRow = memo(function RailAgentRow({
   onOpenTrace: () => void;
   onJumpToMessage?: (messageId: string) => void;
   onRunCommand?: (body: string) => void;
+  onInterrupt?: () => void;
   onStop?: () => void;
   onReborn?: () => void;
   onHandoff?: () => void;
@@ -527,17 +540,17 @@ const RailAgentRow = memo(function RailAgentRow({
   const isBusy = displayStatus === "busy" || displayStatus === "waiting" || Boolean(workingCursor);
   const capabilitiesReported = Array.isArray(instance.capabilities);
   const supportsInterrupt = !capabilitiesReported || instance.capabilities!.includes(AGENT_RUNTIME_TURN_INTERRUPT);
-  const interruptCommand = mention ? `${mention}:interrupt` : undefined;
-  const showInterrupt = isBusy && canStop && Boolean(interruptCommand && onRunCommand);
-  const interruptUnsupportedHint = "需要升级 CLI，或使用 /stop";
+  const showInterrupt = isBusy && canStop && Boolean(onInterrupt);
+  const interruptUnsupportedHint = "需要升级 CLI，或使用停止按钮";
   const pendingModelSummary = agentInstancePendingModelSummary(instance);
   const showControls = canStop && Boolean(showInterrupt || onStop || (canReborn && (onReborn || onHandoff)));
   const triggerInterrupt = () => {
-    if (!supportsInterrupt || !interruptCommand || !onRunCommand) return;
+    if (!supportsInterrupt || !onInterrupt) return;
     setArmedAction(null);
     setDetailsOpen(false);
-    onRunCommand(interruptCommand);
+    onInterrupt();
   };
+  void onRunCommand;
   const pendingModelBadge = pendingModelSummary ? (
     mention ? (
       <button
@@ -571,7 +584,7 @@ const RailAgentRow = memo(function RailAgentRow({
     <button
       type="button"
       disabled={!supportsInterrupt || controlsBusy}
-      title={supportsInterrupt ? `中断 ${controlLabel} 当前轮（发 ${interruptCommand}）` : interruptUnsupportedHint}
+      title={supportsInterrupt ? `中断 ${controlLabel} 当前轮` : interruptUnsupportedHint}
       aria-label={supportsInterrupt
         ? `Interrupt ${controlLabel}`
         : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`}
@@ -866,7 +879,7 @@ const RailAgentRow = memo(function RailAgentRow({
                   aria-label={supportsInterrupt
                     ? `Interrupt ${controlLabel}`
                     : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`}
-                  title={supportsInterrupt ? `中断 ${controlLabel} 当前轮（发 ${interruptCommand}）` : interruptUnsupportedHint}
+                  title={supportsInterrupt ? `中断 ${controlLabel} 当前轮` : interruptUnsupportedHint}
                   disabled={!supportsInterrupt || controlsBusy}
                   data-action="interrupt"
                   data-interrupt-unsupported={!supportsInterrupt ? "true" : undefined}

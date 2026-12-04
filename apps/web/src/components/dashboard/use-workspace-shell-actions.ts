@@ -63,7 +63,6 @@ import {
 import {
   channelKey,
   commitSent,
-  insertHandoff,
   insertMention,
   patchDraft,
 } from "@/components/dashboard/composer-draft-algebra";
@@ -84,7 +83,7 @@ import {
   spaceAppPath,
 } from "@/components/dashboard/channel-links";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
-import { AGENT_PRESETS, WEB_PROXY_ROUTES, agentLaunchExecutable, canonicalRegistrationHarness, type AgentRegistrationDetails } from "@xmatrix/protocol";
+import { AGENT_PRESETS, WEB_PROXY_ROUTES, agentLaunchExecutable, canonicalRegistrationHarness, type AgentRegistrationDetails, type CollaboratorReconcileResponse } from "@xmatrix/protocol";
 import type {
   AgentInvocationSelection,
   ChannelMessage,
@@ -2322,32 +2321,72 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     instance: SerializedAgentInstance,
     agentLabel?: string
   ) {
-    if (!s.token || lifecycleRequestInFlight(instance.id)) return;
+    if (lifecycleControlBlocked(instance.id)) return;
     const liveAgent = s.realtimeAgents.get(agentId);
     const body = agentInstanceStopBody(liveAgent, instance, agentLabel);
     if (!body) {
       setLifecycleError("This instance has no channel address to stop.");
       return;
     }
-    void sendLifecycleMention(body, instance.id, s.setStoppingAgentInstanceIds);
+    const target = body.replace(/^[@＠]+/u, "").replace(/:stop$/iu, "");
+    const rawOrdinal = instance.channelInstanceId?.trim();
+    const ordinal = rawOrdinal && /^[1-9]\d*$/u.test(rawOrdinal) ? Number(rawOrdinal) : undefined;
+    void runDeclarativeCollaboratorAction(
+      { kind: "stop", target, ...(ordinal !== undefined ? { ordinal } : {}), instanceId: instance.id },
+      instance.id,
+      s.setStoppingAgentInstanceIds,
+      "Couldn't send the request to the Agent",
+    );
   }
 
-  /** Posts one lifecycle mention while `setBusy` marks that Instance busy. */
-  async function sendLifecycleMention(
-    body: string,
-    instanceId: string,
-    setBusy: Dispatch<SetStateAction<ReadonlySet<string>>>,
+  /** Executes a declarative collaborator action via Hub reconcile (updates runtime + rewrites birthplace in place, zero chat commands). */
+  async function runDeclarativeCollaboratorAction(
+    action: Record<string, unknown>,
+    busyKey: string,
+    setBusy: Dispatch<SetStateAction<ReadonlySet<string>>> | null,
     fallbackError: Parameters<typeof userErrorMessage>[1] = "Couldn't send the request to the Agent",
   ) {
-    setBusy((busy) => withBusyInstance(busy, instanceId, true));
+    const channelId = s.selectedChannelIdRef.current;
+    if (!s.token || !channelId) return;
+    setBusy?.((busy) => withBusyInstance(busy, busyKey, true));
     setLifecycleError(null);
     try {
-      await sendChannelMessage({ body });
+      const payload = await xmatrixApiRequest<CollaboratorReconcileResponse>({
+        url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(channelId),
+        token: s.token,
+        method: "POST",
+        body: { action },
+      });
+      if (!payload.ok) {
+        const firstError =
+          payload.applied?.find((entry) => entry.status === "error")?.detail ||
+          payload.errors?.[0]?.message ||
+          fallbackError;
+        setLifecycleError(firstError);
+      }
     } catch (err) {
       setLifecycleError(userErrorMessage(err, fallbackError));
     } finally {
-      setBusy((busy) => withBusyInstance(busy, instanceId, false));
+      setBusy?.((busy) => withBusyInstance(busy, busyKey, false));
     }
+  }
+
+  /** Interrupts an active turn without stopping the Instance (zero chat command). */
+  async function interruptAgentInstance(target: string, instanceId?: string, ordinal?: number) {
+    if (!s.token || !s.selectedChannel || !s.canUseSelectedChannel) return;
+    const cleanTarget = target.trim().replace(/^[@＠]+/u, "");
+    if (!cleanTarget && !instanceId) return;
+    await runDeclarativeCollaboratorAction(
+      {
+        kind: "interrupt",
+        target: cleanTarget,
+        ...(ordinal !== undefined ? { ordinal } : {}),
+        ...(instanceId ? { instanceId } : {}),
+      },
+      instanceId || cleanTarget,
+      null,
+      "Couldn't send the request to the Agent",
+    );
   }
 
   /** Whether this Instance already has a stop or reborn being sent. */
@@ -2380,18 +2419,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return;
     }
 
-    await sendLifecycleMention(`@${mentionName}:${channelInstanceId}:reborn`, instance.id,
-      setReborningAgentInstanceIds);
+    const ordinal = Number(channelInstanceId);
+    await runDeclarativeCollaboratorAction(
+      { kind: "reborn", target: `${mentionName}:${ordinal}`, ordinal, instanceId: instance.id },
+      instance.id,
+      setReborningAgentInstanceIds,
+      "Couldn't restart the Agent",
+    );
   }
 
-  /** Fills `@<name>:<n>:handoff:@` into the composer so the person can pick a
-   *  successor, parameters, and optional instructions before sending. */
+  /** Declaratively hands off an Instance to the next available Agent and rewrites its birthplace expression in place. */
   function handoffAgentInstance(
     agentId: string,
     instance: SerializedAgentInstance,
     agentLabel: string,
   ) {
-    if (!s.canUseSelectedChannel) return;
+    if (lifecycleControlBlocked(instance.id)) return;
 
     const channelInstanceId = instance.channelInstanceId?.trim();
     const mentionName = lifecycleMentionName(agentId, agentLabel);
@@ -2400,13 +2443,19 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return;
     }
 
-    const channelId = s.selectedChannelIdRef.current;
-    if (!channelId) return;
     s.setAgentTraceTarget(null);
-    updateSelectedChannelDraft(
-      channelId,
-      (draft) => insertHandoff(draft, `${mentionName}:${channelInstanceId}`),
-      "reopen",
+    const ordinal = Number(channelInstanceId);
+    void runDeclarativeCollaboratorAction(
+      {
+        kind: "handoff",
+        target: `${mentionName}:${ordinal}`,
+        ordinal,
+        instanceId: instance.id,
+        to: { agent: "auto", ordinal },
+      },
+      instance.id,
+      setReborningAgentInstanceIds,
+      "Couldn't send the request to the Agent",
     );
   }
 
@@ -2424,7 +2473,19 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const busyKey = message.senderInstanceId || message.senderMention || message.messageId || message.author;
     if (lifecycleRequestInFlight(busyKey)) return;
-    await sendLifecycleMention(rebornBody, busyKey, setReborningAgentInstanceIds, "Couldn't restart the Agent");
+    const target = rebornBody.replace(/^[@＠]+/u, "").replace(/:reborn$/iu, "");
+    const ordMatch = /:([1-9]\d*)$/u.exec(target);
+    await runDeclarativeCollaboratorAction(
+      {
+        kind: "reborn",
+        target,
+        ...(ordMatch ? { ordinal: Number(ordMatch[1]) } : {}),
+        ...(message.senderInstanceId ? { instanceId: message.senderInstanceId } : {}),
+      },
+      busyKey,
+      setReborningAgentInstanceIds,
+      "Couldn't restart the Agent",
+    );
   }
 
   function openAgentCreate() {
@@ -3296,6 +3357,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     updateSpaceMemberRole,
     removeSpaceMember,
     stopAgentInstance,
+    interruptAgentInstance,
     rebornAgentInstance,
     handoffAgentInstance,
     openAgentCreate,
