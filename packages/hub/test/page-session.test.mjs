@@ -872,19 +872,15 @@ test("an Agent's caret rests at its last edit for people who open the page later
   assert.equal(anchor?.type.toString(), "some", "still at the line it wrote");
 });
 
-test("a resting Agent caret is not reported as present once its moment has passed", async () => {
+test("a resting Agent caret is not reported as present once its moment has passed", async (t) => {
   const h = harness();
   await h.session.ensureLoaded(human("ann"));
   h.connect("c-ann", human("ann"));
   await editAsAgent(h);
   assert.deepEqual(h.session.present().map((person) => person.kind), ["agent"]);
-  const realNow = Date.now;
-  Date.now = () => realNow() + 60_000;
-  try {
-    assert.deepEqual(h.session.present(), []);
-  } finally {
-    Date.now = realNow;
-  }
+  const baseNow = Date.now();
+  t.mock.method(Date, "now", () => baseNow + 60_000);
+  assert.deepEqual(h.session.present(), []);
 });
 
 test("Agents of one harness writing from different conversations are each on the page", async () => {

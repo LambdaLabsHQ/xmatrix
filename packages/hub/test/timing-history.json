@@ -2709,7 +2709,7 @@
       "timeouts": 0
     },
     "test/mention-attention-family.e2e.mjs": {
-      "durationMs": 25100,
+      "durationMs": 8000,
       "peakRssBytes": 684531765,
       "peakFdCount": 46,
       "samples": 5,
@@ -3141,7 +3141,7 @@
       "timeouts": 0
     },
     "test/platform-admin-overview.e2e.mjs": {
-      "durationMs": 24000,
+      "durationMs": 30000,
       "peakRssBytes": 512137511,
       "peakFdCount": 37,
       "samples": 5,
@@ -3941,7 +3941,7 @@
       "timeouts": 0
     },
     "test/usage-limit-cross-machine-handoff.e2e.mjs": {
-      "durationMs": 32000,
+      "durationMs": 8000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,

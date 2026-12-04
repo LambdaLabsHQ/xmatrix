@@ -1,7 +1,7 @@
 import { acceptSpaceMembership } from "./support/space-membership.mjs";
 import { bearerJsonRequest } from "./support/bearer-json-request.mjs";
 import { websocketInbox as inboxOf } from "./support/websocket-inbox.mjs";
-import { startPgHubWorker as startHubWorker, inTestTransaction } from "./agent-launch-postgres.fixture.mjs";
+import { startPgHubWorker, inTestTransaction } from "./agent-launch-postgres.fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -55,7 +55,7 @@ async function connectHuman(worker, user) {
 }
 
 test("family attention targets one Human and clear survives catalog reconciliation", async () => {
-  const worker = await startHubWorker({
+  const worker = await startPgHubWorker({
     vars: {
       PLATFORM_ADMIN_EMAILS: OWNER.email,
       XMATRIX_MOCK_AUTH_USERS: JSON.stringify({
