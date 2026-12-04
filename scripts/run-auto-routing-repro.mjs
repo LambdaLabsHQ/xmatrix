@@ -2,12 +2,26 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import os from "node:os";
-import { join } from "node:path";
+import path, { join } from "node:path";
+import process from "node:process";
+import { run as runNodeTest } from "node:test";
+import { spec as nodeTestSpec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { resolveTestPostgresTools } from "./test-postgres-tools.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
 import { postgresSuitePlan } from "../packages/db/scripts/package-tests.mjs";
+
+if (process.argv[2] === "--shared-lane") {
+  const laneFiles = process.argv.slice(3).map((file) => path.resolve(file));
+  let failed = false;
+  const stream = runNodeTest({ files: laneFiles, isolation: "none", concurrency: 1 });
+  stream.on("test:fail", () => { failed = true; });
+  for await (const chunk of stream.compose(new nodeTestSpec())) {
+    process.stdout.write(chunk);
+  }
+  process.exit(failed ? 1 : 0);
+}
 
 // A fresh private Unix socket, not an inherited DATABASE_URL or running daemon.
 if (process.platform === "win32") throw new Error("This local reproduction runner requires POSIX PostgreSQL tools.");
@@ -149,12 +163,15 @@ try {
     let primaryError = null;
     try {
       const dbSuite = postgresSuitePlan();
-      // Match logical cores on the dedicated `hub (packages)` runner without
-      // oversubscribing lock-wait timing assertions.
+      // Run the 119 parallel PostgreSQL files across `dbConcurrency` shared
+      // `isolation: "none"` worker processes instead of spawning 119 cold Node
+      // processes, cutting process-startup overhead while keeping lock-wait
+      // timing assertions free from CPU oversubscription.
       const dbConcurrency = Math.max(3, os.availableParallelism?.() || 4);
-      // Clone a private database from workerTemplate for each file that wipes
-      // tables on XMATRIX_TEST_POSTGRES_URL (and for other workspace packages'
-      // PostgreSQL tests) so every suite runs concurrently without sharing state.
+      const parallelBuckets = Array.from({ length: Math.min(dbConcurrency, dbSuite.parallel.length) }, () => []);
+      dbSuite.parallel.forEach((file, index) => {
+        parallelBuckets[index % parallelBuckets.length].push(file);
+      });
       const cloneDatabaseUrl = (dbName) => {
         run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", workerTemplate, dbName]);
         const fileUrl = new URL(`postgresql://${role}@localhost/${dbName}`);
@@ -177,12 +194,13 @@ try {
           XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
         },
       ).then((result) => ({ label: "workspace test:postgres", result }));
-      const parallelPromise = spawnBuffered(
-        "node",
-        ["--test", `--test-concurrency=${dbConcurrency}`, ...dbSuite.parallel],
-        packagePostgresEnv,
-      ).then((result) => ({ label: "db parallel suite", result }));
-      const suiteResults = await Promise.all([parallelPromise, ...serialPromises, otherPackagesPromise]);
+      const parallelPromises = parallelBuckets.map((bucket, index) =>
+        spawnBuffered(
+          "node",
+          [fileURLToPath(import.meta.url), "--shared-lane", ...bucket],
+          packagePostgresEnv,
+        ).then((result) => ({ label: `db parallel lane#${index + 1} (${bucket.length} files)`, result })));
+      const suiteResults = await Promise.all([...parallelPromises, ...serialPromises, otherPackagesPromise]);
       for (const { label, result } of suiteResults) {
         if (result.output.length > 0) process.stdout.write(result.output);
         if (result.status !== 0) {

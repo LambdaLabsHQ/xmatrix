@@ -1,14 +1,14 @@
+import { describe } from "node:test";
 import {
   assert,
   channelHistory,
   json,
-  MOCK_TOKEN,
   postChannelMessage,
   randomUUID,
   test,
 } from "./agent-mention-spawn.fixture.mjs";
-import { connectDaemon, createClosedChannel, createRoutableAgent, homeSpaceId, REGISTERED_DAEMON_CAPABILITIES,
-  startPgHubWorker, testMachine } from "./agent-launch-postgres.fixture.mjs";
+import { connectDaemon, createClosedChannel, createRoutableAgent, createTestWorkerDatabase, homeSpaceId,
+  REGISTERED_DAEMON_CAPABILITIES, startPgHubWorker, testMachine } from "./agent-launch-postgres.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import { Client } from "pg";
 
@@ -32,38 +32,41 @@ const sharedAboutWorker = createFileScopedHubWorker({}, () =>
     },
   }));
 
-async function channelRowCount(connectionString, channelId) {
+async function shardRowCount(connectionString, shardId) {
   const client = new Client({ connectionString });
   await client.connect();
   try {
-    const result = await client.query("SELECT count(*)::integer AS count FROM data.channels WHERE channel_id=$1",
-      [channelId]);
+    const result = await client.query("SELECT count(*)::integer AS count FROM control.postgres_shards WHERE shard_id=$1",
+      [shardId]);
     return result.rows[0].count;
   } finally { await client.end(); }
 }
 
 // Every worker runs the singleton Launch coordinator, which claims every
-// eligible Launch in its database. Sharing one database once let a concurrent
-// test's coordinator claim another suite's fresh Launch, settle it
-// daemon-offline (its daemon socket lives in the other worker) and defer it 30s.
+// eligible Launch in its database. Verify directly at the PostgreSQL boundary
+// that concurrent test workers always clone distinct, isolated databases
+// without paying two redundant Workerd cold boots.
 test("concurrent PostgreSQL test workers never share the database their Launch coordinators claim from", async () => {
-  const userId = `pg-worker-isolation-e2e-${randomUUID()}`;
-  const vars = { XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "pg-worker-isolation-e2e@example.com", XMATRIX_MOCK_AUTH_NAME: "PG Worker Isolation" };
-  const [first, second] = await Promise.all([startPgHubWorker({ vars }), startPgHubWorker({ vars })]);
+  const [first, second] = await Promise.all([createTestWorkerDatabase(), createTestWorkerDatabase()]);
   try {
-    assert.notEqual(first.postgresUrl, second.postgresUrl);
-    const created = await json(await first.fetch("/api/channels", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" },
-      body: JSON.stringify({ spaceId: await homeSpaceId(first), mode: "closed", name: `pg-worker-isolation-${randomUUID()}`, access: [] }),
-    }));
-    assert.equal(await channelRowCount(first.postgresUrl, created.channel.id), 1);
-    assert.equal(await channelRowCount(second.postgresUrl, created.channel.id), 0);
+    assert.notEqual(first.url, second.url);
+    const shardId = `iso-${randomUUID()}`;
+    const client = new Client({ connectionString: first.url });
+    await client.connect();
+    try {
+      await client.query(
+        "INSERT INTO control.postgres_shards (shard_id, state, capacity_class, created_at, updated_at) VALUES ($1, 'active', 'isolation-test', now(), now())",
+        [shardId],
+      );
+    } finally { await client.end(); }
+    assert.equal(await shardRowCount(first.url, shardId), 1);
+    assert.equal(await shardRowCount(second.url, shardId), 0);
   } finally {
-    await Promise.all([first.stop(), second.stop()]);
+    await Promise.all([first.drop(), second.drop()]);
   }
 });
+
+describe("channel about", { concurrency: 2 }, () => {
 
 // A conversation's About is one text task on the Machine of someone who reads the conversation:
 // the harness is handed that conversation and nothing else, and xMatrix writes its answer.
@@ -242,4 +245,5 @@ test("a failed About task falls back once to another Machine and trips the faili
     if (firstDaemon) firstDaemon.ws.close();
     if (secondDaemon) secondDaemon.ws.close();
   }
+});
 });

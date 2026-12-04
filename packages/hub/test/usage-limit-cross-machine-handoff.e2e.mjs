@@ -30,4 +30,20 @@ test("handing off a sleeping source stops it before the successor's reply can wa
   assert.ok(successor.prompt.includes(`git fetch origin ${branch} && git checkout --detach FETCH_HEAD`));
   assert.match(successor.prompt, /including uncommitted and untracked work/);
 });
+
+test("when no successor has quota, waiting is opt-in and quota recovery resumes the original session once", async () => {
+  await usageLimitedOnMachineA(() => ({}), { waitForQuota: true });
+});
+
+test("a turn refused for its model's own quota continues on another model of the same harness", async () => {
+  await usageLimitedOnMachineA(() => ({}), { modelScoped: true });
+});
+
+test("a cancelled quota wait cannot be reopened by a stale device or create a continuation", async () => {
+  await usageLimitedOnMachineA(() => ({}), { waitForQuota: true, cancelWaiting: true });
+});
+
+test("a quota-refused initial summon starts once after its author's choice and fresh quota", async () => {
+  await usageLimitedOnMachineA(() => ({}), { initialQuota: true });
+});
 });
