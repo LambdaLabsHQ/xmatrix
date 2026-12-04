@@ -328,9 +328,18 @@ function browserTestStages() {
 // process requests both partitions.
 const nodeBuildStage = {
   stageId: "node-build",
-  label: "Build protocol and billing for executable evidence",
+  label: "Build protocol, billing, and db for executable evidence",
   command: pnpm,
-  args: turboArgs(["build"], "@xmatrix/db^..."),
+  args: [
+    "exec",
+    "turbo",
+    "run",
+    "build",
+    "--filter=@xmatrix/db",
+    "--filter=@xmatrix/billing-official",
+    "--output-logs=new-only",
+    ...turboCacheArgs(),
+  ],
 };
 const nodeSetupStages = [
   {
@@ -365,9 +374,19 @@ const nodeTestLanes = [
     parallelLane: "billing-test",
   },
   {
+    // `nodeBuildStage` already built `@xmatrix/db`, `@xmatrix/billing-official`,
+    // `@xmatrix/billing`, and `@xmatrix/protocol`, so run the ungated unit suite
+    // and migration check directly without repeating serial `tsc` builds.
     label: "Check PostgreSQL package and migrations",
-    command: pnpm,
-    args: ["--filter", "@xmatrix/db", "check"],
+    command: process.execPath,
+    args: ["packages/db/scripts/package-tests.mjs"],
+    parallelGroup: nodeTestParallelGroup,
+    parallelLane: "db-check",
+  },
+  {
+    label: "Check PostgreSQL migrations",
+    command: process.execPath,
+    args: ["packages/db/scripts/migrate.mjs", "check"],
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "db-check",
   },
@@ -476,9 +495,11 @@ const partitions = {
       parallelLane: "typecheck",
     },
     {
+      // `Build web dependencies` just built `@xmatrix/protocol` via Turbo, so
+      // invoke `tsc --noEmit` directly instead of re-running `pretypecheck`.
       label: "Typecheck web",
       command: pnpm,
-      args: ["--filter", "@xmatrix/web", "typecheck"],
+      args: ["--filter", "@xmatrix/web", "exec", "tsc", "--noEmit"],
       parallelGroup: "web-checks",
       parallelLane: "typecheck",
     },

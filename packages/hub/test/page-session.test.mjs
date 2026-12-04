@@ -654,7 +654,7 @@ test("random Agents' edits, people's typing and commits always end on one page e
     const work = [];
     for (let n = 0; n < 3 + Math.floor(random() * 3); n++) {
       const who = as(1 + Math.floor(random() * 3), pick(["claude:1", "codex:1", "cursor:1"]));
-      await tick(Math.floor(random() * 6));
+      await new Promise((resolve) => setImmediate(resolve));
       const revision = random() < 0.7 ? Math.max(...h.revisions.keys()) : 1;
       const base = h.revisions.get(revision);
       work.push(h.session.submitEdit(who, { baseRevision: revision, body: editOf(base), conversationIds: [] })

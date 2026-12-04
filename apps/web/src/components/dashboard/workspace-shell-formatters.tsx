@@ -33,6 +33,8 @@ export type {
 } from "./workspace-shell-domain-types";
 
 import {
+  Children,
+  isValidElement,
   useEffect,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -91,6 +93,10 @@ export function collapsedMessagePreview(body: string): string {
   return lineLimited.slice(0, COLLAPSED_MESSAGE_PREVIEW_LENGTH);
 }
 
+function isTaskCheckboxElement(child: React.ReactNode): boolean {
+  return isValidElement<{ type?: unknown }>(child) && child.props.type === "checkbox";
+}
+
 const markdownComponentsByHandler = new WeakMap<(href: string) => boolean, Components>();
 
 export function createMessageMarkdownComponents(
@@ -125,11 +131,26 @@ export function createMessageMarkdownComponents(
   ),
   ul: ({ children }) => <ul className="mt-2.5 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
   ol: ({ children, start }) => <ol start={start} className="mt-2.5 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
-  li: ({ children, node, className }) => (
-    <li className={className?.includes("task-list-item") ? "list-none -ml-[1.5em] flex items-start gap-[0.5em]" : undefined}>
-      {renderMentionChildren(children, node)}
-    </li>
-  ),
+  li: ({ children, node, className }) => {
+    const rendered = renderMentionChildren(children, node);
+    if (!className?.includes("task-list-item")) {
+      return <li>{rendered}</li>;
+    }
+    const items = Children.toArray(rendered);
+    if (items.length > 0 && isTaskCheckboxElement(items[0])) {
+      return (
+        <li className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]">
+          {items[0]}
+          <div className="min-w-0 flex-1">{items.slice(1)}</div>
+        </li>
+      );
+    }
+    return (
+      <li className="task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top">
+        {rendered}
+      </li>
+    );
+  },
   a: ({ href, children }) => {
     const safeHref = typeof href === "string" && isSafeRichTextHref(href) ? href : undefined;
     if (!safeHref) return <>{children}</>;
