@@ -65,6 +65,25 @@ export function parseAgentChannelLiveDelivery(value: unknown): AgentChannelLiveD
           .map((id) => id.trim().slice(0, 200)),
       )).slice(0, 64)
     : undefined;
+  const rawOpenQuestions = plainObject(input.openQuestionsByInstance);
+  let openQuestionsByInstance: Record<string, { requestRef: string; text: string }[]> | undefined;
+  if (rawOpenQuestions) {
+    const parsed: Record<string, { requestRef: string; text: string }[]> = {};
+    for (const [instanceId, entries] of Object.entries(rawOpenQuestions).slice(0, 32)) {
+      const cleanId = instanceId.trim().slice(0, 200);
+      if (!cleanId || !Array.isArray(entries)) continue;
+      const items = entries
+        .flatMap((entry) => {
+          const obj = plainObject(entry);
+          const requestRef = typeof obj?.requestRef === "string" ? obj.requestRef.trim().slice(0, 64) : "";
+          const text = typeof obj?.text === "string" ? obj.text.replace(/\s+/gu, " ").trim().slice(0, 120) : "";
+          return requestRef ? [{ requestRef, text }] : [];
+        })
+        .slice(0, 5);
+      if (items.length > 0) parsed[cleanId] = items;
+    }
+    if (Object.keys(parsed).length > 0) openQuestionsByInstance = parsed;
+  }
   return {
     ...core,
     ...(plainObject(input.replyTo) ? { replyTo: plainObject(input.replyTo)! } : {}),
@@ -74,6 +93,7 @@ export function parseAgentChannelLiveDelivery(value: unknown): AgentChannelLiveD
     ...(input.wakeAllLiveAgents === true ? { wakeAllLiveAgents: true } : {}),
     ...(input.wakeOnlyTargetedSubscribers === true ? { wakeOnlyTargetedSubscribers: true } : {}),
     ...(input.reportLiveDeliveryInventory === true ? { reportLiveDeliveryInventory: true } : {}),
+    ...(openQuestionsByInstance ? { openQuestionsByInstance } : {}),
   };
 }
 

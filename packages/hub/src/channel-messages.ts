@@ -32,6 +32,7 @@ import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
 import { closeLiveChannelBlockSession, syncLiveChannelBlockEdit } from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
+import { openQuestionCardsAskedOfUser } from "./norn-programs";
 import { channelCatalogAttention } from "./spaces";
 import {
   deliverToAudience,
@@ -1213,6 +1214,22 @@ export async function deliverChannelMessage(
     else delete next.metadata;
     return next;
   })();
+  // When a human posts or edits prose in a Channel with live Agents, attach any open question
+  // cards each asking Instance has waiting on that human so answered cards close semantically.
+  const payloadFrom = payload.from && typeof payload.from === "object" && !Array.isArray(payload.from)
+    ? payload.from as Record<string, unknown>
+    : undefined;
+  const humanSenderId = payloadFrom?.kind === "user"
+    ? (typeof payloadFrom.userId === "string" && payloadFrom.userId.trim()
+      ? payloadFrom.userId.trim()
+      : typeof payloadFrom.id === "string" ? payloadFrom.id.trim() : "")
+    : "";
+  const channelIdStr = typeof payload.channelId === "string" ? payload.channelId.trim() : "";
+  const openQuestionsByInstance =
+    (audience.instanceOwners?.length ?? 0) > 0 && humanSenderId && channelIdStr && !payload.recalledAt && !payload.deletedAt
+      ? await openQuestionCardsAskedOfUser(env, { channelId: channelIdStr, holderUserId: humanSenderId })
+      : undefined;
+  const hasOpenQuestions = Boolean(openQuestionsByInstance && Object.keys(openQuestionsByInstance).length > 0);
   const sink = {
     interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
     woken: new Set<string>(),
@@ -1233,6 +1250,7 @@ export async function deliverChannelMessage(
       const notification = share.human ? notifications.get(share.owner) : undefined;
       return runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
         ...deliveredPayload,
+        ...(hasOpenQuestions && share.instances ? { openQuestionsByInstance } : {}),
         ...(allowFallbackWake ? { reportLiveDeliveryInventory: true } : {}),
         recipientUserIds: share.human ? [share.owner] : [],
         ...(notification ? { recipientNotifications: [notification] } : {}),

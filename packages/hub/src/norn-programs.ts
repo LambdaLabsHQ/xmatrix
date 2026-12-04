@@ -574,3 +574,20 @@ export async function openNornRequests(env: Env, input: { channelId: string; run
   const requestId = `norn-requests:${input.runId}`;
   return (await repository(env, input.channelId, requestId)).openRequests({ requestId, ...input });
 }
+
+/** Open question cards waiting on a human in `channelId`, grouped by asking Agent Instance id. */
+export async function openQuestionCardsAskedOfUser(
+  env: Env,
+  input: { channelId: string; holderUserId: string },
+): Promise<Record<string, { requestRef: string; text: string }[]>> {
+  const requestId = `norn-open-questions:${input.channelId}:${input.holderUserId}`.slice(0, 160);
+  try {
+    return await (await repository(env, input.channelId, requestId)).openQuestionCardsByAsker({
+      requestId,
+      channelId: input.channelId,
+      holderUserId: input.holderUserId,
+    });
+  } catch {
+    return {};
+  }
+}

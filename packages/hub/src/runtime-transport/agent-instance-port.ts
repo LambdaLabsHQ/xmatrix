@@ -484,10 +484,15 @@ export class AgentInstanceRuntimeTransport {
             const steerAllowed = interruptRequested && !explicitlyAddressed;
             const cancelsActiveTurn = interruptRequested && !steerAllowed &&
               (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
+            const openQuestionsForSender = input.openQuestionsByInstance?.[session.run.instanceId];
             const wakeOutbound: Extract<AgentInstanceServerMessage, { type: "channel_message_received" }> = {
               type: "channel_message_received",
               message,
-              prompt: renderAgentTurnMessage(message, recipient, new Date().toISOString()),
+              prompt: renderAgentTurnMessage(
+                message,
+                openQuestionsForSender?.length ? { ...recipient, openQuestionsForSender } : recipient,
+                new Date().toISOString(),
+              ),
               ackRequired: true,
               ...(interruptRequested ? { interruptRequested: true as const } : {}),
               ...(steerAllowed ? { steerAllowed: true as const } : {}),
@@ -541,10 +546,15 @@ export class AgentInstanceRuntimeTransport {
       const steerAllowed = interruptRequested && agentChannelMessageMaySteer(message, recipient);
       const cancelsActiveTurn = interruptRequested && !steerAllowed &&
         (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
+      const openQuestionsForSender = input.openQuestionsByInstance?.[session.run.instanceId];
       const outbound: Extract<AgentInstanceServerMessage, { type: "channel_message_received" }> = {
         type: "channel_message_received",
         message,
-        prompt: renderAgentTurnMessage(message, recipient, new Date().toISOString()),
+        prompt: renderAgentTurnMessage(
+          message,
+          openQuestionsForSender?.length ? { ...recipient, openQuestionsForSender } : recipient,
+          new Date().toISOString(),
+        ),
         ackRequired: true,
         ...(deliveryIntent === "context" ? { deliveryIntent } : {}),
         ...(interruptRequested ? { interruptRequested: true as const } : {}),
@@ -1348,6 +1358,8 @@ export type AgentChannelLiveDeliveryInput = {
   wakeOnlyTargetedSubscribers?: boolean;
   /** Include `workDeliveredInstanceIds` and `connectedInstances` in the delivery result for fallback wake routing. */
   reportLiveDeliveryInventory?: boolean;
+  /** Open Norn question cards waiting on the human sender, keyed by asking Agent Instance id. */
+  openQuestionsByInstance?: Record<string, readonly { requestRef: string; text: string }[]>;
 };
 
 export type AgentInterruptedInstance = {

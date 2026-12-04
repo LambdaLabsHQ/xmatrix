@@ -9,7 +9,12 @@ import { browserPageOf, crossChannelReplyRelay, type ChannelAttachment, type Cha
  */
 
 /** Who reads it: a reply to this Agent or this Instance says so. */
-export interface AgentTurnReader { agentId?: string; instanceId?: string }
+export interface AgentTurnReader {
+  agentId?: string;
+  instanceId?: string;
+  /** Open question cards this Instance asked the human sender (for semantic settlement in prose). */
+  openQuestionsForSender?: readonly { requestRef: string; text: string }[];
+}
 
 /** A `data:` URL in text is replaced by its length: a pasted image must not flood a prompt. */
 export function redactDataUrls(text: string): string {
@@ -32,7 +37,7 @@ export function browserPageLine(metadata: unknown): string | undefined {
   return `Viewing in Chrome: ${title} <${page.href}> (\`xmatrix browse\` reads this page from their browser)`;
 }
 
-export function renderAgentTurnMessage(message: ChannelMessage, _reader: AgentTurnReader, deliveredAt: string): string {
+export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTurnReader, deliveredAt: string): string {
   let body = redactDataUrls(message.body.trim());
   if (message.attachments?.length) {
     if (body) body += "\n\n";
@@ -42,6 +47,17 @@ export function renderAgentTurnMessage(message: ChannelMessage, _reader: AgentTu
   if (pageLine) {
     if (body) body += "\n\n";
     body += pageLine;
+  }
+  if (message.from.kind === "user" && reader.openQuestionsForSender?.length) {
+    const refs = reader.openQuestionsForSender
+      .slice(0, 5)
+      .map((item) => {
+        const snippet = item.text.replace(/\s+/gu, " ").trim().slice(0, 80);
+        return snippet ? `${item.requestRef} ("${snippet}")` : item.requestRef;
+      })
+      .join(", ");
+    if (body) body += "\n\n";
+    body += `[xMatrix ledger] Open question card(s) you asked ${message.from.label}: ${refs}. If this reply answers one in prose, close it now with \`⟦say request cancel:<ref>⟧⟦/say⟧\`.`;
   }
   const ids = [
     `messageId=${message.messageId}`,

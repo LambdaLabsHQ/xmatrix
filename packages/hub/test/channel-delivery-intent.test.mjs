@@ -319,3 +319,55 @@ test("a reborn or handoff is context: the Instance it stops spends no turn on it
   assert.equal(agentChannelMessageDeliveryIntent(framed({ body: "@claude:1 please hand off soon" }), recipient),
     "work");
 });
+
+test("renderAgentTurnMessage and parseAgentChannelLiveDelivery carry open question card refs for semantic prose settlement", async () => {
+  const { renderAgentTurnMessage } = await import("../src/agent-turn-message.ts");
+  const { parseAgentChannelLiveDelivery } = await import("../src/runtime-transport/channel-live-delivery.ts");
+
+  const parsed = parseAgentChannelLiveDelivery({
+    channelId: "ch-1",
+    messageId: "m-human-1",
+    sequence: 12,
+    body: "Use Option A and ship it.",
+    from: { kind: "user", userId: "u-daniel", label: "Daniel" },
+    sentAt: "2026-12-04T00:35:00.000Z",
+    openQuestionsByInstance: {
+      "ch-1:1": [{ requestRef: "r1234abcd", text: "Choose Option A or Option B?" }],
+    },
+  });
+  assert.deepEqual(parsed?.openQuestionsByInstance, {
+    "ch-1:1": [{ requestRef: "r1234abcd", text: "Choose Option A or Option B?" }],
+  });
+
+  const humanMsg = framed({
+    messageId: "m-human-1",
+    from: { kind: "user", userId: "u-daniel", label: "Daniel" },
+    body: "Use Option A and ship it.",
+  });
+  const forAsker = renderAgentTurnMessage(
+    humanMsg,
+    { instanceId: "ch-1:1", openQuestionsForSender: parsed?.openQuestionsByInstance?.["ch-1:1"] },
+    "2026-12-04T00:35:01.000Z",
+  );
+  assert.match(forAsker, /\[xMatrix ledger\] Open question card\(s\) you asked Daniel: r1234abcd/u);
+  assert.match(forAsker, /⟦say request cancel:<ref>⟧⟦\/say⟧/u);
+
+  const forPeer = renderAgentTurnMessage(
+    humanMsg,
+    { instanceId: "ch-1:2" },
+    "2026-12-04T00:35:01.000Z",
+  );
+  assert.doesNotMatch(forPeer, /Open question card/u);
+
+  const agentMsg = framed({
+    messageId: "m-agent-1",
+    from: { kind: "agent", label: "codex:2", identityId: "agent:codex" },
+    body: "Looks good",
+  });
+  const agentRendered = renderAgentTurnMessage(
+    agentMsg,
+    { instanceId: "ch-1:1", openQuestionsForSender: parsed?.openQuestionsByInstance?.["ch-1:1"] },
+    "2026-12-04T00:35:02.000Z",
+  );
+  assert.doesNotMatch(agentRendered, /Open question card/u, "only human replies trigger open-question settlement hint");
+});
