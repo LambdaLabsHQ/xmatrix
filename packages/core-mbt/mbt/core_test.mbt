@@ -835,4 +835,32 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
   assert_eq(t3.token_end, 8)
   let t4 = @core.norn_split_next_token(ans, t3.next_index, true, true)
   assert_eq(t4.found, false)
+
+  // 5) Trailing field prefix word, incomplete handoff, and condition summon prefix (#135-#137).
+  let fw_ok : FixedArray[Int] = [0x0009, 0x006D, 0x006F] // "\tmo"
+  let fw = @core.scan_trailing_field_prefix_word(fw_ok)
+  assert_eq(fw.span_start, 1)
+  assert_eq(fw.span_end, 3)
+  let fw_bad : FixedArray[Int] = [0x0009, 0x006D, 0x0021] // "\tm!"
+  assert_eq(@core.scan_trailing_field_prefix_word(fw_bad).span_end, 0)
+
+  // "@a:1:handoff:@" -> true; "@a:1:handoff:x" -> false
+  let ho_ok : FixedArray[Int] = [
+    0x40, 0x61, 0x3A, 0x31, 0x3A, 0x68, 0x61, 0x6E, 0x64, 0x6F, 0x66, 0x66, 0x3A, 0x40,
+  ]
+  assert_eq(@core.has_trailing_handoff_incomplete(ho_ok), true)
+  let ho_bad : FixedArray[Int] = [
+    0x40, 0x61, 0x3A, 0x31, 0x3A, 0x68, 0x61, 0x6E, 0x64, 0x6F, 0x66, 0x66, 0x3A, 0x78,
+  ]
+  assert_eq(@core.has_trailing_handoff_incomplete(ho_bad), false)
+
+  // '@pwd:"a""b' -> field "pwd" [1..4]; '@pwd:""' -> closed quote, no match
+  let cond_open : FixedArray[Int] = [
+    0x40, 0x70, 0x77, 0x64, 0x3A, 0x22, 0x61, 0x22, 0x22, 0x62,
+  ]
+  let cf = @core.find_trailing_condition_summon_field(cond_open)
+  assert_eq(cf.span_start, 1)
+  assert_eq(cf.span_end, 4)
+  let cond_closed : FixedArray[Int] = [0x40, 0x70, 0x77, 0x64, 0x3A, 0x22, 0x22]
+  assert_eq(@core.find_trailing_condition_summon_field(cond_closed).span_end, 0)
 }
