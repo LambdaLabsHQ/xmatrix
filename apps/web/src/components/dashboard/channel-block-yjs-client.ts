@@ -1,3 +1,4 @@
+import { blockSessionCrdtReconnectAction } from "@xmatrix/core-mbt";
 import {
   CHANNEL_BLOCK_YJS_FRAGMENT,
   CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
@@ -171,6 +172,8 @@ export class ChannelBlockYjsSession {
   private deferredSyncReplyOnSettle = false;
   private drainTimer: ReturnType<typeof setTimeout> | undefined;
   private hasSyncedOnce = false;
+  private serverCrdtEpoch: string | null = null;
+  private awaitingEpochCheck = false;
   private readonly heartbeatSockets = new WeakSet<SocketTransport>();
   private readonly listeners = new Set<(event: ChannelBlockYjsEvent) => void>();
   private readonly connection: ReconnectingSocket<SocketTransport>;
@@ -184,7 +187,14 @@ export class ChannelBlockYjsSession {
     this.connection = new ReconnectingSocket<SocketTransport>({
       open: () => this.openSocket(),
       onOpen: (socket) => {
-        if (this.destroyed || this.draining) return;
+        if (this.destroyed || this.draining || this.fallback) return;
+        if (this.hasSyncedOnce) {
+          // Hold SyncStep1 on reconnect until Hub's `session` notice confirms we still share
+          // the same CRDT epoch (prevents Yjs from concatenating disjoint Y.Doc histories).
+          this.awaitingEpochCheck = true;
+          this.emit({ type: "status", connected: true });
+          return;
+        }
         socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
         socket.send(
           encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
@@ -197,6 +207,7 @@ export class ChannelBlockYjsSession {
       },
       onDown: () => {
         this.synced = false;
+        this.awaitingEpochCheck = false;
         const remoteIds = Array.from(this.awareness.getStates().keys()).filter((id) => id !== this.doc.clientID);
         if (remoteIds.length > 0) {
           awarenessProtocol.removeAwarenessStates(this.awareness, remoteIds, this);
@@ -294,7 +305,7 @@ export class ChannelBlockYjsSession {
   }
 
   private readonly handleLocalDocUpdate = (update: Uint8Array, origin: unknown): void => {
-    if (origin === this || this.destroyed || this.draining) return;
+    if (origin === this || this.destroyed || this.draining || this.fallback || this.awaitingEpochCheck) return;
     if (this.composing) {
       this.pendingLocalUpdates.push(update);
       return;
@@ -345,6 +356,9 @@ export class ChannelBlockYjsSession {
     if (this.fallback || this.destroyed) return;
     this.fallback = true;
     this.synced = false;
+    this.awaitingEpochCheck = false;
+    this.pendingLocalUpdates = [];
+    this.deferredSyncReplyOnSettle = false;
     this.connection.stop();
     this.emit({ type: "fallback", reason });
   }
@@ -396,7 +410,7 @@ export class ChannelBlockYjsSession {
     const kind = decoding.readVarUint(decoder);
 
     if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
-      if (this.draining) return;
+      if (this.draining || this.fallback || this.awaitingEpochCheck) return;
       const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (reply) {
         if (this.composing) {
@@ -431,8 +445,30 @@ export class ChannelBlockYjsSession {
         return;
       }
       if (notice.type === "session") {
+        const hasServerEpoch = typeof notice.crdtEpoch === "string" && notice.crdtEpoch.length > 0;
+        const epochMatches = Boolean(
+          hasServerEpoch && this.serverCrdtEpoch && notice.crdtEpoch === this.serverCrdtEpoch,
+        );
+        if (blockSessionCrdtReconnectAction(this.hasSyncedOnce, hasServerEpoch, epochMatches) === "reset_epoch") {
+          this.awaitingEpochCheck = false;
+          this.triggerFallback("crdt_epoch_reset");
+          return;
+        }
+        if (hasServerEpoch) {
+          this.serverCrdtEpoch = notice.crdtEpoch!;
+        }
         this.canEdit = notice.canEdit;
         this.entityVersion = notice.entityVersion;
+        if (this.awaitingEpochCheck) {
+          this.awaitingEpochCheck = false;
+          const socket = this.connection.current;
+          if (isSocketOpen(socket)) {
+            socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
+            socket.send(
+              encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
+            );
+          }
+        }
       } else if (notice.type === "committed" || notice.type === "external_sync") {
         this.entityVersion = notice.entityVersion;
       } else if (notice.type === "closed") {

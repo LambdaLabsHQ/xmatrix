@@ -79,6 +79,10 @@ export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
 export function block_resolve_one_level_parent(is_under: MoonBit.Bool,
                                                target_has_parent: MoonBit.Bool): any;
 
+export function block_session_crdt_reconnect_action(has_synced_once: MoonBit.Bool,
+                                                    has_server_epoch: MoonBit.Bool,
+                                                    epoch_matches: MoonBit.Bool): MoonBit.Int;
+
 export function block_session_external_edit_plan(session_active: MoonBit.Bool,
                                                  incoming_version: MoonBit.Int64,
                                                  current_version: MoonBit.Int64,

@@ -79,6 +79,7 @@ export interface ChannelBlockPersistedState {
   readonly committedBody: string;
   readonly entityVersion: number;
   readonly dirty: boolean;
+  readonly crdtEpoch?: string;
   readonly lastEditor?: ChannelBlockSessionPrincipal;
 }
 
@@ -130,6 +131,7 @@ export class ChannelBlockSession {
   private readonly awarenessClientsByConn = new Map<string, Set<number>>();
   private committedBody = "";
   private entityVersion = 0;
+  private crdtEpoch = "";
   private dirty = false;
   private unnotifiedCommit = false;
   private editEpoch = 0;
@@ -180,6 +182,7 @@ export class ChannelBlockSession {
 
         if (persisted) {
           Y.applyUpdate(doc, persisted.update, ORIGIN_HYDRATE);
+          this.crdtEpoch = persisted.crdtEpoch || crypto.randomUUID();
           this.committedBody = normalizeBlockBody(persisted.committedBody);
           this.entityVersion = persisted.entityVersion;
           this.dirty = persisted.dirty;
@@ -188,6 +191,7 @@ export class ChannelBlockSession {
         } else {
           const head = await this.ports.loadBlock(principal);
           const normalized = normalizeBlockBody(head.body);
+          this.crdtEpoch = crypto.randomUUID();
           writeShardFragment(fragment, normalized, ORIGIN_HYDRATE);
           this.committedBody = normalized;
           this.entityVersion = head.entityVersion;
@@ -209,6 +213,11 @@ export class ChannelBlockSession {
         this.doc = doc;
         this.fragment = fragment;
         this.awareness = awareness;
+        // Persist initial CRDT identity immediately (matching page-session.ts) so DO
+        // hibernation never re-hydrates a disjoint Y.Doc with a fresh clientID.
+        if (!persisted || !persisted.crdtEpoch) {
+          await this.persistSnapshot();
+        }
       })();
       this.loading.catch(() => {
         this.loading = null;
@@ -233,6 +242,7 @@ export class ChannelBlockSession {
         blockId: this.ports.blockId,
         canEdit: client.canEdit,
         entityVersion: this.entityVersion,
+        crdtEpoch: this.crdtEpoch,
       }),
     );
 
@@ -657,6 +667,7 @@ export class ChannelBlockSession {
     this.awarenessClientsByConn.clear();
     this.committedBody = "";
     this.entityVersion = 0;
+    this.crdtEpoch = "";
     this.dirty = false;
     this.unnotifiedCommit = false;
     this.editEpoch = 0;
@@ -672,6 +683,7 @@ export class ChannelBlockSession {
       committedBody: this.committedBody,
       entityVersion: this.entityVersion,
       dirty: this.dirty,
+      crdtEpoch: this.crdtEpoch,
       ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
     });
   }

@@ -750,37 +750,24 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
   }
 });
 
-test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async () => {
-  const seedDoc = new Y.Doc();
-  const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  const seedNode = markdownToPageDoc("不是命令");
-  updateYFragment(seedDoc, seedFrag, seedNode, { mapping: new Map(), isOMark: new Map() });
-  const initialUpdate = Y.encodeStateAsUpdate(seedDoc);
-
-  const storageMap = new Map([
-    ["channelBlockIdentity", { channelId: "chan-debounce", blockId: "blk-debounce" }],
-    ["channelBlockState", {
-      update: initialUpdate,
-      committedBody: "不是命令",
-      entityVersion: 1,
-      dirty: false,
-    }],
-  ]);
+function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", persistedState = null }) {
+  const storageMap = new Map([["channelBlockIdentity", { channelId, blockId }]]);
+  if (persistedState) storageMap.set("channelBlockState", persistedState);
   let scheduledAlarm = null;
   let deleteAlarmCalls = 0;
-
+  let closedCode = null;
   const attachment = {
     kind: "channel-block",
-    connectionId: "conn-1",
-    channelId: "chan-debounce",
-    blockId: "blk-debounce",
+    connectionId,
+    channelId,
+    blockId,
     principal: { id: "u-daniel", label: "Daniel" },
     canEdit: true,
   };
   const fakeSocket = {
     deserializeAttachment: () => attachment,
     send: () => {},
-    close: () => {},
+    close: (code) => { closedCode = code; },
   };
   const fakeCtx = {
     storage: {
@@ -796,8 +783,34 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
     },
     getWebSockets: () => [fakeSocket],
   };
+  return {
+    host: new ChannelBlockDoHost(fakeCtx, {}),
+    attachment,
+    fakeSocket,
+    get scheduledAlarm() { return scheduledAlarm; },
+    get deleteAlarmCalls() { return deleteAlarmCalls; },
+    get closedCode() { return closedCode; },
+  };
+}
 
-  const host = new ChannelBlockDoHost(fakeCtx, {});
+test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, ignores awareness-only frames, and clears alarm when clean", async () => {
+  const seedDoc = new Y.Doc();
+  const seedFrag = seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  const seedNode = markdownToPageDoc("不是命令");
+  updateYFragment(seedDoc, seedFrag, seedNode, { mapping: new Map(), isOMark: new Map() });
+  const initialUpdate = Y.encodeStateAsUpdate(seedDoc);
+
+  const fixture = createDoHostFixture({
+    channelId: "chan-debounce",
+    blockId: "blk-debounce",
+    persistedState: {
+      update: initialUpdate,
+      committedBody: "不是命令",
+      entityVersion: 1,
+      dirty: false,
+    },
+  });
+  const { host, attachment, fakeSocket } = fixture;
   const peer = makeYjsPeer("conn-1", attachment.principal);
   Y.applyUpdate(peer.doc, initialUpdate, "server");
 
@@ -811,7 +824,7 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
       text.insert(text.length, "式");
     });
     await host.onSocketMessage(fakeSocket, edit1.buffer.slice(edit1.byteOffset, edit1.byteOffset + edit1.byteLength));
-    const alarmAfterEdit1 = scheduledAlarm;
+    const alarmAfterEdit1 = fixture.scheduledAlarm;
     assert.equal(alarmAfterEdit1, fakeNow + CHANNEL_BLOCK_IDLE_COMMIT_MS);
 
     // Awareness-only cursor update 3s later does NOT reset the edit idle deadline.
@@ -821,7 +834,7 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
       fakeSocket,
       awareness.buffer.slice(awareness.byteOffset, awareness.byteOffset + awareness.byteLength),
     );
-    assert.equal(scheduledAlarm, alarmAfterEdit1, "awareness frames must not starve idle commit");
+    assert.equal(fixture.scheduledAlarm, alarmAfterEdit1, "awareness frames must not starve idle commit");
 
     // Second real edit 4s later DOES push the alarm forward (true debounce, no 5s guillotine).
     fakeNow += 4_000;
@@ -830,8 +843,8 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
       text.insert(text.length, "吗");
     });
     await host.onSocketMessage(fakeSocket, edit2.buffer.slice(edit2.byteOffset, edit2.byteOffset + edit2.byteLength));
-    assert.equal(scheduledAlarm, fakeNow + CHANNEL_BLOCK_IDLE_COMMIT_MS);
-    assert.ok(scheduledAlarm > alarmAfterEdit1, "subsequent edit must push idle alarm forward");
+    assert.equal(fixture.scheduledAlarm, fakeNow + CHANNEL_BLOCK_IDLE_COMMIT_MS);
+    assert.ok(fixture.scheduledAlarm > alarmAfterEdit1, "subsequent edit must push idle alarm forward");
 
     // External sync matching live content clears pending edits and cancels the armed alarm.
     const syncRes = await host.onRequest(new Request("https://hub.internal/internal/channel-block/sync", {
@@ -847,12 +860,77 @@ test("ChannelBlockDoHost debounces idle commit alarm forward on real edits, igno
       }),
     }));
     assert.equal(syncRes.status, 200);
-    assert.equal(scheduledAlarm, null, "clean session must cancel stale idle commit alarm");
-    assert.ok(deleteAlarmCalls >= 1);
+    assert.equal(fixture.scheduledAlarm, null, "clean session must cancel stale idle commit alarm");
+    assert.ok(fixture.deleteAlarmCalls >= 1);
   } finally {
     Date.now = origNow;
     await host.onSocketClose(fakeSocket);
     peer.destroy();
     seedDoc.destroy();
   }
+});
+
+test("ChannelBlockSession persists initial hydrated crdtEpoch immediately so DO hibernation keeps one CRDT ancestry", async () => {
+  const h = createHarness({ initialBody: "全部执行\n\nxmatrix 不是 ade", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+
+  // Even before any dirty keystroke, initial hydration persisted the Y.Doc and minted a crdtEpoch.
+  assert.ok(h.persisted, "initial hydration must persist CRDT snapshot immediately");
+  const initialEpoch = h.persisted.crdtEpoch;
+  assert.equal(typeof initialEpoch, "string");
+  assert.ok(initialEpoch.length > 0);
+  assert.equal(daniel.notices[0]?.type, "session");
+  assert.equal(daniel.notices[0]?.crdtEpoch, initialEpoch);
+
+  // Simulate DO hibernation + wake using the persisted snapshot: same crdtEpoch, zero text duplication.
+  const resumedSession = new ChannelBlockSession({
+    channelId: "chan-crdt",
+    blockId: "blk-1",
+    loadBlock: async () => {
+      throw new Error("must not cold-rehydrate from PG when persisted snapshot exists");
+    },
+    commitBlock: async () => {
+      throw new Error("unexpected commit");
+    },
+    persist: async () => {},
+    clearPersisted: async () => {},
+    send: () => {},
+    broadcast: () => {},
+    close: () => {},
+  });
+  await resumedSession.ensureLoaded(daniel.principal, h.persisted);
+  resumedSession.connect({ id: daniel.id, principal: daniel.principal, canEdit: true }, { resumed: true });
+
+  const editFrame = daniel.mutate((_doc, frag) => {
+    const secondPara = frag.get(1);
+    const text = secondPara.get(0);
+    text.insert(text.length, " 这个可以作为文章标题");
+  });
+  await resumedSession.receive(daniel.id, editFrame);
+  assert.equal(
+    resumedSession.currentMarkdown(),
+    "全部执行\n\nxmatrix 不是 ade 这个可以作为文章标题",
+    "hibernation resume must merge cleanly without duplicating block paragraphs",
+  );
+  await resumedSession.destroy();
+  await h.session.disconnect(daniel.id);
+  daniel.destroy();
+});
+
+test("ChannelBlockDoHost closes stale pre-upgrade hibernated sockets if persisted Y.Doc state is missing", async () => {
+  const fixture = createDoHostFixture({
+    channelId: "chan-legacy",
+    blockId: "blk-legacy",
+    connectionId: "conn-legacy",
+  });
+  await fixture.host.onSocketMessage(
+    fixture.fakeSocket,
+    new Uint8Array([CHANNEL_BLOCK_YJS_MSG_SYNC, 0, 1, 0]).buffer,
+  );
+  assert.equal(
+    fixture.closedCode,
+    4010,
+    "stale hibernated socket without persisted Y.Doc must be closed for clean epoch reset",
+  );
 });

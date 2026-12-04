@@ -477,6 +477,14 @@ export const ghWorkflowIsTerminal = (status: string, sameKey: boolean): boolean 
 
 const FLUSH_ACTIONS = ["skip_keep_dirty", "skip_clear_dirty", "reject_empty", "commit"] as const;
 const EXTERNAL_EDIT_PLANS = ["ignore_inactive", "ignore_stale", "direct_apply", "sole_author_word_merge", "conflict_merge"] as const;
+const CRDT_RECONNECT_ACTIONS = ["sync", "reset_epoch"] as const;
+
+export const blockSessionCrdtReconnectAction = (
+  hasSyncedOnce: boolean,
+  hasServerEpoch: boolean,
+  epochMatches: boolean,
+): (typeof CRDT_RECONNECT_ACTIONS)[number] =>
+  CRDT_RECONNECT_ACTIONS[mbt.block_session_crdt_reconnect_action(hasSyncedOnce, hasServerEpoch, epochMatches)] ?? "reset_epoch";
 
 export const blockSessionShouldRefillAfterWait = (
   dirty: boolean, notifyAgents: boolean, unnotifiedCommit: boolean, hasSelections: boolean,
