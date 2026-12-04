@@ -283,7 +283,14 @@ impl Reporter {
         self.set_state(LiveOutputState::Writing, None, None, None);
     }
 
+    fn flush_unclosed_status(&mut self) {
+        let (parser, status_events) = std::mem::take(&mut self.parser).close_unclosed_status();
+        self.parser = parser;
+        let _ = self.apply(status_events);
+    }
+
     pub(crate) fn thinking(&mut self) {
+        self.flush_unclosed_status();
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
     }
@@ -322,7 +329,11 @@ impl Reporter {
         self.last_progress_body = body.clone();
         self.live_sync
             .on_channel_say(std::time::Instant::now(), false);
-        Some(ReplyEnd::Closed(self.unplaced_closed(body, None)))
+        let closed = self.unplaced_closed(body, None);
+        if self.pending_own_block_id.is_none() {
+            self.pending_own_block_id = Some(closed.reply.message_id.clone());
+        }
+        Some(ReplyEnd::Closed(closed))
     }
 
     /// A progress segment or a marker-less control, with no placement of its own.
@@ -352,9 +363,7 @@ impl Reporter {
     pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>, diff: Option<&str>) {
         // Close any unclosed `⟦status⟧` emitted right before this tool call so
         // it cannot stay open across the tool boundary and swallow later `⟦doc …⟧` blocks.
-        let (parser, status_events) = std::mem::take(&mut self.parser).close_unclosed_status();
-        self.parser = parser;
-        let _ = self.apply(status_events);
+        self.flush_unclosed_status();
         self.live_sync.on_tool();
         let name = name
             .map(|name| {
@@ -731,10 +740,6 @@ impl Reporter {
                 SayEvent::ReplyOpened(attrs) => {
                     ends.extend(self.flush_bare_progress());
                     let targets_local = attrs.targets_channel(&self.channel_id);
-                    if targets_local {
-                        self.live_sync
-                            .on_channel_say(std::time::Instant::now(), false);
-                    }
                     let coalesced_target =
                         crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
                     let explicit_placement =
