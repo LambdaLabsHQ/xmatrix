@@ -194,9 +194,14 @@ async fn submit_codex_turn_interruptible(
                                     .next()
                                     .and_then(|source| state.join_message_turn_source(source))
                             });
+                            let edited_spec = message
+                                .entity_version
+                                .filter(|&version| version > 1)
+                                .map(|version| (message.message_id.as_str(), version));
                             let input = steered_turn_input(
                                 &message.prompt_text(agent, None),
                                 instruction.as_deref(),
+                                edited_spec,
                             );
                             let accepted = match interrupter.begin_steer(&input).await {
                                 Ok(Some(mut accepted)) => {
@@ -432,10 +437,20 @@ fn active_turn_steer_message(
 }
 
 /// What the harness reads for a message joined to its running turn.
-fn steered_turn_input(message_text: &str, final_reply_instruction: Option<&str>) -> String {
-    let mut input = format!(
-        "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person wrote it and asked a question or changed direction, answer or refresh your live status in the Channel now (skip empty acknowledgments that only restate it). Then finish or adjust the work in progress as it asks.\n\n{message_text}"
-    );
+fn steered_turn_input(
+    message_text: &str,
+    final_reply_instruction: Option<&str>,
+    edited_spec: Option<(&str, u64)>,
+) -> String {
+    let mut input = if let Some((message_id, version)) = edited_spec {
+        format!(
+            "[xMatrix spec evolved v{version}] Block {message_id} was edited in place while you were working. Treat the latest text below as the authoritative live specification and reconcile your work and reply in place (use `⟦say edit:<messageId>⟧` to update an existing block rather than appending a new log message).\n\n{message_text}"
+        )
+    } else {
+        format!(
+            "[xMatrix] This message arrived while you were working. It joins your current turn and did not interrupt it. If a person wrote it and asked a question or changed direction, answer or refresh your live status in the Channel now (skip empty acknowledgments that only restate it). Then finish or adjust the work in progress as it asks.\n\n{message_text}"
+        )
+    };
     if let Some(instruction) = final_reply_instruction {
         input.push_str("\n\n");
         input.push_str(instruction);
@@ -465,9 +480,14 @@ async fn prepare_steered_turn_input(
     } else {
         None
     };
+    let edited_spec = message
+        .entity_version
+        .filter(|&version| version > 1)
+        .map(|version| (message.message_id.as_str(), version));
     let input = steered_turn_input(
         &message.prompt_text(agent, inbound_images.as_ref()),
         instruction.as_deref(),
+        edited_spec,
     );
     (input, inbound_images)
 }

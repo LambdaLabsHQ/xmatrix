@@ -23,22 +23,24 @@ pub(crate) fn live_sync_interval(every: Duration) -> tokio::time::Interval {
     interval
 }
 /// Elapsed silence + tool threshold before nudging a turn that has not spoken yet.
-const INITIAL_SILENCE_DELAY: Duration = Duration::from_secs(45);
-const INITIAL_SILENCE_MIN_TOOLS: usize = 3;
+/// Live tool progress is already rendered via the pure solid cursor (Trace = Attention),
+/// so only long multi-step turns without a single high-signal milestone are nudged.
+const INITIAL_SILENCE_DELAY: Duration = Duration::from_secs(120);
+const INITIAL_SILENCE_MIN_TOOLS: usize = 6;
 /// Elapsed silence + tool threshold before nudging after an earlier `⟦say⟧`.
-const EXTENDED_SILENCE_DELAY: Duration = Duration::from_secs(120);
-const EXTENDED_SILENCE_MIN_TOOLS: usize = 6;
+const EXTENDED_SILENCE_DELAY: Duration = Duration::from_secs(300);
+const EXTENDED_SILENCE_MIN_TOOLS: usize = 12;
 /// Minimum non-whitespace unmarked characters before a tool call that signals
 /// dropped mid-turn progress narration.
 const BARE_NARRATION_MIN_CHARS: usize = 40;
 /// Grace period after an earlier `⟦say⟧` before nudging on dropped bare narration.
 const BARE_NARRATION_AFTER_SAY_DELAY: Duration = Duration::from_secs(30);
 /// Minimum interval between automatic nudges in the same turn.
-const NUDGE_COOLDOWN: Duration = Duration::from_secs(90);
+const NUDGE_COOLDOWN: Duration = Duration::from_secs(180);
 /// Slightly shorter cooldown when catching dropped bare narration before any `⟦say⟧`.
 const FIRST_BARE_NUDGE_COOLDOWN: Duration = Duration::from_secs(60);
 /// Hard cap on automatic nudges per turn (bounded per guardrail P2#9).
-const MAX_NUDGES_PER_TURN: usize = 6;
+const MAX_NUDGES_PER_TURN: usize = 3;
 /// Thresholds for turn-end unmarked-reply recovery (avoids 0-2 tool silent skips).
 const UNMARKED_RECOVERY_MIN_TOOLS_WITH_BARE_BEFORE_TOOL: usize = 3;
 const UNMARKED_RECOVERY_MIN_TOOLS_MULTI_STEP: usize = 5;
@@ -199,7 +201,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with no `⟦say⟧` update in the Channel yet. Post a brief concrete status inside `⟦say⟧ … ⟦/say⟧` now (what you checked/found so far and your next step), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with no `⟦say⟧` milestone in the Channel yet. Share a concise finding, conclusion, or blocker inside `⟦say⟧ … ⟦/say⟧` (skip play-by-play tool logs; the cursor already shows live tool steps), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         if self.channel_say_count > 0
@@ -211,7 +213,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last `⟦say⟧` update in the Channel. Sync your latest concrete progress, findings, or blockers inside `⟦say⟧ … ⟦/say⟧` now (plain `⟦say⟧` updates your live progress block in place), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last `⟦say⟧` milestone in the Channel. Sync any new finding, route change, or blocker inside `⟦say⟧ … ⟦/say⟧` (or rewrite your existing block with `⟦say edit:<messageId>⟧`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         None
@@ -235,24 +237,25 @@ mod tests {
         let mut watchdog = LiveSyncWatchdog::default();
         let t0 = Instant::now();
         watchdog.on_turn_started(t0);
-        watchdog.on_tool();
-        watchdog.on_tool();
-        // Fewer than 3 tools must not trigger even after 45s (covers single long wait commands).
-        assert!(watchdog.take_nudge(t0 + Duration::from_secs(120), false, true).is_none());
+        for _ in 0..5 {
+            watchdog.on_tool();
+        }
+        // Fewer than 6 tools must not trigger even after 120s (cursor shows routine tool steps).
+        assert!(watchdog.take_nudge(t0 + Duration::from_secs(240), false, true).is_none());
 
         watchdog.on_tool();
-        // Still below 45s threshold.
-        assert!(watchdog.take_nudge(t0 + Duration::from_secs(44), false, true).is_none());
+        // Still below 120s threshold.
+        assert!(watchdog.take_nudge(t0 + Duration::from_secs(119), false, true).is_none());
         // Marked replies disabled -> never nudge.
-        assert!(watchdog.take_nudge(t0 + Duration::from_secs(46), false, false).is_none());
+        assert!(watchdog.take_nudge(t0 + Duration::from_secs(121), false, false).is_none());
         // Draft already open -> never nudge.
-        assert!(watchdog.take_nudge(t0 + Duration::from_secs(46), true, true).is_none());
+        assert!(watchdog.take_nudge(t0 + Duration::from_secs(121), true, true).is_none());
 
         let nudge = watchdog
-            .take_nudge(t0 + Duration::from_secs(46), false, true)
+            .take_nudge(t0 + Duration::from_secs(121), false, true)
             .expect("initial silence nudge");
         assert!(nudge.contains("[xMatrix live-sync]"));
-        assert!(nudge.contains("3 tool steps"));
+        assert!(nudge.contains("6 tool steps"));
         assert!(nudge.contains("⟦say⟧"));
     }
 
@@ -281,30 +284,30 @@ mod tests {
         let t0 = Instant::now();
         watchdog.on_turn_started(t0);
         watchdog.on_channel_say(t0 + Duration::from_secs(10), false);
-        for _ in 0..5 {
+        for _ in 0..11 {
             watchdog.on_tool();
         }
-        // Only 5 tools since last say -> no nudge yet.
-        assert!(watchdog.take_nudge(t0 + Duration::from_secs(150), false, true).is_none());
+        // Only 11 tools since last say -> no nudge yet.
+        assert!(watchdog.take_nudge(t0 + Duration::from_secs(400), false, true).is_none());
 
         watchdog.on_tool();
         let nudge = watchdog
-            .take_nudge(t0 + Duration::from_secs(131), false, true)
+            .take_nudge(t0 + Duration::from_secs(311), false, true)
             .expect("extended silence nudge");
-        assert!(nudge.contains("6 tool steps"));
+        assert!(nudge.contains("12 tool steps"));
 
         // Cooldown prevents immediate repeat.
-        for _ in 0..6 {
+        for _ in 0..12 {
             watchdog.on_tool();
         }
-        assert!(watchdog.take_nudge(t0 + Duration::from_secs(180), false, true).is_none());
+        assert!(watchdog.take_nudge(t0 + Duration::from_secs(420), false, true).is_none());
 
         // Sending `final` permanently disables further nudges in this turn.
-        watchdog.on_channel_say(t0 + Duration::from_secs(200), true);
-        for _ in 0..10 {
+        watchdog.on_channel_say(t0 + Duration::from_secs(450), true);
+        for _ in 0..15 {
             watchdog.on_tool();
         }
-        assert!(watchdog.take_nudge(t0 + Duration::from_secs(500), false, true).is_none());
+        assert!(watchdog.take_nudge(t0 + Duration::from_secs(900), false, true).is_none());
     }
 
     #[test]
@@ -314,16 +317,16 @@ mod tests {
         watchdog.on_turn_started(now);
         watchdog.on_channel_say(now, false);
         for _ in 0..MAX_NUDGES_PER_TURN {
-            for _ in 0..6 {
+            for _ in 0..12 {
                 watchdog.on_tool();
             }
-            now += Duration::from_secs(130);
+            now += Duration::from_secs(310);
             assert!(watchdog.take_nudge(now, false, true).is_some());
         }
-        for _ in 0..6 {
+        for _ in 0..12 {
             watchdog.on_tool();
         }
-        now += Duration::from_secs(300);
+        now += Duration::from_secs(600);
         assert!(
             watchdog.take_nudge(now, false, true).is_none(),
             "nudges must stop at MAX_NUDGES_PER_TURN"
@@ -332,12 +335,12 @@ mod tests {
         let mut fresh = LiveSyncWatchdog::default();
         let t0 = Instant::now();
         fresh.on_turn_started(t0);
-        for _ in 0..4 {
+        for _ in 0..7 {
             fresh.on_tool();
         }
-        fresh.on_external_steer(t0 + Duration::from_secs(40));
+        fresh.on_external_steer(t0 + Duration::from_secs(110));
         assert!(
-            fresh.take_nudge(t0 + Duration::from_secs(60), false, true).is_none(),
+            fresh.take_nudge(t0 + Duration::from_secs(150), false, true).is_none(),
             "external steer should suppress immediate automatic nudge"
         );
     }
