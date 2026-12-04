@@ -1035,3 +1035,46 @@ export function turnRetryTerminalActionState(i: {
   const nextCode = mbt.turn_retry_terminal_action_state(prevCode, i.sameOperation, actionCode);
   return TURN_RETRY_STATES[nextCode] ?? i.prevState;
 }
+
+// --- 29. Space governance participation & Agent Run Space boundary policy (Z3-proved) ---
+
+const GOVERNANCE_PARTICIPATION_DECISIONS = [
+  "keep_existing_role",
+  "grant_participant",
+  "deny_space_not_open",
+  "deny_github_required",
+] as const;
+
+export type GovernanceParticipationDecision = (typeof GOVERNANCE_PARTICIPATION_DECISIONS)[number];
+
+const SPACE_ROLE_CODES: Record<string, number> = {
+  participant: 1,
+  member: 2,
+  admin: 3,
+  owner: 4,
+};
+
+export function spaceGovernanceParticipationDecision(i: {
+  readonly existingRole: string | null | undefined;
+  readonly openParticipation: boolean;
+  readonly hasGitHub: boolean;
+}): GovernanceParticipationDecision {
+  const roleCode = i.existingRole ? (SPACE_ROLE_CODES[i.existingRole] ?? 1) : 0;
+  const code = mbt.space_governance_participation_decision(roleCode, i.openParticipation, i.hasGitHub);
+  return GOVERNANCE_PARTICIPATION_DECISIONS[code] ?? "deny_space_not_open";
+}
+
+export function spaceAgentRunChannelCreateAllowed(i: {
+  readonly requestedSpaceId: string;
+  readonly runSpaceId: string;
+}): boolean {
+  const requested = i.requestedSpaceId.trim();
+  return mbt.space_agent_run_channel_create_allowed(requested.length > 0, requested === i.runSpaceId);
+}
+
+export function spaceAgentRunChannelMoveAllowed(i: {
+  readonly isAgentRun: boolean;
+  readonly hasSpacePatch: boolean;
+}): boolean {
+  return mbt.space_agent_run_channel_move_allowed(i.isAgentRun, i.hasSpacePatch);
+}

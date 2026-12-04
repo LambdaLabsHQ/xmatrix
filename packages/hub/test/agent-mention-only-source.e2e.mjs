@@ -1,9 +1,16 @@
 import { assert, json, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 import { createPgSpawnableScenario, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createFileScopedHubWorker } from "./e2e-utils.mjs";
+
+const sharedMentionOnlyWorker = createFileScopedHubWorker({}, () =>
+  startMockUserHubWorker({
+    id: `mention-only-${randomUUID()}`,
+    email: "mention-only@example.test",
+    name: "Mention Only E2E",
+  }));
 
 test("a Channel message with trailing whitespace launches from its exact source", async () => {
-  const userId = `mention-only-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: `${userId}@example.test`, name: "Mention Only E2E" });
+  const worker = await sharedMentionOnlyWorker.get();
   let daemon;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: `codex-only-${randomUUID()}` });
@@ -30,15 +37,13 @@ test("a Channel message with trailing whitespace launches from its exact source"
     assert.equal(command.workspace.canonicalCwd, scenario.canonicalCwd);
   } finally {
     daemon?.ws.close();
-    await worker.stop();
   }
 });
 
 // Protect the public send contract: an unaddressed Agent must fail before
 // publication, rather than return success for a message nobody can route.
 test("a send without an Instance refuses summons until launch is explicitly requested", async () => {
-  const userId = `mention-unlaunched-${randomUUID()}`;
-  const worker = await startMockUserHubWorker({ id: userId, email: `${userId}@example.test`, name: "Mention Unlaunched E2E" });
+  const worker = await sharedMentionOnlyWorker.get();
   let daemon;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: `codex-unlaunched-${randomUUID()}` });
@@ -87,6 +92,5 @@ test("a send without an Instance refuses summons until launch is explicitly requ
     assert.match(withPeerBody.error, /Already in this Channel: @.+:1\./);
   } finally {
     daemon?.ws.close();
-    await worker.stop();
   }
 });

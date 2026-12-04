@@ -381,7 +381,7 @@ const nodeTestLanes = [
   },
   ...nodeTestStages({ allFiles: scriptTests }),
 ];
-const nodeStaticParallelGroup = "node-static-checks";
+const nodeStaticParallelGroup = nodeTestParallelGroup;
 const nodeStaticStages = [
   {
     label: "Check pinned Apple API types and operation catalog",

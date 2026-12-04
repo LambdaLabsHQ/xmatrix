@@ -215,26 +215,34 @@ function runBatchProcessCleanup(batchEnvironment) {
 // while preserving strict process isolation for every runtime/e2e/stateful file.
 const HUB_PURE_BATCH_UNSAFE_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|postgres|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|createServer|WebSocket|mock\.|process\.env|process\.exit|globalThis\.|Date\.now\s*=|fetch\s*=|console\.\w+\s*=|setInterval|unstable_/u;
 
-const HUB_PURE_BATCH_MAX_HISTORY_MS = 10_000;
+// Runtime/process-heavy files that may spawn Workerd, Postgres, HTTP servers,
+// or child processes keep dedicated one-file-per-task isolation plus orphan
+// cleanup. Non-heavy unit files that mutate process/global mocks still get full
+// OS process isolation (`isolation: "process"`) via Node's native test runner
+// batches without per-file bash orphan-cleanup overhead.
+const HUB_RUNTIME_HEAVY_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-harness|postgres|pg\.Pool|new Pool|spawn\(|spawnSync|execFile|execSync|fork\(|child_process|createServer|unstable_/u;
 
-function isStrictlyPureHubUnitTest(relativeFile, timingHistory) {
-  if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return false;
-  if (!relativeFile.endsWith(".test.mjs")) return false;
-  const recordedMs = timingHistory?.files?.[relativeFile]?.durationMs ?? 0;
-  if (recordedMs >= HUB_PURE_BATCH_MAX_HISTORY_MS) return false;
+function classifyHubTestFile(relativeFile) {
+  if (process.env.XMATRIX_HUB_TEST_ISOLATION === "process") return "runtime-isolated";
+  if (!relativeFile.endsWith(".test.mjs")) return "runtime-isolated";
   try {
     const source = readFileSync(path.join(hubDir, relativeFile), "utf8");
-    return !HUB_PURE_BATCH_UNSAFE_PATTERN.test(source);
+    if (!HUB_PURE_BATCH_UNSAFE_PATTERN.test(source)) return "pure";
+    if (!HUB_RUNTIME_HEAVY_PATTERN.test(source)) return "process-batch";
+    return "runtime-isolated";
   } catch {
-    return false;
+    return "runtime-isolated";
   }
 }
 
-function buildHubPoolTasks(files, workerFloor, timingHistory) {
+function buildHubPoolTasks(files, workerFloor) {
   const isolated = [];
+  const processBatched = [];
   const pure = [];
   for (const file of files) {
-    if (isStrictlyPureHubUnitTest(file, timingHistory)) pure.push(file);
+    const kind = classifyHubTestFile(file);
+    if (kind === "pure") pure.push(file);
+    else if (kind === "process-batch") processBatched.push(file);
     else isolated.push({ kind: "isolated", label: file, files: [file] });
   }
   const pureBatches = [];
@@ -250,9 +258,24 @@ function buildHubPoolTasks(files, workerFloor, timingHistory) {
       });
     }
   }
+  const processBatches = [];
+  if (processBatched.length > 0) {
+    const batchSize = Math.min(10, Math.max(4, Math.ceil(processBatched.length / Math.max(2, workerFloor))));
+    for (let index = 0; index < processBatched.length; index += batchSize) {
+      const slice = processBatched.slice(index, index + batchSize);
+      const batchNumber = Math.floor(index / batchSize) + 1;
+      processBatches.push({
+        kind: "process-batch",
+        label: `unit-batch#${batchNumber} (${slice.length} files)`,
+        files: slice,
+      });
+    }
+  }
   return {
-    tasks: [...isolated, ...pureBatches],
+    tasks: [...isolated, ...processBatches, ...pureBatches],
     isolatedCount: isolated.length,
+    processBatchFileCount: processBatched.length,
+    processBatchCount: processBatches.length,
     pureCount: pure.length,
     pureBatchCount: pureBatches.length,
   };
@@ -262,23 +285,22 @@ let prebundleEnv = {};
 
 // One file per short-lived runner process for stateful/Workerd/e2e files so
 // completed Workerd fixtures can never accumulate, and its orphans are
-// reclaimed as soon as it ends. Strictly pure unit files share a tsx worker.
+// reclaimed as soon as it ends. Strictly pure unit files share a tsx worker,
+// while non-Workerd mock/global-mutating unit files run in process-isolated
+// Node batches without per-file bash orphan cleanup.
 async function runTask(task, batchId, currentWorkers) {
   const startedAt = process.hrtime.bigint();
-  if (task.kind === "pure-batch") {
-    const result = await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" });
-    const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
-    const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
-    console.log(`[hub-tests] ${task.label}: ${outcome} in ${seconds.toFixed(1)}s (workers=${currentWorkers()})`);
-    return result;
-  }
-  const file = task.files[0];
-  const batchEnvironment = { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId };
-  const result = await telemetry.runLaneAsync(file, 1, [file], { env: batchEnvironment });
+  const isIsolated = task.kind === "isolated";
+  const batchEnvironment = isIsolated ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId } : undefined;
+  const result = task.kind === "pure-batch"
+    ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" })
+    : task.kind === "process-batch"
+      ? await telemetry.runLaneAsync(task.label, 2, task.files)
+      : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
-  console.log(`[hub-tests] ${file}: ${outcome} in ${seconds.toFixed(1)}s (workers=${currentWorkers()})`);
-  await runBatchProcessCleanup(batchEnvironment);
+  console.log(`[hub-tests] ${task.label}: ${outcome} in ${seconds.toFixed(1)}s (workers=${currentWorkers()})`);
+  if (isIsolated) await runBatchProcessCleanup(batchEnvironment);
   return result;
 }
 
@@ -294,10 +316,10 @@ function finish(results) {
 }
 
 const scheduledFiles = telemetry.orderFiles(suiteFiles);
-const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
+const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled

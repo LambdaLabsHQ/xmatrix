@@ -1,3 +1,4 @@
+import { spaceGovernanceParticipationDecision } from "@xmatrix/core-mbt";
 import { PostgresGovernanceRepository } from "@xmatrix/db";
 import type { Context, Hono } from "hono";
 import { authHasGitHubAccount } from "./auth-authority";
@@ -56,11 +57,17 @@ export function registerGovernanceRoutes(app: Hono<{ Bindings: Env }>): void {
       const spaceId = c.req.param("spaceId");
       const governance = await repository(c.env).read({ requestId: crypto.randomUUID(), spaceId });
       const role = await repository(c.env).roleOf({ requestId: crypto.randomUUID(), spaceId, userId: user.id });
-      if (role) return c.json({ role }, 200, NO_STORE);
-      if (!governance.openParticipation) {
+      const hasGitHub = role || !governance.openParticipation ? true : await authHasGitHubAccount(c.env, user.id);
+      const decision = spaceGovernanceParticipationDecision({
+        existingRole: role,
+        openParticipation: governance.openParticipation,
+        hasGitHub,
+      });
+      if (decision === "keep_existing_role") return c.json({ role }, 200, NO_STORE);
+      if (decision === "deny_space_not_open") {
         return c.json({ error: "This project is not open to join", code: "space_not_open" }, 403);
       }
-      if (!await authHasGitHubAccount(c.env, user.id)) {
+      if (decision === "deny_github_required") {
         return c.json({ error: "Link your GitHub account in your profile to join an open project",
           code: "github_account_required" }, 403);
       }

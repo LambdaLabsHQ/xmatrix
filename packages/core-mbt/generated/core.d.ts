@@ -613,6 +613,16 @@ export function selection_normalize_span(raw_start: MoonBit.Int,
                                          has_max: MoonBit.Bool,
                                          max_len: MoonBit.Int): any;
 
+export function space_agent_run_channel_move_allowed(is_agent_run: MoonBit.Bool,
+                                                     has_space_patch: MoonBit.Bool): MoonBit.Bool;
+
+export function space_agent_run_channel_create_allowed(has_requested_space: MoonBit.Bool,
+                                                       same_space: MoonBit.Bool): MoonBit.Bool;
+
+export function space_governance_participation_decision(existing_role_code: MoonBit.Int,
+                                                        open_participation: MoonBit.Bool,
+                                                        has_github: MoonBit.Bool): MoonBit.Int;
+
 export function tail_is_contiguous(live: MoonBit.Bool,
                                    claimed_epoch: MoonBit.Int64,
                                    current_epoch: MoonBit.Int64): MoonBit.Bool;

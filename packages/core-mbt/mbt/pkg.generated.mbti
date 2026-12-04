@@ -252,7 +252,13 @@ pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Int32) -> Scroll
 
 pub fn selection_normalize_span(Int32, Int32, Bool, Int32) -> NormalizedSelectionSpan
 
+pub fn space_agent_run_channel_create_allowed(Bool, Bool) -> Bool
+
+pub fn space_agent_run_channel_move_allowed(Bool, Bool) -> Bool
+
 pub fn space_catalog_cache_admitted(Bool, Bool, Int32) -> Bool
+
+pub fn space_governance_participation_decision(Int32, Bool, Bool) -> Int32
 
 pub fn tail_begin_read_mark(Bool, Int64) -> Int64
 
