@@ -580,10 +580,11 @@ export class ChannelLiveOutput {
   }
 
   private async hydrateAgentAttention(liveInstanceIds?: ReadonlySet<string>): Promise<void> {
-    if (!this.ports.storage) return;
+    const storage = this.ports.storage;
+    if (!storage || typeof storage.get !== "function") return;
     let stored: unknown;
     try {
-      stored = await this.ports.storage.get(LIVE_AGENT_ATTENTION_STORAGE_KEY);
+      stored = await storage.get(LIVE_AGENT_ATTENTION_STORAGE_KEY);
     } catch (error: unknown) {
       console.warn("Live agent attention could not be restored from storage", {
         errorCode: error instanceof Error ? error.name : "unknown",
@@ -654,7 +655,8 @@ export class ChannelLiveOutput {
   }
 
   private persistAgentAttention(): void {
-    if (!this.ports.storage) return;
+    const storage = this.ports.storage;
+    if (!storage || typeof storage.put !== "function") return;
     const entries: AttentionLocus[] = [];
     for (const stream of this.agentStreams.values()) {
       const locus = stream.current();
@@ -662,9 +664,12 @@ export class ChannelLiveOutput {
       entries.push(locus);
       if (entries.length >= MAX_STORED_AGENT_ATTENTION) break;
     }
-    const task = (entries.length > 0
-      ? this.ports.storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, entries)
-      : this.ports.storage.delete(LIVE_AGENT_ATTENTION_STORAGE_KEY))
+    const write = entries.length > 0
+      ? storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, entries)
+      : typeof storage.delete === "function"
+        ? storage.delete(LIVE_AGENT_ATTENTION_STORAGE_KEY)
+        : storage.put(LIVE_AGENT_ATTENTION_STORAGE_KEY, []);
+    const task = Promise.resolve(write)
       .catch((error: unknown) => {
         console.warn("Live agent attention could not be persisted", {
           errorCode: error instanceof Error ? error.name : "unknown",

@@ -377,13 +377,17 @@ test("same-cell watch renewals reuse active authorization without re-reading Pos
   assert.equal(hub.reads.length, 2, "Space catalog change forces fresh authorization on next watch");
 });
 
-test("persisted live watches survive Durable Object hibernation without dropping frames", async () => {
+function memoryLiveWatchStorage() {
   const store = new Map();
-  const storage = {
+  return {
     async get(key) { return store.get(key); },
     async put(key, value) { store.set(key, structuredClone(value)); },
     async delete(key) { return store.delete(key); },
   };
+}
+
+test("persisted live watches survive Durable Object hibernation without dropping frames", async () => {
+  const storage = memoryLiveWatchStorage();
   const pending = [];
   const deliveredBefore = [];
   const deliveredAfter = [];
@@ -991,12 +995,7 @@ test("focusChannel replays working_presence in 0ms before history resolves (fast
 });
 
 test("persisted Agent attention loci survive Durable Object hibernation and prune offline instances on wake", async () => {
-  const store = new Map();
-  const storage = {
-    async get(key) { return store.get(key); },
-    async put(key, value) { store.set(key, structuredClone(value)); },
-    async delete(key) { return store.delete(key); },
-  };
+  const storage = memoryLiveWatchStorage();
   const pending = [];
   const before = new ChannelLiveOutput({
     want() {},
