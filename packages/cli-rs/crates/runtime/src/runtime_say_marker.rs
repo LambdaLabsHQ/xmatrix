@@ -16,6 +16,8 @@ use xmatrix_cli_channel::{
     MarkedControl, MarkedQuestion, MoveTarget, QuestionVerb, RequestOutcome,
 };
 
+use crate::runtime_agent_goal_status::GOAL_SENTINELS;
+
 const OPEN: &str = "⟦say";
 const DOC_OPEN: &str = "⟦doc";
 const STATUS_OPEN: &str = "⟦status";
@@ -136,8 +138,10 @@ pub(crate) struct SayParser {
 }
 
 enum Scan {
-    /// The rest may still become a marker or a longer fence.
+    /// The rest may still become a marker, sentinel, or a longer fence.
     Hold,
+    /// Unquoted runtime sentinel inside a reply (stripped from Channel output).
+    Skip(usize),
     Text(usize),
     Open(ActiveMarker, Option<SayAttrs>, usize),
     Control(Box<MarkedControl>, usize),
@@ -181,6 +185,9 @@ impl SayParser {
                 Scan::Hold => {
                     self.held = rest.to_string();
                     break;
+                }
+                Scan::Skip(len) => {
+                    at += len;
                 }
                 Scan::Text(len) => {
                     let slice = &rest[..len];
@@ -278,6 +285,25 @@ impl SayParser {
                 self.past_line_start = true;
                 Scan::Text(MARK_START.len_utf8())
             }
+            '<' if matches!(self.active, Some(ActiveMarker::Say | ActiveMarker::Doc))
+                && self.code == Code::None =>
+            {
+                if let Some(sentinel) = GOAL_SENTINELS
+                    .iter()
+                    .find(|sentinel| rest.starts_with(**sentinel))
+                {
+                    return Scan::Skip(sentinel.len());
+                }
+                if !ended
+                    && GOAL_SENTINELS
+                        .iter()
+                        .any(|sentinel| sentinel.starts_with(rest))
+                {
+                    return Scan::Hold;
+                }
+                self.past_line_start = true;
+                Scan::Text(1)
+            }
             ' ' if !self.past_line_start => {
                 self.indent += 1;
                 self.past_line_start = self.indent > MAX_FENCE_INDENT;
@@ -285,9 +311,15 @@ impl SayParser {
             }
             _ => {
                 self.past_line_start = true;
-                let plain = rest[first.len_utf8()..]
-                    .find(['\n', '`', '~', MARK_START])
-                    .unwrap_or(rest.len() - first.len_utf8());
+                let tail = &rest[first.len_utf8()..];
+                let plain = if matches!(self.active, Some(ActiveMarker::Say | ActiveMarker::Doc))
+                    && self.code == Code::None
+                {
+                    tail.find(['\n', '`', '~', MARK_START, '<'])
+                } else {
+                    tail.find(['\n', '`', '~', MARK_START])
+                }
+                .unwrap_or(tail.len());
                 Scan::Text(first.len_utf8() + plain)
             }
         }
@@ -1721,5 +1753,50 @@ mod tests {
             &final_only[0],
             SayEvent::InvalidMarker { header, .. } if header == "⟦doc final⟧"
         ));
+    }
+
+    #[test]
+    fn goal_sentinels_are_stripped_from_reply_prose_across_any_chunk_cut() {
+        assert_however_cut(
+            "⟦say final⟧All checks green.<!-- GOAL_COMPLETE -->⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    final_reply: true,
+                    ..SayAttrs::default()
+                }),
+                reply("All checks green."),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say edit:m-1⟧Stopped.<!-- GOAL_CANCELLED -->⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    edit: Some("m-1".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Stopped."),
+                ReplyClosed,
+            ],
+        );
+        // Inline code, fenced code blocks, ordinary HTML comments/angle brackets, and
+        // local text outside ⟦say⟧ stay verbatim.
+        assert_however_cut(
+            "local <!-- GOAL_COMPLETE --> ⟦say⟧Use `<!-- GOAL_COMPLETE -->`:\n```md\n<!-- GOAL_CANCELLED -->\n```\na < b <!-- keep --> done.<!-- GOAL_COMPLETE -->⟦/say⟧ tail <!-- GOAL_CANCELLED -->",
+            &[
+                local("local <!-- GOAL_COMPLETE --> "),
+                plain(),
+                reply("Use `<!-- GOAL_COMPLETE -->`:\n```md\n<!-- GOAL_CANCELLED -->\n```\na < b <!-- keep --> done."),
+                ReplyClosed,
+                local(" tail <!-- GOAL_CANCELLED -->"),
+            ],
+        );
+        // An unclosed prefix at EOF or a mismatched angle bracket is flushed immediately.
+        let (parser, events) = SayParser::default().push("⟦say⟧a < b <!-- note");
+        assert_eq!(events, [plain(), reply("a < b <!-- note")]);
+        let (parser, events) = parser.push(" <!-- GOAL_");
+        assert_eq!(events, [reply(" ")]);
+        let (_, events) = parser.finish();
+        assert_eq!(events, [reply("<!-- GOAL_"), SayEvent::ReplyUnclosed]);
     }
 }

@@ -180,3 +180,53 @@ pub fn live_insert_window_keydown_eligible(
 } {
   !tail_open && !inline_active && !promoting_handoff
 }
+
+///|
+/// When a new-conversation draft editor dismisses/cancels, a channel already
+/// created during a deferred seamless commit MUST be activated rather than dropped:
+///   0 = close_draft
+///   1 = activate_created
+#export_name("live_insert_new_conversation_cancel_action")
+pub fn live_insert_new_conversation_cancel_action(
+  has_created_channel : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 &&
+    res <= 1 &&
+    (if has_created_channel { res == 1 } else { res == 0 }),
+} {
+  if has_created_channel {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// Reconciles `MessageTimeline`'s `activeLiveEdit` across mount and channel/scope
+/// transitions:
+///   0 = keep_current  (initial mount: never wipe an edit seeded from promotion handoff)
+///   1 = adopt_pending (channel switch carrying a promoted first-block edit handoff)
+///   2 = clear_edit    (normal channel/scope switch with no pending handoff)
+#export_name("live_insert_scope_edit_action")
+pub fn live_insert_scope_edit_action(
+  scope_changed : Bool,
+  has_pending_edit : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 &&
+    res <= 2 &&
+    (if !scope_changed {
+      res == 0
+    } else if has_pending_edit {
+      res == 1
+    } else {
+      res == 2
+    }),
+} {
+  if !scope_changed {
+    0
+  } else if has_pending_edit {
+    1
+  } else {
+    2
+  }
+}

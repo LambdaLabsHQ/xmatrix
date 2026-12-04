@@ -386,3 +386,23 @@ test "problem_surface: catalog family wins and code-shaped reasons stay in Detai
   assert_eq(prose.use_catalog, false)
   assert_eq(prose.details_hold_code, false)
 }
+
+///|
+test "live_insert & history_window: seamless first-block promotion and genesis has_older invariants" {
+  // New conversation cancel activates an already-created channel rather than dropping it.
+  assert_eq(@core.live_insert_new_conversation_cancel_action(false), 0)
+  assert_eq(@core.live_insert_new_conversation_cancel_action(true), 1)
+
+  // Timeline scope effect keeps initial promoted edit on mount, adopts pending on switch, clears otherwise.
+  assert_eq(@core.live_insert_scope_edit_action(false, false), 0)
+  assert_eq(@core.live_insert_scope_edit_action(false, true), 0)
+  assert_eq(@core.live_insert_scope_edit_action(true, true), 1)
+  assert_eq(@core.live_insert_scope_edit_action(true, false), 2)
+
+  // Sequence #1 at genesis never defaults hasOlderMessages to true.
+  assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 1), false)
+  assert_eq(@core.history_resolve_has_older(false, false, false, false, true, 5), true)
+  assert_eq(@core.history_resolve_has_older(false, false, false, false, false, 0), true)
+  assert_eq(@core.history_resolve_has_older(false, false, true, false, true, 5), false)
+  assert_eq(@core.history_resolve_has_older(true, true, true, false, true, 1), true)
+}

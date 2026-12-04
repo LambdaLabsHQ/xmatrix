@@ -365,6 +365,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     renameSpace,
     openNewConversation,
     createNewConversation,
+    activateCreatedConversation,
     sendNewConversationMessage,
     updateChannelVisibility,
     stopAgentInstance,
@@ -1766,21 +1767,49 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
+  const pendingPromotedEditRef = useRef<{
+    channelId: string;
+    blockId: string;
+    caret?: LiveBlockCaretTarget;
+    initialBodyOverride?: string;
+    initialBaselineBody?: string;
+  } | null>(null);
+  const consumePendingBlockEdit = useStableCallback((channelId: string) => {
+    const pending = pendingPromotedEditRef.current;
+    if (!pending || pending.channelId !== channelId) return null;
+    pendingPromotedEditRef.current = null;
+    return pending;
+  });
   const promoteNewConversationFirstBlock = useStableCallback((
-    channelId: string,
+    channel: ChannelSnapshot,
     blockId: string,
     handoff?: LiveBlockPromotionHandoff,
   ) => {
-    if (handoff && !handoff.hadFocus) return;
-    requestAnimationFrame(() => {
-      if (selectedChannelIdRef.current !== channelId) return;
-      timelineEditBridgeRef.current?.openBlockEdit(
-        blockId,
-        handoff ? { kind: "offset", offset: handoff.caretOffset } : { kind: "end" },
-        handoff?.unsyncedBody,
-        handoff?.unsyncedBody !== undefined ? handoff.committedBody : undefined,
-      );
-    });
+    promotingTailHandoffRef.current = true;
+    try {
+      flushSync(() => {
+        const wantEdit = !handoff || handoff.hadFocus;
+        if (wantEdit) {
+          pendingPromotedEditRef.current = {
+            channelId: channel.id,
+            blockId,
+            caret: handoff ? { kind: "offset", offset: handoff.caretOffset } : { kind: "end" },
+            ...(handoff?.unsyncedBody !== undefined
+              ? {
+                  initialBodyOverride: handoff.unsyncedBody,
+                  initialBaselineBody: handoff.committedBody,
+                }
+              : {}),
+          };
+          setInlineDraftActive(true);
+        } else {
+          pendingPromotedEditRef.current = null;
+        }
+        activateCreatedConversation(channel);
+      });
+    } finally {
+      promotingTailHandoffRef.current = false;
+    }
   });
   const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
   const showTailSlot = Boolean(unifiedDocumentTail && unifiedTailDraftOpen);
@@ -2028,9 +2057,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onCreate={companion ? createCompanionConversation : createConversationFromComposer}
       onSend={sendNewConversationMessage}
       onPromoteFirstBlock={promoteNewConversationFirstBlock}
+      onActivateCreatedChannel={activateCreatedConversation}
       onCancel={() => setComposingConversation(false)}
       onOpenAppsForSpace={openAppsForSpace}
       onEditHarnessProfile={openHarnessProfile}
+      onToggleDetails={toggleMainChannelDetails}
+      onOpenSearch={openWorkspaceSearch}
+      detailsOpen={desktopDetailsOpen}
+      presenceLabel={currentSpace ? `1/${Math.max(1, currentSpace.members.length)}` : "1"}
       allowance={composerAllowance}
       companion={Boolean(companion)}
     />
@@ -2241,6 +2275,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         collaboratorRegistrations={registrationCatalog.data?.registrations}
         desktopDocumentFlow={unifiedDocumentTail}
         timelineEditBridgeRef={timelineEditBridgeRef}
+        consumePendingBlockEdit={consumePendingBlockEdit}
         suppressedClientMessageIds={suppressedTailClientIds}
         tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
         onOpenTailDraft={unifiedDocumentTail && selectedChannel ? handleOpenSelectedTailDraft : undefined}
