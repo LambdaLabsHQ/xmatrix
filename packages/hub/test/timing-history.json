@@ -141,7 +141,7 @@
       "timeouts": 0
     },
     "test/agent-instance-owner-delete.e2e.mjs": {
-      "durationMs": 36390,
+      "durationMs": 18000,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
       "samples": 2,
@@ -229,7 +229,7 @@
       "timeouts": 0
     },
     "test/agent-mention-daemon-lifecycle.e2e.mjs": {
-      "durationMs": 47130,
+      "durationMs": 18000,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
       "samples": 2,
@@ -269,7 +269,7 @@
       "timeouts": 0
     },
     "test/agent-mention-workspace-spawn.e2e.mjs": {
-      "durationMs": 58360,
+      "durationMs": 18000,
       "peakRssBytes": 521401325,
       "peakFdCount": 41,
       "samples": 2,
@@ -685,7 +685,7 @@
       "timeouts": 0
     },
     "test/channel-about.e2e.mjs": {
-      "durationMs": 30470,
+      "durationMs": 24000,
       "peakRssBytes": 912640283,
       "peakFdCount": 50,
       "samples": 2,
@@ -2221,7 +2221,7 @@
       "timeouts": 0
     },
     "test/hub-test-pool.test.mjs": {
-      "durationMs": 9900,
+      "durationMs": 850,
       "peakRssBytes": 90000000,
       "peakFdCount": 20,
       "samples": 2,
@@ -2868,14 +2868,6 @@
       "failures": 0,
       "timeouts": 0
     },
-    "test/page-github-file.e2e.mjs": {
-      "durationMs": 10890,
-      "peakRssBytes": null,
-      "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
     "test/page-github-file.test.mjs": {
       "durationMs": 3590,
       "peakRssBytes": null,
@@ -2920,14 +2912,6 @@
       "durationMs": 3350,
       "peakRssBytes": 210000000,
       "peakFdCount": 16,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
-    "test/page-sections.e2e.mjs": {
-      "durationMs": 9060,
-      "peakRssBytes": null,
-      "peakFdCount": null,
       "samples": 2,
       "failures": 0,
       "timeouts": 0
@@ -3157,7 +3141,7 @@
       "timeouts": 0
     },
     "test/product-agent-intervention.e2e.mjs": {
-      "durationMs": 33020,
+      "durationMs": 14000,
       "peakRssBytes": 452496140,
       "peakFdCount": 37,
       "samples": 2,
@@ -3825,6 +3809,12 @@
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 2,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/page-sections-and-github-file.test.mjs": {
+      "durationMs": 120,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     }

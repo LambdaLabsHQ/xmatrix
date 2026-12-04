@@ -474,6 +474,14 @@ export function position_base62_rank(code: MoonBit.Int): MoonBit.Int;
 export function position_clamp_max_len(requested: MoonBit.Int,
                                        hard_max: MoonBit.Int): MoonBit.Int;
 
+export function page_github_file_read_gate(has_valid_ref: MoonBit.Bool,
+                                           is_referenced: MoonBit.Bool,
+                                           has_configured_connection: MoonBit.Bool): MoonBit.Int;
+
+export function page_section_edit_gate(has_section_id: MoonBit.Bool,
+                                       has_heading_line: MoonBit.Bool,
+                                       section_found: MoonBit.Bool): MoonBit.Int;
+
 export function page_diff_should_bridge_kept(kept_ink: MoonBit.Int,
                                              before_max_ink: MoonBit.Int,
                                              after_max_ink: MoonBit.Int): MoonBit.Bool;

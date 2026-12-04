@@ -1,5 +1,6 @@
 import { describePageConversations, MAX_PAGE_CONVERSATIONS, PageControlError, PostgresPageRepository, pageTitle,
   renamedPageBody, type DatabaseTransaction, type PagePrincipal } from "@xmatrix/db";
+import { pageGitHubFileReadGate, pageSectionEditGate } from "@xmatrix/core-mbt";
 import { ServiceUnavailable } from "./error-contract";
 import { relayResponse } from "./private-response";
 import type { Context, Hono } from "hono";
@@ -468,15 +469,19 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     // An edit of one section is the revision it was read from with that section rewritten; it then
     // goes the way of any edit, so what others changed elsewhere on the page since is merged in.
     if (typeof body.sectionId === "string") {
-      if (body.sectionId && !/^ {0,3}#{1,6}(?:[ \t]|$)/mu.test(text.trimStart().split("\n", 1)[0] ?? "")) {
+      const hasSectionId = body.sectionId.length > 0;
+      const hasHeadingLine = /^ {0,3}#{1,6}(?:[ \t]|$)/mu.test(text.trimStart().split("\n", 1)[0] ?? "");
+      if (pageSectionEditGate({ hasSectionId, hasHeadingLine, sectionFound: true }) === "deny_heading_required") {
         throw new PageControlError("invalid_request", 400,
           "A section's text starts with its heading line; nothing was written");
       }
       const { page } = await repository(c.env).read({ requestId: crypto.randomUUID(), spaceId, pageId,
         principal: runPrincipalOf(authUser), revision: baseRevision });
       const written = replacePageSection(page.body, body.sectionId, text);
-      if (written === null) throw noSuchSection(body.sectionId);
-      text = written;
+      if (pageSectionEditGate({ hasSectionId, hasHeadingLine, sectionFound: written !== null }) !== "allow") {
+        throw noSuchSection(body.sectionId);
+      }
+      text = written!;
     }
     const editResponse = await sessionCall(c.env, spaceId, pageId, "/internal/edit", {
       principal: sessionPrincipal(authUser, conversationIds[0]), baseRevision, body: text, conversationIds,
@@ -877,22 +882,35 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     try {
       const { spaceId, authUser, page } = await readAsCaller(c);
       const reference = parseGitHubFileReference(c.req.query("href") ?? "");
-      if (!reference) return c.json({ error: "href is not a GitHub file embed", code: "invalid_request" }, 400);
-      const href = gitHubFileReferenceHref(reference);
-      if (!gitHubFileReferences(page.body).includes(href)) {
+      const href = reference ? gitHubFileReferenceHref(reference) : "";
+      const isReferenced = reference ? gitHubFileReferences(page.body).includes(href) : false;
+      const preGate = pageGitHubFileReadGate({
+        hasValidRef: reference !== null,
+        isReferenced,
+        hasConfiguredConnection: true,
+      });
+      if (preGate === "deny_invalid_ref") {
+        return c.json({ error: "href is not a GitHub file embed", code: "invalid_request" }, 400);
+      }
+      if (preGate === "deny_not_referenced") {
         return c.json({ error: "The page does not embed this file", code: "page_github_file_not_referenced" }, 404);
       }
       const connection = await findAppConnection(c.env, { spaceId, providerId: "github",
         actorUserId: authUser.agentRun?.ownerUserId ?? authUser.id });
-      if (!connection || connection.status !== "configured") {
+      const finalGate = pageGitHubFileReadGate({
+        hasValidRef: true,
+        isReferenced: true,
+        hasConfiguredConnection: Boolean(connection && connection.status === "configured"),
+      });
+      if (finalGate === "deny_connection_required") {
         return c.json({ error: "Connect GitHub for this Space to show embedded files",
           code: "github_connection_required" }, 409);
       }
-      const [owner, repo] = reference.repository.split("/") as [string, string];
-      const read = () => readGitHubFile(c.env, connection, { owner, repo, path: reference.path, ref: reference.ref });
+      const [owner, repo] = reference!.repository.split("/") as [string, string];
+      const read = () => readGitHubFile(c.env, connection!, { owner, repo, path: reference!.path, ref: reference!.ref });
       // A changed installation/grant must not reuse the old connection's content.
-      const file = Number.isSafeInteger(connection.version) && connection.version! > 0
-        ? await githubFiles.read(`${connection.id}\u0000${connection.version}\u0000${href}`, GITHUB_FILE_CACHE_MS, read)
+      const file = Number.isSafeInteger(connection!.version) && connection!.version! > 0
+        ? await githubFiles.read(`${connection!.id}\u0000${connection!.version}\u0000${href}`, GITHUB_FILE_CACHE_MS, read)
         : await read();
       return c.json(file as unknown as Record<string, unknown>, 200, NO_STORE);
     } catch (error) {
