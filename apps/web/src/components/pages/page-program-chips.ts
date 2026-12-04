@@ -1,10 +1,18 @@
-import { nornRunBlock, type PageProgramStatus } from "@xmatrix/protocol";
+import { nornRunBlock, type NornRequestOption, type PageProgramOpenCard, type PageProgramStatus } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import { userErrorMessage } from "@/lib/user-facing-error";
 import { pressOpens } from "./page-chip-press";
 import { drawProgramBranches, drawProgramFlow } from "./program-flow";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey } from "prosemirror-state";
+
+export type AnswerPageProgramCard = (input: {
+  channelId: string;
+  requestRef: string;
+  outcome: "answered" | "refused";
+  text: string;
+}) => Promise<string | undefined>;
 
 /**
  * A page's programs are its code blocks tagged `norn run`. The block stays
@@ -28,23 +36,183 @@ export function problemRange(source: string, problem: string | undefined): { fro
   return word ? { from, to: from + word } : null;
 }
 
-function steps(program: PageProgramStatus | undefined, openConversation: (conversationId: string) => void): HTMLElement {
+function resolveInlineCardOptions(card: PageProgramOpenCard["card"]): NornRequestOption[] {
+  if (card.richOptions?.length) return card.richOptions;
+  if (card.verb === "confirm") return [{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }];
+  if (card.verb === "choose" && card.options.length > 0) {
+    return card.options.map((value) => ({ value, label: value, ...(value.includes("(") ? { takesWords: true } : {}) }));
+  }
+  return [];
+}
+
+function drawProgramOpenCards(
+  openCards: readonly PageProgramOpenCard[],
+  openConversation: (conversationId: string) => void,
+  onAnswerOpenCard?: AnswerPageProgramCard,
+): HTMLElement {
+  const list = document.createElement("div");
+  list.className = "mt-2 flex flex-col gap-2";
+  list.contentEditable = "false";
+  list.dataset.testid = "page-program-open-cards";
+  const stopBubble = (event: Event) => event.stopPropagation();
+  list.addEventListener("mousedown", stopBubble);
+  list.addEventListener("keydown", stopBubble);
+
+  for (const entry of openCards) {
+    const { card } = entry;
+    const slip = document.createElement("div");
+    slip.className = "rounded-xl border border-foreground/10 bg-[color-mix(in_oklch,var(--app-panel-paper,oklch(0.976_0.005_85))_92%,transparent)] px-3.5 py-3 text-left";
+    slip.dataset.pageOpenCard = card.ref;
+
+    const topRow = document.createElement("div");
+    topRow.className = "flex flex-wrap items-center justify-between gap-2";
+    const meta = document.createElement("span");
+    meta.className = "inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-muted-foreground";
+    meta.textContent = card.header ?? card.about ?? "待规约";
+    topRow.append(meta);
+
+    const openLink = document.createElement("button");
+    openLink.type = "button";
+    openLink.className = "text-[11.5px] font-semibold text-muted-foreground hover:text-foreground cursor-pointer";
+    openLink.textContent = "前往对话 ↗";
+    openLink.addEventListener("click", (event) => {
+      event.preventDefault();
+      openConversation(entry.channelId);
+    });
+    topRow.append(openLink);
+    slip.append(topRow);
+
+    const headline = document.createElement("div");
+    headline.className = "mt-1 text-[13.5px] font-bold leading-snug text-foreground";
+    headline.textContent = card.text.trim().split(/\n[ \t]*\n/u)[0]?.trim() || card.text;
+    slip.append(headline);
+
+    const controls = document.createElement("div");
+    controls.className = "mt-2 flex flex-col gap-1.5";
+    const statusLine = document.createElement("div");
+    statusLine.className = "hidden text-[12.5px] font-semibold";
+
+    const submit = async (text: string, displayLabel?: string) => {
+      if (!onAnswerOpenCard || !text.trim()) return;
+      controls.querySelectorAll("button, input").forEach((el) => { (el as HTMLButtonElement | HTMLInputElement).disabled = true; });
+      statusLine.className = "mt-1.5 text-[12px] font-semibold text-muted-foreground";
+      statusLine.textContent = "正在提交…";
+      try {
+        const refusal = await onAnswerOpenCard({
+          channelId: entry.channelId,
+          requestRef: card.ref,
+          outcome: "answered",
+          text: text.trim(),
+        });
+        if (refusal) {
+          controls.querySelectorAll("button, input").forEach((el) => { (el as HTMLButtonElement | HTMLInputElement).disabled = false; });
+          statusLine.className = "mt-1.5 text-[12px] font-semibold text-destructive";
+          statusLine.textContent = refusal;
+        } else {
+          controls.remove();
+          statusLine.className = "mt-2 text-[12.5px] font-semibold text-foreground";
+          statusLine.textContent = `✓ 已选定：${displayLabel ?? text.trim()}`;
+        }
+      } catch (err) {
+        controls.querySelectorAll("button, input").forEach((el) => { (el as HTMLButtonElement | HTMLInputElement).disabled = false; });
+        statusLine.className = "mt-1.5 text-[12px] font-semibold text-destructive";
+        statusLine.textContent = userErrorMessage(err, "Couldn't send your answer") ?? "Couldn't send your answer";
+      }
+    };
+
+    const options = resolveInlineCardOptions(card);
+    if (onAnswerOpenCard && options.length > 0 && card.selectionMode !== "multiple" && !options.some((opt) => opt.takesWords)) {
+      const btnRow = document.createElement("div");
+      btnRow.className = "flex flex-wrap items-center gap-1.5";
+      for (const opt of options) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = opt.recommended
+          ? "inline-flex items-center gap-1 rounded-lg bg-foreground px-2.5 py-1 text-[12.5px] font-semibold text-background hover:opacity-90 cursor-pointer"
+          : "inline-flex items-center gap-1 rounded-lg bg-foreground/[0.07] px-2.5 py-1 text-[12.5px] font-semibold text-foreground hover:bg-foreground/[0.12] cursor-pointer";
+        btn.textContent = opt.recommended ? `${opt.label} · 推荐` : opt.label;
+        if (opt.description) btn.title = opt.description;
+        btn.addEventListener("click", () => { void submit(opt.value, opt.label); });
+        btnRow.append(btn);
+      }
+      controls.append(btnRow);
+    } else if (onAnswerOpenCard && options.length > 0 && card.selectionMode === "multiple") {
+      const chosen = new Set<string>();
+      const listEl = document.createElement("div");
+      listEl.className = "flex flex-col gap-1";
+      for (const opt of options) {
+        const label = document.createElement("label");
+        label.className = "flex items-center gap-2 text-[12.5px] font-medium text-foreground cursor-pointer";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.addEventListener("change", () => {
+          if (box.checked) chosen.add(opt.value);
+          else chosen.delete(opt.value);
+        });
+        const textSpan = document.createElement("span");
+        textSpan.textContent = opt.description ? `${opt.label} — ${opt.description}` : opt.label;
+        label.append(box, textSpan);
+        listEl.append(label);
+      }
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "mt-1 w-fit rounded-lg bg-foreground px-2.5 py-1 text-[12px] font-semibold text-background hover:opacity-90 cursor-pointer";
+      confirmBtn.textContent = "确认选择";
+      confirmBtn.addEventListener("click", () => {
+        if (chosen.size > 0) void submit([...chosen].join(", "));
+      });
+      controls.append(listEl, confirmBtn);
+    } else if (onAnswerOpenCard) {
+      const form = document.createElement("form");
+      form.className = "flex items-center gap-2";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.placeholder = "直接在这里输入回答…";
+      input.className = "h-7 min-w-0 flex-1 rounded-md border border-border bg-background/60 px-2 text-[12.5px] text-foreground placeholder:text-muted-foreground";
+      const sendBtn = document.createElement("button");
+      sendBtn.type = "submit";
+      sendBtn.className = "rounded-md bg-foreground px-2.5 py-1 text-[12px] font-semibold text-background hover:opacity-90 cursor-pointer";
+      sendBtn.textContent = "提交";
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (input.value.trim()) void submit(input.value);
+      });
+      form.append(input, sendBtn);
+      controls.append(form);
+    }
+
+    slip.append(controls, statusLine);
+    list.append(slip);
+  }
+  return list;
+}
+
+function steps(
+  program: PageProgramStatus | undefined,
+  openConversation: (conversationId: string) => void,
+  onAnswerOpenCard?: AnswerPageProgramCard,
+): HTMLElement {
   const box = document.createElement("button");
   box.className = "page-program-steps";
   box.type = "button";
   box.contentEditable = "false";
   pressOpens(box, program?.channelId, "Open the conversation it works in", openConversation);
   box.append(drawProgramFlow(program, { compact: true }).root);
-  if (!program?.branches?.length) return box;
+  const hasBranches = Boolean(program?.branches?.length);
+  const hasOpenCards = Boolean(program?.openCards?.length);
+  if (!hasBranches && !hasOpenCards) return box;
   const surface = document.createElement("div");
   surface.className = "block w-full";
   surface.contentEditable = "false";
-  surface.append(box, drawProgramBranches(program.branches, openConversation));
+  surface.append(box);
+  if (hasBranches) surface.append(drawProgramBranches(program!.branches!, openConversation));
+  if (hasOpenCards) surface.append(drawProgramOpenCards(program!.openCards!, openConversation, onAnswerOpenCard));
   return surface;
 }
 
 function chipDecorations(doc: DocNode, programs: Map<string, PageProgramStatus>,
-  openConversation: (conversationId: string) => void): DecorationSet {
+  openConversation: (conversationId: string) => void,
+  onAnswerOpenCard?: AnswerPageProgramCard): DecorationSet {
   const decorations: Decoration[] = [];
   // Only a block at the top of the page is a program, as the Hub reads it.
   doc.forEach((node, pos) => {
@@ -56,7 +224,7 @@ function chipDecorations(doc: DocNode, programs: Map<string, PageProgramStatus>,
     decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "page-program-code" }));
     const wrong = problemRange(node.textContent, program?.problem);
     if (wrong) decorations.push(Decoration.inline(pos + 1 + wrong.from, pos + 1 + wrong.to, { class: "page-program-wrong" }));
-    decorations.push(Decoration.widget(pos + node.nodeSize, () => steps(program, openConversation),
+    decorations.push(Decoration.widget(pos + node.nodeSize, () => steps(program, openConversation, onAnswerOpenCard),
       { side: -1, ignoreSelection: true, key: `program:${block.name}:${JSON.stringify(program ?? null)}:${Math.floor(Date.now() / 60_000)}` }));
   });
   return DecorationSet.create(doc, decorations);
@@ -71,7 +239,11 @@ function holdsProgram(doc: DocNode): boolean {
   return found;
 }
 
-export function programChips(openConversation: (conversationId: string) => void, onPresent: (present: boolean) => void): Plugin {
+export function programChips(
+  openConversation: (conversationId: string) => void,
+  onPresent: (present: boolean) => void,
+  onAnswerOpenCard?: AnswerPageProgramCard,
+): Plugin {
   return new Plugin({
     view(editor) {
       let present = holdsProgram(editor.state.doc);
@@ -85,11 +257,11 @@ export function programChips(openConversation: (conversationId: string) => void,
     key: programsKey,
     state: {
       init: (_config, editor) => ({ programs: new Map<string, PageProgramStatus>(),
-        decorations: chipDecorations(editor.doc, new Map(), openConversation) }),
+        decorations: chipDecorations(editor.doc, new Map(), openConversation, onAnswerOpenCard) }),
       apply(tr, value, _old, editor) {
         const programs = (tr.getMeta(programsKey) as Map<string, PageProgramStatus> | undefined) ?? value.programs;
         if (programs === value.programs && !tr.docChanged) return value;
-        return { programs, decorations: chipDecorations(editor.doc, programs, openConversation) };
+        return { programs, decorations: chipDecorations(editor.doc, programs, openConversation, onAnswerOpenCard) };
       },
     },
     props: { decorations: (editor) => programsKey.getState(editor)?.decorations },

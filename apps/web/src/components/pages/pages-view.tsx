@@ -2,7 +2,7 @@
 
 import {
   automaticConversationName, channelPresenceInstances, faceOfSender, isLiveAgentStatus, pageAuthorColor,
-  pageAuthorLabel, pageReferenceToken, pageTitleLine,
+  pageAuthorLabel, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
   type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel, type PageAuthor,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
@@ -16,6 +16,9 @@ import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { noticeClass } from "@/components/ui/status-tone";
 import { actionClass } from "@/components/ui/action-tone";
 import { useAuth } from "@/lib/auth-context";
+import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
+import { postNornRequest } from "@/components/dashboard/norn-request-card";
+import type { AnswerPageProgramCard } from "./page-program-chips";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
@@ -209,6 +212,7 @@ function PagesView({
   const queryClient = useQueryClient();
   const paneActive = useAnimationActivity();
   const userId = user?.id ?? null;
+  const queryFetch = useXMatrixQueryFetch(userId ?? "anonymous");
   const userName = user?.name || user?.email || "";
   const phone = layout === "phone";
 
@@ -229,6 +233,15 @@ function PagesView({
   const drawn = isPageSessionDrawn(sessionState);
   const setNotice = useCallback((next: string | null) => setSessionState((s) => stepPageSession(s, { type: "notice", notice: next })), []);
   const invalidateTree = useCallback(() => queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree") }), [queryClient]);
+  const answerProgramOpenCard = useCallback<AnswerPageProgramCard>(async ({ channelId, requestRef, outcome, text }) => {
+    const refusal = await postNornRequest(queryFetch, token, WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, requestRef), { outcome, text });
+    if (!refusal) {
+      void queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey.includes("page-programs") || queryKey.includes("page-overview-requests"),
+      });
+    }
+    return refusal;
+  }, [queryClient, queryFetch, token]);
 
   const [slowToConnect, setSlowToConnect] = useState(false);
   useScopedEffect("visit", "slow-to-connect", (scope) => {
@@ -1097,7 +1110,7 @@ function PagesView({
                           suggestionControl={suggestionControl} actions={sectionActions} headingActions={headingActions} sections={sections}
                           onBlocks={(next) => startTransition(() => setEditorBlocks({ session, blocks: next }))}
                           follow={follow} onOpenConversation={openConversation} discussions={discussions}
-                          programs={programsByName} onProgramsPresent={setHasProgram} references={references} completion={completion}
+                          programs={programsByName} onProgramsPresent={setHasProgram} onAnswerOpenCard={answerProgramOpenCard} references={references} completion={completion}
                           summons={pageSummons} focusedConversationId={activeConversationId ?? focused} readCard={readCard}
                           onFocusConversation={setFocused} onAnchorOffsets={setAnchorTops} cursorPresence={cursorPresence}
                           cursorFace={(state) => {

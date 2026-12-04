@@ -510,7 +510,7 @@ export function questionnaireStateOf(annotations: unknown): QuestionnaireState |
 
 /** Message metadata keys only the Hub writes. Caller-supplied metadata drops them. */
 export function isReservedMessageMetadataKey(key: string): boolean {
-  return /^xmatrix/iu.test(key) || key === "crossChannelReply" || key === "appMentions";
+  return /^xmatrix/iu.test(key) || key === "crossChannelReply" || key === "appMentions" || key === "nornRequest";
 }
 
 /** Caller-supplied message metadata without the keys only the Hub may write. */
