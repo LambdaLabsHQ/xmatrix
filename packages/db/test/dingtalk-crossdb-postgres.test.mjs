@@ -78,7 +78,7 @@ integration('decided source/target PREPARE locks survive both restarts and expir
     // Deterministically cover a restart slower than both coordination deadlines.
     // A durable decision remains authoritative after these timestamps expire.
     await f.sourceSql("UPDATE control.dingtalk_effect_journal SET leader_until=clock_timestamp()-interval '1 second',decision_deadline=clock_timestamp()-interval '1 second' WHERE binding_digest=$1",[row.binding_digest]);
-    await f.restart('source');await f.restart('target');
+    await Promise.all([f.restart('source'),f.restart('target')]);
     assert.equal((await f.sourceSql('SELECT count(*) n FROM pg_prepared_xacts')).rows[0].n,'1');
     assert.equal((await f.sql('SELECT count(*) n FROM pg_prepared_xacts')).rows[0].n,'1');
     retiring=sourceChange(f,'retire');void retiring.catch(()=>{});
@@ -103,7 +103,7 @@ integration('undecided prepared restart after leadership expiry aborts through r
     await Promise.race([gate.arrived,pending]);
     const [row]=await f.journals();assert.equal(row.state,'preparing');
     await f.sourceSql("UPDATE control.dingtalk_effect_journal SET leader_until=clock_timestamp()-interval '1 second',decision_deadline=clock_timestamp()-interval '1 second' WHERE binding_digest=$1",[row.binding_digest]);
-    await f.restart('source');await f.restart('target');
+    await Promise.all([f.restart('source'),f.restart('target')]);
     gate.release();await rejected;
     const recovered=await f.coordinator.recover(row.binding_digest);
     assert.equal(recovered.state,'aborted');assert.equal(await f.count(),0);
