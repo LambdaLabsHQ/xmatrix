@@ -229,22 +229,18 @@ jobs:
     # This common gate runs for every change; the aggregate still fails on an
     # unselected failure. It waits only for the tier. Shared checks use the
     # existing Linux CI pool by default; release callers retain their explicit
-    # offload_runner override. Both tiers run the Node checks and give the
-    # repository-wide duplicate scan a job of its own beside them: on one
-    # 4-CPU VM it could only follow them, as the job's longest stage. The
-    # build-independent static checks ride with that scan, whose runner has
-    # spare cores, so the CPU-saturated test group loses that work. A
-    # persistent full-tier runner runs both as one job. A pull request names
-    # them node-tests; they run these same two partitions, so the ledger
-    # records them as node-checks (scripts/ci-ledger.mjs, ledgerJobOf) and a
-    # release train of the tree the pull request tested does not run them
-    # again. It records node-checks only when every entry passed.
+    # offload_runner override. With parallel jscpd (~28s) and shared-worker
+    # protocol tests, `node-checks` and `duplicates` fit comfortably in one job
+    # (~110s, well under the Hub wall time) and avoid burning a second hosted
+    # runner slot (and duplicate checkout/pnpm/build setup) on every PR and train.
+    # A pull request names the job `node-tests`, which scripts/ci-ledger.mjs
+    # maps to `node-checks` so a release train of the tested tree reuses it.
     needs: changes
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"node-tests","partitions":"node-checks"},{"name":"node-tests (static)","partitions":"duplicates"}]' || (inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"node-checks","partitions":"node-checks"},{"name":"node-checks (static)","partitions":"duplicates"}]' || '[{"name":"node-checks","partitions":"node-checks duplicates"}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"node-tests","partitions":"node-checks duplicates"}]' || '[{"name":"node-checks","partitions":"node-checks duplicates"}]') }}
     runs-on: *offload_runner
     steps:
       - &checkout_selected_ref
@@ -302,19 +298,18 @@ jobs:
     # surface on the final exact SHA instead of trusting only the last tiny diff.
     if: needs.changes.outputs.web == 'true' && !contains(needs.changes.outputs.reused, ' web ')
     name: ${{ matrix.name }}
-    # A pull request runs the unit tests, the production build, and its lint
-    # and typecheck as three jobs (web-unit, web-build, web-check); the
-    # browser projects run after merge. There,
-    # hosted runners spread the functional browser projects over Playwright
-    # shards, each building its own production tree from the restored Next.js
-    # cache. The primary job runs the unit tests and the checked build. The
-    # performance budget gets its own runner, so it does not wait for the unit
-    # tests and checked build before starting its window. Together they are
-    # `web web-browser`.
+    # A pull request runs the unit tests and checked production build (with
+    # typecheck and lint) together in one Turbo graph (`web-build`, partition
+    # `web`), saving two hosted runner slots and duplicate checkout/pnpm/protocol
+    # setup per PR while keeping the subset name so it never vouches for the
+    # full browser suite in the CI ledger. Browser projects run after merge.
+    # Hosted full-tier runners spread the functional browser projects over
+    # Playwright shards, each building its own production tree from the restored
+    # Next.js cache. Together they are `web web-browser`.
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"web-unit","partitions":"web-unit","shard":"","primary":false,"scope":"product","next":false},{"name":"web-build","partitions":"web-build","shard":"","primary":true,"scope":"product","next":true},{"name":"web-check","partitions":"web-check","shard":"","primary":false,"scope":"product","next":false}]' || (inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"web","partitions":"web","shard":"","primary":true,"scope":"product","next":true},{"name":"web (performance)","partitions":"web-browser","shard":"performance","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 1/4)","partitions":"web-browser","shard":"1/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 2/4)","partitions":"web-browser","shard":"2/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 3/4)","partitions":"web-browser","shard":"3/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 4/4)","partitions":"web-browser","shard":"4/4","primary":false,"scope":"web-browser","next":true}]' || '[{"name":"web","partitions":"web web-browser","shard":"","primary":true,"scope":"product","next":true}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.tier == 'fast' && '[{"name":"web-build","partitions":"web","shard":"","primary":true,"scope":"product","next":true}]' || (inputs.hosted || github.event.pull_request.head.repo.fork || vars.XMATRIX_RUNNER_FLEET == 'github-hosted' || (vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && github.event.repository.private == false)) && '[{"name":"web","partitions":"web","shard":"","primary":true,"scope":"product","next":true},{"name":"web (performance)","partitions":"web-browser","shard":"performance","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 1/4)","partitions":"web-browser","shard":"1/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 2/4)","partitions":"web-browser","shard":"2/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 3/4)","partitions":"web-browser","shard":"3/4","primary":false,"scope":"web-browser","next":true},{"name":"web (browser 4/4)","partitions":"web-browser","shard":"4/4","primary":false,"scope":"web-browser","next":true}]' || '[{"name":"web","partitions":"web web-browser","shard":"","primary":true,"scope":"product","next":true}]') }}
     # Long tests must not occupy production upload/deploy runners.
     runs-on: &linux_runner ${{ fromJSON(inputs.linux_runner || '"ubuntu-24.04"') }}
     env:
