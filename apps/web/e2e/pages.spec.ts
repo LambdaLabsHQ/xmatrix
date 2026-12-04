@@ -3103,3 +3103,19 @@ test("typing @agent with launch conditions in a Page completes Space repos, mach
   await browser.keyboard.press("Tab");
   await expect(editor).toContainText("@codex repo:owner/xmatrix");
 });
+
+test("page reading column expands proportionally on wide or zoomed-out viewports instead of freezing at 48rem", async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1440, height: 860 });
+  await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
+  await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
+  const editor = await openLivePage(browser);
+  const article = browser.locator(".app-page-article");
+  const at1440 = (await editor.boundingBox())!;
+  expect(at1440.width).toBeGreaterThanOrEqual(640);
+
+  await browser.setViewportSize({ width: 2240, height: 1100 });
+  await expect.poll(async () => (await editor.boundingBox())?.width ?? 0).toBeGreaterThan(1100);
+  const [articleBox, editorBox] = await Promise.all([article.boundingBox(), editor.boundingBox()]);
+  expect(editorBox!.width).toBeGreaterThan(at1440.width + 300);
+  expect(editorBox!.x - articleBox!.x).toBeGreaterThan(48);
+});

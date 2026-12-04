@@ -64,7 +64,7 @@ export function AskCard({
     : undefined;
   return (
     <section
-      className="app-paper-card app-ask-card mt-1.5 w-full min-w-0 max-w-2xl"
+      className="app-paper-card app-ask-card mt-1.5 w-full min-w-0"
       data-ask-card={cardState}
       style={accentStyle}
     >

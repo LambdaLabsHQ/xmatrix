@@ -3,6 +3,7 @@
 import { memo, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
+import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
 
 /**
  * Anchored container at the bottom of the channel surface for items that require
@@ -66,11 +67,15 @@ export const ChannelBottomDock = memo(function ChannelBottomDock({
       style={desktopTailFlow && !inPageMargin ? ({ "--app-composer-height": "0.5rem" } as CSSProperties) : undefined}
       className={cn(
         "app-channel-bottom-dock pointer-events-none absolute inset-x-0 z-10 py-2 transition-opacity duration-150 ease-out motion-reduce:transition-none",
-        compactLayout ? "px-3" : "px-[var(--app-doc-inset,1.25rem)]",
         !inPageMargin && "[[data-composer-panel-open=true]_&]:invisible [[data-composer-panel-open=true]_&]:opacity-0 [[data-composer-panel-open=true]_&]:duration-0 [[data-composer-panel-open=true]_&_*]:!pointer-events-none",
       )}
     >
-      <div className={cn(!compactLayout && !inPageMargin && "mx-auto w-full max-w-3xl")}>
+      <div
+        className={cn(
+          compactLayout ? "px-3" : "px-[var(--app-doc-inset,1.25rem)]",
+          !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
+        )}
+      >
         {approvals}
       </div>
     </div>

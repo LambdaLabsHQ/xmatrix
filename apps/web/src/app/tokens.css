@@ -53,6 +53,13 @@
   --z-popover: 60;
   --z-toast: 70;
 
+  /* Adaptive document reading columns: hold a 48rem floor on compact desktop
+     panes and expand proportionally with the container when widening or zooming
+     out, rather than freezing at a fixed pixel width. */
+  --app-page-column-max-width: max(48rem, 82%);
+  --app-page-column-roomy-max-width: max(calc(48rem + 21.5rem), 86%);
+  --app-public-page-column-max-width: max(calc(900px + 96px), 78%);
+
   /* THEME: wood — values only; structure lives in materials.css */
 
   /* plaque ink (empty states) */

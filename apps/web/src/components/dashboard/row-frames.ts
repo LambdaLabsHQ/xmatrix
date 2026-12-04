@@ -2,13 +2,20 @@
    once. The row that shows the content and the skeleton that stands in for it
    while it loads both read these, so a skeleton cannot drift from its row. */
 
-/** Desktop Channel reading column: matches Pages (`max-w-3xl`, 48rem = 768px)
-    plus the document's side reading margin (`--app-doc-inset`, 32px at 768px
-    growing to 40px at ≥1024px) so prose, folded rows, event rows, approvals
-    and the tail draft share one centered column on desktop and stay flush to
+/** Adaptive desktop Channel reading column: holds a 48rem floor plus the side
+    reading margin (`--app-doc-inset`, 32px at 768px growing to 40px at ≥1024px)
+    on compact panes and expands proportionally with the pane (82%) when widening
+    or zooming out so prose, cards, folded rows, approvals and the tail draft
+    share one centered adaptive column on desktop and stay flush to
     `--mobile-content-inset` on phones. */
 export const DOCUMENT_COLUMN_CLASS_NAME =
-  "mx-auto w-full max-w-[calc(48rem+2*var(--app-doc-inset,1.25rem))]";
+  "mx-auto w-full max-w-[var(--app-doc-column-max-width,100%)]";
+/** Adaptive Page reading column shared by PagesView and StartupShell skeletons. */
+export const PAGE_COLUMN_CLASS_NAME =
+  "mx-auto w-full max-w-[var(--app-page-column-max-width)]";
+/** Adaptive Page column when the right margin rail (`20rem` + `1.5rem` gap) is open. */
+export const PAGE_COLUMN_ROOMY_CLASS_NAME =
+  "mx-auto w-full max-w-[var(--app-page-column-roomy-max-width)]";
 /** Top breathing room above the first block of a Channel timeline (shared by header and short skeleton). */
 export const TIMELINE_TOP_PADDING_CLASS_NAME = "pt-6!";
 /** Quiet click-to-write tail clearance below the last desktop Channel block (shared by timeline, opening tail, and skeleton). */
