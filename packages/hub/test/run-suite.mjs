@@ -218,10 +218,12 @@ const HUB_WORKERD_OR_PROC_PATTERN = /miniflare|workerd|wrangler|test-hub|hub-har
 
 const HUB_PG_PATTERN = /from\s+["']pg["']|XMATRIX_TEST_POSTGRES_URL|testPostgresUrl|inTestTransaction|pg\.Pool|new Pool|isolatedPostgres/u;
 
-const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env|process\.exit|error-reporting|startErrorReporting|mock\.timers|Date\.now\s*=|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+const HUB_ENV_WRITE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=|delete\s+process\.env|Object\.assign\(\s*process\.env/u;
 
-const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(/u;
-const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartPgHubWorker\s*\(|\bstartHubWorker\s*\(|\bunstable_dev\b|\bconnectUser\b|\bhumanWsUrl\b|human_connect|process\.env|process\.exit|mock\.timers|Date\.now\s*=|vars\s*:/u;
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=|delete\s+process\.env|Object\.assign\(\s*process\.env|process\.exit|error-reporting|startErrorReporting|mock\.timers|Date\.now\s*=|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+
+const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b/u;
+const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartHubWorker\s*\(|\bunstable_dev\b|\bconnectUser\b|\bhumanWsUrl\b|human_connect|PLATFORM_ADMIN|SUPPORT_SPACE|GITHUB_API|GOOGLE_CLIENT_ID|GITHUB_APP_CLIENT_ID|XMATRIX_TEST_TURN_RETRY|BETTER_AUTH_JWKS|startJwtPgHubWorker|startGitHubUserWorker|process\.exit|mock\.timers|Date\.now\s*=/u;
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
 const hubTestSafetyCache = new Map();
@@ -270,7 +272,11 @@ function classifyHubTestFile(relativeFile) {
   if (relativeFile.endsWith(".e2e.mjs")) {
     try {
       const source = readFileSync(absolutePath, "utf8");
-      if (HUB_E2E_SHARED_OK_PATTERN.test(source) && !HUB_E2E_SHARED_DISQUALIFY_PATTERN.test(source)) {
+      if (
+        HUB_E2E_SHARED_OK_PATTERN.test(source)
+        && !HUB_E2E_SHARED_DISQUALIFY_PATTERN.test(source)
+        && !HUB_ENV_WRITE_PATTERN.test(source)
+      ) {
         return "e2e-shared";
       }
     } catch {

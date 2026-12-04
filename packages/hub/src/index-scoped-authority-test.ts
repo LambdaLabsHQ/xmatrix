@@ -8,7 +8,11 @@ import { syncHumanProfile } from "./human-profile-sync";
 
 export * from "./index";
 
-let mockAuthOverride: { token: string; id: string; email: string; name: string } | null = null;
+type MockAuthOverride =
+  | { token: string; id: string; email: string; name: string; users?: undefined }
+  | { users: string; token?: undefined; id?: undefined; email?: undefined; name?: undefined };
+
+let mockAuthOverride: MockAuthOverride | null = null;
 
 export default {
   async fetch(request: Request, env: Env, executionCtx: ExecutionContext): Promise<Response> {
@@ -21,10 +25,15 @@ export default {
         id?: unknown;
         email?: unknown;
         name?: unknown;
+        users?: unknown;
       } | null;
       if (!value) {
         mockAuthOverride = null;
         return Response.json({ cleared: true });
+      }
+      if (typeof value.users === "string" && value.users) {
+        mockAuthOverride = { users: value.users };
+        return Response.json({ ok: true });
       }
       if (
         typeof value.token !== "string" || !value.token
@@ -91,10 +100,11 @@ export default {
     const effectiveEnv = mockAuthOverride
       ? new Proxy(env, {
           get(target, prop) {
-            if (prop === "XMATRIX_MOCK_AUTH_TOKEN") return mockAuthOverride!.token;
-            if (prop === "XMATRIX_MOCK_AUTH_USER_ID") return mockAuthOverride!.id;
-            if (prop === "XMATRIX_MOCK_AUTH_EMAIL") return mockAuthOverride!.email;
-            if (prop === "XMATRIX_MOCK_AUTH_NAME") return mockAuthOverride!.name;
+            if (prop === "XMATRIX_MOCK_AUTH_USERS") return mockAuthOverride!.users ?? undefined;
+            if (prop === "XMATRIX_MOCK_AUTH_TOKEN") return mockAuthOverride!.token ?? (mockAuthOverride!.users ? undefined : Reflect.get(target, prop, target));
+            if (prop === "XMATRIX_MOCK_AUTH_USER_ID") return mockAuthOverride!.id ?? undefined;
+            if (prop === "XMATRIX_MOCK_AUTH_EMAIL") return mockAuthOverride!.email ?? undefined;
+            if (prop === "XMATRIX_MOCK_AUTH_NAME") return mockAuthOverride!.name ?? undefined;
             const value = Reflect.get(target, prop, target);
             return typeof value === "function" ? value.bind(target) : value;
           },

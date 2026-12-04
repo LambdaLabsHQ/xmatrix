@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
-import { startPgHubWorker as startHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 const MOCK_TOKEN = "hub-authority-product-pagination-e2e-token";
 /**
@@ -20,7 +20,7 @@ async function json(response) {
 
 test("a directory larger than one Authority page is read complete", async () => {
   const userId = `pagination-${randomUUID()}`;
-  const worker = await startHubWorker({
+  const worker = await startPgHubWorker({
     vars: {
       XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
       XMATRIX_MOCK_AUTH_USER_ID: userId,
