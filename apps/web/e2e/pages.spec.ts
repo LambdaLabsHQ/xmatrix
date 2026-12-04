@@ -2163,6 +2163,13 @@ test("two people co-edit a page live: each sees the other's typing and cursor, a
     expect(pageCursorGeom.dx).toBeLessThanOrEqual(0.75);
     expect(pageCursorGeom.dy).toBeLessThanOrEqual(0.75);
 
+    // The local human editor ALSO renders the exact same 2.5px solid bar + 24px concentric avatar pill.
+    const localPageCursor = first.getByTestId("page-editor").locator('[data-local-human-cursor="true"]');
+    await expect(localPageCursor).toBeVisible();
+    await expect(localPageCursor.locator('[data-local-human-cursor-bar="true"]')).toBeVisible();
+    await expect(localPageCursor.locator('[data-local-human-cursor-flag="true"]')).toContainText("E2E Tester");
+    await expect(first.getByTestId("page-editor").locator('.page-document[data-local-human-caret="true"]')).toHaveCount(1);
+
     // Selecting a range in `other` highlights that span in `first` at ~22% opacity with 100% opaque foreground text.
     for (let i = 0; i < 6; i += 1) await other.keyboard.press("Shift+ArrowLeft");
     const remoteSel = first.locator('.ProseMirror-yjs-selection[data-collaborative-selection="true"]');

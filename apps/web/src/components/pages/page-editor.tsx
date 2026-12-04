@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
@@ -45,6 +45,8 @@ import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
 import { programsKey } from "./page-program-chips";
 import { PageFactsStrip } from "./page-facts-strip";
+import { LocalHumanEditorCursor } from "./local-human-editor-cursor";
+import { resolveWorkingCursorColor } from "../dashboard/working-cursor-state";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
 import {
   insertPageMediaFiles, PAGE_MEDIA_ACCEPT, type LocalMedia, type PageMediaInsertAt, type PageMediaUrl, type UploadPageMedia,
@@ -458,6 +460,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
+  const localCursorSyncRef = useRef<(() => void) | null>(null);
   const spaceId = useContext(FaceSpaceContext);
   const authToken = useAuthToken();
   const faceContextRef = useRef({ spaceId, token: authToken });
@@ -890,6 +893,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
           if (captured) return;
         }
         this.updateState(this.state.apply(tr));
+        if (tr.docChanged || tr.selectionSet) {
+          localCursorSyncRef.current?.();
+        }
         if (tr.docChanged) {
           readBlocks(this);
           setDrawn({ view: this, doc: this.state.doc });
@@ -1164,6 +1170,18 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     return () => { live = false; };
   }, [namedPage, readPage, sectionsRead]);
 
+  const localCursorIdentity = useMemo(() => {
+    const localUser = session.awareness.getLocalState()?.user as
+      | { id?: string; name?: string; color?: string }
+      | undefined;
+    const label = localUser?.name?.trim() || "You";
+    const userId = localUser?.id?.trim() || label;
+    const color = localUser?.color?.trim()
+      || resolveWorkingCursorColor({ kind: "user", id: userId, name: label });
+    const face: FaceOf = { kind: "user", id: userId, name: label };
+    return { label, color, face };
+  }, [session]);
+
   return (
     <div ref={frame} className="relative" data-testid="page-editor">
       {canEdit && uploadMedia && (
@@ -1267,6 +1285,17 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         }}
       />
       <div ref={host} className="min-h-[50vh]" />
+      <LocalHumanEditorCursor
+        view={drawn?.view ?? null}
+        containerRef={frame}
+        syncRef={localCursorSyncRef}
+        label={localCursorIdentity.label}
+        color={localCursorIdentity.color}
+        face={localCursorIdentity.face}
+        hasPlaceholder={Boolean(placeholder && (!drawn || drawn.doc.textContent.length === 0))}
+        editable={canEdit}
+        hideFlag={Boolean(selectionMenu)}
+      />
       {selectionMenu && (
         <div className="absolute z-20 -translate-y-full"
           style={{ left: Math.max(0, selectionMenu.left - 8), top: selectionMenu.top - 6 }}>
