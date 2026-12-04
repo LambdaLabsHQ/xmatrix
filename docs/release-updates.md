@@ -1,12 +1,11 @@
 # Release Updates
 
-## Unreleased: Channel progress is visible while the Agent is still working
+## Unreleased: dropped question cards and silent bare narration
 
-A status line and a real bare progress paragraph now land in the turn's progress block. Question cards can name where they sit.
+Two Channels stayed quiet after the living progress block (`edit:self`) landed. A question card that named where it sits was discarded as local text, and a long bare paragraph never became a block.
 
-- **Progress block (`runtime_live_output.rs`)**: `⟦status⟧` still updates the cursor and is also appended to this turn's single progress block. Bare narration of at least 40 non-whitespace characters is posted on a paragraph break, before a tool, before a marked block, and at turn end. Shorter asides stay local.
 - **Question placement (`runtime_say_marker.rs`)**: `⟦doc ask⟧`, `confirm`, `choose`, and `choose-many` accept one of `after:`, `under:`, or `append`. A `⟦doc⟧` header that cannot be parsed is reported instead of being dropped as local text.
-- **Prompts**: the marked contract, turn reminder, Grok and Antigravity notes, live-sync nudges, and the execution reference tell the Agent to write `⟦status⟧` into that progress block.
+- **Bare narration (`runtime_live_output.rs`)**: narration of at least 40 non-whitespace characters is posted on a paragraph break, before a tool, before a marked block, and at turn end. Shorter asides stay local. `⟦status⟧` stays on the cursor. Page co-write turns are unchanged.
 
 CLI only. Recovery is a CI-validated beta reverting this change.
 

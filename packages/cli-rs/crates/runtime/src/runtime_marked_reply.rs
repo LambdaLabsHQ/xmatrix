@@ -78,12 +78,18 @@ static RECOVERED_UNMARKED_EXECUTIONS: LazyLock<Mutex<VecDeque<String>>> =
     LazyLock::new(Default::default);
 
 const MAX_INDEXED_BLOCKS_PER_CHANNEL: usize = 256;
+pub(crate) const SELF_BLOCK_REF: &str = "self";
 
 #[derive(Default)]
 struct ChannelBlockIndex {
     seq_to_id: HashMap<u64, String>,
     bodies: HashMap<String, String>,
     order: VecDeque<String>,
+    /// Latest non-control block authored by this Run in the active execution,
+    /// targeted by `edit:self` / `patch:self` so an Agent can update its living
+    /// progress block in place mid-turn without waiting for a receipt.
+    own_execution_id: Option<String>,
+    own_block_id: Option<String>,
 }
 
 static BLOCK_INDEX: LazyLock<Mutex<HashMap<String, ChannelBlockIndex>>> =
@@ -120,9 +126,47 @@ pub(crate) fn remember_channel_block(
     }
 }
 
-/// Resolves `#<seq>` to its known `messageId` in `channel_id`, or returns
-/// non-`#` identifiers unchanged. Returns `None` when a `#<seq>` is unknown.
+/// Records the living block authored by this Run for the active execution so
+/// `edit:self` and `patch:self` update it in place without needing a receipt.
+pub(crate) fn remember_own_channel_block(
+    channel_id: &str,
+    execution_id: Option<&str>,
+    message_id: &str,
+) {
+    if channel_id.is_empty() || message_id.is_empty() {
+        return;
+    }
+    let mut index = locked(&BLOCK_INDEX);
+    let entry = index.entry(channel_id.to_string()).or_default();
+    entry.own_execution_id = execution_id.map(str::to_string);
+    entry.own_block_id = Some(message_id.to_string());
+}
+
+fn clear_own_channel_block(channel_id: &str, only_if_id: Option<&str>) {
+    let mut index = locked(&BLOCK_INDEX);
+    if let Some(entry) = index.get_mut(channel_id)
+        && only_if_id.is_none_or(|id| entry.own_block_id.as_deref() == Some(id))
+    {
+        entry.own_block_id = None;
+        entry.own_execution_id = None;
+    }
+}
+
+/// Resolves `#<seq>` or `self` to its known `messageId` in `channel_id`, or
+/// returns ordinary identifiers unchanged. Returns `None` when `#<seq>` or
+/// `self` is unknown for the active execution.
 pub(crate) fn resolve_known_block_id(channel_id: &str, raw_ref: &str) -> Option<String> {
+    if raw_ref == SELF_BLOCK_REF {
+        let active_exec = final_reference(channel_id);
+        return locked(&BLOCK_INDEX)
+            .get(channel_id)
+            .filter(|entry| {
+                active_exec.is_none()
+                    || entry.own_execution_id.is_none()
+                    || entry.own_execution_id == active_exec
+            })
+            .and_then(|entry| entry.own_block_id.clone());
+    }
     if let Some(digits) = raw_ref.strip_prefix('#') {
         let seq = digits.parse::<u64>().ok()?;
         return locked(&BLOCK_INDEX)
@@ -134,7 +178,11 @@ pub(crate) fn resolve_known_block_id(channel_id: &str, raw_ref: &str) -> Option<
 
 fn resolve_block_ref(channel_id: &str, raw_ref: &str) -> Result<String, String> {
     resolve_known_block_id(channel_id, raw_ref).ok_or_else(|| {
-        format!("Unknown block reference {raw_ref} in this Channel; use its messageId or read channel history first")
+        if raw_ref == SELF_BLOCK_REF {
+            "No living block exists yet for this turn; create one first with `⟦doc edit:self⟧` or `⟦doc under:#seq⟧`.".to_string()
+        } else {
+            format!("Unknown block reference {raw_ref} in this Channel; use its messageId or read channel history first")
+        }
     })
 }
 
@@ -291,6 +339,16 @@ pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
             .is_some_and(|block| block.execution_id != *execution_id)
         {
             blocks.remove(channel_id);
+        }
+        let mut index = locked(&BLOCK_INDEX);
+        if let Some(entry) = index.get_mut(channel_id)
+            && entry
+                .own_execution_id
+                .as_deref()
+                .is_some_and(|prev| prev != execution_id)
+        {
+            entry.own_block_id = None;
+            entry.own_execution_id = None;
         }
     }
     *locked(&FINAL_REFERENCE) = reference;
@@ -517,7 +575,7 @@ pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
     if !replies.is_empty() {
         let (earlier, shown) = receipt_lines(&replies);
         receipt.push(format!(
-            "[Reply] Sent from your ⟦say⟧ blocks since your last input{earlier}, by message id:\n{shown}\nA reply you marked that is not listed was not sent: write it again."
+            "[Reply] Sent from your ⟦doc⟧ blocks since your last input{earlier}, by message id:\n{shown}\nA reply you marked that is not listed was not sent: write it again."
         ));
     }
     if !questions.is_empty() {
@@ -593,9 +651,12 @@ pub(crate) fn ended(
                     .targets_channel(channel_id)
                     .then(|| final_reference(channel_id))
                     .flatten();
-                let final_for = (reply.final_reply && reply.edit.is_none() && reply.patch.is_none())
-                    .then(|| execution_id.clone())
-                    .flatten();
+                let is_self_edit = reply.edit.as_deref() == Some(SELF_BLOCK_REF);
+                let final_for = (reply.final_reply
+                    && (reply.edit.is_none() || is_self_edit)
+                    && reply.patch.is_none())
+                .then(|| execution_id.clone())
+                .flatten();
                 enqueue(Job::Send(Box::new(Outgoing {
                     relay: relay.clone(),
                     agent: agent.clone(),
@@ -647,7 +708,7 @@ pub(crate) fn maybe_notify_unmarked_turn(
     notify(
         relay,
         channel_id,
-        "[Reply] Your turn completed after multi-step tool work with no progress block in the Channel, so people saw nothing. Write `⟦status⟧what you found and the next step⟦/status⟧` (it is appended to this turn's progress block) or send the result inside `⟦say final⟧ … ⟦/say⟧` (if you intentionally stayed silent, do nothing).".into(),
+        "[Reply] Your turn completed after multi-step tool work with no Channel document block (`⟦doc …⟧`), so nothing reached people in the Channel. Plain text outside `⟦doc <target> …⟧ … ⟦/doc⟧` stays local, and `⟦status⟧` is cursor-only. Send your concrete status or result now inside `⟦doc edit:self final⟧ … ⟦/doc⟧` (or `⟦doc under:#seq final⟧ … ⟦/doc⟧`; if you intentionally stayed silent, do nothing).".into(),
     );
 }
 
@@ -896,6 +957,7 @@ async fn deliver(send: Outgoing) {
                             {
                                 blocks.remove(target);
                             }
+                            clear_own_channel_block(target, Some(message_id));
                         }
                         controlled(&channel_id, &summary);
                     }
@@ -975,6 +1037,7 @@ async fn deliver(send: Outgoing) {
         }
     }
     let resolved_edit_id = match reply.edit.as_deref() {
+        Some(SELF_BLOCK_REF) => resolve_known_block_id(target_channel, SELF_BLOCK_REF),
         Some(raw) => match resolve_block_ref_with_refresh(&relay, target_channel, raw).await {
             Ok(id) => Some(id),
             Err(reason) => {
@@ -1050,6 +1113,7 @@ async fn deliver(send: Outgoing) {
         .as_ref()
         .map(|(id, _, _)| id.as_str())
         .or(resolved_edit_id.as_deref());
+    let effective_final_for = effective_edit_id.is_none().then_some(final_for).flatten();
     let patch_base_body = resolved_patch
         .as_ref()
         .map(|(_, base, _)| base.as_str());
@@ -1064,7 +1128,7 @@ async fn deliver(send: Outgoing) {
         let attachment_paths = &attachment_paths;
         let reply = &reply;
         let agent = &agent;
-        let final_for = final_for.as_deref();
+        let final_for = effective_final_for.as_deref();
         let resolved_reply_to = resolved_reply_to.as_deref();
         let resolved_after = resolved_after.as_deref();
         let resolved_under = resolved_under.as_deref();
@@ -1119,6 +1183,14 @@ async fn deliver(send: Outgoing) {
         Ok((notice, merged_body)) => {
             let committed_body = merged_body.as_deref().unwrap_or(effective_body);
             remember_channel_block(target_channel, delivered_id, None, Some(committed_body));
+            if target_channel == channel_id {
+                let targets_self = reply.edit.as_deref() == Some(SELF_BLOCK_REF)
+                    || reply.patch.as_deref() == Some(SELF_BLOCK_REF);
+                let has_own = resolve_known_block_id(target_channel, SELF_BLOCK_REF).is_some();
+                if effective_edit_id.is_none() || targets_self || !has_own {
+                    remember_own_channel_block(target_channel, execution_id.as_deref(), delivered_id);
+                }
+            }
             if let Some(edit_id) = effective_edit_id {
                 if let Some(block) = locked(&PROGRESS_BLOCKS).get_mut(target_channel)
                     && block.message_id == edit_id
@@ -1151,6 +1223,12 @@ async fn deliver(send: Outgoing) {
             }
         }
         Err(reason) => {
+            if (reply.edit.as_deref() == Some(SELF_BLOCK_REF)
+                || reply.patch.as_deref() == Some(SELF_BLOCK_REF))
+                && is_missing_or_uneditable(&reason)
+            {
+                clear_own_channel_block(target_channel, effective_edit_id);
+            }
             if local_streamed {
                 crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
             }
@@ -1161,7 +1239,7 @@ async fn deliver(send: Outgoing) {
 
 fn refusal_prompt(message_id: &str, reason: &str) -> String {
     format!(
-        "[Reply] Your ⟦say⟧ reply (message {message_id}) did not go through: {reason}. It is not shown as sent. If it still applies, write the ⟦say⟧ block again."
+        "[Reply] Your ⟦doc⟧ reply (message {message_id}) did not go through: {reason}. It is not shown as sent. If it still applies, write the ⟦doc⟧ block again."
     )
 }
 
@@ -1667,7 +1745,7 @@ mod tests {
             ) => {
                 assert_eq!(channel_id, channel);
                 assert!(prompt.contains("[Reply]"));
-                assert!(prompt.contains("⟦say final⟧"));
+                assert!(prompt.contains("⟦doc edit:self final⟧"));
             }
             other => panic!("expected PageCoWrite::Outcome, got {other:?}"),
         }
@@ -1706,6 +1784,41 @@ mod tests {
         assert!(apply_doc_patch(&patched, "<<<\nmissing\n===\nx\n>>>").is_err());
         assert!(apply_doc_patch("dup\ndup", "<<<\ndup\n===\none\n>>>").is_err());
         assert!(apply_doc_patch(&patched, "not a patch").is_err());
+    }
+
+    #[tokio::test]
+    async fn self_block_ref_tracks_active_execution_and_resets_across_turns() {
+        let _guard = TEST_FINAL_REF_LOCK.lock().await;
+        let channel = "chan-self-ref-test";
+        set_final_reference(Some((channel.into(), "exec-1".into())));
+        clear_own_channel_block(channel, None);
+
+        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
+        assert!(
+            resolve_block_ref(channel, SELF_BLOCK_REF)
+                .unwrap_err()
+                .contains("No living block exists yet")
+        );
+
+        remember_own_channel_block(channel, Some("exec-1"), "msg-progress-1");
+        assert_eq!(
+            resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
+            Some("msg-progress-1")
+        );
+
+        // Switching to a new execution resets `self` so a new turn never overwrites an old turn's block.
+        set_final_reference(Some((channel.into(), "exec-2".into())));
+        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
+
+        remember_own_channel_block(channel, Some("exec-2"), "msg-progress-2");
+        assert_eq!(
+            resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(),
+            Some("msg-progress-2")
+        );
+
+        clear_own_channel_block(channel, Some("msg-progress-2"));
+        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF), None);
+        set_final_reference(None);
     }
 
     #[test]

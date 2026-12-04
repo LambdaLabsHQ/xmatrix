@@ -465,10 +465,10 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     let marked_grok_note =
         crate::runtime_trusted_role_prompt::grok_acp_reporting_note("channel-1", true);
     assert!(marked_grok_note.contains("Grok note:"));
-    assert!(marked_grok_note.contains("⟦status⟧"));
-    assert!(marked_grok_note.contains("progress block"));
-    assert!(marked_grok_note.contains("⟦say final⟧"));
+    assert!(marked_grok_note.contains("⟦doc edit:self⟧"));
+    assert!(marked_grok_note.contains("⟦doc edit:self final⟧"));
     assert!(marked_grok_note.contains("first 1–2 inspection steps"));
+    assert!(!marked_grok_note.contains("⟦say"));
     assert!(!marked_grok_note.contains("xmatrix send"));
     assert!(antigravity_rules.contains("Antigravity note:"));
     assert!(!antigravity_rules.contains("Grok note:"));
@@ -478,11 +478,11 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(antigravity_rules.contains("--final-for"));
     let marked_antigravity_note =
         crate::runtime_trusted_role_prompt::antigravity_acp_reporting_note("channel-1", true);
-    assert!(marked_antigravity_note.contains("⟦status⟧"));
-    assert!(marked_antigravity_note.contains("progress block"));
-    assert!(marked_antigravity_note.contains("⟦say edit:<messageId>⟧"));
-    assert!(marked_antigravity_note.contains("⟦say final⟧"));
+    assert!(marked_antigravity_note.contains("⟦doc edit:self⟧"));
+    assert!(marked_antigravity_note.contains("⟦doc patch:self⟧"));
+    assert!(marked_antigravity_note.contains("⟦doc edit:self final⟧"));
     assert!(marked_antigravity_note.contains("first 1–2 inspection steps"));
+    assert!(!marked_antigravity_note.contains("⟦say"));
     assert!(!marked_antigravity_note.contains("xmatrix send"));
     assert!(!marked_antigravity_note.contains("xmatrix channel edit-message"));
     assert!(!marked_antigravity_note.contains("--final-for"));
