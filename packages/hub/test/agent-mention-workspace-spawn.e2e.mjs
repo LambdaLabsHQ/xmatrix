@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import {
   assert,
@@ -69,6 +70,7 @@ const sharedWorkspaceSpawnWorker = createFileScopedHubWorker({}, () =>
     },
   }));
 
+describe("agent mention workspace spawn", { concurrency: 4 }, () => {
 test("bare @agent:new is rejected with a system notice and does not spawn", async () => {
   const worker = await sharedWorkspaceSpawnWorker.get();
   let daemon;
@@ -551,4 +553,5 @@ test("tagged rejection is persisted and queryable through the real Hub without a
   assert.equal(result.rejections.length, 1);
   assert.equal(result.rejections[0].sourceMention, body);
   assert.equal(result.rejections[0].code, 'registration_not_found');
+});
 });

@@ -1,3334 +1,3518 @@
 {
   "schemaVersion": 1,
   "suite": "hub",
-  "generatedAt": "2026-11-29T20:28:27.036Z",
+  "generatedAt": "2026-12-04T19:46:19.315Z",
   "sourceRevision": "156f3b059e29a389b8a8a849efec678122321d83",
   "files": {
     "test/account-deletion-auth.test.mjs": {
-      "durationMs": 4390,
+      "durationMs": 7100,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/admin-activity-rollup.test.mjs": {
-      "durationMs": 1680,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/admin-platform-access.test.mjs": {
-      "durationMs": 300,
+      "durationMs": 150,
       "peakRssBytes": 83927046,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/admission-policy.test.mjs": {
-      "durationMs": 1210,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/admission-secret-request.e2e.mjs": {
-      "durationMs": 5600,
+      "durationMs": 6600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-account-quota-sharing.test.mjs": {
-      "durationMs": 6210,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-attachment-live-delivery.e2e.mjs": {
-      "durationMs": 17200,
+      "durationMs": 21000,
       "peakRssBytes": 438828306,
       "peakFdCount": 37,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/agent-attention-trace.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-channel-ack-cursor-replay.test.mjs": {
-      "durationMs": 1240,
+      "durationMs": 150,
       "peakRssBytes": 99947519,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-host-trace-paging.test.mjs": {
-      "durationMs": 1020,
+      "durationMs": 150,
       "peakRssBytes": 104054784,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-authority-routing.test.mjs": {
-      "durationMs": 1810,
+      "durationMs": 150,
       "peakRssBytes": 82313216,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-catalogs-postgres.test.mjs": {
-      "durationMs": 4500,
+      "durationMs": 7000,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-channel-activity.test.mjs": {
-      "durationMs": 4170,
+      "durationMs": 150,
       "peakRssBytes": 222000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-connect-retry.e2e.mjs": {
-      "durationMs": 15500,
+      "durationMs": 13500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-connection-fencing.test.mjs": {
-      "durationMs": 4310,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-control-switch.test.mjs": {
-      "durationMs": 5050,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-interrupt-status.test.mjs": {
-      "durationMs": 5090,
+      "durationMs": 150,
       "peakRssBytes": 93240775,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-machine-offline-projection.test.mjs": {
-      "durationMs": 4290,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-owner-delete.e2e.mjs": {
-      "durationMs": 18000,
+      "durationMs": 15800,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-presence-fanout.test.mjs": {
-      "durationMs": 3100,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-presence-idempotency.test.mjs": {
-      "durationMs": 3760,
+      "durationMs": 150,
       "peakRssBytes": 121141120,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-presentation.test.mjs": {
-      "durationMs": 1460,
+      "durationMs": 150,
       "peakRssBytes": 108913911,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-quota-persistence.test.mjs": {
-      "durationMs": 4050,
+      "durationMs": 150,
       "peakRssBytes": 270499840,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-run-read-recovery.test.mjs": {
-      "durationMs": 7080,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-trace-publication-queue.test.mjs": {
-      "durationMs": 4040,
+      "durationMs": 150,
       "peakRssBytes": 92257165,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-trace-request-budget.test.mjs": {
-      "durationMs": 500,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-instance-unregister.test.mjs": {
-      "durationMs": 370,
+      "durationMs": 150,
       "peakRssBytes": 83682058,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-launch-context.test.mjs": {
-      "durationMs": 990,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-launch-spawned-due-postgres.test.mjs": {
-      "durationMs": 5390,
+      "durationMs": 8800,
       "peakRssBytes": 160000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-mention-daemon-lifecycle.e2e.mjs": {
-      "durationMs": 18000,
+      "durationMs": 27500,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-mention-daemon-reconnect.e2e.mjs": {
-      "durationMs": 15000,
+      "durationMs": 21100,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-mention-human-notification.e2e.mjs": {
-      "durationMs": 16700,
+      "durationMs": 13400,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-mention-only-source.e2e.mjs": {
-      "durationMs": 13000,
+      "durationMs": 31500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-mention-signed-out.e2e.mjs": {
-      "durationMs": 17490,
+      "durationMs": 13900,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-mention-workspace-spawn.e2e.mjs": {
-      "durationMs": 18000,
+      "durationMs": 19900,
       "peakRssBytes": 521401325,
       "peakFdCount": 41,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-parameter-control-result.test.mjs": {
-      "durationMs": 3820,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-registration-routes.test.mjs": {
-      "durationMs": 2100,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-rest-presence-push.e2e.mjs": {
-      "durationMs": 15790,
+      "durationMs": 17300,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-routing-evaluation.test.mjs": {
-      "durationMs": 1720,
+      "durationMs": 150,
       "peakRssBytes": 118521856,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-routing-prerequisite-input.test.mjs": {
-      "durationMs": 900,
+      "durationMs": 150,
       "peakRssBytes": 137920512,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-routing-quota-refresh.test.mjs": {
-      "durationMs": 2580,
+      "durationMs": 1200,
       "peakRssBytes": 166363136,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-routing-routes.test.mjs": {
-      "durationMs": 3420,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-run-human-parity.test.mjs": {
-      "durationMs": 2940,
+      "durationMs": 150,
       "peakRssBytes": 232000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-run-token-context.test.mjs": {
-      "durationMs": 1060,
+      "durationMs": 150,
       "peakRssBytes": 84590758,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-run-upload-scope.test.mjs": {
-      "durationMs": 870,
+      "durationMs": 150,
       "peakRssBytes": 83976125,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-signed-out-turn.test.mjs": {
-      "durationMs": 3620,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-stalled-turn-notice.test.mjs": {
-      "durationMs": 2850,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-start-failure-notice.e2e.mjs": {
-      "durationMs": 14000,
+      "durationMs": 32700,
       "peakRssBytes": 446895040,
       "peakFdCount": 38,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-terminal-cleanup.e2e.mjs": {
-      "durationMs": 14000,
+      "durationMs": 20100,
       "peakRssBytes": 498622018,
       "peakFdCount": 39,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-turn-failure-notice.test.mjs": {
-      "durationMs": 4780,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-turn-message.test.mjs": {
-      "durationMs": 900,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-turn-retry-delivery.test.mjs": {
-      "durationMs": 5030,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-turn-retry-policy.test.mjs": {
-      "durationMs": 1020,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-turn-retry.e2e.mjs": {
-      "durationMs": 11000,
+      "durationMs": 21200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/agent-usage-limit-handoff.test.mjs": {
-      "durationMs": 4460,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/app-connector-message-author.test.mjs": {
-      "durationMs": 1650,
+      "durationMs": 150,
       "peakRssBytes": 102350353,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/app-origins.test.mjs": {
-      "durationMs": 2970,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/app-sign-in.e2e.mjs": {
-      "durationMs": 14000,
+      "durationMs": 22500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/app-sign-in.test.mjs": {
-      "durationMs": 1150,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/apple-subscriptions.test.mjs": {
-      "durationMs": 1620,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-adapter-read-recovery.test.mjs": {
-      "durationMs": 1400,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-attempt-limit.test.mjs": {
-      "durationMs": 1220,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-authority-write-fence.test.mjs": {
-      "durationMs": 330,
+      "durationMs": 150,
       "peakRssBytes": 51095175,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-authority.test.mjs": {
-      "durationMs": 1690,
+      "durationMs": 150,
       "peakRssBytes": 104549184,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-jwks-cache.test.mjs": {
-      "durationMs": 1610,
+      "durationMs": 150,
       "peakRssBytes": 110588725,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-observability.test.mjs": {
-      "durationMs": 1110,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-password-postgres.test.mjs": {
-      "durationMs": 9370,
+      "durationMs": 10800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-postgres-models.test.mjs": {
-      "durationMs": 300,
+      "durationMs": 150,
       "peakRssBytes": 83660499,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-postgres-shadow-outbox.test.mjs": {
-      "durationMs": 300,
+      "durationMs": 150,
       "peakRssBytes": 50206607,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-read-recovery.test.mjs": {
-      "durationMs": 4330,
+      "durationMs": 5500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/auth-session-revoke-postgres.test.mjs": {
-      "durationMs": 5360,
+      "durationMs": 8700,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/authority-failure-retryable.test.mjs": {
-      "durationMs": 4510,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/authority-probe-backoff.test.mjs": {
-      "durationMs": 470,
+      "durationMs": 150,
       "peakRssBytes": 87270069,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/authority-product-pagination.e2e.mjs": {
-      "durationMs": 11900,
+      "durationMs": 19600,
       "peakRssBytes": 500786018,
       "peakFdCount": 43,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/automation-retired-routes.test.mjs": {
-      "durationMs": 3580,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/better-auth-cookie-domain.test.mjs": {
-      "durationMs": 890,
+      "durationMs": 150,
       "peakRssBytes": 83465130,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/better-auth-error-policy.test.mjs": {
-      "durationMs": 330,
+      "durationMs": 150,
       "peakRssBytes": 84178886,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/better-auth-request-lifecycle.test.mjs": {
-      "durationMs": 330,
+      "durationMs": 150,
       "peakRssBytes": 87217738,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/billing-grant-agent-run.test.mjs": {
-      "durationMs": 4650,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/billing-read-access.test.mjs": {
-      "durationMs": 3180,
+      "durationMs": 150,
       "peakRssBytes": 88607130,
       "peakFdCount": 21,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/billing-stripe-behavior.test.mjs": {
-      "durationMs": 1730,
+      "durationMs": 150,
       "peakRssBytes": 89054621,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/bing-egress-relay.test.mjs": {
-      "durationMs": 700,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/block-container-kind-isolation.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/block-placement-fanout.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/block-placements-flag.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/block-revision-phase2.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/block-revision-routes.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/browser-read.e2e.mjs": {
-      "durationMs": 11090,
+      "durationMs": 13000,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/browser-read.test.mjs": {
-      "durationMs": 1370,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-about-runtime-delivery.test.mjs": {
-      "durationMs": 4440,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-about-text.test.mjs": {
-      "durationMs": 270,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-about.e2e.mjs": {
-      "durationMs": 24000,
+      "durationMs": 26700,
       "peakRssBytes": 912640283,
       "peakFdCount": 50,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-about.test.mjs": {
-      "durationMs": 4180,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-agent-presence-delivery.test.mjs": {
-      "durationMs": 1000,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-block-yjs-session.test.mjs": {
+      "durationMs": 1200,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-catalog-attention.test.mjs": {
-      "durationMs": 4330,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-catalog-deadline.test.mjs": {
-      "durationMs": 1670,
+      "durationMs": 150,
       "peakRssBytes": 87196959,
       "peakFdCount": 21,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-catalog-observability.test.mjs": {
-      "durationMs": 430,
+      "durationMs": 150,
       "peakRssBytes": 83742447,
       "peakFdCount": 21,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-catalog-paging-presence.test.mjs": {
-      "durationMs": 4250,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-catalog-sync.test.mjs": {
-      "durationMs": 1060,
+      "durationMs": 150,
       "peakRssBytes": 86550216,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-collaborative-edit.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/channel-collaborators-reconcile.test.mjs": {
+      "durationMs": 4400,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-deletion.test.mjs": {
-      "durationMs": 6040,
+      "durationMs": 11800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-delivery-intent.test.mjs": {
-      "durationMs": 1050,
+      "durationMs": 150,
       "peakRssBytes": 90478778,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-family-authority.e2e.mjs": {
-      "durationMs": 21780,
+      "durationMs": 36700,
       "peakRssBytes": 670600845,
       "peakFdCount": 48,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-head-preview.test.mjs": {
-      "durationMs": 1270,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-history-page-window.e2e.mjs": {
-      "durationMs": 9000,
+      "durationMs": 17000,
       "peakRssBytes": 512393173,
       "peakFdCount": 43,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-launch-context.e2e.mjs": {
-      "durationMs": 9500,
+      "durationMs": 21000,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-live-delivery.test.mjs": {
-      "durationMs": 2700,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-message-shape-contract.test.mjs": {
-      "durationMs": 2160,
+      "durationMs": 150,
       "peakRssBytes": 95188940,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-purge-admission.test.mjs": {
-      "durationMs": 1970,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-purge-replays.test.mjs": {
-      "durationMs": 5350,
+      "durationMs": 6800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/channel-response-human-presence.test.mjs": {
-      "durationMs": 2730,
+      "durationMs": 150,
       "peakRssBytes": 102813332,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/cli-commands.e2e.mjs": {
-      "durationMs": 12430,
+      "durationMs": 19300,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/cli-commands.test.mjs": {
-      "durationMs": 1250,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/cli-release-notice.test.mjs": {
-      "durationMs": 5690,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/cli-update-check-routes.test.mjs": {
-      "durationMs": 3450,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/client-compatibility-gate.test.mjs": {
-      "durationMs": 2070,
+      "durationMs": 150,
       "peakRssBytes": 95281787,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/client-compatibility-runtime-gate.test.mjs": {
-      "durationMs": 4460,
+      "durationMs": 1200,
       "peakRssBytes": 101068859,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/client-network-metrics.test.mjs": {
-      "durationMs": 1020,
+      "durationMs": 150,
       "peakRssBytes": 83927028,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/codex-voice-preference-postgres.test.mjs": {
+      "durationMs": 5900,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/codex-voice-routes.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/command-result-live.e2e.mjs": {
-      "durationMs": 12710,
+      "durationMs": 14400,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/command-result.test.mjs": {
-      "durationMs": 1600,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connection-credentials-shared-workspace.test.mjs": {
-      "durationMs": 2750,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-actions.test.mjs": {
-      "durationMs": 2860,
+      "durationMs": 150,
       "peakRssBytes": 185000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-additional-verification.test.mjs": {
-      "durationMs": 3200,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-events.test.mjs": {
-      "durationMs": 4420,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-analytics.test.mjs": {
-      "durationMs": 8870,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-commerce-drain.test.mjs": {
-      "durationMs": 3060,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-commerce.test.mjs": {
-      "durationMs": 3630,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-in-app-purchases.test.mjs": {
-      "durationMs": 4350,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-listing.test.mjs": {
-      "durationMs": 4800,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-media.test.mjs": {
-      "durationMs": 3940,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-operations.test.mjs": {
-      "durationMs": 6320,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-review-setup.test.mjs": {
-      "durationMs": 6900,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-review.test.mjs": {
-      "durationMs": 6370,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-sales.test.mjs": {
-      "durationMs": 7330,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-signing.test.mjs": {
-      "durationMs": 3870,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-subscriptions.test.mjs": {
-      "durationMs": 5800,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-testflight.test.mjs": {
-      "durationMs": 4570,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-uploads.test.mjs": {
-      "durationMs": 4890,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-web-management.test.mjs": {
-      "durationMs": 4840,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-web-records.test.mjs": {
-      "durationMs": 4270,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect-web.test.mjs": {
-      "durationMs": 4270,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-app-store-connect.test.mjs": {
-      "durationMs": 6120,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-approval-dispatch.test.mjs": {
-      "durationMs": 3630,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-approval-route.test.mjs": {
-      "durationMs": 2130,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-bing-webmaster.test.mjs": {
-      "durationMs": 3660,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-bitbucket-work.test.mjs": {
-      "durationMs": 6390,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-call.test.mjs": {
-      "durationMs": 7090,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-cloudflare.test.mjs": {
-      "durationMs": 3860,
+      "durationMs": 150,
       "peakRssBytes": 233000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-command-receipts.test.mjs": {
-      "durationMs": 5900,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-command-scope.test.mjs": {
-      "durationMs": 3080,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-connected-account.test.mjs": {
-      "durationMs": 4720,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-credential-renewal-postgres.test.mjs": {
-      "durationMs": 4330,
+      "durationMs": 6600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-credentials-route.test.mjs": {
-      "durationMs": 3500,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-company-api.test.mjs": {
-      "durationMs": 1690,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-crossdb.test.mjs": {
-      "durationMs": 3090,
+      "durationMs": 3600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-effects.test.mjs": {
-      "durationMs": 5420,
+      "durationMs": 5800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-ingress.test.mjs": {
-      "durationMs": 3850,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-install-route.test.mjs": {
-      "durationMs": 2930,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-native.test.mjs": {
-      "durationMs": 2230,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-suite.test.mjs": {
-      "durationMs": 3300,
+      "durationMs": 150,
       "peakRssBytes": 262467584,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-dingtalk-synchttp.test.mjs": {
-      "durationMs": 1930,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-disconnect-postgres.test.mjs": {
-      "durationMs": 3870,
+      "durationMs": 6400,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-discord-connect.test.mjs": {
-      "durationMs": 3370,
+      "durationMs": 150,
       "peakRssBytes": 320704512,
       "peakFdCount": 30,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-discord-events.test.mjs": {
-      "durationMs": 5220,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-discord-native.test.mjs": {
-      "durationMs": 4080,
+      "durationMs": 150,
       "peakRssBytes": 253142221,
       "peakFdCount": 39,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-discord-oauth.test.mjs": {
-      "durationMs": 3750,
+      "durationMs": 150,
       "peakRssBytes": 256933478,
       "peakFdCount": 40,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-event-constructor.test.mjs": {
-      "durationMs": 300,
+      "durationMs": 150,
       "peakRssBytes": 150000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-event-providers.test.mjs": {
-      "durationMs": 3070,
+      "durationMs": 150,
       "peakRssBytes": 233000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-execution-summary.test.mjs": {
-      "durationMs": 5140,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-feishu-app-events.test.mjs": {
-      "durationMs": 3610,
+      "durationMs": 150,
       "peakRssBytes": 263184384,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-feishu-link.test.mjs": {
-      "durationMs": 2770,
+      "durationMs": 150,
       "peakRssBytes": 284946432,
       "peakFdCount": 30,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-feishu-native.test.mjs": {
-      "durationMs": 1820,
+      "durationMs": 150,
       "peakRssBytes": 167063552,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-gcp-analysis.test.mjs": {
-      "durationMs": 870,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-gcp-billing.test.mjs": {
-      "durationMs": 1050,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-gcp.test.mjs": {
-      "durationMs": 3890,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-gmail-attachments.test.mjs": {
-      "durationMs": 3350,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-gmail.test.mjs": {
-      "durationMs": 7020,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-ads.test.mjs": {
-      "durationMs": 3020,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-adsense.test.mjs": {
-      "durationMs": 3390,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-analytics.test.mjs": {
-      "durationMs": 3750,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-business-profile.test.mjs": {
-      "durationMs": 3110,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-calendar.test.mjs": {
-      "durationMs": 2980,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-picker.test.mjs": {
-      "durationMs": 5180,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-play-analytics.test.mjs": {
-      "durationMs": 4860,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-play.test.mjs": {
-      "durationMs": 4080,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-search-console.test.mjs": {
-      "durationMs": 3120,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-sheets.test.mjs": {
-      "durationMs": 4470,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google-site-management.test.mjs": {
-      "durationMs": 3070,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-google.test.mjs": {
-      "durationMs": 5160,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-googlechat-app-auth.test.mjs": {
-      "durationMs": 1120,
+      "durationMs": 150,
       "peakRssBytes": 151351296,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-googlechat-events.test.mjs": {
-      "durationMs": 3920,
+      "durationMs": 150,
       "peakRssBytes": 264982528,
       "peakFdCount": 43,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-googlechat-link.test.mjs": {
-      "durationMs": 2650,
+      "durationMs": 150,
       "peakRssBytes": 248598528,
       "peakFdCount": 30,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-googlechat-native.test.mjs": {
-      "durationMs": 1300,
+      "durationMs": 150,
       "peakRssBytes": 176709632,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-grafana-identity.test.mjs": {
-      "durationMs": 950,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-http.test.mjs": {
-      "durationMs": 890,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-instance-wakeup.test.mjs": {
-      "durationMs": 3000,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-jira-read.test.mjs": {
-      "durationMs": 6620,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-member-authorization-postgres.test.mjs": {
-      "durationMs": 5530,
+      "durationMs": 5900,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-notion-read.test.mjs": {
-      "durationMs": 3750,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-notion-refresh.test.mjs": {
-      "durationMs": 5170,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-oauth-authorization-postgres.test.mjs": {
-      "durationMs": 5680,
+      "durationMs": 7800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-oauth-state.test.mjs": {
-      "durationMs": 4020,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-oauth.test.mjs": {
-      "durationMs": 4720,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-pagerduty-context.test.mjs": {
-      "durationMs": 2370,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-pagerduty-oauth.test.mjs": {
-      "durationMs": 5050,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-pagespeed.test.mjs": {
-      "durationMs": 2960,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-provider-verification.test.mjs": {
-      "durationMs": 2800,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-result-retention.test.mjs": {
-      "durationMs": 7990,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-sentry-context.test.mjs": {
-      "durationMs": 4750,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-sentry-durable-events.test.mjs": {
-      "durationMs": 4110,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-sentry-installation.test.mjs": {
-      "durationMs": 5620,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-sentry-lifecycle.test.mjs": {
-      "durationMs": 2560,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-stripe-actions.test.mjs": {
-      "durationMs": 9940,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-stripe-app-events.test.mjs": {
-      "durationMs": 7770,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-stripe-oauth.test.mjs": {
-      "durationMs": 2030,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-task-context.test.mjs": {
-      "durationMs": 4340,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-teams-api.test.mjs": {
-      "durationMs": 1950,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-teams-events.test.mjs": {
-      "durationMs": 1860,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-teams-link.test.mjs": {
-      "durationMs": 2910,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-teams-native.test.mjs": {
-      "durationMs": 3570,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-telegram-company.test.mjs": {
-      "durationMs": 2430,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-telegram-verification.test.mjs": {
-      "durationMs": 3940,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-vercel-app-events.test.mjs": {
-      "durationMs": 2930,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-vercel-oauth.test.mjs": {
-      "durationMs": 5820,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-webhook.test.mjs": {
-      "durationMs": 4550,
+      "durationMs": 150,
       "peakRssBytes": 236000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-wecom-company.test.mjs": {
-      "durationMs": 3730,
+      "durationMs": 150,
       "peakRssBytes": 288559104,
       "peakFdCount": 48,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-wecom-ingress.test.mjs": {
-      "durationMs": 3350,
+      "durationMs": 150,
       "peakRssBytes": 297209856,
       "peakFdCount": 49,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-wecom-install-route.test.mjs": {
-      "durationMs": 2810,
+      "durationMs": 150,
       "peakRssBytes": 233738240,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-wecom-suite.test.mjs": {
-      "durationMs": 3490,
+      "durationMs": 150,
       "peakRssBytes": 262631424,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-workspace-mcp.test.mjs": {
-      "durationMs": 4620,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-x-actions.test.mjs": {
-      "durationMs": 1400,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-x-billing.test.mjs": {
-      "durationMs": 3580,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-x-media.test.mjs": {
-      "durationMs": 2400,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-x-oauth.test.mjs": {
-      "durationMs": 3610,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-x-refresh-postgres.test.mjs": {
-      "durationMs": 9430,
+      "durationMs": 12500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-x-upload-executor.test.mjs": {
-      "durationMs": 200,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/connector-yandex-webmaster.test.mjs": {
-      "durationMs": 2930,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/continuation-stop-status.test.mjs": {
-      "durationMs": 2630,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/cross-space-read.e2e.mjs": {
-      "durationMs": 10970,
+      "durationMs": 13900,
       "peakRssBytes": 400000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/cross-space-read.test.mjs": {
-      "durationMs": 4050,
+      "durationMs": 150,
       "peakRssBytes": 230000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/deployment-origins.test.mjs": {
-      "durationMs": 830,
+      "durationMs": 150,
       "peakRssBytes": 100000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/device-auth-redemption.test.mjs": {
-      "durationMs": 500,
+      "durationMs": 150,
       "peakRssBytes": 73990144,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/device-login-setup-intent.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/diagnostics-consent-postgres.test.mjs": {
-      "durationMs": 4830,
+      "durationMs": 5400,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/do-wake-observation.test.mjs": {
-      "durationMs": 2440,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/durable-object-request-failure.test.mjs": {
-      "durationMs": 3870,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/email-campaigns.test.mjs": {
-      "durationMs": 5570,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/error-report-reference.test.mjs": {
-      "durationMs": 2300,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/first-message-rejection-postgres.test.mjs": {
-      "durationMs": 7590,
+      "durationMs": 6900,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/first-message-summon-reconcile.test.mjs": {
-      "durationMs": 4000,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-actions-write.test.mjs": {
-      "durationMs": 2070,
+      "durationMs": 150,
       "peakRssBytes": 95055380,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-catalog-events.test.mjs": {
-      "durationMs": 2680,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-check-verdict.test.mjs": {
-      "durationMs": 1650,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-connect-authorization.test.mjs": {
-      "durationMs": 3600,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-connector-refusal-receipt.test.mjs": {
-      "durationMs": 2470,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/github-fact-blocks-in-place.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-installation-ownership.test.mjs": {
-      "durationMs": 4680,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-pre-review.e2e.mjs": {
-      "durationMs": 16700,
+      "durationMs": 14500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-private-repository-exposure.test.mjs": {
-      "durationMs": 5960,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-pull-request-blocks.test.mjs": {
-      "durationMs": 2500,
+      "durationMs": 150,
       "peakRssBytes": 227151872,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-pull-request-merge.test.mjs": {
-      "durationMs": 1570,
+      "durationMs": 150,
       "peakRssBytes": 95839683,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-pull-request-subscription.test.mjs": {
-      "durationMs": 3080,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-repository-completion-activity.test.mjs": {
-      "durationMs": 1750,
+      "durationMs": 150,
       "peakRssBytes": 95778999,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-repository-token-run-binding.test.mjs": {
-      "durationMs": 900,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-repository-token-scope.test.mjs": {
-      "durationMs": 2200,
+      "durationMs": 150,
       "peakRssBytes": 94400647,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-subscribed-sources.test.mjs": {
-      "durationMs": 300,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-subscription-exceptions.test.mjs": {
-      "durationMs": 4720,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-subscription-forget.test.mjs": {
-      "durationMs": 1870,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-subscription-restoration.test.mjs": {
-      "durationMs": 1050,
+      "durationMs": 150,
       "peakRssBytes": 85362088,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-subscription-route-directory.test.mjs": {
-      "durationMs": 2010,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/github-workflow-run-subscription.test.mjs": {
-      "durationMs": 3860,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/gmail-auto-read.test.mjs": {
-      "durationMs": 5730,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/gmail-native-ingress-routing.test.mjs": {
-      "durationMs": 8640,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/gmail-poll-drain.test.mjs": {
-      "durationMs": 3170,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/gmail-poll.test.mjs": {
-      "durationMs": 4560,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/gmail-watch.test.mjs": {
-      "durationMs": 4900,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/google-play-subscriptions.test.mjs": {
-      "durationMs": 1670,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/handoff-carries-conversation.e2e.mjs": {
-      "durationMs": 13160,
+      "durationMs": 22500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/handoff-p2p-pipe.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/handoff-successor.test.mjs": {
-      "durationMs": 3150,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/harness-action-routes.test.mjs": {
-      "durationMs": 2910,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/harness-question-withdrawal.test.mjs": {
-      "durationMs": 4230,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/harness-registry-delivery.test.mjs": {
-      "durationMs": 980,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/harness-release-watch.test.mjs": {
-      "durationMs": 4950,
+      "durationMs": 150,
       "peakRssBytes": 170000000,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/harness-sign-in-request-routes.test.mjs": {
-      "durationMs": 3530,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/hub-access-policy.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/hub-environment-doc.test.mjs": {
-      "durationMs": 560,
+      "durationMs": 150,
       "peakRssBytes": 120000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/hub-error-contract.test.mjs": {
-      "durationMs": 3550,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/hub-test-pool.test.mjs": {
-      "durationMs": 850,
+      "durationMs": 1400,
       "peakRssBytes": 90000000,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/hub-test-resources.test.mjs": {
-      "durationMs": 330,
+      "durationMs": 600,
       "peakRssBytes": 49201474,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/hub-test-slots.test.mjs": {
-      "durationMs": 630,
+      "durationMs": 1200,
       "peakRssBytes": 120000000,
       "peakFdCount": 24,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/human-avatar-contract.test.mjs": {
-      "durationMs": 2570,
+      "durationMs": 150,
       "peakRssBytes": 92979859,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/human-handle-mint.test.mjs": {
-      "durationMs": 1630,
+      "durationMs": 150,
       "peakRssBytes": 129708442,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/human-live-delivery-parity.test.mjs": {
-      "durationMs": 1800,
+      "durationMs": 150,
       "peakRssBytes": 92274515,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/human-member-presence-labels.test.mjs": {
-      "durationMs": 2090,
+      "durationMs": 150,
       "peakRssBytes": 84017778,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/index-routes-admin-operator-token.test.mjs": {
-      "durationMs": 2930,
+      "durationMs": 150,
       "peakRssBytes": 87586215,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/instance-idle-sleep-handover-postgres.test.mjs": {
-      "durationMs": 7650,
+      "durationMs": 14100,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/instance-idle-sleep-postgres.integration.test.mjs": {
-      "durationMs": 3000,
+      "durationMs": 4000,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/instance-idle-sleep.test.mjs": {
-      "durationMs": 6400,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/instance-record-relay.test.mjs": {
-      "durationMs": 7330,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/internal-accounts.test.mjs": {
-      "durationMs": 3060,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/internal-caller.test.mjs": {
-      "durationMs": 470,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/jev-evaluation-access.test.mjs": {
-      "durationMs": 1550,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/jev-evaluation-handler.test.mjs": {
-      "durationMs": 1200,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/linear-visibility.test.mjs": {
-      "durationMs": 1930,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/linear-workflows.test.mjs": {
-      "durationMs": 1310,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/live-delivery-retry.test.mjs": {
-      "durationMs": 270,
+      "durationMs": 150,
       "peakRssBytes": 85650345,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/live-output.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/log-excerpt-routes.test.mjs": {
-      "durationMs": 5620,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-activation-transport.test.mjs": {
-      "durationMs": 4260,
+      "durationMs": 150,
       "peakRssBytes": 92673770,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-catchup-recovery.test.mjs": {
-      "durationMs": 5000,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-credential-failure.test.mjs": {
-      "durationMs": 2820,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-deliverable.test.mjs": {
-      "durationMs": 4300,
+      "durationMs": 150,
       "peakRssBytes": 45000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-heartbeat-ordering.test.mjs": {
-      "durationMs": 4910,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-result-causality.test.mjs": {
-      "durationMs": 360,
+      "durationMs": 150,
       "peakRssBytes": 182372137,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-superseded-connection.test.mjs": {
-      "durationMs": 5330,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-wake-signals.test.mjs": {
-      "durationMs": 1850,
+      "durationMs": 150,
       "peakRssBytes": 83583490,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-daemon-wake.test.mjs": {
-      "durationMs": 4300,
+      "durationMs": 150,
       "peakRssBytes": 97501240,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-execution-report.test.mjs": {
-      "durationMs": 3520,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-hostname-observation.test.mjs": {
-      "durationMs": 360,
+      "durationMs": 150,
       "peakRssBytes": 90112000,
       "peakFdCount": 22,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-issue-batch-wake.test.mjs": {
-      "durationMs": 2150,
+      "durationMs": 150,
       "peakRssBytes": 127669039,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-name-notice.test.mjs": {
-      "durationMs": 2330,
+      "durationMs": 150,
       "peakRssBytes": 198180864,
       "peakFdCount": 35,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-name-routes.test.mjs": {
-      "durationMs": 3580,
+      "durationMs": 150,
       "peakRssBytes": 230000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-principal-hostname.test.mjs": {
-      "durationMs": 2050,
+      "durationMs": 150,
       "peakRssBytes": 161513472,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-registry-causality.test.mjs": {
-      "durationMs": 4660,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-resource-routes.test.mjs": {
-      "durationMs": 2000,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-retirement-routes.test.mjs": {
-      "durationMs": 3050,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-run-failure-humanize.test.mjs": {
-      "durationMs": 900,
+      "durationMs": 150,
       "peakRssBytes": 95385272,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-run-failure-notice.test.mjs": {
-      "durationMs": 3230,
+      "durationMs": 150,
       "peakRssBytes": 220000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/machine-run-terminal-finalizer.test.mjs": {
-      "durationMs": 2470,
+      "durationMs": 150,
       "peakRssBytes": 186667008,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/mail-snapshot-link.test.mjs": {
-      "durationMs": 1620,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/mcp-oauth-postgres.test.mjs": {
-      "durationMs": 11450,
+      "durationMs": 19300,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/mcp-page-card.test.mjs": {
-      "durationMs": 330,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/mcp-server.e2e.mjs": {
-      "durationMs": 15140,
+      "durationMs": 23600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/mention-attention-family.e2e.mjs": {
-      "durationMs": 19060,
+      "durationMs": 23600,
       "peakRssBytes": 684531765,
       "peakFdCount": 46,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/message-attachment-product-media.test.mjs": {
-      "durationMs": 1860,
+      "durationMs": 150,
       "peakRssBytes": 92202827,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/message-permanent-delete.e2e.mjs": {
-      "durationMs": 15480,
+      "durationMs": 12200,
       "peakRssBytes": 437271404,
       "peakFdCount": 38,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/message-receipt-selection.test.mjs": {
-      "durationMs": 1260,
+      "durationMs": 150,
       "peakRssBytes": 73220096,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/message-search-match.test.mjs": {
-      "durationMs": 2340,
+      "durationMs": 150,
       "peakRssBytes": 150000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/message-unmentioned-single-agent-wake.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/no-global-coordinator.test.mjs": {
-      "durationMs": 6330,
+      "durationMs": 150,
       "peakRssBytes": 160000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/no-internal-dynamic-imports.test.mjs": {
-      "durationMs": 770,
+      "durationMs": 150,
       "peakRssBytes": 90000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/no-isolate-shared-promise.test.mjs": {
-      "durationMs": 5650,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-actions.test.mjs": {
-      "durationMs": 14000,
+      "durationMs": 16600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-events-libraries.test.mjs": {
-      "durationMs": 5020,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-events.test.mjs": {
-      "durationMs": 7680,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-host.test.mjs": {
-      "durationMs": 4400,
+      "durationMs": 6500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-page-program-restore.test.mjs": {
-      "durationMs": 6560,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-page-programs-v1.e2e.mjs": {
-      "durationMs": 10000,
+      "durationMs": 18700,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-page-programs.e2e.mjs": {
-      "durationMs": 11000,
+      "durationMs": 23600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-programs-postgres.test.mjs": {
-      "durationMs": 11110,
+      "durationMs": 18600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-programs.e2e.mjs": {
-      "durationMs": 18560,
+      "durationMs": 30500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-review-fixes.test.mjs": {
-      "durationMs": 5660,
+      "durationMs": 6700,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/norn-vendored.test.mjs": {
-      "durationMs": 460,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/oauth-callback-postgres.test.mjs": {
-      "durationMs": 7770,
+      "durationMs": 10700,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/onboarding-funnel-routes.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/onboarding-funnel.test.mjs": {
-      "durationMs": 2960,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/openconnector-boundaries.test.mjs": {
-      "durationMs": 1320,
+      "durationMs": 150,
       "peakRssBytes": 118226944,
       "peakFdCount": 28,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/ordered-socket-dispatch.test.mjs": {
-      "durationMs": 2320,
+      "durationMs": 2600,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/outside-events.test.mjs": {
-      "durationMs": 4820,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-assistant-output.test.mjs": {
-      "durationMs": 3370,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-attachment.test.mjs": {
-      "durationMs": 2370,
+      "durationMs": 150,
       "peakRssBytes": 190000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-awareness.e2e.mjs": {
-      "durationMs": 13400,
+      "durationMs": 15500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/page-block-shards.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/page-blocks-flag.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-briefing-dispatch.test.mjs": {
-      "durationMs": 5420,
+      "durationMs": 5900,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-briefing.test.mjs": {
-      "durationMs": 4520,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/page-change-delivery.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-co-write-diagnostics.test.mjs": {
-      "durationMs": 1200,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-co-writing-live.e2e.mjs": {
-      "durationMs": 10800,
+      "durationMs": 21100,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-conversations.e2e.mjs": {
-      "durationMs": 17380,
+      "durationMs": 13000,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-database-timeout.test.mjs": {
-      "durationMs": 4220,
+      "durationMs": 4200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-git-inflate.test.mjs": {
-      "durationMs": 530,
+      "durationMs": 150,
       "peakRssBytes": 95617024,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-git.e2e.mjs": {
-      "durationMs": 16100,
+      "durationMs": 12700,
       "peakRssBytes": 469401600,
       "peakFdCount": 67,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-git.test.mjs": {
-      "durationMs": 1190,
+      "durationMs": 2000,
       "peakRssBytes": 98856960,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-github-file.test.mjs": {
-      "durationMs": 3590,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-import.e2e.mjs": {
-      "durationMs": 8080,
+      "durationMs": 15200,
       "peakRssBytes": 489218048,
       "peakFdCount": 67,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-media.e2e.mjs": {
-      "durationMs": 28350,
+      "durationMs": 15500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-migration-draft.e2e.mjs": {
-      "durationMs": 14190,
+      "durationMs": 18200,
       "peakRssBytes": 473321472,
       "peakFdCount": 67,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-migration-routes.test.mjs": {
-      "durationMs": 2660,
+      "durationMs": 150,
       "peakRssBytes": 210000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-routes.test.mjs": {
-      "durationMs": 3350,
+      "durationMs": 150,
       "peakRssBytes": 210000000,
       "peakFdCount": 16,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/page-sections-and-github-file.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
       "samples": 2,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-session.test.mjs": {
-      "durationMs": 19540,
+      "durationMs": 31900,
       "peakRssBytes": 190000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-summary-dispatch.test.mjs": {
-      "durationMs": 2600,
+      "durationMs": 3800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/page-summary.test.mjs": {
-      "durationMs": 2170,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/passkey-postgres.test.mjs": {
-      "durationMs": 4990,
+      "durationMs": 5900,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/persistent-agent-run-permissions.e2e.mjs": {
-      "durationMs": 22580,
+      "durationMs": 15400,
       "peakRssBytes": 794964469,
       "peakFdCount": 42,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/phone-push.test.mjs": {
-      "durationMs": 2050,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/platform-admin-overview.e2e.mjs": {
-      "durationMs": 18000,
+      "durationMs": 42300,
       "peakRssBytes": 512137511,
       "peakFdCount": 37,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-admin-operations.test.mjs": {
-      "durationMs": 1790,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-admin-overview.test.mjs": {
-      "durationMs": 1480,
+      "durationMs": 150,
       "peakRssBytes": 107860333,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-admin-user-detail.test.mjs": {
-      "durationMs": 1860,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-agent-launch-coordinator-lanes.test.mjs": {
-      "durationMs": 3950,
+      "durationMs": 150,
       "peakRssBytes": 170000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-agent-launch-coordinator.test.mjs": {
-      "durationMs": 3160,
+      "durationMs": 150,
       "peakRssBytes": 127533838,
       "peakFdCount": 21,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-agent-launch-schedule.test.mjs": {
-      "durationMs": 400,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-authority-fleet.test.mjs": {
-      "durationMs": 1300,
+      "durationMs": 150,
       "peakRssBytes": 104932199,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-background-admission.test.mjs": {
-      "durationMs": 1310,
+      "durationMs": 150,
       "peakRssBytes": 122000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-content-authority.test.mjs": {
-      "durationMs": 1700,
+      "durationMs": 150,
       "peakRssBytes": 107741938,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-error-classification.test.mjs": {
-      "durationMs": 2100,
+      "durationMs": 150,
       "peakRssBytes": 87467488,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-machine-daemon-port.test.mjs": {
-      "durationMs": 4040,
+      "durationMs": 4000,
       "peakRssBytes": 129979169,
       "peakFdCount": 21,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-message-attachment-session.test.mjs": {
-      "durationMs": 2190,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-message-authority.test.mjs": {
-      "durationMs": 2560,
+      "durationMs": 150,
       "peakRssBytes": 134687034,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-message-inspect.test.mjs": {
-      "durationMs": 970,
+      "durationMs": 150,
       "peakRssBytes": 111050752,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-observability.test.mjs": {
-      "durationMs": 430,
+      "durationMs": 150,
       "peakRssBytes": 84209908,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-readiness.test.mjs": {
-      "durationMs": 1470,
+      "durationMs": 150,
       "peakRssBytes": 109412153,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-request-failure.test.mjs": {
-      "durationMs": 2440,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-runtime-domain-routing.test.mjs": {
-      "durationMs": 3230,
+      "durationMs": 150,
       "peakRssBytes": 112831037,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-trace-access-authority.test.mjs": {
-      "durationMs": 2000,
+      "durationMs": 150,
       "peakRssBytes": 111173434,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-user-preference-authority.test.mjs": {
-      "durationMs": 1810,
+      "durationMs": 150,
       "peakRssBytes": 111357385,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/postgres-workspace-authority.test.mjs": {
-      "durationMs": 1880,
+      "durationMs": 150,
       "peakRssBytes": 108558476,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-agent-intervention.e2e.mjs": {
-      "durationMs": 14000,
+      "durationMs": 16600,
       "peakRssBytes": 452496140,
       "peakFdCount": 37,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-agent-intervention.test.mjs": {
-      "durationMs": 2620,
+      "durationMs": 150,
       "peakRssBytes": 90898157,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-agent-mention-workspace-required.test.mjs": {
-      "durationMs": 2230,
+      "durationMs": 150,
       "peakRssBytes": 141626534,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-agent-model-effort.test.mjs": {
-      "durationMs": 1270,
+      "durationMs": 150,
       "peakRssBytes": 107184128,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-agent-reborn-control.test.mjs": {
-      "durationMs": 1200,
+      "durationMs": 150,
       "peakRssBytes": 121896960,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-agent-stop-finalization.test.mjs": {
-      "durationMs": 830,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-channel-about-trigger.test.mjs": {
-      "durationMs": 5250,
+      "durationMs": 1200,
       "peakRssBytes": 121520397,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/product-registered-reborn.test.mjs": {
-      "durationMs": 950,
+      "durationMs": 150,
       "peakRssBytes": 160000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/push-delivery.test.mjs": {
-      "durationMs": 2150,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/push-retirement-postgres.test.mjs": {
-      "durationMs": 3800,
+      "durationMs": 6100,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/quota-waits.test.mjs": {
-      "durationMs": 1870,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/raw-say-marker.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/reborn-failure-notice-postgres.test.mjs": {
-      "durationMs": 3220,
+      "durationMs": 4700,
       "peakRssBytes": 155615232,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/reborn-reconcile.test.mjs": {
-      "durationMs": 2750,
+      "durationMs": 2900,
       "peakRssBytes": 172302336,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-authority-wake.test.mjs": {
-      "durationMs": 3490,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-canary.e2e.mjs": {
-      "durationMs": 18400,
+      "durationMs": 14400,
       "peakRssBytes": 260000000,
       "peakFdCount": 24,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-execution-admission.test.mjs": {
-      "durationMs": 2370,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-launch-anyway.test.mjs": {
-      "durationMs": 2760,
+      "durationMs": 150,
       "peakRssBytes": 176000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-launch-choice.test.mjs": {
-      "durationMs": 2460,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-launch-context.test.mjs": {
-      "durationMs": 1890,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-launch-dispatch.test.mjs": {
-      "durationMs": 3410,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-owner-disable.e2e.mjs": {
-      "durationMs": 18480,
+      "durationMs": 18800,
       "peakRssBytes": 500000000,
       "peakFdCount": 24,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-repository-catalog.test.mjs": {
-      "durationMs": 1870,
+      "durationMs": 150,
       "peakRssBytes": 150000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-repository-summon.e2e.mjs": {
-      "durationMs": 10070,
+      "durationMs": 17900,
       "peakRssBytes": 200000000,
       "peakFdCount": 24,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/registration-revocation-reconcile.test.mjs": {
-      "durationMs": 2570,
+      "durationMs": 150,
       "peakRssBytes": 176000000,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
@@ -3336,485 +3520,511 @@
       "durationMs": 500,
       "peakRssBytes": 86839261,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/relay-postgres-channel-coordinator.e2e.mjs": {
-      "durationMs": 7420,
+      "durationMs": 10100,
       "peakRssBytes": 434053404,
       "peakFdCount": 32,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/relay-postgres-channel-coordinator.test.mjs": {
-      "durationMs": 900,
+      "durationMs": 150,
       "peakRssBytes": 92555503,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/relay-r2-upload-multipart.test.mjs": {
-      "durationMs": 1720,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/relay-r2-upload-private-api.test.mjs": {
-      "durationMs": 2540,
+      "durationMs": 150,
       "peakRssBytes": 84447780,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/relay-v2-primitives-base64.test.mjs": {
-      "durationMs": 1200,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/relay-v2-primitives-sha256.test.mjs": {
-      "durationMs": 1030,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/reply-recovery-result.test.mjs": {
-      "durationMs": 330,
+      "durationMs": 150,
       "peakRssBytes": 101072896,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/request-body-limit.test.mjs": {
-      "durationMs": 2510,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/request-error-status.test.mjs": {
-      "durationMs": 2300,
+      "durationMs": 150,
       "peakRssBytes": 150000000,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/request-rate-limit.test.mjs": {
-      "durationMs": 5260,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/resting-instance-wake.test.mjs": {
-      "durationMs": 4110,
+      "durationMs": 150,
       "peakRssBytes": 193384448,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/restricted-record-content.test.mjs": {
-      "durationMs": 2650,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/retained-fact-namespaces.test.mjs": {
-      "durationMs": 2280,
+      "durationMs": 2000,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/retired-export-queue.test.mjs": {
-      "durationMs": 8490,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-cell-locator.test.mjs": {
-      "durationMs": 370,
+      "durationMs": 150,
       "peakRssBytes": 86897375,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-channel-family-history-routing.test.mjs": {
-      "durationMs": 4890,
+      "durationMs": 150,
       "peakRssBytes": 125058342,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-delivery-diagnostics.test.mjs": {
-      "durationMs": 4800,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-failure-reporting.test.mjs": {
-      "durationMs": 2510,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-fetch-error-report.test.mjs": {
-      "durationMs": 5270,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-hibernation-restore.test.mjs": {
-      "durationMs": 4330,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-presence-snapshot.test.mjs": {
-      "durationMs": 470,
+      "durationMs": 150,
       "peakRssBytes": 97865728,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-principal-delivery.test.mjs": {
-      "durationMs": 14230,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/runtime-transport-error.test.mjs": {
-      "durationMs": 4990,
+      "durationMs": 150,
       "peakRssBytes": 147636904,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/scheduled-minute.test.mjs": {
-      "durationMs": 3660,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/scheduled-passes.test.mjs": {
-      "durationMs": 400,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/scheduled-task-failure.test.mjs": {
-      "durationMs": 3430,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/search-rerank.test.mjs": {
-      "durationMs": 2630,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/secret-request-card.e2e.mjs": {
-      "durationMs": 5320,
+      "durationMs": 6800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/secret-request-card.test.mjs": {
-      "durationMs": 800,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/server-error-diagnostic.test.mjs": {
-      "durationMs": 1900,
+      "durationMs": 1200,
       "peakRssBytes": 83841464,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/session-exchange-postgres.test.mjs": {
-      "durationMs": 5120,
+      "durationMs": 5900,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/settings-domain-admission.test.mjs": {
-      "durationMs": 5920,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/settings-request-routes.test.mjs": {
-      "durationMs": 5820,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/signup-source-postgres.test.mjs": {
-      "durationMs": 3270,
+      "durationMs": 4500,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/slack-migration-oauth.test.mjs": {
-      "durationMs": 1700,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/space-deletion-clock.test.mjs": {
-      "durationMs": 600,
+      "durationMs": 150,
       "peakRssBytes": 90243072,
       "peakFdCount": 29,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/space-fanout-channel-catalog.test.mjs": {
-      "durationMs": 570,
+      "durationMs": 150,
       "peakRssBytes": 90753633,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/space-invite-token.test.mjs": {
-      "durationMs": 900,
+      "durationMs": 150,
       "peakRssBytes": 83127993,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/space-policy.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/space-update-idempotency.test.mjs": {
-      "durationMs": 340,
+      "durationMs": 150,
       "peakRssBytes": 51288460,
       "peakFdCount": 15,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/spaces.test.mjs": {
-      "durationMs": 1940,
+      "durationMs": 150,
       "peakRssBytes": 150000000,
       "peakFdCount": 20,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/summon-decision-cleanup.test.mjs": {
-      "durationMs": 540,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/summon-decision-clock.test.mjs": {
-      "durationMs": 490,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/summon-decision-content.test.mjs": {
-      "durationMs": 2500,
+      "durationMs": 150,
       "peakRssBytes": 170307584,
       "peakFdCount": 16,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/support-handoff-triage.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/support-handoff.e2e.mjs": {
-      "durationMs": 14670,
+      "durationMs": 27300,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/text-task-answer-failure.test.mjs": {
-      "durationMs": 3910,
+      "durationMs": 1200,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/trace-authorization-batch.test.mjs": {
-      "durationMs": 230,
+      "durationMs": 150,
       "peakRssBytes": 83730236,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/trace-history-owner-cell.test.mjs": {
-      "durationMs": 2690,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/turn-interrupt-and-queued-switch.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/two-factor-postgres.test.mjs": {
-      "durationMs": 8400,
+      "durationMs": 8900,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/usage-cost-metering.test.mjs": {
-      "durationMs": 4020,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/usage-limit-cross-machine-handoff.e2e.mjs": {
-      "durationMs": 14000,
+      "durationMs": 23700,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/usage-limit-quota-recovery.e2e.mjs": {
-      "durationMs": 10000,
+      "durationMs": 30400,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/user-preference-postgres-authority.test.mjs": {
-      "durationMs": 1900,
+      "durationMs": 150,
       "peakRssBytes": 104602199,
       "peakFdCount": 19,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/web-push.test.mjs": {
-      "durationMs": 1530,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/websocket-heartbeat-auto-response.test.mjs": {
-      "durationMs": 1570,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/welcome-concurrency.e2e.mjs": {
-      "durationMs": 15700,
+      "durationMs": 19000,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/welcome.e2e.mjs": {
-      "durationMs": 14600,
+      "durationMs": 16800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/workspace-and-public-page-policy.test.mjs": {
+      "durationMs": 150,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
       "failures": 0,
       "timeouts": 0
     },
     "test/worktree-action-routes.test.mjs": {
-      "durationMs": 3520,
+      "durationMs": 150,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/wrangler-direct-fetch.e2e.mjs": {
-      "durationMs": 4450,
+      "durationMs": 4100,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     },
     "test/wrangler-proxy-errors.test.mjs": {
-      "durationMs": 330,
+      "durationMs": 800,
       "peakRssBytes": null,
       "peakFdCount": null,
-      "samples": 2,
-      "failures": 0,
-      "timeouts": 0
-    },
-    "test/page-sections-and-github-file.test.mjs": {
-      "durationMs": 120,
-      "samples": 1,
+      "samples": 3,
       "failures": 0,
       "timeouts": 0
     }

@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { run } from "node:test";
+import { spec } from "node:test/reporters";
 import { fileURLToPath } from "node:url";
 
 import { runIfInvoked } from "./cli.mjs";
@@ -113,9 +115,30 @@ function commandChunks(files) {
   return chunks;
 }
 
+async function runSharedUnitFiles(files) {
+  let failed = false;
+  const stream = run({
+    files: files.map((file) => join(packageRoot, file)),
+    isolation: "none",
+    concurrency: 1,
+  });
+  stream.on("test:fail", () => {
+    failed = true;
+  });
+  const reported = stream.compose(new spec());
+  for await (const chunk of reported) {
+    process.stdout.write(chunk);
+  }
+  if (failed) process.exit(1);
+}
+
 async function main() {
   const files = packageTestFiles();
   if (files.length === 0) throw new Error("No package tests selected");
+  if (!postgresConfigured() && process.env.XMATRIX_DB_TEST_ISOLATION !== "process") {
+    await runSharedUnitFiles(files);
+    return;
+  }
   for (const chunk of commandChunks(files)) {
     const child = spawnSync(process.execPath, ["--test", ...chunk], {
       cwd: packageRoot,

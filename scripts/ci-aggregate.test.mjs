@@ -189,7 +189,7 @@ test("hosted turbo cache scopes are not prefixes of each other", () => {
     const writers = new Map();
     for (const entry of entries) {
       assert.equal(typeof entry.scope, "string", entry.name);
-      const builds = entry.partitions !== "web-unit" && entry.partitions !== "web-check";
+      const builds = !entry.partitions.split(/\s+/u).every((part) => part === "web-unit" || part === "web-check");
       assert.equal(entry.next, builds, entry.name);
       scopes.add(entry.scope);
       const writes = entry.primary === true || String(entry.shard).startsWith("1/");
