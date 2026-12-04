@@ -4250,22 +4250,23 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, 
 }
 
 /* A card on the paper is a slip of tinted paper laid on the page, not a box
-   lifted off it: one flat block of colour with no edge and no shadow (user
-   2026-10-10: 做一个色块就可以了), its corners rounded like a notice's. It is
-   the paper labels' material at the size of a card. An ask that waits on the reader is
-   a slip the colour of the app's wood, thinned into the paper, with brass on
-   the line saying who asks; once answered it fades to the plain ink tint.
-   The tint is mixed into the paper rather than laid over it, so the dock's
-   block, which lies over the message stream, is the same opaque colour. */
+   lifted off it: one flat block of colour with no edge, no left rail, and no
+   shadow (user 2026-10-10: 做一个色块就可以了; 2026-12-04: no curved left
+   highlight arc). It is the paper labels' material at the size of a card. An
+   ask that waits on the reader is a slip the colour of the app's wood, thinned
+   into the paper, with brass on the line saying who asks; while an Agent
+   evaluates it the kicker takes the Agent's ink alongside its live cursor pill;
+   once answered it fades to the plain ink tint. The tint is mixed into the
+   paper rather than laid over it, so the dock's block, which lies over the
+   message stream, is the same opaque colour. */
 .xmatrix-app .app-ask-card {
   --app-ask-ink: var(--muted-foreground);
-  --app-ask-rail: color-mix(in oklch, var(--foreground) 14%, transparent);
   --app-ask-tint: color-mix(in oklch, var(--foreground) 3.5%, var(--app-panel-paper, oklch(0.976 0.005 85)));
   position: relative;
-  padding: 14px 16px 16px 18px;
+  padding: 14px 16px 16px;
   border-radius: 10px !important;
   background: var(--app-ask-tint);
-  box-shadow: inset 3px 0 0 0 var(--app-ask-rail);
+  box-shadow: none;
 }
 
 /* Paper all through (Daniel 2026-11-01: 纸面风格, no shadow): the card is a piece of the paper, so its
@@ -4296,7 +4297,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-
 .xmatrix-app .app-ask-card[data-ask-card="open"],
 .xmatrix-app .app-channel-approvals {
   --app-ask-ink: var(--m-ink-attention, var(--accent));
-  --app-ask-rail: var(--m-ink-attention, var(--accent));
   --app-ask-tint: color-mix(in oklch, var(--app-wood-panel-base, oklch(0.83 0.07 76)) 35%, var(--app-panel-paper, oklch(0.976 0.005 85)));
 }
 
@@ -4346,13 +4346,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-paper-card .app-tool-lines in
   box-shadow: none !important;
 }
 
-/* Notices on the paper: plain white with the tone's rail, not glass. */
+/* Notices on the paper: flat tinted paper slip with no glass, shadow, or left rail. */
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice {
-  background: oklch(0.995 0.002 85) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   border-radius: 10px !important;
-  box-shadow: inset var(--m-notice-rail, 3px) 0 0 var(--app-notice-ink, transparent) !important;
+  box-shadow: none !important;
 }
 
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice::before,
