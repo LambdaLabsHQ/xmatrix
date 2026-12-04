@@ -42,7 +42,7 @@ import {
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
-import type { PageLiveSession } from "@/lib/pages/page-client";
+import type { PageLiveSession } from "@/lib/pages/page-live-session";
 import { programsKey } from "./page-program-chips";
 import { PageFactsStrip } from "./page-facts-strip";
 import type { ReadGitHubFile } from "./page-github-file-embeds";
