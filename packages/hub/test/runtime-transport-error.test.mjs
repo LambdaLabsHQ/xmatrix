@@ -365,6 +365,15 @@ test("XMATRIX-HUB-CH: acknowledge ahead of committed sequence warns without a Hu
     [["xMatrix runtime authority rejection", "ack_ahead_of_commit", "acknowledge-message", 409]]);
 });
 
+test("XMATRIX-HUB-FE: retryable Agent Launch handover unavailability warns without a Hub error", async () => {
+  const { frame, logged } = await answered(new ControlError("agent_launch_handover_unavailable", 503,
+    "Agent Launch Channel coordinator is unavailable", true));
+  assert.deepEqual([frame.failure.code, frame.failure.retryable], ["runtime.authority_rejected", true]);
+  assert.equal(logged.error.length, 0, "a retryable handover 503 is for the caller to replay, not a Hub error");
+  assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.operation, detail.status]),
+    [["xMatrix runtime authority rejection", "agent_launch_handover_unavailable", "Error", 503]]);
+});
+
 test("XMATRIX-HUB-AA: terminal Run or Instance reconnect rejections are ordinary client refusals", async () => {
   for (const code of ["agent_run_not_live", "agent_instance_not_live"]) {
     const { frame, logged } = await answered(() => { throw new RuntimeClientOperationError(code); });

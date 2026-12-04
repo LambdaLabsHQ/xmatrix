@@ -89,7 +89,11 @@ export class RuntimeAuthorityOperationError extends Error {
     // Which fence refused, and on what command type (static labels, e.g. a stale lease's).
     const label = (field: unknown) => typeof field === "string" && AUTHORITY_CODE.test(field) ? field : undefined;
     const authorityReason = label(value.reason), commandType = label(value.commandType);
-    (reported || this.committedIdentityConflict || code === SUPERSEDED_CONNECTION_CODE ||
+    // A retryable 503/429 (coordinator handover, catalog timeout, conflict) is
+    // the answer that tells the caller to replay; CaptureConsole must not open
+    // a Hub issue for it (XMATRIX-HUB-FE / HUB-8V).
+    (reported || this.committedIdentityConflict || this.failure.retryable ||
+      code === SUPERSEDED_CONNECTION_CODE ||
       code === STALE_COMMAND_LEASE_CODE || code === TRANSACTION_CONFLICT.code ||
       ORDINARY_GONE_CODES.has(authorityCode) || authorityCode === ACK_AHEAD_OF_COMMIT_CODE ||
       (authorityCode === "agent_run_forbidden" && authorityReason !== undefined &&
