@@ -25,17 +25,17 @@ import { PageCoWriteTiming, type PageCoWriteObservation } from "./page-co-write-
  */
 
 /** People pause this long before the Agent hears what changed. */
-export const CO_WRITER_PAUSE_MS = 1_500;
+export const CO_WRITER_PAUSE_MS = 400;
 /**
  * Someone who keeps typing is heard at least this often: co-writing is a colleague writing beside you, who
  * keeps up as you go, not one who waits for you to stop.
  */
-export const CO_WRITER_KEEP_UP_MS = 4_000;
+export const CO_WRITER_KEEP_UP_MS = 1_500;
 /**
  * What the Agent writes reaches the page at most this often while it streams: every write rebuilds the
  * blocks it writes and brings the document to them, and a harness sends its words many times a second.
  */
-export const CO_WRITER_WRITE_EVERY_MS = 80;
+export const CO_WRITER_WRITE_EVERY_MS = 32;
 /**
  * A turn that has said nothing for this long is given up: the Agent is asked afresh at the next pause
  * instead of the page waiting on an answer that will not come. While a turn is open this timer also

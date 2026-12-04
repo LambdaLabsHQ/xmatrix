@@ -981,3 +981,59 @@ test("channelMessage carries bounded previousBody on edits and selectEditNotifyI
   );
   assert.deepEqual(woken, ["ch-1:9"]);
 });
+
+test("edit-message reads liveRouting and openQuestionsByInstance inside its commit transaction with zero extra DB round trips", async () => {
+  const row = await makeStoredBlock({
+    authorKind: "user",
+    authorId: "user-daniel",
+    body: "Before fast edit",
+    senderSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  });
+  const queries = [];
+  const base = makeEditDb(row, { isAdmin: false });
+  const routingRow = {
+    recipient_count: "2",
+    recipient_user_ids: ["user-daniel", "user-peer"],
+    instance_owner_user_ids: ["user-daniel"],
+    attention_summaries: [],
+    open_questions: [{ request_ref: "q-42", asker_instance_id: "ch-1:1", text: "Ship fast?" }],
+  };
+  const wrappedDb = {
+    ...base.db,
+    transaction: async (meta, fn) => base.db.transaction(meta, (tx) => fn({
+      ...tx,
+      query: async (spec) => {
+        queries.push(spec.name);
+        if (spec.name === "message_live_routing_v1") return [routingRow];
+        return tx.query(spec);
+      },
+    })),
+  };
+
+  const result = await postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      commandId: "cmd-single-tx-routing",
+      channelId: "ch-1",
+      messageId: row.message_id,
+      expectedEntityVersion: 1,
+      body: "After fast edit",
+      notifyAgents: true,
+      actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+      principal: { kind: "user", id: "user-daniel" },
+    },
+    { database: wrappedDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+  );
+
+  assert.deepEqual(result.liveRouting, {
+    recipientUserIds: ["user-daniel", "user-peer"],
+    recipientNotifications: [],
+    instanceOwnerUserIds: ["user-daniel"],
+    openQuestionsByInstance: {
+      "ch-1:1": [{ requestRef: "q-42", text: "Ship fast?" }],
+    },
+  });
+  assert.equal(queries.filter((name) => name === "message_live_routing_v1").length, 1);
+  assert.equal(queries.includes("norn_open_question_cards_by_asker_v1"), false);
+});

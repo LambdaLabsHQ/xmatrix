@@ -255,19 +255,19 @@ export async function deliverPageEditToLinkedAgents(
   let notifiedConversations = 0;
 
   await withPostgresMessageRequestScope(env, async (scope) => {
-    for (const conversationId of activeConversationIds) {
+    await Promise.all(activeConversationIds.map(async (conversationId) => {
       const [presence, audience] = await Promise.all([
         postgresMessageLiveAgentPresence(env, conversationId, scope).catch(() => undefined),
         postgresMessageLiveAudience(env, conversationId, scope).catch(() => undefined),
       ]);
-      if (!presence || !audience || audience.instanceOwnerUserIds.length === 0) continue;
+      if (!presence || !audience || audience.instanceOwnerUserIds.length === 0) return;
       const liveInstances = presence.instanceRecords.filter(
         (record) =>
           record.status !== "offline" &&
           !(typeof record.offlineReason === "string" && record.offlineReason.trim()) &&
           (!editorInstanceId || record.id !== editorInstanceId),
       );
-      if (liveInstances.length === 0) continue;
+      if (liveInstances.length === 0) return;
 
       const wakeIds: string[] = [];
       let wakeAll = false;
@@ -288,9 +288,9 @@ export async function deliverPageEditToLinkedAgents(
         wakeAll = true;
       }
 
-      // Live co-writers already receive 1.5s/4s PageCoWriter turns on their WebSocket;
+      // Live co-writers already receive real-time PageCoWriter turns on their WebSocket;
       // still deliver when an explicit `@name:N` or `@all` targets an instance in this conversation.
-      if (connectedCoWriters.has(conversationId) && !analysis.addedBroadcastMention && wakeIds.length === 0) continue;
+      if (connectedCoWriters.has(conversationId) && !analysis.addedBroadcastMention && wakeIds.length === 0) return;
 
       const delivery = await deliverChannelMessage(
         env,
@@ -324,13 +324,15 @@ export async function deliverPageEditToLinkedAgents(
           recipientNotifications: [],
           instanceOwnerUserIds: audience.instanceOwnerUserIds,
         },
+        undefined,
+        { scope },
       ).catch(() => undefined);
 
       if (delivery) {
         notifiedConversations += 1;
         for (const id of delivery.wokenInstanceIds) wokenInstanceIds.add(id);
       }
-    }
+    }));
   }).catch(() => undefined);
 
   const dispatchedSummons: string[] = [];
