@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reconcileChannelCollaborators } from "../src/channel-collaborators-reconcile.ts";
+import {
+  reconcileChannelCollaborators,
+  reconcileInlineCollaboratorBlockDelta,
+} from "../src/channel-collaborators-reconcile.ts";
 
 function createFakePort({ canWrite = true, facts = [] } = {}) {
   const calls = [];
@@ -112,4 +115,43 @@ test("reconcileChannelCollaborators is an idempotent zero-side-effect no-op when
   assert.equal(res.body.ok, true);
   assert.deepEqual(res.body.applied, []);
   assert.equal(calls.length, 0);
+});
+
+test("reconcileInlineCollaboratorBlockDelta short-circuits prose edits and scopes Option B fence edits cleanly", async () => {
+  let readCalls = 0;
+  const { port, calls } = createFakePort({
+    facts: [
+      { agent: "antigravity", ordinal: 5, instanceId: "ch:5", machine: "Mac", model: "opus" },
+      { agent: "codex", ordinal: 9, instanceId: "ch:9", machine: "srv", model: "gpt-5.4" },
+    ],
+  });
+  const trackedPort = {
+    ...port,
+    async readCurrentFacts() {
+      readCalls += 1;
+      return port.readCurrentFacts();
+    },
+  };
+
+  // Ordinary prose edit -> zero DB reads, zero side effects.
+  const prose = await reconcileInlineCollaboratorBlockDelta({
+    previousBody: "Hello world",
+    body: "Hello updated world @antigravity:5",
+    port: trackedPort,
+  });
+  assert.equal(prose.ok, true);
+  assert.equal(readCalls, 0);
+  assert.equal(calls.length, 0);
+
+  // Removing @antigravity:5 from an inline block stops :5 ONLY (keeps :9 alive) and spawns @claude.
+  const delta = await reconcileInlineCollaboratorBlockDelta({
+    previousBody: "```collaborators\n@antigravity:5 machine:Mac model:opus\n```",
+    body: "```collaborators\n@claude machine:srv\n```",
+    port: trackedPort,
+  });
+  assert.equal(delta.ok, true);
+  assert.equal(readCalls, 1);
+  assert.deepEqual(calls.map((c) => c.op), ["stop", "spawn"]);
+  assert.equal(calls[0].target, "antigravity:5");
+  assert.equal(calls[1].spec.agent, "claude");
 });

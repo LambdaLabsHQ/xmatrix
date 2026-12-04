@@ -25,6 +25,10 @@ import {
 } from "./product-agent-model-effort-authority-adapter";
 import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
 import { connectorForCommand } from "./connectors/registry";
+import {
+  createChannelCollaboratorReconcilePort,
+  reconcileInlineCollaboratorBlockDelta,
+} from "./channel-collaborators-reconcile";
 import type { Env } from "./types";
 import { relayCrossChannelReply, type CrossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { recordAgentLaunchStage } from "./postgres-observability";
@@ -33,7 +37,7 @@ import { getChannel } from "./spaces";
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable, wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { pageReferencesIn } from "@xmatrix/protocol";
+import { extractCollaboratorDeclarationBlocks, pageReferencesIn } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
@@ -567,6 +571,22 @@ export async function dispatchProductMessagePostCommit(
       }));
     }
   }
+  if (input.senderKind === "user" && input.actorUserId && extractCollaboratorDeclarationBlocks(input.body).length > 0) {
+    tasks.push(
+      reconcileInlineCollaboratorBlockDelta({
+        previousBody: "",
+        body: input.body,
+        port: createChannelCollaboratorReconcilePort({
+          env: input.env as Env,
+          channelId: input.channelId,
+          actorUserId: input.actorUserId,
+          requestId: `msg:${input.messageId}`,
+        }),
+      }).catch((error) => {
+        logPostCommitFailure("post_commit.inline_collaborators", input, error);
+      }),
+    );
+  }
   const skipCreateInstanceMentions = await dispatchProductMessageLaunches(input);
   if (lifecycleMention) {
     tasks.push(
@@ -632,10 +652,31 @@ export async function dispatchProductMessageEditPostCommit(
   }
   const nextConnector = nextInteraction.blockRevision ? undefined : connectorForCommand(input.body);
   const prevConnector = prevInteraction.blockRevision ? undefined : connectorForCommand(input.previousBody);
-  if (nextConnector?.commands && (!prevConnector || prevConnector.id !== nextConnector.id)) {
+  // Historical connector calls are immutable execution traces; editing a block
+  // that already held a connector invocation must never replay it.
+  if (nextConnector?.commands && !prevConnector) {
     tasks.push(
       nextConnector.commands.run({ ...baseInput, senderKind: "user", senderId: input.actorUserId }).catch((error) => {
         logPostCommitFailure(`edit_post_commit.connector.${nextConnector.id}`, baseInput, error);
+      }),
+    );
+  }
+  if (
+    extractCollaboratorDeclarationBlocks(input.previousBody).length > 0 ||
+    extractCollaboratorDeclarationBlocks(input.body).length > 0
+  ) {
+    tasks.push(
+      reconcileInlineCollaboratorBlockDelta({
+        previousBody: input.previousBody,
+        body: input.body,
+        port: createChannelCollaboratorReconcilePort({
+          env: input.env as Env,
+          channelId: input.channelId,
+          actorUserId: input.actorUserId,
+          requestId: `edit:${input.messageId}:${input.editedAt || ""}`,
+        }),
+      }).catch((error) => {
+        logPostCommitFailure("edit_post_commit.inline_collaborators", baseInput, error);
       }),
     );
   }

@@ -4,6 +4,8 @@ import {
   collaboratorFactsFromPresence,
   describeCollaboratorAction,
   diffCollaboratorDeclarations,
+  diffInlineCollaboratorBlocks,
+  extractCollaboratorDeclarationBlocks,
   formatCollaboratorDeclaration,
   HUB_ROUTES,
   parseCollaboratorDeclaration,
@@ -186,4 +188,60 @@ test("collaboratorFactsFromPresence projects resident instances with effective p
     WEB_PROXY_ROUTES.channel_collaborators_reconcile("ch/1"),
     "/api/xmatrix/channels/ch%2F1/collaborators/reconcile",
   );
+});
+
+test("extractCollaboratorDeclarationBlocks and diffInlineCollaboratorBlocks implement Option B scoped inline declarations", () => {
+  const docV1 = [
+    "Intro prose mentioning @antigravity:5 casually.",
+    "",
+    "```collaborators",
+    "@antigravity:5  machine:Mac  model:opus",
+    "@codex:6  machine:srv  model:gpt-5.4",
+    "```",
+    "",
+    "```ts",
+    "// regular code block is ignored",
+    "@claude:9",
+    "```",
+  ].join("\n");
+
+  const extracted = extractCollaboratorDeclarationBlocks(docV1);
+  assert.equal(extracted.length, 1);
+  assert.match(extracted[0], /@antigravity:5/u);
+
+  const liveFacts = [
+    { agent: "antigravity", ordinal: 5, instanceId: "ch:5", machine: "Mac", model: "opus" },
+    { agent: "codex", ordinal: 6, instanceId: "ch:6", machine: "srv", model: "gpt-5.4" },
+    // Instance :9 lives in another block of the channel — must NEVER be stopped by editing docV1!
+    { agent: "claude", ordinal: 9, instanceId: "ch:9", machine: "srv", model: "sonnet" },
+  ];
+
+  // 1) Editing prose outside the collaborators fence is a guaranteed no-op.
+  const proseEdited = docV1.replace("Intro prose", "Updated intro prose");
+  assert.deepEqual(diffInlineCollaboratorBlocks(docV1, proseEdited, liveFacts), { actions: [], errors: [] });
+
+  // 2) Editing inside the fence: reconfigure :5, delete :6 (-> stop :6 only, keep :9!), add @gemini (-> spawn).
+  const docV2 = [
+    "Updated intro prose.",
+    "",
+    "```norn 1 facts Collaborators",
+    "@antigravity:5  machine:Mac  model:sonnet",
+    "@gemini  machine:srv",
+    "```",
+  ].join("\n");
+  const diff = diffInlineCollaboratorBlocks(docV1, docV2, liveFacts);
+  assert.deepEqual(diff.errors, []);
+  assert.deepEqual(diff.actions, [
+    { kind: "stop", target: "codex:6", ordinal: 6, instanceId: "ch:6" },
+    { kind: "reconfigure", target: "antigravity:5", ordinal: 5, instanceId: "ch:5", model: "sonnet" },
+    { kind: "spawn", spec: { agent: "gemini", machine: "srv", sourceLine: 2 } },
+  ]);
+
+  // 3) Re-editing docV2 while @gemini is still pending spawn must not double-spawn @gemini.
+  const docV3 = docV2.replace("Updated intro prose.", "Another prose edit.\n# note").replace("@gemini  machine:srv", "# pending\n@gemini  machine:srv");
+  const noDoubleSpawn = diffInlineCollaboratorBlocks(docV2, docV3, [
+    { agent: "antigravity", ordinal: 5, instanceId: "ch:5", machine: "Mac", model: "sonnet" },
+    { agent: "claude", ordinal: 9, instanceId: "ch:9", machine: "srv", model: "sonnet" },
+  ]);
+  assert.deepEqual(noDoubleSpawn, { actions: [], errors: [] });
 });
