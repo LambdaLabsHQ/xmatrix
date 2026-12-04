@@ -21,7 +21,7 @@ import {
 } from "./agent-launch-postgres.fixture.mjs";
 
 const BARE_TOKEN = `agent-summon-bare-token-${randomUUID()}`;
-const SUMMON_TOKEN = `agent-summon-token-${randomUUID()}`;
+const SUMMON_TOKEN = MOCK_TOKEN;
 const SUMMON_USER_ID = `agent-summon-e2e-${randomUUID()}`;
 const OWNER_TOKEN = `owner-token-${randomUUID()}`;
 const MEMBER_TOKEN = `member-token-${randomUUID()}`;
