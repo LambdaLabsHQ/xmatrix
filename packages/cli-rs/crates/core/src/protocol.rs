@@ -830,6 +830,8 @@ pub struct ChannelMessage {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub edited_by: Option<MessageSender>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub previous_body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub moved_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub moved_by: Option<MessageSender>,

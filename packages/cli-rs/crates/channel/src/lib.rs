@@ -3771,49 +3771,22 @@ mod tests {
         attachment: ChannelAttachment,
         sent_at: &str,
     ) -> ChannelMessage {
-        ChannelMessage {
-            entity_version: None,
-            body_hash: None,
-            message_id: message_id.to_string(),
-            channel_id: channel_id.to_string(),
-            sequence: Some(sequence),
-            position: None,
-            parent_message_id: None,
-            after_message_id: None,
-            from: MessageSender {
-                identity_id: Some("user:yiming".to_string()),
-                kind: "user".to_string(),
-                label: "Yiming Hu".to_string(),
-                user_id: "user-1".to_string(),
-                email: "yiming@example.com".to_string(),
-                agent_name: None,
-                instance_id: None,
-                instance_label: None,
-                origin_channel_id: None,
-                goal: None,
-                model: None,
-                workspace: None,
-                workspace_name: None,
-                avatar_url: None,
+        serde_json::from_value(serde_json::json!({
+            "messageId": message_id,
+            "channelId": channel_id,
+            "sequence": sequence,
+            "from": {
+                "identityId": "user:yiming",
+                "kind": "user",
+                "label": "Yiming Hu",
+                "userId": "user-1",
+                "email": "yiming@example.com"
             },
-            body,
-            reply_to_message_id: None,
-            reply_to: None,
-            attachments: Some(vec![attachment]),
-            metadata: None,
-            app_mentions: None,
-            mention_read_statuses: None,
-            reactions: None,
-            edited_at: None,
-            edited_by: None,
-            moved_at: None,
-            moved_by: None,
-            recalled_at: None,
-            deleted_at: None,
-            recalled_by: None,
-            command_result: None,
-            sent_at: sent_at.to_string(),
-        }
+            "body": body,
+            "attachments": [attachment],
+            "sentAt": sent_at,
+        }))
+        .unwrap()
     }
 
     #[test]

@@ -121,6 +121,7 @@ fn test_inbound_message(
         sequence: Some(1),
         from: test_sender("Yiming Hu"),
         body: body.to_string(),
+        previous_body: None,
         reply_to_message_id: None,
         after_message_id: None,
         parent_message_id: None,
