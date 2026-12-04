@@ -4095,12 +4095,14 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {!recalled && !editing && !writing && !isOutboundPending && message.senderKind === "user" && message.editedAt && message.editedBy?.kind === "agent" && message.messageId && channel && (
+        {!recalled && !editing && !writing && !isOutboundPending && (message.senderKind === "user" || message.senderKind === "agent") && message.editedAt && (message.editedBy || message.previousBody) && message.messageId && channel && (
           <AgentBlockEditDiff
             channelId={channel.id}
             messageId={message.messageId}
             currentBody={message.body}
-            editedBy={message.editedBy}
+            livePreviousBody={message.previousBody}
+            entityVersion={message.entityVersion}
+            editedBy={message.editedBy ?? { kind: message.senderKind, label: message.author }}
             token={token}
             canUndo={Boolean(isJoined)}
             onUndo={onUndoBlock ? (options) => onUndoBlock(message, options) : undefined}

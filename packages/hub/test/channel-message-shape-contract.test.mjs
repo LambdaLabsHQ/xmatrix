@@ -112,12 +112,14 @@ test("the hub frame builder ships exactly the shared message fields", () => {
     },
     editedAt: "2026-08-04T12:05:00.000Z",
     editedBy: { kind: "user", label: "Yiming", userId: "user-1", email: "yiming@example.com" },
+    previousBody: "before the edit",
     movedAt: "2026-08-04T12:05:30.000Z",
     movedBy: { kind: "user", label: "Yiming", userId: "user-1", email: "yiming@example.com" },
     recalledAt: "2026-08-04T12:06:00.000Z",
     recalledBy: { kind: "user", label: "Yiming", userId: "user-1", email: "yiming@example.com" },
   });
   assert.equal(framed.bodyHash, undefined, "recalled content cannot expose a source fingerprint");
+  assert.equal(framed.previousBody, undefined, "recalled content cannot expose prior body text");
   assert.equal(framed.entityVersion, 2, "redaction markers carry the committed entity version");
   // A questionnaire card's settled state is the Hub's own annotation.
   const settled = [{ namespace: "xmatrix.questionnaire", authorUserId: "system:xmatrix",
@@ -127,6 +129,7 @@ test("the hub frame builder ships exactly the shared message fields", () => {
     authorUserId: "system:xmatrix",
     payload: { controls: [{ kind: "effort", target: "claude:1", status: "switched", selected: "max" }] } }];
   const published = channelMessage({ ...framed, recalledAt: undefined, recalledBy: undefined,
+    previousBody: "before the edit",
     entityVersion: 2, bodyHash: "a".repeat(64), annotations: [...settled, ...answered] });
   assert.equal(published.bodyHash, "a".repeat(64));
   assert.equal(published.entityVersion, 2);

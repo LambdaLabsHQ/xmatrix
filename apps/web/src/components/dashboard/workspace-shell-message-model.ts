@@ -257,6 +257,8 @@ export type TimelineItem = {
   threadReplies?: ThreadReplyPreview[];
   editedAt?: string;
   editedBy?: MessageSender;
+  previousBody?: string;
+  entityVersion?: number;
   recalledAt?: string;
   sentAt: string;
   /** Whose face the row is drawn with: its sender's, built once from the message (protocol faces.ts). */

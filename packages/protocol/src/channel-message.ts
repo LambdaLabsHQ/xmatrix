@@ -78,6 +78,12 @@ export interface ChannelMessage {
   thread?: ChannelMessageThreadSummary;
   editedAt?: string;
   editedBy?: MessageSender;
+  /**
+   * Body immediately prior to the latest edit, attached on live
+   * `channel_message_updated` frames when changed (bounded to 16 KiB) so both
+   * humans and peer Agents immediately see what changed regardless of author.
+   */
+  previousBody?: string;
   movedAt?: string;
   movedBy?: MessageSender;
   recalledAt?: string;

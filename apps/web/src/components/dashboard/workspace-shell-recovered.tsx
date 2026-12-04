@@ -1062,6 +1062,8 @@ export function buildTimeline(
         : loadedThreadReplyParticipants,
       editedAt: message.editedAt,
       editedBy: message.editedBy,
+      ...(message.previousBody !== undefined ? { previousBody: message.previousBody } : {}),
+      ...(message.entityVersion !== undefined ? { entityVersion: message.entityVersion } : {}),
       recalledAt: message.recalledAt,
       ...(message.questionnaireState && !message.recalledAt ? { questionnaireState: message.questionnaireState } : {}),
       ...(message.commandResult?.interrupts?.length && !message.recalledAt
