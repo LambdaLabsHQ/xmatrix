@@ -687,7 +687,7 @@ pub(crate) fn ended(
 }
 
 /// Remind the Agent at most once per execution reference if a multi-step turn
-/// completed with only unmarked local text and zero `⟦say⟧` output.
+/// completed with no Channel progress block.
 pub(crate) fn maybe_notify_unmarked_turn(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,

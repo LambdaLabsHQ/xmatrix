@@ -1844,7 +1844,7 @@ fn final_reply_instruction_is_bound_to_the_captured_input_and_execution() {
         .final_reply_instruction_for(Some("channel"), true)
         .unwrap();
     assert!(marked_instruction.contains(&first.execution_id));
-    assert!(marked_instruction.contains("invisible in the Channel"));
+    assert!(marked_instruction.contains("progress block"));
     assert!(marked_instruction.contains("⟦status⟧"));
     assert!(marked_instruction.contains("⟦doc patch:#seq final⟧"));
     assert!(marked_instruction.contains("⟦doc edit:#seq final⟧"));
