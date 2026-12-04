@@ -1,9 +1,9 @@
-/** How many of a Space's first Channels (about one phone screen) get their latest page read ahead. */
-export const HISTORY_WARMUP_CHANNELS = 8;
+/** How many of a Space's first Channels get their latest page read ahead for 0-RTT switching. */
+export const HISTORY_WARMUP_CHANNELS = 16;
 /** Parallel warm-up reads; the rest queue behind them. */
 export const HISTORY_WARMUP_CONCURRENCY = 2;
 /** Let the opened Channel and startup reads go first. */
-export const HISTORY_WARMUP_DELAY_MS = 600;
+export const HISTORY_WARMUP_DELAY_MS = 250;
 /** A Channel whose warm-up was attempted is not read again for this long. */
 export const HISTORY_WARMUP_RETRY_MS = 60_000;
 

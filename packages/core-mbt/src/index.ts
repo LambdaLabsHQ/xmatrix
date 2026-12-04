@@ -920,7 +920,71 @@ export function problemSurfaceDecide(i: {
   };
 }
 
-// --- 27. Agent turn capacity-retry state machine (Z3-proved backoff & budget) ---
+// --- 27. Zero-delay channel switch, per-space/page cache admission & warmup dispatch ---
+
+const CHANNEL_SWITCH_READ_ACTIONS = [
+  "skip_already_fresh",
+  "http_immediate",
+  "wait_socket_painted_grace",
+] as const;
+
+export type ChannelSwitchReadAction = (typeof CHANNEL_SWITCH_READ_ACTIONS)[number];
+
+export const decideChannelSwitchRead = (i: {
+  readonly forceRefresh: boolean;
+  readonly hasManifestGap: boolean;
+  readonly focusAnswered: boolean;
+  readonly hasPreload: boolean;
+  readonly hasPaintedWindow: boolean;
+  readonly socketWillServe: boolean;
+}): ChannelSwitchReadAction =>
+  CHANNEL_SWITCH_READ_ACTIONS[
+    mbt.decide_channel_switch_read(
+      i.forceRefresh,
+      i.hasManifestGap,
+      i.focusAnswered,
+      i.hasPreload,
+      i.hasPaintedWindow,
+      i.socketWillServe,
+    )
+  ] ?? "http_immediate";
+
+export const spaceCatalogCacheAdmitted = (i: {
+  readonly ownerMatch: boolean;
+  readonly spaceMatch: boolean;
+  readonly channelCount: number;
+}): boolean => mbt.space_catalog_cache_admitted(i.ownerMatch, i.spaceMatch, nat(i.channelCount));
+
+export const pageCacheAdmitted = (i: {
+  readonly ownerMatch: boolean;
+  readonly spaceMatch: boolean;
+  readonly pageMatch: boolean;
+  readonly knownServerRevision?: number;
+  readonly cachedRevision: number;
+}): boolean =>
+  mbt.page_cache_admitted(
+    i.ownerMatch,
+    i.spaceMatch,
+    i.pageMatch,
+    i.knownServerRevision !== undefined,
+    nat(i.cachedRevision),
+    nat(i.knownServerRevision ?? 0),
+  );
+
+export const warmupDispatchCount = (i: {
+  readonly eligibleCount: number;
+  readonly inFlight: number;
+  readonly maxConcurrency: number;
+  readonly maxChannels: number;
+}): number =>
+  mbt.warmup_dispatch_count(
+    nat(i.eligibleCount),
+    nat(i.inFlight),
+    Math.max(1, int(i.maxConcurrency)),
+    nat(i.maxChannels),
+  );
+
+// --- 28. Agent turn capacity-retry state machine (Z3-proved backoff & budget) ---
 
 export const TURN_RETRY_STATES = [
   "waiting",

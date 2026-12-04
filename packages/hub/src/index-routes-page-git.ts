@@ -230,7 +230,9 @@ export function registerPageGitRoutes(app: Hono<{ Bindings: Env }>): void {
   // so the client keeps what it already has and git needs no negotiation.
   app.post("/git/:space/git-upload-pack", async (c) => {
     try {
-      const { objects } = await history(c.env, spaceOf(c), await reader(c));
+      const authUser = await reader(c);
+      await c.req.arrayBuffer();
+      const { objects } = await history(c.env, spaceOf(c), authUser);
       return new Response(concatBytes([pktLine("NAK\n"), await writePack(objects)]), {
         headers: { "content-type": "application/x-git-upload-pack-result", "cache-control": "no-store" },
       });
@@ -243,8 +245,10 @@ export function registerPageGitRoutes(app: Hono<{ Bindings: Env }>): void {
     try {
       const spaceId = spaceOf(c);
       const authUser = await reader(c);
-      const current = await history(c.env, spaceId, authUser);
+      // Drain the pushed packfile before Postgres/history I/O so workerd never
+      // drops an unread HTTP POST stream mid-request.
       const { commands, pack } = readCommands(new Uint8Array(await c.req.arrayBuffer()));
+      const current = await history(c.env, spaceId, authUser);
       const report = async (): Promise<string> => {
         const command = commands[0];
         if (commands.length !== 1 || command?.ref !== MAIN) return "only refs/heads/main can be pushed";

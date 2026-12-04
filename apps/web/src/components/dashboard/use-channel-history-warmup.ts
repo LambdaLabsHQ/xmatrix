@@ -1,8 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
+import { warmupDispatchCount } from "@xmatrix/core-mbt";
 import { useEffect, useRef, type RefObject } from "react";
 import { prefetchChannelPrivateConnectorResults } from "@/lib/private-connector-result";
 import {
+  HISTORY_WARMUP_CHANNELS,
   HISTORY_WARMUP_CONCURRENCY,
   HISTORY_WARMUP_DELAY_MS,
   channelsToWarmHistory,
@@ -148,7 +150,14 @@ export function useChannelHistoryWarmup(input: {
     if (queue.timer !== undefined || !queue.next()) return;
     queue.timer = setTimeout(() => {
       queue.timer = undefined;
-      while (!signal.aborted && queue.lanes < HISTORY_WARMUP_CONCURRENCY && queue.next()) {
+      if (signal.aborted) return;
+      const toStart = warmupDispatchCount({
+        eligibleCount: HISTORY_WARMUP_CONCURRENCY,
+        inFlight: queue.lanes,
+        maxConcurrency: HISTORY_WARMUP_CONCURRENCY,
+        maxChannels: HISTORY_WARMUP_CHANNELS,
+      });
+      for (let i = 0; i < toStart && !signal.aborted && queue.next(); i += 1) {
         void readLane();
       }
     }, HISTORY_WARMUP_DELAY_MS);
