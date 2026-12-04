@@ -17,6 +17,7 @@ const {
   mapMarkdownOffsetToPlain,
   mapPlainOffsetToMarkdown,
   proseMirrorPosOfMarkdownOffset,
+  shouldBufferLiveBlockAutoCommit,
   shouldDeferLiveBlockCommit,
 } = require("./live-block-editor-helpers.ts");
 
@@ -147,13 +148,49 @@ test("syntax-aware markdown/plain offset mapping stays accurate across links, im
   }
 });
 
-test("isIncompleteLiveTrigger guards bare mention, page, channel, and slash triggers including CJK fullwidth", () => {
-  for (const trigger of ["@", "hello @", "＠", "[[", "see [[", "【【", "#", "看看＃", "/", "line 1\n/"]) {
+test("isIncompleteLiveTrigger guards bare mention, page, channel, slash, and partial launch triggers including CJK fullwidth", () => {
+  for (const trigger of [
+    "@", "hello @", "＠", "[[", "see [[", "【【", "#", "看看＃", "/", "line 1\n/",
+    "@antigravity machine:srv-demo model:",
+    "@antigravity machine:srv-demo m",
+    "@antigravity machine:",
+  ]) {
     assert.equal(isIncompleteLiveTrigger(trigger), true, `expected trigger for ${JSON.stringify(trigger)}`);
   }
-  for (const ready of ["", "hello", "# Heading", "word#fragment", "a/b", "hello world"]) {
+  for (const ready of [
+    "", "hello", "# Heading", "word#fragment", "a/b", "hello world",
+    "@antigravity machine:srv-demo model:gemini-4-neon",
+    "@antigravity fix this bug",
+  ]) {
     assert.equal(isIncompleteLiveTrigger(ready), false, `expected ready for ${JSON.stringify(ready)}`);
   }
+
+  // Edit mode buffers any in-place modification to an agent collaboration declaration,
+  // while ordinary prose edits around an unchanged declaration remain live.
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5",
+      "@antigravity machine:srv-demo model:gemini-4-neon",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看 bug",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看紧急 bug",
+    ),
+    false,
+  );
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "insert",
+      "",
+      "@antigravity machine:srv-demo model:gemini-4-neon",
+    ),
+    false,
+  );
 });
 
 test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH Y.Doc snapshots", () => {
