@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nornFlow } from "../src/norn-plan.ts";
-import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
+import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, nornRequestResolution, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
 
 const review = `type verdict = Sound | Flawed(string)
 let rec settle = draft =>
@@ -439,13 +439,65 @@ test("a question asked with a command is its program: the request, waited on, wi
   asked.step(undefined, { nowMs: asked.state.nowMs + 2 * 3_600_000 });
   assert.deepEqual([asked.state.ledger.ended.result.name, asked.state.ledger.ended.result.args[0].name], ["Answered", "No"]);
   for (const [input, why] of [[{ verb: "ask", who: "Daniel", question: "?" }, /Name whom to ask/u],
-    [{ verb: "choose", who: "@Daniel", question: "?", options: ["yes", "no"] }, /capitalised word/u],
+    [{ verb: "choose", who: "@Daniel", question: "?", options: ["OnlyOne"] }, /two or more different options/u],
     [{ verb: "choose", who: "@Daniel", question: "?", options: ["Go", "Go"] }, /different options/u],
     [{ verb: "confirm", who: "@Daniel", question: "?", by: "soon" }, /--by is a duration/u],
     [{ verb: "confirm", who: "@Daniel", question: "?", otherwise: "Yes" }, /needs --by/u],
     [{ verb: "confirm", who: "@Daniel", question: "?", by: "1d", otherwise: "Maybe" }, /one of Yes, No/u]]) {
     assert.match(nornQuestionSource(input).refusal, why);
   }
+});
+
+test("rich natural-language choices, multi-select, body bullets, and agent-held symmetric cards round-trip cleanly", () => {
+  const built = nornQuestionSource({
+    verb: "choose",
+    who: "@Daniel",
+    header: "展开度",
+    multiple: true,
+    allowOther: true,
+    by: "4h",
+    otherwise: "保留未选项淡化",
+    question: "已决态怎么展示？\n\n- [推荐] 保留未选项淡化 :: 3项以内直接展开\n- 全部单行折叠 :: 长文档信噪比最高",
+  });
+  assert.ok("source" in built);
+  const asking = nornAsking({ authorMention: "@antigravity:2", source: built.source, askedWithCommand: true });
+  assert.equal(asking.asker, "antigravity:2");
+  assert.equal(asking.otherwise, "保留未选项淡化");
+  assert.equal(asking.presentation?.header, "展开度");
+  assert.equal(asking.presentation?.selectionMode, "multiple");
+  assert.equal(asking.presentation?.allowOther, true);
+  assert.equal(asking.presentation?.richOptions?.length, 2);
+  assert.equal(asking.presentation?.richOptions?.[0]?.recommended, true);
+  assert.equal(asking.presentation?.richOptions?.[0]?.description, "3项以内直接展开");
+
+  const asked = program(built.source);
+  const [open] = asked.step().open;
+  const req = asked.state.ledger.requests[open.requestId];
+  assert.equal(req.text, "已决态怎么展示？");
+
+  const personCard = nornRequestCard(req, open.requestRef, "user-1", asking);
+  assert.equal(personCard.holderKind, "person");
+  assert.equal(personCard.selectionMode, "multiple");
+  assert.equal(personCard.allowOther, true);
+  assert.equal(personCard.richOptions?.length, 2);
+
+  const agentCard = nornRequestCard({ ...req, holder: "@claude:2" }, open.requestRef, { kind: "agent", instanceId: "ch:2" }, asking);
+  assert.equal(agentCard.holderKind, "agent");
+  assert.equal(agentCard.holderUserId, null);
+  assert.equal(agentCard.holderInstanceId, "ch:2");
+
+  const resolution = nornRequestResolution({
+    holder: "@claude:2",
+    actorKind: "agent",
+    actorId: "ch:2",
+    reply: { tag: "Answered", value: { type: "string", value: "保留未选项淡化, 全部单行折叠" } },
+    answerMessageId: "norn-answer:r1:0",
+    source: built.source,
+  });
+  assert.equal(resolution.status, "answered");
+  assert.equal(resolution.actorKind, "agent");
+  assert.deepEqual(resolution.selectedValues, ["保留未选项淡化", "全部单行折叠"]);
+  assert.equal(resolution.answerMessageId, "norn-answer:r1:0");
 });
 
 test("a question asked with a command reads on its card: the Agent that asks, and what silence means", () => {

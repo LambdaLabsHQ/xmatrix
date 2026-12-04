@@ -183,7 +183,7 @@ import {
 } from "./message-row-chrome";
 import { normalizeMessageBodyForDisplay } from "./message-text";
 import { MessageUnsentNotice } from "./message-unsent-notice";
-import { NornRequestCard, nornRequestMetadata } from "./norn-request-card";
+import { NornRequestCard, nornRequestMetadata, type NornCardLiveCursor } from "./norn-request-card";
 import { OnboardingMessage } from "./onboarding-message";
 import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
@@ -1799,6 +1799,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           readingFocus={readingFocus}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
+          onJumpToMessage={stableOnJumpToMessage}
           turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
           liveEditActive={Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId)}
@@ -2767,6 +2768,7 @@ const MessageRow = memo(function MessageRow({
   readingFocus,
   parkedCursors,
   onCursorFlagClick,
+  onJumpToMessage,
   onHandleApprovalInSidePanel,
   turnContinued = false,
   prReviewStates,
@@ -2844,6 +2846,7 @@ const MessageRow = memo(function MessageRow({
     actor: CursorFlagClickActor,
     event: ReactMouseEvent<HTMLButtonElement>,
   ) => void;
+  onJumpToMessage?: (messageId: string, sequence?: number) => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
@@ -3015,7 +3018,7 @@ const MessageRow = memo(function MessageRow({
   const crossSpaceRead = crossSpaceReadMetadata(hubMetadata);
   const supportHandoff = supportHandoffCardOf(hubMetadata);
   useSupportAccessNoteRefresh(hubMetadata, message.body);
-  const nornRequest = nornRequestMetadata(hubMetadata);
+  const nornRequest = nornRequestMetadata(hubMetadata ?? (message.senderKind === "system" ? message.metadata : undefined));
   const secretRequest = crossSpaceRead ? null : secretRequestMetadata(hubMetadata);
   const secretAccessRequest = crossSpaceRead ? null : secretAccessRequestMetadata(hubMetadata);
   const settingsRequest = settingsCardOf(hubMetadata);
@@ -3409,11 +3412,37 @@ const MessageRow = memo(function MessageRow({
   } else if (crossSpaceRead) {
     baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
   } else if (nornRequest && channel) {
+    const activeCardCursors: NornCardLiveCursor[] = [];
+    for (const cursor of [workingCursor, ...(extraActiveCursors ?? [])]) {
+      if (!cursor) continue;
+      activeCardCursors.push({
+        actorKind: cursor.actorKind,
+        actorId: cursor.actorId,
+        color: cursor.color,
+        label: cursor.label,
+        verbText: cursor.verbText,
+        live: true,
+        onClick: onCursorFlagClick
+          ? (event) => onCursorFlagClick({
+              actorKind: cursor.actorKind,
+              actorId: cursor.actorId,
+              label: cursor.label,
+              statusText: cursor.verbText,
+              face: cursor.face,
+              color: cursor.color,
+            }, event)
+          : undefined,
+      });
+    }
+    const nornNotice = message.commandNotices?.[0];
     baseCardBody = (
       <NornRequestCard request={nornRequest} channelId={channel.id} token={token} userId={viewerUserId}
         render={(text) => <RichMessageContent body={text} components={markdownComponents} />}
         onHandleInSidePanel={handleThisCardInSidePanel}
-        {...(message.commandNotices?.[0]?.body ? { outcome: message.commandNotices[0].body } : {})} />
+        {...(activeCardCursors.length ? { liveCursors: activeCardCursors } : {})}
+        {...(nornNotice?.body ? { outcome: nornNotice.body } : {})}
+        {...(nornNotice?.nornResolution ? { resolution: nornNotice.nornResolution } : {})}
+        {...(onJumpToMessage ? { onJumpToMessage: (targetId: string) => onJumpToMessage(targetId) } : {})} />
     );
   } else if (settingsRequest && channel && token && message.messageId && message.sequence) {
     baseCardBody = (
