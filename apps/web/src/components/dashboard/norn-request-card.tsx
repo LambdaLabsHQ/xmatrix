@@ -85,6 +85,13 @@ export function nornRequestWords(text: string): { asked: string; more: string } 
   return { asked: asked.trim(), more: more.join("\n\n").trim() };
 }
 
+/** Concise lead paragraph for a settled freeform answer preview, keeping full Markdown reports readable inside the card. */
+function settledAnswerPreviewText(text: string): string {
+  const trimmed = text.trim();
+  const { asked } = nornRequestWords(trimmed);
+  return asked || trimmed;
+}
+
 function resolveCardOptions(request: NornRequestMetadata): NornRequestOption[] {
   if (request.richOptions?.length) return request.richOptions;
   if (request.verb === "confirm") {
@@ -437,6 +444,25 @@ export function NornRequestCard({
     && Boolean(request.asker)
     && effectiveResolution?.status === "answered";
 
+  const showSettledMultiForm = isSettled && !revising && isMultiQuestionForm && effectiveResolution?.status === "answered";
+  const showSettledFreeform = isSettled
+    && !revising
+    && !isMultiQuestionForm
+    && options.length === 0
+    && Boolean(effectiveResolution?.text)
+    && (isAiResolved || canRevise || Boolean(effectiveResolution?.revised));
+
+  // When a dedicated settled box already displays the answer body below, keep the status chip concise
+  // instead of repeating a multi-paragraph report on the metadata line.
+  const statusChipLabel = settledLabel
+    ? (showSettledFreeform || showSettledMultiForm) && effectiveResolution?.status === "answered"
+      ? (settledLabel.startsWith("You answered")
+        ? "You answered"
+        : `${effectiveResolution.actorLabel} answered`)
+      : settledLabel
+    : undefined;
+  const questionTone = request.verb === "run" || asked.length > 160 ? "body" : "headline";
+
   const canSubmitMulti = multiSelected.length > 0 || otherText.trim().length > 0;
 
   function beginRevision() {
@@ -481,6 +507,7 @@ export function NornRequestCard({
       accentColor={primaryActiveCursor?.color}
       liveStatus={liveCursorSlot}
       aside={open && !onHandleInSidePanel && decline}
+      questionTone={questionTone}
       question={<div className="app-ask-question [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(p,li)]:[letter-spacing:inherit]">{render(asked)}</div>}
       detail={<>
         {request.delegatedBy && <div>{request.delegatedBy.replace(/^@/u, "")} delegated this to you: you answer it for them.</div>}
@@ -489,8 +516,8 @@ export function NornRequestCard({
         {request.by && !isSettled && <div>Closes {new Date(request.by).toLocaleString()}. {request.otherwise
           ? `Without an answer by then: ${request.otherwise}.` : "Without an answer by then it counts as no reply."}</div>}
       </>}
-      status={settledLabel
-        ? { tone: "settled", label: settledLabel }
+      status={statusChipLabel
+        ? { tone: "settled", label: statusChipLabel }
         : isAgentHolder
           ? { tone: "secondary", label: primaryActiveCursor ? `${request.holder} evaluating` : `Waiting for ${request.holder}` }
           : !isHolder
@@ -730,7 +757,7 @@ export function NornRequestCard({
           )}
 
           {/* Crystallized Normal Form (Multi-question settled view) */}
-          {isSettled && !revising && isMultiQuestionForm && effectiveResolution?.status === "answered" && (
+          {showSettledMultiForm && (
             <div className="mt-2.5 flex flex-col gap-2" data-testid="norn-card-settled-state">
               {formQuestions.map((question, idx) => {
                 const chosenValues = effectiveResolution.formAnswers?.[question.id] ?? [];
@@ -743,9 +770,9 @@ export function NornRequestCard({
                       <span className="text-[13px] font-bold text-foreground">{question.label}</span>
                       {idx === 0 && actorBadge}
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-foreground">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-foreground [overflow-wrap:anywhere]">
                       <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                      <span>{chosenValues.length > 0 ? chosenValues.join(", ") : (effectiveResolution.text ?? "")}</span>
+                      <span className="min-w-0">{chosenValues.length > 0 ? chosenValues.join(", ") : (effectiveResolution.text ?? "")}</span>
                     </div>
                   </div>
                 );
@@ -788,7 +815,7 @@ export function NornRequestCard({
                     <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="text-[13.5px] font-bold text-foreground">{effectiveResolution.text}</span>
+                        <span className="min-w-0 text-[13.5px] font-bold text-foreground [overflow-wrap:anywhere] [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit]">{render(effectiveResolution.text)}</span>
                         {actorBadge}
                       </span>
                     </span>
@@ -806,7 +833,7 @@ export function NornRequestCard({
           )}
 
           {/* Settled freeform answer (AI or revised/revisable Human): keep concise normal form + revise / proof-term link */}
-          {isSettled && !revising && !isMultiQuestionForm && options.length === 0 && effectiveResolution?.text && (isAiResolved || canRevise || effectiveResolution.revised) && (
+          {showSettledFreeform && effectiveResolution?.text && (
             <div className="mt-2.5 flex flex-col gap-1.5" data-testid="norn-card-settled-state">
               <div className={cn(REDEX_OPTION_CHOSEN, "flex min-w-0 items-start gap-2.5")}>
                 {isAiResolved
@@ -814,8 +841,8 @@ export function NornRequestCard({
                   : <Check className="mt-[2px] size-4 shrink-0 text-foreground" aria-hidden="true" />}
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">{actorBadge}</div>
-                  <div className="mt-1 line-clamp-3 text-[13.5px] leading-snug text-foreground">
-                    {effectiveResolution.text}
+                  <div className="mt-1 line-clamp-3 text-[13.5px] leading-snug text-foreground [overflow-wrap:anywhere] [&_:is(p,li,h1,h2,h3,h4)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(h1,h2,h3,h4)]:text-[inherit] [&_:is(h1,h2,h3,h4)]:font-semibold">
+                    {render(settledAnswerPreviewText(effectiveResolution.text))}
                   </div>
                 </div>
               </div>
@@ -1064,7 +1091,7 @@ function SettledFooter({
   if (!showPrevious && !showActions) return null;
   return (
     <>
-      {showPrevious && <div className="text-[12px] text-muted-foreground">原选择：{previousText}</div>}
+      {showPrevious && <div className="text-[12px] text-muted-foreground [overflow-wrap:anywhere]">原选择：{previousText}</div>}
       {showActions && (
         <div className="flex flex-wrap items-center gap-3 pt-0.5">
           {collapseUnselected && onToggleUnselected && (

@@ -99,6 +99,17 @@ export const PAGE_REFERENCE_CHIP_ICON_CLASS =
 export const PAGE_REFERENCE_CHIP_LABEL_CLASS =
   "app-page-reference-chip-label min-w-0 [overflow-wrap:anywhere]";
 
+/**
+ * Splits a short leading token from an inline chip label so the icon stays
+ * glued to the start of the label instead of stranding alone at a line end
+ * while long labels still wrap naturally across lines.
+ */
+export function splitChipLead(label: string): [string, string] | null {
+  const match = /^([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]{1,2}|[^\s]{1,12})/u.exec(label);
+  if (!match) return null;
+  return [match[1]!, label.slice(match[1]!.length)];
+}
+
 /** The chip and its hover preview, shared by page and channel references. */
 export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, testId, data, onOpen, action = null,
   className = PAGE_REFERENCE_CHIP_CLASS, popupClassName = "", requestPreview = false }: {
@@ -119,6 +130,9 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
   requestPreview?: boolean;
 }) {
   const portal = useAppPortalContainer();
+  const inlineLead = className === PAGE_REFERENCE_CHIP_CLASS && typeof label === "string"
+    ? splitChipLead(label)
+    : null;
   return (
     <Popover.Root>
       <Popover.Trigger
@@ -138,8 +152,20 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
           onOpen();
         }}
       >
-        <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true">{icon}</span>
-        <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>{label}</span>
+        {inlineLead ? (
+          <>
+            <span className="whitespace-nowrap">
+              <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true">{icon}</span>
+              <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>{inlineLead[0]}</span>
+            </span>
+            {inlineLead[1] ? <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>{inlineLead[1]}</span> : null}
+          </>
+        ) : (
+          <>
+            <span className={PAGE_REFERENCE_CHIP_ICON_CLASS} aria-hidden="true">{icon}</span>
+            <span className={PAGE_REFERENCE_CHIP_LABEL_CLASS}>{label}</span>
+          </>
+        )}
       </Popover.Trigger>
       <Popover.Portal container={portal.container}>
         <Popover.Positioner

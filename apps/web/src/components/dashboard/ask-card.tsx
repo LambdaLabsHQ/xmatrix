@@ -28,6 +28,7 @@ export function AskCard({
   accentColor,
   liveStatus,
   question,
+  questionTone = "headline",
   detail,
   status,
   aside,
@@ -49,6 +50,8 @@ export function AskCard({
   /** Optional live AI cursor pill rendered on the card's header strip. */
   liveStatus?: ReactNode;
   question: ReactNode;
+  /** Visual weight of the prompt: bold headline for short questions, calm body copy for long routine/task prompts. */
+  questionTone?: "headline" | "body";
   detail?: ReactNode;
   /** Where it stands when that is not "waiting on you": who decides, or how it ended. */
   status?: { tone: StatusTone; label: string } | false | null;
@@ -65,7 +68,7 @@ export function AskCard({
     : undefined;
   return (
     <section
-      className="app-paper-card app-ask-card mt-1.5 w-full max-w-2xl"
+      className="app-paper-card app-ask-card mt-1.5 w-full min-w-0 max-w-2xl"
       data-ask-card={cardState}
       style={railStyle}
     >
@@ -76,7 +79,13 @@ export function AskCard({
               {header}
             </span>
           ) : null}
-          <h3 className="text-[16.5px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]">{question}</h3>
+          <h3
+            className={questionTone === "body"
+              ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
+              : "text-[16.5px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]"}
+          >
+            {question}
+          </h3>
         </div>
         {liveStatus ? <div className="shrink-0 pt-0.5">{liveStatus}</div> : null}
       </div>
@@ -85,7 +94,14 @@ export function AskCard({
           <span className="shrink-0" aria-hidden="true">{icon}</span>
           <span className="min-w-0 truncate">{[`${who} asks`, kind].filter(Boolean).join(" · ")}</span>
         </span>
-        {status ? <span className={statusChipClass(status.tone, "shrink-0")}>{status.label}</span> : null}
+        {status ? (
+          <span
+            className={statusChipClass(status.tone, "max-w-full min-w-0 shrink overflow-hidden")}
+            title={status.label}
+          >
+            <span className="min-w-0 truncate">{status.label}</span>
+          </span>
+        ) : null}
         {aside ? <span className="-my-1 ml-auto shrink-0">{aside}</span> : null}
       </div>
       {detail ? <div className="mt-1 text-[13px] leading-[1.45] text-muted-foreground">{detail}</div> : null}
