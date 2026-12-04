@@ -35,7 +35,11 @@ export function readContinuationSource(value: unknown): AgentContinuationSource 
   if (raw.kind === "reborn") {
     // UI controls address the Instance, while sourceName is a historical
     // display label. Both must resolve to this same already-bound source Run.
-    const expected = [sourceName, sourceInstanceId].map(address => `${address}:${sourceOrdinal}:reborn`.toLowerCase());
+    // Accept both declarative `@name:ordinal` and legacy `@name:ordinal:reborn`.
+    const expected = [sourceName, sourceInstanceId].flatMap(address => [
+      `${address}:${sourceOrdinal}`.toLowerCase(),
+      `${address}:${sourceOrdinal}:reborn`.toLowerCase(),
+    ]);
     if (!expected.includes(mention.toLowerCase()) ||
         targetInstanceId !== sourceInstanceId) return undefined;
   } else {

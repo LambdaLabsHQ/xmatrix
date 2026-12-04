@@ -23,9 +23,11 @@ const AGENT_OPERATIONS = Object.freeze([
   MENTION, LAUNCH,
   operation("model", ["runtime.model.v1"], "runtime-model.v1", "runtime-control.v1", "runtime-control.v1"),
   operation("effort", ["runtime.effort.v1"], "runtime-effort.v1", "runtime-control.v1", "runtime-control.v1"),
+  operation("goal", ["runtime.goal.v1"], "runtime-goal.v1", "runtime-control.v1", "runtime-control.v1"),
   operation("handoff", ["lifecycle.handoff.v1"], "handoff-successor.v1", "runtime-lifecycle.v1", "handoff.v1"),
   operation("reborn", ["lifecycle.reborn.v1"], "none.v1", "runtime-lifecycle.v1", "reborn.v1"),
   operation("stop", ["lifecycle.stop.v1"], "stop-reason.v1", "runtime-lifecycle.v1", "stop.v1"),
+  operation("interrupt", ["lifecycle.interrupt.v1"], "stop-reason.v1", "runtime-lifecycle.v1", "interrupt.v1"),
 ]);
 
 /** A person in the conversation: addressing them asks for their attention. */

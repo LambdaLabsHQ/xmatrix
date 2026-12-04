@@ -95,6 +95,10 @@ function twoAgentChannel() {
             models: CLAUDE_MODELS,
             model: "claude-opus-5",
             capabilities: ["goal", "goal.set", "goal.get"],
+            commands: [
+              { token: "/compact", label: "Compact context", description: "Summarize thread", mode: "passthrough" },
+              { token: "/plan", label: "Plan mode", description: "Draft execution plan", mode: "passthrough" },
+            ],
           }),
         ],
       },
@@ -148,20 +152,19 @@ test("findActiveSlashCommand closes once free-form text follows the command", ()
   assert.equal(findActiveSlashCommand("/goal ship the", 14), null);
 });
 
-test("channelSlashCommands unions every live instance's commands, deduped by token", () => {
+test("channelSlashCommands unions non-retired passthrough commands and excludes retired imperative controls", () => {
   const { channel } = twoAgentChannel();
   const commands = channelSlashCommands(channel);
 
   assert.deepEqual(
     commands.map((command) => command.token),
-    ["/compact", "/effort", "/goal", "/model"]
+    ["/compact", "/plan"]
   );
 
-  // Advertised and built-in sources both reach `/model`, so it is one row with
-  // two runners — that is exactly the choice the target stage then offers.
-  const model = commands.find((command) => command.token === "/model");
+  // Both instances advertise `/compact`, so it is one row with two runners.
+  const compact = commands.find((command) => command.token === "/compact");
   assert.deepEqual(
-    model.targets.map((target) => target.mention),
+    compact.targets.map((target) => target.mention),
     ["claude-code:1", "codex:2"]
   );
   // A token without a leading slash is not a command and never becomes a row.
@@ -169,14 +172,12 @@ test("channelSlashCommands unions every live instance's commands, deduped by tok
     commands.some((command) => command.token.includes("no-slash")),
     false
   );
-  // `/compact` is advertised by Claude only; `/goal` is the built-in fallback
-  // that only the runtime without advertised commands contributes.
+  // Retired imperative commands (`/model`, `/effort`, `/goal`) are excluded.
+  for (const retired of ["/model", "/effort", "/goal", "/stop", "/kill", "/interrupt", "/reborn"]) {
+    assert.equal(commands.some((command) => command.token === retired), false, retired);
+  }
   assert.deepEqual(
-    commands.find((command) => command.token === "/compact").targets.map((t) => t.mention),
-    ["claude-code:1"]
-  );
-  assert.deepEqual(
-    commands.find((command) => command.token === "/goal").targets.map((t) => t.mention),
+    commands.find((command) => command.token === "/plan").targets.map((t) => t.mention),
     ["codex:2"]
   );
 });
@@ -188,9 +189,9 @@ test("channelSlashCommands ranks the instance on this machine first", () => {
   const commands = channelSlashCommands(channel, {
     machineId: "machine:local",
   });
-  const model = commands.find((command) => command.token === "/model");
+  const compact = commands.find((command) => command.token === "/compact");
   assert.deepEqual(
-    model.targets.map((target) => `${target.mention}:${target.local}`),
+    compact.targets.map((target) => `${target.mention}:${target.local}`),
     ["codex:2:true", "claude-code:1:false"]
   );
 });
@@ -198,9 +199,9 @@ test("channelSlashCommands ranks the instance on this machine first", () => {
 test("channelSlashCommands never ranks a matching hostname as local without identity", () => {
   const { channel } = twoAgentChannel();
   channelInstances(channel)[1].hostName = "Devs-MacBook-Pro.local";
-  const model = channelSlashCommands(channel, { hostName: "Devs-MacBook-Pro.local" })
-    .find(command => command.token === "/model");
-  assert.ok(model.targets.every(target => target.local === false));
+  const compact = channelSlashCommands(channel, { hostName: "Devs-MacBook-Pro.local" })
+    .find(command => command.token === "/compact");
+  assert.ok(compact.targets.every(target => target.local === false));
 });
 
 test("channelSlashCommands is empty without a channel", () => {
@@ -211,12 +212,12 @@ test("filterSlashCommands narrows by token, label, and description", () => {
   const { channel } = twoAgentChannel();
   const commands = channelSlashCommands(channel);
   assert.deepEqual(
-    filterSlashCommands(commands, "mod").map((command) => command.token),
-    ["/model"]
+    filterSlashCommands(commands, "comp").map((command) => command.token),
+    ["/compact"]
   );
   assert.deepEqual(
-    filterSlashCommands(commands, "switch").map((command) => command.token),
-    ["/effort", "/model"]
+    filterSlashCommands(commands, "execution").map((command) => command.token),
+    ["/plan"]
   );
   assert.equal(filterSlashCommands(commands, "").length, commands.length);
 });
@@ -224,23 +225,23 @@ test("filterSlashCommands narrows by token, label, and description", () => {
 test("resolveSlashCompletion opens the command stage, then the target stage", () => {
   const { channel } = twoAgentChannel();
 
-  const commandStage = resolveSlashCompletion("/mo", 3, channel);
+  const commandStage = resolveSlashCompletion("/co", 3, channel);
   assert.equal(commandStage.stage, "command");
   assert.deepEqual(
     commandStage.commands.map((command) => command.token),
-    ["/model"]
+    ["/compact"]
   );
   assert.deepEqual(commandStage.targets, []);
 
-  const targetStage = resolveSlashCompletion("/model @", 8, channel);
+  const targetStage = resolveSlashCompletion("/compact @", 10, channel);
   assert.equal(targetStage.stage, "target");
-  assert.equal(targetStage.command.token, "/model");
+  assert.equal(targetStage.command.token, "/compact");
   assert.deepEqual(
     targetStage.targets.map((target) => target.mention),
     ["claude-code:1", "codex:2"]
   );
 
-  const narrowed = resolveSlashCompletion("/model @codex", 13, channel);
+  const narrowed = resolveSlashCompletion("/compact @codex", 15, channel);
   assert.deepEqual(
     narrowed.targets.map((target) => target.mention),
     ["codex:2"]
@@ -289,19 +290,19 @@ test("completeSlashCommandTarget keeps trailing text and adds no double space", 
 
 test("a one-runner command still composes the same text without a target stage", () => {
   const { channel } = twoAgentChannel();
-  const compact = channelSlashCommands(channel).find(
-    (command) => command.token === "/compact"
+  const plan = channelSlashCommands(channel).find(
+    (command) => command.token === "/plan"
   );
-  assert.equal(compact.targets.length, 1);
+  assert.equal(plan.targets.length, 1);
 
-  const next = completeSlashCommandTarget("/compact", 8, compact.token, compact.targets[0].mention);
-  assert.equal(next.value, "@claude-code:1 /compact ");
+  const next = completeSlashCommandTarget("/plan", 5, plan.token, plan.targets[0].mention);
+  assert.equal(next.value, "@codex:2 /plan ");
 
   // The composed text is a mention the existing stage recognizes as a command.
   const handoff = resolveMentionCompletion(next.value, next.value.length - 1, channel);
   assert.equal(handoff.stage, "agent-command");
   assert.equal(
-    handoff.candidates.some((candidate) => candidate.mention === "claude-code:1 /compact"),
+    handoff.candidates.some((candidate) => candidate.mention === "codex:2 /plan"),
     true
   );
 });
@@ -352,10 +353,10 @@ function registrationChannel() {
   });
 }
 
-test("a registration Run with no Profile still offers its slash commands", () => {
+test("a registration Run with no Profile still offers its non-retired slash commands", () => {
   const channel = registrationChannel();
   const commands = channelSlashCommands(channel, null);
-  assert.deepEqual(commands.map((command) => command.token), ["/compact", "/effort", "/model"]);
+  assert.deepEqual(commands.map((command) => command.token), ["/compact"]);
   const compact = commands.find((command) => command.token === "/compact");
   assert.deepEqual(compact.targets.map((target) => target.mention).sort(), ["claude:1", "claude:2"]);
 });
@@ -371,30 +372,17 @@ test("a registration Run's `@instance /` stage lists its commands", () => {
   );
 });
 
-test("partial runtime command lists retain controls from live model and effort catalogs", () => {
+test("partial runtime command lists retain custom passthrough commands while excluding retired controls", () => {
   const channel = registrationChannel();
   const [withCatalog, withoutCatalog] = channelInstances(channel);
   const custom = { token: "/best-of-n", label: "Best of N", mode: "passthrough" };
   withCatalog.commands = [custom];
   withoutCatalog.commands = [custom];
 
-  const palette = resolveSlashCompletion("/model", 6, channel);
-  assert.deepEqual(palette.commands.map(command => command.token), ["/model"]);
-  assert.deepEqual(palette.commands[0].targets.map(target => target.mention), ["claude:1"]);
-  assert.deepEqual(channelSlashCommands(channel).map(command => command.token), ["/best-of-n", "/effort", "/model"]);
+  assert.deepEqual(resolveSlashCompletion("/model", 6, channel).commands, []);
+  assert.deepEqual(channelSlashCommands(channel).map(command => command.token), ["/best-of-n"]);
 
-  const draft = completeSlashCommandTarget("/model @cl", 10, "/model", "claude:1").value;
-  const models = resolveMentionCompletion(draft, draft.length, channel);
-  assert.equal(models.stage, "agent-model");
-  assert.deepEqual(models.candidates.map(candidate => candidate.mention), ["claude:1 /model claude-opus-5"]);
-
-  const mentionDraft = "@claude:1 /";
-  const mention = resolveMentionCompletion(mentionDraft, mentionDraft.length, channel);
-  assert.deepEqual(mention.candidates.map(candidate => candidate.mention), [
-    "claude:1 /best-of-n", "claude:1 /model", "claude:1 /effort",
-  ]);
-
-  // Withdrawing the catalogs removes inferred controls and keeps custom commands.
+  // Withdrawing the catalogs keeps custom commands.
   withCatalog.models = [];
   assert.deepEqual(channelSlashCommands(channel).map(command => command.token), ["/best-of-n"]);
 });

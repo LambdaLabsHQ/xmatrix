@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, insertHandoffIntoDraft, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
+const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
 
 test("runtime picks are top-level addresses and their conditions continue at the caret", () => {
   assert.equal(completeLaunchFragment("@cod", { start: 0, tokenEnd: 4 }, { harness: "codex" }).value, "@codex ");
@@ -384,7 +384,7 @@ test("handoff completion continues launch conditions and preserves the handoff p
     "@claude:1:handoff:@codex machine:Mac ");
 });
 
-test("handoff completion lists parameters on empty query and insertHandoffIntoDraft preserves message text", () => {
+test("handoff completion lists parameters on empty query", () => {
   const catalog = [
     { key: { ownerUserId: "o", machineId: "mac", harness: "claude" }, machineName: "Laptop",
       models: ["claude-opus-4-6"], state: "enabled", routingReady: true,
@@ -400,23 +400,6 @@ test("handoff completion lists parameters on empty query and insertHandoffIntoDr
     "codex:1:handoff:@effort:high",
     "codex:1:handoff:@param.fast:off",
   ]);
-
-  assert.deepEqual(insertHandoffIntoDraft("", "Codex:1"), {
-    value: "@Codex:1:handoff:@",
-    cursor: "@Codex:1:handoff:@".length,
-  });
-  assert.deepEqual(insertHandoffIntoDraft("continue fixing tests", "Codex:1"), {
-    value: "@Codex:1:handoff:@ continue fixing tests",
-    cursor: "@Codex:1:handoff:@".length,
-  });
-  assert.deepEqual(insertHandoffIntoDraft("@Codex:1:handoff:@claude model:opus continue fixing tests", "Codex:1"), {
-    value: "@Codex:1:handoff:@ continue fixing tests",
-    cursor: "@Codex:1:handoff:@".length,
-  });
-  assert.deepEqual(insertHandoffIntoDraft("@Codex:1:handoff:@cl continue fixing tests", "Codex:1"), {
-    value: "@Codex:1:handoff:@ continue fixing tests",
-    cursor: "@Codex:1:handoff:@".length,
-  });
 });
 
 test("a later condition completes from its value alone, like the first", () => {

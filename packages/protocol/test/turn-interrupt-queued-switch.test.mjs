@@ -36,10 +36,12 @@ test("parseAgentInterruptCommand parses :interrupt, /interrupt, and xmatrix inte
   assert.equal(invocation?.reason, "stop this turn");
 });
 
-test("parseMessageInteraction routes interrupt separately from stop, mentions, and launches", () => {
+test("parseMessageInteraction refuses imperative interrupt syntax without waking mentions or launches", () => {
   const plan = parseMessageInteraction("@claude:1:interrupt");
+  assert.equal(plan.refused, "retired_control_syntax");
+  assert.equal(plan.retiredControl, "interrupt");
   assert.equal(plan.stop, undefined);
-  assert.deepEqual(plan.interrupt, { target: "claude:1", all: false });
+  assert.equal(plan.interrupt, undefined);
   assert.deepEqual(plan.mentions, []);
   assert.deepEqual(plan.launches, []);
 });

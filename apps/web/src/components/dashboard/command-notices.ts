@@ -1,5 +1,7 @@
 import {
+  parseHandoffInstanceMentions,
   parseMessageInteraction,
+  parseRebornInstanceMentions,
   type AgentControlOutcomeRecord,
   type ChannelMessage,
   type CommandResultTurnInterruptOutcome,
@@ -86,9 +88,17 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
     if (!source || source.recalledAt || source.editedAt || message.recalledAt) continue;
     let interaction = interactions.get(source.messageId);
     if (!interaction) interactions.set(source.messageId, interaction = parseMessageInteraction(source.body));
+    const retiredKind = interaction.retiredControl;
+    const rebornTargets = interaction.reborn.length > 0
+      ? interaction.reborn
+      : retiredKind === "reborn" ? parseRebornInstanceMentions(source.body) : [];
+    const handoffTargets = interaction.handoff.length > 0
+      ? interaction.handoff
+      : retiredKind === "handoff" ? parseHandoffInstanceMentions(source.body) : [];
     const answers = interaction.controls.length > 0 || interaction.stop !== undefined || interaction.interrupt !== undefined ||
-      [...interaction.reborn.map(({ agentName, channelInstanceId }) => ({ agentName, channelInstanceId })),
-        ...interaction.handoff.map(({ sourceAgentName, channelInstanceId }) => ({ agentName: sourceAgentName, channelInstanceId }))]
+      retiredKind === "model" || retiredKind === "effort" || retiredKind === "stop" || retiredKind === "interrupt" || retiredKind === "goal" ||
+      [...rebornTargets.map(({ agentName, channelInstanceId }) => ({ agentName, channelInstanceId })),
+        ...handoffTargets.map(({ sourceAgentName, channelInstanceId }) => ({ agentName: sourceAgentName, channelInstanceId }))]
         .some(({ agentName, channelInstanceId }) => namesAddress(message.body, agentName, channelInstanceId));
     if (!answers) continue;
     folded.add(message.messageId);

@@ -1,3 +1,4 @@
+import { fenceChannelRunsForStop } from "./channel-stop-fence.js";
 import { cleanRepositoryBaseline, localLlmUsage } from "@xmatrix/protocol";
 import { modelQuotaScopes } from "./agent-registration-quota-probe.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
@@ -2010,6 +2011,45 @@ export class PostgresRuntimeRepository {
         });
         return birthplaceFromRow(rows[0]);
       },
+    );
+  }
+
+  /**
+   * Immediately fences an active Run (`status = 'stopping'`) and records
+   * `stopRequest.sourceMessageId` so declarative stops prevent in-flight
+   * Agent appends and attach daemon stop outcomes onto the birthplace block.
+   */
+  async fenceRunForStop(input: {
+    requestId: string;
+    channelId: string;
+    actorUserId: string;
+    runId: string;
+    sourceMessageId: string;
+    at: string;
+  }): Promise<number> {
+    const requestId = text(input.requestId, "requestId", 200);
+    const channelId = text(input.channelId, "channelId", 300);
+    const actorUserId = text(input.actorUserId, "actorUserId", 300);
+    const runId = text(input.runId, "runId", 300);
+    const sourceMessageId = text(input.sourceMessageId, "sourceMessageId", 300);
+    const placement = await this.channelPlacement(
+      requestId,
+      channelId,
+      "runtime.stop-fence.locate",
+      "runtime.stop-fence.placement",
+    );
+    return this.spaces.transaction(
+      requestId,
+      "runtime.stop-fence.apply",
+      placement,
+      (tx) => fenceChannelRunsForStop(tx, {
+        spaceId: placement.spaceId,
+        channelId,
+        actorUserId,
+        sourceMessageId,
+        at: input.at,
+        scope: { kind: "run", runId },
+      }),
     );
   }
 

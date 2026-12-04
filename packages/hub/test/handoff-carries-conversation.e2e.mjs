@@ -59,12 +59,23 @@ test("a handoff of a directory without a repository stops the source and gives i
     const [instance] = await inTestTransaction(tx => tx.query({
       text: "SELECT channel_instance_id FROM data.instances WHERE instance_id=$1", values: [launch.instanceId] }));
 
-    // The owner hands it to codex.
+    // The owner hands it to codex declaratively via collaborator reconcile.
     const stopA = daemonA.inbox.waitFor(message => message.type === "machine_stop_agent" && message.runId === launch.runId,
       "handoff stop on machine A", 30_000);
     // The handoff's response waits for the handoff, so machine A answers meanwhile.
-    const handoff = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/messages`, { method: "POST", headers,
-      body: JSON.stringify({ body: `@claude:${instance.channel_instance_id}:handoff:@codex` }) });
+    const handoff = worker.fetch(`/api/channels/${encodeURIComponent(channel.id)}/collaborators/reconcile`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        action: {
+          kind: "handoff",
+          target: `claude:${instance.channel_instance_id}`,
+          instanceId: launch.instanceId,
+          to: { agent: "codex" },
+        },
+        requestId: randomUUID(),
+      }),
+    });
 
     // Machine A stops the source, names its session and exports its conversation.
     const stop = await stopA;
@@ -107,7 +118,8 @@ test("a handoff of a directory without a repository stops the source and gives i
     assert.equal(history.messages.filter(message => / \[(?:registration|handoff|invalid)_[a-z0-9_]+\]$/u.test(message.body ?? "")).length, 0,
       JSON.stringify(history.messages.map(message => message.body)));
     await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
-      message => (message.body ?? "").endsWith(":handoff:@codex"), "handoff message", 5_000);
+      message => (message.body ?? "").includes("@codex") && !(message.body ?? "").includes(":handoff:"),
+      "birthplace rewritten declaratively to @codex", 5_000);
   } finally {
     source?.ws?.close();
     daemonA?.ws?.close();

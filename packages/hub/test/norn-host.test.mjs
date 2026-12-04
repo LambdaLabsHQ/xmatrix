@@ -255,7 +255,14 @@ test("a program that repeats asks anew each time, of whoever fits the conditions
   // A condition this host cannot write into a summon ends the request with the reason, not with a silent default.
   const unknown = program(`switch run(@auto(~mood="calm"), "Audit")->wait { | Broke(why) => why | other => fail(other) }`);
   assert.equal(unknown.step().result.status, "completed");
-  assert.match(unknown.state.ledger.ended.result.value, /does not know the condition ~mood/u);
+  assert.match(unknown.state.ledger.ended.result.value, /does not know the condition mood/u);
+  // Compact key:value participant attributes lower to the same conditions and include goal, fast, and param.<id>.
+  const compact = program(`run(@auto(repo:acme/app, model:opus, effort:high, goal:"Audit daily", fast:on, param.branch:main), "Run audit")->wait`);
+  const [compactReq] = compact.step().open;
+  assert.equal(
+    nornDelivery(compact.state.ledger.requests[compactReq.requestId], compactReq.requestRef).body.split("\n")[0],
+    '@auto effort:high fast:on goal:"Audit daily" model:opus param.branch:main repo:acme/app',
+  );
 });
 
 test("what a program says is handed over once, in the step that says it", () => {

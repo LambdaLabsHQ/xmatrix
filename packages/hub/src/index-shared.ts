@@ -444,7 +444,7 @@ const AGENT_RUN_PATTERN_ROUTES: readonly AgentRunRouteRule[] = [
   [["GET"], /^\/api\/spaces\/[^/]+\/cross-space-read-grants\/[^/]+$/u],
   [["GET"], /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+(?:\/(?:messages|diagnostics|logs))?$/u],
   [["GET"], /^\/api\/machine-daemons\/harness-actions\/[^/]+$/u],
-  [["POST"], /^\/api\/channels\/[^/]+\/(?:metadata-restore|join|leave|messages|messages\/receipt|page-output|pre-review|page-writeback|pull-requests|workflow-runs)$/u],
+  [["POST"], /^\/api\/channels\/[^/]+\/(?:metadata-restore|join|leave|messages|messages\/receipt|page-output|pre-review|page-writeback|pull-requests|workflow-runs|collaborators\/reconcile)$/u],
   [["POST"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/(?:reactions|move(?:\/revert)?)$/u],
   [["POST"], /^\/api\/admin\/email-campaigns\/[^/]+\/send$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/(?:pages|page-migration\/apply|agent-registrations\/(?:commands|query|profiles))$/u],

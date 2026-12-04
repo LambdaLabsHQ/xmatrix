@@ -288,7 +288,8 @@ test("a failed daemon stop result answers on its command that the process may st
 
     await registerTestAgent(worker, { token: MOCK_TOKEN,
       spaceId: await channelSpaceId(channelId), machineId, displayName: "codex-stop-failed", canonicalCwd });
-    await postAutoLaunch(worker, { channelId, machineId, canonicalCwd }, "run before failed stop");
+    const launchPosted = await postAutoLaunch(worker, { channelId, machineId, canonicalCwd }, "run before failed stop");
+    const stopMessageId = launchPosted.message.messageId;
     const spawned = await daemon.inbox.waitFor(
       (message) => message.type === "machine_spawn_agent" && message.channelId === channelId,
       "spawn before failed stop",
@@ -298,13 +299,15 @@ test("a failed daemon stop result answers on its command that the process may st
       (message) => message.type === "machine_stop_agent" && message.runId === spawned.runId,
       "failed-stop machine stop command",
     );
-    const posted = await worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/messages`, {
+    const posted = await worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/collaborators/reconcile`, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ body: "@codex-stop-failed:1:stop" }),
+      body: JSON.stringify({
+        action: { kind: "stop", target: "codex-stop-failed:1", instanceId: spawned.instanceId },
+        requestId: randomUUID(),
+      }),
     });
-    assert.equal(posted.status, 200);
-    const stopMessageId = (await posted.json()).message.messageId;
+    assert.equal(posted.status, 200, await posted.clone().text());
     const stopCommand = await stopCommandPromise;
 
     const hostError =
