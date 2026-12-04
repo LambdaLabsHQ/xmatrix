@@ -837,5 +837,6 @@ final class WebContainerTests: XCTestCase {
         XCTAssertFalse(StoreReviewPrompt.recordAndShouldPrompt(defaults: defaults, now: day3.addingTimeInterval(89 * 86_400)))
         XCTAssertTrue(StoreReviewPrompt.recordAndShouldPrompt(defaults: defaults, now: day3.addingTimeInterval(90 * 86_400)))
         XCTAssertTrue(NativeBridge.injectionScript.contains("requestStoreReview: () => invoke(\"requestStoreReview\")"))
+        XCTAssertTrue(NativeBridge.injectionScript.contains("version: \"\(NativeBridge.appVersion)\""))
     }
 }
