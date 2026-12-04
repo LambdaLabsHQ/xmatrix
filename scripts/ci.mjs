@@ -358,9 +358,11 @@ const nodeTestLanes = [
     parallelLane: "moonbit-prove",
   },
   {
+    // `nodeBuildStage` already built `@xmatrix/protocol` and `@xmatrix/core-mbt`,
+    // so run the protocol suite directly without re-entering Turbo.
     label: "Test protocol",
-    command: pnpm,
-    args: turboArgs(["test"], "@xmatrix/protocol"),
+    command: process.execPath,
+    args: ["packages/protocol/scripts/run-tests.mjs"],
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "protocol-test",
   },
@@ -457,6 +459,13 @@ const nodeStaticStages = [
     args: ["run", "check:lifecycle"],
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "lifecycle-check",
+  },
+  {
+    label: "Check declarative control invariants",
+    command: pnpm,
+    args: ["run", "check:declarative-controls"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "declarative-controls-check",
   },
 ];
 
