@@ -169,14 +169,38 @@ jobs:
             }
             // Run discovery and job conclusions share one bounded evidence
             // window. A temporarily omitted current run is not a duplicate.
+            // HTTP 5xx and network failures are the same kind of omission:
+            // actions/github-script stops after three retries, which is
+            // shorter than this window (2026-12-04 runs 47237516765 and
+            // 47240502660 died on HTTP 502). A 4xx, a reported failure, or
+            // silence through the deadline still refuses the deploy.
             const evidenceDeadline = Date.now() + 10 * 60_000;
+            const transientGithub = (error) => {
+              const status = Number(error?.status ?? error?.response?.status);
+              if (status >= 500 && status < 600) return true;
+              if (status >= 400 && status < 500) return false;
+              return /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|network/i.test(String(error?.message ?? ""));
+            };
             const readEvidence = async (read, complete) => {
               let evidence = [];
+              let transportError = null;
               for (let attempt = 0; attempt < 120; attempt += 1) {
                 if (attempt) await new Promise((resolve) => setTimeout(resolve, 5000));
                 if (Date.now() >= evidenceDeadline) break;
-                evidence = await read();
+                try {
+                  evidence = await read();
+                  transportError = null;
+                } catch (error) {
+                  if (!transientGithub(error)) throw error;
+                  transportError = error;
+                  core.notice?.(`GitHub evidence read returned ${error.status ?? error.message}; retrying inside the evidence window`);
+                  continue;
+                }
                 if (complete(evidence)) break;
+              }
+              if (transportError && !complete(evidence)) {
+                core.setFailed(`Production evidence could not be read within the evidence window (${transportError.status ?? transportError.message}); retry its failed jobs`);
+                return null;
               }
               return evidence;
             };
@@ -200,7 +224,7 @@ jobs:
                   page,
                   cachebust: `runs-${process.env.GITHUB_RUN_ATTEMPT ?? 0}-${readNumber}-${page}`,
                   headers: { "Cache-Control": "no-cache" },
-                  request: { timeout: 10_000 },
+                  request: { retries: 0, timeout: 10_000 },
                 });
                 const batch = data.workflow_runs ?? [];
                 runs.push(...batch);
@@ -214,6 +238,7 @@ jobs:
               (runs) => runs.some((run) =>
                 run.event === "workflow_dispatch" && run.head_sha === process.env.DEPLOY_SHA && run.id <= context.runId),
             );
+            if (productionRuns === null) return;
             const authoritative = productionRuns
               .filter((run) => run.event === "workflow_dispatch" && run.head_sha === process.env.DEPLOY_SHA)
               .sort((left, right) => left.id - right.id)[0];
@@ -229,9 +254,15 @@ jobs:
               core.setFailed("request_run_id must identify the authorizing Production Release Request");
               return;
             }
-            const { data: requestRun } = await github.rest.actions.getWorkflowRun({
-              ...context.repo, run_id: Number(process.env.REQUEST_RUN_ID),
-            });
+            const requestRows = await readEvidence(async () => {
+              const { data } = await github.rest.actions.getWorkflowRun({
+                ...context.repo, run_id: Number(process.env.REQUEST_RUN_ID),
+                request: { retries: 0, timeout: 10_000 },
+              });
+              return [data];
+            }, (rows) => Array.isArray(rows) && rows.length === 1);
+            if (requestRows === null) return;
+            const requestRun = requestRows[0];
             if (requestRun.path !== ".github/workflows/production-release-request.yml" ||
                 requestRun.event !== "workflow_dispatch" ||
                 requestRun.head_branch !== "main") {
@@ -264,7 +295,7 @@ jobs:
               ...context.repo, run_id: requestRun.id, filter: "latest", per_page: 100,
               cachebust: `jobs-${process.env.GITHUB_RUN_ATTEMPT ?? 0}-${jobEvidenceReads += 1}`,
               headers: { "Cache-Control": "no-cache" },
-              request: { timeout: 10_000 },
+              request: { retries: 0, timeout: 10_000 },
             }), (evidence) => {
               const authorities = evidence.filter((job) => job.name === authorityName);
               const gates = ["plan", "gates"].map(name => evidence.find(job => job.name === name));
@@ -273,6 +304,7 @@ jobs:
                 (gates.every(job => job?.conclusion === "success") &&
                  authorities.length === 1 && authorities[0].status === "completed" && authorities[0].conclusion === "success");
             });
+            if (jobs === null) return;
             const authorities = jobs.filter((job) => job.name === authorityName);
             // The request's `gates` job passes only when every gate its scope
             // selects passed (ci.yml's aggregate and the iOS gate).
