@@ -170,7 +170,7 @@ impl SayParser {
             && let Some(ActiveMarker::Status(mut buf)) = self.active.take()
         {
             let held = std::mem::take(&mut self.held);
-            if !held.is_empty() && !STATUS_CLOSE.starts_with(held.as_str()) && buf.len() < 1_024 {
+            if !held.is_empty() && !held.starts_with(MARK_START) && buf.len() < 1_024 {
                 buf.push_str(&held);
             }
             push_status_event(&mut events, &buf);
@@ -253,7 +253,7 @@ impl SayParser {
                 }
                 Scan::Text(1)
             }
-            '`' | '~' => {
+            '`' | '~' if !matches!(self.active, Some(ActiveMarker::Status(_))) => {
                 let run = rest.chars().take_while(|&c| c == first).count();
                 if run == rest.len() && !ended {
                     return Scan::Hold;
@@ -2058,6 +2058,21 @@ mod tests {
                 reply("Tests passed."),
                 ReplyClosed,
             ]
+        );
+
+        // Unclosed `⟦status⟧` containing an unmatched backtick or code fence must
+        // never block 0-width auto-closing before a subsequent `⟦doc …⟧` block.
+        assert_however_cut(
+            "⟦status⟧Checking `foo\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered doc.⟦/doc⟧",
+            &[
+                SayEvent::Status("Checking `foo ```rs let x = 1;".into()),
+                ReplyOpened(SayAttrs {
+                    edit: Some("self".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("Recovered doc."),
+                ReplyClosed,
+            ],
         );
 
         // Unclosed `⟦status⟧` at EOF flushes cleanly instead of dropping.
