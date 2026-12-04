@@ -321,7 +321,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
     }
   };
 
-  if (currentFacts.length === 0 && !canEdit && !editing) {
+  if (currentFacts.length === 0 && !editing) {
     return null;
   }
 
@@ -452,7 +452,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
               </p>
             )}
           </div>
-        ) : currentFacts.length > 0 ? (
+        ) : (
           <div
             role={canEdit ? "button" : undefined}
             tabIndex={canEdit ? 0 : undefined}
@@ -525,17 +525,7 @@ export const ChannelCollaboratorDeclaration = memo(function ChannelCollaboratorD
               );
             })}
           </div>
-        ) : canEdit ? (
-          <button
-            type="button"
-            onClick={() => openEditor()}
-            data-testid="channel-collaborators-edit-trigger"
-            className="inline-flex h-6 items-center gap-1 font-mono text-[12px] leading-6 text-muted-foreground/65 hover:text-muted-foreground"
-          >
-            <Plus className="size-3" aria-hidden="true" />
-            Declare @antigravity, @codex, or @claude…
-          </button>
-        ) : null}
+        )}
 
         {submitError && (
           <p className="mt-1 text-[11px] text-destructive" role="alert" data-testid="channel-collaborators-error">

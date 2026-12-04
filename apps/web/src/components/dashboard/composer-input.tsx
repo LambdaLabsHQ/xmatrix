@@ -20,7 +20,7 @@ import { LiquidGlassSurface } from "@/components/ui/liquid-glass-surface";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import { stripEmptyPasteSentinel } from "./composer-caret";
-import { ComposerEditor, type ComposerField, type ComposerKeyEvent } from "./composer-editor";
+import { LazyComposerEditor as ComposerEditor, type ComposerField, type ComposerKeyEvent } from "./lazy-composer-editor";
 import { channelMentionCandidates } from "./mention-complete";
 import { buildMentionReadIndex, busyMentionInstances } from "./mention-read-state";
 

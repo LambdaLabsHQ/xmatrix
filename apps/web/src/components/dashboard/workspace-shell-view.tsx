@@ -60,7 +60,14 @@ import {
 import { invocationSelectionsEnvelope, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import { channelKey, editText, patchDraft } from "./composer-draft-algebra";
 import { sentPictures } from "./inline-attachments";
-import { LiveBlockEditor, type LiveBlockCaretTarget, type LiveBlockCompletionContext, type LiveBlockPromotionHandoff } from "./live-block-editor";
+import {
+  LazyLiveBlockEditor as LiveBlockEditor,
+  preloadLiveBlockEditor,
+  type LiveBlockCaretTarget,
+  type LiveBlockCompletionContext,
+  type LiveBlockPromotionHandoff,
+} from "./lazy-live-block-editor";
+import { preloadComposerEditor } from "./lazy-composer-editor";
 import { channelPresenceInstances, channelVisibilityScope, presenceInstanceId, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
@@ -135,7 +142,6 @@ import {
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
 import { ListCreate, type CreateAction } from "./list-create";
-import { NewConversation } from "./new-conversation";
 import {
   DESKTOP_DETAILS_DRAWER_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
@@ -150,7 +156,6 @@ import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-resize";
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, type AppView } from "./workspace-shell-navigation";
 import { PageTreePanel, usePageTree } from "@/components/pages/page-tree-panel";
-import { PagesSurface } from "@/components/pages/pages-view";
 import { OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "@/components/pages/page-overview-model";
 import type { PageEditOpening } from "@/components/dashboard/page-edit-cards";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, usePageCreation } from "@/components/pages/page-creation";
@@ -160,7 +165,7 @@ import { WorkspaceSearchDialog } from "./workspace-search";
 import type { SearchFilters } from "./workspace-search-model";
 import { ConversationPageCards, useConversationPages } from "@/components/pages/conversation-page-cards";
 import { ToolPaper } from "./tool-split";
-import { ActiveToolSurfaceLoading, ActiveToolViewContext, ToolDetailSkeleton } from "./view-skeletons";
+import { ActiveToolSurfaceLoading, ActiveToolViewContext, PageDocumentSkeleton, ToolDetailSkeleton } from "./view-skeletons";
 
 // Views the first screen does not draw load when first shown, so their code is
 // not downloaded and parsed before the app opens. A view panel shows its own
@@ -168,6 +173,14 @@ import { ActiveToolSurfaceLoading, ActiveToolViewContext, ToolDetailSkeleton } f
 const ToolSurface = dynamic(() => import("./workspace-tool-surface").then((module) => module.ToolSurface), {
   ssr: false,
   loading: () => <ActiveToolSurfaceLoading />,
+});
+const PagesSurface = dynamic(() => import("@/components/pages/pages-view").then((module) => module.PagesSurface), {
+  ssr: false,
+  loading: () => <PageDocumentSkeleton />,
+});
+const NewConversation = dynamic(() => import("./new-conversation").then((module) => module.NewConversation), {
+  ssr: false,
+  loading: () => null,
 });
 const AgentConfigPage = dynamic(() => import("./agent-config-page").then((module) => module.AgentConfigPage), {
   ssr: false,
@@ -352,6 +365,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     renameSpace,
     openNewConversation,
     createNewConversation,
+    activateCreatedConversation,
     sendNewConversationMessage,
     updateChannelVisibility,
     stopAgentInstance,
@@ -1725,6 +1739,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useEffect(() => {
     if (timeline.length > 0) markStartup("messages");
   }, [timeline.length]);
+  // Warm the lazy ProseMirror/Yjs editor chunks once an interactive conversation
+  // is open (never on the cold mobile channel list, so list-only loads stay free
+  // of editor code).
+  useEffect(() => {
+    if (!selectedChannelId && !composingConversation) return;
+    void preloadLiveBlockEditor();
+    void preloadComposerEditor();
+  }, [composingConversation, selectedChannelId]);
   useEffect(() => {
     if (!token || !listReached) return;
     const timer = window.setTimeout(
@@ -1745,21 +1767,49 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
+  const pendingPromotedEditRef = useRef<{
+    channelId: string;
+    blockId: string;
+    caret?: LiveBlockCaretTarget;
+    initialBodyOverride?: string;
+    initialBaselineBody?: string;
+  } | null>(null);
+  const consumePendingBlockEdit = useStableCallback((channelId: string) => {
+    const pending = pendingPromotedEditRef.current;
+    if (!pending || pending.channelId !== channelId) return null;
+    pendingPromotedEditRef.current = null;
+    return pending;
+  });
   const promoteNewConversationFirstBlock = useStableCallback((
-    channelId: string,
+    channel: ChannelSnapshot,
     blockId: string,
     handoff?: LiveBlockPromotionHandoff,
   ) => {
-    if (handoff && !handoff.hadFocus) return;
-    requestAnimationFrame(() => {
-      if (selectedChannelIdRef.current !== channelId) return;
-      timelineEditBridgeRef.current?.openBlockEdit(
-        blockId,
-        handoff ? { kind: "offset", offset: handoff.caretOffset } : { kind: "end" },
-        handoff?.unsyncedBody,
-        handoff?.unsyncedBody !== undefined ? handoff.committedBody : undefined,
-      );
-    });
+    promotingTailHandoffRef.current = true;
+    try {
+      flushSync(() => {
+        const wantEdit = !handoff || handoff.hadFocus;
+        if (wantEdit) {
+          pendingPromotedEditRef.current = {
+            channelId: channel.id,
+            blockId,
+            caret: handoff ? { kind: "offset", offset: handoff.caretOffset } : { kind: "end" },
+            ...(handoff?.unsyncedBody !== undefined
+              ? {
+                  initialBodyOverride: handoff.unsyncedBody,
+                  initialBaselineBody: handoff.committedBody,
+                }
+              : {}),
+          };
+          setInlineDraftActive(true);
+        } else {
+          pendingPromotedEditRef.current = null;
+        }
+        activateCreatedConversation(channel);
+      });
+    } finally {
+      promotingTailHandoffRef.current = false;
+    }
   });
   const unifiedDocumentTail = Boolean(selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask);
   const showTailSlot = Boolean(unifiedDocumentTail && unifiedTailDraftOpen);
@@ -2007,9 +2057,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onCreate={companion ? createCompanionConversation : createConversationFromComposer}
       onSend={sendNewConversationMessage}
       onPromoteFirstBlock={promoteNewConversationFirstBlock}
+      onActivateCreatedChannel={activateCreatedConversation}
       onCancel={() => setComposingConversation(false)}
       onOpenAppsForSpace={openAppsForSpace}
       onEditHarnessProfile={openHarnessProfile}
+      onToggleDetails={toggleMainChannelDetails}
+      onOpenSearch={openWorkspaceSearch}
+      detailsOpen={desktopDetailsOpen}
+      presenceLabel={currentSpace ? `1/${Math.max(1, currentSpace.members.length)}` : "1"}
       allowance={composerAllowance}
       companion={Boolean(companion)}
     />
@@ -2220,6 +2275,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         collaboratorRegistrations={registrationCatalog.data?.registrations}
         desktopDocumentFlow={unifiedDocumentTail}
         timelineEditBridgeRef={timelineEditBridgeRef}
+        consumePendingBlockEdit={consumePendingBlockEdit}
         suppressedClientMessageIds={suppressedTailClientIds}
         tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
         onOpenTailDraft={unifiedDocumentTail && selectedChannel ? handleOpenSelectedTailDraft : undefined}
