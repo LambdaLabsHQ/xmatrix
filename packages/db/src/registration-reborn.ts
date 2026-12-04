@@ -34,6 +34,31 @@ interface RebornRegistration {
 }
 
 /**
+ * Current authoritative `entity_version` of a continuation's source block.
+ * Declarative birthplace edits (e.g. materializing inferred launch parameters
+ * or rewriting attributes in place) advance `entity_version` past 1, so
+ * continuations bound to that birthplace must record its current version.
+ */
+async function readSourceMessageVersion(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  sourceMessageId: string,
+): Promise<number> {
+  const row = (await tx.query<QueryResultRow>({
+    name: "registration_continuation_source_message_version_v1",
+    text: `SELECT entity_version FROM data.messages
+      WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
+        AND container_kind='channel' AND deleted_at IS NULL AND recalled_at IS NULL
+      LIMIT 1`,
+    values: [spaceId, channelId, sourceMessageId],
+    maxRows: 1,
+  }))[0];
+  const version = Number(row?.entity_version);
+  return Number.isSafeInteger(version) && version >= 1 ? version : 1;
+}
+
+/**
  * The pool slot a repo-launched predecessor ran in, as its daemon reported it.
  * A reborn must lease exactly this slot back: the harness session is keyed by
  * that directory, so any other cwd cannot resume it. `undefined` means the
@@ -638,21 +663,9 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     return this.database.transaction({ requestId: input.commandId, operation: `registration.${kind}.prepare`,
       placement: this.placement }, async tx => {
       const { source, successor } = await this.resumeSuccessor(tx, input, located, physical, at, returning || chosen !== undefined);
-      // Read the current invocation_input_version of the source message (e.g. a
-      // birthplace message that was updated in place) so the continuation binds cleanly.
-      const sourceVersionRow = kind === "reborn" && input.sourceMessageId
-        ? (await tx.query<QueryResultRow>({
-          name: "registration_reborn_source_message_version_v1",
-          text: `SELECT COALESCE(invocation_input_version, entity_version) AS input_version
-            FROM data.messages
-            WHERE space_id=$1 AND channel_id=$2 AND container_kind='channel' AND message_id=$3
-              AND deleted_at IS NULL AND recalled_at IS NULL
-            LIMIT 1`,
-          values: [spaceId, input.channelId, input.sourceMessageId],
-          maxRows: 1,
-        }))[0]
-        : undefined;
-      const sourceMessageVersion = Math.max(1, Number(sourceVersionRow?.input_version ?? 1) || 1);
+      const sourceMessageVersion = kind === "reborn"
+        ? await readSourceMessageVersion(tx, spaceId, input.channelId, input.sourceMessageId)
+        : 1;
       // The written mention binds this reborn's status to its source message.
       const invocationSource = kind === "reborn" ? readContinuationSource({ schemaVersion: 1, kind: "reborn",
         sourceMessageId: input.sourceMessageId, sourceMessageVersion, sourceMention: input.sourceMention,
@@ -979,8 +992,9 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         ...(source.managedWorkspaceKey ? { managedWorkspaceKey: source.managedWorkspaceKey } : {}),
         ...(source.remoteRepo ? { remoteRepo: source.remoteRepo, runWorktree: true } : {}) };
       const workspace = source.canonicalCwd ? { machineId: key.machineId, canonicalCwd: source.canonicalCwd } : undefined;
+      const handoffSourceMessageVersion = await readSourceMessageVersion(tx, spaceId, input.channelId, input.sourceMessageId);
       const invocationSource = readContinuationSource({ schemaVersion: 1, kind: "handoff",
-        sourceMessageId: input.sourceMessageId, sourceMessageVersion: 1, sourceMention: input.sourceMention,
+        sourceMessageId: input.sourceMessageId, sourceMessageVersion: handoffSourceMessageVersion, sourceMention: input.sourceMention,
         sourceInstanceId: input.sourceInstanceId, sourceRunId: source.runId,
         sourceName: source.agentName, sourceOrdinal: source.channelInstanceId, targetInstanceId: instanceId });
       const run = { runId, channelId: input.channelId, status: "starting", spaceId, handoff: true,
