@@ -721,7 +721,12 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       knownNames = new Map();
       stream.focus(channelId);
     },
-    instances(channelId: string | null, ids: ReadonlySet<string>, names?: ReadonlyMap<string, string>): void {
+    instances(
+      channelId: string | null,
+      ids: ReadonlySet<string>,
+      names?: ReadonlyMap<string, string>,
+      rosterKnown = true,
+    ): void {
       live = { channelId, ids };
       if (channelId !== stream.focusedChannelId()) return;
       if (names) {
@@ -732,7 +737,9 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
         }
       }
       stream.transform((records) => {
-        const liveOnly = filterRecords(records, (record) => record.actor.kind !== "agent" || ids.has(record.actor.id));
+        const liveOnly = !rosterKnown && ids.size === 0
+          ? records
+          : filterRecords(records, (record) => record.actor.kind !== "agent" || ids.has(record.actor.id));
         let changed = false;
         const enriched = liveOnly.map((record) => {
           const next = enrichActorName(record);

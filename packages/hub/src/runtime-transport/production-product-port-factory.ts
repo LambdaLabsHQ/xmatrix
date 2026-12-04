@@ -299,10 +299,11 @@ export function createProductionRelayRuntimeProductPortFactory(
     onChannelFocus: async ({ userId, channelId, send, grantLiveWatch }) => {
       // The read is this person's authorization, and it names the Channel's Instances.
       const payload = await readChannel(channelId, userId, "agent-presence");
-      const instances = payload ? decodeChannelSnapshot(payload.channel).presence?.instances : undefined;
-      if (!payload || !instances?.size) return;
-      const owners = new Set([...instances.values()].map((instance) => instance.registration.ownerUserId));
-      // Reuse this authorized read to start live output immediately without a second PG roundtrip.
+      if (!payload) return;
+      const instances = decodeChannelSnapshot(payload.channel).presence?.instances;
+      const owners = new Set([...(instances?.values() ?? [])].map((instance) => instance.registration.ownerUserId));
+      // Reuse this authorized read to start live output immediately without a second PG roundtrip,
+      // even when the Channel currently has 0 Agents (so Human cursors & live drafts replay too).
       if (grantLiveWatch && payload.channel.spaceId) {
         grantLiveWatch({
           spaceId: payload.channel.spaceId,
@@ -310,6 +311,7 @@ export function createProductionRelayRuntimeProductPortFactory(
           canWrite: payload.canWrite === true,
         });
       }
+      if (!instances?.size) return;
       // A reading lasts fifteen minutes and an idle Agent reads none, so its
       // card would show no 5h/1w usage. The person looking is the event that
       // needs one: ask its machine now, and the reading reaches the card when
@@ -362,6 +364,7 @@ export function createProductionRelayRuntimeProductPortFactory(
       inAnotherCell: (userId) => Boolean(env.RELAY_RUNTIME) && runtimeSelf !== undefined &&
         runtimeSelf.cellName() !== relayRuntimeOwnerCellName(userId),
       deliverFrame: (userId, encodedFrame) => { liveOutbox.add(userId, encodedFrame); },
+      deliverFramesImmediate: (userId, encodedFrames) => { liveOutbox.flushImmediate(userId, encodedFrames); },
       resolveChannelViewers,
       resolveAgentWaiting: options.resolveAgentWaiting ?? ((input) => readAgentWaitingResolution(env, input)),
     },
