@@ -1,4 +1,4 @@
-import { MessageAuthorityError, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
+import { MessageAuthorityError, PostgresNornProgramRepository, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
 import {
   addressesInstance,
   CHANNEL_ACTIVITY_PROVENANCE,
@@ -32,6 +32,7 @@ import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
 import { closeLiveChannelBlockSession, syncLiveChannelBlockEdit } from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
+import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { channelCatalogAttention } from "./spaces";
 import {
   deliverToAudience,
@@ -1183,6 +1184,29 @@ function collectDeliveryAgentResponse(
   }
 }
 
+async function openQuestionCardsAskedOfUser(
+  env: Env,
+  input: { channelId: string; holderUserId: string },
+): Promise<Record<string, { requestRef: string; text: string }[]>> {
+  const requestId = `norn-open-questions:${input.channelId}:${input.holderUserId}`.slice(0, 160);
+  try {
+    const db = createPostgresAuthorityDatabase(env, {
+      applicationName: "xmatrix-channel-open-questions",
+      statementTimeoutMs: 2_000,
+      transactionTimeoutMs: 4_000,
+      lockTimeoutMs: 1_000,
+    });
+    const route = await postgresMessageRoute(env, input.channelId, requestId, { database: db });
+    return await new PostgresNornProgramRepository(db, route).openQuestionCardsByAsker({
+      requestId,
+      channelId: input.channelId,
+      holderUserId: input.holderUserId,
+    });
+  } catch {
+    return {};
+  }
+}
+
 export async function deliverChannelMessage(
   env: Env,
   payload: Omit<Record<string, unknown>, "recipientUserIds">,
@@ -1213,6 +1237,22 @@ export async function deliverChannelMessage(
     else delete next.metadata;
     return next;
   })();
+  // When a human posts or edits prose in a Channel with live Agents, attach any open question
+  // cards each asking Instance has waiting on that human so answered cards close semantically.
+  const payloadFrom = payload.from && typeof payload.from === "object" && !Array.isArray(payload.from)
+    ? payload.from as Record<string, unknown>
+    : undefined;
+  const humanSenderId = payloadFrom?.kind === "user"
+    ? (typeof payloadFrom.userId === "string" && payloadFrom.userId.trim()
+      ? payloadFrom.userId.trim()
+      : typeof payloadFrom.id === "string" ? payloadFrom.id.trim() : "")
+    : "";
+  const channelIdStr = typeof payload.channelId === "string" ? payload.channelId.trim() : "";
+  const openQuestionsByInstance =
+    (audience.instanceOwners?.length ?? 0) > 0 && humanSenderId && channelIdStr && !payload.recalledAt && !payload.deletedAt
+      ? await openQuestionCardsAskedOfUser(env, { channelId: channelIdStr, holderUserId: humanSenderId })
+      : undefined;
+  const hasOpenQuestions = Boolean(openQuestionsByInstance && Object.keys(openQuestionsByInstance).length > 0);
   const sink = {
     interrupted: new Map<string, Omit<CommandResultInterrupt, "at">>(),
     woken: new Set<string>(),
@@ -1233,6 +1273,7 @@ export async function deliverChannelMessage(
       const notification = share.human ? notifications.get(share.owner) : undefined;
       return runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
         ...deliveredPayload,
+        ...(hasOpenQuestions && share.instances ? { openQuestionsByInstance } : {}),
         ...(allowFallbackWake ? { reportLiveDeliveryInventory: true } : {}),
         recipientUserIds: share.human ? [share.owner] : [],
         ...(notification ? { recipientNotifications: [notification] } : {}),

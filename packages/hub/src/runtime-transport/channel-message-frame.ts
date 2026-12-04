@@ -99,6 +99,7 @@ export function shouldResolveDefaultWorkTarget(input: {
   if (input.messageId.startsWith("thread-root:")) return false;
   const metadata = input.metadata;
   if (isAgentContextMessage(metadata)) return false;
+  if (metadata?.xmatrixConnectorResultVisibility !== undefined) return false;
   if (metadata?.xmatrixProvenance === "scheduled_automation") return false;
   if (crossChannelReplyRelay(metadata)) return false;
   if (connectorMessageWakeTarget({ from: { kind: input.senderKind }, metadata })) return false;
@@ -140,6 +141,14 @@ function isStructuralContextMessage(message: ChannelMessage): boolean {
   // author already received their reply flow in the parent channel, and a
   // catch-up replay of it must never re-assign the root as work.
   if (typeof message.messageId === "string" && message.messageId.startsWith("thread-root:")) {
+    return true;
+  }
+  if (
+    message.metadata &&
+    typeof message.metadata === "object" &&
+    !Array.isArray(message.metadata) &&
+    (message.metadata as Record<string, unknown>).xmatrixConnectorResultVisibility !== undefined
+  ) {
     return true;
   }
   return isAgentContextMessage(message.metadata);
