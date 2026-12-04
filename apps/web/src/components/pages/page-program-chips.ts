@@ -1,6 +1,7 @@
 import { nornRunBlock, type NornRequestOption, type PageProgramOpenCard, type PageProgramStatus } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import { userErrorMessage } from "@/lib/user-facing-error";
 import { pressOpens } from "./page-chip-press";
 import { drawProgramBranches, drawProgramFlow } from "./program-flow";
 import type { Node as DocNode } from "prosemirror-model";
@@ -115,7 +116,7 @@ function drawProgramOpenCards(
       } catch (err) {
         controls.querySelectorAll("button, input").forEach((el) => { (el as HTMLButtonElement | HTMLInputElement).disabled = false; });
         statusLine.className = "mt-1.5 text-[12px] font-semibold text-destructive";
-        statusLine.textContent = err instanceof Error ? err.message : "提交失败，请在对话中重试";
+        statusLine.textContent = userErrorMessage(err, "Couldn't send your answer") ?? "Couldn't send your answer";
       }
     };
 
