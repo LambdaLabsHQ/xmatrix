@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: dropped question cards and silent bare narration
+
+Two Channels stayed quiet after the living progress block (`edit:self`) landed. A question card that named where it sits was discarded as local text, and a long bare paragraph never became a block.
+
+- **Question placement (`runtime_say_marker.rs`)**: `⟦doc ask⟧`, `confirm`, `choose`, and `choose-many` accept one of `after:`, `under:`, or `append`. A `⟦doc⟧` header that cannot be parsed is reported instead of being dropped as local text.
+- **Bare narration (`runtime_live_output.rs`)**: narration of at least 40 non-whitespace characters is posted on a paragraph break, before a tool, before a marked block, and at turn end. Shorter asides stay local. `⟦status⟧` stays on the cursor. Page co-write turns are unchanged.
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: proactive older-history prefetch, scrollbar-drag pagination, and top cue for Channels
 
 Prevents old Channels from feeling truncated or hitting a hard wall when scrolling upward, and makes unloaded earlier history visibly clear in the UI:
