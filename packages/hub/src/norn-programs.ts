@@ -7,8 +7,9 @@ import { installProgramActionOutcome, type ProgramActionOutcome } from "./connec
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
 import { ensureAndWakeNornBranches } from "./norn-branches";
 import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAnswerBody, nornAsking, nornDelivery, nornEndBody, nornOutcomeText, nornPageEnd, nornPersonBody,
-  nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
+  nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornRequestResolution, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
   type NornRequestCard } from "./norn-host";
+import type { NornRequestResolution } from "@xmatrix/protocol";
 import { loadSpaceLibraryCatalog } from "./norn-page-programs";
 import { nornEventDeliveryAllowed, parseNornEventDeliveryPayload } from "./norn-events";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
@@ -59,6 +60,8 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   quiet?: boolean;
   /** A request of a person: the card the message carries, and the one it waits on. */
   card?: NornRequestCard;
+  /** A request of an Agent: symmetric live-doc card metadata attached alongside `nornAnswerFrom`. */
+  agentCard?: NornRequestCard;
   /** The people what is said waits on: it shows where what needs them shows, until they respond. */
   waitsOn?: string[];
   /** A request of an Agent: where in the body the holder's own part begins. A person reads only what comes before it. */
@@ -67,12 +70,12 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
     commandId: `norn-message:${input.messageId}`.slice(0, 200), messageId: input.messageId, channelId: input.channelId,
     body: input.body, principal: { kind: "user", id: input.authorityUserId }, xmatrixAuthor: true,
     ...(input.onlyInstanceId || input.quiet ? {} : { launch: true }),
-    ...(input.card ? { messageKind: NORN_REQUEST_MESSAGE_KIND, waitsOnUserIds: [input.card.holderUserId] }
+    ...(input.card && input.card.holderUserId ? { messageKind: NORN_REQUEST_MESSAGE_KIND, waitsOnUserIds: [input.card.holderUserId] }
       : input.waitsOn?.length ? { waitsOnUserIds: input.waitsOn } : {}),
     ...(input.replyTo || input.card || input.answerFrom ? { residual: { ...(input.replyTo ? { replyToMessageId: input.replyTo } : {}),
       ...(input.card ? { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, nornRequest: input.card } }
         // Not a system fact: that would make the request context to the Instance it is work for.
-        : input.answerFrom ? { appMetadata: { nornAnswerFrom: input.answerFrom } } : {}) } } : {}),
+        : input.answerFrom ? { appMetadata: { nornAnswerFrom: input.answerFrom, ...(input.agentCard ? { nornRequest: input.agentCard } : {}) } } : {}) } } : {}),
   });
   // Someone to be waited on can no longer read the conversation: what is said is said all the same, to whoever can.
   if (!response.ok && input.waitsOn?.length && !input.card) return say(env, postCommit, { ...input, waitsOn: [] });
@@ -291,9 +294,13 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
       continue;
     }
     const there = delivery.addressed ?? delivery.there;
+    const agentAsking = nornAsking({ ...delivery, askedWithCommand: delivery.programId.startsWith(NORN_ASK_PREFIX) });
+    const agentCard = nornRequestCard(asked, delivery.requestRef,
+      { kind: "agent", instanceId: there?.instanceId ?? null }, agentAsking);
     // A page's program has its conversation to itself, and its own message there is xMatrix's, which takes no reply.
     const deliveredSay = await say(env, postCommit, { channelId, messageId: delivery.deliveryMessageId, ...replyTo(delivery),
       authorityUserId: delivery.authorityUserId, ...(there ? { onlyInstanceId: there.instanceId } : {}),
+      agentCard,
       ...nornDelivery(delivery.request as LedgerRequest, delivery.requestRef,
         { ...(there ? { there: there.mention } : {}), kept: delivery.onPage, atWork: Boolean(delivery.addressed), handedOn: delivery.handedOn,
           withPerson: delivery.withPerson, delegation: delivery.delegation as Delegation | null }) });
@@ -305,9 +312,19 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
   if (undeliverable || moreEventDeliveries) await wakeAgentLaunchCoordinator(env, channelId, ["norn"]);
   // A person's request that ended says how under its card, and no longer waits on them.
   for (const closing of work.closings) {
-    if (closing.reply) await recordCommandResult(env, { channelId, messageId: closing.deliveryMessageId, key: "norn-request",
-      entry: { note: { text: nornOutcomeText(closing.holder, closing.reply as Reply, nornAsking({ authorMention: null, source: closing.source,
-        askedWithCommand: closing.programId.startsWith(NORN_ASK_PREFIX) }).otherwise) } } });
+    if (closing.reply) {
+      const otherwise = nornAsking({ authorMention: null, source: closing.source,
+        askedWithCommand: closing.programId.startsWith(NORN_ASK_PREFIX) }).otherwise;
+      const reply = closing.reply as Reply;
+      await recordCommandResult(env, { channelId, messageId: closing.deliveryMessageId, key: "norn-request",
+        entry: { note: {
+          text: nornOutcomeText(closing.holder, reply, otherwise),
+          nornResolution: nornRequestResolution({
+            holder: closing.holder, actorKind: "person", actorId: closing.holderUserId,
+            reply, otherwise, source: closing.source,
+          }),
+        } } });
+    }
     await markCardAnswered(env, channelId, closing.deliveryMessageId, closing.holderUserId);
     await programs.released({ requestId, channelId, programId: closing.programId, ledgerRequestId: closing.requestId });
   }
@@ -338,7 +355,24 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
     // A connected app's request started no Instance. One that ended unanswered leaves Pending approvals.
     if (release.holder?.startsWith("app:")) {
       if (release.requestRef) await withdrawNornAppRequests(env, { spaceId: programs.spaceId, prepareRefs: [release.requestRef] });
-    } else await letGo(env, channelId, release, "Its request has ended");
+    } else {
+      if (release.deliveryMessageId && release.reply) {
+        const reply = release.reply as Reply;
+        if (reply.tag !== "Answered") {
+          const otherwise = release.source ? nornAsking({ authorMention: null, source: release.source,
+            askedWithCommand: release.programId.startsWith(NORN_ASK_PREFIX) }).otherwise : null;
+          const holderLabel = release.mention ? `@${release.mention}` : (release.holder ?? "Agent");
+          await recordCommandResult(env, { channelId, messageId: release.deliveryMessageId, key: "norn-request",
+            entry: { note: {
+              text: nornOutcomeText(holderLabel, reply, otherwise),
+              nornResolution: nornRequestResolution({
+                holder: holderLabel, actorKind: "agent", reply, otherwise, source: release.source,
+              }),
+            } } }).catch(() => undefined);
+        }
+      }
+      await letGo(env, channelId, release, "Its request has ended");
+    }
     await programs.released({ requestId, channelId, programId: release.programId, ledgerRequestId: release.requestId });
   }
   for (const release of work.delegatedAway) {
@@ -424,6 +458,34 @@ export async function answerNornRequest(env: Env, input: { channelId: string; ru
       console.warn("Norn answer could not be posted to its conversation", { channelId: input.channelId, requestRef: input.requestRef,
         error: error instanceof Error ? error.message : String(error) });
     });
+    // Settle the Agent's live-document request card in place with structured AI attribution.
+    if (held.deliveryMessageId) {
+      const actorLabel = held.holder.startsWith("@") ? held.holder : `@${input.agent.agentName}`;
+      const replyForCard: Reply = input.outcome === "answered"
+        ? { tag: "Answered", value: { type: "string", value: input.text } }
+        : { tag: input.outcome === "refused" ? "Refused" : "Broke", reason: input.text };
+      const resolution: NornRequestResolution = result.returnedTo
+        ? { status: "given_back", actorKind: "agent", actorLabel, actorId: input.instanceId, text: input.text,
+            delegatedBy: result.returnedTo, answerMessageId: messageId }
+        : nornRequestResolution({
+            holder: actorLabel, actorKind: "agent", actorId: input.instanceId,
+            reply: replyForCard, answerMessageId: messageId, source: held.source,
+          });
+      await recordCommandResult(env, {
+        channelId: input.channelId,
+        messageId: held.deliveryMessageId,
+        key: "norn-request",
+        entry: { note: {
+          text: result.returnedTo
+            ? `Given back to ${result.returnedTo.slice(1)}: ${input.text}`
+            : nornOutcomeText(actorLabel, replyForCard),
+          nornResolution: resolution,
+        } },
+      }).catch((error: unknown) => {
+        console.warn("Norn agent card resolution could not be recorded", { channelId: input.channelId, requestRef: input.requestRef,
+          error: error instanceof Error ? error.message : String(error) });
+      });
+    }
     // What the answer opened, or the program's end, is the coordinator's to deliver.
     await syncStepBranches(env, programs.spaceId, held, result, [input.channelId]);
   }
@@ -448,15 +510,19 @@ export async function answerNornRequestAsPerson(env: Env, input: { channelId: st
   // A person who was delegated the request and declines gives it back: their card is closed here, since the
   // request now has a new holding, and the one who delegated it is delivered it again.
   if (result.returnedTo) await closeCard(env, { channelId: input.channelId, messageId: held.deliveryMessageId, userId: input.userId,
-    text: `Given back to ${result.returnedTo.slice(1)}: ${input.text}` });
+    text: `Given back to ${result.returnedTo.slice(1)}: ${input.text}`,
+    nornResolution: { status: "given_back", actorKind: "person", actorLabel: "You", actorId: input.userId,
+      delegatedBy: result.returnedTo, text: input.text } });
   // The card is closed and what the answer opened is delivered by the coordinator.
   if (!result.refusal) await syncStepBranches(env, programs.spaceId, held, result, [input.channelId]);
   return result;
 }
 
 /** A person's card that no longer waits on them, with a line saying why. */
-async function closeCard(env: Env, card: { channelId: string; messageId: string; userId: string; text: string }): Promise<void> {
-  await recordCommandResult(env, { channelId: card.channelId, messageId: card.messageId, key: "norn-request", entry: { note: { text: card.text } } });
+async function closeCard(env: Env, card: { channelId: string; messageId: string; userId: string; text: string;
+  nornResolution?: NornRequestResolution }): Promise<void> {
+  await recordCommandResult(env, { channelId: card.channelId, messageId: card.messageId, key: "norn-request",
+    entry: { note: { text: card.text, ...(card.nornResolution ? { nornResolution: card.nornResolution } : {}) } } });
   await markCardAnswered(env, card.channelId, card.messageId, card.userId);
 }
 
@@ -504,7 +570,10 @@ export async function delegateNornRequest(env: Env, input: { channelId: string; 
   // The delegator's card no longer waits on them: it says to whom the request went. The delegate is delivered
   // the request as a new holding by the coordinator.
   if (input.delegator.kind === "person" && "cardMessageId" in held) await closeCard(env, { channelId: input.channelId,
-    messageId: held.cardMessageId, userId: input.delegator.userId, text: `${NORN_DELEGATED_NOTE}${to.slice(1)}${input.reason ? `: ${input.reason}` : ""}` });
+    messageId: held.cardMessageId, userId: input.delegator.userId,
+    text: `${NORN_DELEGATED_NOTE}${to.slice(1)}${input.reason ? `: ${input.reason}` : ""}`,
+    nornResolution: { status: "delegated", actorKind: "person", actorLabel: "Delegated", actorId: input.delegator.userId,
+      delegatedTo: to, ...(input.reason ? { text: input.reason } : {}) } });
   await syncStepBranches(env, programs.spaceId, held, result, [input.channelId]);
   return result;
 }

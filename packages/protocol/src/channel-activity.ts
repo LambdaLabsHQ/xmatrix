@@ -1,4 +1,5 @@
 import { activityIsAgentContext, activityWorkDiffAdmits } from "@xmatrix/core-mbt";
+import { parseNornRequestResolution, type NornRequestResolution } from "./norn-request-card.js";
 import { rfc3339TimestampEpochNanoseconds } from "./timestamp.js";
 
 /**
@@ -377,6 +378,8 @@ export interface CommandResultNote {
   /** The stable reason code of a refusal, so a client words it in the reader's language
    * and keeps the code in Details instead of reading it out of `text`. */
   code?: string;
+  /** Structured Norn request resolution (selected options + Human/AI attribution). */
+  nornResolution?: NornRequestResolution;
 }
 
 /** One live Instance whose running turn this message's `@` interrupted. */
@@ -456,10 +459,12 @@ export function mergeCommandResult(result: CommandResult | undefined, annotation
     const stopOutcome: CommandResultNote["stopOutcome"] =
       note.stopOutcome === "stopped" || note.stopOutcome === "not_stopped" ? note.stopOutcome : undefined;
     const outcomes = parseCommandResultTurnInterruptOutcomes(note.outcomes);
+    const nornResolution = parseNornRequestResolution(note.nornResolution);
     next.notes = [{ id: annotationId, text: note.text, at: note.at, ...(stopOutcome ? { stopOutcome } : {}),
       ...(outcomes ? { outcomes } : {}),
       ...(typeof note.runId === "string" && note.runId && note.runId.length <= 200 ? { runId: note.runId } : {}),
-      ...(typeof note.code === "string" && /^[a-z][a-z0-9_]{0,79}$/u.test(note.code) ? { code: note.code } : {}) }];
+      ...(typeof note.code === "string" && /^[a-z][a-z0-9_]{0,79}$/u.test(note.code) ? { code: note.code } : {}),
+      ...(nornResolution ? { nornResolution } : {}) }];
   }
   if (Array.isArray(value.interrupts)) {
     const interrupts: CommandResultInterrupt[] = [];
