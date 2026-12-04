@@ -2,9 +2,9 @@
 
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
-import { WEB_PROXY_ROUTES, onboardingLocale, type OnboardingLocale } from "@xmatrix/protocol";
+import { HUB_ROUTES, WEB_PROXY_ROUTES, onboardingLocale, type OnboardingLocale } from "@xmatrix/protocol";
 import { ONBOARDING_COPY, type OnboardingCopy } from "./onboarding-copy";
 
 /* The language of the path a new person walks in their first ten minutes
@@ -31,8 +31,11 @@ export function useOnboardingLocale(spaceId: string | null | undefined, token: s
   const browser = useBrowserOnboardingLocale();
   const saved = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: userId ?? "anonymous" }, "locale-preference", [spaceId]),
-    queryFn: ({ signal }) => xmatrixApiRequest<{ displayLocale: string | null }>({
-      url: WEB_PROXY_ROUTES.space_locale_preference(spaceId!), token: token!, signal,
+    queryFn: ({ signal }) => xmatrixHubRead<{ displayLocale: string | null }>({
+      hubPath: HUB_ROUTES.space_locale_preference(spaceId!),
+      webUrl: WEB_PROXY_ROUTES.space_locale_preference(spaceId!),
+      token: token!,
+      signal,
     }),
     enabled: Boolean(spaceId && token && userId), staleTime: 5 * 60_000, retry: false,
   });

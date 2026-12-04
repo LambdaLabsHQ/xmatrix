@@ -66,8 +66,12 @@ export const pageApi = {
       method: "PUT", body: input }),
   /** The open requests the reader holds in the Space, each with the conversation that carries its card. */
   waitingRequests: (spaceId: string, token: string, signal?: AbortSignal) =>
-    xmatrixApiRequest<{ requests: WaitingRequest[] }>({ url: WEB_PROXY_ROUTES.space_norn_requests(spaceId), token, signal })
-      .then((result) => result.requests),
+    xmatrixHubRead<{ requests: WaitingRequest[] }>({
+      hubPath: HUB_ROUTES.space_norn_requests(spaceId),
+      webUrl: WEB_PROXY_ROUTES.space_norn_requests(spaceId),
+      token,
+      signal,
+    }).then((result) => result.requests),
   read: (spaceId: string, pageId: string, token: string, revision?: number, signal?: AbortSignal) =>
     xmatrixHubRead<{ page: PageDocument }>({
       hubPath: `${hubPage(spaceId, pageId)}${revision ? `?revision=${revision}` : ""}`,
