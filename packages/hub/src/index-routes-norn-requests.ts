@@ -86,13 +86,36 @@ export function registerNornRequestRoutes(app: Hono<{ Bindings: Env }>): void {
     const bytes = await readBoundedRequestBody(c.req.raw, 64 * 1024);
     let body: Record<string, unknown> | null = null;
     try { body = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null; } catch { /* refused below */ }
-    const verb = (["ask", "confirm", "choose"] as const).find(value => value === body?.verb);
+    const rawVerb = typeof body?.verb === "string" ? body.verb.trim() : "";
+    const isChooseMany = rawVerb === "choose-many" || rawVerb === "choose_many";
+    const verb = isChooseMany ? "choose" as const : (["ask", "confirm", "choose"] as const).find(value => value === rawVerb);
     const text = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
     const who = text(body?.who), question = text(body?.question);
     if (!verb || !who || !question) return c.json({ error: "Name whom to ask and what" }, 400, NO_STORE);
-    const by = text(body?.by), otherwise = text(body?.otherwise);
+    const by = text(body?.by), otherwise = text(body?.otherwise), header = text(body?.header);
+    const multiple = isChooseMany || body?.multiple === true ? true : undefined;
+    const allowOther = typeof body?.allowOther === "boolean" ? body.allowOther : undefined;
+    const rawRichOptions = Array.isArray(body?.richOptions)
+      ? body.richOptions.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && !Array.isArray(item))
+          .flatMap(item => {
+            const label = text(item.label) ?? text(item.value);
+            const value = text(item.value) ?? label;
+            if (!label || !value) return [];
+            const description = text(item.description);
+            const preview = text(item.preview);
+            return [{ value, label, ...(description ? { description } : {}), ...(preview ? { preview } : {}),
+              ...(item.recommended === true ? { recommended: true } : {}),
+              ...(item.takesWords === true ? { takesWords: true } : {}) }];
+          })
+      : undefined;
+    const suggestions = Array.isArray(body?.suggestions)
+      ? body.suggestions.map(text).filter((item): item is string => Boolean(item))
+      : undefined;
     const asked = await askNornQuestion(c.env, { channelId: run.channelId, instanceId: run.instanceId, ownerUserId: run.ownerUserId,
       agentName: run.agentName }, { verb, who, question, ...(by ? { by } : {}), ...(otherwise ? { otherwise } : {}),
+      ...(header ? { header } : {}), ...(multiple ? { multiple } : {}), ...(allowOther !== undefined ? { allowOther } : {}),
+      ...(rawRichOptions?.length ? { richOptions: rawRichOptions } : {}),
+      ...(suggestions?.length ? { suggestions } : {}),
       ...(Array.isArray(body?.options) ? { options: body.options.filter((option): option is string => typeof option === "string") } : {}) });
     return c.json(asked, asked.refusal ? 400 : 200, NO_STORE);
   }));

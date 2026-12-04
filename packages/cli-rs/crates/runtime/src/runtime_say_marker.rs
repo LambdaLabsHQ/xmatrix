@@ -466,18 +466,10 @@ fn try_control_attrs(trimmed: &str) -> Option<Option<MarkedControl>> {
         return Some(None);
     };
     let control = match first {
-        "ask" => MarkedControl::Question(question_attrs(
-            QuestionVerb::Ask,
-            rest.split_ascii_whitespace(),
-        )?),
-        "confirm" => MarkedControl::Question(question_attrs(
-            QuestionVerb::Confirm,
-            rest.split_ascii_whitespace(),
-        )?),
-        "choose" => MarkedControl::Question(question_attrs(
-            QuestionVerb::Choose,
-            rest.split_ascii_whitespace(),
-        )?),
+        "ask" => MarkedControl::Question(question_attrs(QuestionVerb::Ask, false, rest)?),
+        "confirm" => MarkedControl::Question(question_attrs(QuestionVerb::Confirm, false, rest)?),
+        "choose" => MarkedControl::Question(question_attrs(QuestionVerb::Choose, false, rest)?),
+        "choose-many" => MarkedControl::Question(question_attrs(QuestionVerb::Choose, true, rest)?),
         "request" => parse_request_control(rest)?,
         "card" => parse_card_control(rest)?,
         "channel" => parse_channel_control(rest)?,
@@ -851,11 +843,12 @@ fn parse_goal_control(rest: &str) -> Option<MarkedControl> {
     }
 }
 
-fn question_attrs<'a>(
+fn question_attrs(
     verb: QuestionVerb,
-    mut words: impl Iterator<Item = &'a str>,
+    default_multiple: bool,
+    rest: &str,
 ) -> Option<MarkedQuestion> {
-    let who = words.next()?;
+    let (who, mut remaining) = next_word(rest)?;
     if !who.starts_with('@') || who.len() == 1 {
         return None;
     }
@@ -863,21 +856,80 @@ fn question_attrs<'a>(
         verb,
         who: who.to_string(),
         options: Vec::new(),
+        header: None,
+        multiple: default_multiple,
+        allow_other: false,
+        suggestions: Vec::new(),
         by: None,
         otherwise: None,
     };
-    for word in words {
-        let (name, value) = word.split_once(':')?;
-        if value.is_empty() {
-            return None;
+    loop {
+        remaining = remaining.trim_start_matches([' ', '\t']);
+        if remaining.is_empty() {
+            break;
         }
-        match name {
-            "option" if verb == QuestionVerb::Choose => attrs.options.push(value.to_string()),
-            "by" if attrs.by.is_none() => attrs.by = Some(value.to_string()),
-            "otherwise" if verb != QuestionVerb::Ask && attrs.otherwise.is_none() => {
-                attrs.otherwise = Some(value.to_string());
+        if let Some(after) = remaining.strip_prefix("option:") {
+            if verb != QuestionVerb::Choose {
+                return None;
             }
-            _ => return None,
+            let (value, next) = parse_attach_value(after)?;
+            if value.is_empty() {
+                return None;
+            }
+            attrs.options.push(value);
+            remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("header:") {
+            if attrs.header.is_some() {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if value.is_empty() {
+                return None;
+            }
+            attrs.header = Some(value);
+            remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("suggest:") {
+            if verb != QuestionVerb::Ask {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if value.is_empty() {
+                return None;
+            }
+            attrs.suggestions.push(value);
+            remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("by:") {
+            if attrs.by.is_some() {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if value.is_empty() {
+                return None;
+            }
+            attrs.by = Some(value);
+            remaining = next;
+        } else if let Some(after) = remaining.strip_prefix("otherwise:") {
+            if verb == QuestionVerb::Ask || attrs.otherwise.is_some() {
+                return None;
+            }
+            let (value, next) = parse_attach_value(after)?;
+            if value.is_empty() {
+                return None;
+            }
+            attrs.otherwise = Some(value);
+            remaining = next;
+        } else {
+            let (word, next) = next_word(remaining)?;
+            match word {
+                "multiple" if verb == QuestionVerb::Choose && !attrs.multiple => {
+                    attrs.multiple = true;
+                }
+                "other" | "allow-other" if verb == QuestionVerb::Choose && !attrs.allow_other => {
+                    attrs.allow_other = true;
+                }
+                _ => return None,
+            }
+            remaining = next;
         }
     }
     Some(attrs)
@@ -1092,6 +1144,10 @@ mod tests {
                         verb: QuestionVerb::Ask,
                         who: "@Daniel".into(),
                         options: Vec::new(),
+                        header: None,
+                        multiple: false,
+                        allow_other: false,
+                        suggestions: Vec::new(),
                         by: Some("4h".into()),
                         otherwise: None,
                     }))),
@@ -1109,6 +1165,10 @@ mod tests {
                         verb: QuestionVerb::Confirm,
                         who: "@Daniel".into(),
                         options: Vec::new(),
+                        header: None,
+                        multiple: false,
+                        allow_other: false,
+                        suggestions: Vec::new(),
                         by: Some("2026-11-20T09:00Z".into()),
                         otherwise: Some("No".into()),
                     }))),
@@ -1126,12 +1186,37 @@ mod tests {
                         verb: QuestionVerb::Choose,
                         who: "@Daniel".into(),
                         options: vec!["Approve".into(), "Decline".into()],
+                        header: None,
+                        multiple: false,
+                        allow_other: false,
+                        suggestions: Vec::new(),
                         by: Some("2h".into()),
                         otherwise: Some("Decline".into()),
                     }))),
                     ..SayAttrs::default()
                 }),
                 reply("Ship?"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say choose-many @Daniel header:\"范围\" option:\"方案 A :: 保留对比\" option:\"方案 B :: 折叠\" other⟧选哪几个？⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
+                        verb: QuestionVerb::Choose,
+                        who: "@Daniel".into(),
+                        options: vec!["方案 A :: 保留对比".into(), "方案 B :: 折叠".into()],
+                        header: Some("范围".into()),
+                        multiple: true,
+                        allow_other: true,
+                        suggestions: Vec::new(),
+                        by: None,
+                        otherwise: None,
+                    }))),
+                    ..SayAttrs::default()
+                }),
+                reply("选哪几个？"),
                 ReplyClosed,
             ],
         );
