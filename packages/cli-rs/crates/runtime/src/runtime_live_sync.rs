@@ -188,7 +188,7 @@ impl LiveSyncWatchdog {
         if bare_narration_due {
             self.record_nudge(now);
             return Some(
-                "[xMatrix live-sync] Your previous assistant text was outside `⟦say …⟧ … ⟦/say⟧`, so people in the Channel could not see it. Wrap concrete progress updates in `⟦say⟧ … ⟦/say⟧` now (plain text stays local; plain `⟦say⟧` updates your live progress block in place), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] Your previous assistant text was outside `⟦doc …⟧` / `⟦status⟧`, so people in the Channel could not see it. Use `⟦status⟧one-line progress⟦/status⟧` for cursor-only status (never appends a log block) or `⟦doc edit:#seq⟧` / `⟦doc patch:#seq⟧` for document updates, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
                     .to_string(),
             );
         }
@@ -201,7 +201,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with no `⟦say⟧` milestone in the Channel yet. Share a concise finding, conclusion, or blocker inside `⟦say⟧ … ⟦/say⟧` (skip play-by-play tool logs; the cursor already shows live tool steps), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] You have been working for ~{elapsed}s ({tools} tool steps) with no `⟦status⟧` or `⟦doc …⟧` update yet. Refresh your cursor with `⟦status⟧concise status⟦/status⟧` (zero document blocks) or reconcile an existing block in place with `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧`, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         if self.channel_say_count > 0
@@ -213,7 +213,7 @@ impl LiveSyncWatchdog {
             let tools = self.tools_since_say;
             self.record_nudge(now);
             return Some(format!(
-                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last `⟦say⟧` milestone in the Channel. Sync any new finding, route change, or blocker inside `⟦say⟧ … ⟦/say⟧` (or rewrite your existing block with `⟦say edit:<messageId>⟧`), then continue. (If your final reply is already sent, ignore this reminder and stop.)"
+                "[xMatrix live-sync] It has been ~{elapsed}s ({tools} tool steps) since your last update. Refresh your cursor with `⟦status⟧concise status⟦/status⟧` or update an existing block in place with `⟦doc patch:#seq⟧` / `⟦doc edit:#seq⟧`, then continue. (If your final reply is already sent, ignore this reminder and stop.)"
             ));
         }
         None
@@ -256,7 +256,7 @@ mod tests {
             .expect("initial silence nudge");
         assert!(nudge.contains("[xMatrix live-sync]"));
         assert!(nudge.contains("6 tool steps"));
-        assert!(nudge.contains("⟦say⟧"));
+        assert!(nudge.contains("⟦status⟧"));
     }
 
     #[test]
@@ -275,7 +275,7 @@ mod tests {
         let nudge = watchdog
             .take_nudge(t0 + Duration::from_secs(6), false, true)
             .expect("bare narration nudge");
-        assert!(nudge.contains("outside `⟦say …⟧ … ⟦/say⟧`"));
+        assert!(nudge.contains("outside `⟦doc …⟧` / `⟦status⟧`"));
     }
 
     #[test]

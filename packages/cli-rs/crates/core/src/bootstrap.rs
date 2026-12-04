@@ -450,10 +450,10 @@ mod tests {
         let taught = channel_contract(&prompts, "channel-1", true);
         assert!(taught.contains("invisible to people in the Channel"));
         assert!(taught.contains("live-evaluated document"));
-        assert!(taught.contains("live cursor already shows"));
-        assert!(taught.contains("Reconcile in place"));
+        assert!(taught.contains("cursor already shows"));
+        assert!(taught.contains("Prefer editing or patching"));
         let turn_taught = channel_turn(&prompts, "channel-1", true);
-        assert!(turn_taught.contains("invisible in the Channel"));
+        assert!(turn_taught.contains("stays local"));
         assert!(turn_taught.contains("reconcile in place"));
         assert!(
             turn_taught.len() < 400,
@@ -462,25 +462,32 @@ mod tests {
         );
         assert!(taught.starts_with("xMatrix channel contract:\n"));
         for kept in [
-            "⟦say⟧",
-            "⟦/say⟧",
-            "reply:<messageId>",
-            "⟦say final⟧",
+            "⟦doc <target> …⟧",
+            "⟦/doc⟧",
+            "⟦status⟧",
+            "⟦/status⟧",
+            "reply:<id>",
+            "patch:<#seq|id>",
+            "edit:<#seq|id>",
+            "under:<#seq|id>",
+            "after:<#seq|id>",
+            "append",
+            "final",
             "launch",
             "wait",
             "channel:<channelId>",
             "attach:<path>",
-            "⟦say edit:<messageId>",
-            "⟦say delete:<messageId>",
-            "⟦say react:<messageId>",
-            "⟦say request reply:<ref>⟧",
-            "⟦say card secret-add:<alias>",
-            "⟦say channel subscribe url:<URL>",
-            "⟦say page link:<pageId>",
-            "⟦say goal set⟧",
-            "⟦say ask @person⟧",
-            "⟦say confirm @person⟧",
-            "⟦say choose @person option:Approve option:Decline⟧",
+            "⟦doc delete:<#seq|id>",
+            "⟦doc move:<#seq|id>",
+            "⟦doc react:<#seq|id>",
+            "⟦doc request reply:<ref>⟧",
+            "⟦doc card secret-add:<alias>",
+            "⟦doc channel subscribe url:<URL>",
+            "⟦doc page link:<pageId>",
+            "⟦doc goal set⟧",
+            "⟦doc ask @person⟧",
+            "⟦doc confirm @person⟧",
+            "⟦doc choose @person option:Approve option:Decline⟧",
             "xmatrix channel subscribe channel-1",
             "skip context-only messages and others' progress",
         ] {
@@ -503,7 +510,7 @@ mod tests {
             );
         }
         let reminder = channel_turn(&prompts, "channel-1", true);
-        assert!(reminder.contains("⟦say⟧") && reminder.contains("⟦say final⟧"));
+        assert!(reminder.contains("⟦doc <target>⟧") && reminder.contains("⟦status⟧"));
         assert!(!reminder.contains("xmatrix send"));
         assert!(reminder.len() < 400);
 
