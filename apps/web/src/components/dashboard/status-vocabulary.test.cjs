@@ -24,17 +24,22 @@ const SWEPT = /\b(?:bg|text|border|ring|from|to|via|divide|outline|decoration|sh
    are load-bearing rather than dead. */
 const EXEMPT = new Set(["identity-avatar.tsx"]);
 
-test("no swept colour utility is used to mean a status", () => {
+function findTsLineOffenders(predicate, exempt = new Set()) {
   const offenders = [];
   for (const file of tree.files(/\.tsx?$/)) {
-    if (EXEMPT.has(tree.basename(file))) continue;
+    if (exempt.has(tree.basename(file))) continue;
     const lines = strippedOfComments(tree.read(file)).split("\n");
     lines.forEach((line, index) => {
-      if (SWEPT.test(line)) {
+      if (predicate(line)) {
         offenders.push(`${tree.relative(file)}:${index + 1}: ${line.trim().slice(0, 120)}`);
       }
     });
   }
+  return offenders;
+}
+
+test("no swept colour utility is used to mean a status", () => {
+  const offenders = findTsLineOffenders((line) => SWEPT.test(line), EXEMPT);
   assert.deepEqual(
     offenders,
     [],
@@ -85,5 +90,36 @@ test("there is no native select", () => {
     offenders,
     [],
     "use GlassSelect from @/components/ui/glass-select:\n" + offenders.join("\n")
+  );
+});
+
+test("rounded paper surfaces never draw a curved left highlight rail", () => {
+  /* Product owner ruling (2026-12-04): combining border-radius with a colored
+     left inset rail (`inset 3px 0 0` / `border-l-4` on a rounded card) bends
+     the stripe into a curved left arc ("左侧高亮的弧形" AI slop). Rounded cards
+     and notices are pure flat paper slips; only explicitly square-cornered
+     surfaces (`rounded-none`) such as ProblemCard may carry a sharp vertical
+     left rule. */
+  const NON_ZERO_ROUNDED = /(?:^|[\s"'`!])rounded(?:-(?!none(?:!|(?=$|[\s"'`])))[a-z0-9[\].]+)?!?(?=$|[\s"'`])/u;
+  const LEFT_INSET_RAIL_CLASS = /shadow-\[inset_(?:[1-9]\d*(?:\.\d+)?px|var\([^)]*rail[^)]*\))_0_0|\bborder-[ls]-(?:[348]|\[[2-9]\d*px\])/;
+  const offenders = findTsLineOffenders((line) => NON_ZERO_ROUNDED.test(line) && LEFT_INSET_RAIL_CLASS.test(line));
+  const CSS_NON_ZERO_RADIUS = /border-radius\s*:\s*(?!0(?:\D|$))[^;]+/i;
+  const CSS_LEFT_INSET_RAIL = /box-shadow\s*:\s*[^;]*inset\s+(?:[1-9]\d*(?:\.\d+)?px|var\([^)]*rail[^)]*\))\s+0\s+0/i;
+  for (const file of tree.files(/\.css$/)) {
+    const source = strippedOfComments(tree.read(file));
+    const blocks = source.matchAll(/([^{}]+)\{([^{}]+)\}/gu);
+    for (const match of blocks) {
+      const selector = match[1].trim().replace(/\s+/gu, " ");
+      const body = match[2];
+      if (CSS_NON_ZERO_RADIUS.test(body) && CSS_LEFT_INSET_RAIL.test(body)) {
+        offenders.push(`${tree.relative(file)}: ${selector.slice(0, 120)}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    "rounded cards/notices must be pure flat paper slips without a curved left highlight rail:\n" +
+      offenders.join("\n")
   );
 });

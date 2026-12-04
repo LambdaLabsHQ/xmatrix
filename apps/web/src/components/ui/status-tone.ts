@@ -30,10 +30,10 @@ const CHIP_TONE_CLASS: Record<StatusTone, string> = {
 };
 
 const NOTICE_TONE_CLASS: Record<StatusTone, string> = {
-  settled: "app-notice-settled [--app-notice-ink:var(--m-ink-settled,var(--muted-foreground))]",
-  attention: "app-notice-attention [--app-notice-ink:var(--m-ink-attention,var(--accent))]",
-  secondary: "app-notice-settled [--app-notice-ink:var(--m-ink-settled,var(--muted-foreground))]",
-  alert: "app-notice-alert [--app-notice-ink:var(--m-ink-alert,var(--destructive))] text-[var(--m-ink-alert,var(--destructive))]",
+  settled: "app-notice-settled bg-[var(--m-notice-bg,oklch(0_0_0/0.045))] text-foreground",
+  attention: "app-notice-attention bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_30%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-foreground",
+  secondary: "app-notice-settled bg-[var(--m-notice-bg,oklch(0_0_0/0.045))] text-muted-foreground",
+  alert: "app-notice-alert bg-[color-mix(in_oklch,var(--m-ink-alert,var(--destructive))_9%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-[var(--m-ink-alert,var(--destructive))]",
 };
 
 /** A chip-scale status label: the shared tag (shape and material) plus one of the four inks. */
@@ -51,10 +51,10 @@ export function statusInkClass(tone: StatusTone = "settled", className?: string)
   );
 }
 
-/** A block-scale notice: flat neutral surface, tone carried by an inset rail. */
+/** A block-scale notice: flat tinted paper slip with no border, shadow, or left rail. */
 export function noticeClass(tone: StatusTone = "attention", className?: string): string {
   return cn(
-    "app-notice rounded-md bg-[var(--m-notice-bg,oklch(0_0_0/0.05))] shadow-[inset_var(--m-notice-rail,3px)_0_0_var(--app-notice-ink,transparent)] px-3 py-2 text-sm",
+    "app-notice rounded-[10px] px-3 py-2 text-sm",
     NOTICE_TONE_CLASS[tone],
     className
   );
