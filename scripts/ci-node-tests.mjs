@@ -8,6 +8,7 @@ const pureContractFiles = Object.freeze([
   "scripts/android-release-assets.test.mjs",
   "scripts/beta-ui-walkthrough.test.mjs",
   "scripts/check-css-duplicate-rules.test.mjs",
+  "scripts/check-declarative-control-invariants.test.mjs",
   "scripts/check-lifecycle-ratchet.test.mjs",
   "scripts/check-problem-surface.test.mjs",
   "scripts/check-unused-imports.test.mjs",
