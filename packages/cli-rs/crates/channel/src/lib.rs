@@ -2461,7 +2461,7 @@ pub(crate) async fn fetch_channel_chat_history(
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
     #[derive(Deserialize)]
     struct HistoryResponse {
-        messages: Vec<protocol::ChannelMessage>,
+        messages: Vec<serde_json::Value>,
     }
 
     let mut route = format!(
@@ -2475,7 +2475,9 @@ pub(crate) async fn fetch_channel_chat_history(
     }
     let response: HistoryResponse =
         http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-    Ok(response.messages)
+    let (rows, _, _) =
+        wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&response.messages);
+    Ok(rows)
 }
 
 async fn cmd_channel_chat(
