@@ -747,6 +747,29 @@ export async function recordRegistrationQuotaProbeResult(tx: DatabaseTransaction
 }
 
 /**
+ * Pools of these harnesses on one machine, locked in the same order as
+ * `lockRegistrationQuotaPools`, as the front of one statement. The scalar
+ * reference to `locked` is what makes the advisory locks run; an unused CTE
+ * would not. The three mutations below name disjoint rows, so they can share
+ * the statement: a second pass per pool was most of `machine-control.complete`
+ * once a grant had a pool.
+ */
+function lockedHarnessQuotaPoolsSql(mutation: string): string {
+  return `WITH pools AS MATERIALIZED (
+    SELECT DISTINCT ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id
+    FROM control.agent_registration_environments e
+    WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=ANY($3::text[])
+  ), ordered AS MATERIALIZED (
+    SELECT quota_pool_id FROM pools ORDER BY quota_pool_id
+  ), locked AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock(hashtextextended(
+      'registration_quota_pool:' || length($1::text)::text || ':' || $1::text || ':' || quota_pool_id, 0))
+    FROM ordered
+  ), ${mutation}
+  SELECT count(*)::int AS cleared FROM changed`;
+}
+
+/**
  * A harness read only under its owner's grant on a machine (Cursor) has none
  * there now: never given, revoked, or voided because its sign-in changed. The
  * last reading taken under that grant goes with it, so its quota shows as
@@ -755,50 +778,45 @@ export async function recordRegistrationQuotaProbeResult(tx: DatabaseTransaction
  * (`source='daemon'`) keeps its row, since both come from the harness's own
  * error, not from reading its sign-in; any windows read beside such a hold go.
  * Answers how many pools it changed, so their readers can be told.
+ * One statement however many pools: find, lock, and the three disjoint writes.
  */
-async function forEachLockedHarnessQuotaPool(tx: DatabaseTransaction, input: {
-  ownerUserId: string; machineId: string; harnesses: readonly string[];
-}, apply: (quotaPoolId: string) => Promise<number>): Promise<number> {
-  if (!input.harnesses.length) return 0;
-  const pools = await tx.query<QueryResultRow>({ name: "registration_quota_ungranted_pools_v1", text: `SELECT DISTINCT
-      ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id FROM control.agent_registration_environments e
-    WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=ANY($3::text[])`,
-  values: [input.ownerUserId, input.machineId, [...input.harnesses]], maxRows: 64 });
-  const keys = pools.map(row => ({ ownerUserId: input.ownerUserId, quotaPoolId: String(row.quota_pool_id) }));
-  await lockRegistrationQuotaPools(tx, keys);
-  let cleared = 0;
-  for (const { quotaPoolId } of keys) cleared += await apply(quotaPoolId);
-  return cleared;
-}
-
 export async function clearUngrantedRegistrationQuota(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string; harnesses: readonly string[];
 }): Promise<number> {
-  return forEachLockedHarnessQuotaPool(tx, input, async (quotaPoolId) => {
-    const removed = await tx.query<QueryResultRow>({ name: "registration_quota_ungranted_delete_v1", text: `DELETE
-      FROM control.registration_quota_observations WHERE owner_user_id=$1 AND quota_pool_id=$2 AND source='provider'
-        AND NOT COALESCE(account_json ? 'billingRefusalScopes',FALSE) RETURNING 1 AS removed`,
-    values: [input.ownerUserId, quotaPoolId], maxRows: 1 });
-    const kept = await tx.query<QueryResultRow>({ name: "registration_quota_ungranted_keep_holds_v1", text: `UPDATE
-        control.registration_quota_observations SET remaining=100,
-          observed_at=statement_timestamp()-interval '1 millisecond',expires_at=statement_timestamp(),
-          windows_json=NULL,scoped_windows_json=NULL,scoped_observed_at=NULL,scoped_expires_at=NULL,
-          account_json=jsonb_build_object('billingRefusalScopes',account_json->'billingRefusalScopes')
-      WHERE owner_user_id=$1 AND quota_pool_id=$2 AND source='provider'
-        AND (windows_json IS NOT NULL OR scoped_windows_json IS NOT NULL OR remaining<>100)
-      RETURNING 1 AS kept`,
-    values: [input.ownerUserId, quotaPoolId], maxRows: 1 });
-    // A hold from the harness's own refusal (`source='daemon'`) stays, but
-    // the windows later reads stored beside it were read under the grant.
-    const stripped = await tx.query<QueryResultRow>({ name: "registration_quota_ungranted_strip_hold_v1", text: `UPDATE
-        control.registration_quota_observations SET windows_json=NULL,scoped_windows_json=NULL,
-          scoped_observed_at=NULL,scoped_expires_at=NULL
-      WHERE owner_user_id=$1 AND quota_pool_id=$2 AND source='daemon'
-        AND (windows_json IS NOT NULL OR scoped_windows_json IS NOT NULL)
-      RETURNING 1 AS stripped`,
-    values: [input.ownerUserId, quotaPoolId], maxRows: 1 });
-    return removed.length + kept.length + stripped.length;
-  });
+  if (!input.harnesses.length) return 0;
+  const [row] = await tx.query<QueryResultRow>({ name: "registration_quota_ungranted_apply_v1",
+    text: lockedHarnessQuotaPoolsSql(`removed AS (
+    DELETE FROM control.registration_quota_observations o
+    USING ordered
+    WHERE o.owner_user_id=$1 AND o.quota_pool_id=ordered.quota_pool_id AND o.source='provider'
+      AND NOT COALESCE(o.account_json ? 'billingRefusalScopes', FALSE)
+      AND (SELECT count(*) FROM locked) >= 0
+    RETURNING o.quota_pool_id
+  ), kept AS (
+    UPDATE control.registration_quota_observations o SET remaining=100,
+      observed_at=statement_timestamp()-interval '1 millisecond',expires_at=statement_timestamp(),
+      windows_json=NULL,scoped_windows_json=NULL,scoped_observed_at=NULL,scoped_expires_at=NULL,
+      account_json=jsonb_build_object('billingRefusalScopes',o.account_json->'billingRefusalScopes')
+    FROM ordered
+    WHERE o.owner_user_id=$1 AND o.quota_pool_id=ordered.quota_pool_id AND o.source='provider'
+      AND COALESCE(o.account_json ? 'billingRefusalScopes', FALSE)
+      AND (o.windows_json IS NOT NULL OR o.scoped_windows_json IS NOT NULL OR o.remaining<>100)
+      AND (SELECT count(*) FROM locked) >= 0
+    RETURNING o.quota_pool_id
+  ), stripped AS (
+    UPDATE control.registration_quota_observations o SET windows_json=NULL,scoped_windows_json=NULL,
+      scoped_observed_at=NULL,scoped_expires_at=NULL
+    FROM ordered
+    WHERE o.owner_user_id=$1 AND o.quota_pool_id=ordered.quota_pool_id AND o.source='daemon'
+      AND (o.windows_json IS NOT NULL OR o.scoped_windows_json IS NOT NULL)
+      AND (SELECT count(*) FROM locked) >= 0
+    RETURNING o.quota_pool_id
+  ), changed AS (
+    SELECT quota_pool_id FROM removed
+    UNION ALL SELECT quota_pool_id FROM kept
+    UNION ALL SELECT quota_pool_id FROM stripped
+  )`), values: [input.ownerUserId, input.machineId, [...input.harnesses]], maxRows: 1 });
+  return Number(row?.cleared ?? 0);
 }
 
 /**
@@ -810,12 +828,16 @@ export async function clearUngrantedRegistrationQuota(tx: DatabaseTransaction, i
 export async function clearRegistrationQuotaForAccountChange(tx: DatabaseTransaction, input: {
   ownerUserId: string; machineId: string; harnesses: readonly string[];
 }): Promise<number> {
-  return forEachLockedHarnessQuotaPool(tx, input, async (quotaPoolId) => {
-    const removed = await tx.query<QueryResultRow>({ name: "registration_quota_account_change_delete_v1", text: `DELETE
-      FROM control.registration_quota_observations WHERE owner_user_id=$1 AND quota_pool_id=$2 RETURNING 1 AS removed`,
-    values: [input.ownerUserId, quotaPoolId], maxRows: 1 });
-    return removed.length;
-  });
+  if (!input.harnesses.length) return 0;
+  const [row] = await tx.query<QueryResultRow>({ name: "registration_quota_account_change_apply_v1",
+    text: lockedHarnessQuotaPoolsSql(`changed AS (
+    DELETE FROM control.registration_quota_observations o
+    USING ordered
+    WHERE o.owner_user_id=$1 AND o.quota_pool_id=ordered.quota_pool_id
+      AND (SELECT count(*) FROM locked) >= 0
+    RETURNING o.quota_pool_id
+  )`), values: [input.ownerUserId, input.machineId, [...input.harnesses]], maxRows: 1 });
+  return Number(row?.cleared ?? 0);
 }
 
 /** The harnesses of an inventory (or one re-probed item) whose owner has no

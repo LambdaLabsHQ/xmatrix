@@ -14,6 +14,15 @@ const daemon = {
   updated_at: new Date("2026-08-30T00:00:01.000Z"),
 };
 
+/** Completion reads the command through complete_open; renew still uses the lease lock. */
+function rowsForLockedDaemon(query, command) {
+  if (query.name.startsWith("machine_control_daemon_lock_")) return [daemon];
+  if (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") {
+    return [command];
+  }
+  return undefined;
+}
+
 test("enrollment migrates the exact pre-SHA daemon and keeps its epoch and recovery bindings", async () => {
   const ownerUserId = "user-1", machineId = `machine:${"b".repeat(64)}`, hostId = "Workstation";
   const { oldId, daemonId } = historicalDaemonIds(ownerUserId, machineId, hostId);
@@ -88,7 +97,7 @@ test("Quota completion identifies the refused check without recording an invalid
   } };
   const lease = { leaseOwner: "owner-1", leaseGeneration: 1, entityVersion: 2, daemonEpoch: 1 };
   const makeDatabase = status => database(query => query.name.startsWith("machine_control_daemon_lock_") ? [daemon]
-    : query.name === "machine_control_lease_lock_v4" ? [{ command_type: "quota_probe",
+    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") ? [{ command_type: "quota_probe",
       status, lease_owner: lease.leaseOwner, lease_generation: lease.leaseGeneration, version: lease.entityVersion,
       lease_live: true, payload_json: { type: "machine_quota_probe", requestId: "probe-1", probe },
       result_json: payload }] : []);
@@ -142,7 +151,7 @@ test("Quota completion records each reading in its registration's pool without a
   const relayLease = { leaseOwner: "owner-1", leaseGeneration: 1, entityVersion: 2, daemonEpoch: 1 };
   const run = success => {
     const db = database(query => query.name.startsWith("machine_control_daemon_lock_") ? [daemon]
-      : query.name === "machine_control_lease_lock_v4" ? [{ command_id: "probe-1", command_type: "quota_probe",
+      : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") ? [{ command_id: "probe-1", command_type: "quota_probe",
         status: "leased", lease_owner: "owner-1", lease_generation: 1, version: 2, lease_live: true,
         payload_json: { type: "machine_quota_probe", requestId: "probe-1", probe } }]
       : query.name === "machine_control_complete_v1" ? [{ command_id: "probe-1" }]
@@ -352,13 +361,10 @@ test("Machine claim leases queued PostgreSQL commands with exact epoch evidence"
 test("Machine renew preserves exact lease entity version across repeated heartbeats", async () => {
   const leaseOwner = "machine-daemon:user-1:machine-1:host-1:epoch:1";
   const command = leasedSpawnRow(leaseOwner);
-  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
-    ? [daemon]
-    : query.name === "machine_control_lease_lock_v4"
-      ? [command]
-      : query.name === "machine_control_renew_v2"
-        ? [{ version: 2, lease_until: new Date("2099-08-30T00:02:00.000Z") }]
-        : []);
+  const db = database((query) => rowsForLockedDaemon(query, command)
+    ?? (query.name === "machine_control_renew_v2"
+      ? [{ version: 2, lease_until: new Date("2099-08-30T00:02:00.000Z") }]
+      : []));
   const repository = new PostgresMachineControlRepository(db);
   const input = (commandId) => (relayCommandRequest(leaseOwner, { commandId, action: "renew", controlId: "spawn-1" }));
 
@@ -380,7 +386,7 @@ function harnessRenewFixture(lateMs, renewLeaseUntil) {
   const observed = new Date("2026-11-08T13:29:35.686Z");
   const db = database((query) => {
     if (query.name.startsWith("machine_control_daemon_lock_")) return [daemon];
-    if (query.name === "machine_control_lease_lock_v4") return [leasedSpawnRow(leaseOwner, {
+    if ((query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1")) return [leasedSpawnRow(leaseOwner, {
       command_id: "harness-1", command_type: "harness_action", lease_live: false,
       lease_until: new Date(observed.getTime() - lateMs), lease_observed_at: observed,
       updated_at: new Date(observed.getTime() - lateMs - 10_000),
@@ -415,7 +421,7 @@ test("Machine lease liveness is decided by PostgreSQL clock evidence", async () 
   const leaseOwner = "machine-daemon:user-1:machine-1:host-1:epoch:1";
   const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
     ? [daemon]
-    : query.name === "machine_control_lease_lock_v4"
+    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1")
       ? [leasedSpawnRow(leaseOwner, { lease_live: false })]
       : []);
 
@@ -434,7 +440,7 @@ test("a result lands after its lease lapsed or its connection turned over, fence
     agentName: "claude", identityId: "identity-1", resumeSessionKey: "resume-1" };
   const lapsed = leasedSpawnRow(leaseOwner, { payload_json: issued, lease_until: new Date("2026-09-25T21:30:00.000Z"), lease_live: false });
   const make = (command) => database((query) => query.name.startsWith("machine_control_daemon_lock_") ? [daemon]
-    : query.name === "machine_control_lease_lock_v4"
+    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1")
       ? [command]
     : query.name === "machine_control_complete_v1" ? [{ command_id: "spawn-1" }]
     : query.name === "machine_control_daemon_update_v3" ? [daemon] : []);
@@ -473,7 +479,7 @@ test("Machine renew rejects immutable spawn authority mismatches before extendin
     } });
   const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
     ? [daemon]
-    : query.name === "machine_control_lease_lock_v4" ? [command] : []);
+    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") ? [command] : []);
 
   await assert.rejects(new PostgresMachineControlRepository(db).command(relayCommandRequest(leaseOwner, { commandId: "renew-mismatch", action: "renew", controlId: "spawn-1", expected: {
       launchId: "launch-1", spaceId: "space-1", runId: "run-1", instanceId: "instance-1",
@@ -684,13 +690,8 @@ test("Machine spawn completion validates the fields its result protocol can echo
     resumeSessionKey: "resume-1",
   };
   const command = leasedSpawnRow(leaseOwner, { payload_json: issued });
-  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
-    ? [daemon]
-    : query.name === "machine_control_lease_lock_v4"
-      ? [command]
-      : query.name === "machine_control_complete_v1"
-        ? [{ command_id: "spawn-1" }]
-        : []);
+  const db = database((query) => rowsForLockedDaemon(query, command)
+    ?? (query.name === "machine_control_complete_v1" ? [{ command_id: "spawn-1" }] : []));
 
   const input = {
     commandId: "complete-spawn-1", action: "complete", controlId: "spawn-1",
@@ -714,7 +715,7 @@ test("Machine spawn completion validates the fields its result protocol can echo
 
   const mismatchDb = database((query) => query.name.startsWith("machine_control_daemon_lock_")
     ? [daemon]
-    : query.name === "machine_control_lease_lock_v4" ? [command] : []);
+    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") ? [command] : []);
   await assert.rejects(
     new PostgresMachineControlRepository(mismatchDb).command({
       ...input,
@@ -738,6 +739,49 @@ test("Machine spawn completion validates the fields its result protocol can echo
   );
 });
 
+test("harness completion folds one item and clears an ungranted quota in one statement", async () => {
+  const leaseOwner = "machine-daemon:user-1:machine-1:host-1:epoch:1";
+  const controlId = "harness:00000000-0000-4000-8000-0000000000c1";
+  const issued = { type: "machine_harness_action", requestId: controlId, presetId: "cursor", action: "quota_access_off" };
+  const inventory = { schemaVersion: 1, capturedAt: "2026-12-03T15:40:00.000Z",
+    items: [{ id: "cursor", installed: true, probeStatus: "ok", version: "1", quotaAccess: "granted" }] };
+  const command = leasedSpawnRow(leaseOwner, { command_id: controlId, command_type: "harness_action", payload_json: issued });
+  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
+    ? [daemon]
+    : query.name === "machine_control_complete_open_v1"
+      ? [command]
+      : query.name === "machine_control_complete_v1"
+        ? [{ command_id: controlId }]
+        : query.name === "machine_harness_action_item_lock_v2"
+          ? [{ harnesses: inventory }]
+          : query.name === "registration_quota_ungranted_apply_v1"
+            ? [{ cleared: 1 }]
+            : []);
+  const value = await new PostgresMachineControlRepository(db).command({
+    commandId: "complete-harness-1", action: "complete", controlId,
+    ownerUserId: "user-1", ownerEmail: "one@example.com", machineId: "machine-1",
+    hostId: "host-1", daemonId: "daemon-1", connectionEpoch: 1,
+    eventType: "machine_harness_action_result", success: true, metadata: {}, capabilities: [],
+    payload: { type: "machine_harness_action_result", requestId: controlId, result: {
+      presetId: "cursor", action: "quota_access_off", status: "succeeded",
+      item: { id: "cursor", installed: true, probeStatus: "ok", version: "1", quotaAccess: "not_granted" },
+    } },
+    relayLease: { leaseOwner, leaseGeneration: 1, entityVersion: 2, daemonEpoch: 1 },
+    principal: machinePrincipal(),
+  });
+  assert.equal(value.action, "complete");
+  assert.equal(value.registrationQuotaChanged, true);
+  const statements = db.calls.filter((call) => typeof call.name === "string");
+  assert.equal(statements.filter((call) => call.name.startsWith("registration_quota_ungranted")).length, 1,
+    "an ungranted grant clears every pool in one statement");
+  assert.equal(statements.some((call) => call.name === "machine_control_account_deleted_v1"
+    || call.name === "machine_control_replay_read_v1"), false);
+  // The recorder's context entry is not a statement. Production adds the
+  // transaction open and the commit to the statements this callback ran.
+  assert.ok(statements.length + 2 <= 12,
+    `harness completion used ${statements.length + 2} round trips (${statements.map((call) => call.name).join(", ")})`);
+});
+
 test("Machine completion replay acknowledges an identical durable result after reconnect", async () => {
   const issued = {
     type: "machine_spawn_agent", requestId: "spawn-1", runId: "run-1", launchId: "launch-1",
@@ -758,7 +802,7 @@ test("Machine completion replay acknowledges an identical durable result after r
     ? [connected]
     : query.name === "machine_control_replay_read_v1"
       ? [{ request_digest: "old-epoch-digest", result_json: { action: "complete" } }]
-      : query.name === "machine_control_lease_lock_v4"
+      : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1")
         ? [completed]
         : query.name === "machine_control_daemon_update_v3"
           ? [connected]
@@ -807,10 +851,10 @@ test("Machine exact completion replay crosses a newer daemon epoch after its ACK
         query.name === "machine_control_daemon_update_v3") {
       return [{ ...daemon, connection_epoch: connectionEpoch }];
     }
-    if (query.name === "machine_control_replay_read_v1") {
-      return storedReplay ? [storedReplay] : [];
+    if (query.name === "machine_control_complete_open_v1" && storedReplay) {
+      return [{ replay_request_digest: storedReplay.request_digest, replay_result_json: storedReplay.result_json }];
     }
-    if (query.name === "machine_control_lease_lock_v4") return [leased];
+    if (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") return [leased];
     if (query.name === "machine_control_complete_v1") return [{ command_id: "spawn-lost-ack" }];
     if (query.name === "machine_control_run_route_read_v2") return [{ channel_id: "channel-1" }];
     if (query.name === "machine_control_replay_write_v1") {
@@ -837,7 +881,7 @@ test("Machine exact completion replay crosses a newer daemon epoch after its ACK
   assert.equal(replayed.connectionEpoch, 1);
   assert.equal(db.calls.filter((call) => call.name === "machine_control_complete_v1").length,
     completionWrites);
-  assert.equal(db.calls.at(-1).name, "machine_control_replay_read_v1");
+  assert.equal(db.calls.at(-1).name, "machine_control_complete_open_v1");
 });
 
 test("a routed exit report is recorded for the coordinator in the report transaction", async () => {
@@ -1290,7 +1334,7 @@ test("a sleep result names the issued Run and says whether it slept", async () =
   const payload = { type: "machine_sleep_result", requestId: "sleep-1", runId: "run-1", executionKey: "execution-1",
     instanceId: "instance-1", slept: false, reason: "not_idle" };
   const db = database(query => query.name.startsWith("machine_control_daemon_lock_") ? [daemon]
-    : query.name === "machine_control_lease_lock_v4" ? [{ command_type: "sleep",
+    : (query.name === "machine_control_lease_lock_v4" || query.name === "machine_control_complete_open_v1") ? [{ command_type: "sleep",
       status: "completed", payload_json: issued, result_json: payload }] : []);
   const repository = new PostgresMachineControlRepository(db);
   const input = { commandId: "complete-sleep", action: "complete", controlId: "sleep-1",
