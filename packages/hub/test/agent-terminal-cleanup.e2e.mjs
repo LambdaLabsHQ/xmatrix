@@ -1,5 +1,12 @@
+import { describe } from "node:test";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
-import { startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import {
+  createPgSpawnableScenario,
+  isSpawnOf,
+  sendSpawnResult,
+  sendStopResult,
+  startMockUserHubWorker,
+} from "./agent-launch-postgres.fixture.mjs";
 import {
   assert,
   connectAgent,
@@ -12,9 +19,6 @@ import {
   sleep,
   test,
 } from "./agent-mention-spawn.fixture.mjs";
-import {
-  createPgSpawnableScenario, isSpawnOf, sendSpawnResult, sendStopResult,
-} from "./agent-launch-postgres.fixture.mjs";
 
 async function waitForInstanceRetirement(worker, auth, channelId, instanceId) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -73,6 +77,7 @@ async function withTerminalCleanupScenario(agentName, run) {
   }
 }
 
+describe("agent terminal cleanup", { concurrency: 2 }, () => {
 test("daemon exit retires an Agent Instance when Agent unregister never arrives", () =>
   withTerminalCleanupScenario("codex-Agent-terminal-cleanup", async ({ worker, scenario, setAgent }) => {
     const { auth, channelId, daemon } = scenario;
@@ -158,3 +163,4 @@ test("an Agent continues after a PR progress reply and stops only when it choose
 
     await assertInstanceRetired(worker, auth, channelId, instanceId, "an authenticated self-stop must clear Runtime and Authority Instance presence");
   }));
+});

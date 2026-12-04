@@ -604,4 +604,15 @@ test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression
   assert.equal(removed, `prefix${tabs}suffix`);
   const elapsedMs = performance.now() - start;
   assert.ok(elapsedMs < 500, `expected linear-time scanning, took ${elapsedMs.toFixed(1)}ms`);
+
+  // Adversarial payloads for #135-#137 (hasIncompleteAgentDeclaration) must also stay O(n).
+  const advStart = performance.now();
+  assert.equal(hasIncompleteAgentDeclaration(`\t@${"(@".repeat(12_000)}`), false);
+  assert.equal(hasIncompleteAgentDeclaration(`\t@!:1:handoff:@${"(@!:1:handoff:@".repeat(3_000)}`), true);
+  assert.equal(hasIncompleteAgentDeclaration(`@antigravity\tA${"ZZ".repeat(12_000)}!`), false);
+  assert.equal(hasIncompleteAgentDeclaration(`@codex:1:handoff:@claude\tA${"ZZ".repeat(12_000)}!`), false);
+  assert.equal(hasIncompleteAgentDeclaration(`@model:"${'""'.repeat(10_000)}`), true);
+  assert.equal(hasIncompleteAgentDeclaration(`@unknown:"${'""'.repeat(10_000)}"`), false);
+  const advElapsedMs = performance.now() - advStart;
+  assert.ok(advElapsedMs < 500, `expected linear-time incomplete declaration checks, took ${advElapsedMs.toFixed(1)}ms`);
 });

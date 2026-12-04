@@ -92,6 +92,8 @@ pub fn draft_plan_send_split(Int32, Int32, Bool, Int32, Bool) -> DraftSendSplitP
 
 pub fn draft_should_clear_reply_on_recall(Bool, Bool) -> Bool
 
+pub fn find_trailing_condition_summon_field(FixedArray[Int32]) -> SpanBounds
+
 pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
 
 pub fn gh_pr_ci_should_alert(Bool, Bool) -> Bool
@@ -113,6 +115,8 @@ pub fn gh_workflow_group_state(Int32, Int32, Int32, Int32) -> Int32
 pub fn gh_workflow_is_terminal(Int32, Bool) -> Bool
 
 pub fn gh_workflow_should_alert(Bool, Bool) -> Bool
+
+pub fn has_trailing_handoff_incomplete(FixedArray[Int32]) -> Bool
 
 pub fn history_can_apply_edit(Bool, Bool, Int64, Bool, Int64) -> Bool
 
@@ -305,6 +309,8 @@ pub fn routing_window_expiry(Int64, Int64, Bool, Bool, Int64, Int32, Int64, Int6
 pub fn run_attribution_identity_matches(Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn run_transition_valid(Int32, Int32) -> Bool
+
+pub fn scan_trailing_field_prefix_word(FixedArray[Int32]) -> SpanBounds
 
 pub fn scroll_anchor_offset_delta_x10(Bool, Int32, Int32, Bool, Int32, Bool, Int32, Int32) -> Int32
 

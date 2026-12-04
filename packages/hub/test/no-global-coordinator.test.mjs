@@ -53,6 +53,7 @@ test("no Durable Object is addressed by a new constant name", async () => {
   const found = [];
   for (const file of await sources(root)) {
     const text = await readFile(file, "utf8");
+    if (!text.includes("idFromName")) continue;
     for (const name of constantNames(text)) {
       if (!REVIEWED.has(name)) found.push(`${file.slice(root.length + 1)}: ${name}`);
     }

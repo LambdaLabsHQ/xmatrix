@@ -1549,3 +1549,20 @@ export function nornSplitAnswerTokens(
   }
   return tokens;
 }
+
+function sliceScanBounds(
+  text: string,
+  scan: (codes: number[]) => unknown,
+): string | null {
+  const bounds = scan(toUtf16Codes(text)) as { span_start: number; span_end: number };
+  return bounds.span_end > bounds.span_start ? text.slice(bounds.span_start, bounds.span_end) : null;
+}
+
+export const scanTrailingFieldPrefixWord = (text: string): string | null =>
+  text ? sliceScanBounds(text, mbt.scan_trailing_field_prefix_word) : null;
+
+export const hasTrailingHandoffIncomplete = (text: string): boolean =>
+  Boolean(text && text.includes(":handoff:") && mbt.has_trailing_handoff_incomplete(toUtf16Codes(text)));
+
+export const findTrailingConditionSummonField = (text: string): string | null =>
+  text && text.includes(":") ? sliceScanBounds(text, mbt.find_trailing_condition_summon_field) : null;
