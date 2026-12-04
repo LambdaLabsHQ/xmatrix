@@ -863,4 +863,19 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
   assert_eq(cf.span_end, 4)
   let cond_closed : FixedArray[Int] = [0x40, 0x70, 0x77, 0x64, 0x3A, 0x22, 0x22]
   assert_eq(@core.find_trailing_condition_summon_field(cond_closed).span_end, 0)
+
+  // 6) Stopped collaborator comment parser (#138): "  # stopped @a:1  "
+  let stopped_ok : FixedArray[Int] = [
+    0x20, 0x20, 0x23, 0x20, 0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64, 0x20, 0x40, 0x61, 0x3A, 0x31, 0x20,
+  ]
+  let sc = @core.parse_stopped_collaborator_comment(stopped_ok)
+  assert_eq(sc.matched, true)
+  assert_eq(sc.indent_end, 2)
+  assert_eq(sc.body_start, 12)
+  assert_eq(sc.body_end, 16)
+  // Missing target after '@': "# stopped @" -> false
+  let stopped_bad : FixedArray[Int] = [
+    0x23, 0x20, 0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64, 0x20, 0x40,
+  ]
+  assert_eq(@core.parse_stopped_collaborator_comment(stopped_bad).matched, false)
 }

@@ -6,6 +6,7 @@ import {
   findTrailingConditionSummonField,
   hasTrailingHandoffIncomplete,
   markdownParseFenceLine,
+  parseStoppedCollaboratorComment,
   scanTrailingFieldPrefixWord,
   trimHorizontalWhitespaceEnd,
   trimHorizontalWhitespaceStart,
@@ -1067,11 +1068,11 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
         : undefined;
     for (const span of spans) {
       for (let i = span.startLine + 1; i < span.endLine; i += 1) {
-        const match = /^(\s*)#\s*stopped\s+([@＠][^\s]+.*)$/iu.exec(lines[i]!);
-        if (!match) continue;
-        const candidateLine = match[2]!.trim();
+        const parsed = parseStoppedCollaboratorComment(lines[i]!);
+        if (!parsed) continue;
+        const candidateLine = parsed.body;
         if (targetLabel && !candidateLine.toLowerCase().startsWith(targetLabel.toLowerCase())) continue;
-        nextLines[i] = `${match[1]}${candidateLine}`;
+        nextLines[i] = `${parsed.indent}${candidateLine}`;
         const restoredBody = nextLines.join(eol);
         return restoredBody === body ? null : restoredBody;
       }
