@@ -96,7 +96,6 @@ import {
   isLiveBlockCodeSelection,
   isLiveBlockImeInputEvent,
   isLiveBlockImeKeyEvent,
-  LIVE_BLOCK_AGENT_SETTLE_MS,
   LIVE_BLOCK_AUTOCOMMIT_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
@@ -837,8 +836,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let queuedCommit: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let committedOnce = false;
     let autoCommitTimer: number | null = null;
-    let agentSettleTimer: number | null = null;
-    let hasUnnotifiedCrdtCommit = false;
     let crdtAttachTimer: number | null = null;
     let crdtSyncWaitTimer: number | null = null;
     let broadcastTimer: number | null = null;
@@ -869,11 +866,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     setCommitError(null);
 
     const clearEditTimers = () => {
-      for (const timer of [autoCommitTimer, agentSettleTimer, crdtAttachTimer, broadcastTimer]) {
+      for (const timer of [autoCommitTimer, crdtAttachTimer, broadcastTimer]) {
         if (timer !== null) window.clearTimeout(timer);
       }
       autoCommitTimer = null;
-      agentSettleTimer = null;
       crdtAttachTimer = null;
       broadcastTimer = null;
     };
@@ -1040,10 +1036,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         window.clearTimeout(autoCommitTimer);
         autoCommitTimer = null;
       }
-      if (agentSettleTimer !== null) {
-        window.clearTimeout(agentSettleTimer);
-        agentSettleTimer = null;
-      }
       const md = currentMarkdown();
       const attachments = attachedFilesRef.current;
       const hasContent = md.trim().length > 0 || attachments.length > 0;
@@ -1112,24 +1104,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
       if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
         if (!hasUserDocChange) {
-          if (closeAfter && hasUnnotifiedCrdtCommit) {
-            const flushReason = reason === "keepup" ? "pause" : reason;
-            const sent = crdtSession!.flush({ notifyAgents: true, reason: flushReason });
-            hasUnnotifiedCrdtCommit = false;
-            if (agentSettleTimer !== null) {
-              window.clearTimeout(agentSettleTimer);
-              agentSettleTimer = null;
-            }
-            if (sent) {
-              flushedBeforeDestroy = true;
-              dismissed = true;
-              clearTimers();
-              emitDraft(false, true);
-              const { body, meta } = buildCommitPayload(md, reason, attachments);
-              void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
-              return true;
-            }
-          }
           if (closeAfter) {
             dismissed = true;
             clearTimers();
@@ -1140,31 +1114,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const flushReason = reason === "keepup" ? "pause" : reason;
         if (!hasExplicitSelections) {
-          const deferAgentWake = !closeAfter && flushReason === "pause" && propsRef.current.mode === "edit";
-          const sent = crdtSession!.flush({ notifyAgents: !deferAgentWake, reason: flushReason });
+          const sent = crdtSession!.flush({ notifyAgents: true, reason: flushReason });
           if (sent) {
             baselineMarkdown = md;
             hasUserDocChange = false;
             setCommitError(null);
-            if (agentSettleTimer !== null) {
-              window.clearTimeout(agentSettleTimer);
-              agentSettleTimer = null;
-            }
-            if (deferAgentWake) {
-              hasUnnotifiedCrdtCommit = true;
-              const settleDelay = propsRef.current.autoCommitMs !== undefined
-                ? Math.min(LIVE_BLOCK_AGENT_SETTLE_MS, propsRef.current.autoCommitMs)
-                : LIVE_BLOCK_AGENT_SETTLE_MS;
-              agentSettleTimer = window.setTimeout(() => {
-                agentSettleTimer = null;
-                if (!hasUnnotifiedCrdtCommit || !canAutoCommitNow() || !isCrdtActive()) return;
-                if (crdtSession!.flush({ notifyAgents: true, reason: "pause" })) {
-                  hasUnnotifiedCrdtCommit = false;
-                }
-              }, settleDelay);
-            } else {
-              hasUnnotifiedCrdtCommit = false;
-            }
             const { body, meta } = buildCommitPayload(md, reason, attachments);
             if (closeAfter) {
               flushedBeforeDestroy = true;
@@ -1313,10 +1267,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (autoCommitTimer !== null) {
         window.clearTimeout(autoCommitTimer);
         autoCommitTimer = null;
-      }
-      if (agentSettleTimer !== null) {
-        window.clearTimeout(agentSettleTimer);
-        agentSettleTimer = null;
       }
       if (!canAutoCommitNow()) return;
       if (!hasUserDocChange && attachedFilesRef.current.length === 0) return;
@@ -2079,10 +2029,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           hasUserDocChange = true;
           lastUserInputAt = Date.now();
-          if (agentSettleTimer !== null) {
-            window.clearTimeout(agentSettleTimer);
-            agentSettleTimer = null;
-          }
           if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
             scheduleCrdtAttach();
           }

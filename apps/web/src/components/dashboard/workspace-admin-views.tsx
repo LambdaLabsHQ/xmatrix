@@ -677,19 +677,17 @@ export async function updateChannelMessage(
   body: string,
   options?: { notifyAgents?: boolean; baseBody?: string; invocationSelections?: unknown },
 ): Promise<ChannelMessage> {
-  const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message(channelId, messageId), {
+  const res = await hubReadResponse({
+    hubPath: HUB_ROUTES.channel_message(channelId, messageId),
+    webUrl: WEB_PROXY_ROUTES.channel_message(channelId, messageId),
+    token,
     method: "PATCH",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
+    body: {
       body,
       ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
       ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
       ...(options?.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
-    }),
-    cache: "no-store",
+    },
   });
 
   return requireMessageResponse(res);
