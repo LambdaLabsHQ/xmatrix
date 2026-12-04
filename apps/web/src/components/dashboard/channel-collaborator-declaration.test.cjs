@@ -1,8 +1,12 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const test = require("node:test");
 const path = require("node:path");
 require("./typescript-require.cjs").installTypeScriptRequire({ alias: { "@/": path.resolve(__dirname, "../..") } });
-const { collaboratorDraftPreview } = require("./channel-collaborator-declaration.tsx");
+const {
+  collaboratorCaretForLine,
+  collaboratorDraftPreview,
+} = require("./channel-collaborator-declaration.tsx");
 const {
   applyCollaboratorCompletion,
   resolveCollaboratorCompletion,
@@ -135,4 +139,31 @@ test("resolveCollaboratorCompletion suggests harnesses, machines, models, effort
   assert.equal(resolveCollaboratorCompletion("@antigravity:5 ", "@antigravity:5 ".length, context), null);
   assert.equal(resolveCollaboratorCompletion("# @ant", 6, context), null);
   assert.equal(resolveCollaboratorCompletion('@antigravity:5 goal:"m', '@antigravity:5 goal:"m'.length, context), null);
+});
+
+test("collaboratorCaretForLine places the caret on the clicked line for in-place editing", () => {
+  const doc = "@antigravity:1  machine:srv\n@codex:2  model:gpt-5.4\n@claude:3";
+  assert.equal(collaboratorCaretForLine(doc, 0), "@antigravity:1  machine:srv".length);
+  assert.equal(collaboratorCaretForLine(doc, 1), "@antigravity:1  machine:srv\n@codex:2  model:gpt-5.4".length);
+  assert.equal(collaboratorCaretForLine(doc, 2), doc.length);
+  assert.equal(collaboratorCaretForLine(doc), doc.length);
+});
+
+test("collaborator declaration and global styles keep paper ink without sunken input wells or glass cards", () => {
+  const componentSrc = fs.readFileSync(path.join(__dirname, "channel-collaborator-declaration.tsx"), "utf8");
+  const globalsCss = fs.readFileSync(path.resolve(__dirname, "../../app/globals.css"), "utf8");
+  const siteCss = fs.readFileSync(path.resolve(__dirname, "../../app/themes/site.css"), "utf8");
+
+  assert.match(componentSrc, /<PaperPopover\b/u);
+  assert.match(componentSrc, /<Face\b/u);
+  assert.doesNotMatch(componentSrc, /\bbg-popover\b/u);
+  assert.doesNotMatch(componentSrc, /\brounded-lg border\b/u);
+  assert.doesNotMatch(componentSrc, /Blur or ⌘↵ to apply/u);
+  assert.doesNotMatch(componentSrc, /size-1\.5 shrink-0 rounded-full/u);
+
+  assert.doesNotMatch(globalsCss, /light input wells:/u);
+  assert.doesNotMatch(globalsCss, /inset 0 1px 2px oklch\(0 0 0 \/ 0\.1\)/u);
+  assert.doesNotMatch(globalsCss, /inset 0 1px 0 oklch\(1 0 0 \/ 0\.1\),/u);
+  assert.doesNotMatch(globalsCss, /html\[data-app-theme="wood"\] \.xmatrix-app :is\(input:not\(\[type="file"\]\), textarea\)/u);
+  assert.doesNotMatch(siteCss, /inset 0 1px 2px oklch\(0\.4 0\.04 58 \/ 0\.08\)/u);
 });

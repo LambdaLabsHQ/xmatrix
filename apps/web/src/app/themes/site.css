@@ -126,9 +126,7 @@ html:not([data-highlight-inherit]) .site-page ::selection {
   border-color: oklch(0.46 0.05 60 / 18%);
   border-radius: 0.75rem;
   background: oklch(1 0.008 88 / 0.7);
-  box-shadow:
-    inset 0 1px 2px oklch(0.4 0.04 58 / 0.08),
-    0 1px 0 oklch(1 0 0 / 0.74);
+  box-shadow: none;
 }
 
 .site-page :is(input, textarea, select, .app-glass-select-trigger):focus-visible:not(.xmatrix-app *) {
