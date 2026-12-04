@@ -53,7 +53,7 @@
       "timeouts": 0
     },
     "test/agent-attachment-live-delivery.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 3100,
       "peakRssBytes": 438828306,
       "peakFdCount": 37,
       "samples": 5,
@@ -109,7 +109,7 @@
       "timeouts": 0
     },
     "test/agent-instance-connect-retry.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 2100,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -149,7 +149,7 @@
       "timeouts": 0
     },
     "test/agent-instance-owner-delete.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 15800,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
       "samples": 5,
@@ -237,7 +237,7 @@
       "timeouts": 0
     },
     "test/agent-mention-daemon-lifecycle.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 18000,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
       "samples": 5,
@@ -245,7 +245,7 @@
       "timeouts": 0
     },
     "test/agent-mention-daemon-reconnect.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 14500,
       "peakRssBytes": 941258704,
       "peakFdCount": 63,
       "samples": 5,
@@ -253,7 +253,7 @@
       "timeouts": 0
     },
     "test/agent-mention-human-notification.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 2200,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -261,7 +261,7 @@
       "timeouts": 0
     },
     "test/agent-mention-only-source.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 5200,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -381,7 +381,7 @@
       "timeouts": 0
     },
     "test/agent-start-failure-notice.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 16500,
       "peakRssBytes": 446895040,
       "peakFdCount": 38,
       "samples": 5,
@@ -389,7 +389,7 @@
       "timeouts": 0
     },
     "test/agent-terminal-cleanup.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 5000,
       "peakRssBytes": 498622018,
       "peakFdCount": 39,
       "samples": 5,
@@ -429,7 +429,7 @@
       "timeouts": 0
     },
     "test/agent-turn-retry.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 9500,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -461,7 +461,7 @@
       "timeouts": 0
     },
     "test/app-sign-in.e2e.mjs": {
-      "durationMs": 14000,
+      "durationMs": 8000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -589,7 +589,7 @@
       "timeouts": 0
     },
     "test/authority-product-pagination.e2e.mjs": {
-      "durationMs": 2000,
+      "durationMs": 4000,
       "peakRssBytes": 500786018,
       "peakFdCount": 43,
       "samples": 5,
@@ -733,7 +733,7 @@
       "timeouts": 0
     },
     "test/channel-about.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 16500,
       "peakRssBytes": 912640283,
       "peakFdCount": 50,
       "samples": 5,
@@ -837,7 +837,7 @@
       "timeouts": 0
     },
     "test/channel-family-authority.e2e.mjs": {
-      "durationMs": 7000,
+      "durationMs": 10000,
       "peakRssBytes": 670600845,
       "peakFdCount": 48,
       "samples": 5,
@@ -853,7 +853,7 @@
       "timeouts": 0
     },
     "test/channel-history-page-window.e2e.mjs": {
-      "durationMs": 2500,
+      "durationMs": 7000,
       "peakRssBytes": 512393173,
       "peakFdCount": 43,
       "samples": 5,
@@ -861,7 +861,7 @@
       "timeouts": 0
     },
     "test/channel-launch-context.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 2900,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2253,7 +2253,7 @@
       "timeouts": 0
     },
     "test/handoff-carries-conversation.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 11900,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2701,7 +2701,7 @@
       "timeouts": 0
     },
     "test/mcp-server.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 3000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2709,7 +2709,7 @@
       "timeouts": 0
     },
     "test/mention-attention-family.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 13100,
       "peakRssBytes": 684531765,
       "peakFdCount": 46,
       "samples": 5,
@@ -2725,7 +2725,7 @@
       "timeouts": 0
     },
     "test/message-permanent-delete.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 9100,
       "peakRssBytes": 437271404,
       "peakFdCount": 38,
       "samples": 5,
@@ -2757,7 +2757,7 @@
       "timeouts": 0
     },
     "test/no-global-coordinator.test.mjs": {
-      "durationMs": 150,
+      "durationMs": 1000,
       "peakRssBytes": 160000000,
       "peakFdCount": 16,
       "samples": 5,
@@ -2773,7 +2773,7 @@
       "timeouts": 0
     },
     "test/no-isolate-shared-promise.test.mjs": {
-      "durationMs": 150,
+      "durationMs": 3000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2821,7 +2821,7 @@
       "timeouts": 0
     },
     "test/norn-page-programs-v1.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 14600,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2829,7 +2829,7 @@
       "timeouts": 0
     },
     "test/norn-page-programs.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 15400,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2845,7 +2845,7 @@
       "timeouts": 0
     },
     "test/norn-programs.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 16000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2933,7 +2933,7 @@
       "timeouts": 0
     },
     "test/page-awareness.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 3000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2989,7 +2989,7 @@
       "timeouts": 0
     },
     "test/page-co-writing-live.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 4900,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -3021,7 +3021,7 @@
       "timeouts": 0
     },
     "test/page-git.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 4700,
       "peakRssBytes": 469401600,
       "peakFdCount": 67,
       "samples": 5,
@@ -3053,7 +3053,7 @@
       "timeouts": 0
     },
     "test/page-media.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 6500,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -3061,7 +3061,7 @@
       "timeouts": 0
     },
     "test/page-migration-draft.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 5200,
       "peakRssBytes": 473321472,
       "peakFdCount": 67,
       "samples": 5,
@@ -3093,7 +3093,7 @@
       "timeouts": 0
     },
     "test/page-session.test.mjs": {
-      "durationMs": 15000,
+      "durationMs": 18000,
       "peakRssBytes": 190000000,
       "peakFdCount": 16,
       "samples": 5,
@@ -3125,7 +3125,7 @@
       "timeouts": 0
     },
     "test/persistent-agent-run-permissions.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 15400,
       "peakRssBytes": 794964469,
       "peakFdCount": 42,
       "samples": 5,
@@ -3141,7 +3141,7 @@
       "timeouts": 0
     },
     "test/platform-admin-overview.e2e.mjs": {
-      "durationMs": 12000,
+      "durationMs": 9000,
       "peakRssBytes": 512137511,
       "peakFdCount": 37,
       "samples": 5,
@@ -3317,7 +3317,7 @@
       "timeouts": 0
     },
     "test/product-agent-intervention.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 6000,
       "peakRssBytes": 452496140,
       "peakFdCount": 37,
       "samples": 5,
@@ -3693,7 +3693,7 @@
       "timeouts": 0
     },
     "test/runtime-principal-delivery.test.mjs": {
-      "durationMs": 150,
+      "durationMs": 4500,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -3741,7 +3741,7 @@
       "timeouts": 0
     },
     "test/secret-request-card.e2e.mjs": {
-      "durationMs": 2000,
+      "durationMs": 2500,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -3885,7 +3885,7 @@
       "timeouts": 0
     },
     "test/support-handoff.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 7700,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -3941,7 +3941,7 @@
       "timeouts": 0
     },
     "test/usage-limit-cross-machine-handoff.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 26000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -3973,7 +3973,7 @@
       "timeouts": 0
     },
     "test/welcome.e2e.mjs": {
-      "durationMs": 8000,
+      "durationMs": 7800,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,

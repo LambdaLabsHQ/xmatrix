@@ -364,7 +364,8 @@ function classifyHubTestFile(relativeFile) {
 
 function packBatchesByWeight(files, batchCount, fileWeight) {
   const bins = Array.from({ length: batchCount }, () => ({ files: [], weight: 0 }));
-  for (const file of files) {
+  const ordered = [...files].sort((left, right) => fileWeight(right) - fileWeight(left) || left.localeCompare(right));
+  for (const file of ordered) {
     let lightest = bins[0];
     for (let index = 1; index < bins.length; index += 1) {
       if (bins[index].weight < lightest.weight) lightest = bins[index];
