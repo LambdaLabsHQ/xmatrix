@@ -52,6 +52,7 @@ import { InstanceLiveContext } from "./use-channel-live";
 import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
 import {
+  buildInlineBlockCommitInput,
   DocumentComposeContext,
   useLiveInsertCommitOwner,
   type DocumentComposeContextValue,
@@ -1547,6 +1548,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       channelId: selectedChannel.id,
       attachments,
       ...(invocationSelections ? { invocationSelections } : {}),
+      ...(input.launch === false ? { launch: false } : {}),
+      ...(input.pendingLaunch ? { pendingLaunch: input.pendingLaunch } : {}),
       ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
       ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
       ...(input.replyTarget !== undefined ? { replyTarget: input.replyTarget } : {}),
@@ -1921,14 +1924,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 return await runTailInsertCommit(
                   meta.reason === "pause" || meta.reason === "keepup",
                   () => dismissTailDraft(channelId),
-                  ({ clientMessageId, silentPending }) => commitInlineDocumentBlock({
-                    body,
-                    selections: meta.selections,
-                    attachments: meta.attachments,
-                    ...(replyTarget ? { replyTarget } : {}),
-                    ...(clientMessageId ? { clientMessageId } : {}),
-                    ...(silentPending ? { silentPending: true } : {}),
-                  }),
+                  ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
+                    buildInlineBlockCommitInput(body, meta, {
+                      ...(replyTarget ? { replyTarget } : {}),
+                      ...(clientMessageId ? { clientMessageId } : {}),
+                      ...(silentPending ? { silentPending: true } : {}),
+                    }),
+                  ),
                 );
               }}
               onPromotedToBlock={(blockId, handoff) => {

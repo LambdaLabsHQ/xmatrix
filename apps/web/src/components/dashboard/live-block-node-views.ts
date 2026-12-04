@@ -4,10 +4,17 @@ import type { Node as DocNode } from "prosemirror-model";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
 
+export interface LiveBlockImageProgress {
+  readonly label: string;
+  readonly pct: number;
+  readonly measured: boolean;
+}
+
 export interface LiveBlockResolvedImage {
   readonly url?: string;
   readonly name?: string;
   readonly removable?: boolean;
+  readonly progress?: LiveBlockImageProgress;
 }
 
 export interface LiveBlockImageResolver {
@@ -15,7 +22,13 @@ export interface LiveBlockImageResolver {
   readonly onRemove?: (src: string) => void;
 }
 
+export interface LiveBlockImageViewHandle {
+  readonly refresh: () => void;
+}
+
 const ATTACHMENT_SRC_PATTERN = /^attachment:([^\s()]+)$/u;
+const IMAGE_RING_RADIUS = 15;
+const IMAGE_RING_CIRCUMFERENCE = 2 * Math.PI * IMAGE_RING_RADIUS;
 
 export function attachmentIdFromImageSrc(src: string): string | null {
   const match = ATTACHMENT_SRC_PATTERN.exec(src);
@@ -37,32 +50,47 @@ export function inlineImageAttachmentIdsOfDoc(doc: DocNode): Set<string> {
   return ids;
 }
 
-class LiveBlockImageNodeView implements NodeView {
+class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   dom: HTMLElement;
   private node: DocNode;
   private view: EditorView;
   private getPos: () => number | undefined;
   private getResolver: () => LiveBlockImageResolver;
+  private registry?: Set<LiveBlockImageViewHandle>;
+  private imgEl: HTMLImageElement | null = null;
+  private lastUrl: string | undefined = undefined;
+  private lastFallbackText: string | undefined = undefined;
+  private overlayEl: HTMLDivElement | null = null;
+  private removeBtn: HTMLButtonElement | null = null;
+  private lastRemovable = false;
 
   constructor(
     node: DocNode,
     view: EditorView,
     getPos: () => number | undefined,
     getResolver: () => LiveBlockImageResolver,
+    registry?: Set<LiveBlockImageViewHandle>,
   ) {
     this.node = node;
     this.view = view;
     this.getPos = getPos;
     this.getResolver = getResolver;
+    this.registry = registry;
     this.dom = document.createElement("span");
-    this.dom.className = "group/img relative my-1 mr-2 inline-block max-w-[min(16rem,100%)] overflow-hidden rounded-lg align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
+    // Match read-mode `MessagePicture` + `message-image-attachment` geometry so
+    // uploading, insert, edit, and read views stay visually identical (0px jump).
+    this.dom.className = "group/img message-image-attachment relative my-1 mr-2 inline-block w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem] border border-border bg-muted/40 align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
     this.dom.contentEditable = "false";
     this.dom.dataset.testid = "live-block-inline-image";
+    this.registry?.add(this);
+    this.render();
+  }
+
+  refresh(): void {
     this.render();
   }
 
   private render(): void {
-    this.dom.replaceChildren();
     const rawSrc = String(this.node.attrs.src ?? "");
     const rawAlt = String(this.node.attrs.alt ?? "");
     const isAttachment = ATTACHMENT_SRC_PATTERN.test(rawSrc);
@@ -70,26 +98,82 @@ class LiveBlockImageNodeView implements NodeView {
     const resolved = isAttachment ? resolver.resolve(rawSrc) : null;
     const effectiveUrl = isAttachment ? resolved?.url : rawSrc;
     const label = resolved?.name || rawAlt || "image";
+    const progress = resolved?.progress;
+    const removable = Boolean(resolved?.removable);
     this.dom.dataset.attachmentSrc = rawSrc;
 
+    // Preserve the live <img> element when the URL stays identical (e.g. during
+    // upload progress ticks or pendingId -> uploaded.id handoff) so the browser
+    // never flashes or re-decodes the image.
     if (effectiveUrl) {
-      const img = document.createElement("img");
-      img.src = effectiveUrl;
-      img.alt = label;
-      img.draggable = false;
-      img.className = "block max-h-48 max-w-full rounded-lg object-cover";
-      this.dom.append(img);
-    } else {
+      if (!this.imgEl || this.lastUrl !== effectiveUrl) {
+        this.dom.replaceChildren();
+        this.overlayEl = null;
+        this.removeBtn = null;
+        this.lastRemovable = false;
+        this.lastFallbackText = undefined;
+        const img = document.createElement("img");
+        img.src = effectiveUrl;
+        img.alt = label;
+        img.draggable = false;
+        img.className = "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
+        this.dom.append(img);
+        this.imgEl = img;
+        this.lastUrl = effectiveUrl;
+      } else if (this.imgEl.alt !== label) {
+        this.imgEl.alt = label;
+      }
+      this.imgEl.style.opacity = progress ? "0.8" : "";
+    } else if (this.imgEl || this.lastFallbackText !== label) {
+      this.dom.replaceChildren();
+      this.imgEl = null;
+      this.overlayEl = null;
+      this.removeBtn = null;
+      this.lastRemovable = false;
+      this.lastUrl = undefined;
+      this.lastFallbackText = label;
       const fallback = document.createElement("span");
-      fallback.className = "inline-flex items-center gap-1.5 rounded-lg bg-muted px-2.5 py-1.5 text-xs text-muted-foreground";
+      fallback.className = "inline-flex aspect-square w-full items-center justify-center bg-muted px-2.5 py-1.5 text-center text-xs text-muted-foreground";
       fallback.textContent = label;
       this.dom.append(fallback);
     }
 
-    if (resolved?.removable) {
+    if (progress) {
+      if (!this.overlayEl) {
+        const overlay = document.createElement("div");
+        overlay.setAttribute("role", "progressbar");
+        overlay.setAttribute("aria-valuemin", "0");
+        overlay.setAttribute("aria-valuemax", "100");
+        overlay.dataset.testid = "live-block-uploading";
+        overlay.className = "pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 px-2 text-white";
+        this.dom.append(overlay);
+        this.overlayEl = overlay;
+      }
+      const pct = Math.max(0, Math.min(100, Math.round(progress.pct)));
+      this.overlayEl.setAttribute("aria-label", `${progress.label} ${label}`);
+      if (progress.measured) {
+        this.overlayEl.setAttribute("aria-valuenow", String(pct));
+      } else {
+        this.overlayEl.removeAttribute("aria-valuenow");
+      }
+      const dashOffset = IMAGE_RING_CIRCUMFERENCE * (1 - (progress.measured ? pct : 25) / 100);
+      const barWidth = progress.measured ? pct : 15;
+      this.overlayEl.innerHTML =
+        `<svg viewBox="0 0 36 36" class="size-8${progress.measured ? "" : " animate-spin"}" aria-hidden="true">` +
+        `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="3"/>` +
+        `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" transform="rotate(-90 18 18)" stroke-dasharray="${IMAGE_RING_CIRCUMFERENCE}" stroke-dashoffset="${dashOffset}"/>` +
+        `</svg>` +
+        `<span class="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-medium tabular-nums">${progress.label}</span>` +
+        `<div class="absolute inset-x-0 bottom-0 h-1 bg-white/20"><div class="h-full bg-white transition-[width] duration-150" style="width:${barWidth}%"></div></div>`;
+    } else if (this.overlayEl) {
+      this.overlayEl.remove();
+      this.overlayEl = null;
+    }
+
+    if (removable && (!this.removeBtn || !this.lastRemovable)) {
       const remove = document.createElement("button");
       remove.type = "button";
-      remove.className = "absolute right-1.5 top-1.5 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity hover:bg-black/85 group-hover/img:opacity-100 group-focus-within/img:opacity-100";
+      remove.className = "absolute right-1.5 top-1.5 z-20 inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity hover:bg-black/85 group-hover/img:opacity-100 group-focus-within/img:opacity-100";
       remove.setAttribute("aria-label", `Remove ${label}`);
       remove.innerHTML =
         '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
@@ -100,26 +184,32 @@ class LiveBlockImageNodeView implements NodeView {
       remove.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        const currentSrc = String(this.node.attrs.src ?? "");
         const pos = this.getPos();
         if (pos !== undefined && !this.view.isDestroyed) {
           this.view.dispatch(this.view.state.tr.delete(pos, pos + this.node.nodeSize));
         }
-        this.getResolver().onRemove?.(rawSrc);
+        this.getResolver().onRemove?.(currentSrc);
       });
       this.dom.append(remove);
+      this.removeBtn = remove;
+      this.lastRemovable = true;
+    } else if (!removable && this.removeBtn) {
+      this.removeBtn.remove();
+      this.removeBtn = null;
+      this.lastRemovable = false;
     }
   }
 
   update(node: DocNode): boolean {
     if (node.type !== this.node.type) return false;
-    const sameAttrs = node.attrs.src === this.node.attrs.src
-      && node.attrs.alt === this.node.attrs.alt
-      && node.attrs.title === this.node.attrs.title;
     this.node = node;
-    if (!sameAttrs) {
-      this.render();
-    }
+    this.render();
     return true;
+  }
+
+  destroy(): void {
+    this.registry?.delete(this);
   }
 
   stopEvent(event: Event): boolean {
@@ -133,8 +223,9 @@ class LiveBlockImageNodeView implements NodeView {
 
 export function liveBlockImageView(
   getResolver: () => LiveBlockImageResolver,
+  registry?: Set<LiveBlockImageViewHandle>,
 ): (node: DocNode, view: EditorView, getPos: () => number | undefined) => NodeView {
-  return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver);
+  return (node, view, getPos) => new LiveBlockImageNodeView(node, view, getPos, getResolver, registry);
 }
 
 class LiveBlockCodeBlockNodeView implements NodeView {
