@@ -1,4 +1,5 @@
 import type { AutoLaunchMention } from "./agent-auto-mention.js";
+import type { OpaqueErrorCode } from "./opaque-error-code.js";
 import type { SerializedFirstMessageLaunchChoice } from "./agent-launch.js";
 import { parseAutoLaunchMentions, hasRetiredAgentLaunchMention } from "./agent-auto-mention.js";
 import { parseAgentControlCommands, type AgentControlCommand } from "./agent-control-command.js";
@@ -63,7 +64,7 @@ export interface InteractionDecisionWindow {
   recommendation?: string | null;
   decision?: { optionId: string | null; by: "author" | "jev"; at: string };
   /** Jev could not read the message, so nothing was decided. */
-  failureCode?: string;
+  failureCode?: OpaqueErrorCode;
 }
 
 /** A launch option for a harness the reader may start in this Space. */

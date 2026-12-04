@@ -1,4 +1,4 @@
-import { agentPresetForLauncher, cleanRuntimeOperationFailure, MENTION_BROADCAST_NAMES, mentionAddressTokens, parseHandoffInstanceTarget, parseAutoLaunchMentions, rebornFailureReason, scanMentionAddresses, summarizeStopReceipts, type CommandResultInterrupt, type SerializedAgentLaunch, type SerializedAgentStop,
+import { agentPresetForLauncher, cleanRuntimeOperationFailure, errorCodeStartsWith, MENTION_BROADCAST_NAMES, mentionAddressTokens, parseHandoffInstanceTarget, parseAutoLaunchMentions, rebornFailureCopy, scanMentionAddresses, summarizeStopReceipts, type CommandResultInterrupt, type ProblemLocale, type SerializedAgentLaunch, type SerializedAgentStop,
   type SerializedAgentMessageExecution, type SerializedAgentInvocationRejection, type SerializedAgentContinuation, type AgentLaunchActivity, type AgentStopInvocation, type AgentInterruptInvocation,
   type AutoLaunchCondition, type AutoLaunchMention, type AutoLaunchTags, type AgentControlInvocation, type AgentControlOutcomeRecord,
   agentControlHandoffStatement, parseRebornInstanceMentions, parseHandoffInstanceMentions, type FaceOf } from "@xmatrix/protocol";
@@ -187,11 +187,11 @@ function launchExecution(launch: SerializedAgentLaunch, records: readonly Serial
  *  successor Run starts and begins reasoning. A reborn is shown from the
  *  moment it is accepted, so every wait before its successor Run exists —
  *  and every way it can fail there — reads like a summon's. */
-export function continuationView(record: SerializedAgentContinuation, unavailable = false): InvocationView {
+export function continuationView(record: SerializedAgentContinuation, unavailable = false, locale: ProblemLocale = "en"): InvocationView {
   const { activity, reborn } = record;
   const reasoningAt = startupCheckpoint(activity, "turn_running");
   const handedOff = record.kind === "handoff" ? record.handoffFencedAt : record.predecessorExitedAt;
-  const failure = reborn?.state === "failed" ? rebornFailureReason(reborn.errorCode) : undefined;
+  const failureMessage = reborn?.state === "failed" ? rebornFailureCopy(reborn.errorCode, locale) : undefined;
   return startupView({
     lead: { label: record.kind === "handoff" ? "Handoff requested" : "Reborn requested", at: record.createdAt, state: "done" },
     startup: [
@@ -209,8 +209,8 @@ export function continuationView(record: SerializedAgentContinuation, unavailabl
       ...channelStartup(activity),
     ],
     activity, reasoningAt, reasoning: Boolean(reasoningAt || reasoningReported(activity)),
-    failed: Boolean(failure), stopped: false, unavailable,
-    ...(failure ? { failureMessage: failure.reason } : {}),
+    failed: Boolean(failureMessage), stopped: false, unavailable,
+    ...(failureMessage ? { failureMessage } : {}),
   });
 }
 
@@ -764,7 +764,7 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
     { presentationRef: "norn-instance.v1", text: records.nornInstanceAddress });
   const rejections = records.rejections ?? [];
   segments = refine(segments, (run, offset) => splitMentionRejections(run,
-    rejections.filter(item => !item.code.startsWith("routing_")), start => allowed(start + offset))
+    rejections.filter(item => !errorCodeStartsWith(item.code, "routing_")), start => allowed(start + offset))
     .map(part => part.kind === "rejection" ? { presentationRef: "launch.v1", text: part.text, rejection: part.rejection }
       : plain(part.text)));
   segments = refine(segments, (run, offset) => {
