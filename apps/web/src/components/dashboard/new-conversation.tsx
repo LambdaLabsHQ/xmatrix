@@ -347,7 +347,7 @@ export function NewConversation({
                           size="xs"
                           shape="circle"
                           glass={false}
-                          className="size-4! pointer-events-none rounded-full"
+                          className="size-4! pointer-events-none rounded-full [&_.identity-avatar-face]:!size-4"
                         />
                         <span>@{harness}</span>
                       </button>
@@ -362,7 +362,7 @@ export function NewConversation({
                         <span>@auto</span>
                       </button>
                     )}
-                    <span className="ml-auto text-[11px] text-muted-foreground/70">
+                    <span className="ml-auto hidden text-[11px] text-muted-foreground/70 md:inline">
                       {pasteHint}
                     </span>
                   </div>

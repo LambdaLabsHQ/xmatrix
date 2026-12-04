@@ -221,6 +221,14 @@ test("a started summon stays started whatever its Run does next", async ({ page 
   const chip = page.locator(".app-mention-invocation").first();
   await expect(chip).toContainText("Started");
   await expect(chip).toHaveAttribute("data-tone", "success");
+  const chipStyle = await chip.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { backgroundImage: cs.backgroundImage, backgroundColor: cs.backgroundColor, boxShadow: cs.boxShadow, borderRadius: cs.borderRadius };
+  });
+  expect(chipStyle.backgroundImage).toBe("none");
+  expect(chipStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(chipStyle.boxShadow).toBe("none");
+  expect(chipStyle.borderRadius).toBe("7px");
   await expect(chip.locator(".app-invocation-spinner")).toHaveCount(0);
   await openChip(chip);
   const dialog = page.getByRole("dialog");

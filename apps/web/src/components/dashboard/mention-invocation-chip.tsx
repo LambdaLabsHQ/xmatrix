@@ -493,7 +493,7 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
  *  parameters that arrive afterwards highlight once inside the same mention. */
 export function MentionSummonPending({ labelContent, starting, fillKey }: { labelContent: ReactNode; starting: boolean; fillKey?: string }) {
   useEffect(() => { if (starting && fillKey) noteJevReading(fillKey); }, [starting, fillKey]);
-  return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]! data-[reading=true]:[background:linear-gradient(100deg,transparent_20%,color-mix(in_oklab,var(--invocation-color)_30%,transparent)_50%,transparent_80%)_0_0/220%_100%_no-repeat,color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:animate-[intent-reading-sweep_1.6s_cubic-bezier(.45,0,.25,1)_infinite] motion-reduce:data-[reading=true]:animate-none motion-reduce:data-[reading=true]:[background:color-mix(in_oklab,var(--invocation-color)_14%,transparent)]!`} data-reading={starting ? "true" : undefined}>
+  return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]!`} data-reading={starting ? "true" : undefined}>
     <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
     {starting && <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
       <span aria-hidden="true">·</span><span className="app-intent-reading-label font-semibold text-[var(--invocation-color)]">Starting</span>
@@ -589,7 +589,7 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
           already, so the `→ @target` summary lives only in the popover title. */}
       {variant === "handoff" ? labelContent : <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{label}</>}</span>}
       {variant !== "handoff" && <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
-        <span aria-hidden="true" className="opacity-40">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[0.84em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[0.84em]"} />
+        <span aria-hidden="true">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[.9em]"} />
         {liveStage
           ? <span className={MENTION_INVOCATION_STEP_CLASS} data-state={liveStage.state}>{statusText}</span>
           : <span>{view.label}</span>}
