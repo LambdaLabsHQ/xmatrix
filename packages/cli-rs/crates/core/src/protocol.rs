@@ -572,7 +572,9 @@ pub struct MessageSender {
     /// Serialized sender role: `user`, `agent`, or `app`.
     pub kind: String,
     pub label: String,
+    #[serde(default)]
     pub user_id: String,
+    #[serde(default)]
     pub email: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub agent_name: Option<String>,
@@ -2884,5 +2886,18 @@ mod tests {
             normalize_hub_url(Some("wss://hub.example.com/ws")),
             "https://hub.example.com"
         );
+    }
+
+    #[test]
+    fn message_sender_defaults_absent_email_and_user_id() {
+        let sender: MessageSender = serde_json::from_value(serde_json::json!({
+            "kind": "system",
+            "label": "xMatrix"
+        }))
+        .expect("system/app sender without email or userId must deserialize");
+        assert_eq!(sender.kind, "system");
+        assert_eq!(sender.label, "xMatrix");
+        assert_eq!(sender.user_id, "");
+        assert_eq!(sender.email, "");
     }
 }
