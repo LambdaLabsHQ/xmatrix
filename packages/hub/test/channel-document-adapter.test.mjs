@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  locateDocumentAnchor,
+  planChannelDocumentPatch,
+  projectChannelDocumentWindow,
+} from "../src/channel-document-adapter.ts";
+
+const SAMPLE_CHUNKS = [
+  { messageId: "m1", sequence: 10, body: "Intro paragraph with alpha token." },
+  {
+    messageId: "work-1",
+    sequence: 11,
+    body: "internal trace",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        inProgress: true,
+        startedAt: "2026-12-05T00:00:00.000Z",
+        endedAt: "2026-12-05T00:00:05.000Z",
+        steps: [],
+      },
+    },
+  },
+  { messageId: "m2", sequence: 12, body: "Middle section covering beta details." },
+  { messageId: "m-recalled", sequence: 13, body: "should not appear", recalledAt: "2026-12-05T00:00:00Z" },
+  { messageId: "m3", sequence: 14, body: "Closing section with gamma summary." },
+];
+
+test("projectChannelDocumentWindow hides internal chunk IDs, work traces, and recalled rows behind continuous text", () => {
+  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, true);
+  assert.equal(win.view.channelId, "ch-1");
+  assert.equal(win.view.hasOlder, true);
+  assert.equal(win.view.beforeCursor, 10);
+  assert.equal(
+    win.view.text,
+    "Intro paragraph with alpha token.\n\nMiddle section covering beta details.\n\nClosing section with gamma summary.",
+  );
+  assert.equal(win.chunks.length, 3);
+  assert.equal(win.view.text.includes("m1"), false);
+  assert.equal(win.view.text.includes("internal trace"), false);
+});
+
+test("planChannelDocumentPatch plans single-chunk edits, cross-chunk 3-chunk merges, insert_after, and fail-closed errors", () => {
+  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, false);
+
+  // 1. Single-chunk patch: mutates only m2 and lands cursor at exact edited offset.
+  const single = planChannelDocumentPatch(win, {
+    mode: "patch",
+    oldText: "beta details",
+    newText: "updated beta specs",
+  });
+  assert.equal(single.ok, true);
+  assert.equal(single.operations.length, 1);
+  assert.deepEqual(single.operations[0], {
+    kind: "edit",
+    chunkId: "m2",
+    previousBody: "Middle section covering beta details.",
+    nextBody: "Middle section covering updated beta specs.",
+  });
+  assert.equal(single.cursorAnchor?.chunkId, "m2");
+  assert.equal(single.cursorAnchor?.charOffset, "Middle section covering updated beta specs".length);
+
+  // 2. Cross-chunk 3-chunk patch: merges m1 prefix + replacement + m3 suffix into m1, recalls m2 and m3.
+  const cross = planChannelDocumentPatch(win, {
+    mode: "patch",
+    oldText: "alpha token.\n\nMiddle section covering beta details.\n\nClosing section",
+    newText: "unified prose",
+  });
+  assert.equal(cross.ok, true);
+  assert.deepEqual(cross.operations, [
+    {
+      kind: "edit",
+      chunkId: "m1",
+      previousBody: "Intro paragraph with alpha token.",
+      nextBody: "Intro paragraph with unified prose with gamma summary.",
+    },
+    { kind: "recall", chunkId: "m2" },
+    { kind: "recall", chunkId: "m3" },
+  ]);
+  assert.equal(cross.cursorAnchor?.chunkId, "m1");
+  assert.equal(cross.cursorAnchor?.charOffset, "Intro paragraph with unified prose".length);
+
+  // 3. insert_after splices directly after the unique anchor without any messageId.
+  const inserted = planChannelDocumentPatch(win, {
+    mode: "insert_after",
+    anchorText: "alpha token.",
+    text: " Added inline.",
+  });
+  assert.equal(inserted.ok, true);
+  assert.equal(inserted.operations[0]?.kind, "edit");
+  assert.equal(inserted.operations[0]?.nextBody, "Intro paragraph with alpha token. Added inline.");
+
+  // 4. Fail-closed on missing or ambiguous targets; context disambiguates.
+  const missing = planChannelDocumentPatch(win, { mode: "patch", oldText: "nonexistent", newText: "x" });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, "target_not_found");
+
+  const ambig = planChannelDocumentPatch(win, { mode: "patch", oldText: "section", newText: "part" });
+  assert.equal(ambig.ok, false);
+  assert.equal(ambig.code, "ambiguous_match");
+
+  const disambig = planChannelDocumentPatch(win, {
+    mode: "patch",
+    oldText: "section",
+    newText: "part",
+    contextBefore: "Closing ",
+  });
+  assert.equal(disambig.ok, true);
+  assert.equal(disambig.operations[0]?.chunkId, "m3");
+});
+
+test("locateDocumentAnchor resolves quote and docOffset to exact internal chunk charOffset", () => {
+  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, false);
+  const byQuote = locateDocumentAnchor(win, { quote: "beta details" });
+  assert.equal(byQuote.ok, true);
+  assert.equal(byQuote.anchor.chunkId, "m2");
+  assert.equal(byQuote.anchor.charOffset, "Middle section covering ".length);
+  assert.equal(byQuote.anchor.charEnd, "Middle section covering beta details".length);
+
+  const byOffset = locateDocumentAnchor(win, { docOffset: win.chunks[2].start + 8 });
+  assert.equal(byOffset.ok, true);
+  assert.equal(byOffset.anchor.chunkId, "m3");
+  assert.equal(byOffset.anchor.charOffset, 8);
+});

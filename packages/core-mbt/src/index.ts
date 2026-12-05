@@ -2064,3 +2064,57 @@ export function crossSpaceGrantDecide(i: {
     nextStatus: CROSS_SPACE_GRANT_STATUSES[raw.next_status] ?? i.currentStatus,
   };
 }
+
+// --- Blockless continuous-document coordinate & cross-chunk patch algebra ---
+
+const CHANNEL_DOC_PATCH_ROLES = [
+  "untouched",
+  "single_chunk",
+  "cross_first",
+  "cross_middle",
+  "cross_last",
+] as const;
+
+export type ChannelDocChunkPatchRole = (typeof CHANNEL_DOC_PATCH_ROLES)[number];
+
+export function channelDocClampCharSpan(
+  bodyLen: number,
+  rawStart: number,
+  rawEnd: number,
+): { readonly start: number; readonly end: number } {
+  const safeLen = nat(bodyLen);
+  const s = Number.isFinite(rawStart) ? Math.trunc(rawStart) : 0;
+  const e = Number.isFinite(rawEnd) ? Math.trunc(rawEnd) : s;
+  const raw = mbt.channel_doc_clamp_char_span(safeLen, s, e) as { span_start: number; span_end: number };
+  return { start: raw.span_start, end: raw.span_end };
+}
+
+export function channelDocLocalOffset(docOffset: number, chunkStart: number, chunkLen: number): number {
+  const safeStart = nat(chunkStart);
+  const safeLen = nat(chunkLen);
+  const safeDoc = Number.isFinite(docOffset) ? Math.trunc(docOffset) : 0;
+  return mbt.channel_doc_local_offset(safeDoc, safeStart, safeLen);
+}
+
+export function channelDocPatchChunkSlice(
+  chunkStart: number,
+  chunkLen: number,
+  patchStart: number,
+  patchEnd: number,
+): { readonly role: ChannelDocChunkPatchRole; readonly localStart: number; readonly localEnd: number } {
+  const safeChunkStart = nat(chunkStart);
+  const safeChunkLen = nat(chunkLen);
+  const safePatchStart = nat(patchStart);
+  const safePatchEnd = Math.max(safePatchStart, nat(patchEnd));
+  const raw = mbt.channel_doc_patch_chunk_slice(
+    safeChunkStart,
+    safeChunkLen,
+    safePatchStart,
+    safePatchEnd,
+  ) as { role: number; local_start: number; local_end: number };
+  return {
+    role: CHANNEL_DOC_PATCH_ROLES[raw.role] ?? "untouched",
+    localStart: raw.local_start,
+    localEnd: raw.local_end,
+  };
+}
