@@ -15,14 +15,6 @@ export async function expectDraft(composer: Locator, expected: string | RegExp) 
   else await value.toMatch(expected);
 }
 
-export function draftSelection(composer: Locator) {
-  return composer.evaluate((node) => {
-    const field = (node as DraftNode).composerField;
-    return { active: document.activeElement === node, selectionStart: field?.selectionStart, selectionEnd: field?.selectionEnd,
-      value: field?.value };
-  });
-}
-
 /** Put the caret at a draft offset, or just before the first occurrence of some text. */
 export function setDraftSelection(composer: Locator, at: number | string) {
   return composer.evaluate((node, target) => {
