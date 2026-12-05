@@ -46,6 +46,7 @@ import {
   viewLabels,
 } from "./workspace-shell-navigation";
 
+import { buildMobileCollaboratorSummary } from "./channel-collaborators-model";
 import {
   channelOnlineAgentAvatarItems,
   formatMember,
@@ -560,32 +561,6 @@ export function RailButton({
   );
 }
 
-type MobileCollaboratorFace = {
-  readonly key: string;
-  readonly name: string;
-  readonly harness: string | null;
-  readonly id: string;
-};
-
-function mobileCollaboratorSummary(channel: LiveChannel | null): {
-  readonly total: number;
-  readonly faces: readonly MobileCollaboratorFace[];
-} {
-  if (!channel) return { total: 0, faces: [] };
-  const items = channelOnlineAgentAvatarItems(channel);
-  const faces = items.slice(0, 3).map((item) => {
-    const presence = memberPresence(channel, item.member);
-    const harness = presence.kind === "agent" ? presence.registration?.harness ?? null : null;
-    return {
-      key: item.key,
-      name: formatMember(channel, item.member),
-      harness,
-      id: item.instance.id,
-    };
-  });
-  return { total: items.length, faces };
-}
-
 export function TopWorkspaceBar({
   page = null,
   onClosePage,
@@ -595,6 +570,7 @@ export function TopWorkspaceBar({
   hasConversationHead = false,
   spaces,
   currentSpaceId,
+  currentUserId,
   view,
   onBack,
   onOpenMore,
@@ -632,6 +608,7 @@ export function TopWorkspaceBar({
   hasConversationHead?: boolean;
   spaces: SerializedSpace[];
   currentSpaceId: string | null;
+  currentUserId?: string;
   view: AppView;
   onBack: () => void;
   onOpenMore: () => void;
@@ -656,13 +633,13 @@ export function TopWorkspaceBar({
     undefined,
     Boolean(conversationOpen && channel && onOpenChannelCollaborators && !companion),
   );
-  const mobileCollaborators = useMemo(
-    () => mobileCollaboratorSummary(liveMobileChannel),
-    [liveMobileChannel],
-  );
   const currentSpace = currentSpaceId
     ? spaces.find((space) => space.id === currentSpaceId) || null
     : null;
+  const mobileCollaborators = useMemo(
+    () => buildMobileCollaboratorSummary(liveMobileChannel, currentSpace, currentUserId),
+    [currentSpace, currentUserId, liveMobileChannel],
+  );
   const spaceName = currentSpace?.name || "Workspace";
   // A dock tab's own screen is named by the dock, which is right there, so the
   // bar names only the Space. A screen pushed from More still needs the bar
@@ -903,10 +880,10 @@ export function TopWorkspaceBar({
             {mobileCollaborators.faces.length > 0 ? (
               <>
                 <span className="flex items-center -space-x-1.5">
-                  {mobileCollaborators.faces.map((face) => (
+                  {mobileCollaborators.faces.map((item) => (
                     <Face
-                      key={face.key}
-                      of={{ kind: "agent", name: face.name, harness: face.harness, id: face.id }}
+                      key={item.key}
+                      of={item.face}
                       size="xs"
                       shape="circle"
                       showKindBadge={false}
