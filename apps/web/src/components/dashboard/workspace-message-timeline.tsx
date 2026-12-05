@@ -4215,7 +4215,8 @@ const MessageRow = memo(function MessageRow({
     if (
       isInlineEditBypassTarget(event.target)
       || hasNonEmptyDocumentSelection()
-      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card]")))
+      || Boolean(openReductionAnchors?.some((anchor) => anchor.commentMessageId === "__draft__"))
+      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card], [data-inline-comment-slot]")))
     ) return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     const seedFromDisplay = channelEditSeedFromDisplay(
@@ -4808,6 +4809,15 @@ const MessageRow = memo(function MessageRow({
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
             />
+            {openReductionAnchors && openReductionAnchors.length > 0 && renderInlineCommentSlot && (
+              <div
+                data-inline-comment-slot="true"
+                className="block w-full"
+                onClick={(event) => event.stopPropagation()}
+              >
+                {renderInlineCommentSlot(openReductionAnchors.map((anchor) => anchor.commentMessageId))}
+              </div>
+            )}
             {channelEditRowSlotVisible(
               "attached_cursors",
               editing,

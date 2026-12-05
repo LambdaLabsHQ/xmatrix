@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
+
+Improves in-flow Channel comments (`reduction-request-card.tsx`, `workspace-shell-rich-message.tsx`, `workspace-message-timeline.tsx`): (1) adapts card width to content and viewport (`w-fit` bounded by `18rem`–`40rem` on desktop, `32rem` cap for composers, 100% bounded on mobile/nested lists); (2) replaces the ambiguous bare `✓` icon with an explicit `解决` button; (3) prevents clicking beside a comment card or entering `LiveBlockEditor` on the target block from collapsing/unmounting open inline comment cards. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: in-flow passage-level comment cards & cursor-positioned trigger icon
 
 Places the desktop monochrome comment icon trigger (`ReductionRequestSelectionPopover`) directly beside the mouse pointer on release (or at the selection caret for keyboard selection) instead of the selection midpoint, and injects comment composers and persisted comment cards directly in-flow (`INLINE_COMMENT_SLOT_TAG` via `collaborative-selection.ts` and `InlineCommentSlotProvider`) immediately beneath the exact highlighted paragraph or list item so comments occupy real space in the document and never vanish on outside clicks. Web only. Recovery is a CI-validated beta reverting this change.
