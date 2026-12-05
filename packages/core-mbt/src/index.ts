@@ -709,8 +709,6 @@ export const retryResponseShouldRetry = (
 
 const LIVE_STREAM_ACTIONS = ["noop", "clear_held", "update_seq_only", "settle_and_clear", "apply_active"] as const;
 const READING_PHASES = ["expired", "visible", "fading"] as const;
-const LAUNCH_INTENTS = ["none", "explicit_summon", "new_conversation"] as const;
-const WORKSPACE_OVERRIDES = ["keep_written", "use_repo_clear_pwd", "use_pwd_clear_repo"] as const;
 
 export const liveStreamFrameAction = (
   replyAbandoned: boolean, hasHeld: boolean, heldOtherReply: boolean, isIdleNoReply: boolean,
@@ -740,25 +738,6 @@ export const readingSelectionPhase = (
   elapsedMs: number, durationMs: number, fadeMs: number, reducedMotion: boolean,
 ): (typeof READING_PHASES)[number] =>
   READING_PHASES[mbt.reading_selection_phase(i64(elapsedMs), i64(Math.max(0, durationMs)), i64(Math.max(0, fadeMs)), reducedMotion)] ?? "expired";
-
-export const launchPreviewIntentMode = (i: {
-  readonly blockedSyntax: boolean;
-  readonly launchCount: number;
-  readonly summonHasError: boolean;
-  readonly summonIncompleteNoHistory: boolean;
-  readonly mentionCount: number;
-  readonly startsOrEmpty: boolean;
-  readonly trimmedLen: number;
-  readonly hasTrailingMention: boolean;
-  readonly hasPlainAt: boolean;
-}): (typeof LAUNCH_INTENTS)[number] =>
-  LAUNCH_INTENTS[mbt.launch_preview_intent_mode(
-    i.blockedSyntax, nat(i.launchCount), i.summonHasError, i.summonIncompleteNoHistory,
-    nat(i.mentionCount), i.startsOrEmpty, nat(i.trimmedLen), i.hasTrailingMention, i.hasPlainAt,
-  )] ?? "none";
-
-export const launchWorkspaceOverrideMode = (hasRepoOverride: boolean, hasPwdOverride: boolean): (typeof WORKSPACE_OVERRIDES)[number] =>
-  WORKSPACE_OVERRIDES[mbt.launch_workspace_override_mode(hasRepoOverride, hasPwdOverride)] ?? "keep_written";
 
 // --- 24. Single-mount in-place live block lifecycle algebra ---
 

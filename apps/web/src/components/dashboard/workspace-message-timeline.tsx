@@ -32,8 +32,6 @@ import {
   eventCardOf,
   existingInstanceMentionScanner,
   faceKey,
-  firstMessageDecisionWindow,
-  harnessLaunchOption,
   harnessSignedOutNoticeOf,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
@@ -58,8 +56,6 @@ import {
   type ConnectorInvocation,
   type FaceOf,
   type LiveBlockDraftRecord,
-  type InteractionDecisionWindow,
-  type InteractionLaunchOption,
   type PageMessageEdit,
   type SerializedAgentContinuation,
   type SerializedAgentInvocationRejection,
@@ -93,14 +89,12 @@ import { isSupportableFailureNotice, supportHandoffCardOf, useSupportAccessNoteR
 import { cn } from "@/lib/utils";
 import { setBounded } from "../../lib/bounded-collection";
 import { sameValue, shareByKey } from "../../lib/same-value";
-import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
 import { AttachmentLightbox, ImageGalleryLightbox, LIGHTBOX_BUTTON_CLASS, type GalleryImage } from "./attachment-lightbox";
 import { BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
-import { PendingLaunchDecisionLine } from "./composer-launch-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
@@ -148,7 +142,6 @@ import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-c
 import { CursorInstancePopover, type CursorInstanceDetails } from "./cursor-instance-popover";
 import { EventCard } from "./event-card";
 import { Face } from "./face";
-import { FirstMessageLaunchChoice } from "./first-message-launch-choice";
 import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
 import { MessagePicturesContext } from "./inline-pictures";
 import { MachineOfflineNotice } from "./machine-offline-notice";
@@ -167,7 +160,6 @@ import {
   withInvocationMentionTargets,
   type MentionReadIndex,
 } from "./mention-read-state";
-import { MessageAskLine } from "./message-ask-line";
 import {
   clearMessageAttachmentMediaProgress,
   commitMessageAttachmentMedia,
@@ -406,7 +398,6 @@ const OPENING_SCREEN_ROWS_SPARE = 2;
 const TIMELINE_ARRIVAL_FRESH_MS = 1_500;
 const openingScreenRows = new Map<string, number>();
 const NO_LAUNCHES: readonly SerializedAgentLaunch[] = [];
-const NO_LAUNCH_OPTIONS: readonly InteractionLaunchOption[] = [];
 const NO_IDS: readonly string[] = [];
 const NO_REJECTIONS: readonly SerializedAgentInvocationRejection[] = [];
 const NO_CONTINUATIONS: readonly SerializedAgentContinuation[] = [];
@@ -577,9 +568,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     continuations: Map<string, SerializedAgentContinuation[]>;
     targets: Map<string, NonNullable<AgentInvocationQueryPage["targets"]>>;
     evidence: Map<string, { executions: NonNullable<AgentInvocationQueryPage["executions"]> }>;
-    launchChoices: Map<string, NonNullable<AgentInvocationQueryPage["launchChoices"]>[number]>;
-    asks: Map<string, NonNullable<AgentInvocationQueryPage["asks"]>[number]>;
-    launchWindows: Map<string, InteractionDecisionWindow>;
   }>({
     launches: new Map(),
     rejections: new Map(),
@@ -587,9 +575,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     continuations: new Map(),
     targets: new Map(),
     evidence: new Map(),
-    launchChoices: new Map(),
-    asks: new Map(),
-    launchWindows: new Map(),
   });
   const agentLaunchesByMessage = useMemo(
     () => (heldInvocationMapsRef.current.launches = shareMapValues(heldInvocationMapsRef.current.launches, groupBySourceMessageId(invocationQueryData?.launches))),
@@ -619,35 +604,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       new Map([...byMsg].map(([k, executions]) => [k, { executions }] as const)),
     ));
   }, [invocationQueryData]);
-  const launchChoicesByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.launchChoices = shareMapValues(
-      heldInvocationMapsRef.current.launchChoices,
-      new Map((invocationQueryData?.launchChoices ?? []).map((c) => [c.messageId, c] as const)),
-    )),
-    [invocationQueryData],
-  );
-  const asksByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.asks = shareMapValues(
-      heldInvocationMapsRef.current.asks,
-      new Map((invocationQueryData?.asks ?? []).map((a) => [a.messageId, a] as const)),
-    )),
-    [invocationQueryData],
-  );
-
-  const registrationCatalog = useAgentRegistrationCatalog(
-    channel?.spaceId ?? "", token ?? "",
-    Boolean(token && channel?.spaceId && (channel.metadata?.autoName === true || launchChoicesByMessage.size || asksByMessage.size)),
-  );
-  const launchOptions = useMemo(() => (registrationCatalog.data?.capabilities ?? [])
-    .filter((g) => g.locations.some((l) => l.state === "enabled" && l.routingReady))
-    .map((g) => harnessLaunchOption(g.harness)), [registrationCatalog.data]);
-  const launchWindowsByMessage = useMemo(
-    () => (heldInvocationMapsRef.current.launchWindows = shareMapValues(
-      heldInvocationMapsRef.current.launchWindows,
-      new Map([...launchChoicesByMessage].map(([id, choice]) => [id, firstMessageDecisionWindow(choice, launchOptions)] as const)),
-    )),
-    [launchChoicesByMessage, launchOptions],
-  );
 
   const channelId = channel?.id;
   const channelSpaceId = channel?.spaceId;
@@ -672,18 +628,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!opts.refetchBeforeThrow) await refetchAgentLaunches();
   }, [channelId, refetchAgentLaunches, token]);
 
-  const chooseFirstLaunch = useCallback(
-    (messageId: string, body: string, harness: string | null) =>
-      channelId ? postInvocation(WEB_PROXY_ROUTES.channel_message_launch_choice(channelId, messageId),
-        { body, ...(harness ? { harness } : {}) }, { allowConflict: true }) : Promise.resolve(),
-    [channelId, postInvocation],
-  );
-  const askAgent = useCallback(
-    (messageId: string, body: string, harness: string) =>
-      channelId ? postInvocation(WEB_PROXY_ROUTES.channel_message_launch_choice(channelId, messageId),
-        { body, harness, ask: true }, { refetchBeforeThrow: true }) : Promise.resolve(),
-    [channelId, postInvocation],
-  );
   const retryAgentLaunch = useCallback(
     (launch: SerializedAgentLaunch) =>
       channelId ? postInvocation(WEB_PROXY_ROUTES.agent_launch_retry(launch.launchId), { channelId }) : Promise.resolve(),
@@ -1101,8 +1045,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         if (isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)) {
           return false;
         }
-        const repliedId = m.replyToMessageId ?? m.replyTo?.messageId;
-        return !(onboardingStageOf(m.metadata) === "connect-agents" && repliedId && asksByMessage.has(repliedId));
+        return true;
       }),
     );
     const foldedRows = inPageMargin
@@ -1141,7 +1084,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     timeline,
     suppressedClientMessageIds,
     inlineInsertOwner.suppressedIds,
-    asksByMessage,
     inPageMargin,
     workingCursors,
     channel,
@@ -1936,7 +1878,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     options?: { readonly insideFold?: boolean },
   ) => {
     const { messageKey, cursorAssignment } = resolveTimelineRowCursors(message);
-    const launchWindow = launchWindowsByMessage.get(messageKey);
     const hasWorkingCursor = cursorAssignment?.hasWorkingCursor ?? false;
     const primaryWorkingCursor = cursorAssignment?.primaryWorkingCursor;
     const extraActiveCursors = cursorAssignment?.extraActiveCursors;
@@ -2147,12 +2088,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           launchStatusUnavailable={agentLaunchQuery.isError}
           onLaunchAnyway={launchAnyway} onRunCommand={onRunChannelCommand}
           onResendRefusedSummon={resendRefusedSummon} ownsRefusedSummon={ownsRefusedSummon}
-          askOffered={asksByMessage.get(messageKey)?.canAsk === true}
-          askCatalogReady={registrationCatalog.isSuccess}
-          askHasRegistrations={Boolean(registrationCatalog.data?.registrations.length)}
-          onAskAgent={askAgent} launchWindow={launchWindow} launchOptions={launchOptions} onLaunchChoice={chooseFirstLaunch}
-          followed={Boolean(launchWindow) && rows[rows.length - 1]?.id !== message.id}
-          onComposeMention={onComposeMention} initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
+          initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
           foldsDiscussionHead={inPageMargin}
           inPageMargin={inPageMargin}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
@@ -3151,15 +3087,6 @@ const MessageRow = memo(function MessageRow({
   onRunCommand,
   onResendRefusedSummon,
   ownsRefusedSummon,
-  askOffered = false,
-  askCatalogReady = false,
-  askHasRegistrations = false,
-  onAskAgent,
-  launchWindow,
-  launchOptions = NO_LAUNCH_OPTIONS,
-  onLaunchChoice,
-  followed = false,
-  onComposeMention,
   contextOnly = false,
   initiallyExpanded = false,
   foldsDiscussionHead = false,
@@ -3226,15 +3153,6 @@ const MessageRow = memo(function MessageRow({
   onRunCommand?: (body: string) => Promise<void>;
   onResendRefusedSummon?: (sourceMessageId: string, sourceMention: string) => Promise<boolean>;
   ownsRefusedSummon?: (sourceMessageId: string) => boolean;
-  askOffered?: boolean;
-  askCatalogReady?: boolean;
-  askHasRegistrations?: boolean;
-  onAskAgent?: (messageId: string, body: string, harness: string) => Promise<void>;
-  launchWindow?: InteractionDecisionWindow;
-  launchOptions?: readonly InteractionLaunchOption[];
-  onLaunchChoice?: (messageId: string, body: string, harness: string | null) => Promise<void>;
-  followed?: boolean;
-  onComposeMention?: (mention: string) => void;
   contextOnly?: boolean;
   initiallyExpanded?: boolean;
   foldsDiscussionHead?: boolean;
@@ -4657,32 +4575,6 @@ const MessageRow = memo(function MessageRow({
             <Globe aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="truncate">{browserPage.title || new URL(browserPage.href).host}</span>
           </a>
-        )}
-        {channelEditRowSlotVisible(
-          "pending_launch",
-          editing,
-          hasCardBody,
-          Boolean(!recalled && !contextOnly && message.pendingLaunch),
-        ) && message.pendingLaunch && <PendingLaunchDecisionLine decision={message.pendingLaunch} />}
-        {channelEditRowSlotVisible(
-          "launch_choice",
-          editing,
-          hasCardBody,
-          Boolean(!recalled && !contextOnly && !askOffered && message.messageId && onLaunchChoice && launchWindow),
-        ) && message.messageId && onLaunchChoice && launchWindow && (
-          <FirstMessageLaunchChoice messageId={message.messageId} window={launchWindow} own={Boolean(message.own)}
-            followed={followed} options={launchOptions} onSummon={message.own ? onRunCommand : undefined}
-            onCompose={onComposeMention} onChoose={(h) => onLaunchChoice(message.messageId!, message.body, h)} />
-        )}
-        {channelEditRowSlotVisible(
-          "ask_line",
-          editing,
-          hasCardBody,
-          Boolean(!recalled && !contextOnly && message.own && askOffered && message.messageId && onAskAgent && channel),
-        ) && message.messageId && onAskAgent && channel && (
-          <MessageAskLine options={launchOptions} catalogReady={askCatalogReady} hasRegistrations={askHasRegistrations}
-            spaceId={channel.spaceId} token={token} userId={viewerUserId}
-            onAsk={(h) => onAskAgent(message.messageId!, message.body, h)} />
         )}
         {!contextOnly && !recalled && threadChip.present && !!message.threadReplies?.length && (
           <div className="app-thread-reply-preview mt-2 max-w-xl space-y-2 border-l-2 border-border pl-3">

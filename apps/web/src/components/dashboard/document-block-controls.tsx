@@ -19,7 +19,6 @@ import { sentPictures } from "./inline-attachments";
 import type { LiveBlockCompletionContext } from "./live-block-editor";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
 import { CHANNEL_HEADER_BAR_CLASS_NAME } from "./row-frames";
-import type { SentLaunchDecision } from "./sent-launch-decision";
 import type { ComposerSendSnapshot, TimelineItem } from "./workspace-shell-message-model";
 import type { DocumentAttachmentUploadOptions } from "./workspace-shell-recovered";
 
@@ -41,10 +40,8 @@ export interface InlineBlockCommitInput {
   readonly replyTarget?: TimelineItem | null;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
-  /** Explicit false declines automatic first-message Agent launch. */
+  /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
   readonly launch?: boolean;
-  /** Handed-over in-flight Jev decision from `LiveBlockEditor` when committed before preview settled. */
-  readonly pendingLaunch?: SentLaunchDecision;
   /** Caller-allocated client id so single-owner insert suppression tracks the same row through WS/HTTP arrival. */
   readonly clientMessageId?: string;
   /** Suppresses the optimistic `pending` row while the live insert editor stays mounted for in-place promotion. */
@@ -59,7 +56,6 @@ export async function prepareNewConversationSendSnapshot(input: {
   readonly attachments: readonly ChannelAttachment[];
   readonly selections?: readonly AgentInvocationSelection[];
   readonly launch?: boolean;
-  readonly pendingLaunch?: SentLaunchDecision;
 }): Promise<ComposerSendSnapshot> {
   const attachments = [...input.attachments];
   const normalized = attachments.length > 0 && input.body.includes("](attachment:")
@@ -81,7 +77,6 @@ export async function prepareNewConversationSendSnapshot(input: {
     attachments,
     ...(invocationSelections ? { invocationSelections } : {}),
     ...(input.launch === false ? { launch: false } : {}),
-    ...(input.pendingLaunch ? { pendingLaunch: input.pendingLaunch } : {}),
   };
 }
 
@@ -210,15 +205,14 @@ export function buildBoundEditOptions(meta: {
 /** Builds an `InlineBlockCommitInput` from a `LiveBlockEditor` commit callback and placement context. */
 export function buildInlineBlockCommitInput(
   body: string,
-  meta: Pick<InlineBlockCommitInput, "selections" | "attachments" | "launch" | "pendingLaunch">,
-  extra?: Omit<InlineBlockCommitInput, "body" | "selections" | "attachments" | "launch" | "pendingLaunch">,
+  meta: Pick<InlineBlockCommitInput, "selections" | "attachments" | "launch">,
+  extra?: Omit<InlineBlockCommitInput, "body" | "selections" | "attachments" | "launch">,
 ): InlineBlockCommitInput {
   return {
     body,
     selections: meta.selections,
     attachments: meta.attachments,
     ...(meta.launch === false ? { launch: false } : {}),
-    ...(meta.pendingLaunch ? { pendingLaunch: meta.pendingLaunch } : {}),
     ...extra,
   };
 }

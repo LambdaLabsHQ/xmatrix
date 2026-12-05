@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: unified declarative auto-summon and removal of legacy inline launchers
+
+Retires all four legacy inline launch bars (`FirstMessageLaunchChoice`, `MessageAskLine`, `PendingLaunchDecisionLine`, and `ComposerLaunchBar`) and client-side prose rewriting in document-ized Channels, replacing them with one unified declarative auto-summon flow:
+
+- **Declarative collaborative summon block (`packages/db`, `packages/hub`)**: in zero-Agent Channels, once a user pauses cleanly after writing a complete block (or commits explicitly via `⌘↵`/blur), Jev evaluates whether an Agent is needed without an artificial countdown window. If work is needed, Hub inserts a normal user-authored declarative summon block (`@<harness> machine:… model:… effort:… repo:…`) directly below the user's block (`afterMessageId`), so anyone can edit parameters or delete the block in place via `Runtime = f(Doc)`. If no Agent is needed, the document stays completely quiet and re-evaluates on subsequent edits or follow-up blocks until an Agent enters.
+- **Calm-pause trigger & half-finished draft guard (`packages/protocol`, `apps/web`)**: `LiveBlockEditor` persists edits quickly (450ms) with `launch: false` / `notifyAgents: false` in zero-Agent Channels and settles auto-summon after a 1.5s calm pause (or explicit blur/`⌘↵`). `isAutoSummonCandidateBody` prevents image-only attachments, tiny fragments, `/commands`, and incomplete `@`/declaration triggers from jumping the gun. Also fixes new-conversation document surface mounting in zero-Agent Spaces and in-place bound editor DOM attributes (`data-live-block-editor` / `data-live-block-id`).
+
+Protocol, DB, Hub, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: wide Channel/Page tables scroll sideways again
 
 Wide Markdown tables in Channels and Pages were clipped at the reading column with no usable horizontal scroll. LiveBlockEditor and the Page editor now wrap tables in the same `.message-table-scroll` scrollport as read-mode Markdown (instead of `display:block` overflow on the `<table>` itself), and quote blocks keep `min-w-0` so nested tables stay constrained. Web only. Recovery is a CI-validated beta reverting this change.
