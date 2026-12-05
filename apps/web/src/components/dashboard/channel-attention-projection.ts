@@ -213,6 +213,59 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   };
 }
 
+export interface HostedCommentThreadLike {
+  readonly id: string;
+  readonly targetMessageId: string;
+  readonly root: { readonly id?: string };
+  readonly replies: readonly { readonly id?: string; readonly messageId?: string }[];
+}
+
+/**
+ * Filters non-rendered timeline messages while recording `loadedMessageIds` and
+ * `blockAliases` (hosted inline comments -> target block, other filtered messages
+ * -> nearest preceding visible block) so `projectChannelAttention` and jumps never
+ * mistake loaded-but-filtered rows for unloaded older history.
+ */
+export function filterTimelineForAttention(params: {
+  readonly timeline: readonly TimelineItem[];
+  readonly hostedThreads: Iterable<HostedCommentThreadLike>;
+  readonly hostedMessageIds: ReadonlySet<string>;
+  readonly isFilteredOut: (item: TimelineItem) => boolean;
+}): {
+  readonly visibleTimeline: readonly TimelineItem[];
+  readonly loadedMessageIds: ReadonlySet<string>;
+  readonly blockAliases: ReadonlyMap<string, string>;
+} {
+  const { timeline, hostedThreads, hostedMessageIds, isFilteredOut } = params;
+  const loadedMessageIds = new Set<string>();
+  const blockAliases = new Map<string, string>();
+  for (const thread of hostedThreads) {
+    if (!hostedMessageIds.has(thread.id)) continue;
+    blockAliases.set(thread.id, thread.targetMessageId);
+    if (thread.root.id) blockAliases.set(thread.root.id, thread.targetMessageId);
+    for (const reply of thread.replies) {
+      if (reply.messageId) blockAliases.set(reply.messageId, thread.targetMessageId);
+      if (reply.id) blockAliases.set(reply.id, thread.targetMessageId);
+    }
+  }
+  const visibleTimeline: TimelineItem[] = [];
+  let lastVisibleKey: string | undefined;
+  for (const item of timeline) {
+    if (item.id) loadedMessageIds.add(item.id);
+    if (item.messageId) loadedMessageIds.add(item.messageId);
+    if (isFilteredOut(item)) {
+      if (lastVisibleKey) {
+        if (item.messageId && !blockAliases.has(item.messageId)) blockAliases.set(item.messageId, lastVisibleKey);
+        if (item.id && !blockAliases.has(item.id)) blockAliases.set(item.id, lastVisibleKey);
+      }
+      continue;
+    }
+    lastVisibleKey = item.messageId || item.id;
+    visibleTimeline.push(item);
+  }
+  return { visibleTimeline, loadedMessageIds, blockAliases };
+}
+
 /**
  * Pure `pipeValue` projection from the single `working_presence` stream onto rendered
  * timeline blocks. Every Agent Instance maps to at most ONE block (or tail slot).
@@ -225,6 +278,10 @@ export function projectChannelAttention(params: {
   readonly workingCursorColors: ReadonlyMap<string, string>;
   readonly viewerUserId?: string | null;
   readonly hasOlderMessages?: boolean;
+  /** Optional mapping from filtered/hosted message IDs (e.g. inline comments, recalled rows) to a visible host message ID. */
+  readonly blockAliases?: ReadonlyMap<string, string>;
+  /** Optional set of all loaded message IDs in `timeline` so filtered-out loaded rows are never misclassified as unloaded older history. */
+  readonly loadedMessageIds?: ReadonlySet<string>;
 }): ChannelAttentionProjection {
   const {
     foldedRows,
@@ -234,9 +291,20 @@ export function projectChannelAttention(params: {
     workingCursorColors,
     viewerUserId,
     hasOlderMessages = false,
+    blockAliases,
+    loadedMessageIds,
   } = params;
 
   const index = indexTimelineHosts(foldedRows);
+  const resolveHostBlock = (rawBlockId: string | undefined): string | undefined => {
+    if (!rawBlockId) return undefined;
+    const direct = index.aliasToHostBlock.get(rawBlockId);
+    if (direct) return direct;
+    const aliased = blockAliases?.get(rawBlockId);
+    return aliased ? index.aliasToHostBlock.get(aliased) : undefined;
+  };
+  const isKnownLoadedNonHost = (rawBlockId: string): boolean =>
+    index.knownNonHostIds.has(rawBlockId) || Boolean(loadedMessageIds?.has(rawBlockId));
   const onlineById = new Map<string, AgentInstancePresence>();
   for (const inst of onlineInstances) onlineById.set(inst.id, inst);
 
@@ -260,11 +328,14 @@ export function projectChannelAttention(params: {
       for (const record of records) {
         if (record.actor.kind === "user") {
           const resolvedUserBlockId = record.blockId
-            ? (index.aliasToHostBlock.get(record.blockId) ?? record.blockId)
+            ? (resolveHostBlock(record.blockId)
+              ?? (hasOlderMessages && !isKnownLoadedNonHost(record.blockId)
+                ? record.blockId
+                : (isActiveWorkingPresenceVerb(record.verb) ? index.lastHostBlockId : undefined)))
             : undefined;
           effectiveWorkingCursors.push(
-            resolvedUserBlockId && resolvedUserBlockId !== record.blockId
-              ? { ...record, blockId: resolvedUserBlockId }
+            resolvedUserBlockId !== record.blockId
+              ? (resolvedUserBlockId ? { ...record, blockId: resolvedUserBlockId } : { ...record, blockId: undefined })
               : record,
           );
           continue;
@@ -277,15 +348,15 @@ export function projectChannelAttention(params: {
         const rawBlockId = record.blockId;
         let resolvedBlockId: string | undefined;
         if (rawBlockId) {
-          resolvedBlockId = index.aliasToHostBlock.get(rawBlockId);
+          resolvedBlockId = resolveHostBlock(rawBlockId);
           if (!resolvedBlockId) {
-            if (hasOlderMessages && !index.knownNonHostIds.has(rawBlockId)) {
+            if (hasOlderMessages && !isKnownLoadedNonHost(rawBlockId)) {
               // Unloaded older history block: preserve rawBlockId so offscreen viewport
               // partitioning surfaces it at the top edge until older history is loaded.
               resolvedBlockId = rawBlockId;
             } else if (active) {
-              // All history is loaded (or rawBlockId was a hidden/recalled row): keep active
-              // cursors anchored to a visible host block instead of disappearing.
+              // All history is loaded (or rawBlockId was a loaded filtered/recalled/comment row):
+              // keep active cursors anchored to a visible host block instead of disappearing.
               resolvedBlockId = index.lastHostBlockId;
             }
           }

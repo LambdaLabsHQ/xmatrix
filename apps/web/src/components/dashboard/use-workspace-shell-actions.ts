@@ -356,10 +356,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   /* Jumping to a message inside the open channel arms the same intent a
      cross-channel navigation does. */
-  const handleTimelineJumpToMessage = useStableCallback((messageId: string, sequence?: number) => {
+  const handleTimelineJumpToMessage = useStableCallback((messageId: string, sequence?: number, actorKey?: string) => {
     const channelId = s.selectedChannelIdRef.current;
     if (!channelId || !messageId) return;
-    queueMessageJump(channelId, messageId, sequence);
+    queueMessageJump(channelId, messageId, sequence, actorKey);
   });
 
   const handleTimelineOpenThread = useStableCallback((message: TimelineItem) => {
@@ -643,7 +643,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
     const jumpTargetMessageId =
       pendingJumpForChannel?.messageId || appLinkMessageIdFromHash(jumpHash);
-    const jumpOutcome = landMessageJump(jumpHash, jumpTargetMessageId);
+    const jumpOutcome = landMessageJump(jumpHash, jumpTargetMessageId, {
+      actorKey: pendingJumpForChannel?.actorKey,
+      requestId: pendingJumpForChannel?.requestId,
+    });
     // The timeline is still opening; it bumps the jump revision when the
     // landing can go on, so the jump stays armed without counting frames.
     if (jumpOutcome === "opening") return;
@@ -677,7 +680,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     // target can mount. Never fall through to scroll-to-bottom while armed.
     if (pendingJumpForChannel) {
       const targetIsLoaded = timeline.some(
-        (item) => item.messageId === pendingJumpForChannel.messageId
+        (item) => item.messageId === pendingJumpForChannel.messageId || item.id === pendingJumpForChannel.messageId
       );
       if (!targetIsLoaded) {
         const evidenceSequence = pendingJumpForChannel.sequence;
@@ -725,8 +728,16 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         return;
       }
 
-      // The target is in React state but its row has not mounted yet. Keep the
-      // jump armed for the next layout pass rather than scrolling to the tail.
+      // The target is in React state but its row has not mounted (or was filtered out).
+      // Retry within the bounded settle window rather than hanging indefinitely.
+      if (
+        !s.loadingHistory &&
+        !s.loadingWorkspace &&
+        !s.olderLoading &&
+        !s.historyRefreshInFlightRef.current
+      ) {
+        settleMessageJump(pendingJumpForChannel.requestId);
+      }
       return;
     }
 

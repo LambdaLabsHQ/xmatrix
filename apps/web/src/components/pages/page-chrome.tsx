@@ -112,8 +112,11 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
   });
   const aboveItems = abovePens.map((pen) => penToOffscreenItem(pen));
   const belowItems = belowPens.map((pen) => penToOffscreenItem(pen));
-  const jumpByBlock = (list: readonly PagePen[], blockId: string) => {
-    const target = list.find((pen) => (pen.person.blockId || pen.person.key) === blockId);
+  const jumpByBlock = (list: readonly PagePen[], blockId: string, actorKey?: string) => {
+    const target = (actorKey
+      ? list.find((pen) => `${pen.person.agent ? "agent" : "user"}:${pen.person.key}` === actorKey)
+      : undefined)
+      ?? list.find((pen) => (pen.person.blockId || pen.person.key) === blockId);
     if (target) onJump(target.person);
   };
   return (
@@ -126,7 +129,7 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
             layout="compact"
             blockIds={aboveBlockIds}
             items={aboveItems}
-            onJump={(blockId) => jumpByBlock(abovePens, blockId)}
+            onJump={(blockId, _seq, actorKey) => jumpByBlock(abovePens, blockId, actorKey)}
           />
         </div>
       )}
@@ -160,7 +163,7 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
             layout="compact"
             blockIds={belowBlockIds}
             items={belowItems}
-            onJump={(blockId) => jumpByBlock(belowPens, blockId)}
+            onJump={(blockId, _seq, actorKey) => jumpByBlock(belowPens, blockId, actorKey)}
           />
         </div>
       )}
