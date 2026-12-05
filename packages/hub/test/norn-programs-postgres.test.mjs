@@ -354,7 +354,9 @@ integration("only the Agent that asked a question with a command calls it off, a
     const work = await programs.channelWork(scope());
     assert.deepEqual(work.closings.map(closing => [closing.programId, closing.holderUserId, closing.reply.tag]),
       [["norn-ask:question", "owner", "Cancelled"]]);
-    assert.deepEqual(work.reports.map(report => [report.programId, report.ended.error]), [["norn-ask:question", "Called off by the Agent that asked"]]);
+    assert.deepEqual(work.reports.map(report => [report.programId, report.ended.error, report.authorInstanceId]),
+      [["norn-ask:question", "Called off by the Agent that asked", "channel:4"]],
+      "Agent-authored end reports expose authorInstanceId so norn-end can wake without launch (XMATRIX-HUB-FJ)");
   }));
 
 integration("of the Runs one delivery started, the one that took it is let go when the request ends", () =>

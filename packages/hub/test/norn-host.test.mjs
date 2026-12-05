@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nornFlow } from "../src/norn-plan.ts";
-import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, nornRequestResolution, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
+import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornEndDelivery, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, nornRequestResolution, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
 
 const review = `type verdict = Sound | Flawed(string)
 let rec settle = draft =>
@@ -157,6 +157,16 @@ run(@claude, "Do what Daniel answered: " ++ answer)->wait`);
   // A result that is not an Agent's answer is told, as its text.
   assert.equal(nornPageEnd({ ended: { at: 1, status: "completed", error: null, result: { type: "variant", name: "Answered", args: [{ type: "string", value: "42" }] } },
     requests: {}, people: [], authority }).body, "Finished: 42");
+});
+
+test("norn-end delivery never registration-launches (XMATRIX-HUB-FJ)", () => {
+  // Page ends stay quiet and may wait on people.
+  assert.deepEqual(nornEndDelivery({}, { waitsOn: ["u-daniel"] }), { quiet: true, waitsOn: ["u-daniel"] });
+  // An Agent-authored program wakes that Instance alone — no launch:true.
+  assert.deepEqual(nornEndDelivery({ authorInstanceId: "channel:4" }), { onlyInstanceId: "channel:4" });
+  // A Human-authored program stays quiet; Answered text may embed `@agent` (cursor launcher).
+  assert.deepEqual(nornEndDelivery({ authorInstanceId: null }), { quiet: true });
+  assert.deepEqual(nornEndDelivery({}), { quiet: true });
 });
 
 test("a stop in the conversation ends the program and cancels what it left open", () => {
