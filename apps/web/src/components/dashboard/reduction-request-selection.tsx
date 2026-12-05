@@ -14,9 +14,13 @@ import { MESSAGE_BODY_ATTRIBUTE } from "./selection-discussion";
 export interface SelectedPassageAnchor {
   readonly targetMessageId: string;
   readonly quote: string;
+  readonly passageStart: number;
+  readonly passageEnd: number;
+  readonly textBeforeSelection: string;
 }
 
-interface FloatingSelectionState extends SelectedPassageAnchor {
+interface FloatingSelectionState {
+  readonly anchor: SelectedPassageAnchor;
   readonly placement: SelectionPopoverPlacement;
 }
 
@@ -145,7 +149,20 @@ function readFloatingSelection(
     ...(focusRect ? { focusRect } : {}),
     ...(vv ? { visualViewportHeight: vv.height, visualViewportOffsetTop: vv.offsetTop } : {}),
   });
-  return { targetMessageId, quote, placement };
+  const passageOf = (node: Node) =>
+    (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-comment-passage]");
+  const startPassage = passageOf(range.startContainer);
+  const endPassage = passageOf(range.endContainer);
+  if (!startPassage || !endPassage || !host.contains(startPassage) || !host.contains(endPassage)) return null;
+  const passageStart = Number(startPassage.dataset.commentPassage?.split(":")[0]);
+  const passageEnd = Number(endPassage.dataset.commentPassage?.split(":")[1]);
+  if (!Number.isSafeInteger(passageStart) || !Number.isSafeInteger(passageEnd)) return null;
+  const prefix = document.createRange();
+  prefix.selectNodeContents(startPassage);
+  prefix.setEnd(range.startContainer, range.startOffset);
+  const fragment = prefix.cloneContents();
+  for (const embedded of fragment.querySelectorAll("[data-inline-comment-slot], [data-page-cursor]")) embedded.remove();
+  return { anchor: { targetMessageId, quote, passageStart, passageEnd, textBeforeSelection: fragment.textContent ?? "" }, placement };
 }
 
 /**
@@ -254,10 +271,7 @@ export function ReductionRequestSelectionPopover({
   const activateAnnotation = () => {
     clearPressReleaseTimer();
     pressingPopoverRef.current = false;
-    const anchor: SelectedPassageAnchor = {
-      targetMessageId: floating.targetMessageId,
-      quote: floating.quote,
-    };
+    const { anchor } = floating;
     if (containerRef.current) clearSelectionWithin(containerRef.current);
     setFloating(null);
     onStartAnnotation(anchor);
@@ -323,7 +337,7 @@ export function ReductionRequestSelectionPopover({
         }}
         className="z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full bg-card py-1.5 pr-1.5 pl-3 text-xs text-foreground shadow-[0_2px_12px_oklch(0.25_0.01_60/0.2)] ring-1 ring-border/70"
       >
-        <span className="max-w-[11rem] truncate text-muted-foreground">“{floating.quote}”</span>
+        <span className="max-w-[11rem] truncate text-muted-foreground">“{floating.anchor.quote}”</span>
         {actionButton}
         <button
           type="button"

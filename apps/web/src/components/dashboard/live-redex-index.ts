@@ -51,7 +51,7 @@ export function collectOpenRedexes(rows: readonly TimelineItem[]): OpenRedexEntr
     // 1. Embedded Reduction Requests (` ```comment ` blocks with status === "open")
     const reduction = parseReductionRequestBlock(row.body);
     if (reduction && reduction.status === "open") {
-      redexes.push({ blockId, rowIndex, kind: "reduction_request", label: "待定批注" });
+      redexes.push({ blockId, rowIndex, kind: "reduction_request", label: "批注" });
       continue;
     }
 

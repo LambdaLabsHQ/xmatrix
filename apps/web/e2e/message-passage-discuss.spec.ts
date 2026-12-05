@@ -112,6 +112,46 @@ test("channel messages never show selection menus, citation slips, or reply quot
   await expect(page.locator("[data-message-body='m-legacy-markdown-quote']")).toContainText("后续正文。");
 });
 
+test("a comment stays next to the selected occurrence in read and edit mode", async ({ page }) => {
+  const quote = "same words";
+  const target = {
+    messageId: "passage-target",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: "Opening same words.\n\n- First item\n- Second item with same words.\n- Last item\n\nClosing paragraph.",
+  };
+  const offset = target.body.lastIndexOf(quote);
+  const comment = {
+    ...target,
+    messageId: "passage-comment",
+    parentMessageId: target.messageId,
+    sequence: 2,
+    body: ["```comment", "target: passage-target", `quote: ${quote}`, `range: ${offset}:${offset + quote.length}`, "```", "Review the second item."].join("\n"),
+  };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [target, comment]);
+
+  const body = page.locator("[data-message-body='passage-target']");
+  const selectedItem = body.getByRole("listitem").filter({ hasText: "Second item" });
+  const commentCard = page.getByTestId("inline-comment-thread");
+  await expect(selectedItem.locator("[data-comment-id]")).toHaveText(quote);
+  await expect(selectedItem.getByTestId("inline-comment-thread")).toBeVisible();
+  await expect(commentCard).toHaveCount(1);
+
+  await selectOnce(selectedItem.locator("[data-comment-id]"), quote);
+  await page.getByRole("button", { name: "评论", exact: true }).click();
+  const draft = selectedItem.getByTestId("reduction-request-composer");
+  await expect(draft).toBeVisible();
+  await draft.getByRole("button", { name: "取消", exact: true }).click();
+
+  await body.getByText("Closing paragraph.").click();
+  const editor = body.locator("[data-live-block-editor='edit']");
+  await expect(editor).toBeVisible();
+  await expect(editor.getByRole("listitem").filter({ hasText: "Second item" }).getByTestId("inline-comment-thread")).toBeVisible();
+  await expect(commentCard).toHaveCount(1);
+});
+
 // A dismissed draft in one channel must never replay into another channel when the composer remounts
 // (e.g. after visiting New conversation or another view), and undo history stays isolated per channel.
 test("a dismissed draft never replays across channels after composer remount or undo", async ({ page }) => {

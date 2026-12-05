@@ -26,6 +26,7 @@ export interface ParsedReductionRequest {
   readonly targetMessageId: string;
   readonly quote: string;
   readonly status: ReductionRequestStatus;
+  readonly range?: AnchorTextRange;
   readonly content: string;
 }
 
@@ -33,6 +34,7 @@ export interface ReductionAnchorReference {
   readonly commentMessageId: string;
   readonly quote: string;
   readonly author?: string;
+  readonly range?: AnchorTextRange;
 }
 
 export interface AnchorTextRange {
@@ -62,6 +64,7 @@ export function parseReductionRequestBlock(body: string | undefined): ParsedRedu
   let targetMessageId = "";
   let quote = "";
   let status: ReductionRequestStatus = "open";
+  let range: AnchorTextRange | undefined;
 
   for (const rawLine of headerText.split(/\r?\n/u)) {
     const colon = rawLine.indexOf(":");
@@ -70,7 +73,12 @@ export function parseReductionRequestBlock(body: string | undefined): ParsedRedu
     const value = rawLine.slice(colon + 1).trim();
     if (key === "target") targetMessageId = value;
     else if (key === "quote") quote = value;
-    else if (key === "status" && (value === "open" || value === "resolved")) status = value;
+    else if (key === "range") {
+      const offsets = /^(\d+):(\d+)$/u.exec(value);
+      const start = Number(offsets?.[1]);
+      const end = Number(offsets?.[2]);
+      if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end > start) range = { start, end };
+    } else if (key === "status" && (value === "open" || value === "resolved")) status = value;
   }
 
   if (!targetMessageId) return null;
@@ -79,6 +87,7 @@ export function parseReductionRequestBlock(body: string | undefined): ParsedRedu
     targetMessageId,
     quote,
     status,
+    ...(range ? { range } : {}),
     content,
   };
 }
@@ -90,6 +99,7 @@ export function formatReductionRequestBlock(input: {
   readonly targetMessageId: string;
   readonly quote?: string;
   readonly status?: ReductionRequestStatus;
+  readonly range?: AnchorTextRange;
   readonly content: string;
 }): string {
   const target = input.targetMessageId.trim();
@@ -97,6 +107,7 @@ export function formatReductionRequestBlock(input: {
   const status = input.status ?? "open";
   const headerLines = [`target: ${target}`];
   if (quote) headerLines.push(`quote: ${quote}`);
+  if (input.range) headerLines.push(`range: ${input.range.start}:${input.range.end}`);
   if (status === "resolved") headerLines.push("status: resolved");
   const body = input.content.trim();
   const fence = `\`\`\`comment\n${headerLines.join("\n")}\n\`\`\``;
@@ -113,6 +124,7 @@ export function markReductionRequestResolved(rawBody: string): string {
   return formatReductionRequestBlock({
     targetMessageId: parsed.targetMessageId,
     quote: parsed.quote,
+    range: parsed.range,
     status: "resolved",
     content: parsed.content,
   });
@@ -136,49 +148,52 @@ export function placementForReductionRequest(targetMessage: {
   };
 }
 
-/**
- * Finds the raw Markdown `[start, end)` range of `quote` inside `targetBody`,
- * tolerating inline Markdown wrappers (`**`, `*`, `` ` ``, `_`, `~~`) and
- * whitespace differences. Returns `null` when the target passage has changed
- * and no longer contains the quoted excerpt.
- */
-export function findAnchorQuoteRange(targetBody: string, quote: string): AnchorTextRange | null {
-  const cleanQuote = quote.replace(/…$/u, "").trim();
-  if (!targetBody || cleanQuote.length < 2) return null;
-
-  const exactIndex = targetBody.indexOf(cleanQuote);
-  if (exactIndex >= 0) {
-    return { start: exactIndex, end: exactIndex + cleanQuote.length };
-  }
-
-  // Strip common Markdown emphasis/code punctuation while tracking raw index mapping.
-  const strippedChars: string[] = [];
+function matchQuoteRanges(body: string, quote: string): AnchorTextRange[] {
+  const needle = quote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
+  if (needle.length < 2) return [];
   const rawOffsets: number[] = [];
-  let prevSpace = false;
-  for (let i = 0; i < targetBody.length; i += 1) {
-    const ch = targetBody[i]!;
+  let normalized = "";
+  // Preserve an offset for every UTF-16 unit, including emoji and combining marks.
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i]!;
     if (ch === "*" || ch === "`" || ch === "~") continue;
-    if (/\s/u.test(ch)) {
-      if (prevSpace) continue;
-      prevSpace = true;
-      strippedChars.push(" ");
-      rawOffsets.push(i);
-      continue;
-    }
-    prevSpace = false;
-    strippedChars.push(ch);
+    if (/\s/u.test(ch) && normalized.endsWith(" ")) continue;
+    normalized += /\s/u.test(ch) ? " " : ch;
     rawOffsets.push(i);
   }
-  const normalizedTarget = strippedChars.join("");
-  const normalizedQuote = cleanQuote.replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
-  if (normalizedQuote.length < 2) return null;
+  const ranges: AnchorTextRange[] = [];
+  for (let index = normalized.indexOf(needle); index >= 0; index = normalized.indexOf(needle, index + 1)) {
+    ranges.push({ start: rawOffsets[index]!, end: rawOffsets[index + needle.length - 1]! + 1 });
+  }
+  return ranges;
+}
 
-  const matchIdx = normalizedTarget.indexOf(normalizedQuote);
-  if (matchIdx < 0) return null;
-  const startRaw = rawOffsets[matchIdx];
-  const endRaw = rawOffsets[matchIdx + normalizedQuote.length - 1];
-  if (startRaw === undefined || endRaw === undefined) return null;
-  return { start: startRaw, end: endRaw + 1 };
+/** A persisted offset identifies repeated quotes. After edits, only a unique quote can relocate. */
+export function findAnchorQuoteRange(
+  body: string,
+  quote: string,
+  range?: AnchorTextRange,
+): AnchorTextRange | null {
+  if (range && range.end <= body.length) {
+    const matches = matchQuoteRanges(body.slice(range.start, range.end), quote);
+    if (matches.some((match) => match.start === 0 && match.end === range.end - range.start)) return range;
+  }
+  const matches = matchQuoteRanges(body, quote);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+/** Resolves an occurrence within the source passage selected in the browser. */
+export function selectedAnchorQuoteRange(
+  body: string,
+  quote: string,
+  passageStart: number,
+  passageEnd: number,
+  textBeforeSelection: string,
+): AnchorTextRange | null {
+  const savedQuote = sanitizeQuoteLine(quote);
+  const occurrence = matchQuoteRanges(textBeforeSelection, savedQuote).length;
+  const match = matchQuoteRanges(body.slice(passageStart, passageEnd), savedQuote)[occurrence];
+  return match ? { start: passageStart + match.start, end: passageStart + match.end } : null;
 }
 
 export interface SelectionPopoverPlacement {
@@ -319,7 +334,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
 
     const target = byId.get(parsed.targetMessageId);
     const anchoredInTarget = Boolean(
-      target && parsed.quote && findAnchorQuoteRange(target.body, parsed.quote),
+      target && parsed.quote && findAnchorQuoteRange(target.body, parsed.quote, parsed.range),
     );
     const thread: InlineCommentThread<T> = {
       id: commentId,

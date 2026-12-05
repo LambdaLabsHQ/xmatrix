@@ -257,6 +257,7 @@ import {
   markReductionRequestResolved,
   parseReductionRequestBlock,
   placementForReductionRequest,
+  selectedAnchorQuoteRange,
   type ReductionAnchorReference,
 } from "./reduction-request";
 import {
@@ -265,7 +266,7 @@ import {
   ReductionRequestCard,
   type CommentThreadEntry,
 } from "./reduction-request-card";
-import { ReductionRequestSelectionPopover, type SelectedPassageAnchor } from "./reduction-request-selection";
+import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -733,7 +734,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     draftId: string;
     seed: number;
   } | null>(null);
-  const [activeReductionComposer, setActiveReductionComposer] = useState<SelectedPassageAnchor | null>(null);
+  const [activeReductionComposer, setActiveReductionComposer] = useState<{ targetMessageId: string; quote: string; range: NonNullable<ReductionAnchorReference["range"]> } | null>(null);
   const inlineComments = useMemo(() => collectInlineCommentThreads(timeline), [timeline]);
   const messageById = useMemo(
     () => new Map(timeline.filter((item) => item.messageId && !item.recalledAt).map((item) => [item.messageId!, item])),
@@ -888,6 +889,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             key="__draft__"
             targetMessageId={activeReductionComposer.targetMessageId}
             quote={activeReductionComposer.quote}
+            range={activeReductionComposer.range}
             onCancel={() => setActiveReductionComposer(null)}
             onSubmit={async (formattedBody) => {
               if (!targetMessage) throw new Error("当前频道暂不支持发送评论。");
@@ -2065,7 +2067,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined;
     const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
     const draftAnchorForRow = activeReductionComposer && message.messageId === activeReductionComposer.targetMessageId
-      ? { commentMessageId: "__draft__", quote: activeReductionComposer.quote }
+      ? { commentMessageId: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
       : null;
     const openReductionAnchors: readonly ReductionAnchorReference[] | undefined =
       rowCommentThreads?.length || draftAnchorForRow
@@ -2073,6 +2075,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             ...(rowCommentThreads ?? []).map((thread) => ({
               commentMessageId: thread.id,
               quote: thread.quote,
+              range: thread.parsed.range,
               ...(thread.root.author ? { author: thread.root.author } : {}),
             })),
             ...(draftAnchorForRow ? [draftAnchorForRow] : []),
@@ -3169,9 +3172,15 @@ export const MessageTimeline = memo(function MessageTimeline({
                 containerRef={timelineScrollRef}
                 enabled={Boolean(isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock)}
                 onStartAnnotation={(anchor) => {
+                  const message = messageById.get(anchor.targetMessageId);
+                  if (!message) return;
+                  const range = selectedAnchorQuoteRange(
+                    message.body, anchor.quote, anchor.passageStart, anchor.passageEnd, anchor.textBeforeSelection,
+                  );
+                  if (!range) return;
                   setActiveLiveEdit(null);
                   setActiveLiveInsert(null);
-                  setActiveReductionComposer(anchor);
+                  setActiveReductionComposer({ targetMessageId: anchor.targetMessageId, quote: anchor.quote, range });
                 }}
               />
               {openCursorPopover && (
@@ -4410,7 +4419,7 @@ const MessageRow = memo(function MessageRow({
     if (recalled || editing || hasCardBody || writing || !openReductionAnchors?.length) return undefined;
     const out: CollaborativeSelectionRange[] = [];
     for (const anchor of openReductionAnchors) {
-      const span = findAnchorQuoteRange(displayBody, anchor.quote);
+      const span = findAnchorQuoteRange(displayBody, anchor.quote, anchor.range);
       if (!span) continue;
       out.push({
         start: span.start,
@@ -4793,6 +4802,8 @@ const MessageRow = memo(function MessageRow({
               initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
+              commentAnchors={openReductionAnchors}
+              renderCommentSlot={renderInlineCommentSlot}
               onCaptureTableScrollOffsets={(offsets) => {
                 tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
               }}
@@ -4852,15 +4863,6 @@ const MessageRow = memo(function MessageRow({
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
             />
-            {openReductionAnchors && openReductionAnchors.length > 0 && renderInlineCommentSlot && (
-              <div
-                data-inline-comment-slot="true"
-                className="block w-full"
-                onClick={(event) => event.stopPropagation()}
-              >
-                {renderInlineCommentSlot(openReductionAnchors.map((anchor) => anchor.commentMessageId))}
-              </div>
-            )}
             {channelEditRowSlotVisible(
               "attached_cursors",
               editing,
