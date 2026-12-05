@@ -117,6 +117,25 @@ test("legacy routine stop confirmations disappear without a loaded command, whil
   assert.deepEqual([...folded], ["routine", "source-unloaded"]);
 });
 
+test("settled Norn completion receipts, settings-ready wakes, switch continuations, retries, and withdrawn notices fold out of the live document", () => {
+  const { folded } = foldCommandNotices([
+    { messageId: "norn-end:norn-ask:abc", channelId: "c", body: "@antigravity:1 The program finished: Answered(Yes)", sentAt, from: { kind: "user", label: "xMatrix" } },
+    { messageId: "norn-end:norn-ask:failed", channelId: "c", body: "@antigravity:1 The program failed: timeout", sentAt, from: { kind: "user", label: "xMatrix" } },
+    notice("settings-ready:card-1", undefined, "**codex**, the settings you asked for are in.", { xmatrixSettingsReady: { cardMessageId: "card-1", settings: ["secret:API_KEY"] } }),
+    notice("switch-cont-1", "unloaded-source", "[xMatrix] resume on new model", { xmatrixSwitchContinuation: { version: 1 } }),
+    notice("retry-1", undefined, "Retrying after transient capacity limit", { xmatrixTurnRetry: { state: "waiting", attempt: 1 } }),
+    notice("withdrawn-1", undefined, "Questionnaire withdrawn", { kind: "xmatrix.questionnaire.withdrawn" }),
+    human("prose-1", "Normal user prose stays visible."),
+  ]);
+  assert.deepEqual([...folded].sort(), [
+    "norn-end:norn-ask:abc",
+    "retry-1",
+    "settings-ready:card-1",
+    "switch-cont-1",
+    "withdrawn-1",
+  ]);
+});
+
 test("a switch written to a resting Instance waits for its wake", () => {
   const [switching] = parseAgentControlInvocations("@claude:3 /model fable");
   const view = controlView(switching, { kind: "model", target: "claude:3", status: "switched", selected: "claude-fable-5-2", onWake: true },
