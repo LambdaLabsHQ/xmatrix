@@ -73,7 +73,7 @@ import {
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
   postgresMessageRoute,
-  postgresMessageUpdateGitHubFact,
+  postgresMessageUpdateAppFact,
   postgresMessageUpdateWorkActivity,
   postgresQuestionnaireState,
   postgresSettleQuestionnaire,
@@ -987,19 +987,22 @@ function githubFactAttemptCommandId(commandId: string, attempt: number): string 
 }
 
 /**
- * Upsert a Channel's single in-place GitHub fact block (`app:github:pr:...`,
- * `app:github:commit:...`, or `app:github:run:...`). Appends on first sight,
- * edits in place on subsequent events, and on terminal transitions wakes ONLY
- * the explicitly subscribing live Instances (never waking peers in the Channel).
+ * Upsert a Channel's single in-place app fact block (`app:github:pr:...`,
+ * `app:vercel:fact:deployment:...`, `app:sentry:fact:issue:...`,
+ * `app:stripe:fact:object:...`, `app:appstoreconnect:fact:commerce:...`).
+ * Appends on first sight, edits in place on subsequent state transitions, and
+ * pushes live `deliveryKind: "update"` frames without duplicating log rows.
  */
-export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOutcome>(
+export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcome>(
   env: Env,
   input: {
     commandId: string;
     channelId: string;
     messageId: string;
+    appAuthorId: string;
     principal: AuthorityPrincipal;
     subscriberInstanceIds?: readonly string[];
+    includeActivityProvenance?: boolean;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
 ): Promise<{
@@ -1009,16 +1012,16 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
   outcome: TMerge;
   wokenLiveInstanceIds: string[];
 }> {
-  const { channelId, messageId, principal } = input;
+  const { channelId, messageId, appAuthorId, principal, includeActivityProvenance = true } = input;
   const subscribers = input.subscriberInstanceIds?.filter((id) => id.trim().length > 0) ?? [];
   return withPostgresMessageRequestScope(env, async (scope) => {
     for (let attempt = 0; attempt < MAX_GITHUB_FACT_UPSERT_ATTEMPTS; attempt += 1) {
       const attemptCommandId = githubFactAttemptCommandId(input.commandId, attempt);
-      let updated: Awaited<ReturnType<typeof postgresMessageUpdateGitHubFact<TMerge>>> = null;
+      let updated: Awaited<ReturnType<typeof postgresMessageUpdateAppFact<TMerge>>> = null;
       try {
-        updated = await postgresMessageUpdateGitHubFact(env, {
+        updated = await postgresMessageUpdateAppFact(env, {
           commandId: attemptCommandId,
-          channelId, messageId, principal, merge: input.merge,
+          channelId, messageId, appAuthorId, principal, merge: input.merge,
         }, scope);
       } catch (error) {
         if (error instanceof MessageAuthorityError &&
@@ -1032,8 +1035,6 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
         if (updated.unchanged) {
           return { ok: true, mode: "unchanged", messageId, outcome: updated.outcome, wokenLiveInstanceIds: [] };
         }
-        // On a failure alert, the short alert reply block immediately following this
-        // edit wakes the subscribers once; avoid double-waking from the block edit too.
         const shouldWakeHere = Boolean(updated.outcome.terminal) && !updated.outcome.shouldAlertFailure;
         const wakeSubscribers = shouldWakeHere ? subscribers : [];
         const wakeAllLiveAgents = shouldWakeHere && subscribers.length === 0;
@@ -1057,8 +1058,8 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
             });
             wokenLiveInstanceIds = delivery.wokenInstanceIds;
           } catch (error) {
-            console.warn("GitHub fact block live update failed", {
-              channelId, messageId, error: error instanceof Error ? error.message : String(error),
+            console.warn("App fact block live update failed", {
+              appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
             });
           }
         }
@@ -1066,7 +1067,9 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
       }
 
       const outcome = input.merge(undefined);
-      const appMetadata = { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata };
+      const appMetadata = includeActivityProvenance
+        ? { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, ...outcome.appMetadata }
+        : { ...outcome.appMetadata };
       let committed: Record<string, unknown>;
       try {
         committed = await appendChannelMessage(env, channelId, {
@@ -1075,7 +1078,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
           channelId,
           body: outcome.body,
           principal,
-          appAuthorId: "github",
+          appAuthorId,
           residual: { appMetadata },
         });
       } catch (error) {
@@ -1087,8 +1090,6 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
         throw error;
       }
       const shouldWakeInitial = Boolean(outcome.terminal) && !outcome.shouldAlertFailure;
-      // Legacy pre-rollout relations (no recorded subscribers) keep legacy wake-all
-      // behavior on terminal delivery; non-terminal blocks stay context-only (`[]`).
       const wakeTargetFields = !shouldWakeInitial
         ? { wakeSubscriberInstanceIds: [] as string[] }
         : subscribers.length > 0
@@ -1109,7 +1110,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
             sequence,
             ...messagePublicationEvidence(committed),
             body: outcome.body,
-            from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? "github")),
+            from: productMessageSenderPresentation(snapshot, "app", String(snapshot.identityId ?? appAuthorId)),
             sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
             clientMessageId: messageId,
             metadata: appMetadata,
@@ -1121,15 +1122,30 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
           });
           wokenLiveInstanceIds = delivery.wokenInstanceIds;
         } catch (error) {
-          console.warn("GitHub fact block initial live delivery failed", {
-            channelId, messageId, error: error instanceof Error ? error.message : String(error),
+          console.warn("App fact block initial live delivery failed", {
+            appAuthorId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
           });
         }
       }
       return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds };
     }
-    throw new MessageAuthorityError("message_version_conflict", 409, "GitHub fact block changed concurrently");
+    throw new MessageAuthorityError("message_version_conflict", 409, "App fact block changed concurrently");
   });
+}
+
+/** Upsert a Channel's single in-place GitHub fact block (`app:github:pr:...` / `commit:` / `run:`). */
+export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOutcome>(
+  env: Env,
+  input: {
+    commandId: string;
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    subscriberInstanceIds?: readonly string[];
+    merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
+  },
+) {
+  return upsertChannelAppFact(env, { ...input, appAuthorId: "github", includeActivityProvenance: true });
 }
 
 export async function channelMessageAnnotations(

@@ -1,5 +1,6 @@
 import { messagePublicationEvidence } from "@xmatrix/protocol";
-import { appendChannelMessage, channelMessageResult, committedLiveRouting, publishChannelLiveDelivery } from "./channel-messages";
+import { appendChannelMessage, channelMessageResult, committedLiveRouting, publishChannelLiveDelivery, upsertChannelAppFact } from "./channel-messages";
+import type { AuthorityPrincipal } from "./product-message-command";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import type { Env } from "./types";
 import { connectorMessageWakeTarget } from "./connector-message-delivery";
@@ -65,7 +66,36 @@ export async function dispatchProductMessageAppend(
   channelId: string,
   command: Record<string, unknown>,
 ): Promise<Response> {
-  const { wakeSubscriberInstanceIds: _wakeSubscriberInstanceIds, ...appendCommand } = command;
+  const { wakeSubscriberInstanceIds: _wakeSubscriberInstanceIds, upsertFact, ...appendCommand } = command;
+  if (
+    upsertFact === true
+    && typeof appendCommand.appAuthorId === "string"
+    && typeof appendCommand.messageId === "string"
+    && typeof appendCommand.commandId === "string"
+    && record(appendCommand.principal)
+  ) {
+    const residual = record(appendCommand.residual);
+    const appMetadata = record(residual?.appMetadata) ?? {};
+    const body = typeof appendCommand.body === "string" ? appendCommand.body : "";
+    const result = await channelMessageResult(() =>
+      upsertChannelAppFact(env, {
+        commandId: String(appendCommand.commandId),
+        channelId,
+        messageId: String(appendCommand.messageId),
+        appAuthorId: String(appendCommand.appAuthorId),
+        principal: appendCommand.principal as AuthorityPrincipal,
+        includeActivityProvenance: false,
+        merge: (existingMetadata) => {
+          const prevEventId = typeof existingMetadata?.xmatrixFactEventId === "string" ? existingMetadata.xmatrixFactEventId : undefined;
+          const nextEventId = typeof appMetadata.xmatrixFactEventId === "string" ? appMetadata.xmatrixFactEventId : undefined;
+          const unchanged = Boolean(prevEventId && nextEventId && prevEventId === nextEventId);
+          return { body, appMetadata, terminal: true, unchanged };
+        },
+      }),
+    );
+    if (!result.ok) return result.response;
+    return Response.json(result.payload, { headers: { "cache-control": "no-store" } });
+  }
   const result = await channelMessageResult(() => appendChannelMessage(env, channelId, appendCommand));
   if (!result.ok) return result.response;
   await deliverCommittedProductMessage(env, channelId, command, result.payload);
