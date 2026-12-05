@@ -151,6 +151,7 @@ import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
 import { MessagePicturesContext } from "./inline-pictures";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
+import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
 import { channelMentionCandidates, type MentionLocalContext } from "./mention-complete";
 import { InvocationAccessError } from "./mention-invocation-query";
 import {
@@ -3982,7 +3983,7 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <button type="button" aria-label={`Open ${display.name}`}
             onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
-            className="message-image-attachment relative block w-full! max-w-[min(18rem,100%)] overflow-hidden rounded-[0.75rem]! border border-border bg-transparent! text-left shadow-none! before:content-none after:content-none [&_img]:block [&_img]:rounded-[inherit] [&_img]:bg-transparent [&_img]:opacity-100 [&_img]:filter-none">
+            className={cn(MESSAGE_IMAGE_ATTACHMENT_CLASS, "shadow-none!")}>
             {upload && <SentUploadProgress upload={upload} media />}
             {source ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />

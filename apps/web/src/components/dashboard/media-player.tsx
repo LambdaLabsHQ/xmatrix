@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Download, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { directMediaLink } from "./attachment-media-type";
@@ -9,6 +9,7 @@ import {
   type MessageAttachmentMediaProgress,
   type MessageAttachmentMediaStore,
 } from "./message-attachment-media-store";
+import { MESSAGE_VIDEO_ATTACHMENT_CLASS, messageVideoAspectStyle } from "./message-media-frame";
 import { formatFileSize } from "./workspace-shell-recovered";
 
 /** Uses the host browser's decoder, including Chromium in the Electron shell. */
@@ -89,17 +90,11 @@ export function MessageVideoAttachment({
   const activeMeasured = measured && measured.src === source ? measured : storedDimensions;
   const resolvedWidth = positiveDimension(activeMeasured?.width) ?? positiveDimension(width);
   const resolvedHeight = positiveDimension(activeMeasured?.height) ?? positiveDimension(height);
-  const rawAspect = resolvedWidth && resolvedHeight ? resolvedWidth / resolvedHeight : undefined;
-  const aspectRatio = rawAspect && Number.isFinite(rawAspect) && rawAspect > 0
-    ? Math.max(0.01, Math.min(100, rawAspect))
-    : undefined;
-  const style = aspectRatio !== undefined
-    ? ({ "--message-video-aspect": String(Number(aspectRatio.toFixed(6))) } as CSSProperties)
-    : undefined;
+  const style = messageVideoAspectStyle(resolvedWidth, resolvedHeight);
 
   return (
     <div
-      className="message-video-attachment relative overflow-hidden border border-border [--message-video-aspect:1.777778] [--message-video-max-height:28rem] [aspect-ratio:var(--message-video-aspect)] w-[min(100%,calc(var(--message-video-max-height)*var(--message-video-aspect)))] max-w-full max-h-[var(--message-video-max-height)] min-w-[min(100%,10rem)] min-h-24 rounded-[0.75rem]! bg-black! shadow-none backdrop-filter-none! before:content-none after:content-none [&_video]:block [&_video]:opacity-100 [&_video]:filter-none [&_.app-attachment-placeholder]:bg-white/[0.08] [&_.app-attachment-placeholder]:text-white/70 [&>.app-media-skeleton]:absolute! [&>.app-media-skeleton]:inset-0! [&>.app-media-skeleton]:size-full! [&>.app-media-skeleton]:min-h-0!"
+      className={MESSAGE_VIDEO_ATTACHMENT_CLASS}
       style={style}
     >
       {source ? (
