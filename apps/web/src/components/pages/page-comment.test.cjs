@@ -2,7 +2,12 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { commentBody, commentTaker } = require("./page-comment.ts");
+const {
+  commentBody,
+  commentTaker,
+  formatPageDiscussionResolveMessage,
+  selectPageDiscussionResolver,
+} = require("./page-comment.ts");
 
 const AGENTS = ["claude", "codex"];
 const CLAUDE = { name: "claude:3", conversationId: "co-writing", blockId: "intro" };
@@ -60,4 +65,59 @@ test("an @auto or condition summon asks for a new Agent rather than the one at w
   assert.deepEqual(commentBody("@auto shorter", AGENTS, CLAUDE, [CLAUDE]), { body: "@auto shorter" });
   assert.deepEqual(commentBody("@machine:Laptop effort:high shorter", AGENTS, CLAUDE, [CLAUDE]),
     { body: "@machine:Laptop effort:high shorter" });
+});
+
+test("selectPageDiscussionResolver picks idle live, then busy live, then resting, then listed live, else null", () => {
+  assert.equal(
+    selectPageDiscussionResolver({
+      instances: [
+        { label: "codex:1", agentName: "codex", status: "busy" },
+        { label: "claude:2", agentName: "claude", status: "idle" },
+      ],
+    }),
+    "claude:2",
+  );
+  assert.equal(
+    selectPageDiscussionResolver({
+      instances: [
+        { label: "stopped:1", agentName: "stopped", status: "offline" },
+        { label: "antigravity:4", agentName: "antigravity", status: "offline", rest: "sleeping" },
+      ],
+    }),
+    "antigravity:4",
+  );
+  assert.equal(
+    selectPageDiscussionResolver({
+      instances: [],
+      listedAgents: [{ name: "claude:3", status: "idle" }],
+    }),
+    "claude:3",
+  );
+  assert.equal(selectPageDiscussionResolver({ instances: [], listedAgents: [] }), null);
+});
+
+test("formatPageDiscussionResolveMessage targets the page section, quote, and link id", () => {
+  const pageId = "bdc4bf6c-8e7d-47c2-aa2a-1ecaf2bcecea";
+  const withAgent = formatPageDiscussionResolveMessage({
+    pageId,
+    blockId: "decisions",
+    quote: "人只是发起一个解决动作",
+    linkId: "link-42",
+    resolverAgentName: "antigravity:1",
+  });
+  assert.match(withAgent, /^@antigravity:1 发起解决/u);
+  assert.match(withAgent, new RegExp(`page:${pageId}#decisions`));
+  assert.match(withAgent, /人只是发起一个解决动作/u);
+  assert.match(withAgent, /link: link-42/u);
+
+  const withoutAgent = formatPageDiscussionResolveMessage({
+    pageId,
+    blockId: null,
+    quote: null,
+    linkId: "link-99",
+    resolverAgentName: null,
+  });
+  assert.match(withoutAgent, /^@auto 发起解决/u);
+  assert.match(withoutAgent, new RegExp(`page:${pageId}(?!#)`));
+  assert.match(withoutAgent, /link: link-99/u);
 });
