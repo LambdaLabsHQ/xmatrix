@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path, { join } from "node:path";
 import process from "node:process";
@@ -135,12 +135,24 @@ try {
   })();
 
   const setupPostgresPromise = (async () => {
+    const seededDir = process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR || "";
+    const saveSeed = Boolean(seededDir) && process.env.XMATRIX_TEST_POSTGRES_SAVE_SEED === "1";
+    const hasSeededCluster = Boolean(seededDir) && existsSync(join(seededDir, "PG_VERSION"));
+    const pgStartArgs = ["-D", data, "-l", join(directory, "postgres.log"),
+      "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
+      "-w", "start"];
+    if (hasSeededCluster) {
+      mkdirSync(data, { recursive: true, mode: 0o700 });
+      await runAsync("cp", ["-a", `${seededDir}/.`, `${data}/`]);
+      chmodSync(data, 0o700);
+      await runAsync("pg_ctl", pgStartArgs);
+      started = true;
+      return;
+    }
     // Throwaway test cluster: skip crash-recovery fsyncs (non-durable mode) while
     // keeping identical PostgreSQL SQL, MVCC, lock, index and constraint semantics.
     await runAsync("initdb", ["-D", data, "-U", role, "-A", "trust", "--no-locale", "-E", "UTF8", "--no-sync"]);
-    await runAsync("pg_ctl", ["-D", data, "-l", join(directory, "postgres.log"),
-      "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
-      "-w", "start"]);
+    await runAsync("pg_ctl", pgStartArgs);
     started = true;
     await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "routing_repro"]);
     await runAsync("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro", "-v", "ON_ERROR_STOP=1",
@@ -151,14 +163,29 @@ try {
     });
     // Snapshot the cleanly migrated schema before seeding shard-0 so isolatedPostgres()
     // fixtures clone in milliseconds instead of re-applying every migration per test.
-    if (needsCleanTemplate) await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", cleanTemplate]);
+    if (needsCleanTemplate || saveSeed) {
+      await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", cleanTemplate]);
+    }
     if (needsTcp) await runAsync("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro",
       "-v", "ON_ERROR_STOP=1", "-c", "INSERT INTO control.postgres_shards " +
       "(shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','local-repro',now(),now())"]);
     // Each PostgreSQL Hub test worker clones a private database from this copy
     // (agent-launch-postgres.fixture.mjs). The shared database cannot be the
     // template: CREATE DATABASE refuses a source other sessions are using.
-    if (needsWorkerTemplate) await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", workerTemplate]);
+    if (needsWorkerTemplate || saveSeed) {
+      await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", workerTemplate]);
+    }
+    if (saveSeed) {
+      // Cleanly checkpoint and copy PGDATA before any test writes to it so
+      // subsequent CI runs restore a pre-migrated PG 17 cluster in <1s.
+      await runAsync("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
+      started = false;
+      rmSync(seededDir, { recursive: true, force: true });
+      mkdirSync(seededDir, { recursive: true, mode: 0o700 });
+      await runAsync("cp", ["-a", `${data}/.`, `${seededDir}/`]);
+      await runAsync("pg_ctl", pgStartArgs);
+      started = true;
+    }
   })();
 
   await Promise.all([setupPostgresPromise, buildAndPrebundlePromise]);
