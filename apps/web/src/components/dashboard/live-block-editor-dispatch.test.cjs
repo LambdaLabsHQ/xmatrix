@@ -183,11 +183,29 @@ test("isIncompleteLiveTrigger guards bare mention, page, channel, slash, and par
     ),
     false,
   );
+  // Both edit and insert modes buffer agent summons, collaborator blocks, and Norn blocks
+  // inside the document body while ordinary prose stays live.
   assert.equal(
     shouldBufferLiveBlockAutoCommit(
       "insert",
       "",
       "@antigravity machine:srv-demo model:gemini-4-neon",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "insert",
+      "",
+      "```norn run\nask(@claude model:opus, \"check\")->wait\n```",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "insert",
+      "",
+      "Ordinary prose message stays live without buffering.",
     ),
     false,
   );

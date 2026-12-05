@@ -63,6 +63,7 @@ const pureContractFiles = Object.freeze([
   "scripts/setup-test-postgres-release.test.mjs",
   "scripts/sparse-checkout-imports.test.mjs",
   "scripts/stable-web-compatibility.test.mjs",
+  "scripts/test-content-cache.test.mjs",
   "scripts/test-postgres-tools.test.mjs",
   "scripts/test-telemetry.test.mjs",
   "scripts/turbo-cache.test.mjs",

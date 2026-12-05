@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Web inline co-edit trace for unreduced cross-author human edits
+
+Web renders newly inserted spans from cross-author human edits on existing blocks (e.g., a human inserting an inline question into an Agent's block) with a subtle author-colored ink tint and underline (`kind: "coedit"` via `collaborative-selection.ts`), preserving the pre-streak baseline across consecutive saves and page reloads until an Agent or the original author reduces the block back to settled prose. Self-edits and Agent crystallization edits keep zero highlighting. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: invocation `@mention` chips compose `MENTION_CHIP_CLASS` without `[font:inherit]` weight reset
 
 Makes `MENTION_INVOCATION_CLASS` directly compose `MENTION_CHIP_CLASS` via `--mention-chip-color` and removes the Tailwind v4 `[font:inherit]` shorthand from `MENTION_INVOCATION_CLASS`, `PAGE_REFERENCE_CHIP_CLASS`, and `.app-intent-launch` (where `[font:inherit]` compiled after `.font-semibold` and `.leading-[1.2]`, resetting summon `@mention` chips to normal weight `400` and tall `inline-flex` boxes). Web only. Recovery is a CI-validated beta reverting this change.
