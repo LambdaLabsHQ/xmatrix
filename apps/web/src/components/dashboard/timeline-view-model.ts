@@ -3,6 +3,7 @@
 import { useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { prSlipVisibleRowCount } from "@xmatrix/core-mbt";
 import {
   channelActivityOf,
   lowercaseHex,
@@ -11,6 +12,7 @@ import {
   type ChannelReaction,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
+import { isGitHubSlipEntrySettled } from "./conversation-activity-rows";
 import { InvocationAccessError, invocationSourceMessages, isInvocationSource } from "./mention-invocation-query";
 import { readChannelInvocations } from "./channel-invocations";
 import { normalizeMessageBodyForDisplay } from "./message-text";
@@ -223,6 +225,8 @@ export type TimelineRowIdentityLike = Pick<TimelineItem, "id"> & {
   autoFold?: { items: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[] };
   connectorCalls?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
   connectorResults?: readonly Pick<TimelineItem, "id" | "messageId">[];
+  attachedWorkTraces?: readonly Pick<TimelineItem, "id" | "messageId">[];
+  attachedConnectorTraces?: readonly Pick<TimelineItem, "id" | "messageId" | "connectorResults">[];
 };
 
 /** Stable identity keys carried by one rendered row, including folded/absorbed member messages. */
@@ -244,6 +248,8 @@ export function timelineRowMemberKeys(row: TimelineRowIdentityLike): string[] {
   for (const child of row.folded ?? []) visitChild(child);
   for (const child of row.autoFold?.items ?? []) visitChild(child);
   for (const call of row.connectorCalls ?? []) visitChild(call);
+  for (const trace of row.attachedWorkTraces ?? []) visitChild(trace);
+  for (const trace of row.attachedConnectorTraces ?? []) visitChild(trace);
   for (const receipt of row.connectorResults ?? []) {
     add(receipt.id);
     add(receipt.messageId);
@@ -381,7 +387,14 @@ export function estimateTimelineRowHeight(item: TimelineItem): number {
   const activity = channelActivityOf(item.metadata);
   if (activity?.kind === "work") return 26;
   if (item.autoFold || item.connectorCalls?.length) return 38;
-  if (item.githubSlip?.length) return 110 + Math.min(item.githubSlip.length - 1, 4) * 32;
+  if (item.githubSlip?.length) {
+    let settledCount = 0;
+    for (const entry of item.githubSlip) {
+      if (isGitHubSlipEntrySettled(entry)) settledCount += 1;
+    }
+    const visibleCount = prSlipVisibleRowCount(settledCount, item.githubSlip.length - settledCount, false);
+    return 96 + Math.min(Math.max(visibleCount - 1, 0), 4) * 32;
+  }
   const body = item.body ?? "";
   let lines = 0;
   for (const rawLine of body.split("\n")) {
@@ -393,12 +406,16 @@ export function estimateTimelineRowHeight(item: TimelineItem): number {
 
 /** Pure high-water exposure fold across rendered timeline items. */
 export function computeExposedHighWater(
-  items: ReadonlyArray<{ data?: Pick<TimelineItem, "channelId" | "sequence" | "connectorResults"> }>,
+  items: ReadonlyArray<{ data?: Pick<TimelineItem, "channelId" | "sequence" | "connectorResults" | "attachedWorkTraces" | "attachedConnectorTraces"> }>,
   fallbackChannelId: string | undefined,
 ): Map<string, number> {
   const highWater = new Map<string, number>();
-  // A connector result drawn on its command is seen with that command.
-  for (const message of items.flatMap(({ data }) => data ? [data, ...(data.connectorResults ?? [])] : [])) {
+  // A connector result or attached proof-term trace drawn on its host is seen with that host.
+  for (const message of items.flatMap(({ data }) => {
+    if (!data) return [];
+    const nestedConnectors = (data.attachedConnectorTraces ?? []).flatMap((call) => [call, ...(call.connectorResults ?? [])]);
+    return [data, ...(data.connectorResults ?? []), ...(data.attachedWorkTraces ?? []), ...nestedConnectors];
+  })) {
     const channelId = message.channelId ?? fallbackChannelId;
     const sequence = message.sequence;
     if (!channelId || typeof sequence !== "number" || !Number.isFinite(sequence) || sequence <= 0) continue;

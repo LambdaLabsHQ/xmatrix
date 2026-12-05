@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Wave A — execution traces as block-level proof terms and declarative GitHub fact stratification
+
+Moves execution traces (`kind: "work"`) and recorded read-only connector calls (`xmatrixConnectorResultVisibility`) out of the main document prose stream onto their causal host block's expandable `BlockProofTermBar` via the Z3-verified `work_trace_attachment_slot` algebra (`packages/core-mbt/mbt/pr_lifecycle.mbt`). Interleaved traces no longer split adjacent GitHub PR/workflow slips (`conversation-activity-rows.ts`), and `PullRequestSlip` now stratifies entries declaratively via `pr_slip_should_collapse_settled` / `pr_slip_visible_row_count` so live Redexes stay prominent while settled terminal PRs collapse into a single expandable summary line; chat-room `arrivalFoldReadSequence` watermark folding is removed from `workspace-message-timeline.tsx`. Core-MBT and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: mobile touch-selection support for inline Reduction Requests
 
 Makes text-selection annotations (`ReductionRequestSelectionPopover`) reliable on mobile Safari / WKWebView, Android Chrome, and narrow/compact viewports: coarse-pointer and narrow viewports show a thumb-reachable bottom floating `批注` dock above the safe area and `visualViewport` keyboard (avoiding OS native Copy/Look Up callout occlusion), guard against touch-tap selection collapse before `onClick` fires, listen to `touchend`/`pointerup`/`visualViewport`, tolerate selection handles ending on a block's immediate ancestor wrapper or inside an active block editor, and prevent iOS Safari focus zoom on annotation textareas. Web only. Recovery is a CI-validated beta reverting this change.

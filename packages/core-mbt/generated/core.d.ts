@@ -669,6 +669,18 @@ export function page_diff_block_words_ok(a_len: MoonBit.Int,
 export function page_diff_align_budget_ok(removed_len: MoonBit.Int,
                                           added_len: MoonBit.Int): MoonBit.Bool;
 
+export function work_trace_attachment_slot(has_next_same_actor: MoonBit.Bool,
+                                           has_next_fact: MoonBit.Bool,
+                                           has_prev_host: MoonBit.Bool,
+                                           has_next_host: MoonBit.Bool): MoonBit.Int;
+
+export function pr_slip_visible_row_count(settled_count: MoonBit.Int,
+                                          live_count: MoonBit.Int,
+                                          settled_expanded: MoonBit.Bool): MoonBit.Int;
+
+export function pr_slip_should_collapse_settled(settled_count: MoonBit.Int,
+                                                live_count: MoonBit.Int): MoonBit.Bool;
+
 export function pr_status_rank(status_code: MoonBit.Int): MoonBit.Int;
 
 export function pr_is_terminal_status(status_code: MoonBit.Int): MoonBit.Bool;

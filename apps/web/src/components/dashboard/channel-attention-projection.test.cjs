@@ -274,3 +274,47 @@ test("Missing blockId falls back to latest host block when all history is loaded
   assert.equal(countAgentPlacements(hasOlder, "inst-1"), 0);
   assert.equal(hasOlder.effectiveWorkingCursors[0]?.blockId, "older-or-filtered");
 });
+
+test("Attached in-progress work trace on a host block feeds live cursor metadata and hides from proof bar while online", () => {
+  const liveTrace = makeRow("work-live-1", {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        inProgress: true,
+        startedAt: "2026-12-05T18:00:00.000Z",
+        endedAt: "2026-12-05T18:00:15.000Z",
+        steps: [{ tool: "Read", detail: "a.ts", at: "2026-12-05T18:00:05.000Z" }],
+      },
+    },
+  });
+  const doneTrace = makeRow("work-done-1", {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-05T17:58:00.000Z",
+        endedAt: "2026-12-05T17:59:00.000Z",
+        steps: [{ tool: "Bash", detail: "pnpm test", at: "2026-12-05T17:58:30.000Z" }],
+      },
+    },
+  });
+  const host = makeRow("host-1", { attachedWorkTraces: [doneTrace, liveTrace] });
+  const projected = projectChannelAttention({
+    foldedRows: [host],
+    workingCursors: [{ actor: { kind: "agent", id: "inst-1", name: "antigravity:4" }, blockId: "work-live-1", verb: "tool", since: 1_000 }],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:4")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  assert.equal(projected.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-05T18:00:00.000Z");
+  assert.equal(projected.persistedWorkByInstance.get("inst-1")?.messageId, "work-live-1");
+  assert.equal(projected.agentCursorsByBlock.get("host-1")?.some((p) => p.instanceId === "inst-1"), true);
+  assert.deepEqual(projected.visibleRows[0].attachedWorkTraces.map((t) => t.messageId), ["work-done-1"]);
+});

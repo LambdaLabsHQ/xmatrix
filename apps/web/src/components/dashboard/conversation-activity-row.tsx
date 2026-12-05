@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, type ReactNode } from "react";
+import { prSlipShouldCollapseSettled } from "@xmatrix/core-mbt";
 import {
   ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
   Timer, type LucideIcon,
@@ -18,7 +19,8 @@ import {
 } from "./connector-receipt-card";
 import { RichMessageContent, WorkingCursorCaret } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
-import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
+import { isGitHubSlipEntrySettled, timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
+import { summarizeConnectorCalls } from "./connector-calls-fold";
 import { prFactKey, prReviewBadgeCopy, type PrReviewState } from "./timeline-auto-fold";
 import { summarizeWorkSteps, WORK_FOLD_SUMMARY_CLASS } from "./work-activity-summary";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
@@ -345,6 +347,30 @@ export function PendingReviewsList({
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
  * messages puts its latest time on its entry when that is not the header's.
  */
+function settledSlipSummaryLabel(entries: readonly GitHubSlipEntry[]): string {
+  const prRefs: string[] = [];
+  let allMergedPrs = true;
+  for (const entry of entries) {
+    if (entry.kind === "pull_request") {
+      prRefs.push(`#${entry.ref.number}`);
+      const lastFact = [...entry.items].reverse().map(timelineItemGitHubFact).find(Boolean);
+      const isMerged = lastFact?.event === "merged"
+        || (lastFact?.event === "status" && (lastFact.state === "merged" || lastFact.state === "released"));
+      if (!isMerged) allMergedPrs = false;
+    } else {
+      allMergedPrs = false;
+    }
+  }
+  const preview = prRefs.slice(0, 5).join(", ");
+  const overflow = prRefs.length > 5 ? ` +${prRefs.length - 5}` : "";
+  if (allMergedPrs && prRefs.length > 0) {
+    return `已合并 ${entries.length} 个 PR（${preview}${overflow}）`;
+  }
+  return prRefs.length > 0
+    ? `已归结 ${entries.length} 项（${preview}${overflow}）`
+    : `已归结 ${entries.length} 项`;
+}
+
 export function PullRequestSlip({
   entries,
   reviewStatesByPr,
@@ -356,83 +382,111 @@ export function PullRequestSlip({
     .filter((entry): entry is Extract<GitHubSlipEntry, { kind: "pull_request" }> => entry.kind === "pull_request")
     .map((entry) => `#${entry.ref.number}`)
     .join(" ");
+
+  const liveEntries: GitHubSlipEntry[] = [];
+  const settledEntries: GitHubSlipEntry[] = [];
+  for (const entry of entries) {
+    if (isGitHubSlipEntrySettled(entry)) settledEntries.push(entry);
+    else liveEntries.push(entry);
+  }
+  const collapseSettled = prSlipShouldCollapseSettled(settledEntries.length, liveEntries.length);
+
+  const renderEntry = (entry: GitHubSlipEntry) => {
+    if (entry.kind === "workflow_run") {
+      return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
+    }
+    const { ref, items, title } = entry;
+    const state = pullRequestState(items);
+    const pendingReviews = state.ended ? [] : (state.pendingReviews ?? []);
+    const hasPendingReviews = pendingReviews.length > 0;
+    const reviewState: PrReviewState = state.ended
+      ? "settled"
+      : hasPendingReviews
+        ? "changes_requested"
+        : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
+    const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPendingReviews;
+    const unfinished = !state.ended && (pendingReview || state.tone === "alert");
+    const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews.length);
+    const headTone: StatusTone =
+      state.tone === "alert"
+        ? "alert"
+        : !state.ended && (hasPendingReviews || (pendingReview && state.icon === GitPullRequest))
+          ? "attention"
+          : state.tone;
+    const steps = items.filter(isPullRequestStep);
+    const resolvedCount = !hasPendingReviews ? (state.resolvedReviewCount ?? 0) : 0;
+    const lastVerdict = steps.reduce((found, item, index) => {
+      const event = timelineItemGitHubFact(item)?.event;
+      return event === "ci_passed" || event === "ci_failed" ? index : found;
+    }, -1);
+    const last = items[items.length - 1]!;
+    const time = entries.length > 1
+      || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
+    return (
+      <div
+        key={`${ref.repository}#${ref.number}`}
+        className="app-connector-receipt-entry"
+        data-pull-request={`#${ref.number}`}
+        data-pr-review-state={reviewState}
+        data-pr-pending-count={pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
+        data-pr-unfinished={unfinished ? "true" : undefined}
+      >
+        <SlipHead icon={state.icon} tone={headTone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
+          <PullRef {...ref} />{(state.title || title) && <> {state.title || title}</>}
+          {reviewBadge && (
+            <span
+              data-testid="pr-pending-review-badge"
+              className={statusChipClass(reviewBadge.tone, "ml-1.5 align-middle")}
+            >
+              {reviewBadge.label}
+            </span>
+          )}
+        </SlipHead>
+        {items.filter((item) => !isPullRequestStep(item)).map((item) => (
+          <span key={item.id} id={entryAnchorId(item)} aria-hidden="true" />
+        ))}
+        {(steps.length > 0 || resolvedCount > 0) && (
+          <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
+            {steps.map((item, index) => (
+              <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
+                {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
+              </span>
+            ))}
+            {resolvedCount > 0 && (
+              <span data-testid="pr-resolved-reviews-note">
+                {steps.length > 0 && " · "}已解决 {resolvedCount} 条审查
+              </span>
+            )}
+          </p>
+        )}
+        <PendingReviewsList items={pendingReviews} className={CONNECTOR_RECEIPT_DETAIL_CLASS} />
+      </div>
+    );
+  };
+
   return (
     <div className={CONNECTOR_RECEIPT_CLASS} data-pull-requests={pullRequests}>
-      {entries.map((entry) => {
-        if (entry.kind === "workflow_run") {
-          return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
-        }
-        const { ref, items, title } = entry;
-        const state = pullRequestState(items);
-        const pendingReviews = state.ended ? [] : (state.pendingReviews ?? []);
-        const hasPendingReviews = pendingReviews.length > 0;
-        const reviewState: PrReviewState = state.ended
-          ? "settled"
-          : hasPendingReviews
-            ? "changes_requested"
-            : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
-        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPendingReviews;
-        const unfinished = !state.ended && (pendingReview || state.tone === "alert");
-        const reviewBadge = prReviewBadgeCopy(reviewState, pendingReviews.length);
-        const headTone: StatusTone =
-          state.tone === "alert"
-            ? "alert"
-            : !state.ended && (hasPendingReviews || (pendingReview && state.icon === GitPullRequest))
-              ? "attention"
-              : state.tone;
-        const steps = items.filter(isPullRequestStep);
-        const resolvedCount = !hasPendingReviews ? (state.resolvedReviewCount ?? 0) : 0;
-        const lastVerdict = steps.reduce((found, item, index) => {
-          const event = timelineItemGitHubFact(item)?.event;
-          return event === "ci_passed" || event === "ci_failed" ? index : found;
-        }, -1);
-        const last = items[items.length - 1]!;
-        // The message's header already says when the stretch began; an entry says its time only
-        // when the slip holds several entries, or when it moved on to a later minute.
-        const time = entries.length > 1
-          || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
-        return (
-          <div
-            key={`${ref.repository}#${ref.number}`}
-            className="app-connector-receipt-entry"
-            data-pull-request={`#${ref.number}`}
-            data-pr-review-state={reviewState}
-            data-pr-pending-count={pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
-            data-pr-unfinished={unfinished ? "true" : undefined}
+      {collapseSettled ? (
+        <>
+          {liveEntries.map(renderEntry)}
+          <details
+            className="app-connector-receipt-entry group/settled"
+            data-testid="pr-slip-settled-group"
+            data-settled-count={settledEntries.length}
           >
-            <SlipHead icon={state.icon} tone={headTone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
-              <PullRef {...ref} />{(state.title || title) && <> {state.title || title}</>}
-              {reviewBadge && (
-                <span
-                  data-testid="pr-pending-review-badge"
-                  className={statusChipClass(reviewBadge.tone, "ml-1.5 align-middle")}
-                >
-                  {reviewBadge.label}
-                </span>
-              )}
-            </SlipHead>
-            {/* The subscription keeps its anchor, so a link to its message still lands on this entry. */}
-            {items.filter((item) => !isPullRequestStep(item)).map((item) => (
-              <span key={item.id} id={entryAnchorId(item)} aria-hidden="true" />
-            ))}
-            {(steps.length > 0 || resolvedCount > 0) && (
-              <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
-                {steps.map((item, index) => (
-                  <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
-                    {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
-                  </span>
-                ))}
-                {resolvedCount > 0 && (
-                  <span data-testid="pr-resolved-reviews-note">
-                    {steps.length > 0 && " · "}已解决 {resolvedCount} 条审查
-                  </span>
-                )}
-              </p>
-            )}
-            <PendingReviewsList items={pendingReviews} className={CONNECTOR_RECEIPT_DETAIL_CLASS} />
-          </div>
-        );
-      })}
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[12.5px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+              <GitMerge aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground/80" />
+              <span className="min-w-0 truncate">{settledSlipSummaryLabel(settledEntries)}</span>
+              <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open/settled:rotate-90" />
+            </summary>
+            <div className="mt-1.5 space-y-2 border-l border-border/50 pl-3">
+              {settledEntries.map(renderEntry)}
+            </div>
+          </details>
+        </>
+      ) : (
+        entries.map(renderEntry)
+      )}
     </div>
   );
 }
@@ -677,6 +731,93 @@ export function WorkActivityFold({ activity, who }: {
         <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open:rotate-90" />
       </summary>
       <WorkFoldSteps steps={activity.steps} />
+    </details>
+  );
+}
+
+function formatTotalWorkDuration(totalMs: number): string {
+  const seconds = Math.max(0, Math.round(totalMs / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remSec = seconds % 60;
+  if (minutes < 60) return remSec > 0 ? `${minutes}m ${remSec}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMin = minutes % 60;
+  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
+}
+
+/**
+ * Quiet block-level Proof Term bar: folds all execution traces (`kind: "work"`)
+ * and recorded read-only connector queries attributed to a host block into one
+ * expandable provenance line beneath that block, keeping the main document pure.
+ */
+export function BlockProofTermBar({
+  workTraces,
+  connectorTraces,
+}: {
+  workTraces?: readonly TimelineItem[];
+  connectorTraces?: readonly TimelineItem[];
+}) {
+  const workEntries = (workTraces ?? [])
+    .map((item) => {
+      const activity = timelineItemActivity(item);
+      return activity?.kind === "work" ? { item, activity } : undefined;
+    })
+    .filter((entry): entry is { item: TimelineItem; activity: Extract<ChannelActivity, { kind: "work" }> } => Boolean(entry));
+  const reads = connectorTraces ?? [];
+  if (workEntries.length === 0 && reads.length === 0) return null;
+
+  let totalMs = 0;
+  const allSteps: WorkFoldStep[] = [];
+  const authors: string[] = [];
+  for (const { item, activity } of workEntries) {
+    if (item.author && !authors.includes(item.author)) authors.push(item.author);
+    const start = Date.parse(activity.startedAt);
+    const end = Date.parse(activity.endedAt);
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) totalMs += end - start;
+    allSteps.push(...activity.steps);
+  }
+  const diffSummary = sumStepDiffStats(allSteps);
+  const connectorSummary = reads.length > 0 ? summarizeConnectorCalls(reads) : undefined;
+  const parts: string[] = [];
+  if (workEntries.length > 1) parts.push(`${workEntries.length} turns`);
+  if (workEntries.length > 0) {
+    parts.push(`worked ${formatTotalWorkDuration(totalMs)}`);
+    if (allSteps.length > 0) parts.push(`${allSteps.length} ${allSteps.length === 1 ? "action" : "actions"}`);
+  }
+  if (connectorSummary) {
+    parts.push(`${connectorSummary.total} ${connectorSummary.total === 1 ? "read" : "reads"} (${connectorSummary.detailLabel})`);
+  }
+  const actorLabel = authors.length > 0 ? authors.join(", ") : (reads[0]?.author ?? "");
+
+  return (
+    <details
+      className={cn(WORK_FOLD, "group/proof mt-1.5")}
+      data-testid="block-proof-term"
+      data-work-turns={workEntries.length}
+      data-connector-reads={reads.length}
+    >
+      <summary className={cn(WORK_FOLD_HEAD, "cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden")}>
+        {actorLabel ? (
+          <span className="max-w-[40%] shrink-0 truncate font-semibold text-foreground/75">{actorLabel}</span>
+        ) : (
+          <Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+        )}
+        <span className="min-w-0 truncate tabular-nums">{parts.join(" · ")}</span>
+        <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
+        <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open/proof:rotate-90" />
+      </summary>
+      {allSteps.length > 0 && <WorkFoldSteps steps={allSteps} />}
+      {reads.length > 0 && (
+        <ul className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3 text-[11.5px] text-muted-foreground">
+          {reads.map((call) => (
+            <li key={call.id} className="flex min-w-0 items-baseline gap-2">
+              <Time value={call.sentAt} className="text-[11px]" />
+              <span className="min-w-0 truncate font-mono text-foreground/80" title={call.body}>{call.body}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </details>
   );
 }
