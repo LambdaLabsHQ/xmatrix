@@ -7,9 +7,7 @@ const {
   COEDIT_TRACE_UNDERLINE_ALPHA,
   COLLABORATIVE_SELECTION_ALPHA,
   INLINE_COMMENT_SLOT_TAG,
-  REDUCTION_ANCHOR_ALPHA,
   REDUCTION_ANCHOR_COLOR,
-  REDUCTION_ANCHOR_UNDERLINE_ALPHA,
   READING_SELECTION_ALPHA,
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
@@ -414,8 +412,6 @@ test("applyCollaborativeSelectionsToHast renders kind='coedit' with subtle tint,
 });
 
 test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold comment highlight", () => {
-  assert.equal(REDUCTION_ANCHOR_ALPHA, 0.24);
-  assert.equal(REDUCTION_ANCHOR_UNDERLINE_ALPHA, 0.78);
   const raw = "必须长得和正文不一样，用户心智上还是要像是批注。";
   const tree = paragraphTree(raw);
   const applied = applyCollaborativeSelectionsToHast(

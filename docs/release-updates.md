@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Channel comments stay beside the selected passage
+
+New comments retain the selected occurrence even when other passages repeat the same words. Open comments remain beside that paragraph or list item while editing the document. Comments use lighter inline styling and plain action labels. Older comments with a unique excerpt still attach by their text. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: unify paste/upload/read media frames and keep typing under placeholders
 
 Channel (and leftover Composer draft) image/video attachments now share one document media frame (`message-media-frame.ts`) from the moment of paste through upload progress and read mode: videos are inlined as ProseMirror media nodes like images (no below-editor strip preview), tiles are a single `12rem` size, and paste always inserts an empty paragraph below the placeholder so a new channel stays typable while uploads finish. Web only. Recovery is a CI-validated beta reverting this change.

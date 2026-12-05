@@ -58,6 +58,8 @@ import {
   type PageCursorAwarenessUser,
   type PageCursorRenderOptions,
 } from "../pages/page-cursor-dom";
+import { useLiveBlockComments } from "./live-block-comments";
+import type { ReductionAnchorReference } from "./reduction-request";
 import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
 import { ListItemView, pasteLink, setBlockKind, taskShortcut } from "../pages/page-editor-setup";
@@ -221,6 +223,8 @@ export interface LiveBlockEditorProps {
   readonly initialBaselineBody?: string;
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
+  readonly commentAnchors?: readonly ReductionAnchorReference[];
+  readonly renderCommentSlot?: (ids: readonly string[]) => React.ReactNode;
   /** Horizontal `scrollLeft` offsets captured from view-mode `.message-table-scroll` wrappers for 0px jump on enter. */
   readonly initialTableScrollOffsets?: readonly number[];
   /** Captures `.message-table-scroll` `scrollLeft` offsets right before unmount so view mode resumes at the same horizontal scroll. */
@@ -509,6 +513,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const { decorationsFor: commentDecorations, portals: commentPortals } =
+    useLiveBlockComments(editorView, props.commentAnchors, props.renderCommentSlot);
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const composingRef = useRef(false);
@@ -2265,7 +2271,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         code_block: liveBlockCodeBlockView(),
         table: liveBlockTableView(),
       },
-      decorations: mentionDecorations,
+      decorations(state) {
+        const mentions = mentionDecorations(state);
+        const comments = commentDecorations(state.doc);
+        return comments.length > 0 ? mentions.add(state.doc, comments) : mentions;
+      },
       handleKeyDown: (_view, event) => {
         if (isLiveBlockImeKeyEvent(event)) {
           if (event.isComposing) {
@@ -2726,7 +2736,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       setEditorView(null);
       view.destroy();
     };
-  }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
+  }, [commentDecorations, props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -2815,6 +2825,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           </div>
         )}
         <div ref={hostRef} className="min-w-0 max-w-full" />
+        {commentPortals}
         <LocalHumanEditorCursor
           view={editorView}
           containerRef={editorHostWrapRef}

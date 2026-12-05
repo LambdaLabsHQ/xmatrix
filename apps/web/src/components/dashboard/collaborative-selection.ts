@@ -22,11 +22,11 @@ export const COEDIT_TRACE_UNDERLINE_ALPHA = 0.65;
 export const INLINE_COMMENT_SLOT_TAG = "xmatrix-comment-slot";
 
 /** Warm gold paper tint for text passages with an open inline comment. */
-export const REDUCTION_ANCHOR_ALPHA = 0.24;
+export const REDUCTION_ANCHOR_ALPHA = 0.13;
 /** Slightly richer warm gold tint while the passage's comment popover is open. */
-export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.42;
+export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.23;
 /** Crisp warm gold underline alpha for open inline comment anchor passages. */
-export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.78;
+export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.64;
 /** Google-Docs warm gold color for open inline comment highlights. */
 export const REDUCTION_ANCHOR_COLOR = "#f2b632";
 /** Total dwell window (ms) before a transient reading highlight fades out cleanly. */
@@ -690,7 +690,7 @@ export function applyCollaborativeSelectionsToHast(
               : isCoEdit
                 ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
                 : isAnchor
-                  ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_UNDERLINE_ALPHA)}; border-radius: 2px; cursor: pointer;`
+                  ? `background-color: ${bg}; border-bottom: 1px solid ${collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_UNDERLINE_ALPHA)}; border-radius: 2px; cursor: pointer;`
                   : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",
