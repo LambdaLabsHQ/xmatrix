@@ -422,7 +422,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const inProcessE2eBatches = [];
   if (inProcessE2e.length > 0) {
-    const batchCount = Math.max(1, Math.min(inProcessE2e.length, 4));
+    // Minimize cold Hono+DO bundle loads on 4-vCPU runners while keeping the
+    // heaviest in-process suites on distinct lanes.
+    const batchCount = Math.max(1, Math.min(inProcessE2e.length, 2));
     const bins = packBatchesByWeight(inProcessE2e, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
       inProcessE2eBatches.push({
@@ -435,11 +437,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const e2eSharedBatches = [];
   if (e2eShared.length > 0) {
-    // Run the remaining 1-2 shared Workerd infrastructure smokes in parallel so
-    // they never serialize behind each other; cap larger sets at workerFloor.
-    const batchCount = e2eShared.length <= 2
-      ? e2eShared.length
-      : Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
+    // Share a single pre-warmed Workerd process across up to 4 shared smokes so
+    // CPU-bound 4-vCPU runners never pay duplicate Workerd cold boots.
+    const batchCount = Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
     const bins = packBatchesByWeight(e2eShared, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
       e2eSharedBatches.push({
@@ -452,7 +452,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pgBatches = [];
   if (pgBatched.length > 0) {
-    const batchCount = Math.max(1, Math.min(pgBatched.length, Math.ceil(pgBatched.length / 5)));
+    const batchCount = Math.max(1, Math.min(pgBatched.length, 3));
     const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
       pgBatches.push({
@@ -482,7 +482,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(1, Math.min(pure.length, Math.max(4, Math.ceil(pure.length / 60))));
+    // Consolidate 400 pure files into 3 balanced in-process lanes to avoid
+    // repeating 4+ full ESM module graph loads on CPU-saturated 4-vCPU VMs.
+    const batchCount = Math.max(1, Math.min(pure.length, 3));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({

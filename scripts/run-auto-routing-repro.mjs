@@ -122,7 +122,7 @@ try {
   // so fresh CI runners never pay both setups serially.
   buildAndPrebundlePromise = (async () => {
     const buildResult = await spawnBuffered("pnpm", [
-      "exec", "turbo", "run", "build", "--filter=@xmatrix/hub^...",
+      "exec", "turbo", "run", "build", "--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official",
       "--output-logs=new-only", ...turboCacheArgs(),
     ]);
     if (buildResult.output.length > 0) process.stdout.write(buildResult.output);
