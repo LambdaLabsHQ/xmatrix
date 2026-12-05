@@ -86,8 +86,11 @@ export {
 } from "./membership-directory.js";
 export {
   MessageAuthorityError,
+  MESSAGE_MUTATION_ACCESS,
   PostgresMessageRepository,
   type AppendPostgresMessage,
+  type MessageEditFamily,
+  type MessageMutationFamily,
   type ChannelLiveAudience,
   type MessageLiveRouting,
   type MessagePrincipal,

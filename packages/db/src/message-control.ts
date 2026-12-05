@@ -636,6 +636,46 @@ async function effectiveAppendPrincipal(
  */
 export type MessageMutationAccess = "author" | "participant" | "coedit" | "coedit_or_admin";
 
+export type MessageEditFamily =
+  | "edit-message"
+  | "message-rich-reply-app-metadata"
+  | "work-activity-update"
+  | "github-fact-update"
+  | "app-fact-update";
+
+export type MessageMutationFamily =
+  | MessageEditFamily
+  | "message-attachment"
+  | "block-undo"
+  | "message-reaction"
+  | "recall-message"
+  | "delete-message"
+  | "message-annotation";
+
+/**
+ * Single exhaustive policy table mapping every message mutation family to its
+ * access class, grouped by what part of the block is modified. There is no
+ * default fallback: adding a new family without classifying it fails compilation.
+ *
+ * - Block content (`edit-message`, `message-attachment`, `block-undo`): `coedit`
+ * - Participant response / Hub-validated app facts (`message-reaction`, `github-fact-update`, `app-fact-update`): `participant`
+ * - Collaborative removal (`recall-message`, `delete-message`): `coedit_or_admin`
+ * - Receipt / author-owned metadata (`message-annotation`, `message-rich-reply-app-metadata`, `work-activity-update`): `author`
+ */
+export const MESSAGE_MUTATION_ACCESS: Record<MessageMutationFamily, MessageMutationAccess> = {
+  "edit-message": "coedit",
+  "message-attachment": "coedit",
+  "block-undo": "coedit",
+  "message-reaction": "participant",
+  "github-fact-update": "participant",
+  "app-fact-update": "participant",
+  "recall-message": "coedit_or_admin",
+  "delete-message": "coedit_or_admin",
+  "message-annotation": "author",
+  "message-rich-reply-app-metadata": "author",
+  "work-activity-update": "author",
+};
+
 function preparedDigests(prepared: PreparedPostgresMessageRecord) {
   return {
     bodyHash: digest(prepared.bodyHash, "prepared.bodyHash"),
@@ -710,7 +750,7 @@ async function mutableMessage(
   transaction: DatabaseTransaction,
   input: { spaceId: string; channelId: string; messageId: string; principal: MessagePrincipal },
   lock: boolean,
-  access: MessageMutationAccess = "author",
+  access: MessageMutationAccess,
   includeDeleted = false,
 ): Promise<MutableMessageRow> {
   const channel = await messageChannelCapability(transaction, input,
@@ -2550,14 +2590,18 @@ export class PostgresMessageRepository {
     channelId: string;
     messageId: string;
     principal: MessagePrincipal;
+    family?: MessageMutationFamily;
     access?: MessageMutationAccess;
     /** Only delete retry preflight may inspect an already-deleted row; current authorization still applies. */
     includeDeleted?: boolean;
   }): Promise<Record<string, unknown>> {
     const { requestId, spaceId, channelId, principal, messageId } = messageIdentity(input);
+    const access = input.family !== undefined
+      ? MESSAGE_MUTATION_ACCESS[input.family]
+      : (input.access ?? "author");
     return this.inSpace(requestId, "message.mutation-candidate", spaceId, async (transaction) => {
       const row = await mutableMessage(
-        transaction, { spaceId, channelId, messageId, principal }, false, input.access, input.includeDeleted,
+        transaction, { spaceId, channelId, messageId, principal }, false, access, input.includeDeleted,
       );
       await hydrateTombstoneSenders(transaction, spaceId, [row]);
       return serializeMessage(row);
@@ -2675,7 +2719,7 @@ export class PostgresMessageRepository {
   async updatePrepared(input: PostgresMessageMutationBase & {
     prepared: PreparedPostgresMessageRecord;
     editedAt: string;
-    access?: MessageMutationAccess;
+    family?: MessageEditFamily;
     recordBlockRevision?: boolean;
     sourceExecutionId?: string | null;
     previousBody?: string | null;
@@ -2688,7 +2732,8 @@ export class PostgresMessageRepository {
   }): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
-    return this.mutateMessage(mutation, "message.edit", "message-edit", input.access ?? "author", async (transaction, candidate) => {
+    const access = MESSAGE_MUTATION_ACCESS[input.family ?? "edit-message"];
+    return this.mutateMessage(mutation, "message.edit", "message-edit", access, async (transaction, candidate) => {
       if (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null) {
         throw new MessageAuthorityError("message_not_editable", 409, "Message cannot be edited");
       }
@@ -3103,7 +3148,8 @@ export class PostgresMessageRepository {
 
   async tombstone(input: PostgresMessageMutationBase & {
     kind: "recall" | "delete";
-    access?: MessageMutationAccess;
+    /** Non-prose blocks escalated by Hub's tombstone gate require original-author or Space admin authority. */
+    escalatedAuthorOnly?: boolean;
     redactedContentHash: string;
     recordBlockRevision?: boolean;
     sourceExecutionId?: string | null;
@@ -3114,7 +3160,11 @@ export class PostgresMessageRepository {
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
     const redactedContentHash = digest(input.redactedContentHash, "redactedContentHash");
     const commandKind = `message-${input.kind}`;
-    return this.mutateMessage(mutation, commandKind, commandKind, input.access ?? "author", async (transaction, candidate) => {
+    const family: "recall-message" | "delete-message" = input.kind === "recall" ? "recall-message" : "delete-message";
+    const access: MessageMutationAccess = input.escalatedAuthorOnly === true
+      ? "author"
+      : MESSAGE_MUTATION_ACCESS[family];
+    return this.mutateMessage(mutation, commandKind, commandKind, access, async (transaction, candidate) => {
       const now = input.occurredAt === undefined ? new Date().toISOString() : timestamp(input.occurredAt, "occurredAt");
       const entityVersion = expectedVersion + 1;
       const field = input.kind === "recall" ? "recalled_at" : "deleted_at";
@@ -3241,7 +3291,7 @@ export class PostgresMessageRepository {
         transaction,
         { spaceId, channelId, messageId: blockId, principal },
         false,
-        "author",
+        MESSAGE_MUTATION_ACCESS["block-undo"],
       );
       assertRecallUndoAuthor(row, principal);
       const homeContainerId = typeof row.home_container_id === "string" && row.home_container_id.length > 0
@@ -3300,7 +3350,7 @@ export class PostgresMessageRepository {
         transaction,
         { spaceId, channelId, messageId, principal },
         true,
-        "author",
+        MESSAGE_MUTATION_ACCESS["block-undo"],
       );
       assertRecallUndoAuthor(candidate, principal);
       const homeContainerId = typeof candidate.home_container_id === "string" && candidate.home_container_id.length > 0
@@ -3383,8 +3433,8 @@ export class PostgresMessageRepository {
   async mutateCollection(input: PostgresMessageCollectionMutation): Promise<Record<string, unknown>> {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
-    const commandKind = `message-${input.kind}`;
-    const access = input.kind === "reaction" ? "participant" : "author";
+    const commandKind = `message-${input.kind}` as const;
+    const access = MESSAGE_MUTATION_ACCESS[commandKind];
     return this.mutateMessage(mutation, commandKind, commandKind, access, async (transaction, candidate) => {
       const now = new Date().toISOString();
       const entityVersion = expectedVersion + 1;

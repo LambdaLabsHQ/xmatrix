@@ -1,15 +1,24 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, Check } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type ReactNode,
+} from "react";
+import { ArrowUp, Check, Loader2, Paperclip, X } from "lucide-react";
+import type { ChannelAttachment } from "@xmatrix/protocol";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { extractTransferFiles } from "./composer-attachment-drop";
 import { formatRelativeAge } from "./time-display";
 import {
   formatReductionRequestBlock,
   markReductionRequestResolved,
+  type InlineCommentThread,
   type ParsedReductionRequest,
 } from "./reduction-request";
-import { CommentBubbleIcon } from "./reduction-request-selection";
+import { CommentBubbleIcon, type SelectedPassageAnchor } from "./reduction-request-selection";
 
 const INLINE_PAPER_CARD_CLASS =
   "my-2 rounded-xl bg-card text-foreground shadow-[0_1px_3px_oklch(0.25_0.01_60/0.12),0_1px_2px_oklch(0.25_0.01_60/0.06)] ring-1 ring-border/70";
@@ -17,6 +26,175 @@ const INLINE_COMPOSER_WIDTH_CLASS = "w-full max-w-[min(100%,32rem)]";
 const INLINE_THREAD_WIDTH_CLASS = "w-full max-w-[min(100%,40rem)] sm:w-fit sm:min-w-[min(100%,18rem)]";
 const RESOLVE_BUTTON_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
+
+function isImageAttachment(attachment: Pick<ChannelAttachment, "kind" | "mimeType">): boolean {
+  return attachment.kind === "image" || Boolean(attachment.mimeType?.startsWith("image/"));
+}
+
+function useCommentPasteAttachments(
+  onUploadImage?: (file: File) => Promise<ChannelAttachment | null>,
+) {
+  const [attachments, setAttachments] = useState<readonly ChannelAttachment[]>([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handlePaste = (event: ReactClipboardEvent) => {
+    if (!onUploadImage || !event.clipboardData) return;
+    const files = extractTransferFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    setUploadError(null);
+    setUploadingCount((count) => count + files.length);
+    for (const file of files) {
+      const localPreviewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      void onUploadImage(file)
+        .then((uploaded) => {
+          if (!mountedRef.current) {
+            if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+            return;
+          }
+          if (!uploaded) {
+            if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+            setUploadError("图片上传失败，请重试。");
+            return;
+          }
+          const withPreview: ChannelAttachment =
+            localPreviewUrl && !uploaded.url ? { ...uploaded, url: localPreviewUrl } : uploaded;
+          setAttachments((prev) => [...prev, withPreview]);
+        })
+        .catch((err) => {
+          if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+          if (!mountedRef.current) return;
+          setUploadError(err instanceof Error && err.message ? err.message : "图片上传失败，请重试。");
+        })
+        .finally(() => {
+          if (mountedRef.current) {
+            setUploadingCount((count) => Math.max(0, count - 1));
+          }
+        });
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const clearAttachments = () => {
+    setAttachments([]);
+    setUploadError(null);
+  };
+
+  return {
+    attachments,
+    uploadingCount,
+    uploadError,
+    handlePaste,
+    removeAttachment,
+    clearAttachments,
+  };
+}
+
+function PendingCommentAttachmentsStrip({
+  attachments,
+  uploadingCount,
+  onRemove,
+}: {
+  readonly attachments: readonly ChannelAttachment[];
+  readonly uploadingCount: number;
+  readonly onRemove: (id: string) => void;
+}) {
+  if (attachments.length === 0 && uploadingCount === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      {attachments.map((attachment) => (
+        <div
+          key={attachment.id}
+          className="relative inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/40 p-1 pr-6 text-[11.5px] text-foreground"
+        >
+          {isImageAttachment(attachment) && attachment.url ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={attachment.url}
+              alt={attachment.name}
+              className="size-10 rounded object-cover"
+            />
+          ) : (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-muted-foreground">
+              <Paperclip aria-hidden="true" className="size-3" />
+              <span className="max-w-[10rem] truncate">{attachment.name}</span>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => onRemove(attachment.id)}
+            aria-label={`移除 ${attachment.name}`}
+            className="absolute top-1 right-1 inline-flex size-4 cursor-pointer items-center justify-center rounded-full bg-background/90 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+          >
+            <X aria-hidden="true" className="size-2.5" />
+          </button>
+        </div>
+      ))}
+      {uploadingCount > 0 && (
+        <span className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground">
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          <span>上传中…</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function CommentAttachmentItem({
+  messageId,
+  attachment,
+  resolveUrl,
+}: {
+  readonly messageId?: string;
+  readonly attachment: ChannelAttachment;
+  readonly resolveUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
+}) {
+  const [url, setUrl] = useState<string | null>(attachment.url ?? null);
+
+  useEffect(() => {
+    if (attachment.url) {
+      setUrl(attachment.url);
+      return;
+    }
+    if (!messageId || !resolveUrl || !isImageAttachment(attachment)) return;
+    let active = true;
+    void resolveUrl(messageId, attachment).then((loaded) => {
+      if (active && loaded) setUrl(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [attachment, messageId, resolveUrl]);
+
+  if (isImageAttachment(attachment) && url) {
+    return (
+      /* eslint-disable-next-line @next/next/no-img-element */
+      <img
+        src={url}
+        alt={attachment.name}
+        className="max-h-56 max-w-full rounded-lg border border-border/50 object-contain"
+      />
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-muted/40 px-2 py-0.5 text-[11.5px] text-muted-foreground">
+      <Paperclip aria-hidden="true" className="size-3" />
+      <span className="max-w-[14rem] truncate">{attachment.name}</span>
+    </span>
+  );
+}
 
 function ResolveCommentButton({
   disabled,
@@ -44,17 +222,19 @@ function ResolveCommentButton({
 /**
  * In-flow paper comment composer injected directly beneath the highlighted
  * paragraph/list item so it occupies real space in the document and never
- * disappears on outside clicks.
+ * disappears on outside clicks. Supports pasting clipboard images.
  */
-export function InlineCommentComposerCard({
+function InlineCommentComposerCard({
   targetMessageId,
   quote,
+  onUploadImage,
   onSubmit,
   onCancel,
 }: {
   readonly targetMessageId: string;
   readonly quote: string;
-  readonly onSubmit: (formattedBody: string) => Promise<void>;
+  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
+  readonly onSubmit: (formattedBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCancel: () => void;
 }) {
   const [text, setText] = useState("");
@@ -62,24 +242,27 @@ export function InlineCommentComposerCard({
   const [error, setError] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const paste = useCommentPasteAttachments(onUploadImage);
 
   useEffect(() => {
     cardRef.current?.scrollIntoView({ block: "nearest" });
     inputRef.current?.focus();
   }, []);
 
+  const canSend = Boolean((text.trim() || paste.attachments.length > 0) && !submitting && paste.uploadingCount === 0);
+
   const handleSubmit = async () => {
-    const trimmed = text.trim();
-    if (!trimmed || submitting) return;
+    if (!canSend) return;
     setSubmitting(true);
     setError(null);
     try {
       const formatted = formatReductionRequestBlock({
         targetMessageId,
         quote,
-        content: trimmed,
+        content: text.trim() || (paste.attachments[0]?.name ? `[${paste.attachments[0].name}]` : " "),
       });
-      await onSubmit(formatted);
+      await onSubmit(formatted, paste.attachments.length > 0 ? paste.attachments : undefined);
+      paste.clearAttachments();
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "发送评论失败，请重试。");
       setSubmitting(false);
@@ -103,6 +286,7 @@ export function InlineCommentComposerCard({
           rows={2}
           value={text}
           disabled={submitting}
+          onPaste={paste.handlePaste}
           onChange={(event) => {
             setText(event.target.value);
             event.currentTarget.style.height = "auto";
@@ -124,9 +308,15 @@ export function InlineCommentComposerCard({
         />
       </div>
 
-      {error && (
+      <PendingCommentAttachmentsStrip
+        attachments={paste.attachments}
+        uploadingCount={paste.uploadingCount}
+        onRemove={paste.removeAttachment}
+      />
+
+      {(error || paste.uploadError) && (
         <p role="alert" className={statusInkClass("alert", "mt-1 text-[12px]")}>
-          {error}
+          {error ?? paste.uploadError}
         </p>
       )}
 
@@ -142,7 +332,7 @@ export function InlineCommentComposerCard({
         <button
           type="button"
           data-action="submit-reduction-request"
-          disabled={submitting || !text.trim()}
+          disabled={!canSend}
           onClick={() => void handleSubmit()}
           className="inline-flex cursor-pointer items-center rounded-full bg-foreground px-3.5 py-1 font-medium text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
@@ -153,36 +343,47 @@ export function InlineCommentComposerCard({
   );
 }
 
-export interface CommentThreadEntry {
+interface CommentThreadEntry {
   readonly id: string;
+  readonly messageId?: string;
   readonly author: string;
   readonly sentAt: string;
   readonly renderedBody: ReactNode;
+  readonly attachments?: readonly ChannelAttachment[];
 }
 
 /**
  * In-flow paper comment thread card rendered directly beneath the exact
  * paragraph/list item containing the highlighted passage. Occupies real space
- * in the document flow, stays visible until resolved (`✓`), and groups replies
- * inline.
+ * in the document flow, stays visible until resolved (`解决`), groups replies
+ * inline, and supports pasting images into replies.
  */
-export function InlineCommentThreadCard({
+function InlineCommentThreadCard({
   commentId,
   entries,
   canEdit,
+  onUploadImage,
+  resolveAttachmentUrl,
   onResolve,
   onReply,
 }: {
   readonly commentId: string;
   readonly entries: readonly CommentThreadEntry[];
   readonly canEdit: boolean;
+  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
+  readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
   readonly onResolve?: () => Promise<void>;
-  readonly onReply?: (replyBody: string) => Promise<void>;
+  readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
   const [replyText, setReplyText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const paste = useCommentPasteAttachments(onUploadImage);
+
+  const canReply = Boolean(
+    onReply && (replyText.trim() || paste.attachments.length > 0) && !submitting && paste.uploadingCount === 0,
+  );
 
   const handleResolve = async () => {
     if (!onResolve || resolving) return;
@@ -197,13 +398,13 @@ export function InlineCommentThreadCard({
   };
 
   const handleReplySubmit = async () => {
-    const trimmed = replyText.trim();
-    if (!trimmed || !onReply || submitting) return;
+    if (!canReply || !onReply) return;
     setSubmitting(true);
     setError(null);
     try {
-      await onReply(trimmed);
+      await onReply(replyText.trim(), paste.attachments.length > 0 ? paste.attachments : undefined);
       setReplyText("");
+      paste.clearAttachments();
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "回复失败，请重试。");
     } finally {
@@ -235,6 +436,18 @@ export function InlineCommentThreadCard({
               <div className="mt-0.5 text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]">
                 {entry.renderedBody}
               </div>
+              {entry.attachments && entry.attachments.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {entry.attachments.map((attachment) => (
+                    <CommentAttachmentItem
+                      key={attachment.id}
+                      messageId={entry.messageId}
+                      attachment={attachment}
+                      resolveUrl={resolveAttachmentUrl}
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -243,38 +456,46 @@ export function InlineCommentThreadCard({
         )}
       </div>
 
-      {error && (
+      {(error || paste.uploadError) && (
         <p role="alert" className={statusInkClass("alert", "px-3.5 pb-1.5 text-[12px]")}>
-          {error}
+          {error ?? paste.uploadError}
         </p>
       )}
 
       {canEdit && onReply && (
-        <div className="flex items-center gap-1.5 border-t border-border/50 px-3 py-1.5">
-          <input
-            type="text"
-            value={replyText}
-            disabled={submitting}
-            onChange={(event) => setReplyText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                void handleReplySubmit();
-              }
-            }}
-            placeholder="回复…"
-            className="min-w-0 flex-1 bg-transparent text-[16px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13px]"
+        <div className="border-t border-border/50 px-3 py-1.5">
+          <PendingCommentAttachmentsStrip
+            attachments={paste.attachments}
+            uploadingCount={paste.uploadingCount}
+            onRemove={paste.removeAttachment}
           />
-          <button
-            type="button"
-            data-action="reply-reduction-request"
-            disabled={submitting || !replyText.trim()}
-            onClick={() => void handleReplySubmit()}
-            aria-label="发送回复"
-            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
-          >
-            <ArrowUp aria-hidden="true" className="size-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={replyText}
+              disabled={submitting}
+              onPaste={paste.handlePaste}
+              onChange={(event) => setReplyText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void handleReplySubmit();
+                }
+              }}
+              placeholder="回复…"
+              className="min-w-0 flex-1 bg-transparent text-[16px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13px]"
+            />
+            <button
+              type="button"
+              data-action="reply-reduction-request"
+              disabled={!canReply}
+              onClick={() => void handleReplySubmit()}
+              aria-label="发送回复"
+              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+            >
+              <ArrowUp aria-hidden="true" className="size-3.5" />
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -357,4 +578,91 @@ export function ReductionRequestCard({
       )}
     </div>
   );
+}
+
+export interface CommentSlotMessageLike {
+  readonly id: string;
+  readonly messageId?: string;
+  readonly author: string;
+  readonly sentAt: string;
+  readonly body: string;
+  readonly attachments?: readonly ChannelAttachment[];
+}
+
+export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(options: {
+  readonly commentIds: readonly string[];
+  readonly activeComposer: SelectedPassageAnchor | null;
+  readonly getMessageById: (id: string) => T | undefined;
+  readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
+  readonly canEdit: boolean;
+  readonly renderBody: (markdown: string) => ReactNode;
+  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
+  readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
+  readonly onCancelComposer: () => void;
+  readonly onCommitComment: (anchor: T, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
+  readonly onResolveThread: (root: T, nextBody: string) => void | Promise<void>;
+  readonly canReply: boolean;
+}): ReactNode {
+  const nodes: ReactNode[] = [];
+  for (const id of options.commentIds) {
+    if (id === "__draft__" && options.activeComposer) {
+      const targetMessage = options.getMessageById(options.activeComposer.targetMessageId);
+      nodes.push(
+        <InlineCommentComposerCard
+          key="__draft__"
+          targetMessageId={options.activeComposer.targetMessageId}
+          quote={options.activeComposer.quote}
+          onUploadImage={options.onUploadImage}
+          onCancel={options.onCancelComposer}
+          onSubmit={async (formattedBody, attachments) => {
+            if (!targetMessage) throw new Error("当前频道暂不支持发送评论。");
+            await options.onCommitComment(targetMessage, formattedBody, attachments);
+            options.onCancelComposer();
+          }}
+        />,
+      );
+      continue;
+    }
+    const thread = options.threadById.get(id);
+    if (!thread) continue;
+    const entries: CommentThreadEntry[] = [
+      {
+        id: thread.root.id,
+        ...(thread.root.messageId ? { messageId: thread.root.messageId } : {}),
+        author: thread.root.author,
+        sentAt: thread.root.sentAt,
+        renderedBody: options.renderBody(thread.parsed.content),
+        ...(thread.root.attachments?.length ? { attachments: thread.root.attachments } : {}),
+      },
+      ...thread.replies.map((reply) => ({
+        id: reply.id,
+        ...(reply.messageId ? { messageId: reply.messageId } : {}),
+        author: reply.author,
+        sentAt: reply.sentAt,
+        renderedBody: options.renderBody(reply.body),
+        ...(reply.attachments?.length ? { attachments: reply.attachments } : {}),
+      })),
+    ];
+    nodes.push(
+      <InlineCommentThreadCard
+        key={thread.id}
+        commentId={thread.id}
+        entries={entries}
+        canEdit={options.canEdit}
+        onUploadImage={options.onUploadImage}
+        resolveAttachmentUrl={options.resolveAttachmentUrl}
+        onResolve={async () => {
+          await options.onResolveThread(thread.root, markReductionRequestResolved(thread.root.body));
+        }}
+        onReply={
+          options.canReply
+            ? async (replyBody, attachments) => {
+                await options.onCommitComment(thread.root, replyBody, attachments);
+              }
+            : undefined
+        }
+      />,
+    );
+  }
+  return nodes.length > 0 ? <>{nodes}</> : null;
 }
