@@ -192,6 +192,24 @@ fn inbound_ready_drain_stops_at_lifecycle_boundary() {
 }
 
 #[test]
+fn inbound_drain_keeps_an_edited_passage_separate_from_a_new_topic() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send(channel_message_event("m2", "chan-a", "A new topic"))
+        .unwrap();
+    let mut edited = test_channel_message("m1", "chan-a", "这是什么意思？");
+    edited.entity_version = Some(2);
+    let mut pending = VecDeque::from([channel_live_event(edited, None, None)]);
+
+    let mut batch = Vec::new();
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut batch, None);
+    assert_channel_message_ids(&batch, &["m1"]);
+
+    let mut next = vec![inbound_channel_message_from_event(pending.pop_front().unwrap()).unwrap()];
+    drain_ready_inbound_channel_messages(&mut rx, &mut pending, "chan-a", &mut next, None);
+    assert_channel_message_ids(&next, &["m2"]);
+}
+
+#[test]
 fn inbound_ready_drain_stops_in_front_of_slash_passthrough_message() {
     let agent = test_serialized_agent("codex");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
