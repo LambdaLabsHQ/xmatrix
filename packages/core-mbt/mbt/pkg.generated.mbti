@@ -104,6 +104,8 @@ pub fn cursor_offscreen_priority(Bool, Int32, Bool) -> Int32
 
 pub fn cursor_viewport_bucket(Int32, Int32, Int32, Int32) -> Int32
 
+pub fn daemon_spawn_outcome(Bool, Bool, Bool, Bool) -> DaemonSpawnOutcome
+
 pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn device_approve_gate_status(Bool, Bool, Bool, Bool, Bool) -> Int32
@@ -159,6 +161,8 @@ pub fn history_plan_compaction(Int32, Bool, Int32, Bool) -> HistoryCompactionPla
 pub fn history_resolve_has_older(Bool, Bool, Bool, Bool, Bool, Int32) -> Bool
 
 pub fn history_should_retain_window(Bool, Int32, Int64, Int64, Int64) -> Bool
+
+pub fn instance_deletion_fence(Bool, Bool) -> InstanceDeletionFence
 
 pub fn iv_burst_velocity_milli(Int64) -> Int32
 
@@ -350,6 +354,8 @@ pub fn read_through_sequence_valid(Bool, Bool, Int64) -> Bool
 
 pub fn reading_selection_phase(Int64, Int64, Int64, Bool) -> Int32
 
+pub fn reborn_reuse_session_key(Bool, Bool, Bool) -> Bool
+
 pub fn retry_backoff_ms(Int32) -> Int32
 
 pub fn retry_response_should_retry(Bool, Bool, Int32, Int32, Bool) -> Bool
@@ -469,6 +475,11 @@ pub(all) struct ClampedObservedTime {
   observed_ms : Int64
 }
 
+pub(all) struct DaemonSpawnOutcome {
+  run_status : Int32
+  launch_state : Int32
+}
+
 pub(all) struct DraftMentionInsertPlan {
   split_at : Int32
   next_cursor : Int32
@@ -517,6 +528,12 @@ pub(all) struct HistoryCompactionPlan {
 pub(all) struct InkSpan {
   span_start : Int32
   span_end : Int32
+}
+
+pub(all) struct InstanceDeletionFence {
+  allow_reborn : Bool
+  access_allowed : Bool
+  process_may_still_run : Bool
 }
 
 pub struct LiveInsertCommitPlan {

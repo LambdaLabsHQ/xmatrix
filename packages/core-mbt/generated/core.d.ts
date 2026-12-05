@@ -289,6 +289,18 @@ export function cursor_offscreen_priority(waiting_on_viewer: MoonBit.Bool,
 export function cursor_is_offscreen_notable(verb: MoonBit.Int,
                                             is_user: MoonBit.Bool): MoonBit.Bool;
 
+export function reborn_reuse_session_key(is_deleted: MoonBit.Bool,
+                                         has_prior_session_key: MoonBit.Bool,
+                                         continuity_compatible: MoonBit.Bool): MoonBit.Bool;
+
+export function instance_deletion_fence(is_deleted: MoonBit.Bool,
+                                        has_stop_failure: MoonBit.Bool): any;
+
+export function daemon_spawn_outcome(spawn_ok: MoonBit.Bool,
+                                     recoverable_failure: MoonBit.Bool,
+                                     run_stopping: MoonBit.Bool,
+                                     run_terminal: MoonBit.Bool): any;
+
 export function workspace_launch_target_allowed(is_xmatrix_owned_dir: MoonBit.Bool): MoonBit.Bool;
 
 export function page_publish_gate_status(is_admin_or_owner: MoonBit.Bool,
