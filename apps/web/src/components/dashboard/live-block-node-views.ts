@@ -13,6 +13,11 @@ import { Decoration, DecorationSet, type EditorView, type NodeView } from "prose
 import { codeLanguageLabel } from "./code-highlight";
 import {
   MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS,
+  MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
+  MESSAGE_MEDIA_UPLOAD_BAR_CLASS,
+  MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS,
+  MESSAGE_MEDIA_UPLOAD_PILL_CLASS,
+  MESSAGE_MEDIA_UPLOAD_TRACK_CLASS,
   MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS,
   messageVideoAspectStyle,
 } from "./message-media-frame";
@@ -128,7 +133,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.dom.className = layoutMode === "natural"
         ? NATURAL_IMAGE_CLASS
         : layoutMode === "video"
-          ? `group/img ${MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS}`
+          ? MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS
           : MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS;
       this.lastFrame = layoutMode;
       this.lastUrl = undefined;
@@ -185,7 +190,6 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         this.mediaEl.controls = !progress;
         this.mediaEl.muted = Boolean(progress);
       }
-      if (this.mediaEl) this.mediaEl.style.opacity = progress ? "0.85" : "";
     } else if (this.mediaEl || this.lastFallbackText !== label) {
       this.dom.replaceChildren();
       this.mediaEl = null;
@@ -198,7 +202,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       fallback.dataset.testid = "live-block-media-placeholder";
       fallback.className = isVideo
         ? "absolute inset-0 flex items-center justify-center bg-black/80 px-2.5 text-center text-xs text-white/70"
-        : "inline-flex aspect-square w-full items-center justify-center bg-muted px-2.5 py-1.5 text-center text-xs text-muted-foreground";
+        : "flex aspect-square w-full items-center justify-center bg-muted px-2.5 py-1.5 text-center text-xs text-muted-foreground";
       fallback.textContent = label;
       this.dom.append(fallback);
     }
@@ -210,7 +214,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         overlay.setAttribute("aria-valuemin", "0");
         overlay.setAttribute("aria-valuemax", "100");
         overlay.dataset.testid = "live-block-uploading";
-        overlay.className = "pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 px-2 text-white";
+        overlay.className = MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS;
         this.dom.append(overlay);
         this.overlayEl = overlay;
       }
@@ -228,8 +232,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-opacity="0.3" stroke-width="3"/>` +
         `<circle cx="18" cy="18" r="${IMAGE_RING_RADIUS}" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" transform="rotate(-90 18 18)" stroke-dasharray="${IMAGE_RING_CIRCUMFERENCE}" stroke-dashoffset="${dashOffset}"/>` +
         `</svg>` +
-        `<span class="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-medium tabular-nums">${progress.label}</span>` +
-        `<div class="absolute inset-x-0 bottom-0 h-1 bg-white/20"><div class="h-full bg-white transition-[width] duration-150" style="width:${barWidth}%"></div></div>`;
+        `<span class="${MESSAGE_MEDIA_UPLOAD_PILL_CLASS}">${progress.label}</span>` +
+        `<div class="${MESSAGE_MEDIA_UPLOAD_TRACK_CLASS}"><div class="${MESSAGE_MEDIA_UPLOAD_BAR_CLASS}" style="width:${barWidth}%"></div></div>`;
     } else if (this.overlayEl) {
       this.overlayEl.remove();
       this.overlayEl = null;
@@ -238,7 +242,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     if (removable && (!this.removeBtn || !this.lastRemovable)) {
       const remove = document.createElement("button");
       remove.type = "button";
-      remove.className = "absolute right-1.5 top-1.5 z-20 inline-flex size-6 cursor-pointer items-center justify-center rounded-full bg-black/65 text-white opacity-0 transition-opacity hover:bg-black/85 group-hover/img:opacity-100 group-focus-within/img:opacity-100";
+      remove.className = `${MESSAGE_MEDIA_REMOVE_BUTTON_CLASS} opacity-0 group-hover/img:opacity-100 group-focus-within/img:opacity-100`;
       remove.setAttribute("aria-label", `Remove ${label}`);
       remove.innerHTML =
         '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
