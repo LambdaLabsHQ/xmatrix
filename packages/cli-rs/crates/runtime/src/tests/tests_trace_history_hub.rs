@@ -33,6 +33,8 @@ async fn trace_fixture_hub(
             AgentInstanceServerMessage::AgentInstanceConnected {
                 agent,
                 peers: Vec::new(),
+                hub_version: None,
+                hub_release_channel: None,
                 hub_capabilities: Some(vec!["channel_activity".into()]),
             },
         )

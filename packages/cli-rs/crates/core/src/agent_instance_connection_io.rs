@@ -184,6 +184,7 @@ fn serialize_connect_message(
     join_channel: Option<AgentInstanceInlineJoinChannel>,
 ) -> Result<String> {
     let capabilities = (!current_capabilities.is_empty()).then_some(current_capabilities);
+    let client_version = crate::version::current();
     Ok(serde_json::to_string(&AgentInstanceConnectMessage {
         message_type: "agent_instance_connect",
         request_id: None,
@@ -192,7 +193,9 @@ fn serialize_connect_message(
         name,
         runtime: AgentInstanceRuntimeIdentity {
             kind: agent_type,
-            client_version: Some(crate::version::current().into()),
+            client_version: Some(client_version.into()),
+            release_channel: crate::protocol::infer_release_channel(client_version),
+            platform: crate::protocol::coarse_client_platform(),
             protocol_version: http::CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
             capabilities,
         },

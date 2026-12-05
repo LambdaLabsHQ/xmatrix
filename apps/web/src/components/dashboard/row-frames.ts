@@ -31,11 +31,11 @@ export const LIST_SKELETON_ICON_MARK_CLASS_NAME =
   "app-list-skeleton-mark size-4 shrink-0 rounded-[4px]!";
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
-/** One reading rhythm for every pointer, as on a page: every block ends with 4px, a new speaker
-    opens with 14px and a continuation with 2px, so one speaker's lines sit at one pitch. A block shows nothing on hover, so it reserves no rail for a header
-    or a toolbar: provenance and actions open from a right-click (touch: a tap). */
-export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-1";
-export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-1";
+/** Document-rhythm row spacing aligned with `.page-document` (`8px` paragraph/block rhythm):
+    adjacent blocks sit ~10px apart (`pt-2 pb-0.5`) and continuations ~4px (`pt-0.5 pb-0.5`),
+    so a Channel reads as one continuous document rather than spaced-out chat bubbles. */
+export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-2 pb-0.5";
+export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-0.5";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
 /** The head a page's margin thread shows over each comment (see page-document.css). */
 export const MESSAGE_HEAD_CLASS_NAME =
@@ -45,10 +45,10 @@ export const MESSAGE_META_CLASS_NAME =
 export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[11px] font-semibold leading-[20px] text-foreground/85";
 export const MESSAGE_TIMESTAMP_CLASS_NAME = "app-message-timestamp shrink-0 tabular-nums";
 export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[10.5px] leading-[20px] text-muted-foreground";
-/** Reading rhythm for channel prose: line-height 1.75, 16px between paragraphs. */
+/** Reading rhythm for channel prose: matches `.page-document` (line-height 1.65, 8px between paragraphs). */
 export const RICH_MESSAGE_CLASS_NAME =
-  "rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.75] text-foreground";
-export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "mt-4 whitespace-pre-wrap first:mt-0";
+  "rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.65] text-foreground";
+export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "mt-2 whitespace-pre-wrap first:mt-0";
 
 export const CHANNEL_CHAT_ROW_CLASS_NAME = "app-channel-row app-channel-chat-row app-list-row";
 export const CHANNEL_ROW_TITLE_LINE_CLASS_NAME = "app-channel-row-title-line flex min-w-0 items-baseline gap-2";

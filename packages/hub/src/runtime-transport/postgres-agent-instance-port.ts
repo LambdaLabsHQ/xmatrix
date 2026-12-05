@@ -103,8 +103,9 @@ import { deliverQuotaWakes } from "../quota-waits";
 import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";
 import { openNornRequests, registerHarnessQuestionInNorn, withdrawHarnessQuestionInNorn } from "../norn-programs";
-import { normalizeNornCardPresentation, type NornRequestCardMetadata } from "@xmatrix/protocol";
+import { normalizeNornCardPresentation, type NornRequestCardMetadata, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1, HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1 } from "@xmatrix/protocol";
 import { ControlError, type RegistrationUsageLimit } from "@xmatrix/db";
+import { resolveHubHandshakeIdentity, type HubHandshakeIdentity } from "./hub-handshake-metadata";
 
 type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<
   AgentInstanceClientMessage,
@@ -133,7 +134,8 @@ export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_act
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
   AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
-  PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY] as const;
+  PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY,
+  HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1] as const;
 
 /** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
 const HARNESS_QUESTIONNAIRE_KIND = "xmatrix.questionnaire.v1";
@@ -212,6 +214,8 @@ export interface PostgresAgentInstancePortDependencies {
     session: Readonly<AgentInstanceRuntimeSession>;
     message: Message<"agent_control_switch_applied">;
   }): Promise<void>;
+  /** Optional Hub version/channel identity returned on `agent_instance_connected`. */
+  hubIdentity?: HubHandshakeIdentity;
 }
 
 export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
@@ -325,6 +329,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       }),
       invocationsChanged: (channelId) => publishChannelInvocationsChanged(input.env, channelId),
       ...(input.instanceRecords ? { instanceRecords: input.instanceRecords } : {}),
+      hubIdentity: resolveHubHandshakeIdentity(input.env),
       ...(input.env.RELAY_RUNTIME
         ? { runtimeCells: (ownerUserId: string) => relayRuntimeCellsForOwners(input.env, [ownerUserId]) }
         : {}),
@@ -387,6 +392,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
 
   async authenticate(message: AgentInstanceConnectMessage, admit?: (ownerUserId: string) => void): Promise<AgentInstanceAuthorityAuthentication> {
     const binding = await this.authenticationBinding(message.token, message, undefined, admit);
+    const hubIdentity = this.dependencies.hubIdentity ?? resolveHubHandshakeIdentity();
     return {
       principal: binding.principal,
       run: binding.run,
@@ -401,6 +407,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           binding.presentation,
         ),
         peers: [],
+        ...(hubIdentity.hubVersion ? { hubVersion: hubIdentity.hubVersion } : {}),
+        hubReleaseChannel: hubIdentity.hubReleaseChannel,
         hubCapabilities: [...AGENT_INSTANCE_HUB_CAPABILITIES],
       },
     };

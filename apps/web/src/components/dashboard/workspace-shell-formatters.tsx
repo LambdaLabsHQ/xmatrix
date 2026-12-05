@@ -128,12 +128,12 @@ export function createMessageMarkdownComponents(
     return <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>{renderMentionChildren(children, node)}</p>;
   },
   blockquote: ({ children }) => (
-    <blockquote className="message-quote mt-3 min-w-0 max-w-full border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
+    <blockquote className="message-quote mt-2 min-w-0 max-w-full border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
       <NonOperationalMentions>{children}</NonOperationalMentions>
     </blockquote>
   ),
-  ul: ({ children }) => <ul className="mt-2.5 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
-  ol: ({ children, start }) => <ol start={start} className="mt-2.5 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
+  ul: ({ children }) => <ul className="mt-2 list-disc space-y-1 pl-[1.5em] first:mt-0">{children}</ul>,
+  ol: ({ children, start }) => <ol start={start} className="mt-2 list-decimal space-y-1 pl-[1.5em] first:mt-0">{children}</ol>,
   li: ({ children, node, className }) => {
     const rendered = renderMentionChildren(children, node);
     if (!className?.includes("task-list-item")) {
@@ -333,7 +333,7 @@ export function MarkdownPre({ children }: { children?: React.ReactNode }) {
   // inline span's chip and gets a rim on every line.
   return (<>
     {programFlow}
-    <div className="message-code-block group/code relative mt-4 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
+    <div className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
       {language ? <MarkdownCodeLanguage language={language} /> : null}
       <button
         type="button"
