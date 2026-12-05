@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Cloudflare platform internal errors answer retryable 503 (HUB-FH, HUB-8V)
+
+Cloudflare's stackless `internal error; reference = …` on HTTP Durable Object stubs (channel-block yjs ticket mint and other routes) previously fell through to `500 internal_error` because only socket-upgrade fetches were treated as transient (HUB-FC). Those platform blips now answer retryable `503 service_restarting` like other Durable Object outages. Separately, a retryable Launch-coordinator handover failure while recording Run rest state warned via `console.error` (and passed the Error object), so CaptureConsole reopened HUB-8V; it now warns with bounded `code` / `errorClass` only. Hub only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: MoonBit-verified wide-table horizontal scroll and cursor parity across read and edit modes
 
 Fixes wide Markdown tables losing horizontal scroll and snapping columns to equal widths as soon as the cursor enters a row (`LiveBlockEditor` / `PageEditor`), and unifies all five table surfaces (Channel view, Channel edit, Page live editor, Page static render/history/diff, and Public Page) behind a Z3-proved MoonBit core:

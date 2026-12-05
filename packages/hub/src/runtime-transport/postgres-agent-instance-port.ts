@@ -100,7 +100,7 @@ import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";
 import { openNornRequests, registerHarnessQuestionInNorn, withdrawHarnessQuestionInNorn } from "../norn-programs";
 import { normalizeNornCardPresentation, type NornRequestCardMetadata } from "@xmatrix/protocol";
-import type { RegistrationUsageLimit } from "@xmatrix/db";
+import { ControlError, type RegistrationUsageLimit } from "@xmatrix/db";
 
 type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<
   AgentInstanceClientMessage,
@@ -322,8 +322,15 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         ownerUserId: session.principal.ownerUserId, resting });
     } catch (error) {
       this.restingByInstance.delete(key);
-      console.error("Run rest state could not be recorded", {
-        runId: session.run.runId, error: error instanceof Error ? error.message : String(error) }, error);
+      // A coordinator wake that answers retryable 503 (HUB-8V) is for the next
+      // presence to retry; CaptureConsole must not open a Hub issue for it.
+      // Never pass the Error object as a console argument (it becomes the event).
+      const retryable = error instanceof ControlError && error.retryable === true;
+      (retryable ? console.warn : console.error)("Run rest state could not be recorded", {
+        runId: session.run.runId,
+        ...(error instanceof ControlError ? { code: error.code } : {}),
+        errorClass: error instanceof Error ? error.constructor.name : "unknown",
+      });
     }
   }
 
