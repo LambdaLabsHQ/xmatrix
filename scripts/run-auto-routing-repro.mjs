@@ -231,19 +231,20 @@ try {
       // Pack parallel PostgreSQL files onto lanes longest-first using measured
       // CI durations so no single lane accumulates the heaviest migration tests.
       const dbFileWeights = new Map([
+        ["client-postgres.test.mjs", 25],
+        ["drop-automations-migration-postgres.test.mjs", 23],
         ["release-migrations-postgres.test.mjs", 20],
-        ["drop-automations-migration-postgres.test.mjs", 14],
-        ["machine-rehost-postgres.test.mjs", 7],
-        ["migration-index-drift-postgres.test.mjs", 7],
-        ["postgres-fixture-lifecycle.test.mjs", 6],
-        ["legacy-hostname-retirement-postgres.test.mjs", 6],
+        ["migration-index-drift-postgres.test.mjs", 15],
+        ["machine-control-lock-postgres.test.mjs", 7],
         ["content-lock-evidence-postgres.test.mjs", 6],
-        ["client-postgres.test.mjs", 5],
-        ["account-deletion-postgres.test.mjs", 5],
+        ["legacy-hostname-retirement-postgres.test.mjs", 6],
+        ["postgres-fixture-lifecycle.test.mjs", 6],
+        ["machine-rehost-postgres.test.mjs", 5],
+        ["account-deletion-postgres.test.mjs", 4],
         ["machine-harness-inventory-postgres.test.mjs", 4],
-        ["machine-control-lock-postgres.test.mjs", 4],
         ["machine-resource-history-postgres.test.mjs", 4],
         ["machine-harness-action-postgres.test.mjs", 3],
+        ["space-secret-postgres.test.mjs", 3],
       ]);
       const dbFileWeight = (file) => dbFileWeights.get(path.basename(file)) ?? 1;
       const orderedParallel = [...dbSuite.parallel].sort((left, right) => (
