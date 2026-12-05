@@ -412,6 +412,7 @@ export class ChannelBlockDoHost {
       await session.flush({
         notifyAgents: activeClients > 0 || !session.hasIncompleteDeclaration(),
         reason: "pause",
+        holdCommands: activeClients > 0,
       });
     }
     if (activeClients === 0) {
