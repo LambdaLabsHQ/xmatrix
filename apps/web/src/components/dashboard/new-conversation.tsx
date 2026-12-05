@@ -176,7 +176,7 @@ export function NewConversation({
     const trimmed = body.trim();
     const attachments = meta.attachments ? [...meta.attachments] : [];
     if (!trimmed && attachments.length === 0) return;
-    const seamlessPromote = meta.reason === "pause" || meta.reason === "keepup";
+    const seamlessPromote = meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true;
     const commitPlan = liveInsertCommitStart(seamlessPromote);
     setSending(true);
     try {

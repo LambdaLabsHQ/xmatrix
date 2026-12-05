@@ -2,7 +2,7 @@
 
 ## Unreleased: the first ↵ lands a command, the next ↵ writes a new line
 
-Enter on a line holding an unlanded command landed it but also closed the editor, so there was no way to write a real new line after a command. The first ↵ now lands the command and leaves the caret where it is. With nothing left to land, the next ↵ splits the line as usual. A fresh message that is not yet bound to a block is still sent by ↵, as ⌘↵ sends it. Web only. Recovery is a CI-validated beta reverting this change.
+Enter on a line holding an unlanded command landed it but also closed the editor, so there was no way to write a real new line after a command. The first ↵ now lands the command and leaves the caret where it is. With nothing left to land, the next ↵ splits the line as usual. A fresh message that is not yet bound to a block is still sent by ↵, as ⌘↵ sends it. Hosts keep the editor mounted on that landing (`meta.keepOpen`). ↵ also lands while a passive launch-field hint is open. A pause that holds a command back no longer clears the editor's dirty flag or the picked @agent, which had made the next ↵ do nothing. A fresh insert compares commands against its first landed body even before that POST binds the block. Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: a reload after a deploy opens the live Web build, not the cached one
 
