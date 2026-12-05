@@ -40,6 +40,7 @@ import { tableCells } from "./page-table-cells-plugin";
 import { mountHeadingMenu, type HeadingMenu } from "./page-heading-menu";
 import { NEW_PAGE_TITLE } from "./page-creation";
 import { mountSectionAgents, type SectionAgent } from "./page-section-agents";
+import { liveBlockTableView } from "@/components/dashboard/live-block-node-views";
 
 /**
  * The page editor's behaviour (docs/design/pages-live-document.md §4): one
@@ -1275,5 +1276,8 @@ export function nodeViews(media: () => PageMediaSource | undefined) {
   return {
     list_item: (node: DocNode, view: EditorView, getPos: () => number | undefined) => new ListItemView(node, view, getPos),
     image: imageView(media),
+    // Same scroll wrapper as Channel Markdown / LiveBlockEditor so wide paper tables
+    // keep a real overflow-x scrollport instead of clipping under the reading column.
+    table: liveBlockTableView(),
   };
 }
