@@ -1209,6 +1209,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // list; that change is the signal to re-read this Channel's pending cards.
   const pendingCrossSpaceReadRequests = useChannelPendingCrossSpaceReads(model.authenticatedUserId ?? "",
     selectedChannel?.id, token, canUseSelectedChannel);
+  const pendingCrossSpaceGrantIds = useMemo<ReadonlySet<string> | undefined>(
+    () => (canUseSelectedChannel && pendingCrossSpaceReadRequests.length > 0
+      ? new Set(pendingCrossSpaceReadRequests.map((request) => request.grantId))
+      : undefined),
+    [canUseSelectedChannel, pendingCrossSpaceReadRequests],
+  );
   const pendingConnectorActions = useConnectorActionApprovals(model.authenticatedUserId ?? "", selectedChannel?.id,
     token, canUseSelectedChannel && Boolean(selectedChannel && spaces.some(space => space.id === selectedChannel.spaceId &&
       ["owner", "admin"].includes(transferSpaceRole(space, model.authenticatedUserId ?? "") || ""))));
@@ -2479,6 +2485,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
         onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
+        pendingCrossSpaceGrantIds={isDraftSurface ? undefined : pendingCrossSpaceGrantIds}
       />
       </LiveWorkControlsContext.Provider>
       </DocumentComposeContext.Provider>
