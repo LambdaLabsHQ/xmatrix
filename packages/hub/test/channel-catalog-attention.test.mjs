@@ -3,6 +3,8 @@ import test from "node:test";
 import { Hono } from "hono";
 import { registerChannelCatalogPagingRoutes } from "../src/channel-catalog-paging-routes.ts";
 import { createChannelCatalogReader } from "../src/channel-catalog-read.ts";
+import { ChannelCatalogTimeoutError } from "../src/channel-catalog-deadline.ts";
+import { capturingConsole } from "./support/capturing-console.mjs";
 
 // A Space of many Channels in which two hold the reader's attention, one of
 // them a Channel this catalog does not list.
@@ -91,4 +93,43 @@ test("an Agent Run cannot read a person's attention", async () => {
     readAttentionSnapshotForUser: reader.readAttentionSnapshotForUser,
   });
   assert.equal((await app.request("https://hub.test/api/channels/attention", {}, {})).status, 403);
+});
+
+test("XMATRIX-HUB-D5: a catalog-budget projection stall warns and still answers incomplete", async () => {
+  const reader = createChannelCatalogReader({
+    listChannels: async () => ({ catalogRevision: 1, channels, openChannelHumanMemberIdsBySpace: {}, cursor: null }),
+    listSpaces: async () => [{ id: "space-1" }],
+    readSpaceAttentionProjection: async () => {
+      throw new ChannelCatalogTimeoutError("projection");
+    },
+  });
+  let read;
+  const logged = await capturingConsole(async () => {
+    read = await reader.readChannelCatalogForPrincipal({}, { kind: "user", id: "viewer" }, "space-1");
+  });
+  assert.equal(logged.error.length, 0, "an expected catalog stall is not a Hub error");
+  assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.errorClass, detail.boundary, detail.channelCount]),
+    [["Space attention projection read failed", "ChannelCatalogTimeoutError", "projection", 450]]);
+  assert.equal(read.ok, true);
+  assert.deepEqual(read.attentionSnapshot, {
+    protocolVersion: 1,
+    spaces: [{ spaceId: "space-1", complete: false, summaries: [] }],
+  });
+});
+
+test("XMATRIX-HUB-D5: an unexpected projection failure still errors with a bounded class", async () => {
+  const reader = createChannelCatalogReader({
+    listChannels: async () => ({ catalogRevision: 1, channels: channels.slice(0, 1),
+      openChannelHumanMemberIdsBySpace: {}, cursor: null }),
+    listSpaces: async () => [{ id: "space-1" }],
+    readSpaceAttentionProjection: async () => {
+      throw new TypeError("projection shape broken");
+    },
+  });
+  const logged = await capturingConsole(() => reader.readChannelCatalogForPrincipal(
+    {}, { kind: "user", id: "viewer" }, "space-1"));
+  assert.equal(logged.warn.length, 0);
+  assert.deepEqual(logged.error.map(([message, detail]) => [message, detail.errorClass, detail.channelCount]),
+    [["Space attention projection read failed", "TypeError", 1]]);
+  assert.equal(Object.hasOwn(logged.error[0][1], "error"), false, "prose error text stays out of the Hub log");
 });

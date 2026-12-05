@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: Machine command idempotency fences and catalog attention stalls stay out of Sentry
+
+Stops two expected Hub answers from opening production issues:
+
+- **HUB-FE (`idempotency_mismatch`)**: Machine / lifecycle control already answers 409 when a command id is reused. That fence joins the committed-identity conflict set so CaptureConsole logs warn instead of error (same class as `idempotency_conflict` / `message_exists`).
+- **HUB-D5 (attention projection)**: Space attention already uses `single_read` and answers `complete: false` when a projection fails. Catalog-budget timeouts and retryable PostgreSQL stalls now warn with bounded `errorClass` / `boundary` / `code`; unexpected failures still error, without copying prose messages.
+
+Hub only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: machine completion stays inside the connection-round-trip budget
 
 `machine-control.complete` was the only operation over the 12 round-trip connection budget (24h average 12.04; Connection Budget run 47429520484). Every completion read the account-deletion fence on its own, then read the stored replay and locked the command as two more statements, and an ungranted quota clear repeated a lookup, a lock and up to three writes for each pool. The fence now travels with the daemon lock, the replay and the command lock are one statement, and every pool on a machine is cleared in one statement. A harness completion that folds one item and clears an ungranted pool is held to 12 round trips in CI. Hub only. Recovery is a CI-validated beta reverting this change.

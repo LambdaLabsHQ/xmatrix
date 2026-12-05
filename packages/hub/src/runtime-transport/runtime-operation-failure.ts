@@ -28,8 +28,11 @@ const PUBLIC_CODES = new Set([
   "machine_daemon_stale_epoch",
 ]);
 // The authority already holds a fact under this command or message id. The
-// caller learns its id is taken; the Hub has not failed.
-const COMMITTED_IDENTITY_CONFLICT_CODES = new Set(["idempotency_conflict", "message_exists"]);
+// caller learns its id is taken; the Hub has not failed. Machine / lifecycle
+// control names the same fence `idempotency_mismatch` (XMATRIX-HUB-FE).
+const COMMITTED_IDENTITY_CONFLICT_CODES = new Set([
+  "idempotency_conflict", "idempotency_mismatch", "message_exists",
+]);
 // A frame that was still in flight on a Machine Daemon connection when the same
 // daemon connected again. Only a connect advances the epoch, so the authority's
 // fence did its job; the Hub has not failed.
