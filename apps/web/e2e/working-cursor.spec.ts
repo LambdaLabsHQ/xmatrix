@@ -1834,3 +1834,101 @@ test("single-attention invariant: one Agent Instance never renders two cursors a
   await expect(page.locator(`[id="message:${block2Id}"] [data-cursor-actor-key="agent:${inst.id}"]`)).toHaveCount(0);
   await expect(actorCarets).toHaveCount(1);
 });
+
+test("clicking an offscreen cursor pill scrolls directly to the cursor inside a tall block and resolves hosted-comment/filtered targets when hasMore is true", async ({ page }) => {
+  const space = workingAgentsSpace(2, "tall-jump", { focusedInstances: 2 });
+  const tallAgent = space.agents[0]!.instances[0]!;
+  const commentAgent = space.agents[1]!.instances[0]!;
+  const longDiffLines = Array.from({ length: 70 }, (_, idx) => (
+    idx % 2 === 0
+      ? `-test("case ${idx}: old cargo fetch timeout retries downloaded crates")`
+      : `+test("case ${idx}: cargo dependency fetch hitting process timeout retries")`
+  )).join("\n");
+  const tallBody = `Tall diff summary paragraph with enough context to exceed the viewport height.\n\n\`\`\`diff\n${longDiffLines}\n\`\`\`\n\nTail marker line at the bottom of the tall diff block.`;
+  const baseHistory = channelHistory(16, "tall-jump", (row) => {
+    if (row === 3) return "Anchored target paragraph containing the exact quoted phrase for inline comment review.";
+    if (row === 6) return tallBody;
+    return `Section ${row}: ${"Follow-up context paragraph. ".repeat(14)}`;
+  });
+  const targetForComment = baseHistory[2]!;
+  const tallRow = baseHistory[5]!;
+  const hostedCommentId = "tall-jump-hosted-comment";
+  const hostedComment = {
+    messageId: hostedCommentId,
+    channelId: E2E_CHANNEL.id,
+    sequence: 17,
+    body: [
+      "```comment",
+      `target: ${targetForComment.messageId}`,
+      "quote: exact quoted phrase",
+      "status: open",
+      "```",
+      "Please inspect this quoted phrase.",
+    ].join("\n"),
+    sentAt: new Date(Date.parse(baseHistory[baseHistory.length - 1]!.sentAt) + 1_000).toISOString(),
+    from: E2E_USER_SENDER,
+    reactions: [],
+    annotations: [],
+    attachments: [],
+  };
+  const history = [...baseHistory, hostedComment];
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Section 16:", { hasMore: true });
+
+  // 1. Place tallAgent on the tall diff block (whose rendered cursor sits at the bottom of the ~1600px block)
+  // and commentAgent on the hosted inline comment (filtered out of standalone rows while hasMore=true).
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: tallAgent.id, name: tallAgent.label },
+      blockId: tallRow.messageId,
+      verb: "thinking",
+      since: Date.now() - 29_000,
+    },
+  });
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: commentAgent.id, name: commentAgent.label },
+      blockId: hostedCommentId,
+      verb: "thinking",
+      since: Date.now() - 15_000,
+    },
+  });
+
+  const aboveRail = page.getByTestId("working-cursor-edge-above");
+  const commentPill = aboveRail.locator(`[data-offscreen-actor="agent:${commentAgent.id}"]`);
+  await expect(commentPill).toBeVisible();
+
+  // Clicking the hosted-comment agent pill must jump cleanly to the target host block instead of no-oping.
+  await commentPill.click();
+  const commentTargetCaret = page.locator(`[id="message:${targetForComment.messageId}"] [data-cursor-actor-key="agent:${commentAgent.id}"]`);
+  await expect(commentTargetCaret).toBeVisible();
+  await expectInTimelineViewport(commentTargetCaret);
+
+  // 2. Scroll to the TOP of the tall diff block so the tall block itself is partially on screen,
+  // while tallAgent's cursor at the bottom of that same tall block sits offscreen below.
+  const scrollRoot = page.locator(".app-message-timeline");
+  await page.locator(`[id="message:${tallRow.messageId}"]`).scrollIntoViewIfNeeded();
+  await scrollRoot.evaluate((root, id) => {
+    const row = document.getElementById(`message:${id}`);
+    if (!row) return;
+    const rowRect = row.getBoundingClientRect();
+    const rootRect = root.getBoundingClientRect();
+    root.scrollTop += rowRect.top - rootRect.top;
+  }, tallRow.messageId);
+
+  const belowRail = page.getByTestId("working-cursor-edge-below");
+  const tallBelowPill = belowRail.locator(`[data-offscreen-actor="agent:${tallAgent.id}"]`);
+  await expect(tallBelowPill).toBeVisible();
+
+  // Clicking the offscreen pill must scroll directly to tallAgent's cursor at the bottom of the tall block
+  // rather than stopping at the tall block's center or returning early.
+  await tallBelowPill.click();
+  const tallCaret = page.locator(`[id="message:${tallRow.messageId}"] [data-cursor-actor-key="agent:${tallAgent.id}"]`);
+  await expect(tallCaret).toBeVisible();
+  await expectInTimelineViewport(tallCaret);
+  await expect(tallBelowPill).toHaveCount(0);
+});

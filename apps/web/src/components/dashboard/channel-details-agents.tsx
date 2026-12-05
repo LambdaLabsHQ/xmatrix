@@ -93,7 +93,7 @@ export type ChannelDetailsAgentControlsProps = {
   onRunChannelCommand?: (body: string) => void;
   onPrefillCommand?: (commandPrefix: string) => void;
   onOpenAgentTrace: (target: AgentTraceTarget) => void;
-  onJumpToMessage?: (messageId: string) => void;
+  onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
 };
 
 export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
@@ -331,7 +331,7 @@ const RailHumanRow = memo(function RailHumanRow({
   human: RailHumanCollaborator;
   anchorMessageId?: string;
   currentUserId?: string;
-  onJumpToMessage?: (messageId: string) => void;
+  onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
 }) {
   const liveNow = useNow(1000, Boolean(human.workingCursor));
   const effectiveAnchorMessageId = human.workingCursor?.blockId ?? anchorMessageId;
@@ -503,7 +503,7 @@ const RailAgentRow = memo(function RailAgentRow({
   stopping: boolean;
   reborning: boolean;
   onOpenTrace: () => void;
-  onJumpToMessage?: (messageId: string) => void;
+  onJumpToMessage?: (messageId: string, sequence?: number, actorKey?: string) => void;
   onRunCommand?: (body: string) => void;
   onInterrupt?: () => void;
   onStop?: () => void;
@@ -734,9 +734,9 @@ const RailAgentRow = memo(function RailAgentRow({
           leading={avatarButton}
           now={liveNow}
           currentUserId={currentUserId}
-          onJump={onJumpToMessage ? (messageId) => {
+          onJump={onJumpToMessage ? (messageId, sequence, actorKey) => {
             if (armedAction) setArmedAction(null);
-            onJumpToMessage(messageId);
+            onJumpToMessage(messageId, sequence, actorKey);
           } : undefined}
           onFallbackClick={toggleDetails}
           trailing={rowTrailing}
