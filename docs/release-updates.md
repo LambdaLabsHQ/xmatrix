@@ -1,5 +1,18 @@
 # Release Updates
 
+## Unreleased: norn-end wakes the author without registration launch (HUB-FJ)
+
+Agent-authored `norn-end:` reports used to append with `launch: true`. An Answered payload that embeds a harness launcher token (for example `@agent`, which is cursor's launcher name) then triggered registration dispatch; the end message is not a Norn delivery source, so `readMessageInvocationSelections` threw `invocation_source_unavailable` into Sentry. End reports now wake the author Instance via `onlyInstanceId` (or stay quiet for Human/page ends) and never registration-launch. Hub only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: single viewing-state `@mention` highlight across read, edit, insert, and Pages
+
+Removes the duplicate editor/composer `@mention` highlight implementation so selecting or editing a document block reuses the exact viewing-state highlight (`MENTION_CHIP_CLASS`) everywhere:
+
+- **Single highlight style (`composer-editor.tsx`, `live-block-editor.tsx`, `page-reference-chips.ts`, `page-document.css`)**: removes the split `.app-composer-chip-lead` avatar portal, `.app-composer-chip-tail`, amber `.app-composer-chip-interrupt` suffix widget, duplicate `buildLiveMentionDecorations` regex plugin, and Page mention chip avatar DOM. `LiveBlockEditor` now reuses the Channel's `MentionReadIndex` (`useMentionReadIndex()`) so historical/stopped Agent mentions keep identical highlighting when entering edit mode.
+- **Dead-branch removal (`packages/core-mbt/mbt/channel_edit_layout.mbt`)**: removes the obsolete `channel_edit_mention_shows_avatar` and `channel_edit_mention_shows_interrupt` mode toggles now that neither edit nor insert mode renders a separate mention chip style.
+
+Core-MBT and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Channel replies stay with the passage that prompted them
 
 The Agent runtime keeps edits and anchored inserts in deliveries that share a reply location. A new topic arriving in the same burst has its own delivery. The prompt tells the Agent where to answer a passage's question or apply a requested edit. CLI only. Recovery is a CI-validated beta reverting this change.

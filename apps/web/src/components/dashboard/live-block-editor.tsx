@@ -1,11 +1,9 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   channelEditFocusPreventScroll,
-  channelEditMentionShowsAvatar,
-  channelEditMentionShowsInterrupt,
   liveInsertAcceptsBodyChange,
   liveInsertCommitResolvedAction,
   liveMediaCanRevokeLocalUrl,
@@ -31,9 +29,9 @@ import { gapCursor } from "prosemirror-gapcursor";
 import { keymap } from "prosemirror-keymap";
 import { Fragment, Slice, type Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
-import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "prosemirror-state";
+import { EditorState, Plugin, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { goToNextCell, tableEditing } from "prosemirror-tables";
-import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
+import { DecorationSet, EditorView } from "prosemirror-view";
 import {
   redo as yRedo,
   undo as yUndo,
@@ -75,7 +73,6 @@ import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "./composer
 import {
   buildMentionSpanDecorations,
   keyEvent,
-  PortalRegistry,
   type ComposerField,
   type MentionDecorationInputs,
 } from "./composer-editor";
@@ -122,7 +119,7 @@ import {
   shouldDeferLiveBlockCommit,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
-import { MENTION_CHIP_CLASS, MentionChipFace } from "./mention-chip-face";
+import { useMentionReadIndex } from "./mention-read-chip";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
@@ -488,45 +485,6 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&>*:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+*]:mt-0 [&>.ProseMirror-widget:first-child+.ProseMirror-widget+*]:mt-0",
 );
 
-const LIVE_MENTION_KEY = new PluginKey<DecorationSet>("live-block-mentions");
-const LIVE_MENTION_PATTERN = /(?:^|[\s([{"'“‘（【，。；：、！？])(@[A-Za-z0-9][A-Za-z0-9._:-]*)/gu;
-
-function buildLiveMentionDecorations(doc: DocNode): DecorationSet {
-  const codeMark = pageSchema.marks.code;
-  const decorations: Decoration[] = [];
-  doc.descendants((node, pos) => {
-    if (node.type.spec.code) return false;
-    if (!node.isText || !node.text || (codeMark && codeMark.isInSet(node.marks))) return true;
-    LIVE_MENTION_PATTERN.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = LIVE_MENTION_PATTERN.exec(node.text)) !== null) {
-      const token = match[1];
-      if (!token) continue;
-      const tokenOffset = match.index + match[0].length - token.length;
-      decorations.push(Decoration.inline(pos + tokenOffset, pos + tokenOffset + token.length, {
-        class: MENTION_CHIP_CLASS,
-      }));
-    }
-    return true;
-  });
-  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
-}
-
-function liveMentionDecorations(enabled: () => boolean): Plugin {
-  return new Plugin<DecorationSet>({
-    key: LIVE_MENTION_KEY,
-    state: {
-      init: (_config, state) => (enabled() ? buildLiveMentionDecorations(state.doc) : DecorationSet.empty),
-      apply: (tr, set, _old, state) => (
-        !enabled() ? DecorationSet.empty : tr.docChanged ? buildLiveMentionDecorations(state.doc) : set
-      ),
-    },
-    props: {
-      decorations: (state) => (enabled() ? LIVE_MENTION_KEY.getState(state) : DecorationSet.empty),
-    },
-  });
-}
-
 /**
  * Borderless WYSIWYG ProseMirror (`pageSchema`) block editor for Google Docs-style
  * click-anywhere Channel & Document co-editing:
@@ -558,8 +516,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFilesRef = useRef<(files: readonly File[]) => void>(() => {});
   const uploadingCountRef = useRef(0);
-  const [portals] = useState(() => new PortalRegistry());
-  const portalEntries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
   const [picks, setPicks] = useState<ComposerInvocationDraft | undefined>(() => props.initialInvocationDraft);
   const picksRef = useRef<ComposerInvocationDraft | undefined>(props.initialInvocationDraft);
   const updatePicks = (next: ComposerInvocationDraft | undefined) => {
@@ -806,33 +762,55 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   useEffect(() => {
     refreshImageViews();
   }, [props.existingAttachments, attachedFiles, pendingUploads]);
+  const timelineMentionIndex = useMentionReadIndex();
   const instanceTargetScope = props.completion?.instanceTargetScope ?? "channel";
-  const hasMentionToken = completionEnabled && /[@＠]/u.test(draftText);
-  const mentionReadIndex = useMemo(
-    () => (
-      hasMentionToken
-        ? buildMentionReadIndex(
-            channelMentionCandidates(
-              liveChannel,
-              props.completion?.localContext ?? null,
-              [],
-              props.completion?.space ?? null,
-              instanceTargetScope,
-            ),
-          )
-        : null
-    ),
-    [hasMentionToken, liveChannel, props.completion?.localContext, props.completion?.space, instanceTargetScope],
-  );
+  const hasMentionToken = /[@＠]/u.test(draftText);
+  const fallbackMentionCandidates = props.mentionCandidates;
+  const mentionReadIndex = useMemo(() => {
+    if (!hasMentionToken) return null;
+    if (completionEnabled) {
+      if (timelineMentionIndex && instanceTargetScope === "channel") {
+        return timelineMentionIndex;
+      }
+      return buildMentionReadIndex(
+        channelMentionCandidates(
+          liveChannel,
+          props.completion?.localContext ?? null,
+          [],
+          props.completion?.space ?? null,
+          instanceTargetScope,
+        ),
+      );
+    }
+    if (!fallbackMentionCandidates?.length) return null;
+    return buildMentionReadIndex(
+      fallbackMentionCandidates.map((candidate) => ({
+        id: candidate.id,
+        name: candidate.label,
+        kind: candidate.kind,
+        status: "online" as const,
+        mention: candidate.token,
+        face: candidate.face,
+      })),
+    );
+  }, [
+    hasMentionToken,
+    completionEnabled,
+    timelineMentionIndex,
+    instanceTargetScope,
+    liveChannel,
+    props.completion?.localContext,
+    props.completion?.space,
+    fallbackMentionCandidates,
+  ]);
   const busyInstances = useMemo(
     () => (
-      channelEditMentionShowsInterrupt(props.mode === "insert", hasMentionToken)
+      completionEnabled && props.mode === "insert" && hasMentionToken
         ? busyMentionInstances(liveChannel, instanceTargetScope)
         : []
     ),
-    [props.mode, hasMentionToken, liveChannel, instanceTargetScope],
+    [completionEnabled, props.mode, hasMentionToken, liveChannel, instanceTargetScope],
   );
-  const omitMentionAvatar = !channelEditMentionShowsAvatar(props.mode === "insert");
   const referenceRanges = useMemo(
     () => picks?.bindings.filter((binding) => !isAgentBinding(binding)),
     [picks],
@@ -843,14 +821,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     busyInstances,
     currentUserIdentityId,
     references: referenceRanges,
-    omitAvatar: omitMentionAvatar,
   });
   latestDecorationInputsRef.current = {
     mentionIndex: mentionReadIndex,
     busyInstances,
     currentUserIdentityId,
     references: referenceRanges,
-    omitAvatar: omitMentionAvatar,
   };
   const decorationInputsRef = useRef<MentionDecorationInputs>(latestDecorationInputsRef.current);
   if (!composingRef.current && !viewRef.current?.composing) {
@@ -1860,7 +1836,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; set: DecorationSet } | null = null;
     const mentionDecorations = (state: EditorState): DecorationSet => {
-      if (!propsRef.current.completion?.enabled) return DecorationSet.empty;
       const inputs = decorationInputsRef.current;
       if (
         decoCache &&
@@ -1868,8 +1843,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         decoCache.inputs.mentionIndex === inputs.mentionIndex &&
         decoCache.inputs.busyInstances === inputs.busyInstances &&
         decoCache.inputs.currentUserIdentityId === inputs.currentUserIdentityId &&
-        decoCache.inputs.references === inputs.references &&
-        decoCache.inputs.omitAvatar === inputs.omitAvatar
+        decoCache.inputs.references === inputs.references
       ) {
         return decoCache.set;
       }
@@ -1880,7 +1854,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             text,
             (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
             inputs,
-            portals,
           )
         : DecorationSet.empty;
       decoCache = { doc: state.doc, inputs, set };
@@ -1993,7 +1966,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       tableHorizontalScrollPlugin(),
       referenceChips(() => referenceTargetsRef.current),
       liveBlockPictureRowDecorations(),
-      liveMentionDecorations(() => !propsRef.current.completion?.enabled),
       keymap(baseKeymap),
       dropCursor(),
       gapCursor(),
@@ -2634,7 +2606,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       setEditorView(null);
       view.destroy();
     };
-  }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId, portals]);
+  }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -2643,7 +2615,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       || view.isDestroyed
       || composingRef.current
       || view.composing
-      || !propsRef.current.completion?.enabled
       || (!hasMentionToken && !referenceRanges?.length)
     ) {
       return;
@@ -2735,9 +2706,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           editable
         />
       </div>
-      {portalEntries.map((entry) => (
-        entry.face ? createPortal(<MentionChipFace of={entry.face} />, entry.element, entry.key) : null
-      ))}
       {(attachedFiles.some((file) => !inlineImageIds.has(file.id)) || pendingUploads.some((item) => item.kind !== "image" || !inlineImageIds.has(item.id))) && (
         <div
           className="mt-2 grid w-full max-w-[min(42rem,100%)] min-w-0 grid-cols-2 gap-2 sm:grid-cols-3"

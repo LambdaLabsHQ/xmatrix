@@ -68,6 +68,7 @@ function runWranglerDryRun({ hubDir, configPath, outDir, entrypoint }) {
         "--config",
         configPath,
         "--dry-run",
+        "--minify",
         "--outdir",
         outDir,
         entrypoint,
@@ -98,7 +99,7 @@ function writePrebundledRuntimeConfig(baseConfigText, targetPath) {
 }
 
 /**
- * Prebundle the default and PostgreSQL-aliased Hub test workers and
+ * Prebundle the PostgreSQL-aliased Workerd and in-process Hub test workers and
  * pre-transpile `packages/hub/src/**\/*.ts` once per suite invocation so child
  * lanes load ESM directly without running `tsx` in every worker process.
  */
@@ -125,7 +126,6 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
     const entrypoint = path.join(hubDir, "src/index-scoped-authority-test.ts");
     const decisionModel = path.join(hubDir, "test/fixtures/local-routing-decision.mjs");
 
-    const defaultOutDir = path.join(rootDir, "default");
     const pgOutDir = path.join(rootDir, "pg");
     const inprocEntry = path.join(rootDir, "inproc", "index-scoped-authority-test.mjs");
     const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
@@ -136,27 +136,26 @@ export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true })
       "utf8",
     );
 
-    const [, , , transpiledSrc] = await Promise.all([
-      runWranglerDryRun({ hubDir, configPath: baseConfigPath, outDir: defaultOutDir, entrypoint }),
+    const [, , transpiledSrc] = await Promise.all([
       runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint }),
       buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile: inprocEntry }),
       pretranspileHubSources({ hubDir, outDir: transpiledOutDir }),
     ]);
 
-    const defaultConfig = path.join(defaultOutDir, "wrangler.prebundle.toml");
     const pgConfig = path.join(pgOutDir, "wrangler.prebundle.toml");
-    writePrebundledRuntimeConfig(baseConfigText, defaultConfig);
     writePrebundledRuntimeConfig(baseConfigText, pgConfig);
 
-    const defaultEntry = path.join(defaultOutDir, "index-scoped-authority-test.js");
     const pgEntry = path.join(pgOutDir, "index-scoped-authority-test.js");
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-    console.log(`[hub-tests] prebundled default + pg + inproc workers + hub sources in ${seconds}s`);
+    console.log(`[hub-tests] prebundled pg + inproc workers + hub sources in ${seconds}s`);
 
     return {
       env: {
-        XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: defaultEntry,
-        XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: defaultConfig,
+        // Every remaining Workerd E2E either tests PostgreSQL/Norn routing or
+        // the Cloudflare DO RPC boundary (which does not use @xmatrix/decision-model),
+        // so both default and PG lanes reuse the single minified PG worker bundle.
+        XMATRIX_HUB_PREBUNDLED_DEFAULT_ENTRY: pgEntry,
+        XMATRIX_HUB_PREBUNDLED_DEFAULT_CONFIG: pgConfig,
         XMATRIX_HUB_PREBUNDLED_PG_ENTRY: pgEntry,
         XMATRIX_HUB_PREBUNDLED_PG_CONFIG: pgConfig,
         XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY: inprocEntry,

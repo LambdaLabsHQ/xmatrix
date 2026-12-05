@@ -185,11 +185,6 @@ export function css_cascade_priority(layer: MoonBit.Int,
 export function channel_edit_seed_from_display(has_live_display_override: MoonBit.Bool,
                                                display_differs_from_committed: MoonBit.Bool): MoonBit.Bool;
 
-export function channel_edit_mention_shows_avatar(is_insert_mode: MoonBit.Bool): MoonBit.Bool;
-
-export function channel_edit_mention_shows_interrupt(is_insert_mode: MoonBit.Bool,
-                                                     has_mention_token: MoonBit.Bool): MoonBit.Bool;
-
 export function channel_edit_inline_code_ref_promoted(is_lone_ref: MoonBit.Bool,
                                                       is_request_ref: MoonBit.Bool,
                                                       caret_inside: MoonBit.Bool): MoonBit.Bool;

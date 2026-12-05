@@ -18,16 +18,12 @@
 ///      mounting an inline block editor in `edit` mode or from pointer coords
 ///      always sets `preventScroll: true`.
 ///   5. Inline node & chip layout parity (`channel_edit_image_layout_mode`,
-///      `channel_edit_inline_code_ref_promoted`,
-///      `channel_edit_mention_shows_interrupt`,
-///      `channel_edit_mention_shows_avatar`):
+///      `channel_edit_inline_code_ref_promoted`):
 ///      - External markdown images keep natural `MessageMarkdownImage` sizing
 ///        instead of being forced into `12rem` square attachment tiles.
 ///      - Backticked lone `page:<id>` / `channel:<id>` references outside the
 ///        caret stay promoted to reference chips rather than expanding into
 ///        41-character UUIDs.
-///      - Clicking an existing block in `edit` mode never injects a `· Interrupt`
-///        widget or spurious avatar absent in Read mode.
 ///   6. CSS Cascade Level 5 priority algebra (`css_cascade_priority`) &
 ///      verified element layout box-model bijectivity (`channel_element_layout_delta`):
 ///      encodes W3C CSS Cascade Level 5 ordering (normal: `base < components <
@@ -247,31 +243,6 @@ pub fn channel_edit_inline_code_ref_promoted(
   proof_ensure: res => res == (is_lone_ref && !is_request_ref && !caret_inside),
 } {
   is_lone_ref && !is_request_ref && !caret_inside
-}
-
-///|
-/// Whether `@mention` decorations in `LiveBlockEditor` may inject a `· Interrupt`
-/// badge or an extra composer avatar widget.
-///
-/// In `edit` mode on an existing block, Read mode (`MentionReadChip`) never renders
-/// a `· Interrupt` suffix or a leading avatar widget on plain mentions; only
-/// `insert` mode shows composer-style interrupt hints and avatars.
-#export_name("channel_edit_mention_shows_interrupt")
-pub fn channel_edit_mention_shows_interrupt(
-  is_insert_mode : Bool,
-  has_mention_token : Bool,
-) -> Bool where {
-  proof_ensure: res => if !is_insert_mode { !res } else { res == has_mention_token },
-} {
-  is_insert_mode && has_mention_token
-}
-
-///|
-#export_name("channel_edit_mention_shows_avatar")
-pub fn channel_edit_mention_shows_avatar(is_insert_mode : Bool) -> Bool where {
-  proof_ensure: res => res == is_insert_mode,
-} {
-  is_insert_mode
 }
 
 ///|

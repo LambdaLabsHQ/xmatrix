@@ -1804,14 +1804,6 @@ export const channelEditInlineCodeRefPromoted = (
   caretInside: boolean,
 ): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
 
-export const channelEditMentionShowsInterrupt = (
-  isInsertMode: boolean,
-  hasMentionToken: boolean,
-): boolean => mbt.channel_edit_mention_shows_interrupt(isInsertMode, hasMentionToken);
-
-export const channelEditMentionShowsAvatar = (isInsertMode: boolean): boolean =>
-  mbt.channel_edit_mention_shows_avatar(isInsertMode);
-
 export const channelEditSeedFromDisplay = (
   hasLiveDisplayOverride: boolean,
   displayDiffersFromCommitted: boolean,

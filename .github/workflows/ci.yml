@@ -274,10 +274,12 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-node-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-node-
+          key: turbo-${{ runner.os }}-node-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-node-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+            turbo-${{ runner.os }}-node-
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prepare
       # The Chrome extension test packages apps/web through Babel's React
       # Compiler (~500 TSX modules, ~75s cold on hosted runners). Persist the
@@ -306,14 +308,14 @@ jobs:
           path: ~/.cache/xmatrix/chrome-extension-build-app
           key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
       - name: Trim the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prune --max-mb 64
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-node-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-node-${{ github.sha }}
+          key: turbo-${{ runner.os }}-node-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
 
   web:
     needs: changes
@@ -381,10 +383,12 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-${{ matrix.scope }}-
+          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+            turbo-${{ runner.os }}-${{ matrix.scope }}-
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prepare
       - name: Restore Playwright browsers and Linux libraries
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.shard != ''
@@ -407,14 +411,14 @@ jobs:
           path: ~/.cache/xmatrix/next-cache/hosted
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
       - name: Trim the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prune --max-mb 160
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (matrix.primary || startsWith(matrix.shard, '1/')) && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-{1}-{2}-', runner.os, matrix.scope, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ github.sha }}
+          key: turbo-${{ runner.os }}-${{ matrix.scope }}-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
 
   hub:
     # The complete Hub suite, in both tiers. A release train that ships the
@@ -463,10 +467,12 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-hub-${{ github.sha }}
-          restore-keys: turbo-${{ runner.os }}-hub-
+          key: turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-
+            turbo-${{ runner.os }}-hub-
       - name: Prepare the restored Turbo cache for LRU pruning
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && steps.turbo-cache.outputs.cache-matched-key != '' && github.ref == 'refs/heads/main'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && steps.turbo-cache.outputs.cache-matched-key != '' && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prepare
       - name: Restore PostgreSQL 17 test tools on a GitHub-hosted runner
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.postgres
@@ -501,14 +507,14 @@ jobs:
           path: ~/.cache/xmatrix-test-postgres-seeded
           key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
       - name: Trim the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         run: node scripts/turbo-cache.mjs prune --max-mb 32
       - name: Save the Turbo cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.turbo-cache.outputs.cache-matched-key, format('turbo-{0}-hub-{1}-', runner.os, hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js'))))
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/turbo
-          key: turbo-${{ runner.os }}-hub-${{ github.sha }}
+          key: turbo-${{ runner.os }}-hub-${{ hashFiles('turbo.json', 'pnpm-lock.yaml', 'packages/core-mbt/generated/core.js') }}-${{ github.sha }}
 
   desktop:
     needs: changes

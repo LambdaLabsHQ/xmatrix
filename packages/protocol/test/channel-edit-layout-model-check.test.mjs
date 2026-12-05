@@ -4,8 +4,6 @@ import {
   channel_edit_focus_prevent_scroll,
   channel_edit_image_layout_mode,
   channel_edit_inline_code_ref_promoted,
-  channel_edit_mention_shows_avatar,
-  channel_edit_mention_shows_interrupt,
   channel_edit_row_chrome_delta,
   channel_edit_row_slot_visible,
   channel_edit_seed_from_display,
@@ -102,12 +100,6 @@ test("exhaustive focus scroll, image layout, inline code refs, mentions, display
         assert.equal(channel_edit_inline_code_ref_promoted(isLone, isReq, inside), isLone && !isReq && !inside);
       }
     }
-  }
-  for (const isInsert of BOOLS) {
-    for (const hasMention of BOOLS) {
-      assert.equal(channel_edit_mention_shows_interrupt(isInsert, hasMention), isInsert && hasMention);
-    }
-    assert.equal(channel_edit_mention_shows_avatar(isInsert), isInsert);
   }
   for (const hasLive of BOOLS) {
     for (const differs of BOOLS) {
