@@ -40,9 +40,11 @@ export function ReductionRequestComposerCard({
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
+    cardRef.current?.scrollIntoView({ block: "nearest" });
     inputRef.current?.focus();
   }, []);
 
@@ -66,6 +68,7 @@ export function ReductionRequestComposerCard({
 
   return (
     <div
+      ref={cardRef}
       data-reduction-request-card="composer"
       data-testid="reduction-request-composer"
       className={noticeClass(
@@ -117,7 +120,7 @@ export function ReductionRequestComposerCard({
           }
         }}
         placeholder="写下疑问、异议或修改要求…（Enter 提交，推送给当前频道原位讨论并归约）"
-        className="w-full resize-none bg-transparent text-[14px] leading-[1.6] text-foreground placeholder:text-muted-foreground/75 focus:outline-none"
+        className="w-full resize-none bg-transparent text-[16px] leading-[1.6] text-foreground placeholder:text-muted-foreground/75 focus:outline-none md:text-[14px]"
       />
 
       {error && (
@@ -131,7 +134,7 @@ export function ReductionRequestComposerCard({
           type="button"
           disabled={submitting}
           onClick={onCancel}
-          className="cursor-pointer rounded px-2 py-1 text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground"
+          className="cursor-pointer rounded px-2.5 py-1.5 text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground md:px-2 md:py-1"
         >
           取消
         </button>
@@ -140,7 +143,7 @@ export function ReductionRequestComposerCard({
           data-action="submit-reduction-request"
           disabled={submitting || !text.trim()}
           onClick={() => void handleSubmit()}
-          className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--m-ink-attention,var(--accent))] px-2.5 py-1 font-medium text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+          className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--m-ink-attention,var(--accent))] px-3 py-1.5 font-medium text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 md:px-2.5 md:py-1"
         >
           <span>{submitting ? "提交中…" : "发起批注"}</span>
         </button>
@@ -385,7 +388,7 @@ export function ReductionRequestCard({
                 value={conclusionDraft}
                 disabled={saving}
                 onChange={(event) => setConclusionDraft(event.target.value)}
-                className="w-full resize-y rounded border border-border/60 bg-background px-2.5 py-1.5 text-[14px] leading-[1.6] text-foreground focus:border-[var(--m-ink-attention,var(--accent))] focus:outline-none"
+                className="w-full resize-y rounded border border-border/60 bg-background px-2.5 py-1.5 text-[16px] leading-[1.6] text-foreground focus:border-[var(--m-ink-attention,var(--accent))] focus:outline-none md:text-[14px]"
               />
               <div className="mt-2 flex items-center justify-end gap-2 text-[12px]">
                 <button

@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: mobile touch-selection support for inline Reduction Requests
+
+Makes text-selection annotations (`ReductionRequestSelectionPopover`) reliable on mobile Safari / WKWebView, Android Chrome, and narrow/compact viewports: coarse-pointer and narrow viewports show a thumb-reachable bottom floating `批注` dock above the safe area and `visualViewport` keyboard (avoiding OS native Copy/Look Up callout occlusion), guard against touch-tap selection collapse before `onClick` fires, listen to `touchend`/`pointerup`/`visualViewport`, tolerate selection handles ending on a block's immediate ancestor wrapper or inside an active block editor, and prevent iOS Safari focus zoom on annotation textareas. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: document-embedded Reduction Requests (inline annotations from text selection)
 
 Selecting text inside any read-mode Channel prose block reveals a floating `批注` pill that opens a visually distinct warm-amber inline annotation composer directly below the paragraph (anchored via `under:` for top-level blocks and `after:` for child blocks). Persisted ` ```comment ` blocks render as embedded warm-tinted Reduction Request cards (`reduction-request-card.tsx`) with clickable quote anchors, target-passage highlight (`kind: "anchor"`), changed-quote detection (`原文已变`), in-place discussion continuation, and two resolution exits: `归约为正文` (converts the card in place into settled plain prose after save succeeds, preserving prior discussion in block history) and `已写回原段` (marks resolved and collapses to a quiet provenance bar). Web only. Recovery is a CI-validated beta reverting this change.
