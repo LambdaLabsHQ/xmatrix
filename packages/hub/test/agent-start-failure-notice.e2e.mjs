@@ -59,7 +59,7 @@ async function withStartFailureScenario(agentName, run) {
   }
 }
 
-describe("agent start failure notice", { concurrency: 3 }, () => {
+describe("agent start failure notice", { concurrency: 6 }, () => {
 test("authenticated checkout evidence reaches invocation details and continuity notices deduplicate", () =>
   withStartFailureScenario("codex-baseline", async ({ worker, scenario }) => {
     const { auth, channelId, daemon } = scenario;

@@ -1,11 +1,13 @@
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { randomUUID } from "node:crypto";
 import { MACHINE_HARNESS_CHECK_CAPABILITY, MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY, MACHINE_HARNESS_LOGOUT_CAPABILITY, MACHINE_HARNESS_UNINSTALL_CAPABILITY } from "@xmatrix/protocol";
 import { PostgresMachineControlRepository, readHarnessActionStatus, readRecentHarnessActions } from "../dist/index.js";
 import { machineUnansweredAtSql } from "../dist/machine-control.js";
 
 
+describe("machine harness action postgres", { concurrency: 5 }, () => {
 integration("harness actions need the owner and a capable daemon, answer exactly, and fold the re-probe in", async () => {
   const fixture = await isolatedPostgres("harness_action", { shard: true });
   const { client, session } = fixture;
@@ -430,4 +432,5 @@ integration("a start a connected machine never answered ends after three deliver
     assert.equal((await stored(action)).status, "completed");
     assert.equal(await unansweredAt(), null, "an answered command ends the mark");
   } finally { await fixture.close(); }
+});
 });

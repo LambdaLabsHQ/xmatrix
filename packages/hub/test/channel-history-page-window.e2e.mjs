@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import { Client } from "pg";
 import { createClosedChannel, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
@@ -66,6 +67,7 @@ async function seedMessages(worker, channelId, count, body) {
   return seeded;
 }
 
+describe("channel history page window", { concurrency: 2 }, () => {
 test("one history request serves more than one internal SQL batch", async () => {
   const worker = await sharedHistoryWorker.get();
   const channel = await createClosedChannel(worker, `history-window-${randomUUID()}`);
@@ -146,4 +148,5 @@ test("a page of oversized payloads stops at the byte budget, not the row count",
   }
   assert.deepEqual(forward.map(message => message.messageId), posted.map(message => message.messageId),
     "forward byte-budget pagination covers every message exactly once");
+});
 });
