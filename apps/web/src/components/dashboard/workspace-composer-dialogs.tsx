@@ -109,6 +109,7 @@ import { AgentInstanceTagChips, type AgentInstanceTagSelection } from "./agent-i
 import { buildCollaboratorAttributeUpdateDeclaration } from "./agent-instance-tag-edits";
 import { Face } from "./face";
 import { LoadingImage } from "./content-skeleton";
+import { MESSAGE_IMAGE_ATTACHMENT_CLASS, MESSAGE_VIDEO_ATTACHMENT_CLASS, messageVideoAspectStyle } from "./message-media-frame";
 import { BranchBadge, UsageMeterFill } from "./status-tag";
 
 import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
@@ -1434,28 +1435,40 @@ const ComposerVisit = memo(function ComposerVisit({
     if (kept.length !== lines.length) setDraftText(kept.join("\n"));
   }
 
-  /** A file of the draft as its card draws it, in the strip or, for a picture, where the draft put it. */
+  /** Same document media frames as Channel read/edit — no separate composer chip size. */
   function renderDraftAttachment(attachment: ChannelAttachment) {
     const replacement = pendingAttachments.find((pending) => pending.replacesId === attachment.id);
     if (replacement) return renderPendingAttachment(replacement, attachment.id);
     return attachment.kind === "video" ? (
       <div
         key={attachment.id}
-        className="group relative flex h-20 w-44 shrink-0 overflow-hidden rounded-md border border-border bg-muted"
+        className={cn("group/attachment relative min-w-0", MESSAGE_VIDEO_ATTACHMENT_CLASS)}
+        style={messageVideoAspectStyle(attachment.width, attachment.height)}
       >
-        <div className="relative flex size-20 shrink-0 items-center justify-center bg-black text-white">
-          {attachment.thumbnailUrl ? (
-            <LoadingImage
-              src={attachment.thumbnailUrl}
-              alt={attachment.name}
-              className="h-full w-full object-cover"
-            />
-          ) : (
-            <Video className="size-7" />
-          )}
-          {renderOriginalOption(attachment)}
-        </div>
-        <ReadyAttachmentDetails attachment={attachment} separator="·" onRemove={() => removeDraftFile(attachment.id)} />
+        {attachment.url ? (
+          <video
+            src={attachment.url}
+            poster={attachment.thumbnailUrl}
+            controls
+            playsInline
+            preload="metadata"
+            className="absolute inset-0 block h-full w-full bg-black object-contain"
+          />
+        ) : attachment.thumbnailUrl ? (
+          <LoadingImage src={attachment.thumbnailUrl} alt={attachment.name} className="absolute inset-0 h-full w-full object-cover" />
+        ) : (
+          <div className="absolute inset-0 flex items-center justify-center bg-black text-white"><Video className="size-7" /></div>
+        )}
+        {renderOriginalOption(attachment)}
+        <button
+          type="button"
+          title="Remove attachment"
+          aria-label={`Remove ${attachment.name}`}
+          onClick={() => removeDraftFile(attachment.id)}
+          className="absolute right-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/65 text-white hover:bg-black/85"
+        >
+          <X className="size-3.5" />
+        </button>
       </div>
     ) : attachment.kind === "markdown" || attachment.kind === "file" ? (
       <div
@@ -1470,19 +1483,19 @@ const ComposerVisit = memo(function ComposerVisit({
     ) : (
       <div
         key={attachment.id}
-        className="composer-image-attachment group relative h-20 w-20 shrink-0 overflow-visible! rounded-2xl border border-border bg-transparent shadow-none before:content-none after:content-none [&_img]:block [&_img]:opacity-100 [&_img]:filter-none"
+        className={cn("composer-image-attachment group/img relative", MESSAGE_IMAGE_ATTACHMENT_CLASS)}
       >
         <button
           type="button"
           aria-label={`Open ${attachment.name}`}
-          className="block h-full w-full cursor-zoom-in rounded-md"
+          className="block h-full w-full cursor-zoom-in"
           data-lightbox-origin={attachment.id}
           onClick={() => setOpenComposerImageId(attachment.id)}
         >
           <LoadingImage
             src={attachment.url ?? attachment.dataUrl ?? ""}
             alt={attachment.name}
-            className="block h-full w-full rounded-md object-cover"
+            className="block aspect-square w-full rounded-[inherit] object-cover"
           />
         </button>
         {renderOriginalOption(attachment)}
@@ -1491,7 +1504,7 @@ const ComposerVisit = memo(function ComposerVisit({
           title="Remove attachment"
           aria-label={`Remove ${attachment.name}`}
           onClick={() => removeDraftFile(attachment.id)}
-          className="composer-image-remove absolute -right-2 -top-2 z-20 flex size-7 items-center justify-center rounded-full bg-background! text-foreground! opacity-100! shadow-[0_8px_18px_rgb(0_0_0/0.28)]! backdrop-filter-none! ring-1 ring-border hover:bg-muted"
+          className="composer-image-remove absolute right-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/65 text-white opacity-100 hover:bg-black/85"
         >
           <X className="size-3.5" />
         </button>

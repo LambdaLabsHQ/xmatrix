@@ -105,6 +105,7 @@ import {
 import type { ImageDimensions } from "./image-attachment-compression";
 
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
+import { MESSAGE_IMAGE_ATTACHMENT_CLASS, MESSAGE_VIDEO_ATTACHMENT_CLASS } from "./message-media-frame";
 import { threadReplyPreviews } from "./thread-reply-preview";
 
 import {
@@ -241,33 +242,85 @@ export function PendingAttachmentCard({
       : attachment.status === "compressing"
         ? `Compressing ${progress}%`
         : "Preparing";
-  return (
-    <div className="group relative flex h-20 w-44 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
-      <div className="relative size-20 shrink-0">
+  if (attachment.kind === "image" || attachment.kind === "video") {
+    const isVideo = attachment.kind === "video";
+    return (
+      <div
+        className={cn(
+          "group/img relative",
+          isVideo ? MESSAGE_VIDEO_ATTACHMENT_CLASS : MESSAGE_IMAGE_ATTACHMENT_CLASS,
+        )}
+        data-testid="live-block-upload-placeholder"
+      >
         {attachment.previewUrl && onOpen ? (
           <button
             type="button"
             aria-label={`Open ${attachment.name}`}
-            className="block size-20 shrink-0 cursor-zoom-in bg-background"
+            className={cn("block cursor-zoom-in", isVideo ? "absolute inset-0" : "h-full w-full")}
             data-lightbox-origin={attachment.id}
             onClick={onOpen}
           >
-            <LoadingImage
-              src={attachment.previewUrl}
-              alt={attachment.name}
-              className="block h-full w-full object-cover"
-            />
+            {isVideo ? (
+              <video
+                src={attachment.previewUrl}
+                muted
+                playsInline
+                preload="metadata"
+                className="absolute inset-0 block h-full w-full bg-black object-contain opacity-85"
+              />
+            ) : (
+              <LoadingImage
+                src={attachment.previewUrl}
+                alt={attachment.name}
+                className="block aspect-square w-full rounded-[inherit] object-cover opacity-80"
+              />
+            )}
           </button>
-        ) : attachment.kind === "image" ? (
-          <MediaSkeleton label="Loading image" className="app-media-skeleton-thumb size-20 min-h-0 flex-[0_0_5rem]" />
+        ) : isVideo ? (
+          <div className="absolute inset-0 flex items-center justify-center bg-black text-white"><Icon className="size-6" /></div>
         ) : (
-          <div className={cn("flex size-20 shrink-0 items-center justify-center", attachment.kind === "video" ? "bg-black text-white" : "bg-background text-muted-foreground")}>
-            <Icon className="size-6" />
+          <MediaSkeleton label="Loading image" className="app-media-skeleton-image aspect-square min-h-0" />
+        )}
+        <AttachmentOriginalOption name={attachment.name} checked={attachment.original ?? false} onChange={onOriginalChange} />
+        {!failed && (
+          <div
+            role="progressbar"
+            aria-label={`${statusLabel} ${attachment.name}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress}
+            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 px-2 text-white"
+          >
+            <span className="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-medium tabular-nums">{statusLabel}</span>
+            <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
+              <div className="h-full bg-white transition-[width]" style={{ width: `${Math.max(4, progress)}%` }} />
+            </div>
           </div>
         )}
-        {(attachment.kind === "image" || attachment.kind === "video") && (
-          <AttachmentOriginalOption name={attachment.name} checked={attachment.original ?? false} onChange={onOriginalChange} />
+        {failed && (
+          <div className="absolute inset-x-0 bottom-0 z-10 bg-destructive/90 px-2 py-1 text-[11px] text-white" title={attachment.error}>
+            {attachment.error || "Upload failed"}
+          </div>
         )}
+        <button
+          type="button"
+          title={failed ? "Remove failed upload" : "Cancel upload"}
+          aria-label={failed ? `Remove ${attachment.name}` : `Cancel ${attachment.name}`}
+          onClick={onRemove}
+          className="absolute right-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/65 text-white hover:bg-black/85"
+        >
+          <X className="size-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="group relative flex h-20 w-44 shrink-0 overflow-hidden rounded-md border border-border bg-muted">
+      <div className="relative size-20 shrink-0">
+        <div className="flex size-20 shrink-0 items-center justify-center bg-background text-muted-foreground">
+          <Icon className="size-6" />
+        </div>
       </div>
       <div className="flex min-w-0 flex-1 flex-col justify-center gap-1 px-2 py-2">
         <div className="truncate text-xs font-bold text-foreground" title={attachment.name}>
