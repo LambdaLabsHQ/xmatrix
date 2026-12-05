@@ -13,8 +13,10 @@ import { CommentBubbleIcon } from "./reduction-request-selection";
 
 const INLINE_PAPER_CARD_CLASS =
   "my-2 rounded-xl bg-card text-foreground shadow-[0_1px_3px_oklch(0.25_0.01_60/0.12),0_1px_2px_oklch(0.25_0.01_60/0.06)] ring-1 ring-border/70";
+const INLINE_COMPOSER_WIDTH_CLASS = "w-full max-w-[min(100%,32rem)]";
+const INLINE_THREAD_WIDTH_CLASS = "w-full max-w-[min(100%,40rem)] sm:w-fit sm:min-w-[min(100%,18rem)]";
 const RESOLVE_BUTTON_CLASS =
-  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
+  "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
 
 function ResolveCommentButton({
   disabled,
@@ -29,11 +31,12 @@ function ResolveCommentButton({
       data-action="mark-reduction-resolved"
       disabled={disabled}
       onClick={onClick}
-      title="解决"
-      aria-label="解决评论"
+      title="解决并收起此评论"
+      aria-label="解决并收起此评论"
       className={RESOLVE_BUTTON_CLASS}
     >
-      <Check aria-hidden="true" className="size-3.5" />
+      <Check aria-hidden="true" className="size-3" />
+      <span>解决</span>
     </button>
   );
 }
@@ -89,7 +92,7 @@ export function InlineCommentComposerCard({
       data-reduction-request-card="composer"
       data-testid="reduction-request-composer"
       onClick={(event) => event.stopPropagation()}
-      className={`p-3 ${INLINE_PAPER_CARD_CLASS}`}
+      className={`p-3 ${INLINE_COMPOSER_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
       <div className="flex items-start gap-2">
         <span className="mt-1 text-foreground/70">
@@ -214,13 +217,13 @@ export function InlineCommentThreadCard({
       data-comment-card-id={commentId}
       data-testid="inline-comment-thread"
       onClick={(event) => event.stopPropagation()}
-      className={`overflow-hidden ${INLINE_PAPER_CARD_CLASS}`}
+      className={`overflow-hidden ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
       <div className="flex items-start gap-2.5 px-3.5 py-2.5">
         <span className="mt-1 shrink-0 text-foreground/75">
           <CommentBubbleIcon className="size-3.5" />
         </span>
-        <div className="min-w-0 flex-1 space-y-2.5">
+        <div className="min-w-0 flex-1 space-y-2.5 break-words [overflow-wrap:anywhere]">
           {entries.map((entry) => (
             <div key={entry.id} className="min-w-0">
               <div className="flex items-baseline gap-1.5">
@@ -316,7 +319,7 @@ export function ReductionRequestCard({
   return (
     <div
       data-reduction-request-card="open"
-      className={`px-3.5 py-2.5 ${INLINE_PAPER_CARD_CLASS}`}
+      className={`px-3.5 py-2.5 ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
