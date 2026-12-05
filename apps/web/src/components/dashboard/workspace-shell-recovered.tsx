@@ -1896,6 +1896,23 @@ export function humanChannelMembersByPresence(channel: ChannelSnapshot): string[
   });
 }
 
+export function visibleHumanChannelMembers(
+  channel: ChannelSnapshot,
+  space: SerializedSpace | null
+): string[] {
+  if (channel.visibleHumanMemberIds) {
+    return Array.from(new Set(channel.visibleHumanMemberIds)).sort((left, right) =>
+      left.localeCompare(right)
+    );
+  }
+  if (channel.mode === "open" && space?.id === channel.spaceId) {
+    return space.members
+      .map((member) => `user:${member.userId}`)
+      .sort((left, right) => left.localeCompare(right));
+  }
+  return humanChannelMembersByPresence(channel);
+}
+
 export function channelFocusedHumanMembers(channel: ChannelSnapshot): string[] {
   return humanChannelMembersByPresence(channel)
     .filter((member) => {
