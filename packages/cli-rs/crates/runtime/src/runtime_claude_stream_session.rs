@@ -1364,8 +1364,8 @@ impl ClaudeStreamSession {
                         return ClaudeStreamOutcome {
                             answer: "The Claude process was terminated by an external signal, so \
                                      this turn did not finish. The session was not restarted \
-                                     automatically; send another message to restart it, or use \
-                                     `:reborn` to resume the conversation."
+                                     automatically; send another message to restart it, or \
+                                     restart it from the Collaborators panel to resume the conversation."
                                 .to_string(),
                             usage: last_usage,
                             status: ClaudeTurnStatus::TransportFailed,

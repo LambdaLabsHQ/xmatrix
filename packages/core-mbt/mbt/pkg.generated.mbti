@@ -60,19 +60,25 @@ pub fn channel_edit_tail_height_delta(Bool, Bool, Bool, Bool, Bool, Int32) -> In
 
 pub fn channel_edit_tail_slot_open(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
 
+pub fn collaborator_agent_control_channel(Int32, Bool) -> Int32
+
 pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
 
 pub fn collaborator_birthplace_sync_plan(Int32, Int32, Bool, Bool) -> BirthplaceSyncPlan
 
-pub fn collaborator_chat_control_policy(Int32, Bool) -> Int32
+pub fn collaborator_chat_control_policy(Int32) -> Int32
 
 pub fn collaborator_fence_step(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool) -> FenceScanStep
 
 pub fn collaborator_inline_should_reconcile(Bool, Bool, Bool, Bool) -> Bool
 
+pub fn collaborator_message_admission_policy(Int32, Bool) -> MessageAdmissionDecision
+
 pub fn collaborator_slot_transition(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn collaborator_ui_control_channel(Int32, Int32, Bool) -> Int32
+
+pub fn collaborator_usage_limit_handoff_channel(Bool, Bool) -> Int32
 
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
@@ -564,6 +570,12 @@ pub struct MarkdownBracketSpan {
   label_start : Int32
   label_end : Int32
   span_end : Int32
+}
+
+pub(all) struct MessageAdmissionDecision {
+  allow_commit : Bool
+  reject_retired_control : Bool
+  allow_imperative_exec : Bool
 }
 
 pub struct NormalizedSelectionSpan {

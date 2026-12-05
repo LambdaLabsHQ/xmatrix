@@ -87,7 +87,7 @@ Reuse a supplied channel or workspace.
 
 For execution, choose an exact existing Instance or an explicit new launch:
 `@auto repo:<owner/repo>` is persistent; use `pwd:"<working-dir>"` instead of `repo:` for a registered directory. The committed Channel message is the complete input;
-Any Agent can control Instance lifecycles in a Channel it can act in, its own and other Agents' alike: `@<agent-name>:<instance-number>:stop [reason]` stops one Instance, `:reborn` restarts it with its continuity, and `/stop all [reason]` stops every live Instance there. A finished turn leaves an Instance available for follow-up messages; an idle Instance sleeps and wakes on its next message.
+Instance lifecycles are controlled declaratively: edit the Agent's declaration in place (e.g. `@agent model:opus effort:high`), reconcile desired collaborators (`⟦doc collaborators⟧`), or use the Collaborators panel to reconfigure, hand off, restart, or stop an Instance. Imperative chat commands (`:stop`, `/stop all`, `:reborn`, `:handoff:`, `:interrupt`, `/model`, `/effort`, `/goal`) are retired and rejected. A finished turn leaves an Instance available for follow-up messages; an idle Instance sleeps and wakes on its next message.
 The retired `:new` and `:once` launch suffixes are rejected. Send the local path
 directly, never an opaque workspace ID; quote absolute paths containing spaces.
 Read the instances reference for isolation, intentional parallelism, and handoff.

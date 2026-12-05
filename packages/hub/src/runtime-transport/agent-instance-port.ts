@@ -825,7 +825,7 @@ export class AgentInstanceRuntimeTransport {
           status: "unsupported",
           instanceId,
           mentionTarget,
-          message: `@${mentionTarget} 当前 CLI 版本不支持中断本轮（可升级 CLI 或使用 /stop）。`,
+          message: `@${mentionTarget} 当前 CLI 版本不支持中断本轮（可升级 CLI 或在 Collaborators 面板停止该实例）。`,
         };
       }
       if (!this.backend.awaitControlResult) {
@@ -869,7 +869,7 @@ export class AgentInstanceRuntimeTransport {
           status: "error",
           instanceId,
           mentionTarget,
-          message: `@${mentionTarget} 仍在运行（15 秒内未完成中断结算，实例保持运行中，未转为 /stop）。`,
+          message: `@${mentionTarget} 仍在运行（15 秒内未完成中断结算，实例保持运行中，未自动停止）。`,
         };
       }
       const outcome = result.interruptOutcome ?? "error";
