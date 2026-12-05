@@ -1136,14 +1136,32 @@ pub fn has_trailing_incomplete_trigger(codes : FixedArray[Int]) -> Bool where {
 }
 
 ///|
-/// Single-pass O(k) backward index of trailing JS whitespace (replaces unanchored `/\s*$/u`).
-#export_name("trim_js_ws_end_index")
-pub fn trim_js_ws_end_index(codes : FixedArray[Int]) -> Int where {
+fn matches_trailing_class(c : Int, mode : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  if mode == 1 {
+    c == 0x0020 || c == 0x0009
+  } else if mode == 2 {
+    c == 0x000A
+  } else {
+    is_js_ws_code(c)
+  }
+}
+
+///|
+/// Single-pass O(k) backward index stripping a trailing character class:
+/// mode 0 = JS `\s`, mode 1 = ASCII `[ \t]`, mode 2 = LF `\n`.
+/// Replaces unanchored `/\s+$/u`, `/\s*$/u`, `/[ \t]+$/u`, and `/\n+$/u`.
+#export_name("trim_trailing_class_end_index")
+pub fn trim_trailing_class_end_index(
+  codes : FixedArray[Int],
+  mode : Int,
+) -> Int where {
   proof_ensure: res => res >= 0 && res <= codes.length(),
 } {
   let len = codes.length()
   for offset = 0; offset < len; offset = offset + 1 {
-    if !is_js_ws_code(codes[len - 1 - offset]) {
+    if !matches_trailing_class(codes[len - 1 - offset], mode) {
       break len - offset
     }
   } nobreak {
@@ -1152,4 +1170,13 @@ pub fn trim_js_ws_end_index(codes : FixedArray[Int]) -> Int where {
     proof_invariant: offset >= 0 && offset <= len,
     proof_yield: r => r >= 0 && r <= len,
   }
+}
+
+///|
+/// Single-pass O(k) backward index of trailing JS whitespace (replaces unanchored `/\s*$/u`).
+#export_name("trim_js_ws_end_index")
+pub fn trim_js_ws_end_index(codes : FixedArray[Int]) -> Int where {
+  proof_ensure: res => res >= 0 && res <= codes.length(),
+} {
+  trim_trailing_class_end_index(codes, 0)
 }

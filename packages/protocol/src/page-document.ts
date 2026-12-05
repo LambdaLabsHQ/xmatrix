@@ -1,3 +1,4 @@
+import { trimAsciiSpacesEnd, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { parseMarkdown } from "./markdown.js";
 import { gfmToMarkdown } from "mdast-util-gfm";
 import { toMarkdown } from "mdast-util-to-markdown";
@@ -359,7 +360,7 @@ function trimmed(children: MdNode[]): MdNode[] {
   const first = children[0];
   const last = children.at(-1);
   if (first?.type === "text") first.value = first.value!.replace(/^[ \t]+/u, "");
-  if (last?.type === "text") last.value = last.value!.replace(/[ \t]+$/u, "");
+  if (last?.type === "text") last.value = trimAsciiSpacesEnd(last.value!);
   return children.filter((child) => child.type !== "text" || child.value);
 }
 
@@ -601,8 +602,9 @@ export function pageDocToMarkdown(doc: DocNode): string {
     bullet: "-", emphasis: "*", strong: "*", fence: "`", rule: "-", listItemIndent: "one",
     incrementListMarker: true, setext: false,
     extensions: [gfmToMarkdown({ tablePipeAlign: false })],
-  }).replace(/\n+$/u, "");
-  return text.trim() ? `${tidy(text, doc)}\n` : "";
+  });
+  const trimmedText = trimTrailingNewlines(text);
+  return trimmedText.trim() ? `${tidy(trimmedText, doc)}\n` : "";
 }
 
 /** A page's markdown in canonical form, as the editor saves it. */

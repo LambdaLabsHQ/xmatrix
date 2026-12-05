@@ -1741,8 +1741,28 @@ export const hasNornRunLine = (text: string): boolean =>
 export const hasTrailingIncompleteTrigger = (text: string): boolean =>
   Boolean(text && mbt.has_trailing_incomplete_trigger(toUtf16Codes(text)));
 
-export const trimJsWhitespaceEndIndex = (text: string): number =>
-  text ? mbt.trim_js_ws_end_index(toUtf16Codes(text)) : 0;
+export const trimJsWhitespaceEndIndex = (text: string): number => {
+  if (!text) return 0;
+  const last = text.charCodeAt(text.length - 1);
+  return last > 0x20 && last < 0x7f ? text.length : mbt.trim_js_ws_end_index(toUtf16Codes(text));
+};
+
+export const trimJsWhitespaceEnd = (text: string): string => text.slice(0, trimJsWhitespaceEndIndex(text));
+
+export const trimAsciiSpacesEndIndex = (text: string): number => {
+  if (!text) return 0;
+  const last = text.charCodeAt(text.length - 1);
+  return last !== 0x20 && last !== 0x09 ? text.length : mbt.trim_trailing_class_end_index(toUtf16Codes(text), 1);
+};
+
+export const trimAsciiSpacesEnd = (text: string): string => text.slice(0, trimAsciiSpacesEndIndex(text));
+
+export const trailingAsciiSpaces = (text: string): string => text.slice(trimAsciiSpacesEndIndex(text));
+
+export const trimTrailingNewlines = (text: string): string =>
+  !text || text.charCodeAt(text.length - 1) !== 0x0a
+    ? text
+    : text.slice(0, mbt.trim_trailing_class_end_index(toUtf16Codes(text), 2));
 
 // --- Quota retry state machine, startup failure policy & Norn request policy ---
 

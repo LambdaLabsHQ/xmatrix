@@ -7,6 +7,7 @@
  * attachment it does not name stays under its words, as every attachment did before.
  */
 
+import { trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { parseMarkdown } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 
@@ -111,6 +112,6 @@ export function sentPictures<T extends { start: number; end: number }>(draft: { 
     return offset + (span?.delta ?? 0);
   };
   // The line left to write on after the last pictures is not part of the message.
-  return { body: out.join("\n").replace(/\n+$/u, ""), selections: draft.selections.map((selection) =>
+  return { body: trimTrailingNewlines(out.join("\n")), selections: draft.selections.map((selection) =>
     ({ ...selection, start: shift(selection.start), end: shift(selection.end) })) };
 }
