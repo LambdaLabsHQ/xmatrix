@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: document-embedded Reduction Requests (inline annotations from text selection)
+
+Selecting text inside any read-mode Channel prose block reveals a floating `批注` pill that opens a visually distinct warm-amber inline annotation composer directly below the paragraph (anchored via `under:` for top-level blocks and `after:` for child blocks). Persisted ` ```comment ` blocks render as embedded warm-tinted Reduction Request cards (`reduction-request-card.tsx`) with clickable quote anchors, target-passage highlight (`kind: "anchor"`), changed-quote detection (`原文已变`), in-place discussion continuation, and two resolution exits: `归约为正文` (converts the card in place into settled plain prose after save succeeds, preserving prior discussion in block history) and `已写回原段` (marks resolved and collapses to a quiet provenance bar). Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: remove Channel block `Edited by · View diff · Undo` chrome
 
 Removes the `Edited by <who> · View diff · Undo` inline diff and one-click undo bar (`AgentBlockEditDiff`) and its frontend undo plumbing (`onUndoBlock`, `undoBlockMessage`, `undoChannelMessage`) from Channel blocks, relocating `resolveCoEditBaselineBody` into `collaborative-selection.ts` so cross-author inline co-edit traces (#2730) remain intact. Web only. Recovery is a CI-validated beta reverting this change.

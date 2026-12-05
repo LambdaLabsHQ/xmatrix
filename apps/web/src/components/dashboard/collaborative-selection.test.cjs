@@ -6,6 +6,9 @@ const {
   COEDIT_TRACE_ALPHA,
   COEDIT_TRACE_UNDERLINE_ALPHA,
   COLLABORATIVE_SELECTION_ALPHA,
+  REDUCTION_ANCHOR_ALPHA,
+  REDUCTION_ANCHOR_COLOR,
+  REDUCTION_ANCHOR_UNDERLINE_ALPHA,
   READING_SELECTION_ALPHA,
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
@@ -407,6 +410,28 @@ test("applyCollaborativeSelectionsToHast renders kind='coedit' with subtle tint,
   ]);
   assert.match(String(highlighted[0].properties.style), /rgba\(37, 99, 235, 0\.12\)/);
   assert.match(String(highlighted[0].properties.style), /border-bottom: 1\.5px solid rgba\(37, 99, 235, 0\.65\)/);
+});
+
+test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm amber reduction highlight", () => {
+  assert.equal(REDUCTION_ANCHOR_ALPHA, 0.18);
+  assert.equal(REDUCTION_ANCHOR_UNDERLINE_ALPHA, 0.55);
+  const raw = "必须长得和正文不一样，用户心智上还是要像是批注。";
+  const tree = paragraphTree(raw);
+  const applied = applyCollaborativeSelectionsToHast(
+    tree,
+    [{ start: 0, end: 10, color: REDUCTION_ANCHOR_COLOR, label: "Daniel", kind: "anchor" }],
+    { rawSource: raw, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(applied, true);
+  const spans = findSelectionSpans(tree);
+  assert.equal(spans.length, 1);
+  assert.equal(textOf(spans[0]), "必须长得和正文不一样");
+  assert.equal(spans[0].properties.dataReductionAnchor, "true");
+  assert.equal(spans[0].properties.title, "Open annotation by Daniel");
+  assert.deepEqual(spans[0].properties.className, [
+    "app-collaborative-selection",
+    "app-reduction-anchor",
+  ]);
 });
 
 test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
