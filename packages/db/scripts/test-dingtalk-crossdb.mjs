@@ -1,5 +1,5 @@
 import {chmodSync,existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
-import {homedir,tmpdir} from 'node:os';
+import {availableParallelism,homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFile,execFileSync} from 'node:child_process';
@@ -17,9 +17,10 @@ async function runAsync(cmd,args,env={}) {
 const rawSeededDir=process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR||'';
 const seededDir=rawSeededDir.startsWith('~/')?join(homedir(),rawSeededDir.slice(2)):rawSeededDir;
 const hasSeededCluster=Boolean(seededDir)&&existsSync(join(seededDir,'PG_VERSION'));
-// With a pre-migrated template cluster, cloning 3 isolated physical two-cluster
-// pairs takes ~1s and cuts the 35+1 cross-DB test wall time from ~36s to ~13s.
-const pairCount=hasSeededCluster?3:1;
+// On 4-vCPU hosted runners, hub-packages already runs parallel DB lanes beside
+// this runner, so keep 1 physical pair to avoid CPU thrashing; use 3 parallel
+// pairs on larger persistent runners (>=8 vCPUs) when a seed cluster is present.
+const pairCount=hasSeededCluster&&availableParallelism()>=8?3:1;
 
 async function bootClusterPair(pairIndex) {
   const basePort=25541+pairIndex*2;

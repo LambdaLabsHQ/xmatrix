@@ -223,9 +223,10 @@ try {
       // `isolation: "none"` worker processes, each with its own template
       // snapshot so `CREATE DATABASE ... TEMPLATE` runs concurrently across
       // lanes with zero global advisory-lock serialization.
+      const cpuCount = os.availableParallelism?.() || 4;
       const dbConcurrency = Math.min(
         dbSuite.parallel.length,
-        Math.min(10, Math.max(8, os.availableParallelism?.() || 4)),
+        cpuCount <= 4 ? 5 : Math.min(10, cpuCount),
       );
       // Pack parallel PostgreSQL files onto lanes longest-first using measured
       // CI durations so no single lane accumulates the heaviest migration tests.
@@ -267,12 +268,18 @@ try {
         fileUrl.searchParams.set("port", port);
         return fileUrl.toString();
       };
-      const serialPromises = dbSuite.serial.map((serialFile, index) => {
+      // Pack serial DB files into 2 isolated database lanes (heavy first file
+      // alone, remaining fast files sequentially) to avoid spawning 5 extra
+      // concurrent Node workers + 5 synchronous `createdb` calls on 4-vCPU VMs.
+      const serialGroups = dbSuite.serial.length > 1
+        ? [[dbSuite.serial[0]], dbSuite.serial.slice(1)]
+        : dbSuite.serial.map((file) => [file]);
+      const serialPromises = serialGroups.map((group, index) => {
         const dbUrl = cloneDatabaseUrl(`routing_repro_serial_${index}`);
-        return spawnBuffered("node", ["--test", serialFile], {
+        return spawnBuffered("node", ["--test", "--test-concurrency=1", ...group], {
           ...packagePostgresEnv,
           XMATRIX_TEST_POSTGRES_URL: dbUrl,
-        }).then((result) => ({ label: serialFile, result }));
+        }).then((result) => ({ label: group.join(", "), result }));
       });
       // `@xmatrix/billing-official` was already built by `turbo run build`
       // above, so run its PostgreSQL suite directly instead of re-invoking tsc.
