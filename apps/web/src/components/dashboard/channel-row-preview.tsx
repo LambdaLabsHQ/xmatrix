@@ -20,13 +20,13 @@ export function channelLiveAttentionSummary(channel: ChannelSnapshot | LiveChann
     .map((inst) => (inst.channelInstanceId ? `${inst.agentName}:${inst.channelInstanceId}` : inst.agentName))
     .filter(Boolean);
   if (pendingAttention > 0 && workingNames.length > 0) {
-    return `待处理 ${pendingAttention} 项 · ${workingNames.slice(0, 2).join(", ")} 求值中`;
+    return `待处理 ${pendingAttention} 项 · ${workingNames.slice(0, 2).join(", ")} 正在处理`;
   }
   if (pendingAttention > 0) {
     return `待处理 ${pendingAttention} 项`;
   }
   if (workingNames.length > 0) {
-    return `${workingNames.slice(0, 2).join(", ")} 正在求值…`;
+    return `${workingNames.slice(0, 2).join(", ")} 正在工作…`;
   }
   return undefined;
 }

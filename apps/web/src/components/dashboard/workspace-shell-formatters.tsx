@@ -7,6 +7,7 @@ import { codeLanguageLabel, useHighlightedCode } from "./code-highlight";
 import { useMessageProgramFlow } from "./message-program-flow";
 import { MediaLink } from "./media-player";
 import { MessageMarkdownImage } from "./message-markdown-image";
+import { commentBodyForPreview } from "./reduction-request";
 import { formatInstant, formatZonedDateTime } from "./time-display";
 
 import { messageRichMetadata } from "./workspace-shell-message-model";
@@ -988,9 +989,10 @@ export function optimisticDesktopUpdateInstallStatus(status: DesktopUpdateStatus
 export function channelLastMessagePreviewFromEntry(
   entry: ChannelMessage
 ): ChannelSnapshot["lastMessage"] {
+  const content = commentBodyForPreview(entry.body || "");
   const body = entry.recalledAt
     ? "Message recalled"
-    : (withoutDiscussionHeads(entry.body || "") || entry.body || "").trim().replace(/\s+/g, " ");
+    : (withoutDiscussionHeads(content) || content).trim().replace(/\s+/g, " ");
   const bodyPreview = body
     ? body.length > 240
       ? `${body.slice(0, 237)}...`

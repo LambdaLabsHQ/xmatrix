@@ -85,6 +85,13 @@ test("previews show current reference titles and never fall back to Page locator
   assert.equal(preview(`[page:${pageId}](https://example.test)`), "xMatrix: Page");
 });
 
+test("comment previews show the user's text even though catalog excerpts contain metadata", () => {
+  const preview = (bodyPreview) => renderPreview({ lastMessage: { from: { label: "Daniel" }, bodyPreview } });
+  assert.equal(preview("```comment target: m1 quote: pasted range: 1:7 ``` Check the **attachment**."),
+    "Daniel: Check the <strong>attachment</strong>.");
+  assert.equal(preview("```comment target: m1 quote: A very long excerpt..."), "Daniel: 批注");
+});
+
 test("the preview line keeps the author in front of the body", () => {
   assert.deepEqual(channelPreviewModel({
     lastMessage: { from: { label: "claude:3" }, bodyPreview: "新进展： - **新发现 (A 线)**: 用..." },

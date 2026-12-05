@@ -92,6 +92,15 @@ export function parseReductionRequestBlock(body: string | undefined): ParsedRedu
   };
 }
 
+/** Projects full messages and catalog excerpts to the visible comment text. */
+export function commentBodyForPreview(body: string): string {
+  const parsed = parseReductionRequestBlock(body);
+  if (parsed) return parsed.content || "批注";
+  if (!/^```comment\s+target:\s/u.test(body)) return body;
+  const closingFence = body.indexOf("```", 3);
+  return closingFence < 0 ? "批注" : body.slice(closingFence + 3).trim() || "批注";
+}
+
 /**
  * Formats a Reduction Request block body with canonical ` ```comment ` header.
  */
