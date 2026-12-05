@@ -151,8 +151,6 @@ export type OutgoingMessage = {
   body: string;
   invocationSelections?: ComposerSendSnapshot["invocationSelections"];
   launch?: boolean;
-  /** In-flight Jev launch decision handed over from the composer (sent-launch-decision.ts). */
-  pendingLaunch?: ComposerSendSnapshot["pendingLaunch"];
   attachments: ChannelAttachment[];
   /** Files sent still uploading; the message is appended once they land (sent-upload.ts). */
   uploads?: SentUpload[];

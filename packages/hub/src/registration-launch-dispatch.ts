@@ -4,9 +4,9 @@ import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
 import { registrationLaunchContextReader, registrationLaunchPreviewContextReader } from "./registration-launch-context";
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
-import { asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, utf8ByteLength } from "@xmatrix/protocol";
+import { asOpaqueErrorCode, REGISTRATION_PREPARATION_REJECTION_CODES, addressesInstance, digestCanonicalCloneCborV1, existingInstanceMentionScanner, filterOperationalMentions, formatAutoLaunchMention, isAutoSummonCandidateBody, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
-import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse } from "@xmatrix/protocol";
+import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection } from "@xmatrix/protocol";
 import {
   PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
   PostgresQuotaRetryRepository,
@@ -271,19 +271,6 @@ export async function claimFirstMessageLaunch(input: { database: AuthorityDataba
     by: "author", actorUserId: input.actorUserId, body: input.body, ...(input.harness ? { harness: input.harness } : {}) });
 }
 
-/** Author already declined auto-start in the composer (`launch: false`): record
- * the "none" decision immediately so no post-send 3-second countdown opens. */
-export async function declineFirstMessageLaunch(env: Env, input: {
-  actorUserId: string; channelId: string; messageId: string; body: string;
-}): Promise<void> {
-  await claimFirstMessageLaunch({
-    ...runtimePlacement(env),
-    commandId: `first-message-decline:${input.messageId}`.slice(0, 200),
-    ...input,
-  });
-  await publishChannelInvocationsChanged(env, input.channelId);
-}
-
 /** Positive delivery evidence and explicit author choices use the Channel's
  * placement, beside the first-message decision they share. */
 export async function messageAskAction(input: { env: Env; channelId: string; messageId: string;
@@ -299,90 +286,90 @@ export async function messageAskAction(input: { env: Env; channelId: string; mes
 }
 
 /** What decided a first message: `harness` absent is "start nothing". */
-export interface FirstMessageDecision { claimed: boolean; harness?: string }
+export interface FirstMessageDecision { claimed: boolean; harness?: string; declaration?: string }
 
-/**
- * Jev's decision on a new conversation's first message that summons nobody.
- * A Human's message gives its author a window: Jev's reading waits it out and
- * then races the author for the one decision. Nothing is launched here; a
- * decided harness is summoned by an ordinary `@<harness>` message.
- */
-export async function executeFirstMessageDecision(input: {
-  env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase; evaluatorFor: LaunchEvaluator;
-  commandId: string; actorUserId: string; channelId: string; messageId: string; body: string;
-  /** The author is a Human, who may choose first. */
-  window: boolean;
-  /** The decision's row exists: hand its unfinished summon to the Channel's coordinator. */
-  opened?: () => Promise<void>;
-}): Promise<FirstMessageDecision> {
-  const { placement, repository } = await channelLaunchRepository(input);
-  const choose = registrationLaunchChooser(input.evaluatorFor(placement.spaceId));
-  const read = (onHarness?: (harness: string) => Promise<void>) => repository.readHarnessToStart({
-    actorUserId: input.actorUserId, body: input.body, ...(onHarness ? { onHarness } : {}) }, choose);
-  // Both authors persist the same decision before the system summon can be
-  // authorized. The database gives Agent publications an immediate deadline.
-  const choices = new PostgresFirstMessageLaunchChoiceRepository(input.database, {
-    spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch });
-  // Each step of the decision is what the first message's chooser shows next.
-  const pushed = <T>(step: Promise<T>) => step.then(async (value) => {
-    if (input.env) await publishChannelInvocationsChanged(input.env as Env, input.channelId);
-    return value;
-  });
-  return decideFirstMessageLaunch({ ...input, read, choices: {
-    open: (request) => pushed(choices.open(request)), recommend: (request) => pushed(choices.recommend(request)),
-    claim: (request) => pushed(choices.claim(request)), fail: (request) => pushed(choices.fail(request)),
-  } });
+/** Formats Jev's chosen registration and parameters into canonical declarative summon syntax. */
+export function formatAutoSummonDeclaration(selection: SpaceLaunchPreviewSelection): string {
+  const tags: AutoLaunchTags = { harness: selection.harness };
+  const machine = selection.machineName || selection.machineId;
+  if (machine) tags.machine = machine;
+  if (selection.model) tags.model = selection.model;
+  if (selection.effort) tags.effort = selection.effort;
+  if (selection.repo) tags.repo = selection.repo;
+  else if (selection.pwd) tags.pwd = selection.pwd;
+  if (selection.parameters && Object.keys(selection.parameters).length > 0) {
+    tags.parameters = JSON.stringify(selection.parameters);
+  }
+  return formatAutoLaunchMention(tags, true);
 }
 
-type FirstMessageChoices = Pick<PostgresFirstMessageLaunchChoiceRepository, "open" | "recommend" | "claim" | "fail">;
-
 /**
- * Jev's reading is written once, as soon as Jev knows the harness: the
- * author's window starts there. Once it closes unchosen, Jev claims the
- * decision; if the author chose first, Jev's reading decides nothing.
+ * Unified declarative auto-summon for live-document Channels:
+ * - Guards against half-finished drafts (`isAutoSummonCandidateBody`).
+ * - Skips Channels that already have an Agent instance or a prior auto-summon.
+ * - Evaluates Jev immediately with zero countdown window; ordinary conversation
+ *   leaves no tombstone so subsequent edits or follow-up blocks can re-evaluate.
+ * - Atomically claims the Channel's single auto-summon and returns the full
+ *   declarative summon expression (`@<harness> machine:… model:… effort:… repo:…`)
+ *   to insert right below the user's block.
  */
-export async function decideFirstMessageLaunch(input: {
-  commandId: string; actorUserId: string; channelId: string; messageId: string; choices: FirstMessageChoices;
-  read: (onHarness: (harness: string) => Promise<void>) => Promise<string>;
-  opened?: () => Promise<void>;
-}, wait: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now,
-): Promise<FirstMessageDecision> {
-  const request = (step: string) => `${input.commandId}:${step}`.slice(0, 200);
-  const where = { channelId: input.channelId, messageId: input.messageId };
-  const window = await input.choices.open({ requestId: request("open"), ...where, authorUserId: input.actorUserId });
-  await input.opened?.();
-  if (window.chosenBy === "author") return { claimed: false };
-  let reading: Promise<{ deadlineAt: string }> | undefined;
-  const recommend = (harness?: string) => reading ??= input.choices.recommend({ requestId: request("recommend"), ...where,
-    ...(harness ? { harness } : {}) });
+export async function executeChannelAutoSummon(input: {
+  env?: AppConnectorEnv;
+  database: AuthorityDatabase;
+  directory: AuthorityDatabase;
+  evaluatorFor: LaunchEvaluator;
+  commandId: string;
+  actorUserId: string;
+  channelId: string;
+  messageId: string;
+  body: string;
+  claimed?: () => Promise<void>;
+}): Promise<FirstMessageDecision> {
+  if (!isAutoSummonCandidateBody(input.body)) return { claimed: false };
+  const { placement, repository } = await channelLaunchRepository(input);
+  const choices = new PostgresFirstMessageLaunchChoiceRepository(input.database, {
+    spaceId: placement.spaceId,
+    shardId: placement.shardId,
+    placementEpoch: placement.placementEpoch,
+  });
+  const eligible = await choices.isChannelEligibleForAutoSummon({
+    requestId: `${input.commandId}:eligible`.slice(0, 200),
+    channelId: input.channelId,
+  });
+  if (!eligible) return { claimed: false };
+  const reader = registrationLaunchPreviewContextReader({
+    database: input.database,
+    spaceId: placement.spaceId,
+    channelId: input.channelId,
+    actorUserId: input.actorUserId,
+  });
+  const choose = registrationLaunchChooser(input.evaluatorFor(placement.spaceId), () => reader());
+  let selection: SpaceLaunchPreviewSelection;
   try {
-    let harness: string | undefined;
-    try { harness = await input.read(picked => recommend(picked).then(() => undefined)); }
-    // Jev read the message as conversation: once the window closes unchosen, nothing starts.
-    catch (error) { if (!(error instanceof RegistrationAccessError) || error.code !== START_INTENT_DECLINED) throw error; }
-    // The author seeing the reading moves the deadline on, so re-read it on every try.
-    let { deadlineAt } = await recommend(harness);
-    for (let attempt = 0; ; attempt++) {
-      const remaining = Date.parse(deadlineAt) - now();
-      if (remaining > 0) await wait(remaining);
-      try {
-        const { claimed } = await input.choices.claim({ requestId: request(`claim:${attempt}`), ...where, by: "jev",
-          actorUserId: input.actorUserId, ...(harness ? { harness } : {}) });
-        return { claimed, ...(claimed && harness ? { harness } : {}) };
-      } catch (error) {
-        if (!(error instanceof RegistrationAccessError) || error.code !== "launch_choice_window_open" || attempt >= 20) throw error;
-        const current = await input.choices.open({ requestId: request(`reopen:${attempt}`), ...where, authorUserId: input.actorUserId });
-        if (current.chosenBy === "author") return { claimed: false };
-        // The database clock may also run a little behind this one.
-        deadlineAt = Date.parse(current.deadlineAt) > now() ? current.deadlineAt : new Date(now() + 250).toISOString();
-      }
-    }
+    selection = await repository.previewLaunch(
+      { actorUserId: input.actorUserId, body: input.body, askToStart: true, sourceSequence: 1 },
+      choose,
+    );
   } catch (error) {
-    // Nothing will be decided: the message says why instead of reading forever.
-    await input.choices.fail({ requestId: request("fail"), ...where,
-      failureCode: error instanceof RegistrationAccessError ? error.code : "registration_launch_rejected" }).catch(() => undefined);
+    if (error instanceof RegistrationAccessError && error.code === START_INTENT_DECLINED) {
+      return { claimed: false };
+    }
     throw error;
   }
+  const { claimed } = await choices.claimChannelAutoSummon({
+    requestId: `${input.commandId}:claim`.slice(0, 200),
+    channelId: input.channelId,
+    messageId: input.messageId,
+    actorUserId: input.actorUserId,
+    harness: selection.harness,
+  });
+  if (!claimed) return { claimed: false };
+  await input.claimed?.();
+  return {
+    claimed: true,
+    harness: selection.harness,
+    declaration: formatAutoSummonDeclaration(selection),
+  };
 }
 
 /** Extract invocation rejections for resting Instances that were explicitly
@@ -650,8 +637,8 @@ export async function clearActiveInstancePendingSwitch(env: Env, input: {
   await repository.clearActiveRunPendingChoice(input);
 }
 
-/** Jev decides whether a new conversation's first message asks for an Agent;
- * a Human author may choose first within the window. */
+/** Jev decides whether a zero-Agent live document asks for an Agent and claims
+ * the Channel's single declarative auto-summon with zero countdown delay. */
 export function decideNewConversationLaunch(env: Env, input: {
   commandId: string; actorUserId: string; channelId: string; messageId: string; body: string; window: boolean;
 }) {
@@ -660,8 +647,10 @@ export function decideNewConversationLaunch(env: Env, input: {
   if (!evaluatorFor) throw new RegistrationAccessError("registration_selection_unconfigured", 503);
   // The request deciding this may end before its summon does (a background
   // budget runs out); the coordinator then finishes it once it is due.
-  return executeFirstMessageDecision({ ...runtimePlacement(env), evaluatorFor, ...input,
-    opened: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch(error =>
+  return executeChannelAutoSummon({ ...runtimePlacement(env), env, evaluatorFor,
+    commandId: input.commandId, actorUserId: input.actorUserId, channelId: input.channelId,
+    messageId: input.messageId, body: input.body,
+    claimed: () => wakeAgentLaunchCoordinator(env, input.channelId, ["firstMessageSummon"]).catch(error =>
       console.warn("First message summon handover failed", { channelId: input.channelId, messageId: input.messageId,
         error: error instanceof Error ? error.message : String(error) })) });
 }

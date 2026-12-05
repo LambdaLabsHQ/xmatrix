@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
+import { isAutoSummonCandidateBody, matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
   parseConnectorActionCommand, parseConnectorInvocation, parseAgentControlCommands, parseAgentControlInvocations, parseAgentStopCommand, parseAgentStopInvocation,
   summarizeStopReceipts, agentInteractionTarget, connectorInteractionTarget,
   humanInteractionTarget, interactionRegistry, formatHandoffMention, parseHandoffInstanceMentions, hasOperationalAgentInvocation } from "../dist/index.js";
@@ -285,4 +285,36 @@ test("handoff mentions parse trailing and condition-first launch parameters clea
   assert.equal(formatHandoffMention("claude:2", { machine: "My Laptop", model: "gpt-5.4" }, true),
     '@claude:2:handoff:@machine:"My Laptop" model:gpt-5.4');
   assert.equal(formatHandoffMention("claude:2", {}), "@claude:2:handoff:@auto");
+});
+
+test("isAutoSummonCandidateBody guards against half-finished drafts and explicit controls", () => {
+  // Half-finished / non-prose inputs must not jump the gun.
+  for (const skip of [
+    "",
+    "   ",
+    "a",
+    "![image.png](attachment:87971540-8aad-4d4a-8822-5a5fae68a7f6)",
+    "![a.png](attachment:1) ![b.png](attachment:2)",
+    "我想去掉这个启动器 @",
+    "看下 @cl",
+    "查下 #",
+    "看看 [[",
+    "/help",
+    "@claude 帮我看一下",
+    "@auto model:opus 修一下",
+    "```collaborators\n@claude(model:opus)\n```",
+    "```norn run\nask(@Daniel, \"hi\")->wait\n```",
+    "@github:list_issues",
+  ]) {
+    assert.equal(isAutoSummonCandidateBody(skip), false, `expected false for: ${skip}`);
+  }
+  // Settled prose (including prose with screenshots or backticked examples) is eligible.
+  for (const allow of [
+    "帮我看看登录测试为什么在 CI 偶发失败",
+    "![image.png](attachment:1) 我想重构这个启动器，让它和声明式召唤语法完全统一",
+    "我想优化 `@claude` 的参数补全逻辑",
+    "Contact foo@example.com about the release",
+  ]) {
+    assert.equal(isAutoSummonCandidateBody(allow), true, `expected true for: ${allow}`);
+  }
 });

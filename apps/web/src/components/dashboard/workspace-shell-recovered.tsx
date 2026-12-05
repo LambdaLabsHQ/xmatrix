@@ -773,7 +773,6 @@ export function appendOutgoingTimelineItems(
       ...(message.afterMessageId ? { afterMessageId: message.afterMessageId } : {}),
       attachments: outgoingAttachments(message),
       ...(message.uploads?.length ? { uploads: message.uploads } : {}),
-      ...(message.pendingLaunch ? { pendingLaunch: message.pendingLaunch } : {}),
       // What the message carries shows while it is sending too: the page it was written on (browser-page.ts) does
       // not appear only once the Hub has it.
       ...(message.metadata ? { metadata: message.metadata } : {}),

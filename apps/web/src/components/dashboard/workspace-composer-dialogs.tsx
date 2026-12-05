@@ -4,10 +4,6 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useChannelForComposer, useRealtimeChannel } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
-import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
-import { applyComposerLaunchToSend } from "./composer-launch-preview";
-import { useComposerLaunchPreview } from "./use-composer-launch-preview";
-import { ComposerLaunchBar } from "./composer-launch-bar";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
 import { DESKTOP_DETAILS_DRAWER_CLASS_NAME } from "./row-frames";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
@@ -281,10 +277,6 @@ type ComposerProps = {
    * to the Space as they arrive, as they do everywhere.
    */
   startsConversation?: boolean;
-  /** True when composing the first message of an already-created auto-named or discussion channel. */
-  isEmptyAutoConversation?: boolean;
-  /** True when the current channel already has messages for context-aware summon preview. */
-  hasChannelHistory?: boolean;
   space: SerializedSpace | null;
   token: string | null;
   workspaces: SerializedWorkspace[];
@@ -344,8 +336,6 @@ const ComposerVisit = memo(function ComposerVisit({
   panelPlacement = "above",
   draftIdentity,
   startsConversation = false,
-  isEmptyAutoConversation = false,
-  hasChannelHistory = false,
   space,
   token,
   workspaces,
@@ -569,28 +559,6 @@ const ComposerVisit = memo(function ComposerVisit({
     new Map<string, { upload: SentUpload; previewHandle: ManagedObjectUrl; sentScope: Scope<"task"> }>(),
   );
   const uploadGateRef = useRef(boundedConcurrency(ATTACHMENT_UPLOAD_CONCURRENCY));
-  const launchSpaceId = space?.id ?? channel?.spaceId;
-  const launchCatalog = useAgentRegistrationCatalog(launchSpaceId ?? "", token ?? "",
-    Boolean(writable && token && launchSpaceId));
-  const launchRegistrations = useMemo(
-    () => launchCatalog.data?.registrations ?? [],
-    [launchCatalog.data?.registrations],
-  );
-  const launchTargetsQuery = useQuery(spaceLaunchTargetsQuery(userId, token, launchSpaceId, Boolean(writable)));
-  const launchPreview = useComposerLaunchPreview({
-    draft: localDraft,
-    spaceId: launchSpaceId,
-    channelId: channel?.id,
-    token,
-    enabled: Boolean(writable),
-    startsConversation: startsConversation && !compact,
-    isEmptyAutoConversation: isEmptyAutoConversation && !compact,
-    hasChannelHistory,
-    composingIme,
-    registrations: launchRegistrations,
-    targets: launchTargetsQuery.data,
-    scopeKey: composerIdentity ?? undefined,
-  });
   // Separate "this WebView page still has an in-flight native open panel" from
   // "the currently visible draft is waiting on its own pick before Send".
   // Switching channels or closing New Conversation lets other drafts send text
@@ -1176,27 +1144,12 @@ const ComposerVisit = memo(function ComposerVisit({
       return uploaded;
     });
     const uploads = handOverUploads();
-    let pendingLaunch: ComposerSendSnapshot["pendingLaunch"];
     let handedOver = false;
     try {
-      const { body: draftedBody, selections } = sendDraft();
-      pendingLaunch = launchPreview.handOver(draftedBody) ?? undefined;
-      const launchApplied = pendingLaunch
-        ? { body: draftedBody, launch: true, rewritten: false }
-        : applyComposerLaunchToSend({
-          body: draftedBody,
-          intent: launchPreview.intent,
-          preview: launchPreview.preview,
-          overrides: launchPreview.overrides,
-          registrations: launchRegistrations,
-        });
-      const body = launchApplied.body;
-      const invocationSelections = launchApplied.rewritten
-        ? undefined
-        : await invocationSelectionsEnvelope(body, selections, space?.id ?? channel?.spaceId ?? "");
+      const { body, selections } = sendDraft();
+      const invocationSelections = await invocationSelectionsEnvelope(body, selections, space?.id ?? channel?.spaceId ?? "");
       if (!visitScope.alive) {
         // The composer moved to another conversation or unmounted, which ends its uploads.
-        pendingLaunch?.cancel();
         for (const upload of uploads) {
           sentUploadsRef.current.delete(upload.id);
           upload.cancel();
@@ -1213,12 +1166,9 @@ const ComposerVisit = memo(function ComposerVisit({
         ...(sendChannelId ? { channelId: sendChannelId } : {}),
         ...(draftIdentity ? { draftIdentity } : {}),
         ...(invocationSelections ? { invocationSelections } : {}),
-        ...(launchApplied.launch === false ? { launch: false } : {}),
-        ...(pendingLaunch ? { pendingLaunch } : {}),
         attachments: sentAttachments,
         ...(uploads.length ? { uploads } : {}),
       });
-      launchPreview.reset();
       draftRevisionRef.current += 1;
       handedOver = true;
       rememberInput({ userId, spaceId: historySpaceId }, sentDraft, sentText);
@@ -1227,7 +1177,6 @@ const ComposerVisit = memo(function ComposerVisit({
     } finally {
       if (!handedOver) {
         takeBackUploads(uploads);
-        pendingLaunch?.cancel();
       }
       preparingSendRef.current = false;
       if (visitScope.alive) setPreparingSend(false);
@@ -1964,16 +1913,6 @@ const ComposerVisit = memo(function ComposerVisit({
           boxHeader={
             <>
               {boxLead}
-              <ComposerLaunchBar
-                intent={launchPreview.intent}
-                preview={launchPreview.preview}
-                loading={launchPreview.loading}
-                overrides={launchPreview.overrides}
-                options={launchPreview.options}
-                panelPlacement={panelPlacement}
-                onUpdateOverrides={launchPreview.updateOverrides}
-                onRestoreFocus={focusComposerTextarea}
-              />
               {browserPage && !isExtensionInlinePopover() && (
                 /* The page this message goes with: not a file, a page the Agent reads (`xmatrix browse`). It is
                    drawn as the conversation's page bookmarks are (conversation-page-cards.tsx). */

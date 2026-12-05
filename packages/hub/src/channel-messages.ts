@@ -409,6 +409,7 @@ export interface CommittedEditPostCommit {
   actorUserId: string;
   editedAt: string;
   launchRejections: MessageLaunchRejection[];
+  wokenInstanceCount: number;
 }
 
 const committedEditPostCommits = new WeakMap<object, CommittedEditPostCommit>();
@@ -818,6 +819,7 @@ export async function channelMessageCommand(
             actorUserId,
             editedAt: typeof edited.editedAt === "string" ? edited.editedAt : new Date().toISOString(),
             launchRejections,
+            wokenInstanceCount: wokenInstanceIds.length,
           });
         }
         return editReceipt;

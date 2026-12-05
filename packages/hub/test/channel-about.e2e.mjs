@@ -192,7 +192,7 @@ test("a failed About task falls back once to another Machine and trips the faili
 
     const initialTask = waitTask(firstDaemon, "0:1:name:", "first attempt on first machine");
     const fallbackTask = waitTask(secondDaemon, "0:1:name:", "fallback retry on second machine");
-    await postChannelMessage(worker, token, channelId, "Investigate why channel title did not auto-update");
+    await postChannelMessage(worker, token, channelId, "Investigate why channel title did not auto-update", { launch: false });
     const initial = await initialTask;
     await report(firstDaemon, initial, { presetId: initial.presetId, status: "failed", reason: "exit 1" });
 
@@ -226,15 +226,15 @@ test("a failed About task falls back once to another Machine and trips the faili
       message.requestId.startsWith(`channel-about:${missed}:${prefix}`), label);
     const m1First = waitMissed(secondDaemon, "0:1:name:", "missed #1 attempt 1");
     const m1Retry = waitMissed(firstDaemon, "0:1:name:", "missed #1 fallback");
-    await postChannelMessage(worker, token, missed, "First message whose About fails everywhere");
+    await postChannelMessage(worker, token, missed, "First message whose About fails everywhere", { launch: false });
     await report(secondDaemon, await m1First, { presetId: "codex", status: "failed", reason: "transient" });
     await report(firstDaemon, await m1Retry, { presetId: "codex", status: "failed", reason: "transient" });
 
     const m2Catchup = waitMissed(firstDaemon, "0:2:name:", "catch-up on #2");
-    await postChannelMessage(worker, token, missed, "Second message triggers About catch-up");
+    await postChannelMessage(worker, token, missed, "Second message triggers About catch-up", { launch: false });
     const catchup = await m2Catchup;
     // While #2's catch-up is leased, #3 must not issue a duplicate text task.
-    await postChannelMessage(worker, token, missed, "Third message while #2 is still running");
+    await postChannelMessage(worker, token, missed, "Third message while #2 is still running", { launch: false });
     await report(firstDaemon, catchup, { presetId: catchup.presetId, status: "completed",
       text: JSON.stringify({ summary: "Caught up after missed #1", name: "Recovered auto-title" }) });
     const missedRevisions = (await json(await worker.fetch(
