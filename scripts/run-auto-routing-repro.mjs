@@ -67,35 +67,27 @@ function run(command, args, extraEnv = {}, timeout = 180000) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} exited ${result.status ?? result.signal}`);
 }
-function runAsync(command, args, extraEnv = {}) {
+function spawnBuffered(command, args, extraEnv = {}, { inherit = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(postgresTools[command] ?? command, args, {
       cwd: root,
       env: { ...process.env, ...extraEnv },
-      stdio: "inherit",
-    });
-    child.on("error", reject);
-    child.on("close", (status, signal) => {
-      if (status === 0) resolve();
-      else reject(new Error(`${command} exited ${status ?? signal}`));
-    });
-  });
-}
-function spawnBuffered(command, args, extraEnv = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(postgresTools[command] ?? command, args, {
-      cwd: root,
-      env: { ...process.env, ...extraEnv },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: inherit ? "inherit" : ["ignore", "pipe", "pipe"],
     });
     const output = [];
-    child.stdout.on("data", (chunk) => output.push(chunk));
-    child.stderr.on("data", (chunk) => output.push(chunk));
+    if (!inherit) {
+      child.stdout.on("data", (chunk) => output.push(chunk));
+      child.stderr.on("data", (chunk) => output.push(chunk));
+    }
     child.on("error", reject);
     child.on("close", (status, signal) => {
       resolve({ status, signal, output: Buffer.concat(output) });
     });
   });
+}
+async function runAsync(command, args, extraEnv = {}) {
+  const { status, signal } = await spawnBuffered(command, args, extraEnv, { inherit: true });
+  if (status !== 0) throw new Error(`${command} exited ${status ?? signal}`);
 }
 const runtimeRole = `${role}_runtime`;
 const cleanTemplate = "routing_repro_clean_template";
