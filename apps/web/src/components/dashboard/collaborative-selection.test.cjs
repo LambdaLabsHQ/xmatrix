@@ -17,6 +17,7 @@ const {
   isPendingHumanCoEdit,
   isSameHumanEditor,
   normalizeSelectionRange,
+  resolveCoEditBaselineBody,
   resolveReadingSelectionPhase,
   sliceHastTextNode,
 } = require("./collaborative-selection.ts");
@@ -406,4 +407,45 @@ test("applyCollaborativeSelectionsToHast renders kind='coedit' with subtle tint,
   ]);
   assert.match(String(highlighted[0].properties.style), /rgba\(37, 99, 235, 0\.12\)/);
   assert.match(String(highlighted[0].properties.style), /border-bottom: 1\.5px solid rgba\(37, 99, 235, 0\.65\)/);
+});
+
+test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
+  const makeRevision = (revision, kind, basedOnRevision, authors, body, ts) => ({
+    revision,
+    kind,
+    basedOnRevision,
+    authors,
+    body,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  const daniel = { kind: "user", userId: "user-1", label: "Daniel" };
+  const humanAuthor = [{ kind: "user", id: "user-1", label: "Daniel" }];
+  const agentAuthor = [{ kind: "agent", id: "agent:antigravity", label: "antigravity:2" }];
+  const baseline = resolveCoEditBaselineBody(
+    {
+      revisions: [
+        makeRevision(3, "edit", 2, humanAuthor, "Original sentence. Question one? Question two?", "2026-12-05T12:24:10.000Z"),
+        makeRevision(2, "edit", 1, humanAuthor, "Original sentence. Question one?", "2026-12-05T12:24:00.000Z"),
+        makeRevision(1, "create", null, agentAuthor, "Original sentence.", "2026-12-05T12:22:00.000Z"),
+      ],
+    },
+    "Original sentence. Question one? Question two?",
+    daniel,
+  );
+  assert.equal(baseline, "Original sentence.");
+
+  // Returns null once an Agent reduces the block as the latest revision.
+  assert.equal(
+    resolveCoEditBaselineBody(
+      {
+        revisions: [
+          makeRevision(4, "edit", 3, agentAuthor, "Clarified original sentence.", "2026-12-05T12:25:00.000Z"),
+        ],
+      },
+      "Clarified original sentence.",
+      daniel,
+    ),
+    null,
+  );
 });

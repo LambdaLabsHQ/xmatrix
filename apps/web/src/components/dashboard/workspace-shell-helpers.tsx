@@ -682,10 +682,6 @@ export type MessageRowProps = {
     },
   ) => void | Promise<void>;
   onRecall: (message: TimelineItem) => void;
-  onUndoBlock?: (
-    message: TimelineItem,
-    options?: { targetRevision?: number; expectedEntityVersion?: number },
-  ) => Promise<void>;
   onUnsentAction: (message: TimelineItem, action: UnsentMessageAction) => void;
   onOpenThread: (message: TimelineItem) => void;
   onMentionSender: (message: TimelineItem) => void;
