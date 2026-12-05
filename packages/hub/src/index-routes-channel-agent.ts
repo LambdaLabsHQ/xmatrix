@@ -115,6 +115,12 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
   app.post("/api/channels/:channelId/collaborators/reconcile", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
+    if (authUser.agentRun) {
+      // An Agent Run reconciles collaborators only where the exact active Run
+      // and its owner both hold Channel access.
+      const denied = await agentRunDelegationDenied(c.env, authUser.agentRun, [channelId]);
+      if (denied) return denied;
+    }
     const body = await c.req.json().catch(() => null) as {
       declaration?: unknown;
       action?: unknown;

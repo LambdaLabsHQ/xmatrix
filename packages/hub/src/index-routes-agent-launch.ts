@@ -5,6 +5,7 @@ import type { Env } from "./types";
 import { registerAgentRebornRoutes } from "./index-routes-agent-reborn";
 import { registerAgentRegistrationRoutes } from "./index-routes-agent-registration";
 import { registerAgentRoutingRoutes } from "./index-routes-agent-routing";
+import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
 import { actorUserId, requireAuth, requireHumanAuth, jsonErrors } from "./index-shared";
 import { claimFirstMessageLaunch, dispatchRegistrationLaunchAnyway, messageAskAction, showFirstMessageLaunch } from "./registration-launch-dispatch";
 import { runtimePlacement, runtimeRepository } from "./runtime";
@@ -55,6 +56,10 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post("/api/channels/:channelId/agent-launches/query", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
+    if (authUser.agentRun) {
+      const denied = await agentRunDelegationDenied(c.env, authUser.agentRun, [channelId]);
+      if (denied) return denied;
+    }
     const body = await c.req.json().catch(() => ({})) as { sourceMessageIds?: unknown; cursor?: unknown; pageSize?: unknown };
     if (!Array.isArray(body.sourceMessageIds) || body.sourceMessageIds.length > 100 ||
         body.sourceMessageIds.some((value) => typeof value !== "string")) {
@@ -140,6 +145,10 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: "channelId is required" }, 400);
     }
     const channelId = body.channelId.trim();
+    if (authUser.agentRun) {
+      const denied = await agentRunDelegationDenied(c.env, authUser.agentRun, [channelId]);
+      if (denied) return denied;
+    }
     const retried = await runtimeRepository(c.env).retryAgentLaunch({ requestId: crypto.randomUUID(),
       launchId: c.req.param("launchId"), channelId, actorUserId: actorUserId(authUser), at: new Date().toISOString() });
     await dispatchPreparedAgentLaunches({ env: c.env, channelId, launchIds: [c.req.param("launchId")] });
