@@ -1,13 +1,19 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import {
+  parseChannelDocumentCommentCreateRequest,
+  parseChannelDocumentCommentUpdateRequest,
   parseChannelDocumentCursorRequest,
   parseChannelDocumentPatchRequest,
+  type ChannelDocumentCommentPayload,
   type ChannelDocumentPatchResponse,
 } from "@xmatrix/protocol";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import {
+  buildDocumentCommentView,
+  findDocumentCommentById,
   locateDocumentAnchor,
   planChannelDocumentPatch,
+  projectChannelDocumentComments,
   projectChannelDocumentWindow,
   type StorageChunkInput,
 } from "./channel-document-adapter";
@@ -83,6 +89,111 @@ async function readDocumentWindow(
   };
 }
 
+function documentReadPrincipal(authUser: Awaited<ReturnType<typeof requireAuth>>): DocumentReadPrincipal {
+  return authUser.agentRun
+    ? { kind: "agent" as const, id: authUser.agentRun.agentId, agentSpaceId: authUser.agentRun.spaceId }
+    : { kind: "user" as const, id: authUser.id };
+}
+
+function readMaxDocumentWindow(env: Env, channelId: string, principal: DocumentReadPrincipal) {
+  return readDocumentWindow(env, channelId, principal, { limit: MAX_DOCUMENT_WINDOW_CHUNKS });
+}
+
+function anchorFailureStatus(code: "target_not_found" | "ambiguous_match"): 404 | 409 {
+  return code === "ambiguous_match" ? 409 : 404;
+}
+
+function documentActorLabel(actor: Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>): string {
+  return typeof actor.from.name === "string" && actor.from.name.trim()
+    ? actor.from.name.trim()
+    : actor.principal.id;
+}
+
+type DocumentRouteContext = Context<{ Bindings: Env }>;
+type DocumentWriteActor = Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>;
+
+async function loadDocumentWriteContext<T>(
+  c: DocumentRouteContext,
+  parseBody: (raw: unknown) => T | undefined,
+  invalidMessage: string,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly channelId: string;
+      readonly actor: DocumentWriteActor;
+      readonly input: T;
+      readonly window: Exclude<Awaited<ReturnType<typeof readMaxDocumentWindow>>, { readonly ok: false }>["window"];
+    }
+  | { readonly ok: false; readonly response: Response }
+> {
+  const authUser = await requireAuth(c.req.raw, c.env);
+  const channelId = c.req.param("channelId") ?? "";
+  if (!channelId) return { ok: false, response: c.json({ error: "channelId is required", code: "invalid_request" }, 400) };
+  const actor = await messageMutationActor(c.env, authUser, channelId);
+  if (actor instanceof Response) return { ok: false, response: actor };
+  const input = parseBody(await c.req.json().catch(() => undefined));
+  if (!input) {
+    return {
+      ok: false,
+      response: c.json({ error: invalidMessage, code: "invalid_request" }, 400),
+    };
+  }
+  const loaded = await readMaxDocumentWindow(c.env, channelId, actor.principal);
+  if (!loaded.ok) return { ok: false, response: loaded.response };
+  return { ok: true, channelId, actor, input, window: loaded.window };
+}
+
+function resolveAnchorOrResponse(
+  c: DocumentRouteContext,
+  window: Parameters<typeof locateDocumentAnchor>[0],
+  query: Parameters<typeof locateDocumentAnchor>[1],
+) {
+  const located = locateDocumentAnchor(window, query);
+  if (!located.ok) {
+    return {
+      ok: false as const,
+      response: c.json({ error: located.error, code: located.code }, anchorFailureStatus(located.code)),
+    };
+  }
+  return located;
+}
+
+async function persistDocumentComment(
+  c: DocumentRouteContext,
+  input: {
+    readonly channelId: string;
+    readonly actor: DocumentWriteActor;
+    readonly chunkId: string;
+    readonly chunkStart: number;
+    readonly chunkLength: number;
+    readonly commentId: string;
+    readonly commandPrefix: string;
+    readonly payload: ChannelDocumentCommentPayload;
+    readonly status: 200 | 201;
+  },
+) {
+  const authorLabel = documentActorLabel(input.actor);
+  const res = await channelMessageResult(() =>
+    channelMessageCommand(c.env, input.channelId, "document-comment-annotation", {
+      commandId: productCommandId(c.req.raw, input.commandPrefix, input.commentId),
+      channelId: input.channelId,
+      messageId: input.chunkId,
+      annotationId: input.commentId,
+      payload: input.payload,
+      authorLabel,
+      principal: input.actor.principal,
+    }),
+  );
+  if (!res.ok) return res.response;
+  const comment = buildDocumentCommentView(
+    input.commentId,
+    input.chunkStart,
+    input.chunkLength,
+    input.payload,
+  );
+  return c.json({ ok: true, comment }, input.status, NO_STORE);
+}
+
 function documentActorSnapshot(actor: Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response>) {
   return {
     kind: actor.principal.kind,
@@ -101,9 +212,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
   app.get("/api/channels/:channelId/document", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
-    const principal = authUser.agentRun
-      ? { kind: "agent" as const, id: authUser.agentRun.agentId, agentSpaceId: authUser.agentRun.spaceId }
-      : { kind: "user" as const, id: authUser.id };
+    const principal = documentReadPrincipal(authUser);
     const limitParam = c.req.query("limit");
     const beforeCursorParam = c.req.query("beforeCursor");
     const limit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
@@ -143,25 +252,12 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
   }));
 
   app.post("/api/channels/:channelId/document/patch", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const channelId = c.req.param("channelId");
-    const actor = await messageMutationActor(c.env, authUser, channelId);
-    if (actor instanceof Response) return actor;
-
-    const rawBody = await c.req.json().catch(() => undefined);
-    const patchRequest = parseChannelDocumentPatchRequest(rawBody);
-    if (!patchRequest) {
-      return c.json({ error: "Invalid document patch request", code: "invalid_request" }, 400);
-    }
-
-    const loaded = await readDocumentWindow(c.env, channelId, actor.principal, {
-      limit: MAX_DOCUMENT_WINDOW_CHUNKS,
-    });
-    if (!loaded.ok) return loaded.response;
-    const plan = planChannelDocumentPatch(loaded.window, patchRequest);
+    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentPatchRequest, "Invalid document patch request");
+    if (!ctx.ok) return ctx.response;
+    const { channelId, actor, input: patchRequest, window } = ctx;
+    const plan = planChannelDocumentPatch(window, patchRequest);
     if (!plan.ok) {
-      const status = plan.code === "ambiguous_match" ? 409 : 404;
-      return c.json({ error: plan.error, code: plan.code, matchCount: plan.matchCount }, status);
+      return c.json({ error: plan.error, code: plan.code, matchCount: plan.matchCount }, anchorFailureStatus(plan.code));
     }
 
     const snapshot = documentActorSnapshot(actor);
@@ -276,21 +372,13 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       return c.json({ error: "Invalid document cursor request", code: "invalid_request" }, 400);
     }
 
-    const principal = authUser.agentRun
-      ? { kind: "agent" as const, id: authUser.agentRun.agentId, agentSpaceId: authUser.agentRun.spaceId }
-      : { kind: "user" as const, id: authUser.id };
-    const loaded = await readDocumentWindow(c.env, channelId, principal, {
-      limit: MAX_DOCUMENT_WINDOW_CHUNKS,
-    });
+    const loaded = await readMaxDocumentWindow(c.env, channelId, documentReadPrincipal(authUser));
     if (!loaded.ok) return loaded.response;
-    const located = locateDocumentAnchor(loaded.window, {
+    const located = resolveAnchorOrResponse(c, loaded.window, {
       ...(cursorReq.quote !== undefined ? { quote: cursorReq.quote } : {}),
       ...(cursorReq.docOffset !== undefined ? { docOffset: cursorReq.docOffset } : {}),
     });
-    if (!located.ok) {
-      const status = located.code === "ambiguous_match" ? 409 : 404;
-      return c.json({ error: located.error, code: located.code }, status);
-    }
+    if (!located.ok) return located.response;
 
     if (authUser.agentRun) {
       scheduleAgentRunAttention(c, authUser.agentRun, {
@@ -304,5 +392,113 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       });
     }
     return c.json({ ok: true, docOffset: located.anchor.docOffset }, 200, NO_STORE);
+  }));
+
+  app.get("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const includeResolved = c.req.query("includeResolved") === "true";
+    const loaded = await readMaxDocumentWindow(c.env, channelId, documentReadPrincipal(authUser));
+    if (!loaded.ok) return loaded.response;
+    const comments = projectChannelDocumentComments(loaded.window, { includeResolved });
+    return c.json({ ok: true, comments }, 200, NO_STORE);
+  }));
+
+  app.post("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
+    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentCreateRequest, "Invalid document comment request");
+    if (!ctx.ok) return ctx.response;
+    const { channelId, actor, input: createReq, window } = ctx;
+    const located = resolveAnchorOrResponse(c, window, {
+      ...(createReq.quote !== undefined ? { quote: createReq.quote } : {}),
+      ...(createReq.docStart !== undefined ? { docOffset: createReq.docStart } : {}),
+      ...(createReq.docEnd !== undefined ? { docEnd: createReq.docEnd } : {}),
+      ...(createReq.contextBefore !== undefined ? { contextBefore: createReq.contextBefore } : {}),
+      ...(createReq.contextAfter !== undefined ? { contextAfter: createReq.contextAfter } : {}),
+    });
+    if (!located.ok) return located.response;
+
+    const chunk = window.chunks.find((item) => item.chunkId === located.anchor.chunkId);
+    if (!chunk) {
+      return c.json({ error: "Anchor passage is no longer available", code: "target_not_found" }, 404);
+    }
+
+    const commentId = crypto.randomUUID();
+    const authorLabel = documentActorLabel(actor);
+    const quote = createReq.quote
+      ?? chunk.body.slice(located.anchor.charOffset, located.anchor.charEnd).trim();
+    const payload: ChannelDocumentCommentPayload = {
+      charStart: located.anchor.charOffset,
+      charEnd: located.anchor.charEnd,
+      quote,
+      body: createReq.body,
+      status: "open",
+      authorLabel,
+      authorKind: actor.principal.kind,
+      createdAt: new Date().toISOString(),
+      replies: [],
+    };
+    return persistDocumentComment(c, {
+      channelId,
+      actor,
+      chunkId: chunk.chunkId,
+      chunkStart: chunk.start,
+      chunkLength: chunk.body.length,
+      commentId,
+      commandPrefix: "doc-comment-create",
+      payload,
+      status: 201,
+    });
+  }));
+
+  app.post("/api/channels/:channelId/document/comments/:commentId", (c) => jsonErrors(c, async () => {
+    const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update");
+    if (!ctx.ok) return ctx.response;
+    const { channelId, actor, input: updateReq, window } = ctx;
+    const commentId = c.req.param("commentId");
+    const existing = findDocumentCommentById(window, commentId);
+    if (!existing) {
+      return c.json({ error: "Document comment not found", code: "comment_not_found" }, 404);
+    }
+
+    const now = new Date().toISOString();
+    const authorLabel = documentActorLabel(actor);
+    let nextPayload: ChannelDocumentCommentPayload;
+    if (updateReq.action === "reply") {
+      nextPayload = {
+        ...existing.payload,
+        replies: [
+          ...existing.payload.replies,
+          {
+            id: crypto.randomUUID(),
+            body: updateReq.body,
+            authorLabel,
+            authorKind: actor.principal.kind,
+            createdAt: now,
+          },
+        ],
+      };
+    } else if (updateReq.action === "resolve") {
+      nextPayload = {
+        ...existing.payload,
+        status: "resolved",
+        resolvedAt: now,
+        resolvedBy: authorLabel,
+      };
+    } else {
+      const { resolvedAt: _ra, resolvedBy: _rb, ...rest } = existing.payload;
+      nextPayload = { ...rest, status: "open" };
+    }
+
+    return persistDocumentComment(c, {
+      channelId,
+      actor,
+      chunkId: existing.chunkId,
+      chunkStart: existing.chunkStart,
+      chunkLength: existing.chunkLength,
+      commentId: existing.id,
+      commandPrefix: `doc-comment-${updateReq.action}`,
+      payload: nextPayload,
+      status: 200,
+    });
   }));
 }
