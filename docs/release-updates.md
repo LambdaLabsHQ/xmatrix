@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: unify paste/upload/read media frames and keep typing under placeholders
+
+Channel (and leftover Composer draft) image/video attachments now share one document media frame (`message-media-frame.ts`) from the moment of paste through upload progress and read mode: videos are inlined as ProseMirror media nodes like images (no below-editor strip preview), tiles are a single `12rem` size, and paste always inserts an empty paragraph below the placeholder so a new channel stays typable while uploads finish. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
 
 Improves in-flow Channel comments (`reduction-request-card.tsx`, `workspace-shell-rich-message.tsx`, `workspace-message-timeline.tsx`): (1) adapts card width to content and viewport (`w-fit` bounded by `18rem`–`40rem` on desktop, `32rem` cap for composers, 100% bounded on mobile/nested lists); (2) replaces the ambiguous bare `✓` icon with an explicit `解决` button; (3) prevents clicking beside a comment card or entering `LiveBlockEditor` on the target block from collapsing/unmounting open inline comment cards. Web only. Recovery is a CI-validated beta reverting this change.

@@ -284,7 +284,8 @@ function extractCssModel() {
       editRules.push({ pred, layer: "utilities", spec, important: decl.important, order: eSeq++, prop: decl.prop, val: decl.val });
     }
   }
-  // Extract split image classes from LiveBlockImageNodeView (natural vs attachment_tile)
+  // Extract split image classes from LiveBlockImageNodeView + shared message-media-frame
+  // (natural markdown image vs attachment tile; video shares the tile path's read parity).
   const addImageTokens = (pred, classList, skipProp = null) => {
     for (const tok of classList.split(/\s+/)) {
       for (const decl of parseTwDecl(tok)) {
@@ -293,11 +294,21 @@ function extractCssModel() {
       }
     }
   };
-  const domClassTernary = /this\.dom\.className = isNatural\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(nodeViewsSrc);
-  assert.ok(domClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile wrapper classes");
-  addImageTokens("(= tag 18)", domClassTernary[1]);
-  addImageTokens("(= tag 19)", domClassTernary[2]);
-  const imgClassTernary = /img\.className = isNatural\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(nodeViewsSrc);
+  const naturalDomClass = /const NATURAL_IMAGE_CLASS =\s*"([^"]+)"/.exec(nodeViewsSrc);
+  assert.ok(naturalDomClass, "LiveBlockImageNodeView must define NATURAL_IMAGE_CLASS for external markdown images");
+  const mediaFrameSrc = readFile("apps/web/src/components/dashboard/message-media-frame.ts");
+  const imageSizeClass = /MESSAGE_IMAGE_SIZE_CLASS = "([^"]+)"/.exec(mediaFrameSrc);
+  assert.ok(imageSizeClass, "Expected MESSAGE_IMAGE_SIZE_CLASS in message-media-frame.ts");
+  const editImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
+  assert.ok(editImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS in message-media-frame.ts");
+  const editImageClass = editImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(
+    /layoutMode === "natural"[\s\S]*NATURAL_IMAGE_CLASS[\s\S]*MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS/.test(nodeViewsSrc),
+    "LiveBlockImageNodeView must distinguish natural vs attachment_tile wrapper classes",
+  );
+  addImageTokens("(= tag 18)", naturalDomClass[1]);
+  addImageTokens("(= tag 19)", editImageClass);
+  const imgClassTernary = /img\.className = layoutMode === "natural"\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(nodeViewsSrc);
   assert.ok(imgClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile img classes");
   addImageTokens("(= tag 18)", imgClassTernary[1], "display");
   addImageTokens("(= tag 19)", imgClassTernary[2], "width");
