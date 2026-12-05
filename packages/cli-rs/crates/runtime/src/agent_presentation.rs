@@ -136,16 +136,9 @@ pub(crate) trait AgentPresentationAdapter {
             command_overlay,
             self.overlay_is_complete(),
         );
-        // Cursor (Auto / API) and Antigravity (Gemini / Claude & GPT) both
-        // meter models by pool and omit `isDefault` in their ACP catalogs, so
-        // tag each row's pool and mark the model the session started on as the
-        // default that an unpinned launch runs.
+        // Cursor (Auto / API) and Antigravity (Gemini / Claude & GPT) meter
+        // models by pool, so tag each row's pool.
         if matches!(self.runtime(), "cursor" | "antigravity") {
-            let default_model = snapshot
-                .models
-                .as_deref()
-                .and_then(|models| facts.starting_model_for_catalog(models))
-                .map(str::to_string);
             for row in snapshot.models.iter_mut().flatten() {
                 let scope = match self.runtime() {
                     "cursor" => Some(xmatrix_harness::quota::cursor::cursor_quota_scope_for_model(
@@ -161,9 +154,30 @@ pub(crate) trait AgentPresentationAdapter {
                 if let Some(scope) = scope {
                     row.quota_scopes = Some(vec![scope.to_string()]);
                 }
-                if default_model.as_deref().is_some_and(|model| {
-                    row.id.eq_ignore_ascii_case(model) || row.model.eq_ignore_ascii_case(model)
-                }) {
+            }
+        }
+        // ACP catalogs (Antigravity, Cursor, DeepSeek, Kimi, Grok, OpenCode,
+        // etc.) omit `isDefault`, so mark the model the session initially
+        // opened on as `is_default` when the catalog did not already mark one.
+        // Because `starting_models` locks after initial open and before any
+        // switch, switching models on one Instance never pollutes the machine's
+        // default model via `parameterModel` fallback.
+        let has_explicit_default = snapshot
+            .models
+            .iter()
+            .flatten()
+            .any(|row| row.is_default == Some(true));
+        if !has_explicit_default
+            && let Some(default_model) = snapshot
+                .models
+                .as_deref()
+                .and_then(|models| facts.starting_model_for_catalog(models))
+                .map(str::to_string)
+        {
+            for row in snapshot.models.iter_mut().flatten() {
+                if row.id.eq_ignore_ascii_case(&default_model)
+                    || row.model.eq_ignore_ascii_case(&default_model)
+                {
                     row.is_default = Some(true);
                 }
             }
