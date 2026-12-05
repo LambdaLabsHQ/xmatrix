@@ -1393,7 +1393,7 @@ export class PostgresMachineControlRepository {
       try {
         const request = parseCodexVoiceRequest(payload);
         if (payload.type !== "machine_codex_voice" || request.requestId !== controlId ||
-            Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "initialItems", "role", "text", "afterSeq", "waitMs"].includes(key))) {
+            Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "brainInstructions", "dynamicTools", "initialItems", "role", "callId", "success", "text", "afterSeq", "waitMs"].includes(key))) {
           throw new Error("Invalid Codex voice envelope");
         }
       } catch {

@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: autonomous global Space reasoning brain for Codex Voice (`dynamicTools` dual-brain)
+
+Enables Codex Realtime v3's native dual-brain autonomous reasoning thread (`clientManagedHandoffs: false`, `backendReasoningStatus: true`) backed by typed Space-wide `dynamicTools` so the voice companion can autonomously inspect the entire Space and think across multiple Pages, Channels, Overview results, and waiting approvals:
+
+- **Protocol & CLI daemon dual-brain bridge (`packages/protocol/src/codex-voice.ts`, `machine_daemon_protocol.rs`, `runtime_daemon_codex_voice.rs`, `runtime_daemon_connection.rs`)**: adds `dynamicTools` / `brainInstructions` to `start`, `tool_call` / `reasoning` sideband events, and `tool_result` action; starts `codex app-server` in a `read-only` / `approvalPolicy: "never"` sandbox with `clientManagedHandoffs: false` and bridges `item/tool/call` ↔ `DynamicToolCallResponse` back to the user's client while failing closed on any unexpected host approval request (backward compatible with older daemons).
+- **User-ACL Space dynamic tool executor (`space-voice-tools.ts`, `codex-voice-client.ts`, `codex-voice-provider.tsx`)**: registers 10 Space tools (`space_overview`, `space_waiting_requests`, `space_page_tree`, `space_page_search`, `space_page_read`, `space_channels`, `space_message_search`, `space_channel_read`, `space_ui_navigate`, `space_draft_message`) executed strictly inside the user's signed-in Web session (zero xMatrix credentials sent to the Codex machine), while keeping `space_draft_message` gated behind explicit human click confirmation in the Voice dock.
+
+Protocol, Hub, Web, and CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Durable Object deploy resets stay out of Sentry
 
 A mid-call Durable Object eviction with Cloudflare's "code was updated" text (XMATRIX-HUB-BT) still answers retryable `503 service_restarting`, matching the scheduled-minute deferral (HUB-A0). The shared HTTP outage reporter now warns with the route and platform flags instead of opening a Sentry issue for that expected deploy fence. Other Durable Object outages keep their single original report. Hub only. Recovery is a CI-validated beta reverting this change.
