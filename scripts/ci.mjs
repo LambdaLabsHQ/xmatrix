@@ -22,6 +22,7 @@ import { discoverScriptTests } from "./ci-script-tests.mjs";
 import { rustCompileCacheEnv } from "./kache-env.mjs";
 import { playwrightLinuxLibraryPath } from "./playwright-linux-deps.mjs";
 import { rustTestThreadCount } from "./rust-test-threads.mjs";
+import { partitionCachedTests } from "./test-content-cache.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
 import { WEB_E2E_FIXTURE_ENV } from "../apps/web/e2e/fixture-env.mjs";
 
@@ -83,6 +84,32 @@ const playwrightPortLease = await leasePort({
 const playwrightPortBase = playwrightPortLease.port;
 process.on("exit", playwrightPortLease.release);
 const scriptTests = discoverScriptTests(rootDir);
+const scriptCachePlan = selected.includes("node-checks")
+  ? partitionCachedTests({
+      rootDir,
+      scope: "node-scripts",
+      files: scriptTests,
+      extraFiles: ["scripts/ci.mjs", "scripts/ci-node-tests.mjs"],
+    })
+  : null;
+if (scriptCachePlan?.enabled) {
+  console.log(
+    `[ci] script test content cache: ${scriptCachePlan.cachedFiles.length}/${scriptTests.length} unchanged, `
+    + `${scriptCachePlan.uncachedFiles.length} to run`,
+  );
+}
+const uncachedScriptSet = scriptCachePlan?.enabled
+  ? new Set(scriptCachePlan.uncachedFiles)
+  : null;
+const activeScriptTestStages = nodeTestStages({ allFiles: scriptTests })
+  .map((stage) => {
+    if (!uncachedScriptSet) return stage;
+    const filteredArgs = stage.args.filter(
+      (arg) => !(arg.endsWith(".test.mjs") || arg.endsWith(".e2e.mjs")) || uncachedScriptSet.has(arg),
+    );
+    return { ...stage, args: filteredArgs };
+  })
+  .filter((stage) => stage.args.some((arg) => arg.endsWith(".test.mjs") || arg.endsWith(".e2e.mjs")));
 
 function turboArgs(tasks, filter) {
   const args = [
@@ -99,7 +126,16 @@ function turboArgs(tasks, filter) {
 const hubWorkspaceBuild = {
   label: "Build Hub workspace dependencies",
   command: pnpm,
-  args: turboArgs(["build"], "@xmatrix/hub^..."),
+  args: [
+    "exec",
+    "turbo",
+    "run",
+    "build",
+    "--filter=@xmatrix/hub^...",
+    "--filter=@xmatrix/billing-official",
+    "--output-logs=new-only",
+    ...turboCacheArgs(),
+  ],
 };
 const hubRenderConfig = {
   label: "Render the CI Hub deployment config",
@@ -351,9 +387,11 @@ const nodeSetupStages = [
 ];
 const nodeTestLanes = [
   {
+    // Content-addressed Turbo cache replays unchanged MoonBit Z3 proofs in
+    // <0.2s while re-verifying automatically on any core-mbt or prover change.
     label: "Verify MoonBit core (check, test, Z3 moon prove, zero-drift ESM)",
-    command: process.execPath,
-    args: ["scripts/verify-moonbit.mjs", "--check"],
+    command: pnpm,
+    args: turboArgs(["moon:check"], "@xmatrix/core-mbt"),
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "moonbit-prove",
   },
@@ -376,12 +414,11 @@ const nodeTestLanes = [
     parallelLane: "billing-test",
   },
   {
-    // `nodeBuildStage` already built `@xmatrix/db`, `@xmatrix/billing-official`,
-    // `@xmatrix/billing`, and `@xmatrix/protocol`, so run the ungated unit suite
-    // and migration check directly without repeating serial `tsc` builds.
+    // Content-addressed Turbo cache replays unchanged `@xmatrix/db` unit tests
+    // while invalidating automatically on any db/protocol/billing change.
     label: "Check PostgreSQL package and migrations",
-    command: process.execPath,
-    args: ["packages/db/scripts/package-tests.mjs"],
+    command: pnpm,
+    args: turboArgs(["test:unit"], "@xmatrix/db"),
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "db-check",
   },
@@ -401,7 +438,7 @@ const nodeTestLanes = [
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "chrome-extension-test",
   },
-  ...nodeTestStages({ allFiles: scriptTests }),
+  ...activeScriptTestStages,
 ];
 const nodeStaticParallelGroup = nodeTestParallelGroup;
 const nodeStaticStages = [
@@ -494,32 +531,9 @@ const partitions = {
   // checkout, stale route types can still fail it; CI checkouts are clean.
   "web-check": [
     {
-      label: "Build web dependencies",
+      label: "Typecheck and lint web",
       command: pnpm,
-      args: turboArgs(["build"], "@xmatrix/web^..."),
-    },
-    {
-      label: "Generate web route types",
-      command: pnpm,
-      args: ["--filter", "@xmatrix/web", "exec", "next", "typegen"],
-      parallelGroup: "web-checks",
-      parallelLane: "typecheck",
-    },
-    {
-      // `Build web dependencies` just built `@xmatrix/protocol` via Turbo, so
-      // invoke `tsc --noEmit` directly instead of re-running `pretypecheck`.
-      label: "Typecheck web",
-      command: pnpm,
-      args: ["--filter", "@xmatrix/web", "exec", "tsc", "--noEmit"],
-      parallelGroup: "web-checks",
-      parallelLane: "typecheck",
-    },
-    {
-      label: "Lint web",
-      command: pnpm,
-      args: ["--filter", "@xmatrix/web", "exec", "next", "lint"],
-      parallelGroup: "web-checks",
-      parallelLane: "lint",
+      args: turboArgs(["check:ci"], "@xmatrix/web"),
     },
   ],
   "web-browser": [
@@ -727,6 +741,7 @@ const partitionStages = selected.flatMap((partition) =>
 );
 try {
   await runAdmittedCiStages(partitionStages);
+  scriptCachePlan?.recordPassed();
 } catch (error) {
   if (error instanceof ProgressStageError) process.exit(1);
   throw error;

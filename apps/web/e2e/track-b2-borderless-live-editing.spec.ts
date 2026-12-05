@@ -368,19 +368,17 @@ test.describe("Track B2 desktop borderless live editing", () => {
           const cs = getComputedStyle(el);
           return Object.fromEntries(props.map((p) => [p, cs.getPropertyValue(p)]));
         };
-        const mentionLead = root.querySelector<HTMLElement>(".app-mention-chip");
-        const mentionTail = root.querySelector<HTMLElement>(".app-composer-chip-tail") ?? mentionLead;
-        if (!mentionLead || !mentionTail) throw new Error(`missing .app-mention-chip in ${rootSel}`);
-        const leadStyle = getComputedStyle(mentionLead);
-        const tailStyle = getComputedStyle(mentionTail);
+        const mentionEl = root.querySelector<HTMLElement>(".app-mention-chip");
+        if (!mentionEl) throw new Error(`missing .app-mention-chip in ${rootSel}`);
+        const mentionStyle = getComputedStyle(mentionEl);
         const mention = {
-          color: tailStyle.getPropertyValue("color"),
-          "background-color": tailStyle.getPropertyValue("background-color"),
-          "font-weight": tailStyle.getPropertyValue("font-weight"),
-          "border-top-left-radius": leadStyle.getPropertyValue("border-top-left-radius"),
-          "border-top-right-radius": tailStyle.getPropertyValue("border-top-right-radius"),
-          "padding-left": leadStyle.getPropertyValue("padding-left"),
-          "padding-right": tailStyle.getPropertyValue("padding-right"),
+          color: mentionStyle.getPropertyValue("color"),
+          "background-color": mentionStyle.getPropertyValue("background-color"),
+          "font-weight": mentionStyle.getPropertyValue("font-weight"),
+          "border-top-left-radius": mentionStyle.getPropertyValue("border-top-left-radius"),
+          "border-top-right-radius": mentionStyle.getPropertyValue("border-top-right-radius"),
+          "padding-left": mentionStyle.getPropertyValue("padding-left"),
+          "padding-right": mentionStyle.getPropertyValue("padding-right"),
         };
         const codeContainerSel = root.querySelector(".message-code-block") ? ".message-code-block" : "pre";
         return {

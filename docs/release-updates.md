@@ -4,9 +4,22 @@
 
 Removes leftover glass-era hover rules in `apps/web/src/app/globals.css` and `apps/web/src/app/liquid-glass.css` that injected frosted shadows, backdrop blur, forced pill radius, and vertical lift on hover across paper surfaces (channel header buttons such as `Voice`, sidebar triggers/buttons, tool-page buttons/rows, and composer buttons), replacing them with flat paper color-block highlights and enforcing the rule via `status-vocabulary.test.cjs` (and lowering `css-rule-budget.json` from 986 to 981). Also removes the unexplained `0/1` human online/total fraction next to the desktop `Channel details` toggle button (`ChannelHeader` / `DraftChannelHeaderBar` / `ChannelHeaderSkeleton`), keeping the icon-only drawer toggle and attention dot. Web only. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: Web inline co-edit trace for unreduced cross-author human edits
+
+Web renders newly inserted spans from cross-author human edits on existing blocks (e.g., a human inserting an inline question into an Agent's block) with a subtle author-colored ink tint and underline (`kind: "coedit"` via `collaborative-selection.ts`), preserving the pre-streak baseline across consecutive saves and page reloads until an Agent or the original author reduces the block back to settled prose. Self-edits and Agent crystallization edits keep zero highlighting. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: norn-end wakes the author without registration launch (HUB-FJ)
 
 Agent-authored `norn-end:` reports used to append with `launch: true`. An Answered payload that embeds a harness launcher token (for example `@agent`, which is cursor's launcher name) then triggered registration dispatch; the end message is not a Norn delivery source, so `readMessageInvocationSelections` threw `invocation_source_unavailable` into Sentry. End reports now wake the author Instance via `onlyInstanceId` (or stay quiet for Human/page ends) and never registration-launch. Hub only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: single viewing-state `@mention` highlight across read, edit, insert, and Pages
+
+Removes the duplicate editor/composer `@mention` highlight implementation so selecting or editing a document block reuses the exact viewing-state highlight (`MENTION_CHIP_CLASS`) everywhere:
+
+- **Single highlight style (`composer-editor.tsx`, `live-block-editor.tsx`, `page-reference-chips.ts`, `page-document.css`)**: removes the split `.app-composer-chip-lead` avatar portal, `.app-composer-chip-tail`, amber `.app-composer-chip-interrupt` suffix widget, duplicate `buildLiveMentionDecorations` regex plugin, and Page mention chip avatar DOM. `LiveBlockEditor` now reuses the Channel's `MentionReadIndex` (`useMentionReadIndex()`) so historical/stopped Agent mentions keep identical highlighting when entering edit mode.
+- **Dead-branch removal (`packages/core-mbt/mbt/channel_edit_layout.mbt`)**: removes the obsolete `channel_edit_mention_shows_avatar` and `channel_edit_mention_shows_interrupt` mode toggles now that neither edit nor insert mode renders a separate mention chip style.
+
+Core-MBT and Web. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: Channel replies stay with the passage that prompted them
 

@@ -33,6 +33,7 @@ import {
   existingInstanceMentionScanner,
   faceKey,
   harnessSignedOutNoticeOf,
+  HUB_ROUTES,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
   messageExternalAppSource,
@@ -85,6 +86,7 @@ import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { isSupportableFailureNotice, supportHandoffCardOf, useSupportAccessNoteRefresh } from "@/lib/support-handoff";
 import { cn } from "@/lib/utils";
 import { setBounded } from "../../lib/bounded-collection";
@@ -229,11 +231,14 @@ import {
   type OffscreenActivityItem,
 } from "./working-cursor-state";
 import {
+  extractCoEditInsertedRanges,
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
+  isPendingHumanCoEdit,
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
   resolveReadingSelectionPhase,
+  type CoEditActorIdentity,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
@@ -279,7 +284,11 @@ import {
   type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
-import { AgentBlockEditDiff } from "./agent-block-edit-diff";
+import {
+  AgentBlockEditDiff,
+  resolveCoEditBaselineBody,
+  type ChannelBlockRevisionsPayload,
+} from "./agent-block-edit-diff";
 import { beginTimelineSendRise, isJustSentRow, playSentRowEntrance } from "./timeline-send-rise";
 import {
   attachmentCopyLabel,
@@ -1637,9 +1646,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [space?.id, channel?.spaceId, token, onOpenPage]);
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
+  const coEditBaselineCache = useMemo(
+    () => (channel?.id || token ? new Map<string, string | null>() : new Map<string, string | null>()),
+    [channel?.id, token],
+  );
   const sharedRowProps = useMemo(() => ({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
-    currentUserIdentityId, token, mediaStore, isJoined,
+    currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
     onUndoBlock: onUndoBlock ? stableOnUndoBlock : undefined,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
@@ -1648,6 +1661,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
   }), [
     retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
+    coEditBaselineCache,
     stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
@@ -1895,6 +1909,16 @@ export const MessageTimeline = memo(function MessageTimeline({
             ?? (record.actor.kind === "agent" && message.senderInstanceId === record.actor.id ? message.author : undefined),
         })
       : undefined;
+    const coEditEditorColor = isPendingHumanCoEdit(message) && message.editedBy
+      ? resolveWorkingCursorColor(
+          {
+            kind: "user",
+            id: message.editedBy.userId || message.editedBy.identityId || message.editedBy.label || "editor",
+            name: message.editedBy.label,
+          },
+          workingCursorColors,
+        )
+      : undefined;
     const readingAgentRecord = cursorAssignment?.readingAgentRecord;
     const readingFocus: ReadingFocusDescriptor | undefined = readingAgentRecord
       ? (() => {
@@ -2104,6 +2128,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           workingCursor={primaryWorkingCursor}
           extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
+          coEditEditorColor={coEditEditorColor}
           readingFocus={readingFocus}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
@@ -3075,6 +3100,57 @@ function useTransientReadingSelection(
   }, [dwellState, focus, span, triggerKey]);
 }
 
+function useCoEditBaselineBody(
+  enabled: boolean,
+  cache: Map<string, string | null> | undefined,
+  channelId: string | undefined,
+  messageId: string | undefined,
+  livePreviousBody: string | undefined,
+  entityVersion: number | undefined,
+  editedAt: string | undefined,
+  editedBy: CoEditActorIdentity | undefined,
+  currentBody: string,
+  token: string | null,
+): string | undefined {
+  const cacheKey = enabled && channelId && messageId
+    ? `${channelId}:${messageId}:${entityVersion ?? editedAt ?? ""}`
+    : null;
+  const cached = cacheKey && cache ? cache.get(cacheKey) : undefined;
+  const [fetched, setFetched] = useState<{ readonly key: string; readonly body: string | null } | null>(null);
+
+  useEffect(() => {
+    if (!enabled || livePreviousBody || !cacheKey || !channelId || !messageId || !token) return;
+    if (cache?.has(cacheKey)) return;
+    let cancelled = false;
+    void xmatrixHubRead<ChannelBlockRevisionsPayload>({
+      hubPath: `${HUB_ROUTES.channel_message_revisions(channelId, messageId)}?limit=10`,
+      webUrl: `${WEB_PROXY_ROUTES.channel_message_revisions(channelId, messageId)}?limit=10`,
+      token,
+    })
+      .then((payload) => {
+        if (cancelled) return;
+        const resolved = resolveCoEditBaselineBody(payload, currentBody, editedBy);
+        if (cache) setBounded(cache, cacheKey, resolved, 128);
+        setFetched({ key: cacheKey, body: resolved });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        if (cache) setBounded(cache, cacheKey, null, 128);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cache, cacheKey, channelId, currentBody, editedBy, enabled, livePreviousBody, messageId, token]);
+
+  if (!enabled) return undefined;
+  if (typeof livePreviousBody === "string" && livePreviousBody !== currentBody) return livePreviousBody;
+  if (typeof cached === "string" && cached !== currentBody) return cached;
+  if (fetched && fetched.key === cacheKey && typeof fetched.body === "string" && fetched.body !== currentBody) {
+    return fetched.body;
+  }
+  return undefined;
+}
+
 const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
@@ -3105,6 +3181,8 @@ const MessageRow = memo(function MessageRow({
   workingCursor,
   extraActiveCursors,
   collaborativeSelections,
+  coEditEditorColor,
+  coEditBaselineCache,
   readingFocus,
   parkedCursors,
   onCursorFlagClick,
@@ -3171,6 +3249,8 @@ const MessageRow = memo(function MessageRow({
   workingCursor?: InlineRowCursorDescriptor;
   extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
+  coEditEditorColor?: string;
+  coEditBaselineCache?: Map<string, string | null>;
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
@@ -4063,11 +4143,49 @@ const MessageRow = memo(function MessageRow({
     }) ?? undefined;
   }, [displayBody, stableReadingFocus]);
   const activeReadingSelection = useTransientReadingSelection(stableReadingFocus, readingFocusSpan);
+  const coEditTraceEnabled = Boolean(
+    !recalled
+    && !editing
+    && !hasCardBody
+    && !writing
+    && coEditEditorColor
+    && isPendingHumanCoEdit(message),
+  );
+  const coEditBaselineBody = useCoEditBaselineBody(
+    coEditTraceEnabled,
+    coEditBaselineCache,
+    channel?.id,
+    message.messageId,
+    message.previousBody,
+    message.entityVersion,
+    message.editedAt,
+    message.editedBy,
+    displayBody,
+    token,
+  );
+  const coEditSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+    if (!coEditTraceEnabled || !coEditBaselineBody || !coEditEditorColor || !message.editedBy) return undefined;
+    const spans = extractCoEditInsertedRanges(coEditBaselineBody, displayBody);
+    if (spans.length === 0) return undefined;
+    const actorId = message.editedBy.userId || message.editedBy.identityId;
+    const label = message.editedBy.label?.trim() || undefined;
+    return spans.map((span) => ({
+      start: span.start,
+      end: span.end,
+      color: coEditEditorColor,
+      actorKind: "user" as const,
+      ...(actorId ? { actorId } : {}),
+      ...(label ? { label } : {}),
+      kind: "coedit" as const,
+    }));
+  }, [coEditBaselineBody, coEditEditorColor, coEditTraceEnabled, displayBody, message.editedBy]);
   const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
-    if (!activeReadingSelection) return collaborativeSelections;
-    if (!collaborativeSelections || collaborativeSelections.length === 0) return [activeReadingSelection];
-    return [activeReadingSelection, ...collaborativeSelections];
-  }, [activeReadingSelection, collaborativeSelections]);
+    const out: CollaborativeSelectionRange[] = [];
+    if (coEditSelections && coEditSelections.length > 0) out.push(...coEditSelections);
+    if (activeReadingSelection) out.push(activeReadingSelection);
+    if (collaborativeSelections && collaborativeSelections.length > 0) out.push(...collaborativeSelections);
+    return out.length > 0 ? out : undefined;
+  }, [activeReadingSelection, coEditSelections, collaborativeSelections]);
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;

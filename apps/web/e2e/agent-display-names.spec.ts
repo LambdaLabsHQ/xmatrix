@@ -279,39 +279,31 @@ test("a Machine tag and its hover card open that Machine's page, only for a Mach
   await expect(page).toHaveURL(/\/app\/personal-sspaceperso\/machines\?machine=machine%3Agrok$/);
 });
 
-test("a picked mention is the message's chip in the draft: face and @name in one pill, text still the draft", async ({ page }, testInfo) => {
+test("a picked mention reuses the viewing-state chip in the draft: single pill, no avatar, text still the draft", async ({ page }, testInfo) => {
   const draft = await draftCodexMention(page);
   await page.locator(".app-mention-suggestions").getByRole("option").filter({ hasText: "codex" }).first().click();
   await expectDraft(draft, "@codex ");
-  const lead = draft.locator(".app-composer-chip-lead");
-  const tail = draft.locator(".app-mention-chip.app-composer-chip-tail");
-  await expect(tail).toHaveText("@codex");
-  await expect(lead.locator(".app-mention-chip-avatar-face")).toBeVisible();
-  const parts = await draft.evaluate((node) => {
-    const box = (selector: string) => node.querySelector(selector)!.getBoundingClientRect().toJSON();
-    const style = (selector: string) => getComputedStyle(node.querySelector(selector)!);
+  const chip = draft.locator(".app-mention-chip[data-mention]");
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toHaveText("@codex");
+  await expect(draft.locator(".app-composer-chip-lead, .app-composer-chip-tail, .app-mention-chip-avatar, .app-mention-chip-avatar-face")).toHaveCount(0);
+  const style = await chip.evaluate((node) => {
+    const cs = getComputedStyle(node);
     return {
-      lead: box(".app-composer-chip-lead"), tail: box(".app-composer-chip-tail"),
-      avatar: box(".app-composer-chip-lead .app-mention-chip-avatar"),
-      leadFill: style(".app-composer-chip-lead").backgroundColor, tailFill: style(".app-composer-chip-tail").backgroundColor,
-      weight: style(".app-composer-chip-tail").fontWeight,
+      fill: cs.backgroundColor,
+      weight: cs.fontWeight,
+      radius: cs.borderTopLeftRadius,
     };
   });
-  // The halves meet without a seam on one line, in one fill, as the sent chip's single pill.
-  expect(Math.abs(parts.lead.right - parts.tail.left)).toBeLessThanOrEqual(0.5);
-  expect(Math.abs((parts.lead.top + parts.lead.bottom) / 2 - (parts.tail.top + parts.tail.bottom) / 2)).toBeLessThanOrEqual(0.5);
-  expect(parts.leadFill).toBe(parts.tailFill);
-  expect(Number(parts.weight)).toBeGreaterThanOrEqual(600);
-  // The face sits inside the pill's height, before the `@`.
-  expect(parts.avatar.top).toBeGreaterThanOrEqual(parts.tail.top - 0.5);
-  expect(parts.avatar.bottom).toBeLessThanOrEqual(parts.tail.bottom + 0.5);
-  expect(parts.avatar.right).toBeLessThanOrEqual(parts.tail.left + 0.5);
+  expect(style.fill).not.toBe("rgba(0, 0, 0, 0)");
+  expect(Number(style.weight)).toBeGreaterThanOrEqual(600);
+  expect(parseFloat(style.radius)).toBeGreaterThan(0);
   await page.screenshot({ path: testInfo.outputPath("draft-chip.png") });
 
   // Typing goes on after the chip as text; editing the name takes the chip away.
   await page.keyboard.type("fix it");
   await expectDraft(draft, "@codex fix it");
-  await expect(tail).toHaveText("@codex");
+  await expect(chip).toHaveText("@codex");
   for (let index = 0; index < "  fix it".length; index += 1) await page.keyboard.press("Backspace");
   await expectDraft(draft, "@code");
   await expect(draft.locator(".app-mention-chip")).toHaveCount(0);

@@ -31,6 +31,7 @@ import {
   shardFilesByHistory,
 } from "../../../scripts/test-telemetry/node-suite.mjs";
 import { dedicatedMachine } from "../../../scripts/ci-machine.mjs";
+import { partitionCachedTests } from "../../../scripts/test-content-cache.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const hubDir = path.resolve(testDir, "..");
@@ -177,9 +178,33 @@ const suiteFiles = shard
 if (shard) {
   console.log(`[hub-tests] shard ${shard.index + 1}/${shard.count}: ${suiteFiles.length} of ${allSuiteFiles.length} files`);
 }
+const contentCachePlan = partitionCachedTests({
+  rootDir: repositoryDir,
+  scope: shard ? `hub-files-shard-${shard.index + 1}-of-${shard.count}` : "hub-files",
+  files: suiteFiles.map((file) => path.posix.join("packages/hub", file)),
+  extraFiles: [
+    "packages/hub/test/run-suite.mjs",
+    "packages/hub/test/hub-suite-inventory.mjs",
+    "packages/hub/test/support/platform-preload.mjs",
+    "packages/hub/test/support/prebundle-worker.mjs",
+  ],
+});
+const filesToRun = contentCachePlan.enabled
+  ? contentCachePlan.uncachedFiles.map((file) => file.slice("packages/hub/".length))
+  : suiteFiles;
+if (contentCachePlan.enabled) {
+  console.log(
+    `[hub-tests] content cache: ${contentCachePlan.cachedFiles.length}/${suiteFiles.length} unchanged, `
+    + `${filesToRun.length} to run`,
+  );
+  if (filesToRun.length === 0) {
+    assertNoDescriptorLeak("complete Hub suite", suiteFdsBefore, captureOpenFileDescriptors());
+    process.exit(0);
+  }
+}
 const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY
-  && suiteFiles.some((file) => file.endsWith(".e2e.mjs"));
+  && filesToRun.some((file) => file.endsWith(".e2e.mjs"));
 const needsSourcePretranspile = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
   && !process.env.XMATRIX_HUB_PRETRANSPILED_SRC;
 const prebundle = needsWorkerPrebundle || needsSourcePretranspile
@@ -192,7 +217,7 @@ const hasPretranspiledSources = Boolean(
 const telemetry = createNodeSuiteTelemetry({
   suite: "hub",
   rootDirectory: hubDir,
-  allFiles: suiteFiles,
+  allFiles: filesToRun,
   concurrency: resourcePlan.concurrency,
   timeoutMs,
   historyFile,
@@ -431,7 +456,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "in-process-e2e",
         label: `http-inproc#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        estimatedMs: 2_000 + bin.weight,
+        // Account for in-process Hono+DO bundle boot + 4-vCPU contention so
+        // `http-inproc#1` (~25s) launches at t=0 rather than tailing behind PG.
+        estimatedMs: 12_000 + bin.weight,
       });
     });
   }
@@ -491,7 +518,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "pure-batch",
         label: `pure-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        estimatedMs: 2_000 + bin.weight,
+        // Account for 140-file ESM graph import cost on 4-vCPU runners so
+        // pure batches start at t=0 alongside http-inproc#1 and e2e-shared#1.
+        estimatedMs: 14_000 + bin.weight,
       });
     });
   }
@@ -597,9 +626,10 @@ function finish(results) {
   if (spawnFailure) throw spawnFailure.error;
   const testFailure = results.find((result) => result && result.status !== 0);
   if (testFailure) process.exit(testFailure.status ?? 1);
+  contentCachePlan.recordPassed();
 }
 
-const scheduledFiles = telemetry.orderFiles(suiteFiles);
+const scheduledFiles = telemetry.orderFiles(filesToRun);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `

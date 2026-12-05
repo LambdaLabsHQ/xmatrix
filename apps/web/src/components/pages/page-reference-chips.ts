@@ -1,6 +1,6 @@
 import { channelEditInlineCodeRefPromoted } from "@xmatrix/core-mbt";
 import {
-  AGENT_PRESETS, agentFaceUrl, faceInitials, loneMessageReference, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
+  AGENT_PRESETS, agentFaceUrl, loneMessageReference, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
   type MessageReferenceSpan,
 } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
@@ -9,10 +9,7 @@ import { type EditorState, Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { identityStatusDotClass } from "@/components/dashboard/identity-avatar";
 import {
-  MENTION_CHIP_AVATAR_CLASS,
-  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_CLASS,
-  MENTION_CHIP_INITIAL_CLASS,
   MENTION_CHIP_LABEL_CLASS,
 } from "@/components/dashboard/mention-chip-face";
 import { mentionChipLabel } from "@/components/dashboard/mention-read-state";
@@ -173,37 +170,16 @@ function mentionChip(text: string, mention: PageMention, token: string): HTMLSpa
   chip.contentEditable = "false";
   chip.dataset.testid = "page-mention-chip";
   chip.title = `@${label}`;
-  const avatar = document.createElement("span");
-  avatar.className = MENTION_CHIP_AVATAR_CLASS;
-  const face = document.createElement("span");
-  face.className = MENTION_CHIP_AVATAR_FACE_CLASS;
-  face.setAttribute("aria-hidden", "true");
-  const letter = () => {
-    const initial = document.createElement("span");
-    initial.className = MENTION_CHIP_INITIAL_CLASS;
-    initial.textContent = Array.from(faceInitials(mention.label))[0] ?? "@";
-    return initial;
-  };
-  if (mention.imageUrl) {
-    const image = document.createElement("img");
-    image.src = mention.imageUrl;
-    image.alt = "";
-    image.draggable = false;
-    image.referrerPolicy = "no-referrer";
-    image.addEventListener("error", () => image.replaceWith(letter()), { once: true });
-    face.append(image);
-  } else face.append(letter());
-  avatar.append(face);
   const name = document.createElement("span");
   name.className = MENTION_CHIP_LABEL_CLASS;
   name.textContent = `@${label}`;
-  chip.append(avatar, name);
+  chip.append(name);
   return chip;
 }
 
 /**
  * An `@` that called a live Instance, which the page writes as its name and its conversation (page-instances.ts): one
- * chip, the Instance's face with whether it is free now, its name, and the conversation it was called in.
+ * chip, its status dot when live, its name, and the conversation it was called in.
  */
 function instanceChip(mention: HTMLSpanElement, channelId: string, targets: PageReferenceTargets, name: string,
   status: string | null): HTMLSpanElement {
@@ -213,7 +189,7 @@ function instanceChip(mention: HTMLSpanElement, channelId: string, targets: Page
     const dot = document.createElement("span");
     dot.className = `app-mention-chip-status app-presence-status-dot ${identityStatusDotClass(status)}`;
     dot.setAttribute("aria-hidden", "true");
-    mention.querySelector(".app-mention-chip-avatar")?.append(dot);
+    mention.prepend(dot);
   }
   const conversation = targets.channelName(channelId);
   const where = document.createElement("span");

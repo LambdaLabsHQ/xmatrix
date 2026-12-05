@@ -121,12 +121,14 @@ test.describe("mention read state", () => {
     await expect(option).toContainText("Interrupts current turn");
     await expect(option).toContainText("interrupt");
     await option.click();
-    await expect(draft.locator(".app-composer-chip-interrupt")).toHaveText("· Interrupt");
+    const draftChip = draft.locator(".app-mention-chip[data-mention]").first();
+    await expect(draftChip).toHaveAttribute("data-interrupt", "true");
+    await expect(draft.locator(".app-composer-chip-interrupt, .app-composer-chip-lead, .app-mention-chip-avatar")).toHaveCount(0);
 
-    // Once the Instance is no longer busy, the draft interrupt hint clears automatically.
+    // Once the Instance is no longer busy, the draft interrupt metadata clears automatically.
     await expect.poll(socket.connections).toBeGreaterThan(0);
     socket.send({ type: "instance_records", records: [{ ...busy, status: "idle", revision: { version: 1, sequence: 2 } }] });
-    await expect(draft.locator(".app-composer-chip-interrupt")).toHaveCount(0);
+    await expect(draftChip).not.toHaveAttribute("data-interrupt", "true");
 
     // Live commandResult interrupt annotation updates the sent message's chip in place.
     const sentChip = page.locator(".app-message-timeline .app-mention-chip").first();
@@ -242,8 +244,9 @@ test.describe("mention read state", () => {
     const socket = await openInstanceChannel(page, busy, { ...HISTORY[0], body: "earlier" });
     const { draft, option } = await openMentionCompletion(page, /codex:1/u);
     await option.click();
-    const badge = draft.locator(".app-composer-chip-interrupt");
-    await expect(badge).toHaveCount(1);
+    const chip = draft.locator(".app-mention-chip[data-mention]").first();
+    await expect(chip).toHaveAttribute("data-interrupt", "true");
+    await expect(draft.locator(".app-composer-chip-interrupt")).toHaveCount(0);
     await expect.poll(socket.connections).toBeGreaterThan(0);
 
     const cdp = await page.context().newCDPSession(page);
@@ -252,10 +255,10 @@ test.describe("mention read state", () => {
     await page.waitForTimeout(800);
     await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
     // Still composing: the chip is as it was drawn when the composition began.
-    await expect(badge).toHaveCount(1);
+    await expect(chip).toHaveAttribute("data-interrupt", "true");
     await cdp.send("Input.insertText", { text: "你好" });
     // Once the words are in, the chip says what is true now.
-    await expect(badge).toHaveCount(0);
+    await expect(chip).not.toHaveAttribute("data-interrupt", "true");
     await expect.poll(() => draftValue(draft)).toMatch(/你好$/u);
   });
 });
