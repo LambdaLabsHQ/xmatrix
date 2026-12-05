@@ -210,7 +210,7 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
         {discussions && discussions.open > 0 && <PageDiscussionCount open={discussions.open} unread={discussions.unread} />}
         {onCreateChild && (
           <button type="button" aria-label="New sub-page" title="New sub-page" onClick={() => onCreateChild(page.pageId)}
-            className="app-page-row-create flex size-4 shrink-0 items-center justify-center text-muted-foreground opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden">
+            className="app-page-row-create flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-colors hover:bg-foreground/[0.07] hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden">
             <Plus className="size-4" />
           </button>
         )}

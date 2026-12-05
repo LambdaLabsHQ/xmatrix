@@ -74,7 +74,7 @@ export function PageTreeRow({ depth, selected, open, onToggle, expandHidden, onL
       style={{ "--page-depth": depth } as CSSProperties} {...press}
       data-page-id={pageId} data-page-drop={drop || undefined} data-page-dragging={dragging ? "" : undefined}>
       <button type="button" aria-label={open ? "Collapse" : "Expand"}
-        className={`flex size-5 shrink-0 items-center justify-center text-muted-foreground ${expandHidden ? "invisible" : ""}`}
+        className={`flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/[0.07] hover:text-foreground ${expandHidden ? "invisible" : ""}`}
         onClick={onToggle}>
         {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
       </button>
