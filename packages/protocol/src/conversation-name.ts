@@ -1,3 +1,4 @@
+import { replaceMarkdownBracketTargets } from "@xmatrix/core-mbt";
 import { summonMentions } from "./agent-invocation-selection.js";
 import { withoutDiscussionHeads } from "./discussion-head.js";
 import { postgresJsonText, sliceCodeUnitsSafe } from "./field-validation.js";
@@ -21,50 +22,17 @@ export function stripSummonMentions(body: string): string {
   return out + body.slice(cursor);
 }
 
-function replaceMarkdownBracketTarget(
-  text: string,
-  prefix: "![" | "[",
-  allowEmptyLabel: boolean,
-  replace: (label: string) => string,
-): string {
-  let out = "";
-  let emitFrom = 0;
-  let scanFrom = 0;
-  let closeBracket = -1;
-  let closeParen = -1;
-  while (scanFrom < text.length) {
-    const start = text.indexOf(prefix, scanFrom);
-    if (start === -1) break;
-    const labelStart = start + prefix.length;
-    if (closeBracket < labelStart) {
-      closeBracket = text.indexOf("]", labelStart);
-      if (closeBracket === -1) break;
-    }
-    if ((allowEmptyLabel || closeBracket > labelStart) && text.charCodeAt(closeBracket + 1) === 40 /* '(' */) {
-      const urlStart = closeBracket + 2;
-      if (closeParen < urlStart) {
-        closeParen = text.indexOf(")", urlStart);
-        if (closeParen === -1) break;
-      }
-      if (closeParen > urlStart) {
-        out += text.slice(emitFrom, start) + replace(text.slice(labelStart, closeBracket));
-        emitFrom = closeParen + 1;
-        scanFrom = closeParen + 1;
-        continue;
-      }
-    }
-    scanFrom = labelStart;
-  }
-  return emitFrom === 0 ? text : out + text.slice(emitFrom);
-}
-
 /**
  * Replaces Markdown image embeds (`![alt](url)`) with a single space in O(n)
- * time, avoiding polynomial regex backtracking on repeated unclosed `![` or
- * `![](` sequences.
+ * time via the Z3-verified MoonBit scanner, avoiding polynomial regex
+ * backtracking on repeated unclosed `![` or `![](` sequences.
  */
 export function stripMarkdownImages(text: string): string {
-  return replaceMarkdownBracketTarget(text, "![", true, () => " ");
+  return replaceMarkdownBracketTargets(text, {
+    isImage: true,
+    allowEmptyLabel: true,
+    replace: () => " ",
+  });
 }
 
 /**

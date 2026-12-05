@@ -1643,6 +1643,49 @@ export const channelEditSeedFromDisplay = (
 ): boolean =>
   mbt.channel_edit_seed_from_display(hasLiveDisplayOverride, displayDiffersFromCommitted);
 
+export function replaceMarkdownBracketTargets(
+  text: string,
+  options: {
+    readonly isImage: boolean;
+    readonly allowEmptyLabel: boolean;
+    readonly replace: (label: string) => string;
+  },
+): string {
+  if (!text || (options.isImage ? !text.includes("![") : !text.includes("["))) return text;
+  const codes = toUtf16Codes(text);
+  let out = "";
+  let emitFrom = 0;
+  let cursor = 0;
+  while (cursor < codes.length) {
+    const match = mbt.markdown_next_bracket_target(
+      codes,
+      cursor,
+      options.isImage,
+      options.allowEmptyLabel,
+    ) as {
+      found: boolean;
+      span_start: number;
+      label_start: number;
+      label_end: number;
+      span_end: number;
+    };
+    if (!match.found) break;
+    out += text.slice(emitFrom, match.span_start) + options.replace(text.slice(match.label_start, match.label_end));
+    emitFrom = match.span_end;
+    cursor = match.span_end;
+  }
+  return emitFrom === 0 ? text : out + text.slice(emitFrom);
+}
+
+export const hasNornRunLine = (text: string): boolean =>
+  Boolean(text && text.includes("norn") && text.includes("run") && mbt.has_norn_run_line(toUtf16Codes(text)));
+
+export const hasTrailingIncompleteTrigger = (text: string): boolean =>
+  Boolean(text && mbt.has_trailing_incomplete_trigger(toUtf16Codes(text)));
+
+export const trimJsWhitespaceEndIndex = (text: string): number =>
+  text ? mbt.trim_js_ws_end_index(toUtf16Codes(text)) : 0;
+
 // --- Quota retry state machine, startup failure policy & Norn request policy ---
 
 const QUOTA_RETRY_STATES = ["offered", "waiting", "dispatching", "dispatched", "cancelled"] as const;

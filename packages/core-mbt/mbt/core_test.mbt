@@ -878,6 +878,36 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
     0x23, 0x20, 0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64, 0x20, 0x40,
   ]
   assert_eq(@core.parse_stopped_collaborator_comment(stopped_bad).matched, false)
+
+  // 7) Markdown image/link bracket scanner (#124/#139): "a![x](u)b"
+  let img_ok : FixedArray[Int] = [0x61, 0x21, 0x5B, 0x78, 0x5D, 0x28, 0x75, 0x29, 0x62]
+  let im = @core.markdown_next_bracket_target(img_ok, 0, true, true)
+  assert_eq(im.found, true)
+  assert_eq(im.span_start, 1)
+  assert_eq(im.label_start, 3)
+  assert_eq(im.label_end, 4)
+  assert_eq(im.span_end, 8)
+  // Empty URL "![]()" is skipped
+  let img_empty : FixedArray[Int] = [0x21, 0x5B, 0x5D, 0x28, 0x29]
+  assert_eq(@core.markdown_next_bracket_target(img_empty, 0, true, true).found, false)
+
+  // 8) Single-line `norn ... run` word scanner
+  let nr_ok : FixedArray[Int] = [0x6E, 0x6F, 0x72, 0x6E, 0x20, 0x72, 0x75, 0x6E] // "norn run"
+  assert_eq(@core.has_norn_run_line(nr_ok), true)
+  let nr_split : FixedArray[Int] = [0x6E, 0x6F, 0x72, 0x6E, 0x0A, 0x72, 0x75, 0x6E] // "norn\nrun"
+  assert_eq(@core.has_norn_run_line(nr_split), false)
+
+  // 9) Trailing incomplete triggers & trailing JS whitespace index
+  let trig_at : FixedArray[Int] = [0x68, 0x69, 0x20, 0x40, 0x63] // "hi @c"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_at), true)
+  let trig_mail : FixedArray[Int] = [0x61, 0x40, 0x62] // "a@b"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_mail), false)
+  let trig_hash : FixedArray[Int] = [0x68, 0x69, 0x20, 0x23] // "hi #"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_hash), true)
+  let trig_slash : FixedArray[Int] = [0x61, 0x0A, 0x20, 0x2F] // "a\n /"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_slash), true)
+  let ws_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x09] // "a \n\t"
+  assert_eq(@core.trim_js_ws_end_index(ws_tail), 1)
 }
 
 ///|

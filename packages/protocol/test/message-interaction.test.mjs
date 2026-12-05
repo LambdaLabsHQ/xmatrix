@@ -317,4 +317,14 @@ test("isAutoSummonCandidateBody guards against half-finished drafts and explicit
   ]) {
     assert.equal(isAutoSummonCandidateBody(allow), true, `expected true for: ${allow}`);
   }
+
+  // Adversarial O(n) regressions for #139 (repeated unclosed Markdown images) and `norn ... run`.
+  const start = performance.now();
+  assert.equal(isAutoSummonCandidateBody("![".repeat(10_000)), true);
+  assert.equal(isAutoSummonCandidateBody("![](".repeat(10_000)), true);
+  assert.equal(isAutoSummonCandidateBody("norn ".repeat(10_000)), true);
+  assert.equal(isAutoSummonCandidateBody("hello\n   /"), false);
+  assert.equal(isAutoSummonCandidateBody("hello\n   @foo/"), false);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 500, `expected linear-time auto-summon guard, took ${elapsedMs.toFixed(1)}ms`);
 });

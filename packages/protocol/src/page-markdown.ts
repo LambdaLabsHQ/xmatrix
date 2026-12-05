@@ -1,3 +1,4 @@
+import { trimJsWhitespaceEndIndex } from "@xmatrix/core-mbt";
 import { diff3Merge, diffComm, diffIndices } from "node-diff3";
 import { trimEnd } from "./field-validation.js";
 import { stripHtmlTags } from "./html-text.js";
@@ -153,7 +154,8 @@ export function pageOutline(markdown: string): PageOutlineEntry[] {
 export function replacePageSection(markdown: string, id: string, text: string): string | null {
   const section = pageSection(markdown, id);
   if (!section) return null;
-  const tail = /\s*$/u.exec(markdown.slice(section.start, section.end))![0];
+  const sectionSlice = markdown.slice(section.start, section.end);
+  const tail = sectionSlice.slice(trimJsWhitespaceEndIndex(sectionSlice));
   const written = trimEnd(text, " \t\r\n");
   return `${markdown.slice(0, section.start)}${written}${tail || (section.end < markdown.length ? "\n" : "")}${markdown.slice(section.end)}`;
 }
