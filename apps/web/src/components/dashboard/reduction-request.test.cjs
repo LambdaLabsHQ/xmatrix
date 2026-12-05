@@ -5,6 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   MAX_REDUCTION_QUOTE_CHARS,
   collectOpenReductionAnchorsByTarget,
+  computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
   formatReductionRequestBlock,
   markReductionRequestResolved,
@@ -101,4 +102,43 @@ test("collectOpenReductionAnchorsByTarget indexes only open non-recalled annotat
   ]);
   assert.equal(byTarget.size, 1);
   assert.deepEqual(byTarget.get("m1"), [{ commentMessageId: "c1", quote: "第一句", author: "Daniel" }]);
+});
+
+test("computeSelectionPopoverPlacement docks at bottom on touch/narrow viewports and floats on desktop", () => {
+  const mobileBase = {
+    rect: { left: 24, top: 180, bottom: 204, width: 120 },
+    viewportWidth: 390,
+    viewportHeight: 844,
+    coarsePointer: true,
+  };
+  assert.deepEqual(
+    computeSelectionPopoverPlacement({ ...mobileBase, visualViewportHeight: 844, visualViewportOffsetTop: 0 }),
+    { mode: "mobile-dock", bottomOffsetPx: 16 },
+  );
+  assert.deepEqual(
+    computeSelectionPopoverPlacement({ ...mobileBase, visualViewportHeight: 500, visualViewportOffsetTop: 0 }),
+    { mode: "mobile-dock", bottomOffsetPx: 360 },
+  );
+  assert.deepEqual(
+    computeSelectionPopoverPlacement({ ...mobileBase, viewportWidth: 640, coarsePointer: false }),
+    { mode: "mobile-dock", bottomOffsetPx: 16 },
+  );
+  assert.deepEqual(
+    computeSelectionPopoverPlacement({
+      rect: { left: 400, top: 220, bottom: 244, width: 120 },
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      coarsePointer: false,
+    }),
+    { mode: "floating", left: 460, top: 212, placeBelow: false },
+  );
+  assert.deepEqual(
+    computeSelectionPopoverPlacement({
+      rect: { left: 10, top: 36, bottom: 56, width: 40 },
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      coarsePointer: false,
+    }),
+    { mode: "floating", left: 56, top: 64, placeBelow: true },
+  );
 });

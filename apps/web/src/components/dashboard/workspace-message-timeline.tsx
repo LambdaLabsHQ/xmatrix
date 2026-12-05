@@ -3011,7 +3011,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               )}
               <ReductionRequestSelectionPopover
                 containerRef={timelineScrollRef}
-                enabled={Boolean(unifiedDocumentFlow && isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock)}
+                enabled={Boolean(isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock)}
                 onStartAnnotation={(anchor) => {
                   setActiveLiveEdit(null);
                   setActiveLiveInsert(null);
