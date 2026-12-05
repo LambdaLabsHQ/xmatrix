@@ -16,7 +16,8 @@ test("a turn the host reports stalled is said once, under the message it answers
   const notice = stalledTurnNotice({ ...base, previous: running(), next: running(stalled) });
   assert.equal(notice.replyToMessageId, "m-1");
   assert.match(notice.body, /^@deepseek:3 has shown no progress on this for 6 minutes\. /u);
-  assert.match(notice.body, /@deepseek:3:stop/u);
+  assert.match(notice.body, /Collaborators panel/u);
+  assert.doesNotMatch(notice.body, /:stop\b/u);
   // The same stall reported again (any later presence) is not said twice.
   assert.equal(stalledTurnNotice({ ...base, previous: running(stalled), next: running(stalled) }), undefined);
   // A later stall after progress is a new one.

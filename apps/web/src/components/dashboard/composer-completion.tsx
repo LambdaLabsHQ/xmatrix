@@ -21,10 +21,8 @@ import {
   Wrench,
 } from "lucide-react";
 import {
-  HANDOFF_INSTANCE_MENTION_AT_CARET_RE,
   WEB_PROXY_ROUTES,
   faceInitials,
-  harnessProfileSummary,
   pageBlocks,
   type AgentInvocationSelection,
   type AppConnectorCompletionResponse,
@@ -52,7 +50,7 @@ import { SlashCommandPanel } from "@/components/dashboard/slash-command-panel";
 import { useAuth } from "@/lib/auth-context";
 import { HARNESS_PROFILE_COPY } from "@/lib/harness-profile-copy";
 import { useOnboardingLocale } from "@/lib/onboarding-locale";
-import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, handoffSuccessorConditionCandidates, summonAtCompletion, summonConditionCandidates, summonStartCandidates, trailingSummonFields } from "./auto-launch-completion";
+import { SINGLE_HORIZONTAL_SPACE_END_RE, autoLaunchCandidates, filterLaunchCandidates, findLaunchFieldCompletion, launchFieldCandidates, launchFieldPrefix, completeLaunchFragment, summonAtCompletion, summonConditionCandidates, summonStartCandidates, trailingSummonFields } from "./auto-launch-completion";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
@@ -390,41 +388,6 @@ export function useComposerCompletion({
   const bodySummon = launchActive
     ? summonAtCompletion(draft.slice(0, launchActive.start), launchActive.start) : boundarySummon;
   const mentionCompletion = useMemo(() => {
-    if (!fieldCompletion && registrationMentionCompletion.stage === "handoff-successor" && registrationMentionCompletion.active) {
-      const parsed = HANDOFF_INSTANCE_MENTION_AT_CARET_RE.exec(`@${registrationMentionCompletion.active.query}`);
-      const sourceMention = registrationMentionCompletion.active.query.split(":handoff:")[0] ?? "";
-      const query = parsed?.[2] ?? "";
-      const registrations = registrationCatalog.data?.registrations ?? [];
-      const capabilitiesByHarness = new Map(
-        (registrationCatalog.data?.capabilities ?? []).map((capability) => [
-          capability.harness.toLowerCase(),
-          harnessProfileSummary(capability.locations.find((location) => location.profile?.description)?.profile?.description ?? ""),
-        ]),
-      );
-      const hasAuto = autoLaunchCandidates(undefined, {}, registrations, profileCopy.auto)
-        .some(candidate => candidate.id === "launch:auto");
-      const autoRow: MentionCandidate[] = hasAuto && (!query || "auto".startsWith(query.toLowerCase())) ? [{
-        id: `handoff:${sourceMention}:auto`,
-        name: "auto",
-        kind: "agent",
-        status: "offline",
-        mention: `${sourceMention}:handoff:@auto`,
-        action: "handoff-instance",
-        description: profileCopy.auto,
-        completionSuffix: " ",
-        schemaNodeId: "handoff-successor-profiles",
-      }] : [];
-      const harnesses = registrationMentionCompletion.candidates.map((candidate) => {
-        const summary = capabilitiesByHarness.get(candidate.name.toLowerCase());
-        return summary ? { ...candidate, description: summary } : candidate;
-      });
-      const conditions = handoffSuccessorConditionCandidates(sourceMention, registrations, query, profileCopy.auto);
-      return {
-        ...registrationMentionCompletion,
-        stageLabel: `${registrationMentionCompletion.stageLabel} · pick an agent or parameter`,
-        candidates: [...autoRow, ...harnesses, ...conditions],
-      };
-    }
     if (!fieldCompletion && registrationMentionCompletion.stage !== "target" ||
         !launchActive && !continuingLaunch) return registrationMentionCompletion;
     const query = launchActive?.query ?? "";
@@ -434,7 +397,7 @@ export function useComposerCompletion({
     const editingField = fieldCompletion?.query.includes(":")
       ? fieldCompletion.query.slice(0, fieldCompletion.query.indexOf(":")).toLowerCase()
       : undefined;
-    const rawChoices = autoLaunchCandidates(bodySummon?.handoffPrefix ? undefined : launchTargets,
+    const rawChoices = autoLaunchCandidates(launchTargets,
       bodySummon?.tags ?? {}, registrationCatalog.data?.registrations, profileCopy.auto);
     const allChoices = trailingFields && trailingFields.size > 0
       ? rawChoices.filter((item) => {
@@ -541,12 +504,8 @@ export function useComposerCompletion({
   /* Folding is a browsing affordance for the bare `@` listing only. Once the
      human types, the query is already the filter, so a folded section would
      hide the very row they are describing. */
-  const handoffQuery = mentionCompletion.stage === "handoff-successor" && activeMention
-    ? HANDOFF_INSTANCE_MENTION_AT_CARET_RE.exec(`@${activeMention.query}`)?.[2] ?? ""
-    : "";
   const mentionListingFolds =
-    mentionCompletion.stage === "target" && !activeMention?.query ||
-    mentionCompletion.stage === "handoff-successor" && !handoffQuery;
+    mentionCompletion.stage === "target" && !activeMention?.query;
   const mentionSuggestionSections = useMemo(
     () =>
       groupedMentionCandidates(mentionSuggestions, {
@@ -760,13 +719,6 @@ export function useComposerCompletion({
       return;
     }
     const next = completeMention(draft, cursor, candidate);
-    if (candidate.action === "handoff-instance" && (candidate.completionSuffix ?? " ") === " ") {
-      const nextCursor = next.cursor < next.value.length && /\s/u.test(next.value[next.cursor]!)
-        ? next.cursor + 1
-        : next.cursor;
-      pickedLaunch(next.value, nextCursor, () => onDraftChange(next.value));
-      return;
-    }
     setDismissedCompletion(null);
     if (candidate.invocationTarget && activeMention && onInvocationSelect) {
       const text = `@${candidate.mention || candidate.name}`;
@@ -1052,10 +1004,6 @@ export function useComposerCompletion({
                 <div className="mb-1 border-b border-border/50 px-2.5 pt-1 pb-1.5 text-[11.5px] font-medium text-muted-foreground">
                   {mentionCompletion.stageLabel}
                 </div>
-              ) : continuingLaunch && bodySummon?.handoffPrefix ? (
-                <div className="mb-1 border-b border-border/50 px-2.5 pt-1 pb-1.5 text-[11.5px] font-medium text-muted-foreground">
-                  Handoff parameters · Space to dismiss
-                </div>
               ) : null}
               {showLaunchTargetStatus ? (
                 launchTargetLoadState?.status === "loading" ? (
@@ -1134,7 +1082,7 @@ export function useComposerCompletion({
                 >
                   {/* A folded section carries its label on the fold row itself,
                       so it costs one line rather than a header plus a row. */}
-                  {(mentionCompletion.stage === "target" || mentionCompletion.stage === "handoff-successor") &&
+                  {mentionCompletion.stage === "target" &&
                     section.candidates.length > 0 ? (
                     <div className="app-mention-category-heading flex px-2.5 pt-1 pb-1">
                       <MentionCategoryLabel section={section} />
@@ -1159,9 +1107,8 @@ export function useComposerCompletion({
                     // row's existence already communicates summonability.
                     const isSummonableAgent =
                       candidate.kind === "agent" &&
-                      (candidate.action === "handoff-instance" ||
-                        (!candidate.action &&
-                          (candidate.completionSuffix === ":" || Boolean(candidate.invocationTarget || candidate.launchTags))));
+                      !candidate.action &&
+                      (candidate.completionSuffix === ":" || Boolean(candidate.invocationTarget || candidate.launchTags));
                     const detail = candidate.description ||
                       (candidate.mention && candidate.mention !== candidate.name ? `@${candidate.mention}` : "");
                     // Only a harness nobody has described, shown to someone who may describe it.
@@ -1322,7 +1269,7 @@ export function useComposerCompletion({
                     })()}
                 </div>
               ))}
-              {continuingLaunch && !bodySummon?.handoffPrefix && showMentionSuggestions && (
+              {continuingLaunch && showMentionSuggestions && (
                 <div className="mt-1 flex items-center justify-between border-t border-border/45 px-2.5 pt-1.5 pb-0.5 text-[11px] text-muted-foreground/70 select-none">
                   <span>Optional parameters</span>
                   <span>Space to dismiss · ↑↓ · ↵</span>

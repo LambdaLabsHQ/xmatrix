@@ -700,7 +700,7 @@ export function canMentionMessageSender(message: TimelineItem): boolean {
   return !message.recalledAt && (message.senderKind === "agent" || message.senderKind === "user");
 }
 
-export function rebornBodyForMessageSender(message: TimelineItem, status?: string): string | null {
+export function rebornTargetForMessageSender(message: TimelineItem, status?: string): string | null {
   if (message.senderKind !== "agent" || message.reservedSystemAgent || message.recalledAt) {
     return null;
   }
@@ -716,11 +716,11 @@ export function rebornBodyForMessageSender(message: TimelineItem, status?: strin
   if (!/^[1-9]\d*$/.test(ordinal)) return null;
   const name = mention.slice(0, separator).trim();
   if (!name || name.toLowerCase() === "xmatrix") return null;
-  return `@${name}:${ordinal}:reborn`;
+  return `${name}:${ordinal}`;
 }
 
 export function canRebornMessageSender(message: TimelineItem, status?: string): boolean {
-  return Boolean(rebornBodyForMessageSender(message, status));
+  return Boolean(rebornTargetForMessageSender(message, status));
 }
 
 /**

@@ -249,7 +249,7 @@ pub(crate) async fn run_headless_external(run: ExternalRun<'_>) -> error::Result
                                     outcome: "unsupported".to_string(),
                                     execution_id: None,
                                     error: Some(
-                                        "Custom PTY backend does not support interrupting a turn; use /stop instead."
+                                        "Custom PTY backend does not support interrupting a turn; stop the instance from the Collaborators panel instead."
                                             .to_string(),
                                     ),
                                 },

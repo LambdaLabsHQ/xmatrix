@@ -113,7 +113,7 @@ import {
   SpaceInviteRole,
   SpaceMemberActionResult,
   TimelineItem,
-  agentInstanceStopBody,
+  agentInstanceTargetAddress,
   agentPresetOrCustom,
   appLinkMessageIdFromHash,
   appViewPath,
@@ -153,7 +153,7 @@ import {
   optimisticDesktopUpdateInstallStatus,
   pushBrowserPath,
   reactToChannelMessage,
-  rebornBodyForMessageSender,
+  rebornTargetForMessageSender,
   recallChannelMessage,
   undoChannelMessage,
   registerWorkspace,
@@ -2321,12 +2321,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   ) {
     if (lifecycleControlBlocked(instance.id)) return;
     const liveAgent = s.realtimeAgents.get(agentId);
-    const body = agentInstanceStopBody(liveAgent, instance, agentLabel);
-    if (!body) {
+    const target = agentInstanceTargetAddress(liveAgent, instance, agentLabel);
+    if (!target) {
       setLifecycleError("This instance has no channel address to stop.");
       return;
     }
-    const target = body.replace(/^[@＠]+/u, "").replace(/:stop$/iu, "");
     const rawOrdinal = instance.channelInstanceId?.trim();
     const ordinal = rawOrdinal && /^[1-9]\d*$/u.test(rawOrdinal) ? Number(rawOrdinal) : undefined;
     void runDeclarativeCollaboratorAction(
@@ -2463,15 +2462,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const instance = message.senderInstanceId
       ? s.realtimeChannels.get(message.channelId ?? "")?.presence?.instances.get(presenceInstanceId(message.senderInstanceId))
       : undefined;
-    const rebornBody = rebornBodyForMessageSender(message, instance?.rest || instance?.offlineReason ? undefined : instance?.status);
-    if (!rebornBody) {
+    const target = rebornTargetForMessageSender(message, instance?.rest || instance?.offlineReason ? undefined : instance?.status);
+    if (!target) {
       setLifecycleError("This message sender cannot be reborn.");
       return;
     }
 
     const busyKey = message.senderInstanceId || message.senderMention || message.messageId || message.author;
     if (lifecycleRequestInFlight(busyKey)) return;
-    const target = rebornBody.replace(/^[@＠]+/u, "").replace(/:reborn$/iu, "");
     const ordMatch = /:([1-9]\d*)$/u.exec(target);
     await runDeclarativeCollaboratorAction(
       {

@@ -114,7 +114,7 @@ Step 4b: Write a page's programs (docs/architecture/norn-host.md).
 - A program runs in its own conversation linked to the page, as whoever last changed its block (an Agent as its owner), so it keeps running after this Run ends. An Agent it asks starts with the request and the page in context, so the text says what to do, not "read this page first".
 - `xmatrix page read <page-id>` lists how each program stands under `programs:`. `page edit` prints a program that does not run as written, with why.
 - Anyone who can edit the page manages its programs. On a page that takes Agent edits as suggestions, ask a person instead.
-- An Agent asked by a program ends its turn with `xmatrix reply <request> <answer>`, `xmatrix refuse` or `xmatrix broke`, as the request's message says; any Agent can stop (`@<agent>:<N>:stop`) or restart (`@<agent>:<N>:reborn`) an Instance, its own included.
+- An Agent asked by a program ends its turn with `xmatrix reply <request> <answer>`, `xmatrix refuse` or `xmatrix broke`, as the request's message says; any Agent can reconcile collaborator lifecycle changes (reconfigure, handoff, stop, restart — its own included) declaratively by editing the Agent's declaration in place, using `⟦doc collaborators⟧`, or via the Collaborators panel.
 - In a conversation the same choice of Agent is a summon: `@auto repo:<owner/repo> <what to do>`. In a program it is `@auto(~repo="<owner/repo>")`.
 
 - Secret values are never printed in chat; Space admins decide how Agents get each secret.
@@ -155,7 +155,7 @@ Step 6: Create or reference the agent in a channel when needed.
 
   `@<agent>:<channel-instance-number>`
 
-- To create a persistent instance, use `@auto repo:owner/repo`. Replace `repo:` with `pwd:"<registered/directory>"`. The Web composer inserts these conditions as tags. Use the local path directly, never an opaque workspace ID. The retired `:new` and `:once` suffixes are rejected, not translated. Handoff is `@<agent>:<channel-instance-number>:handoff:@<successor> [machine:<name>] <task>`. It checks a successor can start before stopping the source, prefers the source's machine but moves to another when none can start there, and validates written conditions through ordinary launch admission. Browser sessions stay on their machine.
+- To create a persistent instance, use `@auto repo:owner/repo`. Replace `repo:` with `pwd:"<registered/directory>"`. The Web composer inserts these conditions as tags. Use the local path directly, never an opaque workspace ID. Retired imperative suffixes (`:new`, `:once`, `:stop`, `:reborn`, `:handoff:`, `:interrupt`) and slash controls (`/stop`, `/kill`, `/model`, `/effort`, `/goal`) are rejected, not translated — update the Agent's birthplace declaration in place or reconcile collaborators declaratively to reconfigure, hand off, or stop an Instance. Browser sessions stay on their machine.
 
 - If no closed channel exists, create one in the Space and summon the Agent there:
 
