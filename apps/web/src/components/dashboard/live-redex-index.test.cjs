@@ -27,6 +27,14 @@ test("collectOpenRedexes includes only viewer-actionable open items and ignores 
     "```",
     "Is this number net of refunds?",
   ].join("\n");
+  const resolvingReduction = [
+    "```comment",
+    "target: m-1",
+    "quote: hello",
+    "status: resolving",
+    "```",
+    "Waiting for AI to summarize and crystallize.",
+  ].join("\n");
   const resolvedReduction = [
     "```comment",
     "target: m-1",
@@ -39,6 +47,7 @@ test("collectOpenRedexes includes only viewer-actionable open items and ignores 
   const rows = [
     row("prose-1", { body: "Normal settled prose." }),
     row("red-open", { body: openReduction }),
+    row("red-resolving", { body: resolvingReduction }),
     row("red-done", { body: resolvedReduction }),
     row("norn-open-me", {
       senderKind: "system",
@@ -148,8 +157,8 @@ test("collectOpenRedexes includes only viewer-actionable open items and ignores 
     redexes.map((r) => [r.blockId, r.kind, r.rowIndex]),
     [
       ["red-open", "reduction_request", 1],
-      ["norn-open-me", "norn_request", 3],
-      ["cross-space-pending", "cross_space_read", 7],
+      ["norn-open-me", "norn_request", 4],
+      ["cross-space-pending", "cross_space_read", 8],
     ],
   );
 });

@@ -368,14 +368,17 @@ export function PageDialog({ open, onClose, title, id, children, wide = false }:
 }
 
 /** Every conversation about the page (§4.4), by section, the quiet and resolved ones too. */
-export function ConversationList({ conversations, blocks, onOpen, focusBlockId = null, onResolve }: {
+export function ConversationList({ conversations, blocks, onOpen, focusBlockId = null, onResolve, resolvingLinkIds, onForceResolve }: {
   conversations: MarginConversation[];
   blocks: PageDocBlock[];
   onOpen: (conversationId: string) => void;
   /** Opened from a section: its conversations come first. */
   focusBlockId?: string | null;
-  /** Resolves an open discussion, for people who edit the page. */
+  /** Initiates AI summarization and crystallization for an open discussion. */
   onResolve?: (linkId: string) => void;
+  resolvingLinkIds?: ReadonlySet<string>;
+  /** Direct fallback to mark a link resolved without waiting for AI. */
+  onForceResolve?: (linkId: string) => void;
 }) {
   const [filter, setFilter] = useState<"all" | "open" | "resolved">("all");
   const filtered = conversations.filter((item) => filter === "all" || (filter === "resolved" ? item.resolved : !item.resolved));
@@ -430,11 +433,23 @@ export function ConversationList({ conversations, blocks, onOpen, focusBlockId =
                       </span>
                     )}
                   </button>
-                  {onResolve && conversation.linkId && (
-                    <Button variant="ghost" size="xs" className="mt-1.5 shrink-0" title="Its outcome is in the page"
-                      onClick={() => onResolve(conversation.linkId!)}>
-                      Resolve
-                    </Button>
+                  {onResolve && !conversation.resolved && conversation.linkId && (
+                    resolvingLinkIds?.has(conversation.linkId) ? (
+                      <div className="mt-1.5 flex shrink-0 items-center gap-1" data-page-resolve-state="resolving">
+                        <span className="text-xs text-muted-foreground">结晶中…</span>
+                        {onForceResolve && (
+                          <Button variant="ghost" size="xs" title="不等待 AI，直接标记为已解决"
+                            onClick={() => onForceResolve(conversation.linkId!)}>
+                            直接关闭
+                          </Button>
+                        )}
+                      </div>
+                    ) : (
+                      <Button variant="ghost" size="xs" className="mt-1.5 shrink-0" title="发起解决：让 AI 总结并结晶到页面"
+                        onClick={() => onResolve(conversation.linkId!)}>
+                        Resolve
+                      </Button>
+                    )
                   )}
                 </li>
               ))}

@@ -1582,8 +1582,19 @@ test("selecting a passage opens a comment box beside it in the margin; sent, the
   await stubPageConversation(browser, discussion, { linkId: "l-discuss", blockId: "status" });
   // The Hub is slow to create it.
   await fixtureChannelCreate(browser, "channel-create", discussion, { held: true });
-  await fixtureJson(browser, "discuss-message", /\/api\/xmatrix\/channels\/[^/]+\/messages$/u, { message: {} },
-    { method: "POST" });
+  await fixtureJson(browser, "discuss-message", /\/api\/xmatrix\/channels\/[^/]+\/messages$/u, {
+    message: {
+      messageId: "m-discuss",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      body: "ok",
+      sentAt: NOW,
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: E2E_USER_SENDER,
+    },
+  }, { method: "POST" });
   const editor = await openLivePage(browser);
   await commentOn(browser, "In progress");
   // Its *Comment* opens the reply box in the margin, level with the passage, with the caret in it, the passage
@@ -1662,11 +1673,17 @@ test("selecting a passage opens a comment box beside it in the margin; sent, the
   await browser.setViewportSize(E2E_DESKTOP_CONTEXT.viewport);
   await browser.getByRole("button", { name: "Close the conversation" }).click();
   await expect(browser.getByTestId("page-conversation")).toBeHidden();
-  // The section's conversations list it, and resolve it once its outcome is in the page.
+  // The section's conversations list it; clicking Resolve asks AI to summarize and crystallize into the page
+  // instead of directly closing the link, while keeping a direct-close fallback once resolving.
   await editor.locator("h2", { hasText: "Status" }).getByRole("button", { name: "1 conversation about this section" }).click();
   const list = browser.getByTestId("page-conversations");
   await expect(list).toContainText("In progress");
   await list.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "discuss-message"))[1]?.body)
+    .toMatch(/^@auto 发起解决.*In progress.*page:p-relay#status.*link: l-discuss/u);
+  expect(await fixtureRequestBodies(browser, "link-resolve")).toEqual([]);
+  await expect(list.locator("[data-page-resolve-state='resolving']")).toContainText("结晶中…");
+  await list.getByRole("button", { name: "直接关闭", exact: true }).click();
   await expect.poll(async () => fixtureRequestBodies(browser, "link-resolve")).toEqual([{ resolved: true }]);
 });
 
