@@ -1,11 +1,24 @@
 import { sha256Hex } from "@xmatrix/protocol";
 
-/** The handoff a usage-limited Instance gets: `@<name>:<n>:handoff:@auto`.
- * Nothing else is said; the handoff picks the successor and the Channel shows
- * it as one. None for an Instance the Channel cannot address. */
-export function usageLimitHandoffCommand(agentName: string, channelInstanceId: string | undefined): string | undefined {
+export interface UsageLimitHandoffTarget {
+  readonly target: string;
+  readonly ordinal: number;
+}
+
+/**
+ * Resolves the addressable declarative collaborator target (`<name>:<n>`) for a
+ * usage-limited Instance so Hub hands it off via `reconcileChannelCollaboratorAction`
+ * without ever emitting an imperative chat command.
+ */
+export function usageLimitHandoffTarget(
+  agentName: string,
+  channelInstanceId: string | undefined,
+): UsageLimitHandoffTarget | undefined {
   const name = agentName.trim();
-  return name && channelInstanceId ? `@${name}:${channelInstanceId}:handoff:@auto` : undefined;
+  const rawOrdinal = channelInstanceId?.trim();
+  if (!name || !rawOrdinal || !/^[1-9]\d*$/u.test(rawOrdinal)) return undefined;
+  const ordinal = Number(rawOrdinal);
+  return { target: `${name}:${ordinal}`, ordinal };
 }
 
 /** Stable ids for the handoff the turn-failure notice `noticeMessageId` set off.
@@ -25,7 +38,7 @@ export async function usageLimitHandoffIds(noticeMessageId: string): Promise<{
 
 const USAGE_LIMIT_HANDOFF_PREFIX = "system:usage-limit-handoff:";
 
-/** Whether a handoff message is the one xMatrix sent for a usage-limited Instance. */
+/** Whether a historical handoff message is one xMatrix sent for a usage-limited Instance. */
 export function isUsageLimitHandoffMessage(messageId: string): boolean {
   return messageId.startsWith(USAGE_LIMIT_HANDOFF_PREFIX);
 }

@@ -241,7 +241,7 @@ export type { AgentConfigDialogState } from "./agent-config-page";
 
 export type { ComposerSendSnapshot } from "./workspace-shell-message-model";
 
-export { agentInstanceStopBody } from "./agent-instance-stop";
+export { agentInstanceTargetAddress } from "./agent-instance-stop";
 
 export type AgentTraceGroup = {
   key: string;

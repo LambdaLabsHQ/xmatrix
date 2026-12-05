@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   compareDeclarativeBudget,
   declarativeControlLeaks,
+  scanWholeRepoDeclarativeInvariants,
 } from "./check-declarative-control-invariants.mjs";
 
-test("detects imperative stop, reborn, interrupt, handoff, and model/effort UI leaks", () => {
+test("detects imperative stop, reborn, interrupt, handoff, and model/effort UI leaks including raw API calls", () => {
   const sample = [
     "// Comments mentioning sendChannelMessage('@a:1:stop') are ignored",
     "sendLifecycleMention(`@${name}:1:reborn`, instance.id, setBusy);",
@@ -14,10 +17,12 @@ test("detects imperative stop, reborn, interrupt, handoff, and model/effort UI l
     "openTailDraft({ initialBody: `@${name}:1:handoff:@` });",
     "onPrefillCommand(`${mention} /effort `);",
     "sendChannelMessage({ body: '@codex:2:stop' });",
+    "await xmatrixApiRequest({ url, body: { body: '/stop all' } });",
+    "return `@${name}:${ordinal}:stop`;",
   ].join("\n");
 
   assert.deepEqual(declarativeControlLeaks(sample), {
-    imperativeStopSend: 1,
+    imperativeStopSend: 4,
     imperativeRebornSend: 1,
     imperativeInterruptSend: 1,
     imperativeHandoffPrefill: 1,
@@ -28,6 +33,7 @@ test("detects imperative stop, reborn, interrupt, handoff, and model/effort UI l
 test("allows declarative reconcile API calls with zero leaks", () => {
   const clean = [
     "await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(id), method: 'POST', body: { action: { kind: 'stop', target } } });",
+    "await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(id), method: 'POST', body: { action: { kind: 'stop_all' } } });",
     "await onSelectTagOption({ chipId: 'effort', value: 'xhigh' });",
   ].join("\n");
 
@@ -38,6 +44,11 @@ test("allows declarative reconcile API calls with zero leaks", () => {
     imperativeHandoffPrefill: 0,
     imperativeModelEffortPrefill: 0,
   });
+});
+
+test("whole-repo declarative invariants & Z3 proof bindings pass with zero violations", () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  assert.deepEqual(scanWholeRepoDeclarativeInvariants(repoRoot), []);
 });
 
 test("compareDeclarativeBudget enforces monotonic ratchet (over fails, under requires lowering)", () => {

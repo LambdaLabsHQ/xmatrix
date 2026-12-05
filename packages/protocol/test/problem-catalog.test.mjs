@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HANDOFF_REFUSALS, REBORN_REFUSALS, STARTUP_FAILURES, startupFailureWords, LAUNCH_REJECTION_CAUSES_ZH, lifecycleRefusalCode, lifecycleRefusalRow,
-  lifecycleRefusalText, lifecycleRefusalWords, launchRejectionCause, failureReasonCopy, launchFailureCopy, parseStoredFailureReason,
+  lifecycleRefusalWords, launchRejectionCause, failureReasonCopy, launchFailureCopy, parseStoredFailureReason,
   rebornFailureCopy, routingFailureCopy, WAKE_EXTRA_CAUSES, PERMANENT_WAKE_REFUSAL_CODES, REBORN_FAILURE_CAUSES_ZH, ROUTING_FAILURE_CAUSES,
 } from "../dist/problem-catalog.js";
 import { REBORN_FAILURE_REASONS } from "../dist/agent-continuation.js";
@@ -45,10 +45,10 @@ test("every launch rejection code the Hub can record has Chinese words, and no s
     PREPARATION_REJECTION_MESSAGES.registration_quota_exhausted.replace(/ No launch was allocated\.$/u, ""));
 });
 
-test("a refusal's Channel text is its English row with the code last", () => {
-  const text = lifecycleRefusalText("handoff", "registration_quota_exhausted", { source: "@claude:1", successor: "@claude" });
-  assert.match(text, /^@claude couldn't take over @claude:1: out of quota\. @claude:1 has stopped and its work is kept, .* send @claude:1:handoff:@auto\. .* \[registration_quota_exhausted\]$/u);
-  assert.doesNotMatch(text, /\{[a-z]+\}/u, "every placeholder is filled");
+test("lifecycle refusal words fill placeholders in both locales", () => {
+  const en = lifecycleRefusalWords("handoff", "registration_quota_exhausted", "en", { source: "@claude:1", successor: "@claude" });
+  assert.match(en.title, /^@claude couldn't take over @claude:1: out of quota$/u);
+  assert.doesNotMatch([en.title, en.explanation, ...en.steps].join(" "), /\{[a-z]+\}/u, "every placeholder is filled");
   const zh = lifecycleRefusalWords("handoff", "registration_quota_exhausted", "zh", { source: "@claude:1", successor: "@claude" });
   assert.equal(zh.title, "@claude 额度用完了，没能接手 @claude:1");
   assert.match(lifecycleRefusalWords("handoff", "registration_quota_exhausted", "en", { source: "@a:1", successor: "@auto" }).steps[0],

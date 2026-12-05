@@ -1,4 +1,8 @@
-import { hasNornRunLine, hasTrailingIncompleteTrigger } from "@xmatrix/core-mbt";
+import {
+  collaboratorMessageAdmissionPolicy,
+  hasNornRunLine,
+  hasTrailingIncompleteTrigger,
+} from "@xmatrix/core-mbt";
 import type { AutoLaunchMention } from "./agent-auto-mention.js";
 import { parseAutoLaunchMentions, hasRetiredAgentLaunchMention } from "./agent-auto-mention.js";
 import {
@@ -38,7 +42,46 @@ export type InteractionPresentationRef = "mention.v1" | "launch.v1" | "handoff.v
 export type RetiredAgentControlKind = "stop" | "interrupt" | "reborn" | "handoff" | "model" | "effort" | "goal";
 
 export const RETIRED_AGENT_CONTROL_NOTICE =
-  "Imperative agent control commands (/stop, /kill, :stop, :reborn, :handoff:, :interrupt, /model, /effort, /goal) are retired. Edit the Agent's expression in place (e.g. @agent(model:opus, effort:high)) or use the Collaborators panel.";
+  "Imperative agent control commands (/stop, /kill, :stop, :reborn, :handoff:, :interrupt, /model, /effort, /goal) are retired. Edit the Agent's declaration in place (e.g. @agent model:opus effort:high) or use the Collaborators panel.";
+
+export interface MessageAdmissionVerdict {
+  readonly allowCommit: boolean;
+  readonly rejectRetiredControl: boolean;
+  readonly retiredControl?: RetiredAgentControlKind;
+  readonly notice?: string;
+}
+
+/**
+ * Z3-proved fail-closed message admission gate (`collaborator_message_admission_policy`).
+ * Any speech message carrying a retired imperative control command is rejected BEFORE
+ * persistence so imperative chat commands can never pollute the live Channel document.
+ */
+export function evaluateMessageAdmission(
+  body: string,
+  options?: { readonly isSystemFactNotice?: boolean },
+): MessageAdmissionVerdict {
+  const isSystemFactNotice = options?.isSystemFactNotice === true;
+  if (isSystemFactNotice) {
+    return { allowCommit: true, rejectRetiredControl: false };
+  }
+  const interaction = parseMessageInteraction(body);
+  const controlKind = interaction.refused === "retired_control_syntax"
+    ? (interaction.retiredControl ?? "stop")
+    : "none";
+  const decision = collaboratorMessageAdmissionPolicy({
+    controlKind,
+    isSystemFactNotice: false,
+  });
+  if (decision.rejectRetiredControl) {
+    return {
+      allowCommit: false,
+      rejectRetiredControl: true,
+      ...(interaction.retiredControl ? { retiredControl: interaction.retiredControl } : {}),
+      notice: RETIRED_AGENT_CONTROL_NOTICE,
+    };
+  }
+  return { allowCommit: true, rejectRetiredControl: false };
+}
 
 export interface InteractionOperationDescriptor {
   id: string;

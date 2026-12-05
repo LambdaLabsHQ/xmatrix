@@ -1,3 +1,8 @@
+import { collaboratorUsageLimitHandoffChannel } from "@xmatrix/core-mbt";
+import {
+  createChannelCollaboratorReconcilePort,
+  reconcileChannelCollaboratorAction,
+} from "../channel-collaborators-reconcile";
 import { patchCommandResultControls } from "../command-result";
 import { consumeActiveInstancePendingSwitch } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
@@ -91,7 +96,7 @@ import {
   shouldPersistAgentTurnFailureNotice,
 } from "./agent-turn-failure-notice";
 import {
-  usageLimitHandoffCommand,
+  usageLimitHandoffTarget,
   usageLimitHandoffIds,
 } from "./agent-usage-limit-handoff";
 import { recordInstancePresentation, runtimeRepository } from "../runtime";
@@ -191,6 +196,16 @@ export interface PostgresAgentInstancePortDependencies {
   instanceRecords?: InstanceRecordCache;
   /** Offer to retry a turn refused for a quota narrower than the account (offerUsageLimitRecovery). */
   offerUsageLimitRetry?(input: UsageLimitRecovery): Promise<void>;
+  /** Declaratively hand off a usage-limited Instance to @auto via collaborator reconcile (zero chat commands). */
+  handoffUsageLimitedInstance?(input: {
+    channelId: string;
+    actorUserId: string;
+    requestId: string;
+    target: string;
+    ordinal: number;
+    instanceId: string;
+    sourceMessageId: string;
+  }): Promise<void>;
   /** The Run holds an open request of a Norn program (openNornRequests): the program hands that work on itself. */
   holdsNornRequest?(session: Readonly<AgentInstanceRuntimeSession>): Promise<boolean>;
   /** Update the original queued switch receipt in place and clear persisted wake choice. */
@@ -252,6 +267,23 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       },
       turnRetry: (session, message) => reportAgentTurnRetry(input.env, session, message),
       offerUsageLimitRetry: (recovery) => offerUsageLimitRecovery(input.env, recovery),
+      handoffUsageLimitedInstance: async (handoff) => {
+        await reconcileChannelCollaboratorAction({
+          action: {
+            kind: "handoff",
+            target: handoff.target,
+            ordinal: handoff.ordinal,
+            instanceId: handoff.instanceId,
+            to: { agent: "auto", ordinal: handoff.ordinal },
+          },
+          port: createChannelCollaboratorReconcilePort({
+            env: input.env,
+            channelId: handoff.channelId,
+            actorUserId: handoff.actorUserId,
+            requestId: handoff.requestId,
+          }),
+        });
+      },
       holdsNornRequest: async (session) => (await openNornRequests(input.env, { channelId: session.run.channelId,
         runId: session.principal.runId, instanceId: session.run.instanceId })).some(request => request.held),
       signedOutTurn: (session) => signedOutTurn(input.env, { runId: session.principal.runId,
@@ -949,12 +981,16 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     // explains, waits on this one for a quota retry its owner chooses.
     if (limit?.usedUp === "scope" || limit?.usedUp === "unresolved") {
       await this.offerUsageLimitRetry(session, command.messageId, limit);
-    } else if (await this.holdsNornRequest(session)) {
-      // A Norn program's request this Run holds: the program hands it to a new
-      // Instance and lets this one go. A handoff besides would start a second
-      // successor that cannot answer the request and that nothing lets go.
-      return;
-    } else await this.handOffUsageLimitedInstance(session, command.messageId);
+    } else {
+      const target = usageLimitHandoffTarget(session.principal.agentName, session.run.channelInstanceId);
+      const holdsNorn = await this.holdsNornRequest(session);
+      if (collaboratorUsageLimitHandoffChannel({
+        hasAddressableInstance: target !== undefined,
+        holdsNornRequest: holdsNorn,
+      }) === "declarative_reconcile_handoff" && target) {
+        await this.handOffUsageLimitedInstance(session, command.messageId, target);
+      }
+    }
   }
 
   /**
@@ -1040,29 +1076,23 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
   private async handOffUsageLimitedInstance(
     session: Readonly<AgentInstanceRuntimeSession>,
     sourceMessageId: string,
+    target: { readonly target: string; readonly ordinal: number },
   ): Promise<void> {
+    if (!this.dependencies.handoffUsageLimitedInstance) return;
     const ids = await usageLimitHandoffIds(sourceMessageId);
-    const channelId = session.run.channelId;
-    const ownerUserId = session.principal.ownerUserId;
-    const body = usageLimitHandoffCommand(session.principal.agentName, session.run.channelInstanceId);
-    if (!body) return;
     try {
-      // xMatrix's, posted as the owner like other continuation notices: by
-      // now the handoff may already be stopping the source Run, so that Run's
-      // proof can no longer vouch for a message.
-      await this.dependencies.messages.append({
-        commandId: runtimeCommandId("agent-append", ids.noticeMessageId),
-        messageId: ids.noticeMessageId,
-        channelId,
-        body,
-        principal: { kind: "user", id: ownerUserId },
-        senderSnapshot: productAgentSystemNoticeSenderSnapshot(ownerUserId),
-        residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
-          xmatrixUsageLimitHandoff: true, sourceMessageId } },
-      }, { actorUserId: ownerUserId });
+      await this.dependencies.handoffUsageLimitedInstance({
+        channelId: session.run.channelId,
+        actorUserId: session.principal.ownerUserId,
+        requestId: ids.commandId,
+        target: target.target,
+        ordinal: target.ordinal,
+        instanceId: session.run.instanceId,
+        sourceMessageId,
+      });
     } catch (error) {
       if (error instanceof RuntimeAuthorityOperationError && error.committedIdentityConflict) return;
-      console.error("Agent usage-limit handoff could not be posted", error);
+      console.error("Agent usage-limit handoff could not be reconciled", error);
     }
   }
 

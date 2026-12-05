@@ -227,7 +227,7 @@ export async function decideProductAgentSwitch(input: {
     return { status: "error", message: target.state === "asleep"
       ? `${address} is asleep, so it has no session to switch. It wakes on its next message; send this again then.`
       : target.state === "stopped"
-        ? `${address} has stopped. Start it again with ${address}:reborn, then send this again.`
+        ? `${address} has stopped. Restart it from the Collaborators panel (or restore its declaration), then try again.`
         : target.state === "starting"
           ? `${address} is still starting${onMachine(target)} and did not come up while xMatrix waited. Send this again once it is running.`
           : `${address} is not connected to xMatrix right now${onMachine(target)} and did not come back while xMatrix waited. Send this again once it is back.`,
@@ -259,44 +259,6 @@ export interface ProductAgentControlPort {
   recordOutcomes(channelId: string, outcomes: readonly AgentControlOutcomeRecord[]): Promise<void>;
   /** Tell one Instance to continue the turn its switches cancelled. */
   continueTurn?(channelId: string, input: { instanceId: string; requestIds: string[]; body: string }): Promise<void>;
-}
-
-/**
- * The input a continued turn starts from. Every harness needs input to start
- * inference, and the cancelled turn ends on the harness's own record of the
- * cancellation, which a model otherwise reads as a person rejecting its work.
- * So it says who cancelled the turn and why, and nothing else.
- */
-export function switchContinuationPrompt(selections: readonly string[]): string {
-  const cause = selections.length === 0
-    ? "for a model or effort switch, which was not applied"
-    : `so that the switch to ${selections.join(" and ")} took effect at once`;
-  return `[xMatrix] xMatrix interrupted your previous turn ${cause}; no person interrupted or `
-    + "rejected anything. A tool call cancelled by that interrupt may have partly run: check its side "
-    + "effects before retrying it. Continue the interrupted work from where it stopped. If it was "
-    + "already complete, end the turn without doing anything more.";
-}
-
-export interface ProductAgentControlResult {
-  kind: ProductAgentControlKind;
-  outcome: ProductAgentControlOutcome;
-}
-
-function outcomeRecord(command: ProductAgentControlCommand, outcome: ProductAgentControlOutcome): AgentControlOutcomeRecord {
-  const statement = { kind: command.kind, target: command.target };
-  switch (outcome.status) {
-    case "switched": return { ...statement, status: "switched", selected: outcome.selected,
-      ...(outcome.onWake ? { onWake: true } : {}),
-      ...(outcome.nextTurn ? { nextTurn: true } : {}),
-      ...(outcome.summary ? { summary: outcome.summary } : {}) };
-    case "catalog": return { ...statement, status: "catalog", options: [...outcome.options],
-      ...(outcome.current ? { current: outcome.current } : {}), ...(outcome.usedUp?.length ? { usedUp: outcome.usedUp } : {}) };
-    case "no_instance": return { ...statement, status: "no_instance" };
-    case "error": return { ...statement, status: "error", message: outcome.message,
-      ...(outcome.quotaExhausted ? { quotaExhausted: outcome.quotaExhausted } : {}),
-      ...(outcome.starting ? { starting: true } : {}),
-      ...(outcome.summary ? { summary: outcome.summary } : {}) };
-  }
 }
 
 export interface QueuedSwitchSettlement {
@@ -369,63 +331,4 @@ export function applyQueuedSwitchSettlementToOutcomes(
       summary: `已切到 ${applied}`,
     };
   });
-}
-
-export async function orchestrateProductAgentControlCommands(input: {
-  channelId: string;
-  body: string;
-  port: ProductAgentControlPort;
-}): Promise<ProductAgentControlResult[]> {
-  const commands = parseProductAgentControlCommands(input.body);
-  if (commands.length === 0) return [];
-
-  const results: ProductAgentControlResult[] = [];
-  /* Sequentially: a model switch changes which efforts the Instance offers, so
-     an effort statement written after one has to be resolved against the model
-     that is live by then. */
-  for (const command of commands) {
-    let outcome: ProductAgentControlOutcome;
-    try {
-      outcome = await input.port.switchControl({
-        channelId: input.channelId,
-        target: command.target,
-        kind: command.kind,
-        ...(command.value ? { value: command.value } : {}),
-      });
-    } catch (error) {
-      outcome = {
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      };
-    }
-    results.push({ kind: command.kind, outcome });
-  }
-
-  /* One decision, one result, drawn on the statements that asked for it: it
-     is not a message, so it neither previews, counts as unread nor wakes. */
-  await input.port.recordOutcomes(input.channelId,
-    results.map(({ outcome }, index) => outcomeRecord(commands[index]!, outcome)));
-  /* A turn a switch cancelled continues on what is selected now, once per
-     Instance after every statement has landed: the first switch cancels the
-     turn and the next must not cancel its continuation again. */
-  if (input.port.continueTurn) {
-    const byTarget = new Map<string, { instanceId?: string; requestIds: string[]; selections: string[] }>();
-    for (const [index, { kind, outcome }] of results.entries()) {
-      if (outcome.status !== "switched" && outcome.status !== "error") continue;
-      const target = commands[index]!.target.toLowerCase();
-      const entry = byTarget.get(target) ?? { requestIds: [], selections: [] };
-      if (outcome.status === "switched") entry.selections.push(`${kind} \`${outcome.selected}\``);
-      if (outcome.continuation) {
-        entry.instanceId = outcome.continuation.instanceId;
-        entry.requestIds.push(outcome.continuation.requestId);
-      }
-      byTarget.set(target, entry);
-    }
-    for (const { instanceId, requestIds, selections } of byTarget.values()) {
-      if (!instanceId) continue;
-      await input.port.continueTurn(input.channelId, { instanceId, requestIds,
-        body: switchContinuationPrompt(selections) });
-    }
-  }
-  return results;
 }

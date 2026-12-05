@@ -859,6 +859,7 @@ const COLLABORATOR_UI_SURFACES = [
   "trace_window",
   "pending_badge",
   "message_sender_menu",
+  "channel_deletion_dialog",
 ] as const;
 
 const COLLABORATOR_UI_ACTIONS = [
@@ -870,6 +871,7 @@ const COLLABORATOR_UI_ACTIONS = [
   "reborn",
   "handoff",
   "spawn",
+  "stop_all",
 ] as const;
 
 const COLLABORATOR_UI_CHANNELS = ["denied", "reconcile_api"] as const;
@@ -980,21 +982,76 @@ const RETIRED_CHAT_CONTROL_KINDS = [
 const CHAT_CONTROL_VERDICTS = [
   "not_a_control",
   "refuse_retired_syntax",
-  "allow_internal_system_handoff",
 ] as const;
 
 export type RetiredChatControlKind = (typeof RETIRED_CHAT_CONTROL_KINDS)[number];
 export type ChatControlPolicyVerdict = (typeof CHAT_CONTROL_VERDICTS)[number];
 
-/** Z3-proved retired imperative chat control policy (refuses all 9 user commands; only internal auto-handoff allowed). */
+/** Z3-proved retired imperative chat control policy (refuses all 9 imperative commands with zero backdoors). */
 export function collaboratorChatControlPolicy(i: {
   readonly controlKind: RetiredChatControlKind;
-  readonly isInternalSystemAutoHandoff?: boolean;
 }): ChatControlPolicyVerdict {
   const code = RETIRED_CHAT_CONTROL_KINDS.indexOf(i.controlKind);
   return CHAT_CONTROL_VERDICTS[
-    mbt.collaborator_chat_control_policy(code < 0 ? 0 : code, i.isInternalSystemAutoHandoff === true)
+    mbt.collaborator_chat_control_policy(code < 0 ? 0 : code)
   ] ?? "not_a_control";
+}
+
+/** Z3-proved fail-closed message admission policy: rejects retired imperative controls before DB commit. */
+export function collaboratorMessageAdmissionPolicy(i: {
+  readonly controlKind: RetiredChatControlKind;
+  readonly isSystemFactNotice: boolean;
+}): {
+  readonly allowCommit: boolean;
+  readonly rejectRetiredControl: boolean;
+  readonly allowImperativeExec: boolean;
+} {
+  const code = RETIRED_CHAT_CONTROL_KINDS.indexOf(i.controlKind);
+  const raw = mbt.collaborator_message_admission_policy(code < 0 ? 0 : code, i.isSystemFactNotice) as {
+    allow_commit: boolean;
+    reject_retired_control: boolean;
+    allow_imperative_exec: boolean;
+  };
+  return {
+    allowCommit: raw.allow_commit,
+    rejectRetiredControl: raw.reject_retired_control,
+    allowImperativeExec: raw.allow_imperative_exec,
+  };
+}
+
+const AGENT_CONTROL_SURFACES = [
+  "marked_collaborators_declaration",
+  "birthplace_doc_edit",
+  "marked_imperative_verb",
+  "chat_message_command",
+] as const;
+const AGENT_CONTROL_CHANNELS = ["forbidden", "declarative_reconcile"] as const;
+
+export type AgentControlSurface = (typeof AGENT_CONTROL_SURFACES)[number];
+export type AgentControlChannel = (typeof AGENT_CONTROL_CHANNELS)[number];
+
+/** Z3-proved Agent runtime control channel: strictly declarative, zero imperative verbs or chat commands. */
+export function collaboratorAgentControlChannel(i: {
+  readonly surface: AgentControlSurface;
+  readonly canWrite: boolean;
+}): AgentControlChannel {
+  const code = AGENT_CONTROL_SURFACES.indexOf(i.surface);
+  return AGENT_CONTROL_CHANNELS[
+    mbt.collaborator_agent_control_channel(code, i.canWrite)
+  ] ?? "forbidden";
+}
+
+const USAGE_LIMIT_HANDOFF_CHANNELS = ["skip", "declarative_reconcile_handoff"] as const;
+export type UsageLimitHandoffChannel = (typeof USAGE_LIMIT_HANDOFF_CHANNELS)[number];
+
+/** Z3-proved usage-limit auto-handoff channel: strictly declarative reconcile, never chat message handoff. */
+export function collaboratorUsageLimitHandoffChannel(i: {
+  readonly hasAddressableInstance: boolean;
+  readonly holdsNornRequest: boolean;
+}): UsageLimitHandoffChannel {
+  return USAGE_LIMIT_HANDOFF_CHANNELS[
+    mbt.collaborator_usage_limit_handoff_channel(i.hasAddressableInstance, i.holdsNornRequest)
+  ] ?? "skip";
 }
 
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
