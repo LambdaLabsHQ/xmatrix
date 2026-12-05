@@ -1,8 +1,13 @@
 # Release Updates
 
+## Unreleased: edit image tiles inherit the read frame (no muted mat / shadow fork)
+
+Paste/upload edit tiles were restating `MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS` with `bg-muted/40` and without `shadow-none`, so a new paste looked shaded next to an already-uploaded read tile. Edit now extends `MESSAGE_IMAGE_ATTACHMENT_CLASS` the same way video edit extends the video read class — selection outline only. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
 
 Restricts `collectOpenRedexes` (`apps/web/src/components/dashboard/live-redex-index.ts`, `workspace-message-timeline.tsx`, `workspace-shell-view.tsx`) to items the signed-in viewer can actually act on and settle (open embedded comments, unsettled human-held Norn decision cards assigned to this viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read grants). Excludes live external GitHub PR/CI/workflow fact blocks (such as running release trains), agent-held or other-user Norn cards, and static historical cards/runtime alerts whose recovery state is not stored on the row, so the top "N 项待处理" pill and initial document opening anchor never point to non-actionable or already-settled blocks. Web only. Recovery is a CI-validated beta reverting this change.
+
 
 ## Unreleased: the first ↵ lands a command, the next ↵ writes a new line
 
