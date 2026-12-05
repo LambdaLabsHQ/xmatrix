@@ -1286,12 +1286,58 @@ pub struct AgentLifecycleSnapshot {
 
 // ── Client → Hub Messages ────────────────────────────────────────────────────
 
+/// Coarse OS family sent in `agent_instance_connect.runtime.platform`
+/// (`macos | windows | linux`). Never includes hostname, OS patch version,
+/// username, or hardware identifiers.
+pub fn coarse_client_platform() -> Option<String> {
+    match std::env::consts::OS {
+        "macos" => Some("macos".into()),
+        "windows" => Some("windows".into()),
+        "linux" | "freebsd" | "openbsd" => Some("linux".into()),
+        _ => None,
+    }
+}
+
+/// Coarse release track (`stable | beta | dev`) derived from canonical semver.
+pub fn infer_release_channel(version: &str) -> Option<String> {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let mut parts = without_build.splitn(2, '-');
+    let core = parts.next().unwrap_or("");
+    let prerelease = parts.next();
+    if core == "0.0.0" {
+        return Some("dev".into());
+    }
+    let core_nums: Vec<&str> = core.split('.').collect();
+    if core_nums.len() != 3 || core_nums.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    match prerelease {
+        None => Some("stable".into()),
+        Some(tag) => {
+            let first = tag.split('.').next().unwrap_or("").to_ascii_lowercase();
+            if first == "beta" || first.starts_with("beta") || first == "rc" || first.starts_with("rc") {
+                Some("beta".into())
+            } else {
+                Some("dev".into())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentInstanceRuntimeIdentity {
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub client_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub release_channel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub platform: Option<String>,
     pub protocol_version: u32,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub capabilities: Option<Vec<String>>,
@@ -1300,6 +1346,10 @@ pub(crate) struct AgentInstanceRuntimeIdentity {
 /// Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
 /// `agent_instance_connect.joinChannel` in the same round trip as connect.
 pub const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY: &str = "connect_join_channel_v1";
+/// Hub serves blockless continuous Channel document read/patch/cursor routes.
+pub const HUB_CAPABILITY_CHANNEL_DOCUMENT_V1: &str = "channel_document_v1";
+/// Hub supports character-exact `working_presence` spans (`charOffset`/`charEnd`).
+pub const HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1: &str = "working_presence_char_span_v1";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1820,6 +1870,12 @@ pub enum AgentInstanceServerMessage {
     AgentInstanceConnected {
         agent: SerializedAgent,
         peers: Vec<SerializedAgent>,
+        /// Canonical xMatrix Hub release semver when known.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        hub_version: Option<String>,
+        /// Coarse Hub release track (`stable | beta | dev`).
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        hub_release_channel: Option<String>,
         /// Client frame types this Hub accepts beyond the original set. A Hub
         /// closes the socket on a type it does not know, so a newer type is
         /// sent only when listed here.

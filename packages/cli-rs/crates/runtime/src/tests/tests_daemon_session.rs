@@ -1766,7 +1766,7 @@ async fn run_registration_fixture(
         }
     } else {
         protocol::AgentInstanceServerMessage::AgentInstanceConnected {
-            agent: test_serialized_agent("codex"), peers: vec![], hub_capabilities: None,
+            agent: test_serialized_agent("codex"), peers: vec![], hub_version: None, hub_release_channel: None, hub_capabilities: None,
         }
     };
     socket.send(tokio_tungstenite::tungstenite::Message::Text(

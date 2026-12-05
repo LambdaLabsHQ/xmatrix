@@ -1536,6 +1536,78 @@ pub enum ChannelCommand {
         #[arg(long, default_value_t = 50)]
         limit: u32,
     },
+    /// Read, patch, or place a working cursor in a channel as one continuous blockless document
+    Doc {
+        #[command(subcommand)]
+        command: ChannelDocCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ChannelDocCommand {
+    /// Read the channel as continuous Markdown text (no messageId or #seq exposed)
+    Read {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Maximum number of recent storage chunks in the window (default 80)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
+        limit: Option<u32>,
+        /// Page backward before a previously returned `windowStartSequence`
+        #[arg(long)]
+        before_seq: Option<u64>,
+        /// Print the raw JSON document payload instead of Markdown text
+        #[arg(long)]
+        json: bool,
+    },
+    /// Patch a channel document by exact text quote (single-chunk or cross-chunk atomic merge)
+    Patch {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Exact text snippet to replace
+        #[arg(long = "old")]
+        old_text: String,
+        /// Replacement text
+        #[arg(long = "new")]
+        new_text: String,
+        /// Optional disambiguating text immediately before `--old`
+        #[arg(long = "before")]
+        before_context: Option<String>,
+        /// Optional disambiguating text immediately after `--old`
+        #[arg(long = "after")]
+        after_context: Option<String>,
+        /// Optional optimistic concurrency `version` from `channel doc read --json`
+        #[arg(long = "version")]
+        expected_version: Option<String>,
+        /// Print the JSON patch receipt
+        #[arg(long)]
+        json: bool,
+    },
+    /// Place or clear a character-level working cursor in the channel document
+    Cursor {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Exact text quote to anchor the cursor on
+        #[arg(long)]
+        quote: Option<String>,
+        /// Continuous document character offset (UTF-16 code units)
+        #[arg(long)]
+        offset: Option<u64>,
+        /// Optional end offset for a selection range
+        #[arg(long)]
+        end: Option<u64>,
+        /// Cursor state: reading | thinking | typing | waiting | idle | clear
+        #[arg(long)]
+        state: Option<String>,
+        /// Optional short cursor status label
+        #[arg(long)]
+        label: Option<String>,
+        /// Clear the active cursor instead of placing one
+        #[arg(long)]
+        clear: bool,
+        /// Print the JSON cursor acknowledgement
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]

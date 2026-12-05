@@ -240,6 +240,8 @@ async fn hub_relay_with_capabilities(
         let connected = AgentInstanceServerMessage::AgentInstanceConnected {
             agent,
             peers: Vec::new(),
+            hub_version: None,
+            hub_release_channel: None,
             hub_capabilities: Some(hub_capabilities),
         };
         let (mut hub, mut frames) = trace_fixture_socket::registered_agent_socket(&listener, connected)

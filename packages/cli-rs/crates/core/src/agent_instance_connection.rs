@@ -911,6 +911,7 @@ impl AgentInstanceConnectionClient {
                 agent,
                 peers,
                 hub_capabilities,
+                ..
             } => {
                 store_hub_capabilities(&self.hub_capabilities, hub_capabilities);
                 (agent, peers)
@@ -1229,6 +1230,7 @@ impl AgentInstanceConnectionClient {
                             agent,
                             peers,
                             hub_capabilities: advertised,
+                            ..
                         } => {
                             store_hub_capabilities(&hub_capabilities, advertised);
                             (agent, peers)
