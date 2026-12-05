@@ -20,6 +20,7 @@ import {
   HUMAN_HUB_CAPABILITIES,
   resolveHubHandshakeIdentity,
 } from "../src/runtime-transport/hub-handshake-metadata.ts";
+import { agentRunHttpRouteAllowed } from "../src/index-shared.ts";
 
 function createFakeSocket() {
   const sent = [];
@@ -167,4 +168,25 @@ test("AgentInstance hibernation preserves normalized clientPlatform and clientRe
   const restored = parseAgentInstanceHibernationAttachment(attachment);
   assert.equal(restored?.session.clientPlatform, "linux");
   assert.equal(restored?.session.clientReleaseChannel, "beta");
+});
+
+test("agentRunHttpRouteAllowed admits blockless channel document read, patch, and cursor routes", () => {
+  const run = {
+    runId: "r-1",
+    agentId: "a-1",
+    agentName: "antigravity",
+    ownerUserId: "u-1",
+    spaceId: "s-1",
+    channelId: "ch-1",
+    executionKey: "exec-1",
+    machineId: "m-1",
+    hostId: "",
+    instanceId: "inst-1",
+    permissions: [],
+  };
+  const req = (method, path) => new Request(`https://hub.test${path}`, { method });
+  assert.equal(agentRunHttpRouteAllowed(req("GET", "/api/channels/ch-1/document"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/document/patch"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("POST", "/api/channels/ch-1/document/cursor"), run), true);
+  assert.equal(agentRunHttpRouteAllowed(req("DELETE", "/api/channels/ch-1/document"), run), false);
 });
