@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as coreMbt from "@xmatrix/core-mbt";
 import * as protocol from "@xmatrix/protocol";
 import * as connectorDelivery from "../src/connector-message-delivery.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
@@ -46,6 +47,7 @@ test("committed Connector messages wake their recipients, without interpreting p
 test("post-commit Connector dispatch uses the authenticated Instance rather than its Agent id", async () => {
   const commands = [];
   const postCommit = await loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), name => {
+    if (name === "@xmatrix/core-mbt") return coreMbt;
     if (name === "@xmatrix/protocol") return protocol;
     if (name === "./connectors/registry") return { connectorForCommand: () => ({ id: "gmail",
       commands: { run: async input => { commands.push(input); } } }) };
@@ -63,6 +65,7 @@ test("post-commit Connector dispatch uses the authenticated Instance rather than
 test("post-commit returns retired control refusal notices to the sender without executing imperative commands", async () => {
   const notices = [];
   const postCommit = await loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), name => {
+    if (name === "@xmatrix/core-mbt") return coreMbt;
     if (name === "@xmatrix/protocol") return protocol;
     if (name === "./product-agent-mention-authority-adapter") return {
       dispatchProductAgentSystemNotice: async (input) => { notices.push(input.body); } };
