@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "./fixtures";
+import { expect, test, type Locator, type Page } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
@@ -8,6 +8,22 @@ test.use(E2E_DESKTOP_CONTEXT);
 const RED = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 const BLUE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==";
 const png = (name: string, data: string) => ({ name, mimeType: "image/png", buffer: Buffer.from(data, "base64") });
+
+/** Paste one PNG via DataTransfer.items (empty `files`, as some browsers do for screenshots). */
+async function pasteClipboardPng(composer: Locator, data: string, name: string) {
+  await composer.evaluate((el, payload) => {
+    const bytes = Uint8Array.from(atob(payload.b64), (ch) => ch.charCodeAt(0));
+    const file = new File([bytes], payload.name, { type: "image/png" });
+    const clipboardData = {
+      files: [],
+      items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      getData: () => "",
+    };
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: clipboardData });
+    el.dispatchEvent(event);
+  }, { b64: data, name });
+}
 
 async function openComposer(
   page: Page,
@@ -130,18 +146,7 @@ test("attachment examples in literal Markdown remain text through editing and se
 test("pasting a clipboard image via DataTransfer.items (with empty files) uploads, previews, and sends in LiveBlockEditor", async ({ page }) => {
   const composer = await openComposer(page);
   await composer.click();
-  await composer.evaluate((el, b64) => {
-    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-    const file = new File([bytes], "clipboard-shot.png", { type: "image/png" });
-    const clipboardData = {
-      files: [],
-      items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
-      getData: () => "",
-    };
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: clipboardData });
-    el.dispatchEvent(event);
-  }, RED);
+  await pasteClipboardPng(composer, RED, "clipboard-shot.png");
   await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(1);
   await expect(composer.locator('img[alt="clipboard-shot.png"]')).toHaveAttribute("src", /^blob:/u);
   await expect(composer).not.toContainText("attachment:");
@@ -197,18 +202,7 @@ test("video upload shows an inline placeholder with live progress immediately an
 test("pasting an image into a new channel leaves a typing line below the placeholder", async ({ page }) => {
   const composer = await openComposer(page, [], { holdUploadIntent: true });
   await composer.click();
-  await composer.evaluate((el, b64) => {
-    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-    const file = new File([bytes], "shot.png", { type: "image/png" });
-    const clipboardData = {
-      files: [],
-      items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
-      getData: () => "",
-    };
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: clipboardData });
-    el.dispatchEvent(event);
-  }, RED);
+  await pasteClipboardPng(composer, RED, "shot.png");
   await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(1);
   await expect(composer.getByTestId("live-block-uploading")).toBeVisible();
   await page.keyboard.type("caption under image");
