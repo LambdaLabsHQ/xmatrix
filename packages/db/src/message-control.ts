@@ -3384,7 +3384,11 @@ export class PostgresMessageRepository {
     const mutation = messageMutation(input);
     const { spaceId, channelId, principal, commandId, messageId, expectedVersion, requestDigest } = mutation;
     const commandKind = `message-${input.kind}`;
-    const access = input.kind === "reaction" ? "participant" : "author";
+    const access = input.kind === "reaction"
+      ? "participant"
+      : input.kind === "attachment"
+        ? "coedit"
+        : "author";
     return this.mutateMessage(mutation, commandKind, commandKind, access, async (transaction, candidate) => {
       const now = new Date().toISOString();
       const entityVersion = expectedVersion + 1;

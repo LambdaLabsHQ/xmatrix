@@ -1183,7 +1183,7 @@ export async function postgresMessageMutation(
   messageId = bounded(messageId, "messageId");
   const mutationAccess = family === "message-reaction"
     ? "participant"
-    : family === "edit-message"
+    : family === "edit-message" || family === "message-attachment"
       ? "coedit"
       : family === "recall-message" || family === "delete-message"
         ? "coedit_or_admin"

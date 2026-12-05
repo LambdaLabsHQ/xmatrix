@@ -51,11 +51,33 @@ test("an Agent reacts under the identity its messages carry", async () => {
   assert.equal(upsert.values[7], "agent");
 });
 
-test("a non-author still cannot edit a message's attachments", async () => {
-  const db = database();
-  await assert.rejects(new PostgresMessageRepository(db).mutateCollection({
+test("a non-author can update attachments on a co-editable prose block, but not on a system block", async () => {
+  const db = database((query) =>
+    query.name === "message_attachment_collection_update_v1" ? [{ message_id: "message-1" }] : []);
+  const result = await new PostgresMessageRepository(db).mutateCollection({
+    ...reaction({ kind: "user", id: "member-1" }), kind: "attachment", action: "add",
+    sealedAttachments: [{
+      id: "attachment-1", name: "paste.png", mimeType: "image/png", size: 123,
+      contentHash: "a".repeat(64), objectKey: "private-r2/test/attachment-1",
+    }],
+  });
+  assert.equal(result.attachments.length, 1);
+
+  const systemDb = recordingDatabase((query) => openMessageChannel(query)
+    ?? (query.name?.startsWith("message_mutation_candidate_")
+      ? [{ ...messageRow(), author_kind: "system", author_id: "system" }]
+      : []));
+  await assert.rejects(new PostgresMessageRepository(systemDb).mutateCollection({
     ...reaction({ kind: "user", id: "member-1" }), kind: "attachment", action: "remove",
     attachmentId: "attachment-1",
+  }), (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable");
+});
+
+test("a non-author still cannot edit a message's annotations", async () => {
+  const db = database();
+  await assert.rejects(new PostgresMessageRepository(db).mutateCollection({
+    ...reaction({ kind: "user", id: "member-1" }), kind: "annotation", action: "upsert",
+    namespace: "notes", payload: { text: "nope" },
   }), (error) => error instanceof MessageAuthorityError && error.code === "forbidden");
 });
 

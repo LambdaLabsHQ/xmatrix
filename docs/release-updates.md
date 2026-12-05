@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: allow image paste when co-editing blocks and inside inline comments
+
+Aligns `message-attachment` mutation authorization with `edit-message`'s `coedit` access in Hub (`packages/hub/src/postgres-message-authority.ts`) and DB (`packages/db/src/message-control.ts`) so Humans and Agents with Channel write access can paste/attach images while co-editing Human/Agent prose blocks (keeping system/app/non-prose blocks fail-closed). Also wires clipboard image paste upload, thumbnail previews, and attachment rendering into `InlineCommentComposerCard` and `InlineCommentThreadCard`. Hub and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
 
 Improves in-flow Channel comments (`reduction-request-card.tsx`, `workspace-shell-rich-message.tsx`, `workspace-message-timeline.tsx`): (1) adapts card width to content and viewport (`w-fit` bounded by `18rem`–`40rem` on desktop, `32rem` cap for composers, 100% bounded on mobile/nested lists); (2) replaces the ambiguous bare `✓` icon with an explicit `解决` button; (3) prevents clicking beside a comment card or entering `LiveBlockEditor` on the target block from collapsing/unmounting open inline comment cards. Web only. Recovery is a CI-validated beta reverting this change.
