@@ -115,7 +115,7 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   expect(typography.taskCodeHeight).toBeLessThan(34);
 });
 
-test("wide channel tables keep a horizontal scrollport in view and edit mode", async ({ page }) => {
+test("wide channel tables keep identical column layout and horizontal scrollport in view and edit mode", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 860 });
   const wideCell = "MapLibre GL + Cloudflare R2 自托管 Protomaps (.pmtiles) 与 Google Places + Gemini Search Grounding 替换高德底图与大陆 POI";
   const body = [
@@ -145,30 +145,58 @@ test("wide channel tables keep a horizontal scrollport in view and edit mode", a
   const row = page.locator(".app-message-row", { hasText: "去高德依赖表" });
   const viewScroller = row.locator(".message-table-scroll");
   await expect(viewScroller).toBeVisible();
-  await expect.poll(() => viewScroller.evaluate((element) => ({
-    canScroll: element.scrollWidth > element.clientWidth + 1,
-    overflowX: getComputedStyle(element).overflowX,
-  }))).toEqual({ canScroll: true, overflowX: "auto" });
+  const readMetrics = async (scroller: ReturnType<typeof row.locator>) => scroller.evaluate((element) => {
+    const table = element.querySelector("table")!;
+    const tableStyle = getComputedStyle(table);
+    const bodyRow = table.querySelector("tbody tr:last-child") ?? table.querySelector("tr:last-child")!;
+    const colWidths = Array.from(bodyRow.children).map((cell) => Math.round(cell.getBoundingClientRect().width));
+    return {
+      canScroll: element.scrollWidth > element.clientWidth + 1,
+      overflowX: getComputedStyle(element).overflowX,
+      tableLayout: tableStyle.tableLayout,
+      tableOverflow: tableStyle.overflow,
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+      colWidths,
+    };
+  });
+
+  await expect.poll(async () => {
+    const m = await readMetrics(viewScroller);
+    return { canScroll: m.canScroll, overflowX: m.overflowX, tableLayout: m.tableLayout, tableOverflow: m.tableOverflow };
+  }).toEqual({ canScroll: true, overflowX: "auto", tableLayout: "auto", tableOverflow: "visible" });
+  const viewMetrics = await readMetrics(viewScroller);
   const viewScrollLeft = await viewScroller.evaluate((element) => {
-    element.scrollLeft = 160;
+    element.scrollLeft = 140;
     return element.scrollLeft;
   });
   expect(viewScrollLeft).toBeGreaterThan(0);
 
+  // Clicking into the scrolled table enters edit mode with identical table-layout: auto,
+  // matching column widths (no snap to equal thirds), and preserved horizontal scrollLeft.
   await row.locator("td").first().click();
   const editor = row.locator('[data-live-block-editor="edit"]');
   await expect(editor).toBeVisible();
   const editScroller = editor.locator(".message-table-scroll");
   await expect(editScroller).toBeVisible();
-  await expect.poll(() => editScroller.evaluate((element) => ({
-    canScroll: element.scrollWidth > element.clientWidth + 1,
-    overflowX: getComputedStyle(element).overflowX,
-  }))).toEqual({ canScroll: true, overflowX: "auto" });
-  const editScrollLeft = await editScroller.evaluate((element) => {
-    element.scrollLeft = 160;
-    return element.scrollLeft;
-  });
-  expect(editScrollLeft).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const m = await readMetrics(editScroller);
+    return { canScroll: m.canScroll, overflowX: m.overflowX, tableLayout: m.tableLayout, tableOverflow: m.tableOverflow };
+  }).toEqual({ canScroll: true, overflowX: "auto", tableLayout: "auto", tableOverflow: "visible" });
+  const editMetrics = await readMetrics(editScroller);
+  expect(editMetrics.colWidths.length).toBe(viewMetrics.colWidths.length);
+  for (let i = 0; i < viewMetrics.colWidths.length; i += 1) {
+    expect(Math.abs(editMetrics.colWidths[i]! - viewMetrics.colWidths[i]!)).toBeLessThanOrEqual(8);
+  }
+  expect(await editScroller.getAttribute("tabindex")).toBeNull();
+
+  // Horizontal scroll works freely while the cursor is inside a cell, and wheel deltaX scrolls it.
+  const box = await editScroller.boundingBox();
+  expect(box).not.toBeNull();
+  await editScroller.evaluate((element) => { element.scrollLeft = 0; });
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(180, 0);
+  await expect.poll(() => editScroller.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
 });
 
 test("interrupted @mention keeps prose quiet and exposes interrupt status in hover title and receipt", async ({ page }) => {

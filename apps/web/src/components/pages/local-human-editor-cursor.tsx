@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
+import { tableCanScrollHorizontally } from "@xmatrix/core-mbt";
 import type { FaceOf } from "@xmatrix/protocol";
 import type { EditorView } from "prosemirror-view";
 import { cn } from "@/lib/utils";
@@ -46,6 +47,26 @@ function findVerticalScrollParent(el: HTMLElement): HTMLElement | null {
       return node;
     }
     node = node.parentElement;
+  }
+  return null;
+}
+
+function findCaretHorizontalScrollport(view: EditorView): HTMLElement | null {
+  try {
+    const { node } = view.domAtPos(view.state.selection.head);
+    let cur: HTMLElement | null = node instanceof HTMLElement ? node : node.parentElement;
+    while (cur && cur !== view.dom) {
+      const overflowX = getComputedStyle(cur).overflowX;
+      if (
+        (overflowX === "auto" || overflowX === "scroll" || overflowX === "overlay")
+        && tableCanScrollHorizontally(cur.scrollWidth, cur.clientWidth)
+      ) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+  } catch {
+    // Selection position can be transiently unresolved during DOM updates.
   }
   return null;
 }
@@ -224,6 +245,16 @@ export function LocalHumanEditorCursor({
       const hasContentAfter = detectContentAfterCaretOnLine(view, caretBox);
       const scrollTopEdge = scrollParent ? scrollParent.getBoundingClientRect().top : 0;
       const availableSpaceAbove = (caretBox.top - scrollTopEdge) / scale;
+      const horizontalScrollport = findCaretHorizontalScrollport(view);
+      const horizontalClip = horizontalScrollport
+        ? (() => {
+            const clipRect = horizontalScrollport.getBoundingClientRect();
+            return {
+              left: (clipRect.left - hostRect.left) / scale,
+              right: (clipRect.right - hostRect.left) / scale,
+            };
+          })()
+        : null;
 
       const layout = computeLocalHumanCursorLayout({
         caretLeft,
@@ -234,7 +265,15 @@ export function LocalHumanEditorCursor({
         hasContentAfterCaretOnLine: hasContentAfter,
         hasPlaceholder: cfg.hasPlaceholder,
         availableSpaceAbove,
+        horizontalClip,
       });
+
+      if (!layout.visible) {
+        instantNextFrame = true;
+        setShowBar(false);
+        setVisible(false);
+        return;
+      }
 
       const caretKey = `${layout.barLeft}:${layout.barTop}:${layout.barHeight}`;
       const moved = hasPaintedOnce && caretKey !== lastCaretKey;
@@ -309,6 +348,9 @@ export function LocalHumanEditorCursor({
 
     const scrollTarget: EventTarget = scrollParent ?? window;
     scrollTarget.addEventListener("scroll", onInstantSync, { passive: true });
+    // Capture non-bubbling horizontal scroll events from nested table/code scrollports
+    // (`.message-table-scroll`, `<pre>`) so the overlay tracks and clips in real time.
+    editorDom.addEventListener("scroll", onInstantSync, { capture: true, passive: true });
 
     const resizeObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(onInstantSync)
@@ -331,6 +373,7 @@ export function LocalHumanEditorCursor({
       editorDom.removeEventListener("compositionstart", onCompositionStart);
       editorDom.removeEventListener("compositionend", onCompositionEnd);
       scrollTarget.removeEventListener("scroll", onInstantSync);
+      editorDom.removeEventListener("scroll", onInstantSync, { capture: true });
       resizeObserver?.disconnect();
       delete editorDom.dataset.localHumanCaret;
       delete editorDom.dataset.localHumanSelection;

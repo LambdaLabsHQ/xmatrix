@@ -200,6 +200,12 @@ pub fn live_stream_is_new_stretch(Bool, Bool, Bool) -> Bool
 
 pub fn live_stream_step_slice_start(Int32, Int32) -> Int32
 
+pub fn local_cursor_layout_x2(Int32, Int32, Int32, Int32, Int32, Bool, Bool, Int32, Bool, Int32, Int32) -> LocalCursorLayoutX2
+
+pub fn local_cursor_should_show(Bool, Bool) -> Bool
+
+pub fn local_cursor_use_custom_caret(Bool, Bool, Bool, Bool) -> Bool
+
 pub fn markdown_parse_fence_line(FixedArray[Int32]) -> FenceLineParse
 
 pub fn marked_channel_body_admitted(Int32, Bool, Bool, Bool, Bool, Bool, Int32) -> Bool
@@ -358,6 +364,20 @@ pub fn startup_failure_wake_gate(Bool, Int32) -> StartupFailureWakeDecision
 
 pub fn startup_notice_plan(Bool, Bool) -> StartupNoticePlan
 
+pub fn table_can_scroll_horizontally_x10(Int32, Int32, Int32) -> Bool
+
+pub fn table_cell_char_width(Int32) -> Int32
+
+pub fn table_cell_is_short_codes(FixedArray[Int32], Int32) -> Bool
+
+pub fn table_clamp_scroll_left_x10(Int32, Int32, Int32) -> Int32
+
+pub fn table_max_scroll_left_x10(Int32, Int32) -> Int32
+
+pub fn table_reveal_caret_scroll_x10(Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn table_scroll_wrapper_tabindex(Bool) -> Int32
+
 pub fn tail_begin_read_mark(Bool, Int64) -> Int64
 
 pub fn tail_claim_epoch(Int64, Int64) -> Int64
@@ -468,6 +488,16 @@ pub struct LiveInsertCommitPlan {
   dismiss_editor_now : Bool
   suppress_timeline_row : Bool
   silent_pending : Bool
+}
+
+pub struct LocalCursorLayoutX2 {
+  visible : Bool
+  bar_left_x2 : Int32
+  bar_top_x2 : Int32
+  bar_height_x2 : Int32
+  pill_left_x2 : Int32
+  pill_top_x2 : Int32
+  placement : Int32
 }
 
 pub struct NormalizedSelectionSpan {

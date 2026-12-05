@@ -881,6 +881,66 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
 }
 
 ///|
+test "table_scroll_and_cursor: scroll bounds, caret reveal idempotence, short cells, and cursor horizontal clip" {
+  // 1) Horizontal scrollport bounds & clamp
+  assert_eq(@core.table_max_scroll_left_x10(7600, 7600), 0)
+  assert_eq(@core.table_max_scroll_left_x10(9400, 7600), 1800)
+  assert_eq(@core.table_clamp_scroll_left_x10(-50, 9400, 7600), 0)
+  assert_eq(@core.table_clamp_scroll_left_x10(1200, 9400, 7600), 1200)
+  assert_eq(@core.table_clamp_scroll_left_x10(2500, 9400, 7600), 1800)
+  assert_eq(@core.table_can_scroll_horizontally_x10(7610, 7600, 10), false)
+  assert_eq(@core.table_can_scroll_horizontally_x10(7611, 7600, 10), true)
+
+  // 2) Caret reveal stays idempotent when caret is visible, reveals off-left/off-right carets
+  assert_eq(@core.table_reveal_caret_scroll_x10(600, 7600, 9400, 1000, 1020, 240), 600)
+  assert_eq(@core.table_reveal_caret_scroll_x10(1200, 7600, 9400, 900, 920, 240), 660)
+  assert_eq(@core.table_reveal_caret_scroll_x10(0, 7600, 9400, 8200, 8220, 240), 860)
+  assert_eq(@core.table_reveal_caret_scroll_x10(500, 7600, 7600, 100, 120, 240), 0)
+
+  // 3) Editable wrapper omits tabIndex (-1); read-only wrapper keeps tabIndex=0
+  assert_eq(@core.table_scroll_wrapper_tabindex(true), -1)
+  assert_eq(@core.table_scroll_wrapper_tabindex(false), 0)
+
+  // 4) Short cell classifier: CJK counts 2, ASCII counts 1, trims outer whitespace
+  assert_eq(@core.table_cell_char_width(0x41), 1)
+  assert_eq(@core.table_cell_char_width(0x4E2D), 2) // '中'
+  let short_cjk : FixedArray[Int] = [0x20, 0x31, 0x30, 0x2F, 0x32, 0x38, 0x20, 0x4E09, 0x20] // " 10/28 三 " -> 8 <= 14
+  assert_eq(@core.table_cell_is_short_codes(short_cjk, 14), true)
+  let long_cjk : FixedArray[Int] = [
+    0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, // 8 CJK chars = 16 > 14
+  ]
+  assert_eq(@core.table_cell_is_short_codes(long_cjk, 14), false)
+
+  // 5) Local cursor layout parity + horizontal scrollport clipping
+  assert_eq(@core.local_cursor_should_show(true, true), true)
+  assert_eq(@core.local_cursor_should_show(false, true), false)
+  assert_eq(@core.local_cursor_use_custom_caret(true, true, false, true), true)
+  assert_eq(@core.local_cursor_use_custom_caret(true, true, true, true), false)
+
+  // Inline placement at caretLeft=180 (x4=720), top=32 (x2=64), height=22 (x2=44)
+  let inline_l = @core.local_cursor_layout_x2(720, 64, 44, 1360, 172, false, false, 240, false, 0, 0)
+  assert_eq(inline_l.visible, true)
+  assert_eq(inline_l.placement, 0)
+  assert_eq(inline_l.bar_left_x2, 358)
+  assert_eq(inline_l.pill_left_x2, 371)
+  assert_eq(inline_l.pill_top_x2, 62)
+
+  // Caret scrolled past right edge of table scrollport [0..760] (x2: 0..1520) hides cursor
+  let clipped_right = @core.local_cursor_layout_x2(3200, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  assert_eq(clipped_right.visible, false)
+
+  // Caret scrolled past left edge of table scrollport hides cursor
+  let clipped_left = @core.local_cursor_layout_x2(-40, 64, 44, 1520, 172, false, false, 240, true, 0, 1520)
+  assert_eq(clipped_left.visible, false)
+
+  // Caret near right edge of table scrollport lifts above and clamps pill inside scrollport
+  let near_edge = @core.local_cursor_layout_x2(2880, 96, 44, 1600, 192, false, false, 160, true, 0, 1520)
+  assert_eq(near_edge.visible, true)
+  assert_eq(near_edge.placement, 1)
+  assert_eq(near_edge.pill_left_x2, 1328)
+}
+
+///|
 test "quota_retry_machine_startup_failure_and_norn_request_policy" {
   // QR1-QR2: cancelled cannot be reopened by stale wait; offered -> waiting schedules.
   let stale = @core.quota_retry_decide_choice(4, 0)

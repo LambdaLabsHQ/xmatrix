@@ -117,7 +117,11 @@ import {
   type LiveBlockCommitMeta,
   type LiveBlockCrdtSessionConfig,
 } from "./lazy-live-block-editor";
-import { toggleMarkdownTaskCheckbox } from "./live-block-node-views";
+import {
+  captureTableScrollOffsets,
+  restoreTableScrollOffsets,
+  toggleMarkdownTaskCheckbox,
+} from "./live-block-node-views";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";
 import {
@@ -3879,6 +3883,14 @@ const MessageRow = memo(function MessageRow({
   );
   const canEditMessage = canCoEditBlock;
 
+  const viewBodyRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
+
+  useLayoutEffect(() => {
+    if (editing || !tableScrollOffsetsRef.current?.length) return;
+    restoreTableScrollOffsets(viewBodyRef.current, tableScrollOffsetsRef.current);
+  }, [editing, displayBody]);
+
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!canCoEditBlock || editing || !message.messageId || event.button !== 0) return;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
@@ -3898,6 +3910,7 @@ const MessageRow = memo(function MessageRow({
       return;
     }
     if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) return;
+    tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
   };
 
@@ -4363,6 +4376,10 @@ const MessageRow = memo(function MessageRow({
               initialBaselineBody={liveEditBaselineBody}
               initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
+              initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
+              onCaptureTableScrollOffsets={(offsets) => {
+                tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
+              }}
               existingAttachments={(message.attachments ?? []).map((attachment) => {
                 const mediaId = relayV2AttachmentMediaIdentity(attachment);
                 const resolved = mediaId ? mediaStore.resolved.get(mediaId) ?? attachment : attachment;
@@ -4429,6 +4446,7 @@ const MessageRow = memo(function MessageRow({
           </div>
         ) : (
           <div
+            ref={viewBodyRef}
             onClick={handleProseClick}
             data-coeditable-block={canCoEditBlock ? "true" : undefined}
             className={cn(
