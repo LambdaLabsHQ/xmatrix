@@ -127,6 +127,15 @@ function parseTwDecl(util) {
     "border-x-0": [["border-left-width", "0px"], ["border-right-width", "0px"]],
     "border-t-0": [["border-top-width", "0px"]],
     "border": [["border-top-width", "1px"], ["border-bottom-width", "1px"], ["border-left-width", "1px"], ["border-right-width", "1px"]],
+    "border-border": [["border-color", "var(--border)"]],
+    "border-border/70": [["border-color", "var(--border/70)"]],
+    "bg-transparent": [["background-color", "transparent"]],
+    "bg-muted": [["background-color", "var(--muted)"]],
+    "bg-muted/40": [["background-color", "var(--muted/40)"]],
+    "bg-black": [["background-color", "#000"]],
+    "bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]": [["background-color", "var(--tinted-paper)"]],
+    "shadow-none": [["box-shadow", "none"]],
+    "backdrop-filter-none": [["backdrop-filter", "none"]],
     "rounded-[10px]": [["border-radius", "10px"]],
     "rounded-[6px]": [["border-radius", "6px"]],
     "rounded-[4px]": [["border-radius", "4px"]],
@@ -219,6 +228,7 @@ function extractCssModel() {
   const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
   const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
   const mdImgSrc = readFile("apps/web/src/components/dashboard/message-markdown-image.tsx");
+  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx");
   const globalsSrc = readFile("apps/web/src/app/globals.css");
   const pageDocCss = readFile("apps/web/src/app/page-document.css");
   const pmCss = readNodeModuleCss("prosemirror-view/style/prosemirror.css");
@@ -258,6 +268,10 @@ function extractCssModel() {
     ["true", "aspect-ratio", "auto"],
     ["true", "width", "auto"],
     ["true", "max-height", "none"],
+    ["true", "box-shadow", "none"],
+    ["true", "background-color", "transparent"],
+    ["true", "border-color", "currentcolor"],
+    ["true", "backdrop-filter", "none"],
   ];
 
   // --- EDIT RULES ---
@@ -299,12 +313,51 @@ function extractCssModel() {
   const mediaFrameSrc = readFile("apps/web/src/components/dashboard/message-media-frame.ts");
   const imageSizeClass = /MESSAGE_IMAGE_SIZE_CLASS = "([^"]+)"/.exec(mediaFrameSrc);
   assert.ok(imageSizeClass, "Expected MESSAGE_IMAGE_SIZE_CLASS in message-media-frame.ts");
+  const readImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
+  assert.ok(readImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_CLASS in message-media-frame.ts");
+  const readImageClass = readImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
   const editImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
   assert.ok(editImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS in message-media-frame.ts");
-  const editImageClass = editImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(
+    editImageClassTpl[1].includes("${MESSAGE_IMAGE_ATTACHMENT_CLASS}"),
+    "Edit image frame must extend MESSAGE_IMAGE_ATTACHMENT_CLASS — never restate the box",
+  );
+  assert.ok(
+    !editImageClassTpl[1].includes("bg-muted"),
+    "Edit image frame must not add a muted fill that diverges from read",
+  );
+  const editImageClass = editImageClassTpl[1]
+    .replaceAll("${MESSAGE_IMAGE_ATTACHMENT_CLASS}", readImageClass)
+    .replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  const readVideoClassMatch = /MESSAGE_VIDEO_ATTACHMENT_CLASS =\s*"([^"]+)"/.exec(mediaFrameSrc);
+  assert.ok(readVideoClassMatch, "Expected MESSAGE_VIDEO_ATTACHMENT_CLASS in message-media-frame.ts");
+  assert.ok(
+    readVideoClassMatch[1].split(/\s+/).includes("block"),
+    "MESSAGE_VIDEO_ATTACHMENT_CLASS must include block so <span> edit NodeView matches <div> read frame",
+  );
+  const editVideoClassTpl = /MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
+  assert.ok(editVideoClassTpl, "Expected MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS in message-media-frame.ts");
+  assert.ok(
+    editVideoClassTpl[1].includes("${MESSAGE_VIDEO_ATTACHMENT_CLASS}"),
+    "Edit video frame must extend MESSAGE_VIDEO_ATTACHMENT_CLASS — never restate the box",
+  );
   assert.ok(
     /layoutMode === "natural"[\s\S]*NATURAL_IMAGE_CLASS[\s\S]*MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS/.test(nodeViewsSrc),
     "LiveBlockImageNodeView must distinguish natural vs attachment_tile wrapper classes",
+  );
+  // Extract unlayered globals.css glass-card rule: if .message-image-attachment ever re-enters it,
+  // model the real unlayered !important overrides (box-shadow, background-color, border-color, backdrop-filter).
+  const glassCardBlockRe = /\.xmatrix-app\s*:is\(([^)]+)\)\s*\{([^}]*box-shadow:\s*var\(--app-glass-edge\)\s*!important[^}]*)\}/gu;
+  let glassHitsImageAttachment = false;
+  for (const m of globalsSrc.matchAll(glassCardBlockRe)) {
+    if (/\.message-image-attachment\b|\.composer-image-attachment\b/.test(m[1])) {
+      glassHitsImageAttachment = true;
+    }
+  }
+  assert.equal(
+    glassHitsImageAttachment,
+    false,
+    "globals.css must not apply glass fill/border/shadow/backdrop-filter to .message-image-attachment or .composer-image-attachment",
   );
   addImageTokens("(= tag 18)", naturalDomClass[1]);
   addImageTokens("(= tag 19)", editImageClass);
@@ -415,10 +468,27 @@ function extractCssModel() {
   }
   readRules.push({ pred: "(and (or (= tag 15) (= tag 16)) is_last)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "padding-right", val: "0px" });
   readRules.push({ pred: "(and (= tag 16) is_last_row)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "border-bottom-width", val: "0px" });
-  addReadTokens("(= tag 12)", "mt-4 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
+  addReadTokens("(= tag 12)", "mt-4 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
   const mdImgClass = /LoadingImage[^>]*className="([^"]+)"/.exec(mdImgSrc)?.[1] ?? "";
   addReadTokens("(= tag 18)", `mt-2 inline-block max-w-full align-top ${mdImgClass}`);
-  addReadTokens("(= tag 19)", "block w-[min(12rem,100%)] overflow-hidden aspect-square object-cover rounded-[0.75rem] border");
+  // Extract actual read-mode attachment button + img classes from workspace-message-timeline.tsx
+  // (never hardcode a mock string that can drift from the real renderer).
+  const readTileBtnMatch = /data-lightbox-origin=\{display\.id\}\s+className=\{([^}]+)\}/.exec(timelineSrc);
+  assert.ok(readTileBtnMatch, "Expected read-mode image attachment button in workspace-message-timeline.tsx");
+  assert.equal(
+    readTileBtnMatch[1].trim(),
+    "MESSAGE_IMAGE_ATTACHMENT_CLASS",
+    "Read-mode image attachment button must use MESSAGE_IMAGE_ATTACHMENT_CLASS verbatim with no per-callsite overrides",
+  );
+  const readTileImgMatch = /data-lightbox-origin=\{display\.id\}[\s\S]*?<LoadingImage[^>]*className="([^"]+)"/.exec(timelineSrc);
+  assert.ok(readTileImgMatch, "Expected LoadingImage className inside read-mode attachment button");
+  addReadTokens("(= tag 19)", readImageClass);
+  for (const tok of readTileImgMatch[1].split(/\s+/).filter(Boolean)) {
+    for (const decl of parseTwDecl(tok)) {
+      if (decl.prop === "width") continue;
+      readRules.push({ pred: "(= tag 19)", layer: "utilities", spec: 100, important: decl.important, order: rSeq++, prop: decl.prop, val: decl.val });
+    }
+  }
   addReadTokens("(= tag 20)", "flex mt-2.5 first:mt-0 whitespace-normal");
   // globals.css @layer utilities rules for nested lists and task items
   if (/\.xmatrix-app \.rich-message li > p:first-of-type/.test(globalsSrc)) {
@@ -478,8 +548,9 @@ const PROPS = [
   "display", "margin-top", "margin-bottom", "margin-left", "margin-right",
   "padding-top", "padding-bottom", "padding-left", "padding-right",
   "white-space", "table-layout", "overflow-x", "font-variant-ligatures",
-  "border-bottom-width", "border-radius", "list-style-type",
+  "border-bottom-width", "border-radius", "border-color", "list-style-type",
   "width", "max-height", "aspect-ratio", "object-fit",
+  "box-shadow", "background-color", "backdrop-filter",
 ];
 
 function resolveZ3Bin() {

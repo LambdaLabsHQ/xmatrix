@@ -105,7 +105,15 @@ import {
 import type { ImageDimensions } from "./image-attachment-compression";
 
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
-import { MESSAGE_IMAGE_ATTACHMENT_CLASS, MESSAGE_VIDEO_ATTACHMENT_CLASS } from "./message-media-frame";
+import {
+  MESSAGE_IMAGE_ATTACHMENT_CLASS,
+  MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
+  MESSAGE_MEDIA_UPLOAD_BAR_CLASS,
+  MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS,
+  MESSAGE_MEDIA_UPLOAD_PILL_CLASS,
+  MESSAGE_MEDIA_UPLOAD_TRACK_CLASS,
+  MESSAGE_VIDEO_ATTACHMENT_CLASS,
+} from "./message-media-frame";
 import { threadReplyPreviews } from "./thread-reply-preview";
 
 import {
@@ -247,7 +255,7 @@ export function PendingAttachmentCard({
     return (
       <div
         className={cn(
-          "group/img relative",
+          "group/img",
           isVideo ? MESSAGE_VIDEO_ATTACHMENT_CLASS : MESSAGE_IMAGE_ATTACHMENT_CLASS,
         )}
         data-testid="live-block-upload-placeholder"
@@ -266,13 +274,13 @@ export function PendingAttachmentCard({
                 muted
                 playsInline
                 preload="metadata"
-                className="absolute inset-0 block h-full w-full bg-black object-contain opacity-85"
+                className="absolute inset-0 block h-full w-full bg-black object-contain"
               />
             ) : (
               <LoadingImage
                 src={attachment.previewUrl}
                 alt={attachment.name}
-                className="block aspect-square w-full rounded-[inherit] object-cover opacity-80"
+                className="block aspect-square w-full rounded-[inherit] object-cover"
               />
             )}
           </button>
@@ -289,11 +297,11 @@ export function PendingAttachmentCard({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={progress}
-            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 px-2 text-white"
+            className={MESSAGE_MEDIA_UPLOAD_OVERLAY_CLASS}
           >
-            <span className="rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-medium tabular-nums">{statusLabel}</span>
-            <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
-              <div className="h-full bg-white transition-[width]" style={{ width: `${Math.max(4, progress)}%` }} />
+            <span className={MESSAGE_MEDIA_UPLOAD_PILL_CLASS}>{statusLabel}</span>
+            <div className={MESSAGE_MEDIA_UPLOAD_TRACK_CLASS}>
+              <div className={MESSAGE_MEDIA_UPLOAD_BAR_CLASS} style={{ width: `${Math.max(4, progress)}%` }} />
             </div>
           </div>
         )}
@@ -307,7 +315,7 @@ export function PendingAttachmentCard({
           title={failed ? "Remove failed upload" : "Cancel upload"}
           aria-label={failed ? `Remove ${attachment.name}` : `Cancel ${attachment.name}`}
           onClick={onRemove}
-          className="absolute right-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/65 text-white hover:bg-black/85"
+          className={MESSAGE_MEDIA_REMOVE_BUTTON_CLASS}
         >
           <X className="size-3.5" />
         </button>
