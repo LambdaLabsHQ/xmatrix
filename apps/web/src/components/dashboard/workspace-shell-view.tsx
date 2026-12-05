@@ -2820,6 +2820,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               hasConversationHead={hasMobileConversationHead}
               spaces={spaces}
               currentSpaceId={currentSpaceId}
+              currentUserId={user.id}
               view={view}
               onBack={backToChannelList}
               onOpenMore={backToMore}
