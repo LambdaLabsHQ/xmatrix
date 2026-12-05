@@ -493,7 +493,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "pure-batch",
         label: `pure-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        estimatedMs: 2_000 + bin.weight,
+        // Account for 140-file ESM graph import cost on 4-vCPU runners so
+        // pure batches start at t=0 alongside http-inproc#1 and e2e-shared#1.
+        estimatedMs: 14_000 + bin.weight,
       });
     });
   }
