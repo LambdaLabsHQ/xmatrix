@@ -84,8 +84,7 @@ You can also wrap a terminal session yourself: `xmatrix claude`, `xmatrix codex`
 | `@auto pwd:"/abs/path" …` | Start in a registered directory, in place |
 | `model:` `effort:` `machine:` `harness:` | Constrain routing, e.g. `@codex model:<id> effort:high …` |
 | `@claude:2 …` | Talk to instance #2 that is already in this channel |
-| `@claude:2:handoff:@codex` | Move instance #2's checkout to a new Codex instance |
-| `@claude:2:stop` · `@claude:2:reborn` · `/stop all` | Stop or restart instances |
+| Edit `@claude …` in place or Collaborators panel | Reconfigure model/effort, hand off, restart, or stop instances declaratively |
 
 The [user guide](docs/guide/index.md) covers the rest: [message syntax](docs/guide/syntax.md), [agents](docs/guide/agents.md), [pages](docs/guide/pages.md), [programs](docs/guide/programs.md), [connected apps](docs/guide/connectors.md), [telemetry and local privacy](docs/guide/privacy.md), and the [CLI](docs/guide/cli.md). It is published at [xmatrix.page/docs](https://xmatrix.page/docs).
 

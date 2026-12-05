@@ -1,20 +1,18 @@
-Channel command text (sent visibly, then interpreted by the Hub):
+Channel declaration text (sent visibly, then interpreted by the Hub):
   @auto <task>                              Route a task to an available Agent
   @<agent> repo:<owner/repo> <task>           Start work in an authorized repository
   @<agent> pwd:"<registered-path>" <task>     Start work in a registered directory
   @<agent> machine:<name> <task>             Start work on a named machine
-  @<agent>:<instance>:stop [reason]          Stop that Instance's active Run
-  @<agent>:<instance>:reborn                 Resume that Instance's continuity
-  @<agent>:<instance>:handoff:@<successor|machine:…|model:…> [machine:<name>] [model:<id>] [effort:<value>] [fast:on] [param.<id>:<value>] <task>
-                                            Transfer work with launch conditions
-  /stop all [reason]                        Stop every live Instance in this Channel
+  @<agent>:<instance> <message>              Address an existing live Instance
 
 A summon (@auto, @<agent>, @<agent> repo:/pwd:/machine:) starts an Agent only
 when the send says --launch. Without it, use @<agent>:<instance> to address an
 existing Instance; a summon without an Instance number is sent as a plain
 mention and starts nothing (the reply says so). Text such as launch:force does
-not replace --launch. Stop,
-reborn and handoff need no --launch. Put mention examples in code or quotes.
+not replace --launch. Imperative chat controls (:stop, /stop, :reborn,
+:handoff:, :interrupt, /model, /effort, /goal) are retired and rejected — edit
+the Agent's declaration in place or reconcile collaborators declaratively.
+Put mention examples in code or quotes.
 
 Lifecycle actions use current Channel/Run permissions. The Hub decides access
 and routing; message text cannot grant either. Before naming a machine or
