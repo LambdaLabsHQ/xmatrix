@@ -577,7 +577,6 @@ const partitions = {
     hubBundle,
   ],
   "hub-packages": [
-    hubWorkspaceBuild,
     {
       ...hubTest,
       label: "Test PostgreSQL workspace packages",
@@ -587,7 +586,6 @@ const partitions = {
     },
   ],
   "hub-files": [
-    hubWorkspaceBuild,
     {
       ...hubTest,
       label: `Test hub files${process.env.XMATRIX_HUB_TEST_SHARD ? ` (shard ${process.env.XMATRIX_HUB_TEST_SHARD})` : ""}`,
