@@ -72,6 +72,7 @@ export interface ComposerEditorProps {
   currentUserIdentityId?: string;
   /** Picked channel and page references, drawn like the chips they send as. */
   references?: ReadonlyArray<{ start: number; end: number; text: string }>;
+  autoFocus?: boolean;
   onChange: (value: string, field: ComposerField) => void;
   /** The caret moved without the text changing. */
   onSelect?: (field: ComposerField) => void;
@@ -271,7 +272,19 @@ export function ComposerEditor(props: ComposerEditorProps) {
     (view.dom as FieldElement).composerField = field;
     const caret = softCaret(view, host);
     placeCaret = caret.schedule;
+    let autoFocusFrame = 0;
+    if (propsRef.current.autoFocus) {
+      const activeAtMount = document.activeElement;
+      autoFocusFrame = window.requestAnimationFrame(() => {
+        autoFocusFrame = 0;
+        if (fieldRef.current !== field) return;
+        const currentActive = document.activeElement;
+        if (currentActive !== activeAtMount && currentActive !== view.dom && currentActive !== document.body) return;
+        field.focus();
+      });
+    }
     return () => {
+      if (autoFocusFrame) window.cancelAnimationFrame(autoFocusFrame);
       window.clearTimeout(redrawAfterComposition);
       caret.stop();
       if (historyRef.current === history) historyRef.current = null;
