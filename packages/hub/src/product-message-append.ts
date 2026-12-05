@@ -44,6 +44,8 @@ export async function deliverCommittedProductMessage(
       sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
       clientMessageId: messageId,
       ...(typeof residual?.replyToMessageId === "string" ? { replyToMessageId: residual.replyToMessageId } : {}),
+      ...(typeof committed.position === "string" ? { position: committed.position } : {}),
+      ...(typeof command.afterMessageId === "string" ? { afterMessageId: command.afterMessageId } : {}),
       ...(metadata ? { metadata } : {}),
       ...(Array.isArray(committed.attachments) && committed.attachments.length
         ? { attachments: committed.attachments } : {}),

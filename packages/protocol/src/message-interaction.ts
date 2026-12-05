@@ -1,6 +1,4 @@
 import type { AutoLaunchMention } from "./agent-auto-mention.js";
-import type { OpaqueErrorCode } from "./opaque-error-code.js";
-import type { SerializedFirstMessageLaunchChoice } from "./agent-launch.js";
 import { parseAutoLaunchMentions, hasRetiredAgentLaunchMention } from "./agent-auto-mention.js";
 import {
   parseAgentControlCommands,
@@ -10,11 +8,13 @@ import {
 } from "./agent-control-command.js";
 import {
   extractCollaboratorDeclarationBlocks,
+  hasIncompleteAgentDeclaration,
   parseCollaboratorDeclaration,
   stripCollaboratorDeclarationBlocks,
   type CollaboratorDeclarationParseError,
   type CollaboratorFact,
 } from "./collaborator-declaration.js";
+import { parseConnectorInvocation } from "./connector-command.js";
 import { parseRebornInstanceMentions, parseHandoffInstanceMentions,
   type RebornInstanceMention, type HandoffInstanceMention } from "./agent-lifecycle-command.js";
 import {
@@ -54,66 +54,6 @@ export interface InteractionTargetDescriptor {
   kind: InteractionTargetKind;
   aliases: readonly string[];
   operations: readonly InteractionOperationDescriptor[];
-}
-
-export interface InteractionLaunchOption {
-  optionId: string;
-  targetId: string;
-  descriptorRevision: string;
-  operationId: "launch";
-  /** The harness it starts; its face is that harness's (faces.ts). */
-  harness: string;
-  /** The name the option shows. */
-  displayName: string;
-  /** Explicit to prevent a new catalog entry from enabling paid consumption. */
-  funding: { kind: "owner-subscription" } | { kind: "service"; serviceId: string; catalogRevision: string };
-}
-
-export interface InteractionDecisionWindow {
-  schemaVersion: 1;
-  choiceId: string;
-  messageId: string;
-  deadlineAt: string;
-  /** The Hub's own clock says the author may still choose. */
-  open?: boolean;
-  presentationRef: "launch-choice.v1";
-  options: readonly InteractionLaunchOption[];
-  recommendation?: string | null;
-  decision?: { optionId: string | null; by: "author" | "jev"; at: string };
-  /** Jev could not read the message, so nothing was decided. */
-  failureCode?: OpaqueErrorCode;
-}
-
-/** A launch option for a harness the reader may start in this Space. */
-export function harnessLaunchOption(harness: string, displayName = harness): InteractionLaunchOption {
-  return { optionId: harness, targetId: `harness:${harness}`, descriptorRevision: "registration-catalog",
-    operationId: "launch", harness, displayName, funding: { kind: "owner-subscription" } };
-}
-
-/**
- * A first message's launch choice as the decision window it presents
- * (`launch-choice.v1`). `options` are what the reader may start; a recommended
- * or decided harness outside them is added, so the window always shows what
- * Jev or the author picked.
- */
-export function firstMessageDecisionWindow(choice: SerializedFirstMessageLaunchChoice,
-  options: readonly InteractionLaunchOption[]): InteractionDecisionWindow {
-  const known = new Map(options.map(option => [option.harness, option]));
-  const add = (harness: string) => { if (!known.has(harness)) known.set(harness, harnessLaunchOption(harness)); };
-  if (choice.recommendation?.start) add(choice.recommendation.harness);
-  if (choice.choice?.start) add(choice.choice.harness);
-  const listed = [...known.values()];
-  const recommended = choice.recommendation?.start ? known.get(choice.recommendation.harness)?.optionId : undefined;
-  const decided = choice.choice;
-  return {
-    schemaVersion: 1, choiceId: `${choice.channelId}:${choice.messageId}`, messageId: choice.messageId,
-    deadlineAt: choice.deadlineAt, ...(choice.open !== undefined ? { open: choice.open } : {}),
-    presentationRef: "launch-choice.v1", options: listed,
-    ...(choice.recommendation ? { recommendation: recommended ?? null } : {}),
-    ...(decided ? { decision: { optionId: decided.start ? known.get(decided.harness)!.optionId : null,
-      by: decided.by, at: decided.at } } : {}),
-    ...(choice.failureCode ? { failureCode: choice.failureCode } : {}),
-  };
 }
 
 export interface ParsedCollaboratorDeclarations {
@@ -220,4 +160,55 @@ export function parseMessageInteraction(body: string, aliases: readonly string[]
     launches: parseAutoLaunchMentions(body),
     mentions: filterOperationalMentions(body, scanMentionAddresses(body, mentionAddressTokens(aliases))),
   };
+}
+
+const MARKDOWN_IMAGE_SYNTAX_RE = /!\[[^\]]*\]\([^)]+\)/gu;
+
+/**
+ * Pure half-finished content guard for document auto-summon ("半成品不抢跑").
+ *
+ * Returns true only when `body` holds settled prose suitable for Jev to decide
+ * whether to insert a declarative summon block below it:
+ * - Rejects empty / whitespace-only or attachment/image-only drafts (e.g., user
+ *   pasted a screenshot before typing their question).
+ * - Rejects single-character fragments and unfinished mention/command triggers
+ *   (`@`, `#`, `[[`, `/`, trailing `@word`, or incomplete agent declarations).
+ * - Rejects explicit operational summons, slash commands, connector invocations,
+ *   Norn programs, and collaborator declaration blocks.
+ */
+export function isAutoSummonCandidateBody(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/")) return false;
+  if (/(?:^|\s)[@＠][^\s]*$/u.test(trimmed)) return false;
+  if (/(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$/u.test(trimmed)) return false;
+  if (/(?:^|\s)(?:\[\[|【【)$/u.test(trimmed)) return false;
+  if (/(?:^|\n)[ \t]*\/$/u.test(trimmed)) return false;
+  if (hasIncompleteAgentDeclaration(body)) return false;
+  if (/\bnorn\b[^\n]*\brun\b/u.test(body)) return false;
+  if (parseConnectorInvocation(body)) return false;
+  const prose = trimmed.replace(MARKDOWN_IMAGE_SYNTAX_RE, " ").trim();
+  if ([...prose.replace(/\s+/gu, "")].length < 2) return false;
+  const plan = parseMessageInteraction(body);
+  if (
+    plan.refused ||
+    plan.stop ||
+    plan.interrupt ||
+    plan.blockRevision ||
+    plan.controls.length > 0 ||
+    plan.goals.length > 0 ||
+    plan.collaborators.blocks.length > 0 ||
+    plan.reborn.length > 0 ||
+    plan.handoff.length > 0 ||
+    plan.launches.length > 0 ||
+    plan.mentions.length > 0
+  ) {
+    return false;
+  }
+  const bareMentions = [...body.matchAll(/(?:^|\s)([@＠][^\s]+)/gu)].map((match) => ({
+    start: (match.index ?? 0) + match[0].length - match[1]!.length,
+    end: (match.index ?? 0) + match[0].length,
+  }));
+  if (filterOperationalMentions(body, bareMentions).length > 0) return false;
+  return true;
 }

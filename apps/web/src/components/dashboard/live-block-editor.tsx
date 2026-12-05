@@ -2,7 +2,6 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
 import {
   liveInsertAcceptsBodyChange,
   liveInsertCommitResolvedAction,
@@ -10,9 +9,10 @@ import {
   liveMediaShouldClearEditorBuffer,
 } from "@xmatrix/core-mbt";
 import {
+  channelPresenceInstances,
   hasIncompleteAgentDeclaration,
+  isAutoSummonCandidateBody,
   shouldBufferCollaborationDeclarationEdit,
-  summonMentions,
   type AgentInvocationSelection,
   type ChannelAttachment,
   type ChannelSnapshot,
@@ -60,7 +60,6 @@ import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
 import { ListItemView, pasteLink, setBlockKind, taskShortcut } from "../pages/page-editor-setup";
 import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import { tableCells } from "../pages/page-table-cells-plugin";
-import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
@@ -70,8 +69,6 @@ import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { COMPLETION_POPOVER_CARD_CLASS, useComposerCompletion } from "./composer-completion";
-import { ComposerLaunchBar } from "./composer-launch-bar";
-import { applyComposerLaunchToSend, hasManualLaunchOverride } from "./composer-launch-preview";
 import {
   buildMentionSpanDecorations,
   keyEvent,
@@ -109,6 +106,7 @@ import {
   isLiveBlockImeInputEvent,
   isLiveBlockImeKeyEvent,
   LIVE_BLOCK_AUTOCOMMIT_MS,
+  LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS,
   LIVE_BLOCK_BROADCAST_THROTTLE_MS,
   LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
   LIVE_BLOCK_CRDT_SYNC_WAIT_MS,
@@ -142,9 +140,6 @@ import {
 import { buildMentionReadIndex, busyMentionInstances } from "./mention-read-state";
 import { useChannelForComposer } from "./realtime-channels";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
-import type { SentLaunchDecision } from "./sent-launch-decision";
-import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
-import { useComposerLaunchPreview } from "./use-composer-launch-preview";
 import { useReportHumanWorkingCursor, useSendLiveBlockDraft } from "./use-working-cursor";
 import { resolveWorkingCursorColor } from "./working-cursor-state";
 import {
@@ -180,10 +175,8 @@ export interface LiveBlockCommitMeta {
   readonly baseBody?: string;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
-  /** Explicit false declines automatic first-message Agent launch. */
+  /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
   readonly launch?: boolean;
-  /** Handed-over in-flight Jev decision when committed before live launch preview settled. */
-  readonly pendingLaunch?: SentLaunchDecision;
   /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
   readonly crdtFlushed?: boolean;
 }
@@ -781,30 +774,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const applyBufferedCommitRef = useRef<() => void>(() => {});
   const cancelBufferedEditRef = useRef<() => void>(() => {});
   const [baselineDraftText, setBaselineDraftText] = useState(() => props.initialBaselineBody ?? props.initialBody);
-  const [baselineSummonKeys, setBaselineSummonKeys] = useState<readonly string[]>(() =>
-    summonMentions(props.initialBaselineBody ?? props.initialBody).map((item) => item.text.trim().toLowerCase()),
-  );
-  const updateBaselineSummonKeys = (markdown: string) => {
-    setBaselineDraftText(markdown);
-    const next = summonMentions(markdown).map((item) => item.text.trim().toLowerCase());
-    setBaselineSummonKeys((prev) => (
-      prev.length === next.length && prev.every((item, idx) => item === next[idx]) ? prev : next
-    ));
-  };
 
   const completionEnabled = Boolean(props.completion?.enabled);
   const liveChannel = useChannelForComposer(props.completion?.channel ?? null);
-  const launchSpaceId = props.completion?.space?.id ?? props.completion?.channel?.spaceId;
-  const launchToken = props.completion?.token ?? null;
-  const hasNewEditSummon = useMemo(() => {
-    if (props.mode !== "edit") return false;
-    const currentSummons = summonMentions(draftText);
-    if (baselineSummonKeys.length > 0 && currentSummons.length <= baselineSummonKeys.length) {
-      return false;
-    }
-    const baseSet = new Set(baselineSummonKeys);
-    return currentSummons.some((item) => !baseSet.has(item.text.trim().toLowerCase()));
-  }, [props.mode, baselineSummonKeys, draftText]);
+  const liveChannelRef = useRef(liveChannel);
+  liveChannelRef.current = liveChannel;
   const declarationEditBuffered = useMemo(
     () => props.mode === "edit" && shouldBufferCollaborationDeclarationEdit(baselineDraftText, draftText),
     [props.mode, baselineDraftText, draftText],
@@ -813,48 +787,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     () => declarationEditBuffered && hasIncompleteAgentDeclaration(draftText),
     [declarationEditBuffered, draftText],
   );
-  const launchPreviewEnabled = Boolean(
-    completionEnabled
-    && launchSpaceId
-    && launchToken
-    && (props.mode === "insert" || hasNewEditSummon),
-  );
-  const launchCatalog = useAgentRegistrationCatalog(launchSpaceId ?? "", launchToken ?? "", launchPreviewEnabled);
-  const launchRegistrations = useMemo(
-    () => launchCatalog.data?.registrations ?? [],
-    [launchCatalog.data?.registrations],
-  );
-  const launchTargetsQuery = useQuery(
-    spaceLaunchTargetsQuery(user?.id ?? "anonymous", launchToken, launchSpaceId, launchPreviewEnabled),
-  );
-  const launchPreview = useComposerLaunchPreview({
-    draft: draftText,
-    spaceId: launchSpaceId,
-    channelId: liveChannel?.id,
-    token: launchToken,
-    enabled: launchPreviewEnabled,
-    startsConversation: Boolean(props.startsConversation && props.mode === "insert"),
-    isEmptyAutoConversation: false,
-    hasChannelHistory: Boolean(liveChannel && (liveChannel.messageCount ?? 0) > 0),
-    composingIme: composingRef.current,
-    registrations: launchRegistrations,
-    targets: launchTargetsQuery.data,
-    scopeKey: props.draftId,
-  });
-  const launchPreviewRef = useRef(launchPreview);
-  launchPreviewRef.current = launchPreview;
-  const launchRegistrationsRef = useRef(launchRegistrations);
-  launchRegistrationsRef.current = launchRegistrations;
 
   useEffect(() => {
     refreshImageViews();
   }, [props.existingAttachments, attachedFiles, pendingUploads]);
-
-  useEffect(() => {
-    if (!launchPreview.loading) {
-      resumeAutoCommitRef.current();
-    }
-  }, [launchPreview.loading, launchPreview.preview]);
   const instanceTargetScope = props.completion?.instanceTargetScope ?? "channel";
   const hasMentionToken = completionEnabled && /[@＠]/u.test(draftText);
   const mentionReadIndex = useMemo(
@@ -985,6 +921,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const committedAttachmentIds = new Set<string>();
     let committedOnce = false;
     let autoCommitTimer: number | null = null;
+    let autoSummonSettleTimer: number | null = null;
+    let pendingAutoSummonSettle = false;
     let crdtAttachTimer: number | null = null;
     let crdtSyncWaitTimer: number | null = null;
     let broadcastTimer: number | null = null;
@@ -1014,10 +952,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     setCommitError(null);
 
     const clearEditTimers = () => {
-      for (const timer of [autoCommitTimer, crdtAttachTimer, broadcastTimer]) {
+      for (const timer of [autoCommitTimer, autoSummonSettleTimer, crdtAttachTimer, broadcastTimer]) {
         if (timer !== null) window.clearTimeout(timer);
       }
       autoCommitTimer = null;
+      autoSummonSettleTimer = null;
       crdtAttachTimer = null;
       broadcastTimer = null;
     };
@@ -1138,54 +1077,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return { body: sent.body, meta };
     };
 
-    const applyLaunchMaterialization = (
-      rawMd: string,
-      reason: LiveBlockCommitMeta["reason"],
-      closeAfter: boolean,
-    ): {
-      readonly body: string;
-      readonly launch?: boolean;
-      readonly pendingLaunch?: SentLaunchDecision;
-      readonly rewritten: boolean;
-    } => {
-      const lp = launchPreviewRef.current;
-      if (!lp.intent) return { body: rawMd, rewritten: false };
-      const shouldApply =
-        lp.intent.mode === "explicit-summon"
-        || closeAfter
-        || reason === "shortcut"
-        || reason === "blur"
-        || hasManualLaunchOverride(lp.overrides);
-      if (!shouldApply) return { body: rawMd, rewritten: false };
-      if (propsRef.current.mode === "insert" && closeAfter && lp.loading) {
-        const handed = lp.handOver(rawMd) ?? undefined;
-        if (handed) return { body: rawMd, pendingLaunch: handed, rewritten: false };
+    const isZeroAgentChannel = (): boolean => {
+      const live = liveChannelRef.current;
+      if (live) return channelPresenceInstances(live.presence).length === 0;
+      return Boolean(propsRef.current.startsConversation);
+    };
+
+    const scheduleAutoSummonSettle = () => {
+      if (autoSummonSettleTimer !== null) {
+        window.clearTimeout(autoSummonSettleTimer);
+        autoSummonSettleTimer = null;
       }
-      const applied = applyComposerLaunchToSend({
-        body: rawMd,
-        intent: lp.intent,
-        preview: lp.preview,
-        overrides: lp.overrides,
-        registrations: launchRegistrationsRef.current,
-      });
-      if (applied.rewritten && applied.body !== rawMd && !view.isDestroyed) {
-        const patch = minimalTextPatch(rawMd, applied.body);
-        const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.start, rawMd);
-        const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, patch.oldEnd, rawMd);
-        const tr = view.state.tr.insertText(patch.insert, pmFrom, pmTo);
-        tr.setMeta("liveBlockExternal", true);
-        tr.setMeta("liveBlockSync", true);
-        view.dispatch(tr);
-        setDraftText(applied.body);
-      }
-      if (applied.rewritten || applied.launch === false) {
-        lp.reset();
-      }
-      return {
-        body: applied.body,
-        ...(applied.launch === false ? { launch: false } : {}),
-        rewritten: applied.rewritten,
-      };
+      if (!pendingAutoSummonSettle || dismissed || !isZeroAgentChannel()) return;
+      autoSummonSettleTimer = window.setTimeout(() => {
+        autoSummonSettleTimer = null;
+        if (!pendingAutoSummonSettle || !canAutoCommitNow()) return;
+        commitIfDirty("pause", false, true);
+      }, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS);
     };
 
     const normalizeAttachmentRefs = (markdown: string, attachments: readonly ChannelAttachment[]): string => {
@@ -1203,6 +1111,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (propsRef.current.mode === "insert" && boundBlockId) {
         const released = boundBlockId;
         boundBlockId = null;
+        if (!view.isDestroyed) {
+          view.dom.setAttribute("data-live-block-editor", propsRef.current.mode);
+          if (propsRef.current.blockId) {
+            view.dom.setAttribute("data-live-block-id", propsRef.current.blockId);
+          } else {
+            view.dom.removeAttribute("data-live-block-id");
+          }
+        }
         propsRef.current.onReleaseBoundBlock?.(released);
       }
     };
@@ -1215,7 +1131,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       propsRef.current.onCancel();
     };
 
-    const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean): boolean => {
+    const commitIfDirty = (reason: LiveBlockCommitMeta["reason"], closeAfter: boolean, settleAutoSummon = false): boolean => {
       if (dismissed || uploadingCountRef.current > 0) return false;
       // Never flush uncommitted IME pinyin/pre-edit text to PostgreSQL or wake Agents.
       // Auto-commit pause/keepup ticks are simply skipped (re-scheduled after compositionend);
@@ -1247,17 +1163,28 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         window.clearTimeout(autoCommitTimer);
         autoCommitTimer = null;
       }
+      if (autoSummonSettleTimer !== null) {
+        window.clearTimeout(autoSummonSettleTimer);
+        autoSummonSettleTimer = null;
+      }
       const rawMd = currentMarkdown();
       const allAttachments = attachedFilesRef.current;
       const attachments = isBoundInsert
         ? allAttachments.filter((item) => !committedAttachmentIds.has(item.id))
         : allAttachments;
       const hasContent = rawMd.trim().length > 0 || allAttachments.length > 0;
+      const explicitCommit = closeAfter || reason === "blur" || reason === "shortcut" || reason === "navigate";
+      const settleFlush = (settleAutoSummon || explicitCommit)
+        && pendingAutoSummonSettle
+        && (propsRef.current.mode === "edit" || isBoundInsert)
+        && isZeroAgentChannel()
+        && isAutoSummonCandidateBody(rawMd);
       const allowUnchangedShortcut = reason === "shortcut"
         && (propsRef.current.allowUnchangedShortcutCommit ?? (propsRef.current.mode === "insert" && !isBoundInsert));
       const changed = (hasUserDocChange && rawMd.trim() !== baselineMarkdown.trim())
         || (Boolean(propsRef.current.initialDirty) && hasUserDocChange)
         || allowUnchangedShortcut
+        || settleFlush
         || attachments.length > 0;
 
       if (!hasContent || !changed) {
@@ -1272,9 +1199,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         setCommitError("Finish the agent declaration parameters before applying, or press Esc to cancel.");
         return false;
       }
-      const notifyAgents = !incompleteDeclaration;
-      const launchMaterialized = applyLaunchMaterialization(rawMd, reason, closeAfter);
-      const md = launchMaterialized.body;
+      // In a zero-Agent Channel, persist fast at 450ms without triggering auto-summon mid-typing;
+      // trigger Hub auto-summon once the user pauses cleanly (1.5s) or commits explicitly.
+      const deferAutoSummon = !explicitCommit && !settleAutoSummon && isZeroAgentChannel() && isAutoSummonCandidateBody(rawMd);
+      if (deferAutoSummon) {
+        pendingAutoSummonSettle = true;
+      } else if (settleAutoSummon || explicitCommit || !isZeroAgentChannel()) {
+        pendingAutoSummonSettle = false;
+      }
+      const notifyAgents = !incompleteDeclaration && !deferAutoSummon;
+      const md = rawMd;
 
       const drainQueuedCommit = () => {
         if (!queuedCommit || dismissed || view.isDestroyed) {
@@ -1322,7 +1256,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const hasExplicitSelections = Boolean(picksRef.current?.bindings.some(isAgentBinding));
       const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
-      if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
+      if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && !settleFlush && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
         if (!hasUserDocChange) {
           if (closeAfter) {
             dismissAndClose();
@@ -1334,7 +1268,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
           if (sent) {
             baselineMarkdown = md;
-            updateBaselineSummonKeys(md);
+            setBaselineDraftText(md);
             hasUserDocChange = false;
             setCommitError(null);
             const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
@@ -1344,6 +1278,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               clearTimers();
               emitDraft(false, true);
               void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
+            } else if (deferAutoSummon) {
+              scheduleAutoSummonSettle();
             }
             return true;
           }
@@ -1423,9 +1359,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const wireBody = isBoundInsert ? normalizeAttachmentRefs(builtBody, allAttachments) : builtBody;
       const effectiveMeta: LiveBlockCommitMeta = {
         ...meta,
-        ...(launchMaterialized.rewritten ? { selections: undefined } : {}),
-        ...(launchMaterialized.launch === false ? { launch: false } : {}),
-        ...(launchMaterialized.pendingLaunch ? { pendingLaunch: launchMaterialized.pendingLaunch } : {}),
+        ...(deferAutoSummon && !isBoundInsert && propsRef.current.mode === "insert" ? { launch: false } : {}),
       };
       const commitMeta: LiveBlockCommitMeta = propsRef.current.mode === "edit" || isBoundInsert
         ? { ...effectiveMeta, baseBody: httpBaseBody }
@@ -1448,8 +1382,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         .then((committedId) => {
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, allAttachments);
-          updateBaselineSummonKeys(wireBody);
+          setBaselineDraftText(wireBody);
           for (const id of committedIds) committedAttachmentIds.add(id);
+          if (deferAutoSummon && !closeAfter) {
+            scheduleAutoSummonSettle();
+          }
           if (propsRef.current.mode === "edit") {
             hasLocalHttpCommit = true;
             hasReceivedPostCommitSync = false;
@@ -1480,6 +1417,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             // exact mounted editor with 0 DOM unmounts, 0 EditorView recreations,
             // and 0 IME interruptions.
             boundBlockId = committedId;
+            if (!view.isDestroyed) {
+              view.dom.setAttribute("data-live-block-editor", "edit");
+              view.dom.setAttribute("data-live-block-id", committedId);
+            }
             propsRef.current.onBindBlock?.(committedId);
             if (!view.isDestroyed && currentMarkdown().trim() !== baselineMarkdown.trim()) {
               hasUserDocChange = true;
@@ -1508,7 +1449,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       imeKeyGraceTimer === null &&
       !isAnyCompletionOpen() &&
       uploadingCountRef.current === 0 &&
-      !(launchPreviewRef.current.intent?.mode === "explicit-summon" && launchPreviewRef.current.loading) &&
       !shouldBufferLiveBlockAutoCommit(
         propsRef.current.mode === "edit" || boundBlockId !== null ? "edit" : "insert",
         baselineMarkdown,
@@ -1520,6 +1460,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (autoCommitTimer !== null) {
         window.clearTimeout(autoCommitTimer);
         autoCommitTimer = null;
+      }
+      if (autoSummonSettleTimer !== null) {
+        window.clearTimeout(autoSummonSettleTimer);
+        autoSummonSettleTimer = null;
       }
       if (!canAutoCommitNow()) return;
       const unsentCount = boundBlockId !== null
@@ -2081,7 +2025,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const syncedMd = editableMarkdownOf(view.state.doc);
       baselineMarkdown = syncedMd;
       lastConfirmedServerBody = syncedMd;
-      updateBaselineSummonKeys(syncedMd);
+      setBaselineDraftText(syncedMd);
       if (crdtSyncWaitTimer !== null) {
         window.clearTimeout(crdtSyncWaitTimer);
         crdtSyncWaitTimer = null;
@@ -2937,21 +2881,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               </span>
             );
           })}
-        </div>
-      )}
-      {launchPreviewEnabled && launchPreview.intent && (
-        <div className="mt-1">
-          <ComposerLaunchBar
-            intent={launchPreview.intent}
-            preview={launchPreview.preview}
-            loading={launchPreview.loading}
-            overrides={launchPreview.overrides}
-            options={launchPreview.options}
-            panelPlacement="below"
-            className="border-b-0 px-0 py-1"
-            onUpdateOverrides={launchPreview.updateOverrides}
-            onRestoreFocus={() => viewRef.current?.focus()}
-          />
         </div>
       )}
       {declarationEditBuffered && (
