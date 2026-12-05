@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE } from "@xmatrix/protocol";
 import {
+  findDocumentCommentById,
   locateDocumentAnchor,
   planChannelDocumentPatch,
+  projectChannelDocumentComments,
   projectChannelDocumentWindow,
 } from "../src/channel-document-adapter.ts";
 
@@ -123,4 +126,71 @@ test("locateDocumentAnchor resolves quote and docOffset to exact internal chunk 
   assert.equal(byOffset.ok, true);
   assert.equal(byOffset.anchor.chunkId, "m3");
   assert.equal(byOffset.anchor.charOffset, 8);
+});
+
+test("projectChannelDocumentComments projects Phase 2 annotations outside channel_messages into continuous doc spans", () => {
+  const chunks = [
+    { messageId: "m1", sequence: 10, body: "Intro paragraph." },
+    {
+      messageId: "m2",
+      sequence: 11,
+      body: "Second paragraph with target phrase here.",
+      annotations: [
+        {
+          id: "cmt-open",
+          namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+          payload: {
+            charStart: 22,
+            charEnd: 35,
+            quote: "target phrase",
+            body: "Clarify this phrase",
+            status: "open",
+            authorLabel: "Daniel",
+            authorKind: "user",
+            createdAt: "2026-12-05T22:10:00.000Z",
+            replies: [
+              {
+                id: "rep-1",
+                body: "Updated!",
+                authorLabel: "antigravity:1",
+                authorKind: "agent",
+                createdAt: "2026-12-05T22:11:00.000Z",
+              },
+            ],
+          },
+        },
+        {
+          id: "cmt-resolved",
+          namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+          payload: {
+            charStart: 0,
+            charEnd: 6,
+            quote: "Second",
+            body: "Old resolved note",
+            status: "resolved",
+            authorLabel: "Daniel",
+            authorKind: "user",
+            createdAt: "2026-12-05T22:00:00.000Z",
+            resolvedAt: "2026-12-05T22:05:00.000Z",
+            resolvedBy: "Daniel",
+            replies: [],
+          },
+        },
+      ],
+    },
+  ];
+  const win = projectChannelDocumentWindow("ch-1", chunks, false);
+  const openOnly = projectChannelDocumentComments(win);
+  assert.equal(openOnly.length, 1);
+  assert.equal(openOnly[0]?.id, "cmt-open");
+  assert.equal(openOnly[0]?.docStart, "Intro paragraph.\n\n".length + 22);
+  assert.equal(openOnly[0]?.docEnd, "Intro paragraph.\n\n".length + 35);
+  assert.equal(openOnly[0]?.replies.length, 1);
+
+  const all = projectChannelDocumentComments(win, { includeResolved: true });
+  assert.equal(all.length, 2);
+
+  const found = findDocumentCommentById(win, "cmt-open");
+  assert.equal(found?.chunkId, "m2");
+  assert.equal(found?.payload.body, "Clarify this phrase");
 });

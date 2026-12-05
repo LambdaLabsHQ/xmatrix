@@ -20,6 +20,11 @@
  *   the full prior discussion in `data.block_revisions`.
  */
 
+import {
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  parseChannelDocumentCommentPayload,
+} from "@xmatrix/protocol";
+
 export type ReductionRequestStatus = "open" | "resolved";
 
 export interface ParsedReductionRequest {
@@ -242,13 +247,19 @@ export interface CommentTimelineLike {
   readonly afterMessageId?: string;
   readonly body: string;
   readonly author?: string;
+  readonly sentAt?: string;
   readonly recalledAt?: string;
+  readonly annotations?: readonly Record<string, unknown>[];
 }
 
 export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
   readonly id: string;
   readonly targetMessageId: string;
   readonly quote: string;
+  /** Optional Phase 2 character-range span stored outside `channel_messages` in `data.message_annotations`. */
+  readonly charStart?: number;
+  readonly charEnd?: number;
+  readonly source?: "annotation" | "message";
   readonly parsed: ParsedReductionRequest;
   readonly root: T;
   readonly replies: readonly T[];
@@ -307,6 +318,58 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
   const threadById = new Map<string, InlineCommentThread<T>>();
   const hostedMessageIds = new Set<string>();
 
+  // Phase 2: project character-range document comments stored outside `channel_messages`
+  // inside `message.annotations` (`xmatrix.doc_comment.v1`). These never pollute the
+  // message stream or require `hostedMessageIds` filtering.
+  for (const target of messages) {
+    if (target.recalledAt || !target.messageId || !Array.isArray(target.annotations)) continue;
+    for (const raw of target.annotations) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      if (raw.namespace !== CHANNEL_DOCUMENT_COMMENT_NAMESPACE) continue;
+      const annotationId = typeof raw.id === "string" ? raw.id.trim() : "";
+      if (!annotationId || threadById.has(annotationId)) continue;
+      const payload = parseChannelDocumentCommentPayload(raw.payload);
+      if (!payload || payload.status === "resolved") continue;
+      const quote = payload.quote || target.body.slice(payload.charStart, payload.charEnd).trim();
+      if (!quote) continue;
+      const anchored = payload.charEnd > payload.charStart
+        || Boolean(findAnchorQuoteRange(target.body, quote));
+      if (!anchored) continue;
+      const syntheticRoot = {
+        messageId: annotationId,
+        body: payload.body,
+        author: payload.authorLabel,
+        sentAt: payload.createdAt,
+      } as unknown as T;
+      const syntheticReplies = payload.replies.map((reply) => ({
+        messageId: reply.id,
+        body: reply.body,
+        author: reply.authorLabel,
+        sentAt: reply.createdAt,
+      }) as unknown as T);
+      const thread: InlineCommentThread<T> = {
+        id: annotationId,
+        targetMessageId: target.messageId,
+        quote,
+        charStart: payload.charStart,
+        charEnd: payload.charEnd,
+        source: "annotation",
+        parsed: {
+          targetMessageId: target.messageId,
+          quote,
+          status: payload.status,
+          content: payload.body,
+        },
+        root: syntheticRoot,
+        replies: syntheticReplies,
+      };
+      threadById.set(annotationId, thread);
+      const list = threadsByTarget.get(target.messageId) ?? [];
+      list.push(thread);
+      threadsByTarget.set(target.messageId, list);
+    }
+  }
+
   for (const [commentId, { message, parsed }] of parsedByCommentId.entries()) {
     const replies = repliesByCommentId.get(commentId) ?? [];
     if (parsed.status === "resolved") {
@@ -325,6 +388,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
       id: commentId,
       targetMessageId: parsed.targetMessageId,
       quote: parsed.quote,
+      source: "message",
       parsed,
       root: message,
       replies,

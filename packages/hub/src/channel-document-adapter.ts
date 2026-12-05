@@ -4,9 +4,13 @@ import {
   channelDocPatchChunkSlice,
 } from "@xmatrix/core-mbt";
 import {
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   CHANNEL_DOCUMENT_SEPARATOR,
   channelActivityOf,
   isRetiredPlanActivity,
+  parseChannelDocumentCommentPayload,
+  type ChannelDocumentCommentPayload,
+  type ChannelDocumentCommentView,
   type ChannelDocumentPatchRequest,
   type ChannelDocumentView,
 } from "@xmatrix/protocol";
@@ -18,6 +22,7 @@ export interface StorageChunkInput {
   readonly recalledAt?: string | null;
   readonly deletedAt?: string | null;
   readonly metadata?: Record<string, unknown> | null;
+  readonly annotations?: readonly Record<string, unknown>[] | null;
 }
 
 export interface ChannelDocumentChunk {
@@ -26,6 +31,7 @@ export interface ChannelDocumentChunk {
   readonly start: number;
   readonly end: number;
   readonly body: string;
+  readonly annotations?: readonly Record<string, unknown>[];
 }
 
 export interface ChannelDocumentWindow {
@@ -122,6 +128,7 @@ export function projectChannelDocumentWindow(
       start,
       end,
       body: msg.body,
+      ...(Array.isArray(msg.annotations) && msg.annotations.length > 0 ? { annotations: msg.annotations } : {}),
     });
     parts.push(msg.body);
     cursor = end;
@@ -185,7 +192,13 @@ export function locateUniqueTextSpan(
  */
 export function locateDocumentAnchor(
   window: ChannelDocumentWindow,
-  query: { readonly quote?: string; readonly docOffset?: number },
+  query: {
+    readonly quote?: string;
+    readonly docOffset?: number;
+    readonly docEnd?: number;
+    readonly contextBefore?: string;
+    readonly contextAfter?: string;
+  },
 ):
   | { readonly ok: true; readonly anchor: ResolvedDocumentAnchor }
   | { readonly ok: false; readonly code: "target_not_found" | "ambiguous_match"; readonly error: string } {
@@ -196,7 +209,7 @@ export function locateDocumentAnchor(
   let startDoc = 0;
   let endDoc = 0;
   if (query.quote !== undefined) {
-    const found = locateUniqueTextSpan(window.view.text, query.quote);
+    const found = locateUniqueTextSpan(window.view.text, query.quote, query.contextBefore, query.contextAfter);
     if (!found.ok) {
       return {
         ok: false,
@@ -209,7 +222,11 @@ export function locateDocumentAnchor(
     startDoc = found.start;
     endDoc = found.end;
   } else {
-    const clamped = channelDocClampCharSpan(window.view.totalChars, query.docOffset ?? 0, query.docOffset ?? 0);
+    const clamped = channelDocClampCharSpan(
+      window.view.totalChars,
+      query.docOffset ?? 0,
+      query.docEnd ?? query.docOffset ?? 0,
+    );
     startDoc = clamped.start;
     endDoc = clamped.end;
   }
@@ -348,4 +365,85 @@ export function planChannelDocumentPatch(
     totalChars: nextTotalChars,
     ...(cursorAnchor ? { cursorAnchor } : {}),
   };
+}
+
+export interface LocatedDocumentComment {
+  readonly chunkId: string;
+  readonly chunkStart: number;
+  readonly chunkLength: number;
+  readonly id: string;
+  readonly payload: ChannelDocumentCommentPayload;
+}
+
+export function buildDocumentCommentView(
+  id: string,
+  chunkStart: number,
+  chunkLength: number,
+  payload: ChannelDocumentCommentPayload,
+): ChannelDocumentCommentView {
+  const span = channelDocClampCharSpan(chunkLength, payload.charStart, payload.charEnd);
+  return {
+    id,
+    docStart: chunkStart + span.start,
+    docEnd: chunkStart + span.end,
+    quote: payload.quote,
+    body: payload.body,
+    status: payload.status,
+    authorLabel: payload.authorLabel,
+    authorKind: payload.authorKind,
+    createdAt: payload.createdAt,
+    ...(payload.resolvedAt ? { resolvedAt: payload.resolvedAt } : {}),
+    ...(payload.resolvedBy ? { resolvedBy: payload.resolvedBy } : {}),
+    replies: payload.replies,
+  };
+}
+
+function iterateDocumentCommentEntries(window: ChannelDocumentWindow): LocatedDocumentComment[] {
+  const entries: LocatedDocumentComment[] = [];
+  for (const chunk of window.chunks) {
+    if (!chunk.annotations) continue;
+    for (const raw of chunk.annotations) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      if (raw.namespace !== CHANNEL_DOCUMENT_COMMENT_NAMESPACE) continue;
+      const id = typeof raw.id === "string" ? raw.id.trim() : "";
+      if (!id) continue;
+      const payload = parseChannelDocumentCommentPayload(raw.payload);
+      if (!payload) continue;
+      entries.push({
+        chunkId: chunk.chunkId,
+        chunkStart: chunk.start,
+        chunkLength: chunk.body.length,
+        id,
+        payload,
+      });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Projects all Phase 2 character-range document comments stored in
+ * `data.message_annotations` (`xmatrix.doc_comment.v1`) into blockless views
+ * anchored by continuous-document UTF-16 character spans (zero `messageId`s).
+ */
+export function projectChannelDocumentComments(
+  window: ChannelDocumentWindow,
+  options?: { readonly includeResolved?: boolean },
+): ChannelDocumentCommentView[] {
+  const includeResolved = options?.includeResolved === true;
+  return iterateDocumentCommentEntries(window)
+    .filter((entry) => includeResolved || entry.payload.status === "open")
+    .map((entry) =>
+      buildDocumentCommentView(entry.id, entry.chunkStart, entry.chunkLength, entry.payload),
+    );
+}
+
+/** Locates an existing Phase 2 document comment by its annotation ID inside the current window. */
+export function findDocumentCommentById(
+  window: ChannelDocumentWindow,
+  commentId: string,
+): LocatedDocumentComment | undefined {
+  const wanted = commentId.trim();
+  if (!wanted) return undefined;
+  return iterateDocumentCommentEntries(window).find((entry) => entry.id === wanted);
 }
