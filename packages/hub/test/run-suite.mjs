@@ -242,6 +242,16 @@ const HUB_IN_PROCESS_HTTP_E2E_FILES = new Set([
   "test/mcp-server.e2e.mjs",
   "test/page-awareness.e2e.mjs",
 ]);
+// E2Es that stay on real Cloudflare Workerd (`e2e-shared`) so external git CLI
+// over HTTP and end-to-end Workerd WebSocket/DO runtime compatibility are always
+// verified on every PR (alongside isolated wrangler-direct-fetch and
+// relay-postgres-channel-coordinator). Every other shared E2E runs in-process
+// against the real Hono entrypoint, real production DO classes, in-memory
+// WebSocketPair, and real PostgreSQL 17.
+const HUB_WORKERD_SHARED_E2E_FILES = new Set([
+  "test/page-git.e2e.mjs",
+  "test/registration-canary.e2e.mjs",
+]);
 
 const HUB_TEST_IMPORT_PATTERN = /(?:from|import)\s+["'](\.[^"']+)["']/gu;
 const hubTestSafetyCache = new Map();
@@ -340,6 +350,12 @@ function classifyHubTestFile(relativeFile) {
         && !HUB_E2E_SHARED_DISQUALIFY_PATTERN.test(source)
         && !HUB_ENV_WRITE_PATTERN.test(source)
       ) {
+        if (
+          process.env.XMATRIX_HUB_WORKERD_ALL_E2E !== "1"
+          && !HUB_WORKERD_SHARED_E2E_FILES.has(relativeFile)
+        ) {
+          return "in-process-shared-e2e";
+        }
         return "e2e-shared";
       }
       const safety = scanHubTestSafety(absolutePath);
@@ -379,6 +395,7 @@ function packBatchesByWeight(files, batchCount, fileWeight) {
 function buildHubPoolTasks(files, workerFloor, history) {
   const isolated = [];
   const inProcessE2e = [];
+  const inProcessSharedE2e = [];
   const e2eShared = [];
   const pgBatched = [];
   const pgErrorBatched = [];
@@ -394,6 +411,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
     else if (kind === "pg-batch") pgBatched.push(file);
     else if (kind === "pg-error-batch") pgErrorBatched.push(file);
     else if (kind === "in-process-e2e") inProcessE2e.push(file);
+    else if (kind === "in-process-shared-e2e") inProcessSharedE2e.push(file);
     else if (kind === "e2e-shared") e2eShared.push(file);
     else {
       isolated.push({
@@ -417,6 +435,19 @@ function buildHubPoolTasks(files, workerFloor, history) {
       });
     });
   }
+  const inProcessSharedE2eBatches = [];
+  if (inProcessSharedE2e.length > 0) {
+    const batchCount = Math.max(1, Math.min(inProcessSharedE2e.length, workerFloor, Math.ceil(inProcessSharedE2e.length / 5)));
+    const bins = packBatchesByWeight(inProcessSharedE2e, batchCount, (file) => knownDuration(file, 4_000));
+    bins.forEach((bin, index) => {
+      inProcessSharedE2eBatches.push({
+        kind: "in-process-shared-e2e",
+        label: `e2e-inproc#${index + 1} (${bin.files.length} files)`,
+        files: bin.files,
+        estimatedMs: 3_000 + bin.weight,
+      });
+    });
+  }
   const e2eSharedBatches = [];
   if (e2eShared.length > 0) {
     // Cap batch count at workerFloor so an un-sharded Hub run boots at most
@@ -434,7 +465,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pgBatches = [];
   if (pgBatched.length > 0) {
-    const batchCount = Math.max(1, Math.min(pgBatched.length, Math.ceil(pgBatched.length / 6)));
+    const batchCount = Math.max(1, Math.min(pgBatched.length, Math.ceil(pgBatched.length / 8)));
     const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
       pgBatches.push({
@@ -464,7 +495,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 45))));
+    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.min(workerFloor, Math.ceil(pure.length / 65)))));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
@@ -493,6 +524,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   const tasks = [
     ...isolated,
     ...inProcessE2eBatches,
+    ...inProcessSharedE2eBatches,
     ...e2eSharedBatches,
     ...pgBatches,
     ...errorReportingBatches,
@@ -504,6 +536,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
     isolatedCount: isolated.length,
     inProcessE2eFileCount: inProcessE2e.length,
     inProcessE2eBatchCount: inProcessE2eBatches.length,
+    inProcessSharedE2eFileCount: inProcessSharedE2e.length,
+    inProcessSharedE2eBatchCount: inProcessSharedE2eBatches.length,
     e2eSharedFileCount: e2eShared.length,
     e2eSharedBatchCount: e2eSharedBatches.length,
     pgBatchFileCount: pgBatched.length + pgErrorBatched.length,
@@ -529,14 +563,16 @@ async function runTask(task, batchId, currentWorkers) {
   const needsCleanup = task.kind === "isolated" || task.kind === "e2e-shared";
   const batchEnvironment = task.kind === "e2e-shared"
     ? { ...prebundleEnv, XMATRIX_HUB_SHARED_E2E_WORKER: "1", XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
-    : task.kind === "in-process-e2e"
-      ? { ...prebundleEnv, XMATRIX_HUB_IN_PROCESS_HTTP_E2E: "1" }
-      : task.kind === "isolated"
-        ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
-        : undefined;
+    : task.kind === "in-process-shared-e2e"
+      ? { ...prebundleEnv, XMATRIX_HUB_SHARED_E2E_WORKER: "1", XMATRIX_HUB_IN_PROCESS_SHARED_E2E: "1" }
+      : task.kind === "in-process-e2e"
+        ? { ...prebundleEnv, XMATRIX_HUB_IN_PROCESS_HTTP_E2E: "1" }
+        : task.kind === "isolated"
+          ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
+          : undefined;
   const result = task.kind === "pure-batch" || task.kind === "pg-batch"
     ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" })
-    : task.kind === "e2e-shared" || task.kind === "in-process-e2e"
+    : task.kind === "e2e-shared" || task.kind === "in-process-shared-e2e" || task.kind === "in-process-e2e"
       ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
       : task.kind === "process-batch"
         ? await telemetry.runLaneAsync(task.label, 1, task.files)
@@ -585,7 +621,7 @@ const scheduledFiles = telemetry.orderFiles(suiteFiles);
 const poolPlan = buildHubPoolTasks(scheduledFiles, resourcePlan.concurrency, timingHistory);
 console.log(
   `[hub-tests] schedule: longest-first adaptive pool, workers=${resourcePlan.concurrency}..${resourcePlan.maxConcurrency}, `
-  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} shared-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
+  + `files=${scheduledFiles.length} (${poolPlan.isolatedCount} isolated + ${poolPlan.inProcessE2eFileCount} http-inproc in ${poolPlan.inProcessE2eBatchCount} batches + ${poolPlan.inProcessSharedE2eFileCount} e2e-inproc in ${poolPlan.inProcessSharedE2eBatchCount} batches + ${poolPlan.e2eSharedFileCount} workerd-e2e in ${poolPlan.e2eSharedBatchCount} batches + ${poolPlan.pgBatchFileCount} pg-batched in ${poolPlan.pgBatchCount} batches + ${poolPlan.errorReportingFileCount} error-batched + ${poolPlan.processBatchFileCount} unit-batched in ${poolPlan.processBatchCount} batches + ${poolPlan.pureCount} pure in ${poolPlan.pureBatchCount} batches)`,
 );
 const slotDirectory = process.env.XMATRIX_HUB_TEST_SLOT_DIR || HUB_TEST_SLOT_DIRECTORY;
 const acquireSlot = hostSlotsEnabled
