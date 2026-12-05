@@ -193,4 +193,13 @@ test("projectChannelDocumentComments projects Phase 2 annotations outside channe
   const found = findDocumentCommentById(win, "cmt-open");
   assert.equal(found?.chunkId, "m2");
   assert.equal(found?.payload.body, "Clarify this phrase");
+
+  const headed = projectChannelDocumentWindow("ch-1", [
+    { messageId: "h1", sequence: 1, body: "# Roadmap\nOverview." },
+    { messageId: "h2", sequence: 2, body: "## Phase 3\nSeamless editing." },
+  ], false);
+  assert.deepEqual(headed.view.outline?.map((h) => [h.level, h.title, h.docOffset]), [
+    [1, "Roadmap", 0],
+    [2, "Phase 3", "# Roadmap\nOverview.\n\n".length],
+  ]);
 });

@@ -7,6 +7,7 @@ import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   CHANNEL_DOCUMENT_SEPARATOR,
   channelActivityOf,
+  extractChannelDocumentOutline,
   isRetiredPlanActivity,
   parseChannelDocumentCommentPayload,
   type ChannelDocumentCommentPayload,
@@ -135,6 +136,7 @@ export function projectChannelDocumentWindow(
   }
 
   const text = parts.join("");
+  const outline = extractChannelDocumentOutline(text);
   return {
     view: {
       channelId,
@@ -142,6 +144,7 @@ export function projectChannelDocumentWindow(
       totalChars: text.length,
       hasOlder,
       ...(hasOlder && earliestSequence !== undefined ? { beforeCursor: earliestSequence } : {}),
+      ...(outline.length > 0 ? { outline } : {}),
     },
     chunks,
   };
