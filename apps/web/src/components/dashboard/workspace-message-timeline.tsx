@@ -820,7 +820,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     meta: LiveBlockCommitMeta,
   ): Promise<string | null> => (
     await inlineInsertOwner.runCommit(
-      meta.reason === "pause" || meta.reason === "keepup",
+      meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
       closeLiveInsert,
       ({ clientMessageId, silentPending }) => (
         composeContext?.commitInlineBlock?.(
@@ -4846,7 +4846,7 @@ const MessageRow = memo(function MessageRow({
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
                   });
                 }
-                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate") {
+                if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen) {
                   onCancelLiveEdit?.(message.messageId);
                 }
                 return pending;

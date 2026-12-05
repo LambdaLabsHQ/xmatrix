@@ -1911,7 +1911,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const trimmed = body.trim();
     const attachments = meta.attachments ? [...meta.attachments] : [];
     if (!trimmed && attachments.length === 0) return null;
-    const seamlessBind = meta.reason === "pause" || meta.reason === "keepup";
+    const seamlessBind = meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true;
     return await runTailInsertCommit(
       seamlessBind,
       () => {
@@ -2055,7 +2055,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 if (!targetId) return null;
                 const replyTarget = composerDraftAtom.read(channelKey(targetId)).replyTarget ?? undefined;
                 return await runTailInsertCommit(
-                  meta.reason === "pause" || meta.reason === "keepup",
+                  meta.reason === "pause" || meta.reason === "keepup" || meta.keepOpen === true,
                   () => dismissTailDraft(targetId),
                   ({ clientMessageId, silentPending }) => commitInlineDocumentBlock(
                     buildInlineBlockCommitInput(body, meta, {
