@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  channelDocClampCharSpan,
   channelEditRowSlotVisible,
   channelEditSeedFromDisplay,
   channelEditSurfaceMode,
@@ -4299,6 +4300,9 @@ const MessageRow = memo(function MessageRow({
       };
     }
     if (workingCursor?.showCaret) {
+      const clampedChar = typeof workingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
+        : undefined;
       return {
         actorId: workingCursor.actorId,
         color: workingCursor.color,
@@ -4308,6 +4312,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: workingCursor.liveInstanceId,
         persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
         face: workingCursor.face,
+        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
         ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
           ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
           : {}),
@@ -4329,7 +4334,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, writing, message.senderKind, message.senderId, message.author, message.face]);
+  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
 
   const baselineBodyRef = useRef<string | undefined>(undefined);
   const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
@@ -4534,10 +4539,18 @@ const MessageRow = memo(function MessageRow({
         `${restingAgentWorkingCursor.actorKind}:${restingAgentWorkingCursor.actorId}`,
         false,
       );
-      const readingAnchor =
-        stableReadingFocus
-        && readingFocusSpan
-        && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
+      const explicitCharAnchor = typeof restingAgentWorkingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(
+            displayBody.length,
+            restingAgentWorkingCursor.charOffset,
+            restingAgentWorkingCursor.charEnd ?? restingAgentWorkingCursor.charOffset,
+          )
+        : undefined;
+      const readingAnchor = explicitCharAnchor
+        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
+        : stableReadingFocus
+          && readingFocusSpan
+          && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
           ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
           : {};
       return {
