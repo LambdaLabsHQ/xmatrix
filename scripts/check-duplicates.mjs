@@ -1,7 +1,19 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { hash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { hash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -16,6 +28,42 @@ const { FORMATS, getFormatByFile, tokenize } = jscpdRequire("@jscpd/tokenizer");
 const { getModeHandler } = jscpdRequire("@jscpd/core");
 const fastGlob = createRequire(jscpdRequire.resolve("@jscpd/finder"))("fast-glob");
 const marker = ["jscpd", "ignore"].join(":");
+const CONVENTIONAL_SOURCE_BASENAME_RE = /^(?:Dockerfile|Containerfile|(?:GNU)?Makefile)(?:[._-].+)?$/iu;
+const EXTENSIONLESS_OPEN_FLAGS =
+  fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+const SKIP_OPEN_ERROR_CODES = new Set(["ENOENT", "ENOTDIR", "EISDIR", "ELOOP", "EMLINK", "ENXIO"]);
+
+function readRegularFileFirstLine(file) {
+  let fd;
+  try {
+    fd = openSync(file, EXTENSIONLESS_OPEN_FLAGS);
+  } catch (error) {
+    if (error && typeof error === "object" && SKIP_OPEN_ERROR_CODES.has(error.code)) {
+      return null;
+    }
+    throw error;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    const chunks = [];
+    const buffer = Buffer.allocUnsafe(256);
+    let position = 0;
+    while (position < 4096) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, position);
+      if (bytesRead <= 0) break;
+      const newlineIndex = buffer.indexOf(0x0a, 0);
+      if (newlineIndex !== -1 && newlineIndex < bytesRead) {
+        chunks.push(Buffer.from(buffer.subarray(0, newlineIndex)));
+        break;
+      }
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+      position += bytesRead;
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Two odd 32-bit polynomial bases for a 64-bit double rolling hash (zero
 // per-window MD5 allocations and zero Promises in the Rabin-Karp scan).
@@ -218,9 +266,18 @@ function saveTokenCache(cacheFile, activeItems) {
         }
       }
     }
-    const tmpFile = `${cacheFile}.${process.pid}.tmp`;
-    writeFileSync(tmpFile, out.subarray(0, offset));
-    renameSync(tmpFile, cacheFile);
+    const tmpFile = `${cacheFile}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmpFile, out.subarray(0, offset), { flag: "wx", mode: 0o600 });
+      renameSync(tmpFile, cacheFile);
+    } catch (error) {
+      try {
+        unlinkSync(tmpFile);
+      } catch {
+        // Ignore cleanup failures for best-effort cache writes.
+      }
+      throw error;
+    }
   } catch {
     // Cache writes are best-effort; never fail the duplicate gate on I/O errors.
   }
@@ -228,7 +285,7 @@ function saveTokenCache(cacheFile, activeItems) {
 
 function loadTokenCacheAligned(cacheFile) {
   const entries = new Map();
-  if (!cacheFile || !existsSync(cacheFile)) return entries;
+  if (!cacheFile) return entries;
   try {
     const buf = readFileSync(cacheFile);
     if (buf.byteLength < 8 || buf.readUInt32LE(0) !== CACHE_MAGIC) return entries;
@@ -403,19 +460,26 @@ export async function checkDuplicates(root = rootDir, { silent = false, configFi
   for (const relRaw of listing.stdout.split("\0")) {
     if (!relRaw) continue;
     const file = path.resolve(root, relRaw);
-    const stats = lstatSync(file, { throwIfNoEntry: false });
-    if (!stats?.isFile()) continue;
+    const baseName = path.basename(file);
     // Upstream's Docker/Make grammars have no filename mappings. Their
     // conventional basenames must not disappear through extension filtering.
-    if (/^(?:Dockerfile|Containerfile|(?:GNU)?Makefile)(?:[._-].+)?$/iu.test(path.basename(file))) {
-      throw new Error(`Conventional source needs explicit language dispatch before it can be scanned: ${file}`);
-    }
     if (!path.extname(file)) {
-      const firstLine = readFileSync(file, "utf8").split("\n", 1)[0];
+      const firstLine = readRegularFileFirstLine(file);
+      if (firstLine === null) continue;
+      if (CONVENTIONAL_SOURCE_BASENAME_RE.test(baseName)) {
+        throw new Error(`Conventional source needs explicit language dispatch before it can be scanned: ${file}`);
+      }
       if (!firstLine.startsWith("#!")) continue;
       if (!/\b(?:ba|k|z)?sh\b/u.test(firstLine)) {
         throw new Error(`Give extensionless source a language extension so it can be scanned: ${file}`);
       }
+      candidateFiles.push(file);
+      continue;
+    }
+    const stats = lstatSync(file, { throwIfNoEntry: false });
+    if (!stats?.isFile()) continue;
+    if (CONVENTIONAL_SOURCE_BASENAME_RE.test(baseName)) {
+      throw new Error(`Conventional source needs explicit language dispatch before it can be scanned: ${file}`);
     }
     candidateFiles.push(file);
   }

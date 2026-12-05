@@ -3,14 +3,19 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
+  COEDIT_TRACE_ALPHA,
+  COEDIT_TRACE_UNDERLINE_ALPHA,
   COLLABORATIVE_SELECTION_ALPHA,
   READING_SELECTION_ALPHA,
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
   applyCollaborativeSelectionsToHast,
   collaborativeSelectionBackground,
+  extractCoEditInsertedRanges,
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
+  isPendingHumanCoEdit,
+  isSameHumanEditor,
   normalizeSelectionRange,
   resolveReadingSelectionPhase,
   sliceHastTextNode,
@@ -251,4 +256,154 @@ test("extractReadingFocusRange selects explicit range, mention clause, or restra
   assert.equal(pChildren[0].children[0].position.end.offset, 31);
   assert.equal(pChildren[1].position.start.offset, 31);
   assert.equal(pChildren[1].position.end.offset, 10 + fullText.length);
+});
+
+test("isPendingHumanCoEdit highlights only cross-author human edits and dissolves on agent crystallization", () => {
+  // Human inserting an inline question into an Agent block => pending co-edit.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "agent",
+      senderId: "agent:antigravity",
+      author: "antigravity:2",
+      editedAt: "2026-12-05T12:24:37Z",
+      editedBy: { kind: "user", userId: "u-daniel", label: "Daniel" },
+    }),
+    true,
+  );
+  // Another human co-editing a human block => pending co-edit.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "user",
+      senderId: "u-alice",
+      author: "Alice",
+      editedAt: "2026-12-05T12:24:37Z",
+      editedBy: { kind: "user", userId: "u-bob", label: "Bob" },
+    }),
+    true,
+  );
+  // Human editing their own block (including "user:" prefixed identityId) => zero highlight.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "user",
+      senderId: "u-daniel",
+      author: "Daniel",
+      editedAt: "2026-12-05T12:24:37Z",
+      editedBy: { kind: "user", identityId: "user:u-daniel", label: "Daniel" },
+    }),
+    false,
+  );
+  // Agent reducing/crystallizing any block => dissolves pending highlight.
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "agent",
+      senderId: "agent:antigravity",
+      author: "antigravity:2",
+      editedAt: "2026-12-05T15:25:44Z",
+      editedBy: { kind: "agent", instanceId: "ch:3", label: "codex:3" },
+    }),
+    false,
+  );
+  assert.equal(
+    isPendingHumanCoEdit({
+      senderKind: "user",
+      senderId: "u-daniel",
+      author: "Daniel",
+      editedAt: "2026-12-05T15:25:44Z",
+      editedBy: { kind: "agent", instanceId: "ch:2", label: "antigravity:2" },
+    }),
+    false,
+  );
+  // Unedited or system blocks => false.
+  assert.equal(isPendingHumanCoEdit({ senderKind: "agent", author: "antigravity:2" }), false);
+  assert.equal(
+    isSameHumanEditor(
+      { kind: "user", userId: "u-daniel", label: "Daniel" },
+      { kind: "user", identityId: "user:u-daniel", label: "Daniel" },
+    ),
+    true,
+  );
+  assert.equal(
+    isSameHumanEditor(
+      { kind: "user", userId: "u-daniel", label: "Daniel" },
+      { kind: "agent", instanceId: "ch:2", label: "antigravity:2" },
+    ),
+    false,
+  );
+});
+
+test("extractCoEditInsertedRanges isolates single and multi-spot inline questions while ignoring blank-line noise", () => {
+  // 1. Exact single-spot mid-block question insertion.
+  const prevSingle = "推到频道流里，新动静天然落在最新处，而锚点负责把人/Agent 带回原文定位。\n\n---";
+  const currSingle = "推到频道流里，新动静天然落在最新处，而锚点负责把人/Agent 带回原文定位。这是什么意思？\n\n---";
+  const singleSpans = extractCoEditInsertedRanges(prevSingle, currSingle);
+  assert.equal(singleSpans.length, 1);
+  assert.equal(currSingle.slice(singleSpans[0].start, singleSpans[0].end), "这是什么意思？");
+
+  // 2. Two separate inline questions + ProseMirror blank-line normalization in between.
+  const prevMulti = [
+    "### 原因",
+    "- 第一点：定位原文。",
+    "- 第二点：保留上下文。",
+    "- 第三点：不打断阅读。",
+  ].join("\n");
+  const currMulti = [
+    "### 原因",
+    "",
+    "- 第一点：定位原文。这是什么意思？",
+    "- 第二点：保留上下文。",
+    "",
+    "- 第三点：不打断阅读。如果能直接回复呢？",
+  ].join("\n");
+  const multiSpans = extractCoEditInsertedRanges(prevMulti, currMulti);
+  assert.deepEqual(
+    multiSpans.map((span) => currMulti.slice(span.start, span.end)),
+    ["这是什么意思？", "如果能直接回复呢？"],
+  );
+
+  // 3. Pure ProseMirror blank-line formatting change => zero stray highlights.
+  const blankOnlyCurr = [
+    "### 原因",
+    "",
+    "- 第一点：定位原文。",
+    "- 第二点：保留上下文。",
+    "- 第三点：不打断阅读。",
+  ].join("\n");
+  assert.deepEqual(extractCoEditInsertedRanges(prevMulti, blankOnlyCurr), []);
+
+  // 4. Pure deletion or empty baseline => zero highlights.
+  assert.deepEqual(extractCoEditInsertedRanges("Keep this. Drop this.", "Keep this."), []);
+  assert.deepEqual(extractCoEditInsertedRanges("", "Brand new message"), []);
+});
+
+test("applyCollaborativeSelectionsToHast renders kind='coedit' with subtle tint, underline, and tooltip", () => {
+  assert.equal(COEDIT_TRACE_ALPHA, 0.12);
+  assert.equal(COEDIT_TRACE_UNDERLINE_ALPHA, 0.65);
+  const raw = "锚点负责带回原文定位。这是什么意思？";
+  const spans = extractCoEditInsertedRanges("锚点负责带回原文定位。", raw);
+  const tree = paragraphTree(raw);
+  const applied = applyCollaborativeSelectionsToHast(
+    tree,
+    spans.map((span) => ({
+      start: span.start,
+      end: span.end,
+      color: "#2563eb",
+      actorId: "u-daniel",
+      actorKind: "user",
+      label: "Daniel",
+      kind: "coedit",
+    })),
+    { rawSource: raw, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(applied, true);
+  const highlighted = findSelectionSpans(tree);
+  assert.equal(highlighted.length, 1);
+  assert.equal(textOf(highlighted[0]), "这是什么意思？");
+  assert.equal(highlighted[0].properties.dataCoeditTrace, "true");
+  assert.equal(highlighted[0].properties.title, "Edited by Daniel");
+  assert.deepEqual(highlighted[0].properties.className, [
+    "app-collaborative-selection",
+    "app-coedit-inline-trace",
+  ]);
+  assert.match(String(highlighted[0].properties.style), /rgba\(37, 99, 235, 0\.12\)/);
+  assert.match(String(highlighted[0].properties.style), /border-bottom: 1\.5px solid rgba\(37, 99, 235, 0\.65\)/);
 });

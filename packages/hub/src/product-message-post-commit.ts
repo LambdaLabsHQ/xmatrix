@@ -12,7 +12,7 @@ import {
   dispatchProductAgentSystemNotice,
   type ProductAgentMentionAuthorityEnv,
 } from "./product-agent-mention-authority-adapter";
-import { startNornProgram } from "./norn-programs";
+import { startNornProgram, syncChannelMessageNornPrograms } from "./norn-programs";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { backfillBirthplaceLaunchConditionsFromPrepared } from "./channel-messages";
 import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
@@ -660,13 +660,13 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
-  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body) && !/\bnorn\b[^\n]*\brun\b/u.test(input.previousBody)) {
+  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body) || /\bnorn\b[^\n]*\brun\b/u.test(input.previousBody)) {
     tasks.push(
-      startNornProgram(baseInput).catch((error): { refusal: string } => {
-        logPostCommitFailure("edit_post_commit.norn_start", baseInput, error);
-        return { refusal: "The program could not be started. Send it again." };
-      }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({
-        ...baseInput, sourceMessageId: input.messageId, body: started.refusal, replyToMessageId: input.messageId,
+      syncChannelMessageNornPrograms({ ...baseInput, previousBody: input.previousBody }).catch((error): { refusal: string } => {
+        logPostCommitFailure("edit_post_commit.norn_sync", baseInput, error);
+        return { refusal: "The program could not be updated. Save the edit again." };
+      }).then(synced => synced?.refusal ? dispatchProductAgentSystemNotice({
+        ...baseInput, sourceMessageId: input.messageId, body: synced.refusal, replyToMessageId: input.messageId,
       }) : undefined).catch((error) => {
         logPostCommitFailure("edit_post_commit.norn_refusal_notice", baseInput, error);
       }),

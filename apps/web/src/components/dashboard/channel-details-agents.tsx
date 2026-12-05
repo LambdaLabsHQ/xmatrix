@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, Pencil, Plus, RefreshCw, Square } from "lucide-react";
+import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
   detailsErrorCodeText,
@@ -29,7 +29,12 @@ import { AgentIdentityLabels } from "./agent-identity-labels";
 import { ownerHarnessLoginAccount } from "./harness-login-account";
 import { useOwnerMachineDaemons } from "./use-owner-harness-account";
 import { agentInstancePendingModelSummary } from "./agent-instance-tag-edits";
-import { agentWorkAnchorMessageId } from "./agent-rail-helpers";
+import { agentWorkAnchorMessageId, humanWorkAnchorMessageId } from "./agent-rail-helpers";
+import {
+  buildRailHumanCollaborators,
+  partitionRailHumanCollaborators,
+  type RailHumanCollaborator,
+} from "./channel-collaborators-model";
 import { AgentRuntimeNotice } from "./agent-runtime-notice";
 import {
   agentWaitingPhrase,
@@ -42,13 +47,12 @@ import {
   WAITING_STALE_MS,
 } from "./agent-work-intent";
 import { agentWorkCanReborn, agentWorkDisplayStatus, NO_BUSY_INSTANCES } from "./agent-work-view";
-import { ChannelCollaboratorDeclaration } from "./channel-collaborator-declaration";
 import { Face } from "./face";
 import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { useChannelAgentLaunches } from "./timeline-view-model";
 import { useInstanceLiveProgress } from "./use-channel-live";
-import { useWorkingCursorForAgent } from "./use-working-cursor";
+import { useWorkingCursorForAgent, useWorkingCursors } from "./use-working-cursor";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { WorkingCursorRow } from "./working-cursor-row";
 import { DetailBlock } from "./workspace-admin-views";
@@ -97,8 +101,6 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   space,
   workspaces,
   registrations,
-  machines,
-  canEditCollaborators = false,
   token,
   currentUserId,
   timeline = NO_TIMELINE,
@@ -129,6 +131,15 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   }) => ReactNode;
 }) {
   const launches = useChannelAgentLaunches(channel, token ?? null, timeline).data?.launches ?? NO_LAUNCHES;
+  const workingCursors = useWorkingCursors();
+  const humanCollaborators = useMemo(
+    () => buildRailHumanCollaborators({ channel, space, currentUserId, workingCursors }),
+    [channel, currentUserId, space, workingCursors],
+  );
+  const { activeHumans, inactiveHumans } = useMemo(
+    () => partitionRailHumanCollaborators(humanCollaborators),
+    [humanCollaborators],
+  );
   const agentItems = useMemo(() => channelOnlineAgentAvatarItems(channel), [channel]);
   const workItems = useMemo(() => buildAgentWorkItems(channel, events, launches), [channel, events, launches]);
   const workByInstanceId = useMemo(
@@ -157,75 +168,28 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     [agentItems, channel, currentUserId],
   );
   const ownerDaemons = useOwnerMachineDaemons(hasOwnAgent, token, currentUserId);
-  const [editingDeclaration, setEditingDeclaration] = useState<{ appendNewLine: boolean } | null>(null);
-  const canDeclare = Boolean(canEditCollaborators && token);
 
-  useEffect(() => {
-    setEditingDeclaration(null);
-  }, [channel.id]);
-
-  if (agentItems.length === 0 && pendingLaunches.length === 0 && !canDeclare && !editingDeclaration) return null;
-
-  const headerAction = canDeclare && !editingDeclaration ? (
-    <div className="flex items-center gap-1.5">
-      {agentItems.length > 0 && (
-        <button
-          type="button"
-          onClick={() => setEditingDeclaration({ appendNewLine: false })}
-          title="Edit collaborators"
-          aria-label="Edit collaborators"
-          data-testid="channel-collaborators-edit-trigger"
-          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-        >
-          <Pencil className="size-3" aria-hidden="true" />
-          <span>Edit</span>
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => setEditingDeclaration({ appendNewLine: agentItems.length > 0 })}
-        title="Add collaborator"
-        aria-label="Add collaborator"
-        data-testid="channel-collaborators-add-trigger"
-        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-      >
-        <Plus className="size-3.5" aria-hidden="true" />
-      </button>
-    </div>
-  ) : undefined;
+  if (
+    humanCollaborators.length === 0
+    && agentItems.length === 0
+    && pendingLaunches.length === 0
+  ) return null;
 
   return (
     <DetailBlock
       title="Collaborators"
-      icon={<Activity className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
-      action={headerAction}
+      icon={<Users className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
     >
-      {editingDeclaration ? (
-        <ChannelCollaboratorDeclaration
-          key={`${channel.id}:${editingDeclaration.appendNewLine ? "add" : "edit"}`}
-          channel={channel}
-          spaceId={space?.id ?? channel.spaceId}
-          token={token ?? null}
-          canEdit={canDeclare}
-          machines={machines}
-          registrations={registrations}
-          variant="rail"
-          startEditing
-          initialAppendNewLine={editingDeclaration.appendNewLine}
-          onEditingDone={() => setEditingDeclaration(null)}
-        />
-      ) : agentItems.length === 0 && pendingLaunches.length === 0 ? (
-        <button
-          type="button"
-          onClick={() => setEditingDeclaration({ appendNewLine: false })}
-          data-testid="channel-collaborators-edit-trigger"
-          className="inline-flex items-center gap-1.5 py-1 text-xs text-muted-foreground/80 transition-colors hover:text-foreground"
-        >
-          <Plus className="size-3.5" aria-hidden="true" />
-          <span>Add collaborator</span>
-        </button>
-      ) : (
       <div className="space-y-0.5">
+        {activeHumans.map((human) => (
+          <RailHumanRow
+            key={human.key}
+            human={human}
+            anchorMessageId={humanWorkAnchorMessageId(timeline, human.userId)}
+            currentUserId={currentUserId}
+            onJumpToMessage={onJumpToMessage}
+          />
+        ))}
         {agentItems.map((item) => {
           const presence = memberPresence(channel, item.member);
           if (presence.kind !== "agent") return null;
@@ -344,9 +308,100 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
             onOpenTrace={() => onOpenAgentTrace(item.target)}
           />
         ))}
+        {inactiveHumans.map((human) => (
+          <RailHumanRow
+            key={human.key}
+            human={human}
+            anchorMessageId={humanWorkAnchorMessageId(timeline, human.userId)}
+            currentUserId={currentUserId}
+            onJumpToMessage={onJumpToMessage}
+          />
+        ))}
       </div>
-      )}
     </DetailBlock>
+  );
+});
+
+const RailHumanRow = memo(function RailHumanRow({
+  human,
+  anchorMessageId,
+  currentUserId,
+  onJumpToMessage,
+}: {
+  human: RailHumanCollaborator;
+  anchorMessageId?: string;
+  currentUserId?: string;
+  onJumpToMessage?: (messageId: string) => void;
+}) {
+  const liveNow = useNow(1000, Boolean(human.workingCursor));
+  const effectiveAnchorMessageId = human.workingCursor?.blockId ?? anchorMessageId;
+  const canLocate = Boolean(effectiveAnchorMessageId && onJumpToMessage);
+  const titleBase = `${human.displayName}${human.isSelf ? " (you)" : ""}${human.statusLabel ? ` · ${human.statusLabel}` : ""}`;
+  const dimmed = !human.active && human.avatarStatus === "offline";
+
+  if (human.workingCursor) {
+    return (
+      <div className="relative w-full" data-rail-human={human.userId} data-rail-collaborator="human">
+        <WorkingCursorRow
+          record={effectiveAnchorMessageId && !human.workingCursor.blockId
+            ? { ...human.workingCursor, blockId: effectiveAnchorMessageId }
+            : human.workingCursor}
+          label={human.displayName}
+          showName
+          leading={<Face of={human.face} status="online" size="xs" className="shrink-0" />}
+          now={liveNow}
+          currentUserId={currentUserId}
+          onJump={onJumpToMessage}
+        />
+      </div>
+    );
+  }
+
+  const content = (
+    <>
+      <Face of={human.face} status={human.avatarStatus} size="xs" className="shrink-0" />
+      <span
+        className={cn(
+          "shrink-0 whitespace-nowrap text-[12px] font-semibold leading-tight",
+          dimmed ? "text-muted-foreground" : "text-foreground",
+        )}
+      >
+        {human.displayName}
+      </span>
+      {human.statusLabel && (
+        <span className="min-w-0 flex-1 truncate text-[12px] leading-tight text-muted-foreground">
+          {human.statusLabel}
+        </span>
+      )}
+    </>
+  );
+
+  return (
+    <div
+      className="relative w-full"
+      data-rail-human={human.userId}
+      data-rail-collaborator="human"
+    >
+      {canLocate ? (
+        <div className="group flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5 transition-colors hover:bg-foreground/[0.04]">
+          <button
+            type="button"
+            onClick={() => onJumpToMessage?.(effectiveAnchorMessageId!)}
+            title={`${titleBase}（点击定位到对应块）`}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            {content}
+          </button>
+        </div>
+      ) : (
+        <div
+          title={titleBase}
+          className="flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5"
+        >
+          {content}
+        </div>
+      )}
+    </div>
   );
 });
 

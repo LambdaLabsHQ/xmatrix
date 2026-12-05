@@ -130,10 +130,11 @@ export function isIncompleteLiveTrigger(markdown: string): boolean {
 
 /**
  * Pure auto-commit buffering gate for `LiveBlockEditor`:
- * - Always pauses auto-commit on bare or incomplete triggers (`@`, `#`, `[[`, `/`, `model:`, `m`).
- * - In `edit` mode, buffers any in-place modification to an agent collaboration
- *   declaration (birthplace summon, handoff, or ` ```collaborators ` block) until
- *   explicit commit (`blur` / `⌘↵` / `Apply`), while keeping ordinary prose edits live.
+ * - Always pauses auto-commit on bare or incomplete triggers (`@`, `#`, `[[`, `/`, `model:`, `m`, unclosed `norn`/`collaborators` fence).
+ * - In BOTH `insert` and `edit` modes, buffers any creation or in-place
+ *   modification of an agent summon, ` ```collaborators ` block, or ` ```norn `
+ *   block until explicit commit (`blur` / `⌘↵` / `Apply`), while keeping
+ *   ordinary prose live.
  */
 export function shouldBufferLiveBlockAutoCommit(
   mode: "edit" | "insert",
@@ -141,10 +142,10 @@ export function shouldBufferLiveBlockAutoCommit(
   currentMarkdown: string,
 ): boolean {
   if (isIncompleteLiveTrigger(currentMarkdown)) return true;
-  if (mode === "edit") {
-    return shouldBufferCollaborationDeclarationEdit(baselineMarkdown, currentMarkdown);
-  }
-  return false;
+  return shouldBufferCollaborationDeclarationEdit(
+    mode === "edit" ? baselineMarkdown : "",
+    currentMarkdown,
+  );
 }
 
 /**

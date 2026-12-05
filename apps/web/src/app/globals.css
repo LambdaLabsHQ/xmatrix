@@ -371,7 +371,7 @@
     border-right: 0;
   }
 
-  .xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button) {
+  .xmatrix-app .app-rail button {
     border-radius: 999px;
   }
 
@@ -956,17 +956,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   mask-image: none !important;
 }
 
-.xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button):hover,
-.xmatrix-app .app-sidebar .app-channel-row:hover,
-.xmatrix-app .app-sidebar .app-channel-row.app-channel-row-active,
-.xmatrix-app .app-sidebar .app-channel-row:focus-within {
-  background: var(--app-glass-fill-active) !important;
-  border-color: var(--app-glass-border-strong) !important;
-  -webkit-backdrop-filter: var(--app-glass-filter) !important;
-  backdrop-filter: var(--app-glass-filter) !important;
-  box-shadow: var(--app-glass-edge) !important;
-}
-
 .xmatrix-app .app-sidebar .app-channel-row > button:not([title]),
 .xmatrix-app .app-sidebar .app-channel-row button:hover {
   background: transparent !important;
@@ -1378,23 +1367,6 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
    call site wrote. */
 .xmatrix-app .app-tool-surface button:not(.rounded-full):not(.app-segmented-tab) {
   border-radius: var(--app-action-radius) !important;
-}
-
-.xmatrix-app .app-tool-surface button:not(:disabled):not([role="switch"]):hover {
-  box-shadow:
-    inset 0 1px 0 oklch(1 0 0 / 0.12),
-    0 8px 22px oklch(0 0 0 / 0.12);
-}
-
-.xmatrix-app .app-tool-surface .divide-y > div {
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 160ms ease;
-}
-
-.xmatrix-app .app-tool-surface .divide-y > div:hover {
-  transform: translateY(-1px);
 }
 
 .xmatrix-app .app-empty-state {

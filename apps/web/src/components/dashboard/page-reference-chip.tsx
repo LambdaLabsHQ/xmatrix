@@ -91,7 +91,7 @@ export function MessageReferenceChip({ span }: { span: MessageReferenceSpan }) {
 }
 
 export const PAGE_REFERENCE_CHIP_CLASS =
-  "app-page-reference-chip inline py-0 pr-[0.35em] pl-[0.15em] border-0 rounded-full align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary [font:inherit] font-semibold leading-[inherit] whitespace-normal cursor-pointer box-decoration-clone hover:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:outline-none";
+  "app-page-reference-chip inline py-0 pr-[0.35em] pl-[0.15em] border-0 rounded-full align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal cursor-pointer box-decoration-clone hover:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--primary)_18%,transparent)] focus-visible:outline-none";
 export const PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS =
   `${PAGE_REFERENCE_CHIP_CLASS} app-page-reference-chip-unavailable bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)] text-muted-foreground cursor-default hover:bg-[color-mix(in_oklab,var(--muted-foreground)_12%,transparent)]`;
 export const PAGE_REFERENCE_CHIP_ICON_CLASS =

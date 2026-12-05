@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -118,4 +118,21 @@ test("conventional Docker and Make source filenames fail closed without upstream
       return true;
     });
   }
+});
+
+test("skips extensionless symlinks and deleted tracked extensionless files without TOCTOU", async t => {
+  const root = await repository(t, {
+    "src/only.js": clone,
+    "scripts/vanished": "#!/bin/sh\necho hi\n",
+  });
+  execFileSync("git", ["add", "scripts/vanished"], { cwd: root });
+  await unlink(path.join(root, "scripts/vanished"));
+
+  const outsideTarget = await mkdtemp(path.join(tmpdir(), "xmatrix-dup-symlink-target-"));
+  t.after(() => rm(outsideTarget, { recursive: true, force: true }));
+  const pythonTarget = path.join(outsideTarget, "target");
+  await writeFile(pythonTarget, "#!/usr/bin/env python3\nprint('should not be followed')\n");
+  await symlink(pythonTarget, path.join(root, "scripts/linked-tool"));
+
+  await checkDuplicates(root, { silent: true });
 });

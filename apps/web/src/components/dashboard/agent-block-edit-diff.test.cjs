@@ -3,6 +3,12 @@ const path = require("node:path");
 const test = require("node:test");
 const protocol = require("@xmatrix/protocol");
 const { loadTypeScriptModule } = require("./typescript-require.cjs");
+const coreMbt = require("@xmatrix/core-mbt");
+
+const collaborativeSelection = loadTypeScriptModule(path.join(__dirname, "collaborative-selection.ts"), {
+  mocks: { "@xmatrix/core-mbt": coreMbt },
+  fallbackRequire: null,
+});
 
 const mod = loadTypeScriptModule(path.join(__dirname, "agent-block-edit-diff.tsx"), {
   mocks: {
@@ -11,6 +17,7 @@ const mod = loadTypeScriptModule(path.join(__dirname, "agent-block-edit-diff.tsx
     "lucide-react": { RotateCcw: () => null },
     "@xmatrix/protocol": protocol,
     "@/lib/query/hub-read": { xmatrixHubRead: async () => ({}) },
+    "./collaborative-selection": collaborativeSelection,
   },
   fallbackRequire: null,
 });
@@ -151,4 +158,40 @@ test("resolveAgentEditDiffPair resolves Human edits identically to Agent edits",
     targetRevision: 1,
     expectedEntityVersion: 2,
   });
+});
+
+function makeRevision(revision, kind, basedOnRevision, authors, body, ts) {
+  return { revision, kind, basedOnRevision, authors, body, createdAt: ts, updatedAt: ts };
+}
+
+test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
+  const daniel = { kind: "user", userId: "user-1", label: "Daniel" };
+  const humanAuthor = [{ kind: "user", id: "user-1", label: "Daniel" }];
+  const agentAuthor = [{ kind: "agent", id: "agent:antigravity", label: "antigravity:2" }];
+  const baseline = mod.resolveCoEditBaselineBody(
+    {
+      revisions: [
+        makeRevision(3, "edit", 2, humanAuthor, "Original sentence. Question one? Question two?", "2026-12-05T12:24:10.000Z"),
+        makeRevision(2, "edit", 1, humanAuthor, "Original sentence. Question one?", "2026-12-05T12:24:00.000Z"),
+        makeRevision(1, "create", null, agentAuthor, "Original sentence.", "2026-12-05T12:22:00.000Z"),
+      ],
+    },
+    "Original sentence. Question one? Question two?",
+    daniel,
+  );
+  assert.equal(baseline, "Original sentence.");
+
+  // Returns null once an Agent reduces the block as the latest revision.
+  assert.equal(
+    mod.resolveCoEditBaselineBody(
+      {
+        revisions: [
+          makeRevision(4, "edit", 3, agentAuthor, "Clarified original sentence.", "2026-12-05T12:25:00.000Z"),
+        ],
+      },
+      "Clarified original sentence.",
+      daniel,
+    ),
+    null,
+  );
 });
