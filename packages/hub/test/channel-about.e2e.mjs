@@ -42,6 +42,8 @@ async function shardRowCount(connectionString, shardId) {
   } finally { await client.end(); }
 }
 
+describe("channel about", { concurrency: 3 }, () => {
+
 // Every worker runs the singleton Launch coordinator, which claims every
 // eligible Launch in its database. Verify directly at the PostgreSQL boundary
 // that concurrent test workers always clone distinct, isolated databases
@@ -65,8 +67,6 @@ test("concurrent PostgreSQL test workers never share the database their Launch c
     await Promise.all([first.drop(), second.drop()]);
   }
 });
-
-describe("channel about", { concurrency: 2 }, () => {
 
 // A conversation's About is one text task on the Machine of someone who reads the conversation:
 // the harness is handed that conversation and nothing else, and xMatrix writes its answer.

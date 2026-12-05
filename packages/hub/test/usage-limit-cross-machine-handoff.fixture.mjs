@@ -87,8 +87,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     const daemon = (machineId, hostId) => connectAgent(worker, { name: `xmatrix-daemon-${hostId}`, agentType: "xmatrix_daemon",
       metadata: { kind: "daemon", machineId, hostId, hostName: hostId,
         capabilities: modelScoped ? [...capabilities, "registration_native_model_v1"] : capabilities } }, ownerToken);
-    daemonA = await daemon(machineA, hostA);
-    daemonB = await daemon(machineB, hostB);
+    [daemonA, daemonB] = await Promise.all([daemon(machineA, hostA), daemon(machineB, hostB)]);
     const claude = await createRoutableAgent(worker, { token: ownerToken, spaceId, name: "claude", harness: "claude",
       machineId: machineA, hostId: hostA });
     const codex = await createRoutableAgent(worker, { token: ownerToken, spaceId, name: "codex", harness: "codex",

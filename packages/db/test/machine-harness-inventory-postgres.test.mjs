@@ -1,5 +1,6 @@
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { createHash } from "node:crypto";
 import { HARNESS_RELEASE_TARGETS_SQL, PostgresMachineControlRepository, readHarnessReleaseTargets } from "../dist/index.js";
 
@@ -15,6 +16,7 @@ async function enrolledDaemon(controls, machineChar) {
   return { route, principal };
 }
 
+describe("machine harness inventory postgres", { concurrency: 3 }, () => {
 integration("snapshot inventories persist per connection, never regress and need the capability", async () => {
   const fixture = await isolatedPostgres("harness", { shard: true });
   const { client, session } = fixture;
@@ -132,4 +134,5 @@ integration("release targets probe the release notices, not a Machine's command 
     assert.ok(commands.every(node => /created_at/.test(node["Index Cond"] ?? "")),
       "the repeat window must be an index condition, not a filter over release history");
   } finally { await fixture.close(); }
+});
 });
