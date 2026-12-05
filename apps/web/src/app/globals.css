@@ -1062,8 +1062,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 
 .xmatrix-app .app-message-timeline :is(.shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl, .shadow-inner):not(
   .app-agent-work-card,
-  .bg-popover,
-  .message-image-attachment
+  .bg-popover
 ) {
   box-shadow: none !important;
 }

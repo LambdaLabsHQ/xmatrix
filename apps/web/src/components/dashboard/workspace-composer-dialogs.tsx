@@ -109,7 +109,12 @@ import { AgentInstanceTagChips, type AgentInstanceTagSelection } from "./agent-i
 import { buildCollaboratorAttributeUpdateDeclaration } from "./agent-instance-tag-edits";
 import { Face } from "./face";
 import { LoadingImage } from "./content-skeleton";
-import { MESSAGE_IMAGE_ATTACHMENT_CLASS, MESSAGE_VIDEO_ATTACHMENT_CLASS, messageVideoAspectStyle } from "./message-media-frame";
+import {
+  MESSAGE_IMAGE_ATTACHMENT_CLASS,
+  MESSAGE_MEDIA_REMOVE_BUTTON_CLASS,
+  MESSAGE_VIDEO_ATTACHMENT_CLASS,
+  messageVideoAspectStyle,
+} from "./message-media-frame";
 import { BranchBadge, UsageMeterFill } from "./status-tag";
 
 import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
@@ -1442,7 +1447,7 @@ const ComposerVisit = memo(function ComposerVisit({
     return attachment.kind === "video" ? (
       <div
         key={attachment.id}
-        className={cn("group/attachment relative min-w-0", MESSAGE_VIDEO_ATTACHMENT_CLASS)}
+        className={cn("group/attachment min-w-0", MESSAGE_VIDEO_ATTACHMENT_CLASS)}
         style={messageVideoAspectStyle(attachment.width, attachment.height)}
       >
         {attachment.url ? (
@@ -1465,7 +1470,7 @@ const ComposerVisit = memo(function ComposerVisit({
           title="Remove attachment"
           aria-label={`Remove ${attachment.name}`}
           onClick={() => removeDraftFile(attachment.id)}
-          className="absolute right-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/65 text-white hover:bg-black/85"
+          className={MESSAGE_MEDIA_REMOVE_BUTTON_CLASS}
         >
           <X className="size-3.5" />
         </button>
@@ -1483,7 +1488,7 @@ const ComposerVisit = memo(function ComposerVisit({
     ) : (
       <div
         key={attachment.id}
-        className={cn("composer-image-attachment group/img relative", MESSAGE_IMAGE_ATTACHMENT_CLASS)}
+        className={cn("composer-image-attachment group/img", MESSAGE_IMAGE_ATTACHMENT_CLASS)}
       >
         <button
           type="button"
@@ -1504,7 +1509,7 @@ const ComposerVisit = memo(function ComposerVisit({
           title="Remove attachment"
           aria-label={`Remove ${attachment.name}`}
           onClick={() => removeDraftFile(attachment.id)}
-          className="composer-image-remove absolute right-1.5 top-1.5 z-20 flex size-6 items-center justify-center rounded-full bg-black/65 text-white opacity-100 hover:bg-black/85"
+          className={cn("composer-image-remove opacity-100", MESSAGE_MEDIA_REMOVE_BUTTON_CLASS)}
         >
           <X className="size-3.5" />
         </button>
