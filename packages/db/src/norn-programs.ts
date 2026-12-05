@@ -650,7 +650,7 @@ export class PostgresNornProgramRepository {
             ORDER BY earlier.settled_at DESC LIMIT 1) there ON TRUE
         WHERE r.channel_id=$1 AND r.settled_at IS NULL AND r.delivered_at IS NULL
         ORDER BY r.created_at,r.request_id LIMIT 200`, values: [input.channelId, NORN_HANDED_ON_REASON], maxRows: 200 });
-      const reports = await tx.query<QueryResultRow>({ name: "norn_channel_reports_v4", text: `SELECT p.program_id,p.state,
+      const reports = await tx.query<QueryResultRow>({ name: "norn_channel_reports_v5", text: `SELECT p.program_id,p.state,
           p.authority_user_id,p.page_id,p.page_name,p.ledger_json->'ended' AS ended_json,
           -- What the program asked of connected apps: an approval it never used is void once it has ended.
           (SELECT COALESCE(jsonb_agg(app.request_ref),'[]'::jsonb) FROM data.norn_requests app
@@ -663,7 +663,9 @@ export class PostgresNornProgramRepository {
           (SELECT COALESCE(NULLIF(h.handle,''),NULLIF(h.name,''),m.display_name) FROM data.space_members m
               LEFT JOIN control.auth_users h ON h.id=m.user_id
             WHERE m.space_id=p.space_id AND m.user_id=p.authority_user_id) AS authority_name,
-          ${AUTHOR_MENTION_SQL} AS author_mention
+          ${AUTHOR_MENTION_SQL} AS author_mention,
+          -- The Agent Instance that wrote the program: norn-end wakes it without registration launch (XMATRIX-HUB-FJ).
+          CASE WHEN p.author_kind='agent' THEN p.author_id END AS author_instance_id
         FROM data.norn_programs p WHERE p.channel_id=$1 AND p.state<>'running' AND p.reported_at IS NULL
         ORDER BY p.updated_at,p.program_id LIMIT 200`, values, maxRows: 200 });
       // The Instance a request started exists for that request alone. Once the request has ended, its Run is
@@ -747,6 +749,7 @@ export class PostgresNornProgramRepository {
           request: row.request_json as unknown })),
         reports: reports.map(row => ({ programId: String(row.program_id), state: String(row.state),
           authorMention: typeof row.author_mention === "string" ? row.author_mention : null, onPage: row.page_id !== null,
+          authorInstanceId: typeof row.author_instance_id === "string" ? row.author_instance_id : null,
           name: typeof row.page_name === "string" ? row.page_name : null,
           authorityUserId: String(row.authority_user_id), ended: row.ended_json as unknown, requests: row.requests_json as unknown,
           appRefs: (Array.isArray(row.app_refs_json) ? row.app_refs_json as unknown[] : []).filter((ref): ref is string => typeof ref === "string"),
