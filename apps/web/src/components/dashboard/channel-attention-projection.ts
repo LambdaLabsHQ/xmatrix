@@ -44,6 +44,8 @@ export interface InlineRowCursorDescriptor {
   readonly face?: FaceOf;
   readonly liveInstanceId?: string;
   readonly persistedWorkStartedAt?: string;
+  readonly charOffset?: number;
+  readonly charEnd?: number;
   readonly selectionStart?: number;
   readonly selectionEnd?: number;
 }
@@ -394,6 +396,8 @@ export function projectChannelAttention(params: {
           face: display.face,
           ...(showCaret && record.verb !== "waiting" ? { liveInstanceId: instanceId } : {}),
           ...(showCaret && persistedStartedAt ? { persistedWorkStartedAt: persistedStartedAt } : {}),
+          ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+          ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
         };
 
         const placed: PlacedAgentCursor = {
@@ -481,6 +485,8 @@ export function resolveBlockCursorAssignment(params: {
       verbText: formatWorkingCursorAction(record, viewerUserId),
       showCaret,
       face: cursorDirectory.faces.get(actorKey) ?? { kind: "user", id: record.actor.id, name: label },
+      ...(record.charOffset !== undefined ? { charOffset: record.charOffset } : {}),
+      ...(record.charEnd !== undefined ? { charEnd: record.charEnd } : {}),
       ...selection,
     };
   });

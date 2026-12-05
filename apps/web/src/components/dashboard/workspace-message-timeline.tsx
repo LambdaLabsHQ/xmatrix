@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  channelDocClampCharSpan,
   channelEditRowSlotVisible,
   channelEditSeedFromDisplay,
   channelEditSurfaceMode,
@@ -151,6 +152,7 @@ import { HarnessSignedOutNotice } from "./harness-signed-out-notice";
 import { MessagePicturesContext } from "./inline-pictures";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
+import { MESSAGE_IMAGE_ATTACHMENT_CLASS } from "./message-media-frame";
 import { channelMentionCandidates, type MentionLocalContext } from "./mention-complete";
 import { InvocationAccessError } from "./mention-invocation-query";
 import {
@@ -3982,7 +3984,7 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <button type="button" aria-label={`Open ${display.name}`}
             onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
-            className="message-image-attachment relative block w-full! max-w-[min(18rem,100%)] overflow-hidden rounded-[0.75rem]! border border-border bg-transparent! text-left shadow-none! before:content-none after:content-none [&_img]:block [&_img]:rounded-[inherit] [&_img]:bg-transparent [&_img]:opacity-100 [&_img]:filter-none">
+            className={cn(MESSAGE_IMAGE_ATTACHMENT_CLASS, "shadow-none!")}>
             {upload && <SentUploadProgress upload={upload} media />}
             {source ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
@@ -4299,6 +4301,9 @@ const MessageRow = memo(function MessageRow({
       };
     }
     if (workingCursor?.showCaret) {
+      const clampedChar = typeof workingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
+        : undefined;
       return {
         actorId: workingCursor.actorId,
         color: workingCursor.color,
@@ -4308,6 +4313,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: workingCursor.liveInstanceId,
         persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
         face: workingCursor.face,
+        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
         ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
           ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
           : {}),
@@ -4329,7 +4335,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, writing, message.senderKind, message.senderId, message.author, message.face]);
+  }, [recalled, editing, hasCardBody, remoteEditDraft, workingCursor, displayBody.length, writing, message.senderKind, message.senderId, message.author, message.face]);
 
   const baselineBodyRef = useRef<string | undefined>(undefined);
   const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
@@ -4534,10 +4540,18 @@ const MessageRow = memo(function MessageRow({
         `${restingAgentWorkingCursor.actorKind}:${restingAgentWorkingCursor.actorId}`,
         false,
       );
-      const readingAnchor =
-        stableReadingFocus
-        && readingFocusSpan
-        && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
+      const explicitCharAnchor = typeof restingAgentWorkingCursor.charOffset === "number"
+        ? channelDocClampCharSpan(
+            displayBody.length,
+            restingAgentWorkingCursor.charOffset,
+            restingAgentWorkingCursor.charEnd ?? restingAgentWorkingCursor.charOffset,
+          )
+        : undefined;
+      const readingAnchor = explicitCharAnchor
+        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
+        : stableReadingFocus
+          && readingFocusSpan
+          && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
           ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
           : {};
       return {

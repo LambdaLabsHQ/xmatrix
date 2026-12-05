@@ -60,11 +60,15 @@ export interface WorkingPresenceActor {
  */
 export interface WorkingPresenceInput {
   /**
-   * Committed block/message id (`anchorMessageId` → active writing `replyMessageId` → `workMessageId`
+   * Internal storage chunk id (`anchorMessageId` → active writing `replyMessageId` → `workMessageId`
    * → triggering `replyToMessageId`). Never a local unsaved draft id — when drafting a new block,
    * anchor to the preceding committed block id so other viewers can resolve it.
    */
   blockId?: string;
+  /** Optional 0-based UTF-16 character offset within the addressed chunk for character-exact cursors. */
+  charOffset?: number;
+  /** Optional UTF-16 end character offset (`>= charOffset`) for an active character range. */
+  charEnd?: number;
   verb: WorkingPresenceVerb;
   /**
    * Already-sanitized single-line target/context (reusing live-output `toolDetail` redaction —
@@ -88,6 +92,8 @@ export interface WorkingPresenceInput {
 export interface WorkingPresenceRecord {
   actor: WorkingPresenceActor;
   blockId?: string;
+  charOffset?: number;
+  charEnd?: number;
   verb: WorkingPresenceVerb;
   object?: string;
   waitingOn?: WorkingPresenceWaitingOn;
@@ -147,6 +153,8 @@ export function parseWorkingPresenceInput(value: unknown): WorkingPresenceInput 
     return undefined;
   }
   const rawBlockId = value.blockId ?? undefined;
+  const rawCharOffset = value.charOffset ?? undefined;
+  const rawCharEnd = value.charEnd ?? undefined;
   const rawObject = value.object ?? undefined;
   const rawWaitingOn = value.waitingOn ?? undefined;
   const rawSince = value.since ?? undefined;
@@ -155,6 +163,21 @@ export function parseWorkingPresenceInput(value: unknown): WorkingPresenceInput 
   if (rawBlockId !== undefined) {
     blockId = boundedId(rawBlockId);
     if (!blockId) return undefined;
+  }
+  let charOffset: number | undefined;
+  if (rawCharOffset !== undefined) {
+    if (typeof rawCharOffset !== "number" || !Number.isSafeInteger(rawCharOffset) || rawCharOffset < 0 || rawCharOffset > 10_000_000) {
+      return undefined;
+    }
+    charOffset = rawCharOffset;
+  }
+  let charEnd: number | undefined;
+  if (rawCharEnd !== undefined) {
+    if (typeof rawCharEnd !== "number" || !Number.isSafeInteger(rawCharEnd) || rawCharEnd < 0 || rawCharEnd > 10_000_000) {
+      return undefined;
+    }
+    if (charOffset !== undefined && rawCharEnd < charOffset) return undefined;
+    charEnd = rawCharEnd;
   }
   let object: string | undefined;
   if (rawObject !== undefined) {
@@ -176,6 +199,8 @@ export function parseWorkingPresenceInput(value: unknown): WorkingPresenceInput 
   return {
     verb: verb as WorkingPresenceVerb,
     ...(blockId ? { blockId } : {}),
+    ...(charOffset !== undefined ? { charOffset } : {}),
+    ...(charEnd !== undefined ? { charEnd } : {}),
     ...(object ? { object } : {}),
     ...(waitingOn ? { waitingOn } : {}),
     ...(since !== undefined ? { since } : {}),
@@ -201,6 +226,8 @@ export function parseWorkingPresenceRecord(value: unknown): WorkingPresenceRecor
     verb: input.verb,
     since: input.since,
     ...(input.blockId ? { blockId: input.blockId } : {}),
+    ...(input.charOffset !== undefined ? { charOffset: input.charOffset } : {}),
+    ...(input.charEnd !== undefined ? { charEnd: input.charEnd } : {}),
     ...(input.object ? { object: input.object } : {}),
     ...(input.waitingOn ? { waitingOn: input.waitingOn } : {}),
   };
@@ -296,6 +323,8 @@ export function workingPresenceFromLiveFrame(
     verb,
     since: explicit?.since ?? fallbackSince,
     ...(blockId ? { blockId } : {}),
+    ...(explicit?.charOffset !== undefined ? { charOffset: explicit.charOffset } : {}),
+    ...(explicit?.charEnd !== undefined ? { charEnd: explicit.charEnd } : {}),
     ...(boundedObject ? { object: boundedObject } : {}),
     ...(waitingOn ? { waitingOn } : {}),
   };

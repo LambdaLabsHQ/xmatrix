@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   channelEditFocusPreventScroll,
@@ -29,7 +29,7 @@ import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "pro
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
 import { keymap } from "prosemirror-keymap";
-import { Fragment, Slice, type Node as DocNode } from "prosemirror-model";
+import { Fragment, type Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { goToNextCell, tableEditing } from "prosemirror-tables";
@@ -302,17 +302,6 @@ interface PendingLiveUpload {
   readonly controller: AbortController;
   request: XMLHttpRequest | null;
 }
-
-function videoAspectStyle(width?: number, height?: number): CSSProperties | undefined {
-  if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    return undefined;
-  }
-  const ratio = Math.max(0.01, Math.min(100, width / height));
-  return { "--message-video-aspect": String(Number(ratio.toFixed(6))) } as CSSProperties;
-}
-
-const UPLOAD_RING_RADIUS = 15;
-const UPLOAD_RING_CIRCUMFERENCE = 2 * Math.PI * UPLOAD_RING_RADIUS;
 
 function detectLiveMediaKind(file: { kind?: string; type?: string; mimeType?: string; name?: string }): "video" | "image" | "file" {
   const mime = file.mimeType ?? file.type ?? "";
@@ -708,7 +697,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const pct = Math.max(0, Math.min(100, Math.round(pending.progress)));
         return {
           url: pending.previewUrl ?? undefined,
-          name: pending.name || "image",
+          name: pending.name || (pending.kind === "video" ? "video" : "image"),
+          kind: pending.kind === "video" ? "video" : "image",
+          width: pending.width,
+          height: pending.height,
           removable: true,
           progress: {
             label: uploadProgressLabel(pending.status, pct),
@@ -720,27 +712,35 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const fresh = attachedFilesRef.current.find((item) => item.id === refId)
         ?? knownUploadedImagesRef.current.get(refId);
       if (fresh) {
+        const kind = detectLiveMediaKind(fresh);
         return {
           url: typeof fresh.url === "string" && fresh.url ? fresh.url : undefined,
-          name: fresh.name || "image",
+          name: fresh.name || (kind === "video" ? "video" : "image"),
+          kind: kind === "video" ? "video" : "image",
+          width: fresh.width,
+          height: fresh.height,
           removable: true,
         };
       }
       if (/^[1-9][0-9]*$/u.test(refId)) {
         const existing = propsRef.current.existingAttachments?.[Number(refId) - 1];
         if (existing) {
+          const kind = detectLiveMediaKind(existing);
           return {
             url: existing.url,
-            name: existing.name || "image",
+            name: existing.name || (kind === "video" ? "video" : "image"),
+            kind: kind === "video" ? "video" : "image",
             removable: false,
           };
         }
       }
       const existingById = propsRef.current.existingAttachments?.find((item) => item.id === refId);
       if (existingById) {
+        const kind = detectLiveMediaKind(existingById);
         return {
           url: existingById.url,
-          name: existingById.name || "image",
+          name: existingById.name || (kind === "video" ? "video" : "image"),
+          kind: kind === "video" ? "video" : "image",
           removable: false,
         };
       }
@@ -1584,19 +1584,41 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
     removeInlineImageBySrcRef.current = removeInlineImageBySrc;
 
-    const insertInlineImageAtCaret = (src: string, alt: string) => {
-      if (view.isDestroyed) return;
-      const imageNode = pageSchema.nodes.image.create({ src, alt });
+    /**
+     * Places media as its own paragraph and always leaves an empty paragraph
+     * below with the caret, so paste/upload placeholders never trap typing.
+     */
+    const insertInlineMediaAtCaret = (items: ReadonlyArray<{ src: string; alt: string }>) => {
+      if (view.isDestroyed || items.length === 0) return;
+      const mediaContent = Fragment.from(
+        items.map(({ src, alt }) => pageSchema.nodes.image.create({ src, alt })),
+      );
+      const mediaPara = pageSchema.nodes.paragraph.create(null, mediaContent);
+      const emptyPara = pageSchema.nodes.paragraph.create();
       const { $from, empty } = view.state.selection;
-      const inEmptyParagraph = empty && $from.parent.type === pageSchema.nodes.paragraph && $from.parent.content.size === 0;
-      const tr = inEmptyParagraph
-        ? view.state.tr.replaceSelection(new Slice(Fragment.from(imageNode), 0, 0))
-        : view.state.tr.insert(
-            $from.depth > 0 ? $from.after(1) : view.state.doc.content.size,
-            pageSchema.nodes.paragraph.create(null, Fragment.from(imageNode)),
-          );
+      const replaceEmpty = empty
+        && $from.parent.type === pageSchema.nodes.paragraph
+        && $from.parent.content.size === 0;
+      let tr;
+      if (replaceEmpty) {
+        const from = $from.before($from.depth);
+        const to = $from.after($from.depth);
+        tr = view.state.tr.replaceWith(from, to, Fragment.from([mediaPara, emptyPara]));
+        tr.setSelection(TextSelection.create(tr.doc, from + mediaPara.nodeSize + 1));
+      } else {
+        const insertPos = $from.depth > 0 ? $from.after(1) : view.state.doc.content.size;
+        const next = view.state.doc.nodeAt(insertPos);
+        const reuseEmpty = next?.type === pageSchema.nodes.paragraph && next.content.size === 0;
+        tr = reuseEmpty
+          ? view.state.tr.insert(insertPos, mediaPara)
+          : view.state.tr.insert(insertPos, Fragment.from([mediaPara, emptyPara]));
+        tr.setSelection(TextSelection.create(tr.doc, insertPos + mediaPara.nodeSize + 1));
+      }
       view.dispatch(tr.scrollIntoView());
       setInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+    };
+    const insertInlineImageAtCaret = (src: string, alt: string) => {
+      insertInlineMediaAtCaret([{ src, alt }]);
     };
 
     const uploadFiles = (files: readonly File[]) => {
@@ -1622,6 +1644,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       uploadingCountRef.current = pendingUploadsRef.current.size;
       setPendingUploads((prev) => [...prev, ...entries.map((item) => item.pending)]);
 
+      const mediaPlaceholders = entries
+        .filter(({ pending }) => pending.kind === "image" || pending.kind === "video")
+        .map(({ pending }) => ({ src: `attachment:${pending.id}`, alt: pending.name }));
+      if (mediaPlaceholders.length > 0 && !view.isDestroyed) {
+        insertInlineMediaAtCaret(mediaPlaceholders);
+      }
+
       for (const { file, pending } of entries) {
         const updatePending = (patch: Partial<Pick<PendingLiveUpload, "status" | "progress" | "width" | "height">>) => {
           const live = pendingUploadsRef.current.get(pending.id);
@@ -1642,9 +1671,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return true;
         };
 
-        if (pending.kind === "image" && !view.isDestroyed) {
-          insertInlineImageAtCaret(`attachment:${pending.id}`, pending.name);
-        } else if (pending.kind === "video") {
+        if (pending.kind === "video") {
           void readVideoAttachmentMetadata(file).then((meta) => {
             if (meta.width && meta.height) {
               updatePending({ width: meta.width, height: meta.height });
@@ -1695,33 +1722,33 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             };
           }
           const uploadedKind = detectLiveMediaKind(mergedUploaded);
-          if (uploadedKind === "image") {
+          if (uploadedKind === "image" || uploadedKind === "video") {
             knownUploadedImagesRef.current.set(mergedUploaded.id, mergedUploaded);
           }
           const nextAttached = [...attachedFilesRef.current, mergedUploaded];
           attachedFilesRef.current = nextAttached;
           setAttachedFiles(nextAttached);
-          if (uploadedKind === "image" && !view.isDestroyed) {
+          if ((uploadedKind === "image" || uploadedKind === "video") && !view.isDestroyed) {
             const pendingSrc = `attachment:${pending.id}`;
             const found = findImagePosBySrc(pendingSrc);
             if (found) {
               const tr = view.state.tr.setNodeMarkup(found.pos, undefined, {
                 ...found.node.attrs,
                 src: `attachment:${mergedUploaded.id}`,
-                alt: mergedUploaded.name || found.node.attrs.alt || "image",
+                alt: mergedUploaded.name || found.node.attrs.alt || (uploadedKind === "video" ? "video" : "image"),
               });
               tr.setMeta("liveBlockSync", true);
               view.dispatch(tr);
               setInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
             } else {
-              insertInlineImageAtCaret(`attachment:${mergedUploaded.id}`, mergedUploaded.name || "image");
+              insertInlineImageAtCaret(
+                `attachment:${mergedUploaded.id}`,
+                mergedUploaded.name || (uploadedKind === "video" ? "video" : "image"),
+              );
             }
-            hasUserDocChange = true;
-            scheduleAutoCommit();
-          } else {
-            hasUserDocChange = true;
-            scheduleAutoCommit();
           }
+          hasUserDocChange = true;
+          scheduleAutoCommit();
         }, (error: unknown) => {
           const wasActive = finishPending(false);
           removeInlineImageBySrc(`attachment:${pending.id}`);
@@ -2387,7 +2414,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           setInlineImageIds(nextInlineImageIds);
           if (!transaction.getMeta("liveBlockSync")) {
             for (const [pendingId, pendingItem] of pendingUploadsRef.current) {
-              if (pendingItem.kind === "image" && !nextInlineImageIds.has(pendingId)) {
+              if (
+                (pendingItem.kind === "image" || pendingItem.kind === "video")
+                && !nextInlineImageIds.has(pendingId)
+              ) {
                 cancelPendingUpload(pendingId);
               }
             }
@@ -2395,7 +2425,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const currentAttached = attachedFilesRef.current;
           const removedImageIds = new Set<string>();
           for (const item of currentAttached) {
-            if (detectLiveMediaKind(item) === "image" && !nextInlineImageIds.has(item.id)) {
+            const kind = detectLiveMediaKind(item);
+            if ((kind === "image" || kind === "video") && !nextInlineImageIds.has(item.id)) {
               removedImageIds.add(item.id);
             }
           }
@@ -2813,190 +2844,58 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           editable
         />
       </div>
-      {(attachedFiles.some((file) => !inlineImageIds.has(file.id)) || pendingUploads.some((item) => item.kind !== "image" || !inlineImageIds.has(item.id))) && (
+      {/* Images/videos render only as inline document nodes (same as read). Non-media files stay as chips. */}
+      {(
+        attachedFiles.some((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id))
+        || pendingUploads.some((item) => item.kind === "file")
+      ) && (
         <div
-          className="mt-2 grid w-full max-w-[min(42rem,100%)] min-w-0 grid-cols-2 gap-2 sm:grid-cols-3"
+          className="mt-2 flex w-full max-w-[min(42rem,100%)] min-w-0 flex-wrap gap-2"
           data-testid="live-block-attachments"
         >
-          {attachedFiles.filter((file) => !inlineImageIds.has(file.id)).map((file) => {
-            const mediaKind = detectLiveMediaKind(file);
-            const isVideo = mediaKind === "video";
-            const isImage = mediaKind === "image";
-            const mediaUrl = typeof file.url === "string" && file.url ? file.url : null;
-            const removeButton = (
-              <button
-                type="button"
-                aria-label={`Remove ${file.name || "attachment"}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
-                className={cn(
-                  "inline-flex items-center justify-center rounded-full transition-colors",
-                  (isVideo || isImage) && mediaUrl
-                    ? "absolute right-2 top-2 z-20 size-7 bg-black/65 text-white hover:bg-black/85"
-                    : "ml-0.5 size-4 hover:bg-foreground/10",
-                )}
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
-            );
-            if (isVideo && mediaUrl) {
-              return (
-                <div
-                  key={file.id}
-                  data-testid="live-block-video-preview"
-                  className="col-span-2 sm:col-span-3 min-w-0"
-                >
-                  <div
-                    className="message-video-attachment relative overflow-hidden border border-border [--message-video-aspect:1.777778] [--message-video-max-height:28rem] [aspect-ratio:var(--message-video-aspect)] w-[min(100%,calc(var(--message-video-max-height)*var(--message-video-aspect)))] max-w-full max-h-[var(--message-video-max-height)] min-w-[min(100%,10rem)] min-h-24 rounded-[0.75rem]! bg-black! shadow-none backdrop-filter-none! before:content-none after:content-none"
-                    style={videoAspectStyle(file.width, file.height)}
-                  >
-                    {removeButton}
-                    <video
-                      src={mediaUrl}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="absolute inset-0 block h-full w-full bg-black object-contain"
-                    />
-                  </div>
-                </div>
-              );
-            }
-            if (isImage && mediaUrl) {
-              return (
-                <div
-                  key={file.id}
-                  data-testid="live-block-image-preview"
-                  className="message-image-attachment relative block w-full max-w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem]! border border-border bg-transparent!"
-                >
-                  {removeButton}
-                  {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview for a freshly attached image. */}
-                  <img
-                    src={mediaUrl}
-                    alt={file.name || "image"}
-                    className="block aspect-square w-full rounded-[inherit] object-cover"
-                  />
-                </div>
-              );
-            }
-            return (
+          {attachedFiles
+            .filter((file) => detectLiveMediaKind(file) === "file" && !inlineImageIds.has(file.id))
+            .map((file) => (
               <span
                 key={file.id}
-                className="col-span-2 sm:col-span-3 inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
+                className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
               >
                 <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="max-w-[14rem] truncate">{file.name || "attachment"}</span>
-                {removeButton}
+                <button
+                  type="button"
+                  aria-label={`Remove ${file.name || "attachment"}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))}
+                  className="ml-0.5 inline-flex size-4 items-center justify-center rounded-full hover:bg-foreground/10"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
               </span>
-            );
-          })}
-          {pendingUploads.filter((item) => item.kind !== "image" || !inlineImageIds.has(item.id)).map((item) => {
-            const measured = item.status === "uploading" || item.status === "compressing";
+            ))}
+          {pendingUploads.filter((item) => item.kind === "file").map((item) => {
             const pct = Math.max(0, Math.min(100, Math.round(item.progress)));
             const statusText = uploadProgressLabel(item.status, pct);
-            const cancelButton = (
-              <button
-                type="button"
-                aria-label={`Cancel ${item.name}`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => cancelPendingUpload(item.id)}
-                className={cn(
-                  "inline-flex items-center justify-center rounded-full transition-colors",
-                  item.kind === "video" || item.kind === "image"
-                    ? "absolute right-2 top-2 z-20 size-7 bg-black/65 text-white hover:bg-black/85"
-                    : "ml-0.5 size-4 hover:bg-foreground/10",
-                )}
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
-            );
-            const progressOverlay = (
-              <div
-                role="progressbar"
-                aria-label={`${statusText} ${item.name}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={measured ? pct : undefined}
-                data-testid="live-block-uploading"
-                className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 bg-black/45 px-3 text-white"
-              >
-                <svg viewBox="0 0 36 36" className={cn("size-9", !measured && "animate-spin")} aria-hidden="true">
-                  <circle cx="18" cy="18" r={UPLOAD_RING_RADIUS} fill="none" stroke="currentColor" strokeOpacity="0.3" strokeWidth="3" />
-                  <circle
-                    cx="18" cy="18" r={UPLOAD_RING_RADIUS} fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"
-                    transform="rotate(-90 18 18)"
-                    strokeDasharray={UPLOAD_RING_CIRCUMFERENCE}
-                    strokeDashoffset={UPLOAD_RING_CIRCUMFERENCE * (1 - (measured ? pct : 25) / 100)}
-                    className="transition-[stroke-dashoffset] duration-150"
-                  />
-                </svg>
-                <span className="rounded-full bg-black/55 px-2.5 py-0.5 text-xs font-medium tabular-nums">
-                  {statusText}
-                </span>
-                <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
-                  <div
-                    className="h-full bg-white transition-[width] duration-150"
-                    style={{ width: `${measured ? pct : 15}%` }}
-                  />
-                </div>
-              </div>
-            );
-            if (item.kind === "video") {
-              return (
-                <div
-                  key={item.id}
-                  data-testid="live-block-upload-placeholder"
-                  className="col-span-2 sm:col-span-3 min-w-0"
-                >
-                  <div
-                    className="message-video-attachment relative overflow-hidden border border-border [--message-video-aspect:1.777778] [--message-video-max-height:28rem] [aspect-ratio:var(--message-video-aspect)] w-[min(100%,calc(var(--message-video-max-height)*var(--message-video-aspect)))] max-w-full max-h-[var(--message-video-max-height)] min-w-[min(100%,10rem)] min-h-24 rounded-[0.75rem]! bg-black! shadow-none backdrop-filter-none! before:content-none after:content-none"
-                    style={videoAspectStyle(item.width, item.height)}
-                  >
-                    {cancelButton}
-                    {item.previewUrl && (
-                      <video
-                        src={item.previewUrl}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        className="absolute inset-0 block h-full w-full bg-black object-contain opacity-85"
-                      />
-                    )}
-                    {progressOverlay}
-                  </div>
-                </div>
-              );
-            }
-            if (item.kind === "image" && item.previewUrl) {
-              return (
-                <div
-                  key={item.id}
-                  data-testid="live-block-upload-placeholder"
-                  className="message-image-attachment relative block w-full max-w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem]! border border-border bg-muted/40"
-                >
-                  {cancelButton}
-                  {/* eslint-disable-next-line @next/next/no-img-element -- local object URL preview for an uploading image. */}
-                  <img
-                    src={item.previewUrl}
-                    alt={item.name}
-                    className="block aspect-square w-full rounded-[inherit] object-cover opacity-80"
-                  />
-                  {progressOverlay}
-                </div>
-              );
-            }
             return (
               <span
                 key={item.id}
                 data-testid="live-block-upload-placeholder"
-                className="col-span-2 sm:col-span-3 inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
+                className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/85"
               >
                 <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="max-w-[12rem] truncate">{item.name}</span>
                 <span className="shrink-0 text-muted-foreground tabular-nums" data-testid="live-block-uploading">
                   {statusText}
                 </span>
-                {cancelButton}
+                <button
+                  type="button"
+                  aria-label={`Cancel ${item.name}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => cancelPendingUpload(item.id)}
+                  className="ml-0.5 inline-flex size-4 items-center justify-center rounded-full hover:bg-foreground/10"
+                >
+                  <X className="size-3.5" aria-hidden="true" />
+                </button>
               </span>
             );
           })}

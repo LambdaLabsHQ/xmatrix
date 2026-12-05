@@ -58,6 +58,7 @@ import { channelCatalogTimeoutResponse, createChannelCatalogDeadline, isChannelC
 import { registerChannelCatalogPagingRoutes } from "./channel-catalog-paging-routes";
 import { registerRelayStorageRoutes } from "./index-routes-relay-storage";
 import { registerChannelMessageRoutes } from "./index-routes-channel-messages";
+import { registerChannelDocumentRoutes } from "./index-routes-channel-document";
 import {
   createChannelCollaboratorReconcilePort,
   reconcileChannelCollaboratorAction,
@@ -109,6 +110,7 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
   registerChannelCatalogPagingRoutes(app);
   registerRelayStorageRoutes(app);
   registerChannelMessageRoutes(app);
+  registerChannelDocumentRoutes(app);
   registerObservabilityMemoryRoutes(app);
   app.post("/api/channels/:channelId/collaborators/reconcile", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
