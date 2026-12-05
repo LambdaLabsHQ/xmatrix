@@ -117,7 +117,8 @@ async function deliverSentryJob(env: Env, job: SentryEventJob, dependencies: Sen
     const url = identity.kind === "issue" ? `https://sentry.io/organizations/${fields.oauthOrganization}/issues/${identity.objectId}/` :
       identity.kind === "event_alert" ? `https://sentry.io/organizations/${fields.oauthOrganization}/issues/?project=${identity.projectId}&query=${identity.objectId}` :
         `https://sentry.io/organizations/${fields.oauthOrganization}/alerts/`;
-    const event = connectorEvent({ eventId: await sha256Hex(`${job.deliveryDigest}:${slug}`), sourceRef: `sentry:${slug}`,
+    const event = connectorEvent({ eventId: await sha256Hex(`${job.deliveryDigest}:${slug}`),
+      factKey: `${identity.kind}:${identity.objectId}`, sourceRef: `sentry:${slug}`,
       feature, summary: `${subject} ${identity.action}`, provider: `Sentry · ${slug}`, title: `${subject} ${identity.action}`, url });
     const append: typeof dispatchProductMessageAppend = async (...args) => {
       const live = await current();

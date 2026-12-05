@@ -407,7 +407,7 @@ async function loadChannelMessagesForGitHubFactUpsert({ onUpdate, onAppend }) {
       return {
         withPostgresMessageRequestScope: async (_env, run) => run({}),
         postgresMessageRoute: async () => ({ spaceId: "space-1" }),
-        postgresMessageUpdateGitHubFact: async (_env, input) => {
+        postgresMessageUpdateAppFact: async (_env, input) => {
           updateCommandIds.push(input.commandId);
           return onUpdate(input, updateCommandIds.length - 1);
         },

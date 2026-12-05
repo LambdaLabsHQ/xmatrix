@@ -167,6 +167,12 @@ export interface ConnectorDelivery {
 export interface ConnectorEvent {
   /** Stable per delivery: message ids dedupe on it. */
   eventId: string;
+  /**
+   * Optional stable entity key for stateful external facts (e.g. Vercel deployment id,
+   * Sentry issue id, Stripe object id, App Store Connect commerce resource). When set,
+   * Channel delivery updates one fact block in place instead of appending a new log row.
+   */
+  factKey?: string;
   /** Lower-case source ref a Channel subscribes to, e.g. `webhook:deploys`. */
   sourceRef: string;
   /** One of the manifest's `events.features` ids. */
