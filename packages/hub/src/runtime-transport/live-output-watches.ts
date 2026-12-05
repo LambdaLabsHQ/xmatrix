@@ -506,6 +506,8 @@ export class ChannelLiveOutput {
         container: { kind: "channel", id: source.channelId },
         ...(explicitTarget ? { blockId: explicitTarget } : {}),
         ...(fallbackBlockId ? { fallbackBlockId } : {}),
+        ...(derived.charOffset !== undefined ? { charOffset: derived.charOffset } : {}),
+        ...(derived.charEnd !== undefined ? { charEnd: derived.charEnd } : {}),
         verb: derived.verb,
         ...(derived.object ? { object: derived.object } : {}),
         ...(derived.waitingOn ? { waitingOn: derived.waitingOn } : {}),
@@ -717,6 +719,8 @@ export class ChannelLiveOutput {
     },
     input: {
       blockId: string;
+      charOffset?: number;
+      charEnd?: number;
       verb: "reading" | "editing" | "writing";
       source: "work_delivery" | "explicit_read" | "explicit_write";
       object?: string;
@@ -735,6 +739,8 @@ export class ChannelLiveOutput {
         actor,
         container: { kind: containerKind, id: containerId },
         blockId: input.blockId,
+        ...(input.charOffset !== undefined ? { charOffset: input.charOffset } : {}),
+        ...(input.charEnd !== undefined ? { charEnd: input.charEnd } : {}),
         verb: input.verb,
         ...(input.object ? { object: input.object } : {}),
         softRead: input.verb === "reading",

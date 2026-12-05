@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: blockless Channel document interface (Phase 1) — Z3 coordinate core, character-level cursors, and continuous document adapter
+
+Adds Phase 1 of the blockless Channel document interface with zero database backfill and zero new Cloudflare Durable Object classes: verified MoonBit/Z3 core (`packages/core-mbt/mbt/channel_doc_coord.mbt`) proving character-span clamping (`channel_doc_clamp_char_span`), continuous-to-chunk local offset projection (`channel_doc_local_offset`), and cross-chunk patch boundary invariants (`channel_doc_patch_chunk_slice`); character-exact `working_presence` anchors (`charOffset` / `charEnd` across `@xmatrix/protocol`, Hub attention transport, and Web `MessageTimeline`) placing inline cursors directly at the addressed character inside long blocks; and a single Hub continuous-document adapter (`packages/hub/src/channel-document-adapter.ts`, `/api/channels/:channelId/document`, `/document/patch`, `/document/cursor`) hiding internal storage chunks behind continuous Markdown text, single-chunk and cross-chunk atomic text patches, and quote/offset cursor updates through the existing Postgres message authority. Core-MBT, Protocol, Hub, Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: unify paste/upload/read media frames and keep typing under placeholders
 
 Channel (and leftover Composer draft) image/video attachments now share one document media frame (`message-media-frame.ts`) from the moment of paste through upload progress and read mode: videos are inlined as ProseMirror media nodes like images (no below-editor strip preview), tiles are a single `12rem` size, and paste always inserts an empty paragraph below the placeholder so a new channel stays typable while uploads finish. Web only. Recovery is a CI-validated beta reverting this change.

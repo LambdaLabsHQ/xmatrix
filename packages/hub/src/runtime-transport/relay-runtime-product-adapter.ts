@@ -594,6 +594,8 @@ export class RelayRuntimeProductCallbackAdapter {
       },
       {
         blockId: delivery.blockId,
+        ...(delivery.charOffset !== undefined ? { charOffset: delivery.charOffset } : {}),
+        ...(delivery.charEnd !== undefined ? { charEnd: delivery.charEnd } : {}),
         verb: delivery.verb,
         source: delivery.source,
         ...(delivery.object ? { object: delivery.object } : {}),
