@@ -1,8 +1,8 @@
 # Release Updates
 
-## Unreleased: edit image tiles inherit the read frame (no muted mat / shadow fork)
+## Unreleased: kill glass on message image tiles; edit inherits the flat read frame
 
-Paste/upload edit tiles were restating `MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS` with `bg-muted/40` and without `shadow-none`, so a new paste looked shaded next to an already-uploaded read tile. Edit now extends `MESSAGE_IMAGE_ATTACHMENT_CLASS` the same way video edit extends the video read class — selection outline only. Web only. Recovery is a CI-validated beta reverting this change.
+Unlayered `globals.css` painted `.message-image-attachment` with `--app-glass-edge` / glass fill. Read mode papered over that with a one-off `shadow-none!`; paste/edit tiles did not, so new images looked shaded. Media classes are removed from that glass applicator, `MESSAGE_IMAGE_ATTACHMENT_CLASS` now carries `shadow-none!` / `bg-transparent!` itself, edit extends the read class (no muted mat), and the timeline one-off patch is gone. Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
 
