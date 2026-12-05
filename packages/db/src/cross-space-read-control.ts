@@ -4,7 +4,7 @@ import { endedSupportGrant, findSupportGrant, type SupportAccessNote, supportHan
 import type { SupportHandoffPart } from "@xmatrix/protocol";
 import { storedIso as iso } from "./stored-values.js";
 import type { QueryResultRow } from "pg";
-import { sha256Hex } from "@xmatrix/protocol";
+import { crossSpaceGrantDecide, crossSpaceGrantEffectiveStatus, sha256Hex } from "@xmatrix/protocol";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
@@ -76,8 +76,7 @@ function grant(row: QueryResultRow, now = Date.now()): CrossSpaceReadGrant {
   const expiresAt = iso(row.expires_at);
   // Expiry is a fact of time, not a write: an open row past its window reads
   // as expired, and the next request for the same target retires it.
-  const status = (stored === "pending" || stored === "approved") && Date.parse(expiresAt) <= now
-    ? "expired" : stored;
+  const status = crossSpaceGrantEffectiveStatus(stored, Date.parse(expiresAt) <= now);
   return {
     id: String(row.grant_id), spaceId: String(row.space_id), channelId: String(row.channel_id),
     scope: String(row.scope) as CrossSpaceReadScope, ownerUserId: String(row.owner_user_id),
@@ -351,22 +350,27 @@ export class PostgresCrossSpaceReadRepository {
         "grant_not_found", 404, "Grant not found");
       const current = grant(row);
       const at = new Date();
-      if (input.action === "revoke") {
-        if (current.status === "revoked") return current;
-        if (current.status !== "approved") throw new CrossSpaceReadError("grant_not_active", 409,
+      const decision = crossSpaceGrantDecide({
+        currentStatus: current.status,
+        action: input.action,
+        requestedScope: input.scope,
+        currentScope: current.scope,
+      });
+      if (decision.outcome === "idempotent") return current;
+      if (decision.outcome === "reject_not_active") {
+        throw new CrossSpaceReadError("grant_not_active", 409,
           `Grant is ${current.status}; only an approved grant can be revoked`);
-      } else {
-        const target = input.action === "approve" ? "approved" : "denied";
-        if (current.status === target && (input.action === "deny" || !input.scope || input.scope === current.scope)) {
-          return current;
-        }
-        if (current.status !== "pending") throw new CrossSpaceReadError("grant_not_pending", 409,
+      }
+      if (decision.outcome === "reject_not_pending") {
+        throw new CrossSpaceReadError("grant_not_pending", 409,
           `Grant is ${current.status}; ask the Agent to request access again`);
+      }
+      if (decision.outcome === "reject_scope_widening") {
+        throw new CrossSpaceReadError("scope_widening_forbidden", 400,
+          "Approval cannot widen a Channel request to its whole Space");
       }
       if (input.action === "approve") {
         const scope = input.scope ?? current.scope;
-        if (scope === "space" && current.scope === "channel") throw new CrossSpaceReadError(
-          "scope_widening_forbidden", 400, "Approval cannot widen a Channel request to its whole Space");
         // Approval is authority over the owner's own data; recheck it now.
         await this.requireOwnerRead(tx, spaceId, current.channelId, ownerUserId);
         const rows = await tx.query<QueryResultRow>({ name: "cross_space_read_approve_v1", text: `UPDATE

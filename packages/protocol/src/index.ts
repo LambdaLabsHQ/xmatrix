@@ -301,6 +301,8 @@ export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
 export {
+  crossSpaceGrantDecide,
+  crossSpaceGrantEffectiveStatus,
   daemonSpawnOutcome,
   instanceDeletionFence,
   pagePublishGateStatus,
@@ -308,5 +310,6 @@ export {
   rebornReuseSessionKey,
   spaceMemberCreationDecision,
   startupFailureWakeGate,
+  tombstoneMutationGate,
   unansweredStartVerdict,
 } from "@xmatrix/core-mbt";

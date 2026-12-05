@@ -24,7 +24,7 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, isNornAskProgramMessage, mergePagePreservingConflicts, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
-  questionnaireStateOf, commandResultOf, SettledCache, sha256Hex, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
+  questionnaireStateOf, commandResultOf, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -1197,35 +1197,38 @@ export async function postgresMessageMutation(
             previousBody = null;
           }
         }
-        let tombstoneAccess: "coedit_or_admin" | "author" = "coedit_or_admin";
-        if (!isOriginalAuthor) {
-          if (decodedBundle && isStreamingBlockMetadata(decodedBundle.residual?.appMetadata)) {
-            throw new MessageAuthorityError(
-              "block_streaming",
-              409,
-              "Cannot remove a block while it is streaming",
-            );
-          }
-          if (!isCollaborativelyEditableBlock({
+        const gate = tombstoneMutationGate({
+          isOriginalAuthor,
+          isStreaming: Boolean(decodedBundle && isStreamingBlockMetadata(decodedBundle.residual?.appMetadata)),
+          isCollaborativelyEditable: isCollaborativelyEditableBlock({
             messageId,
             senderKind: String(candidate.senderKind),
             messageKind: String(candidate.messageKind),
             appMetadata: decodedBundle?.residual?.appMetadata,
-          })) {
-            if (actor.kind !== "user") {
-              throw new MessageAuthorityError(
-                "message_not_editable",
-                409,
-                "System, app, and card blocks cannot be removed collaboratively",
-              );
-            }
-            // Non-prose card/thread-root/norn blocks require Space owner/admin authority.
-            tombstoneAccess = "author";
-          }
+          }),
+          actorIsUser: actor.kind === "user",
+          revisionsFlagEnabled: isBlockRevisionsEnabled(env, spaceId),
+        });
+        if (gate.verdict === "reject_streaming") {
+          throw new MessageAuthorityError(
+            "block_streaming",
+            409,
+            "Cannot remove a block while it is streaming",
+          );
         }
+        if (gate.verdict === "reject_not_editable") {
+          throw new MessageAuthorityError(
+            "message_not_editable",
+            409,
+            "System, app, and card blocks cannot be removed collaboratively",
+          );
+        }
+        // Non-prose card/thread-root/norn blocks require Space owner/admin authority.
+        const tombstoneAccess: "coedit_or_admin" | "author" =
+          gate.verdict === "allow_author_escalated" ? "author" : "coedit_or_admin";
         // Always persist block_revisions on cross-author recall/delete so original
         // content and actor attribution remain recoverable and auditable.
-        const recordBlockRevision = isBlockRevisionsEnabled(env, spaceId) || !isOriginalAuthor;
+        const recordBlockRevision = gate.recordBlockRevision;
         const result = await messages.tombstone({
           ...base,
           access: tombstoneAccess,
