@@ -1,4 +1,4 @@
-import {mkdtempSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,18 +15,33 @@ async function runAsync(cmd,args,env={}) {
   if (stderr) process.stderr.write(stderr);
 }
 const urls={};
+const seededDir=process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR||'';
+const hasSeededCluster=Boolean(seededDir)&&existsSync(join(seededDir,'PG_VERSION'));
 try {
-  // Boot and migrate both isolated physical PostgreSQL clusters in parallel.
+  // Boot and migrate both isolated physical PostgreSQL clusters in parallel,
+  // cloning from the cached pre-migrated PG 17 seed directory when available.
   await Promise.all([['source','25541','shard-0'],['target','25542','shard-1']].map(async ([side,port,shard])=>{
     const data=directory+'/'+side,admin='dt_cross_'+side,runtime=admin+'_runtime',socket=directory;
-    await runAsync('initdb',['-D',data,'-U',admin,'-A','trust','--no-locale','-E','UTF8','--no-sync']);
-    writeFileSync(data+'/postgresql.auto.conf',"max_prepared_transactions = 256\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n");
-    await runAsync('pg_ctl',['-D',data,'-l',directory+'/'+side+'.log','-o',`-k ${socket} -p ${port} -h ''`,'-w','start']);
-    started.push(data);
-    await runAsync('createdb',['-h',socket,'-p',port,'-U',admin,admin]);
-    await runAsync('psql',['-h',socket,'-p',port,'-U',admin,'-d',admin,'-v','ON_ERROR_STOP=1','-c',`CREATE ROLE ${runtime} LOGIN`]);
     const url=new URL(`postgresql://${admin}@localhost/${admin}`);url.searchParams.set('host',socket);url.searchParams.set('port',port);
-    await runAsync('node',['packages/db/scripts/migrate.mjs','apply','--allow-contract'],{DATABASE_URL:url.toString(),POSTGRES_RUNTIME_ROLE:runtime});
+    if (hasSeededCluster) {
+      mkdirSync(data,{recursive:true,mode:0o700});
+      await runAsync('cp',['-a',`${seededDir}/.`,`${data}/`]);
+      chmodSync(data,0o700);
+      writeFileSync(data+'/postgresql.auto.conf',"max_prepared_transactions = 256\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n");
+      await runAsync('pg_ctl',['-D',data,'-l',directory+'/'+side+'.log','-o',`-k ${socket} -p ${port} -h ''`,'-w','start']);
+      started.push(data);
+      await runAsync('psql',['-h',socket,'-p',port,'-U','routing_repro','-d','postgres','-v','ON_ERROR_STOP=1',
+        '-c',`CREATE ROLE ${admin} SUPERUSER LOGIN; CREATE ROLE ${runtime} LOGIN IN ROLE routing_repro_runtime;`,
+        '-c',`CREATE DATABASE ${admin} TEMPLATE routing_repro_clean_template OWNER ${admin};`]);
+    } else {
+      await runAsync('initdb',['-D',data,'-U',admin,'-A','trust','--no-locale','-E','UTF8','--no-sync']);
+      writeFileSync(data+'/postgresql.auto.conf',"max_prepared_transactions = 256\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\n");
+      await runAsync('pg_ctl',['-D',data,'-l',directory+'/'+side+'.log','-o',`-k ${socket} -p ${port} -h ''`,'-w','start']);
+      started.push(data);
+      await runAsync('createdb',['-h',socket,'-p',port,'-U',admin,admin]);
+      await runAsync('psql',['-h',socket,'-p',port,'-U',admin,'-d',admin,'-v','ON_ERROR_STOP=1','-c',`CREATE ROLE ${runtime} LOGIN`]);
+      await runAsync('node',['packages/db/scripts/migrate.mjs','apply','--allow-contract'],{DATABASE_URL:url.toString(),POSTGRES_RUNTIME_ROLE:runtime});
+    }
     await runAsync('psql',['-h',socket,'-p',port,'-U',admin,'-d',admin,'-v','ON_ERROR_STOP=1','-c',`INSERT INTO control.postgres_shards(shard_id,state,capacity_class,created_at,updated_at) VALUES('${shard}','active','test',now(),now()); INSERT INTO control.postgres_local_identity(singleton,shard_id,created_at) VALUES(true,'${shard}',now());`]);
     const rt=new URL(url);rt.username=runtime;
     urls[side]={url:url.toString(),runtimeUrl:rt.toString(),role:runtime,data,shard,admin};
