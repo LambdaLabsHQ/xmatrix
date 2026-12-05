@@ -204,6 +204,8 @@ export function computeSelectionPopoverPlacement(input: {
   readonly coarsePointer: boolean;
   readonly visualViewportHeight?: number;
   readonly visualViewportOffsetTop?: number;
+  readonly pointer?: { readonly x: number; readonly y: number };
+  readonly focusRect?: { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number };
 }): SelectionPopoverPlacement {
   if (input.coarsePointer || input.viewportWidth < 768) {
     const vvHeight = input.visualViewportHeight ?? input.viewportHeight;
@@ -214,14 +216,22 @@ export function computeSelectionPopoverPlacement(input: {
       bottomOffsetPx: bottomInset + 16,
     };
   }
-  const margin = 56;
-  const centerX = input.rect.left + input.rect.width / 2;
-  const left = Math.max(margin, Math.min(Math.max(margin, input.viewportWidth - margin), centerX));
-  const placeBelow = input.rect.top < 64;
+  const margin = 24;
+  const anchorX = input.pointer
+    ? input.pointer.x
+    : (input.focusRect ? input.focusRect.right : input.rect.left + input.rect.width);
+  const anchorTop = input.pointer
+    ? input.pointer.y
+    : (input.focusRect ? input.focusRect.top : input.rect.top);
+  const anchorBottom = input.pointer
+    ? input.pointer.y
+    : (input.focusRect ? input.focusRect.bottom : input.rect.bottom);
+  const left = Math.max(margin, Math.min(Math.max(margin, input.viewportWidth - margin), anchorX + 14));
+  const placeBelow = anchorTop < 56;
   return {
     mode: "floating",
     left,
-    top: placeBelow ? Math.min(input.viewportHeight - 44, input.rect.bottom + 8) : input.rect.top - 8,
+    top: placeBelow ? Math.min(input.viewportHeight - 40, anchorBottom + 12) : anchorTop - 10,
     placeBelow,
   };
 }
@@ -332,47 +342,4 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
   }
 
   return { threadsByTarget, threadById, hostedMessageIds };
-}
-
-export interface AnchoredPopoverPosition {
-  readonly left: number;
-  readonly top: number;
-  readonly placeAbove: boolean;
-  readonly width: number;
-}
-
-/**
- * Places a floating comment composer or thread card directly beneath (or above,
- * when near the viewport/keyboard bottom) the exact highlighted text span,
- * clamped horizontally inside the viewport with zero sightline jump.
- */
-export function computeAnchoredPopoverPosition(input: {
-  readonly anchorRect: { readonly left: number; readonly top: number; readonly bottom: number; readonly width: number };
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
-  readonly visualViewportHeight?: number;
-  readonly visualViewportOffsetTop?: number;
-  readonly preferredWidth?: number;
-  readonly estimatedHeight?: number;
-}): AnchoredPopoverPosition {
-  const gutter = 12;
-  const preferredWidth = input.preferredWidth ?? 352;
-  const estimatedHeight = input.estimatedHeight ?? 200;
-  const width = Math.max(240, Math.min(preferredWidth, input.viewportWidth - gutter * 2));
-  const vvTop = input.visualViewportOffsetTop ?? 0;
-  const vvHeight = input.visualViewportHeight ?? input.viewportHeight;
-  const visibleBottom = vvTop + vvHeight;
-  const roomBelow = visibleBottom - input.anchorRect.bottom - 12;
-  const roomAbove = input.anchorRect.top - vvTop - 12;
-  const placeAbove = roomBelow < estimatedHeight && roomAbove > roomBelow;
-
-  const left = Math.max(
-    gutter,
-    Math.min(Math.max(gutter, input.viewportWidth - width - gutter), input.anchorRect.left),
-  );
-  const top = placeAbove
-    ? Math.max(vvTop + gutter + 48, input.anchorRect.top - 8)
-    : Math.min(Math.max(vvTop + gutter, visibleBottom - 80), input.anchorRect.bottom + 8);
-
-  return { left, top, placeAbove, width };
 }

@@ -5,7 +5,6 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   MAX_REDUCTION_QUOTE_CHARS,
   collectInlineCommentThreads,
-  computeAnchoredPopoverPosition,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
   formatReductionRequestBlock,
@@ -107,17 +106,19 @@ test("computeSelectionPopoverPlacement docks at bottom on touch/narrow viewports
       viewportWidth: 1280,
       viewportHeight: 800,
       coarsePointer: false,
+      pointer: { x: 518, y: 232 },
     }),
-    { mode: "floating", left: 460, top: 212, placeBelow: false },
+    { mode: "floating", left: 532, top: 222, placeBelow: false },
   );
   assert.deepEqual(
     computeSelectionPopoverPlacement({
-      rect: { left: 10, top: 36, bottom: 56, width: 40 },
+      rect: { left: 10, top: 36, bottom: 56, width: 140 },
       viewportWidth: 1280,
       viewportHeight: 800,
       coarsePointer: false,
+      focusRect: { left: 150, right: 150, top: 36, bottom: 56 },
     }),
-    { mode: "floating", left: 56, top: 64, placeBelow: true },
+    { mode: "floating", left: 164, top: 68, placeBelow: true },
   );
 });
 
@@ -154,21 +155,4 @@ test("collectInlineCommentThreads hosts anchored comments with replies and hides
   assert.equal(result.hostedMessageIds.has("r2"), true);
   assert.equal(result.hostedMessageIds.has("c2"), true);
   assert.equal(result.hostedMessageIds.has("c3"), false);
-});
-
-test("computeAnchoredPopoverPosition pins beneath selection and flips above near bottom", () => {
-  const below = computeAnchoredPopoverPosition({
-    anchorRect: { left: 120, top: 200, bottom: 222, width: 160 },
-    viewportWidth: 1280,
-    viewportHeight: 800,
-  });
-  assert.deepEqual(below, { left: 120, top: 230, placeAbove: false, width: 352 });
-
-  const above = computeAnchoredPopoverPosition({
-    anchorRect: { left: 1000, top: 680, bottom: 702, width: 180 },
-    viewportWidth: 1280,
-    viewportHeight: 800,
-    estimatedHeight: 200,
-  });
-  assert.deepEqual(above, { left: 916, top: 672, placeAbove: true, width: 352 });
 });

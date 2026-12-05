@@ -6,6 +6,7 @@ const {
   COEDIT_TRACE_ALPHA,
   COEDIT_TRACE_UNDERLINE_ALPHA,
   COLLABORATIVE_SELECTION_ALPHA,
+  INLINE_COMMENT_SLOT_TAG,
   REDUCTION_ANCHOR_ALPHA,
   REDUCTION_ANCHOR_COLOR,
   REDUCTION_ANCHOR_UNDERLINE_ALPHA,
@@ -434,6 +435,10 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
     "app-collaborative-selection",
     "app-reduction-anchor",
   ]);
+  // In-flow comment slot is injected immediately after the highlighted paragraph.
+  assert.equal(tree.children.length, 2);
+  assert.equal(tree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(tree.children[1].properties.dataCommentIds, "c-1");
 });
 
 test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
