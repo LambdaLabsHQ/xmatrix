@@ -1220,6 +1220,8 @@ function ChannelRowSecondLine({
   badgeTitle: string;
   trailing?: ReactNode;
 }) {
+  const attentionCount = channel.attention?.unreadAttentionCount ?? 0;
+  const effectiveBadgeCount = attentionCount > 0 ? attentionCount : hasMention ? Math.max(1, badgeCount) : 0;
   return (
     <span className={CHANNEL_ROW_PREVIEW_LINE_CLASS_NAME}>
       <span className={CHANNEL_ROW_PREVIEW_CLASS_NAME}>
@@ -1235,7 +1237,7 @@ function ChannelRowSecondLine({
         />
       )}
       {hasMention && <MentionMark />}
-      {badgeCount > 0 && <CountPill count={badgeCount} title={badgeTitle} className="shrink-0" />}
+      {effectiveBadgeCount > 0 && <CountPill count={effectiveBadgeCount} title={badgeTitle} className="shrink-0" />}
       {trailing}
     </span>
   );

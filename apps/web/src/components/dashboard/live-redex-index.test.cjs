@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { collectOpenRedexes } = require("./live-redex-index.ts");
+const { collectOpenRedexes, resolveDocumentOpeningAnchor } = require("./live-redex-index.ts");
 
 function row(id, overrides = {}) {
   return {
@@ -95,5 +95,46 @@ test("collectOpenRedexes unifies all open card families, live PRs, and alerts wh
       ["fix-receipt", "settings", 5],
       ["gh-live", "github_live", 6],
     ],
+  );
+});
+
+test("resolveDocumentOpeningAnchor lands on non-tail open Redex or active cursor, else opens at the document frontier", () => {
+  const rows = [row("b-0"), row("b-1"), row("b-2"), row("b-3")];
+
+  // 1. Open Redex mid-document -> anchors directly on that Redex.
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [{ blockId: "b-1", rowIndex: 1, kind: "norn_request", label: "待定" }],
+    }),
+    { index: 1, align: "center", useTailOpening: false },
+  );
+
+  // 2. Active working cursor on an earlier block -> anchors on that block.
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [],
+      activeCursorBlockIds: new Set(["b-2"]),
+    }),
+    { index: 2, align: "center", useTailOpening: false },
+  );
+
+  // 3. Open Redex or active cursor on tail block -> instant tail opening.
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [{ blockId: "b-3", rowIndex: 3, kind: "github_live", label: "PR #1" }],
+    }),
+    { index: "LAST", align: "end", useTailOpening: true },
+  );
+
+  // 4. Settled document with no non-tail redex or active cursor -> opens at the latest frontier.
+  assert.deepEqual(
+    resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes: [],
+    }),
+    { index: "LAST", align: "end", useTailOpening: true },
   );
 });
