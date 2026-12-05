@@ -878,6 +878,77 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
     0x23, 0x20, 0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64, 0x20, 0x40,
   ]
   assert_eq(@core.parse_stopped_collaborator_comment(stopped_bad).matched, false)
+
+  // 7) Markdown image/link bracket scanner (#124/#139): "a![x](u)b"
+  let img_ok : FixedArray[Int] = [0x61, 0x21, 0x5B, 0x78, 0x5D, 0x28, 0x75, 0x29, 0x62]
+  let im = @core.markdown_next_bracket_target(img_ok, 0, true, true)
+  assert_eq(im.found, true)
+  assert_eq(im.span_start, 1)
+  assert_eq(im.label_start, 3)
+  assert_eq(im.label_end, 4)
+  assert_eq(im.span_end, 8)
+  // Empty URL "![]()" is skipped
+  let img_empty : FixedArray[Int] = [0x21, 0x5B, 0x5D, 0x28, 0x29]
+  assert_eq(@core.markdown_next_bracket_target(img_empty, 0, true, true).found, false)
+
+  // 8) Single-line `norn ... run` word scanner
+  let nr_ok : FixedArray[Int] = [0x6E, 0x6F, 0x72, 0x6E, 0x20, 0x72, 0x75, 0x6E] // "norn run"
+  assert_eq(@core.has_norn_run_line(nr_ok), true)
+  let nr_split : FixedArray[Int] = [0x6E, 0x6F, 0x72, 0x6E, 0x0A, 0x72, 0x75, 0x6E] // "norn\nrun"
+  assert_eq(@core.has_norn_run_line(nr_split), false)
+
+  // 9) Trailing incomplete triggers & trailing JS whitespace index
+  let trig_at : FixedArray[Int] = [0x68, 0x69, 0x20, 0x40, 0x63] // "hi @c"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_at), true)
+  let trig_mail : FixedArray[Int] = [0x61, 0x40, 0x62] // "a@b"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_mail), false)
+  let trig_hash : FixedArray[Int] = [0x68, 0x69, 0x20, 0x23] // "hi #"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_hash), true)
+  let trig_slash : FixedArray[Int] = [0x61, 0x0A, 0x20, 0x2F] // "a\n /"
+  assert_eq(@core.has_trailing_incomplete_trigger(trig_slash), true)
+  let ws_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x09] // "a \n\t"
+  assert_eq(@core.trim_js_ws_end_index(ws_tail), 1)
+}
+
+///|
+test "channel_edit_layout: zero-collapse surface, chrome conservation, tail preservation, and CSS cascade" {
+  // Never collapses to a loading stub while chunk is loading.
+  assert_eq(@core.channel_edit_surface_mode(false, false), 0)
+  assert_eq(@core.channel_edit_surface_mode(true, false), 0)
+  assert_eq(@core.channel_edit_surface_mode(true, true), 1)
+
+  // Every row sibling slot has identical visibility across read and edit modes.
+  assert_eq(@core.channel_edit_row_slot_visible(0, true, false, true), true)
+  assert_eq(@core.channel_edit_row_slot_visible(0, false, false, true), true)
+  assert_eq(@core.channel_edit_row_slot_visible(5, true, false, true), false)
+  assert_eq(@core.channel_edit_row_slot_visible(5, false, false, true), false)
+  assert_eq(@core.channel_edit_row_slot_visible(5, true, true, true), true)
+  assert_eq(@core.channel_edit_row_chrome_delta(false, true, 21, true, 28, true, 24, true, 32, true, 28, true, 30), 0)
+
+  // Inline block edit never unmounts an open tail draft slot.
+  assert_eq(@core.channel_edit_tail_slot_open(true, true, false, false, true, false), true)
+  assert_eq(@core.channel_edit_tail_slot_open(true, true, false, false, false, true), false)
+  assert_eq(@core.channel_edit_tail_height_delta(true, true, false, false, false, 58), 0)
+
+  // Focus scroll prevention, image mode, inline code refs, mention hints.
+  assert_eq(@core.channel_edit_focus_prevent_scroll(true, false), true)
+  assert_eq(@core.channel_edit_focus_prevent_scroll(false, true), true)
+  assert_eq(@core.channel_edit_focus_prevent_scroll(false, false), false)
+  assert_eq(@core.channel_edit_image_layout_mode(false), 0)
+  assert_eq(@core.channel_edit_image_layout_mode(true), 1)
+  assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, false), true)
+  assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, true), false)
+  assert_eq(@core.channel_edit_inline_code_ref_promoted(true, true, false), false)
+  assert_eq(@core.channel_edit_mention_shows_interrupt(false, true), false)
+  assert_eq(@core.channel_edit_mention_shows_interrupt(true, true), true)
+  assert_eq(@core.channel_edit_mention_shows_avatar(false), false)
+  assert_eq(@core.channel_edit_mention_shows_avatar(true), true)
+
+  // CSS Cascade Level 5: unlayered beats @layer utilities; @layer utilities beats @layer base; !important reverses layer order.
+  assert_true(@core.css_cascade_priority(4, false, 101, 1) > @core.css_cascade_priority(3, false, 300, 999))
+  assert_true(@core.css_cascade_priority(3, true, 100, 1) > @core.css_cascade_priority(4, true, 999, 999))
+  assert_eq(@core.css_edit_override_beats_prosemirror(101, 100, 301, 200), true)
+  assert_eq(@core.css_utilities_beat_base_prosemirror(9999, 9999, 0, 0), true)
 }
 
 ///|

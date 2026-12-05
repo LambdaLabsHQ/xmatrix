@@ -3,8 +3,8 @@
 @import "shadcn/tailwind.css";
 @import "./tokens.css";
 @import "./liquid-glass.css";
-@import "prosemirror-view/style/prosemirror.css";
-@import "prosemirror-gapcursor/style/gapcursor.css";
+@import "prosemirror-view/style/prosemirror.css" layer(base);
+@import "prosemirror-gapcursor/style/gapcursor.css" layer(base);
 @import "./page-document.css";
 @import "./admin-paper.css";
 
@@ -320,8 +320,10 @@
 
   /* A nested list follows its item's text inline, so first:mt-0 would glue it
      to that text. Give it the same 4px an item has from its sibling, so a
-     child never sits farther from its parent than siblings sit apart. */
-  .xmatrix-app .rich-message li > :is(ul, ol) {
+     child never sits farther from its parent than siblings sit apart.
+     Task items wrap their content in `li > div`, so include that path too. */
+  .xmatrix-app .rich-message li > :is(ul, ol),
+  .xmatrix-app .rich-message li.task-list-item > div > :is(ul, ol) {
     margin-top: 0.25rem;
   }
 

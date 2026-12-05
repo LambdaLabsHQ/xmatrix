@@ -488,6 +488,8 @@ export interface MentionDecorationInputs {
   readonly busyInstances?: readonly BusyMentionInstance[];
   readonly currentUserIdentityId?: string;
   readonly references?: ReadonlyArray<{ start: number; end: number; text: string }>;
+  /** Omit leading avatar widgets on plain mentions (matches Read mode `MentionReadChip` width in Channel edit mode). */
+  readonly omitAvatar?: boolean;
 }
 
 /**
@@ -520,7 +522,7 @@ export function buildMentionSpanDecorations(
     const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
     const interruptFill = span.interrupt
       ? "bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]" : "";
-    const face = span.face;
+    const face = inputs.omitAvatar ? undefined : span.face;
     if (face) {
       const drawn = Object.entries(data).filter(([name]) => name !== "data-start");
       const key = `face\u0000${written}\u0000${count}\u0000${JSON.stringify(face)}\u0000${chip}\u0000${JSON.stringify(drawn)}`;

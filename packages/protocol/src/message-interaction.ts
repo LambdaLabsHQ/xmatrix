@@ -1,3 +1,4 @@
+import { hasNornRunLine, hasTrailingIncompleteTrigger } from "@xmatrix/core-mbt";
 import type { AutoLaunchMention } from "./agent-auto-mention.js";
 import { parseAutoLaunchMentions, hasRetiredAgentLaunchMention } from "./agent-auto-mention.js";
 import {
@@ -15,6 +16,7 @@ import {
   type CollaboratorFact,
 } from "./collaborator-declaration.js";
 import { parseConnectorInvocation } from "./connector-command.js";
+import { stripMarkdownImages } from "./conversation-name.js";
 import { parseRebornInstanceMentions, parseHandoffInstanceMentions,
   type RebornInstanceMention, type HandoffInstanceMention } from "./agent-lifecycle-command.js";
 import {
@@ -162,8 +164,6 @@ export function parseMessageInteraction(body: string, aliases: readonly string[]
   };
 }
 
-const MARKDOWN_IMAGE_SYNTAX_RE = /!\[[^\]]*\]\([^)]+\)/gu;
-
 /**
  * Pure half-finished content guard for document auto-summon ("半成品不抢跑").
  *
@@ -180,14 +180,11 @@ export function isAutoSummonCandidateBody(body: string): boolean {
   const trimmed = body.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith("/")) return false;
-  if (/(?:^|\s)[@＠][^\s]*$/u.test(trimmed)) return false;
-  if (/(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$/u.test(trimmed)) return false;
-  if (/(?:^|\s)(?:\[\[|【【)$/u.test(trimmed)) return false;
-  if (/(?:^|\n)[ \t]*\/$/u.test(trimmed)) return false;
+  if (hasTrailingIncompleteTrigger(trimmed)) return false;
   if (hasIncompleteAgentDeclaration(body)) return false;
-  if (/\bnorn\b[^\n]*\brun\b/u.test(body)) return false;
+  if (hasNornRunLine(body)) return false;
   if (parseConnectorInvocation(body)) return false;
-  const prose = trimmed.replace(MARKDOWN_IMAGE_SYNTAX_RE, " ").trim();
+  const prose = stripMarkdownImages(trimmed).trim();
   if ([...prose.replace(/\s+/gu, "")].length < 2) return false;
   const plan = parseMessageInteraction(body);
   if (
