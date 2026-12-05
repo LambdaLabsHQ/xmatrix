@@ -4,7 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { nextBuildCacheDir, runWithNextBuildCache } from "./next-build-cache.mjs";
+import {
+  discardIncompatibleNextBuildCache,
+  lockfileFingerprint,
+  nextBuildCacheDir,
+  runWithNextBuildCache,
+  writeNextBuildCacheLockfileMarker,
+} from "./next-build-cache.mjs";
 
 function layout() {
   const root = mkdtempSync(path.join(os.tmpdir(), "xmatrix-next-cache-"));
@@ -86,4 +92,50 @@ test("stale webpack .old backup packs are pruned after a successful build before
   assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "index.pack")), true);
   assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "0.pack")), true);
   assert.equal(existsSync(path.join(cacheDir, "webpack", "client-production", "index.pack.old")), false);
+});
+
+test("a stamped lockfile mismatch drops the restored Next build cache before the compile", () => {
+  const { cacheDir } = layout();
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(path.join(cacheDir, "webpack.pack"), "stale");
+  writeNextBuildCacheLockfileMarker(cacheDir, { fingerprint: "old-lockfile" });
+  assert.equal(
+    discardIncompatibleNextBuildCache(cacheDir, { expectedFingerprint: "new-lockfile" }),
+    true,
+  );
+  assert.equal(existsSync(cacheDir), false);
+});
+
+test("an unmarked cache is kept once so existing warm entries survive the marker rollout", () => {
+  const { cacheDir } = layout();
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(path.join(cacheDir, "webpack.pack"), "warm");
+  assert.equal(
+    discardIncompatibleNextBuildCache(cacheDir, { expectedFingerprint: "new-lockfile" }),
+    false,
+  );
+  assert.equal(existsSync(path.join(cacheDir, "webpack.pack")), true);
+});
+
+test("a successful save stamps the current lockfile fingerprint onto the carried cache", () => {
+  const { cacheDir, appCacheDir } = layout();
+  const fingerprint = lockfileFingerprint();
+  assert.ok(fingerprint, "repo lockfile must be readable for the stamp");
+  assert.equal(
+    runWithNextBuildCache("build", [], {
+      cacheDir,
+      appCacheDir,
+      run: () => {
+        mkdirSync(appCacheDir, { recursive: true });
+        writeFileSync(path.join(appCacheDir, "webpack.pack"), "fresh");
+        return { status: 0 };
+      },
+    }),
+    0,
+  );
+  assert.equal(readFileSync(path.join(cacheDir, ".xmatrix-lockfile-sha256"), "utf8").trim(), fingerprint);
+  assert.equal(
+    discardIncompatibleNextBuildCache(cacheDir, { expectedFingerprint: fingerprint }),
+    false,
+  );
 });
