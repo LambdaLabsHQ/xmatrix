@@ -578,11 +578,19 @@ pub enum MachineDaemonCommand {
         #[serde(default)]
         instructions: Option<String>,
         #[serde(default)]
+        brain_instructions: Option<String>,
+        #[serde(default)]
         initial_items: Option<Vec<MachineCodexVoiceInitialItem>>,
+        #[serde(default)]
+        dynamic_tools: Option<Vec<MachineCodexVoiceDynamicTool>>,
         #[serde(default)]
         role: Option<String>,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default)]
+        call_id: Option<String>,
+        #[serde(default)]
+        success: Option<bool>,
         #[serde(default)]
         after_seq: Option<u64>,
         #[serde(default)]
@@ -625,12 +633,22 @@ pub struct MachineCodexVoiceInitialItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MachineCodexVoiceDynamicTool {
+    pub name: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineCodexVoiceEvent {
     pub seq: u64,
     pub kind: String,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tool: Option<String>,
 }
 
 /// The protocol's `CodexVoiceResult`: `ready` with WebRTC SDP answer,
