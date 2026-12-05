@@ -109,19 +109,17 @@ test("current-Channel activity leaves Markdown alone and opens the latest owned 
     (window as unknown as { __renderCounts: { workDocks: number; workAvatars: number } }).__renderCounts);
   expect(taskCounts.workDocks).toBeGreaterThan(0);
   expect(taskCounts.workAvatars).toBeGreaterThan(0);
-  // Ignoring Agent activity in the header must still follow live Human counts.
-  const liveChannel = current.report(0, "Current step 30")[1].channel!;
+  // Channel details toggle stays an icon-only button without an unexplained online/total fraction.
   const header = page.locator(".app-main .app-panel-header").first();
-  for (const [status, label] of [["online", "1/1"], ["offline", "0/1"]] as const) {
-    send({ type: "channel_updated", channel: { ...liveChannel, memberPresence: {
-      ...liveChannel.memberPresence,
-      "user:e2e-user": { kind: "user", label: "E2E Tester", status },
-    } } });
-    await expect(header.getByTitle("Channel details", { exact: true })).toHaveText(label);
-  }
+  await expect(header.getByTitle("Channel details", { exact: true })).toHaveText("");
   send({ type: "instance_records", records: [{ ...agent.instances[0], agentName: agent.name,
     registration: FIXTURE_AGENT_REGISTRATION, status: "offline", revision: { version: 2, sequence: 0 } }] });
-  await expect(page.locator('[id="message:current-message-40"]').getByText("instance offline", { exact: true })).toBeVisible();
+  const row40 = page.locator('[id="message:current-message-40"]');
+  await row40.getByText("Current row 40:").click({ button: "right" });
+  const provenance = page.getByTestId("block-context-menu").getByTestId("block-provenance");
+  await expect(provenance.getByText("instance offline", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("block-context-menu")).toHaveCount(0);
   // Presence-discovered cards remain searchable while the shell uses its
   // stable catalog snapshot and the Hub sends an empty agent_list.
   await page.keyboard.press("Control+f");

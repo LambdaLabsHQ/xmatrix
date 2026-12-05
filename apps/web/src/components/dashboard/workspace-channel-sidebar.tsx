@@ -764,7 +764,7 @@ export function SidebarSpaceHeader({
             aria-expanded={open}
             aria-busy={currentSpacePending || undefined}
             aria-label={currentSpacePending ? "Loading workspace" : undefined}
-            className="app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[44px]! w-full min-w-0 items-center gap-3 rounded-[26px]! border-transparent! bg-transparent! px-3! py-2! md:py-1! text-left text-sidebar-foreground! shadow-none! backdrop-blur-none!"
+            className="app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[44px]! w-full min-w-0 items-center gap-3 rounded-[26px]! border-transparent! bg-transparent! px-3! py-2! md:py-1! text-left text-sidebar-foreground! shadow-none! backdrop-blur-none! transition-colors hover:bg-foreground/[0.045]!"
             onClick={() => setOpen((current) => !current)}
           >
             {!currentSpace && !currentSpacePending && (

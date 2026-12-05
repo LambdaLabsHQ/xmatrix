@@ -93,6 +93,15 @@ test("there is no native select", () => {
   );
 });
 
+function eachCssRuleBlock(visit) {
+  for (const file of tree.files(/\.css$/)) {
+    const source = strippedOfComments(tree.read(file));
+    for (const match of source.matchAll(/([^{}]+)\{([^{}]+)\}/gu)) {
+      visit(tree.relative(file), match[1].trim().replace(/\s+/gu, " "), match[2]);
+    }
+  }
+}
+
 test("rounded paper surfaces never draw a curved left highlight rail", () => {
   /* Product owner ruling (2026-12-04): combining border-radius with a colored
      left inset rail (`inset 3px 0 0` / `border-l-4` on a rounded card) bends
@@ -105,21 +114,44 @@ test("rounded paper surfaces never draw a curved left highlight rail", () => {
   const offenders = findTsLineOffenders((line) => NON_ZERO_ROUNDED.test(line) && LEFT_INSET_RAIL_CLASS.test(line));
   const CSS_NON_ZERO_RADIUS = /border-radius\s*:\s*(?!0(?:\D|$))[^;]+/i;
   const CSS_LEFT_INSET_RAIL = /box-shadow\s*:\s*[^;]*inset\s+(?:[1-9]\d*(?:\.\d+)?px|var\([^)]*rail[^)]*\))\s+0\s+0/i;
-  for (const file of tree.files(/\.css$/)) {
-    const source = strippedOfComments(tree.read(file));
-    const blocks = source.matchAll(/([^{}]+)\{([^{}]+)\}/gu);
-    for (const match of blocks) {
-      const selector = match[1].trim().replace(/\s+/gu, " ");
-      const body = match[2];
-      if (CSS_NON_ZERO_RADIUS.test(body) && CSS_LEFT_INSET_RAIL.test(body)) {
-        offenders.push(`${tree.relative(file)}: ${selector.slice(0, 120)}`);
-      }
+  eachCssRuleBlock((file, selector, body) => {
+    if (CSS_NON_ZERO_RADIUS.test(body) && CSS_LEFT_INSET_RAIL.test(body)) {
+      offenders.push(`${file}: ${selector.slice(0, 120)}`);
     }
-  }
+  });
   assert.deepEqual(
     offenders,
     [],
     "rounded cards/notices must be pure flat paper slips without a curved left highlight rail:\n" +
+      offenders.join("\n")
+  );
+});
+
+test("paper controls use flat color-block hover without shadows, blur, or vertical lift", () => {
+  /* Product owner ruling (2026-12-05): paper-surface controls (header bar,
+     sidebar, tool pages, composer) highlight on hover with a flat color block
+     only — never a cast shadow, frosted backdrop-filter, or vertical lift. */
+  const PAPER_HOVER_SCOPE = /\.(?:app-panel-header|app-sidebar|app-tool-surface|app-composer)\b/;
+  const isZeroValue = (value) => /^none(?:\s+!important)?$/i.test(value.trim());
+  const offenders = [];
+  eachCssRuleBlock((file, selector, body) => {
+    if (!selector.includes(":hover") || !PAPER_HOVER_SCOPE.test(selector)) return;
+    for (const rawDecl of body.split(";")) {
+      const colon = rawDecl.indexOf(":");
+      if (colon === -1) continue;
+      const prop = rawDecl.slice(0, colon).trim().toLowerCase();
+      const value = rawDecl.slice(colon + 1).trim();
+      if ((prop === "box-shadow" || prop === "backdrop-filter" || prop === "-webkit-backdrop-filter") && !isZeroValue(value)) {
+        offenders.push(`${file}: ${selector.slice(0, 120)} -> ${prop}: ${value}`);
+      } else if (prop === "transform" && /translateY\s*\(/i.test(value)) {
+        offenders.push(`${file}: ${selector.slice(0, 120)} -> ${prop}: ${value}`);
+      }
+    }
+  });
+  assert.deepEqual(
+    offenders,
+    [],
+    "paper-surface hover rules must not add box-shadow, backdrop-filter, or translateY lift:\n" +
       offenders.join("\n")
   );
 });

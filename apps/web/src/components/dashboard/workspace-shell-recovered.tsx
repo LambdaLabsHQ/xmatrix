@@ -22,7 +22,6 @@ import {
   channelMembersByPresence,
   isChannelResidentPresence,
   isOlderThan,
-  isOnlinePresence,
   latestAgentWorkEvent,
   memberPresence,
   presenceStatusLabel,
@@ -1897,23 +1896,6 @@ export function humanChannelMembersByPresence(channel: ChannelSnapshot): string[
   });
 }
 
-export function visibleHumanChannelMembers(
-  channel: ChannelSnapshot,
-  space: SerializedSpace | null
-): string[] {
-  if (channel.visibleHumanMemberIds) {
-    return Array.from(new Set(channel.visibleHumanMemberIds)).sort((left, right) =>
-      left.localeCompare(right)
-    );
-  }
-  if (channel.mode === "open" && space?.id === channel.spaceId) {
-    return space.members
-      .map((member) => `user:${member.userId}`)
-      .sort((left, right) => left.localeCompare(right));
-  }
-  return humanChannelMembersByPresence(channel);
-}
-
 export function channelFocusedHumanMembers(channel: ChannelSnapshot): string[] {
   return humanChannelMembersByPresence(channel)
     .filter((member) => {
@@ -1967,21 +1949,6 @@ export function compareChannelAgentAvatarBirthOrder(
     return left.instanceIndex - right.instanceIndex;
   }
   return left.key.localeCompare(right.key);
-}
-
-export function memberPresenceSummary(channel: ChannelSnapshot, space: SerializedSpace | null) {
-  return visibleHumanChannelMembers(channel, space).reduce(
-    (summary, member) => {
-      const presence = memberPresence(channel, member);
-      if (presence.kind !== "user") return summary;
-      const isOnline = isOnlinePresence(presence.status);
-      summary.total += 1;
-      if (isOnline) summary.online += 1;
-      if (isOnline) summary.onlineHumans += 1;
-      return summary;
-    },
-    { total: 0, online: 0, onlineHumans: 0, onlineAgents: 0, onlineAgentInstances: 0 }
-  );
 }
 
 export function spaceRoleFor(space: SerializedSpace, userId: string): string {
