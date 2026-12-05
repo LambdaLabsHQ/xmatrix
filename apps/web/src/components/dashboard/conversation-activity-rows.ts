@@ -14,15 +14,12 @@ function exhaustive(value: never): never {
 }
 
 /**
- * How a conversation reads (docs/design/conversation-activity.md §4.1).
+ * How a live document reads (Wave A/B declarative projection):
  *
- * Talk stays whole. A stretch of bare pull request facts reads as one slip.
- * A message that directly follows its sender's own message drops the
- * repeated header.
+ * Prose stays whole. Bare pull request facts read as one slip unaffected by
+ * execution traces. Contiguous blocks by the same author drop repeated chrome
+ * without chat-room 10-minute windows or retagged chat headers.
  */
-
-/** Messages from one sender this close together read as one turn of talk. */
-export const CONTINUATION_WINDOW_MS = 10 * 60 * 1000;
 
 export function timelineItemActivity(item: TimelineItem): ChannelActivity | undefined {
   return channelActivityOf(item.metadata);
@@ -103,32 +100,7 @@ function retiredActivity(item: TimelineItem): boolean {
   return Boolean(item.messageId) && isRetiredPlanActivity(item.metadata);
 }
 
-/** The header tags a message carries, by the key its tag is drawn with. */
-function headerTags(item: TimelineItem): Map<string, string> {
-  const tags = new Map<string, string>([
-    ["branch", item.senderGitBranch ?? ""],
-    ["owner", item.senderOwnerLabel ?? ""],
-    ["machine", [item.senderMachineLabel, item.senderMachineId, item.senderMachineOwnerUserId].join("|")],
-    ["goal", `${item.senderGoal?.objective ?? ""}|${item.senderGoal?.status ?? ""}`],
-  ]);
-  for (const chip of item.senderStatusChips ?? []) {
-    const key = chip.id.toLowerCase();
-    // Compare models by their runtime id when known so resolving a raw id to
-    // its catalog display name mid-turn is never shown as a model switch.
-    tags.set(key, key === "model" && item.senderModelId ? item.senderModelId : (chip.value ?? ""));
-  }
-  return tags;
-}
-
-/** Keys of the tags that differ between two messages, sorted. */
-function changedTags(previous: TimelineItem, next: TimelineItem): string[] {
-  const before = headerTags(previous);
-  const after = headerTags(next);
-  const keys = new Set([...before.keys(), ...after.keys()]);
-  return [...keys].filter((key) => (before.get(key) ?? "") !== (after.get(key) ?? "")).sort();
-}
-
-/** Same sender moments later on the same day: everything continuation asks but the tags. */
+/** Same author in the same external-app context: contiguous document blocks share one chrome header. */
 function sameTurn(previous: TimelineItem, item: TimelineItem): boolean {
   if (previous.isEvent || item.isEvent) return false;
   // Keep the source visible when the person switches between xMatrix and an
@@ -143,37 +115,13 @@ function sameTurn(previous: TimelineItem, item: TimelineItem): boolean {
     return false;
   }
   const key = actorKey(item);
-  if (!key || key !== actorKey(previous)) return false;
-  const gap = Date.parse(item.sentAt) - Date.parse(previous.sentAt);
-  if (!Number.isFinite(gap) || gap < 0 || gap > CONTINUATION_WINDOW_MS) return false;
-  // The timeline has no day dividers: a header's timestamp is what says a new
-  // day began, so a turn that crosses local midnight starts a new header.
-  return new Date(item.sentAt).toDateString() === new Date(previous.sentAt).toDateString();
+  return Boolean(key && key === actorKey(previous));
 }
 
-/** Whether a message can drop its avatar and header under the row above. */
+/** Whether a block can drop repeated author chrome directly under the block above. */
 export function continuesPrevious(previous: TimelineItem | undefined, item: TimelineItem): boolean {
   if (!previous) return false;
-  return sameTurn(previous, item) && changedTags(previous, item).length === 0;
-}
-
-/**
- * The tags that brought a header back within one sender's turn: the previous
- * message of the same Instance, past any fold of its own activity, is moments
- * old, but a tag changed. The header names what changed so it is not read as
- * a repeat: only the changed tags, each as its old value → new value (user
- * 2026-10-09: 签变了能否有个更好的 UX 提示 / 搞个箭头那种，其他的签没必要显示).
- */
-export function retaggedFrom(
-  rows: readonly TimelineItem[],
-  item: TimelineItem,
-): { keys: string[]; previous: TimelineItem } | undefined {
-  let index = rows.length - 1;
-  while (index >= 0 && rows[index]!.folded && actorKey(rows[index]!) === actorKey(item)) index -= 1;
-  const previous = rows[index];
-  if (!previous || previous.folded || !sameTurn(previous, item)) return undefined;
-  const keys = changedTags(previous, item);
-  return keys.length > 0 ? { keys, previous } : undefined;
+  return sameTurn(previous, item);
 }
 
 function foldRow(items: TimelineItem[]): TimelineItem {
@@ -331,8 +279,7 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       rows.push({ ...item, continuation: true });
       return;
     }
-    const retagged = retaggedFrom(rows, item);
-    rows.push(retagged ? { ...item, retagged } : item);
+    rows.push(item);
   };
 
   let slip = new Map<string, GitHubSlipEntry>();

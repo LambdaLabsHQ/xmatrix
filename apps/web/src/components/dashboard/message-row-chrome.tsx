@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
-import { AlertTriangle, ArrowRight, FileText, Hash } from "lucide-react";
+import { AlertTriangle, FileText, Hash } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
@@ -27,12 +27,12 @@ import {
   TIMELINE_TOP_PADDING_CLASS_NAME,
 } from "./row-frames";
 import { StartupFailureProblem } from "./startup-failure-problem";
-import { BranchBadge, tagClass } from "./status-tag";
+import { tagClass } from "./status-tag";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE } from "./timeline-send-rise";
 import { reactionReactorsSummary } from "./timeline-view-model";
 import { attachmentSource, loadAttachmentBlob } from "./workspace-shell-helpers";
 import type { TimelineItem } from "./workspace-shell-message-model";
-import { formatFileSize, GoalStatusBadge, goalStatusBadgeLabel, MachineRunFailureNotice, StatusChipBadge } from "./workspace-shell-recovered";
+import { formatFileSize, MachineRunFailureNotice } from "./workspace-shell-recovered";
 import { messageMarkdownComponents } from "./workspace-shell-rich-message";
 
 export function TimelineHeightProbe({ deeper = 5 }: { deeper?: number }) {
@@ -131,35 +131,6 @@ export function NamedAgentIdentityLabels({ message, spaceId, token }: { message:
       machine={registrationMachineName(registrations, machine?.machineId, machine?.ownerUserId) || "Unnamed machine"}
       machineBusy={registrationMachineBusy(registrations, machine?.machineId, machine?.ownerUserId)}
       machineTarget={machine} />
-  );
-}
-
-function RetagPair({ from, to }: { from?: ReactNode; to?: ReactNode }) {
-  return (
-    <span className="app-message-retag inline-flex min-w-0 items-center gap-1">
-      {from ? <span className="app-message-retag-from inline-flex min-w-0 [&>*]:text-[color-mix(in_oklch,var(--muted-foreground)_50%,transparent)]">{from}</span> : null}
-      {from && to ? <ArrowRight aria-label="now" className="size-3 shrink-0 text-muted-foreground" /> : null}
-      {to}
-    </span>
-  );
-}
-
-export function RetaggedHeaderTags({ message, previous, keys }: { message: TimelineItem; previous: TimelineItem; keys: readonly string[] }) {
-  const goal = (item: TimelineItem) => (goalStatusBadgeLabel(item.senderGoal, "historical") ? <GoalStatusBadge goal={item.senderGoal} /> : null);
-  const branch = (item: TimelineItem) => (item.senderGitBranch ? <BranchBadge branch={item.senderGitBranch} /> : null);
-  const before = previous.senderStatusChips ?? [];
-  const after = message.senderStatusChips ?? [];
-  const chipIds = [...new Set([...after, ...before].map((c) => c.id.toLowerCase()))].filter((id) => keys.includes(id));
-  const chipOf = (chips: typeof after, id: string) => {
-    const chip = chips.find((c) => c.id.toLowerCase() === id);
-    return chip ? <StatusChipBadge chip={chip} /> : null;
-  };
-  return (
-    <>
-      {keys.includes("goal") && <RetagPair from={goal(previous)} to={goal(message)} />}
-      {keys.includes("branch") && <RetagPair from={branch(previous)} to={branch(message)} />}
-      {chipIds.map((id) => <RetagPair key={id} from={chipOf(before, id)} to={chipOf(after, id)} />)}
-    </>
   );
 }
 
