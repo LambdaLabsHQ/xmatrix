@@ -11,9 +11,9 @@ const {
   decideCrdtAttach,
   editableMarkdownOf,
   isDeferrableImeDecorationTransaction,
-  isIncompleteLiveTrigger,
   isLiveBlockImeInputEvent,
   isLiveBlockImeKeyEvent,
+  liveBlockPauseLanding,
   mapMarkdownOffsetToPlain,
   mapPlainOffsetToMarkdown,
   proseMirrorPosOfMarkdownOffset,
@@ -148,21 +148,20 @@ test("syntax-aware markdown/plain offset mapping stays accurate across links, im
   }
 });
 
-test("isIncompleteLiveTrigger guards bare mention, page, channel, slash, and partial launch triggers including CJK fullwidth", () => {
-  for (const trigger of [
-    "@", "hello @", "＠", "[[", "see [[", "【【", "#", "看看＃", "/", "line 1\n/",
+test("a pause waits on bare triggers and never lands a half-typed command as prose, including CJK fullwidth", () => {
+  for (const trigger of ["@", "hello @", "＠", "[[", "see [[", "【【", "#", "看看＃", "/", "line 1\n/"]) {
+    assert.equal(liveBlockPauseLanding("edit", "", trigger), null, `expected a wait for ${JSON.stringify(trigger)}`);
+  }
+  for (const typing of [
     "@antigravity machine:srv-demo model:",
     "@antigravity machine:srv-demo m",
     "@antigravity machine:",
   ]) {
-    assert.equal(isIncompleteLiveTrigger(trigger), true, `expected trigger for ${JSON.stringify(trigger)}`);
+    assert.equal(liveBlockPauseLanding("edit", "", typing), "", `expected the command held for ${JSON.stringify(typing)}`);
   }
-  for (const ready of [
-    "", "hello", "# Heading", "word#fragment", "a/b", "hello world",
-    "@antigravity machine:srv-demo model:gemini-4-neon",
-    "@antigravity fix this bug",
-  ]) {
-    assert.equal(isIncompleteLiveTrigger(ready), false, `expected ready for ${JSON.stringify(ready)}`);
+  assert.equal(liveBlockPauseLanding("edit", "", "fix it @antigravity machine:srv-demo model:"), "fix it");
+  for (const prose of ["hello", "# Heading", "word#fragment", "a/b", "hello world"]) {
+    assert.equal(liveBlockPauseLanding("edit", "", prose), prose, `expected ${JSON.stringify(prose)} to land`);
   }
 
   // Edit mode buffers any in-place modification to an agent collaboration declaration,
@@ -209,6 +208,25 @@ test("isIncompleteLiveTrigger guards bare mention, page, channel, slash, and par
     ),
     false,
   );
+  // Only the command is held: prose written while a summon is edited in place still lands.
+  assert.equal(
+    shouldBufferLiveBlockAutoCommit(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看 bug",
+      "@antigravity machine:srv-demo model:gemini-4-neon 帮我看紧急 bug",
+    ),
+    false,
+  );
+  assert.equal(
+    liveBlockPauseLanding(
+      "edit",
+      "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看 bug",
+      "@antigravity machine:srv-demo model:gemini-4-neon 帮我看紧急 bug",
+    ),
+    "@antigravity machine:srv-demo model:claude-opus-5-5 帮我看紧急 bug",
+  );
+  assert.equal(liveBlockPauseLanding("edit", "说明", "说明\n\n@antigravity model:opus 修一下"), "说明\n\n修一下");
+  assert.equal(liveBlockPauseLanding("edit", "", "hello @"), null);
 });
 
 test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH Y.Doc snapshots", () => {

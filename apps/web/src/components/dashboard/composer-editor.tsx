@@ -485,8 +485,10 @@ export interface MentionDecorationInputs {
   readonly references?: ReadonlyArray<{ start: number; end: number; text: string }>;
 }
 
-/** The editing look of a command that has not landed (page-document.css). */
-export const COMMAND_EDITING_CLASS = "app-command-editing";
+/** The editing look of a command that has not landed: its highlight goes hollow, a dashed ink outline with no
+ * fill, and fills back to the chip once it lands. */
+export const COMMAND_EDITING_CLASS =
+  "app-command-editing bg-transparent! outline outline-1 outline-dashed -outline-offset-1 outline-[color-mix(in_oklab,var(--mention-chip-color,var(--primary))_62%,transparent)] transition-[background-color,outline-color] duration-160 motion-reduce:transition-none";
 
 /**
  * Shared ProseMirror decorations for `@` mentions and picked `#channel`/`[[page]]`

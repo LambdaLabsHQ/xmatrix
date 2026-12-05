@@ -37,7 +37,7 @@ import {
   type AutoLaunchTags,
 } from "./agent-auto-mention.js";
 import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
-import { hasIncompleteConnectorCommand, parseConnectorInvocation } from "./connector-command.js";
+import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
 import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
 
@@ -1521,17 +1521,27 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
   if (!markdown) return [];
   const commands: WrittenBlockCommand[] = [];
   const handoffs = parseHandoffInstanceMentions(markdown);
+  // A field still being typed at the end (`model:`, `m`, `pwd:"/wo`) belongs to its command, never to the prose.
+  const typedEnd = (end: number) => {
+    const tail = markdown.slice(end).trimEnd();
+    if (!tail) return end;
+    if (hasTrailingIncompleteFieldWord(markdown, end)) return end + tail.length;
+    const field = /^[ \t]+([A-Za-z][A-Za-z0-9_.-]*):(?:"[^"]*)?$/u.exec(tail);
+    return field && isLaunchFieldPrefixWord(field[1]!) ? end + tail.length : end;
+  };
   for (const item of handoffs) {
+    const end = typedEnd(item.end);
     commands.push({
       kind: "handoff",
       start: item.start,
-      end: item.end,
-      key: `handoff:${markdown.slice(item.start, item.end).trim().toLowerCase()}`,
+      end,
+      key: `handoff:${markdown.slice(item.start, end).trim().toLowerCase()}`,
     });
   }
   for (const item of parseAutoLaunchMentions(markdown)) {
     if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
-    commands.push({ kind: "summon", start: item.start, end: item.end, key: `summon:${item.text.trim().toLowerCase()}` });
+    const end = typedEnd(item.end);
+    commands.push({ kind: "summon", start: item.start, end, key: `summon:${markdown.slice(item.start, end).trim().toLowerCase()}` });
   }
   const connector = parseConnectorInvocation(markdown);
   if (connector) {
@@ -1541,6 +1551,16 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
       end: connector.commandEnd,
       key: `connector:${markdown.slice(connector.start, connector.commandEnd).trim().toLowerCase()}`,
     });
+  } else {
+    const head = incompleteConnectorHead(markdown);
+    if (head) {
+      commands.push({
+        kind: "connector",
+        start: head.start,
+        end: head.end,
+        key: `connector:${markdown.slice(head.start, head.end).trim().toLowerCase()}`,
+      });
+    }
   }
   if (markdown.includes("```") || markdown.includes("~~~")) {
     const lines = markdown.split(/\r?\n/u);
@@ -1582,6 +1602,56 @@ export function pendingBlockCommands(
     landed.set(command.key, remaining - 1);
     return false;
   });
+}
+
+/**
+ * What of `currentMarkdown` may land on a pause: the block as written, except
+ * that every command that has not landed is held back. An edited command
+ * keeps its landed text (paired with the landed command of its kind it
+ * replaced, in order); a newly written one is left out. Prose around and
+ * after commands is never held, so it lands live while a command is edited in
+ * place. Returns `null` when a landed command was deleted outright: the
+ * deletion is itself a command edit (it stops an Agent) and has no place to
+ * hold it, so the block waits for an explicit landing as a whole.
+ */
+export function landedCommandProjection(landedMarkdown: string, currentMarkdown: string): string | null {
+  const current = writtenBlockCommands(currentMarkdown);
+  const landed = writtenBlockCommands(landedMarkdown);
+  const unmatchedCurrent = new Map<string, number>();
+  for (const command of current) unmatchedCurrent.set(command.key, (unmatchedCurrent.get(command.key) ?? 0) + 1);
+  const replaced: WrittenBlockCommand[] = [];
+  for (const command of landed) {
+    const remaining = unmatchedCurrent.get(command.key) ?? 0;
+    if (remaining > 0) unmatchedCurrent.set(command.key, remaining - 1);
+    else replaced.push(command);
+  }
+  const pending = pendingBlockCommands(landedMarkdown, currentMarkdown);
+  let out = "";
+  let cursor = 0;
+  for (const command of pending) {
+    if (command.start < cursor) continue;
+    const pairIndex = replaced.findIndex((item) => item.kind === command.kind);
+    const pair = pairIndex >= 0 ? replaced.splice(pairIndex, 1)[0]! : null;
+    out += currentMarkdown.slice(cursor, command.start);
+    cursor = command.end;
+    if (pair) {
+      out += landedMarkdown.slice(pair.start, pair.end);
+      continue;
+    }
+    // A left-out command takes the one space that separated it from what follows,
+    // and a left-out line takes its line break, so no blank paragraph is left.
+    const before = command.start === 0 ? "\n" : currentMarkdown[command.start - 1]!;
+    if (/\s/u.test(before) && /[ \t]/u.test(currentMarkdown[cursor] ?? "")) cursor += 1;
+    if (out === "" || out.endsWith("\n\n")) {
+      while (currentMarkdown[cursor] === "\n") cursor += 1;
+    } else if (out.endsWith("\n") && currentMarkdown[cursor] === "\n") {
+      cursor += 1;
+    }
+  }
+  if (replaced.length > 0) return null;
+  if (pending.length === 0) return currentMarkdown;
+  out += currentMarkdown.slice(cursor);
+  return /\s$/u.test(currentMarkdown) ? out : out.replace(/\s+$/u, "");
 }
 
 function collaborationDeclarationSignature(markdown: string): {

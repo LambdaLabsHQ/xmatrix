@@ -10,6 +10,7 @@ import {
   hasIncompleteAgentDeclaration,
   HUB_ROUTES,
   parseCollaboratorDeclaration,
+  landedCommandProjection,
   pendingBlockCommands,
   rewriteBirthplaceSummonExpression,
   shouldBufferCollaborationDeclarationEdit,
@@ -588,7 +589,7 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
 });
 
 test("connector commands buffer like summons while their trailing prose stays live", () => {
-  for (const incomplete of ["@github:", "@github:create_iss", "  @github:cre"]) {
+  for (const incomplete of ["@github:", "@github:create_iss", "  @github:cre", "@github:create_issue:"]) {
     assert.equal(hasIncompleteAgentDeclaration(incomplete), true, `expected incomplete: ${JSON.stringify(incomplete)}`);
   }
   for (const notConnector of ["@unknownprovider:", "@codex:1", "see @github: later", "@github:zzz"]) {
@@ -603,6 +604,32 @@ test("connector commands buffer like summons while their trailing prose stays li
     shouldBufferCollaborationDeclarationEdit("@github:create_issue Fix login", "@github:create_issue Fix login flow"),
     false,
   );
+});
+
+test("landedCommandProjection lands prose live and holds only the commands being edited", () => {
+  // A new summon in a block: the prose around it lands, the summon waits.
+  assert.equal(landedCommandProjection("说明", "说明\n\n@antigravity model:opus 帮我看 bug"), "说明\n\n帮我看 bug");
+  assert.equal(landedCommandProjection("", "@antigravity model:opus"), "");
+  // An edited summon keeps its landed text while the prose after it lands.
+  assert.equal(
+    landedCommandProjection(
+      "@antigravity model:opus 帮我看 bug",
+      "@antigravity model:sonn 帮我看紧急 bug",
+    ),
+    "@antigravity model:opus 帮我看紧急 bug",
+  );
+  // A whole command line leaves no blank paragraph behind.
+  assert.equal(landedCommandProjection("a\n\nb", "a\n\n@antigravity model:opus\n\nb"), "a\n\nb");
+  // A half-written connector command never lands as prose.
+  assert.equal(landedCommandProjection("", "@github:cre"), "");
+  assert.equal(landedCommandProjection("", "@github:create_issue Fix login"), "Fix login");
+  // An edited norn block keeps its landed program.
+  const norn = (text) => `说明\n\n\`\`\`norn run\nask(@claude, "${text}")->wait\n\`\`\``;
+  assert.equal(landedCommandProjection(norn("a"), norn("b").replace("说明", "更新说明")), norn("a").replace("说明", "更新说明"));
+  // Nothing pending: the block lands as written.
+  assert.equal(landedCommandProjection("hello", "hello world"), "hello world");
+  // Deleting a landed command is a command edit with nowhere to hold it.
+  assert.equal(landedCommandProjection("@antigravity model:opus fix", "fix"), null);
 });
 
 test("pendingBlockCommands marks only the commands that have not landed", () => {

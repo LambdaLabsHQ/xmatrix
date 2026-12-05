@@ -29,8 +29,12 @@ export function liveBlockCommandState(landedMarkdown: string, currentMarkdown: s
   };
 }
 
-/** The editing look of a command block that has not landed (page-document.css). */
-export const COMMAND_EDITING_BLOCK_CLASS = "app-command-editing-block";
+/** The editing look of a command block that has not landed: a dashed ink outline around the block. */
+export const COMMAND_EDITING_BLOCK_CLASS =
+  "app-command-editing-block outline outline-1 outline-dashed outline-offset-2 outline-[color-mix(in_oklab,var(--primary)_55%,transparent)] rounded-[10px]";
+
+const LAND_HINT_CLASS =
+  "app-command-land-hint ms-[0.4em] text-[0.82em] font-medium select-none pointer-events-none text-[color-mix(in_oklab,var(--muted-foreground)_70%,transparent)]";
 
 function fenceBody(markdown: string, command: WrittenBlockCommand): string {
   const lines = markdown.slice(command.start, command.end).split(/\r?\n/u);
@@ -95,7 +99,7 @@ export function landHintDecoration(
   const at = caret.lineEnd;
   return Decoration.widget(at, () => {
     const hint = document.createElement("span");
-    hint.className = "app-command-land-hint";
+    hint.className = LAND_HINT_CLASS;
     hint.setAttribute("aria-hidden", "true");
     hint.setAttribute("contenteditable", "false");
     hint.setAttribute("data-testid", "live-block-command-land-hint");

@@ -706,32 +706,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 }
 .xmatrix-app .app-mention-chip-instance[role="button"] { cursor: pointer; }
 
-/* A command written in a live block (`@agent k:v`, `@provider:action`, a ```norn or ```collaborators block) is edited
-   in place in its own highlight. Until it lands the highlight is hollow, a dashed ink outline with no fill; once it
-   lands it fills to the chip every message shows. Prose around it is never held, so it never takes this look. */
-.xmatrix-app .app-live-block-editor .app-command-editing {
-  background-color: transparent;
-  outline: 1px dashed color-mix(in oklab, var(--mention-chip-color, var(--primary)) 62%, transparent);
-  outline-offset: -1px;
-  transition: background-color 160ms ease-out, outline-color 160ms ease-out;
-}
-.xmatrix-app .app-live-block-editor .app-command-editing-block {
-  outline: 1px dashed color-mix(in oklab, var(--primary) 55%, transparent);
-  outline-offset: 2px;
-  border-radius: 10px;
-}
-.xmatrix-app .app-live-block-editor .app-command-land-hint {
-  margin-left: 0.4em;
-  color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
-  font-size: 0.82em;
-  font-weight: 500;
-  user-select: none;
-  pointer-events: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .app-live-block-editor .app-command-editing { transition: none; }
-}
-
 /* A page's program is a code block with its flow joined under it: one tinted surface, the code above and, below a
    hairline, what the program has asked, what it waits for now and what it does next (program-flow.ts). A
    conversation draws the same flow over the program's text. No badge colours beyond the inks the code already uses. */

@@ -50,29 +50,46 @@ export function parseConnectorInvocation(body: string): ConnectorInvocation | un
  * the connector but begins one. Such a line must never land on a pause.
  */
 export function hasIncompleteConnectorCommand(body: string): boolean {
+  if (incompleteConnectorHead(body) !== undefined) return true;
+  // `@github:create_issue:` names a target it has not written yet.
+  const written = parseConnectorInvocation(body);
+  return written !== undefined && written.target === undefined
+    && body.slice(written.start, written.commandEnd).trimEnd().endsWith(":");
+}
+
+/** A statement's first line: where it starts past leading whitespace and zero-width characters. */
+function firstStatementLine(body: string): { lineStart: number; newline: number; line: string } | undefined {
   const lineStart = body.search(/[^\s\u200B-\u200D\uFEFF]/u);
-  if (lineStart < 0) return false;
+  if (lineStart < 0) return undefined;
   const newline = body.indexOf("\n", lineStart);
-  const line = body.slice(lineStart, newline < 0 ? undefined : newline).trimEnd();
+  return { lineStart, newline, line: body.slice(lineStart, newline < 0 ? undefined : newline).trimEnd() };
+}
+
+/** Where the half-written connector command of `hasIncompleteConnectorCommand` stands in the body. */
+export function incompleteConnectorHead(body: string): { start: number; end: number } | undefined {
+  const first = firstStatementLine(body);
+  if (!first) return undefined;
+  const { lineStart, line } = first;
   const match = /^[@＠][\u200B-\u200D\uFEFF]*([A-Za-z0-9_-]+):([A-Za-z0-9_.-]*)$/u.exec(line);
-  if (!match) return false;
+  if (!match) return undefined;
   const provider = match[1]!.toLowerCase();
   const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find(candidate => candidate.id === provider);
-  if (!manifest) return false;
+  if (!manifest) return undefined;
   const word = match[2]!.toLowerCase();
   const operations = connectorOperationIds(manifest);
-  if (operations.includes(word)) return false;
-  return operations.some(operation => operation.startsWith(word));
+  if (operations.includes(word)) return undefined;
+  return operations.some(operation => operation.startsWith(word))
+    ? { start: lineStart, end: lineStart + line.length }
+    : undefined;
 }
 
 /** The one reading of a connector statement: its first line, where zero-width
  * characters before or right after the `@` (an escape Agents write so the text
  * does not summon) are invisible, and its offsets are into the body as written. */
 function parseConnectorStatement(body: string, providerId?: string): { invocation: ConnectorInvocation; statement: ParsedConnectorActionCommand["statement"] } | undefined {
-  const lineStart = body.search(/[^\s\u200B-\u200D\uFEFF]/u);
-  if (lineStart < 0) return undefined;
-  const newline = body.indexOf("\n", lineStart);
-  const line = body.slice(lineStart, newline < 0 ? undefined : newline).trimEnd();
+  const first = firstStatementLine(body);
+  if (!first) return undefined;
+  const { lineStart, newline, line } = first;
   const escape = /^[@＠]([\u200B-\u200D\uFEFF]*)/u.exec(line)?.[1]?.length ?? 0;
   const match = matchInteractionGrammar("connector.action.v1", line.slice(0, 1) + line.slice(1 + escape))[0];
   if (!match || (providerId !== undefined && match.arguments.provider!.toLowerCase() !== providerId.toLowerCase())) return undefined;
