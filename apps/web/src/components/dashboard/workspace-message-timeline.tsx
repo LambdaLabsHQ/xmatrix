@@ -502,6 +502,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   timelineEditBridgeRef,
   consumePendingBlockEdit,
   onHandleApprovalInSidePanel,
+  pendingCrossSpaceGrantIds,
 }: {
   channel: ChannelSnapshot | null;
   space: SerializedSpace | null;
@@ -567,6 +568,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialBaselineBody?: string;
   } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
+  pendingCrossSpaceGrantIds?: ReadonlySet<string>;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink"
@@ -1212,7 +1214,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     [activeLiveInsert, rows],
   );
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
-  const openRedexes = useMemo(() => collectOpenRedexes(rows), [rows]);
+  const openRedexes = useMemo(
+    () => collectOpenRedexes(rows, { viewerUserId, pendingCrossSpaceGrantIds }),
+    [rows, viewerUserId, pendingCrossSpaceGrantIds],
+  );
   const activeCursorBlockIds = useMemo(() => {
     const ids = new Set<string>();
     for (const [blockId, placed] of agentCursorsByBlock) {

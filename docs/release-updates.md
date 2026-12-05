@@ -1,8 +1,8 @@
 # Release Updates
 
-## Unreleased: Channel comments stay beside the selected passage
+## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
 
-New comments retain the selected occurrence even when other passages repeat the same words. Open comments remain beside that paragraph or list item while editing the document. Comments use lighter inline styling and plain action labels. Older comments with a unique excerpt still attach by their text. Web only. Recovery is a CI-validated beta reverting this change.
+Restricts `collectOpenRedexes` (`apps/web/src/components/dashboard/live-redex-index.ts`, `workspace-message-timeline.tsx`, `workspace-shell-view.tsx`) to items the signed-in viewer can actually act on and settle (open embedded comments, unsettled human-held Norn decision cards assigned to this viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read grants). Excludes live external GitHub PR/CI/workflow fact blocks (such as running release trains), agent-held or other-user Norn cards, and static historical cards/runtime alerts whose recovery state is not stored on the row, so the top "N 项待处理" pill and initial document opening anchor never point to non-actionable or already-settled blocks. Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: the first ↵ lands a command, the next ↵ writes a new line
 
@@ -7892,3 +7892,7 @@ values are excluded. This supplies missing diagnosis, without attributing the
 original mismatch. Existing refusal codes, retry policy, failed-handshake close,
 connection claims and strict authority checks remain unchanged. Hub only; no
 schema or native change. Recovery is a CI-validated beta Hub reverting the change.
+
+## Unreleased: Channel comments stay beside the selected passage
+
+New comments retain the selected occurrence even when other passages repeat the same words. Open comments remain beside that paragraph or list item while editing the document. Comments use lighter inline styling and plain action labels. Older comments with a unique excerpt still attach by their text. Web only. Recovery is a CI-validated beta reverting this change.
