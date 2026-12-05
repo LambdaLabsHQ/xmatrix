@@ -1,3 +1,4 @@
+import { instanceDeletionFence } from "@xmatrix/protocol";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { lockChannelLifecycles, requireChannelCapability } from "./channel-capability-policy.js";
@@ -27,7 +28,9 @@ export function agentRunForbiddenReason(input: {
   if (run.metadata.executionKey !== proof.executionKey) return "execution_key_mismatch";
   if (run.instanceChannelId !== run.channelId) return "instance_channel_mismatch";
   if (!["starting", "running"].includes(run.runStatus)) return "run_not_live";
-  if (run.metadata.instanceDeletion !== undefined) return "instance_deleted";
+  if (!instanceDeletionFence({ isDeleted: run.metadata.instanceDeletion !== undefined, hasStopFailure: false }).accessAllowed) {
+    return "instance_deleted";
+  }
   if (run.metadata.instanceHandoff !== undefined) return "instance_handed_off";
   if (input.checkCancellation && run.metadata.executionCancellation !== undefined) return "execution_cancelled";
   return undefined;

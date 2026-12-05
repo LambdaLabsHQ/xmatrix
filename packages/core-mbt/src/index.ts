@@ -1730,3 +1730,56 @@ export const nornBrokeHandoffGate = (
   killedByUser: boolean,
 ): "settle_broke_no_respawn" | "hand_on_once" =>
   mbt.norn_broke_handoff_gate(nat(priorHandoffs), killedByUser) === 1 ? "hand_on_once" : "settle_broke_no_respawn";
+
+// --- 30. Daemon spawn outcome, stop-fence, owner-delete & reborn session-key algebra ---
+
+const DAEMON_RUN_STATUSES = ["unchanged", "running", "failed"] as const;
+const DAEMON_LAUNCH_STATES = ["spawned", "queued", "failed"] as const;
+
+export function daemonSpawnOutcome(i: {
+  readonly spawnOk: boolean;
+  readonly recoverableFailure: boolean;
+  readonly runStopping: boolean;
+  readonly runTerminal: boolean;
+}): {
+  readonly runStatus: (typeof DAEMON_RUN_STATUSES)[number];
+  readonly launchState: (typeof DAEMON_LAUNCH_STATES)[number];
+} {
+  const raw = mbt.daemon_spawn_outcome(
+    i.spawnOk,
+    i.recoverableFailure,
+    i.runStopping,
+    i.runTerminal,
+  ) as { run_status: number; launch_state: number };
+  return {
+    runStatus: DAEMON_RUN_STATUSES[raw.run_status] ?? "unchanged",
+    launchState: DAEMON_LAUNCH_STATES[raw.launch_state] ?? "failed",
+  };
+}
+
+export function instanceDeletionFence(i: {
+  readonly isDeleted: boolean;
+  readonly hasStopFailure: boolean;
+}): {
+  readonly allowReborn: boolean;
+  readonly accessAllowed: boolean;
+  readonly processMayStillRun: boolean;
+} {
+  const raw = mbt.instance_deletion_fence(i.isDeleted, i.hasStopFailure) as {
+    allow_reborn: boolean;
+    access_allowed: boolean;
+    process_may_still_run: boolean;
+  };
+  return {
+    allowReborn: raw.allow_reborn,
+    accessAllowed: raw.access_allowed,
+    processMayStillRun: raw.process_may_still_run,
+  };
+}
+
+export const rebornReuseSessionKey = (i: {
+  readonly isDeleted: boolean;
+  readonly hasPriorSessionKey: boolean;
+  readonly continuityCompatible: boolean;
+}): boolean =>
+  mbt.reborn_reuse_session_key(i.isDeleted, i.hasPriorSessionKey, i.continuityCompatible);

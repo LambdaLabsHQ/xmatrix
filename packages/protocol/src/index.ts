@@ -301,8 +301,11 @@ export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
 export {
+  daemonSpawnOutcome,
+  instanceDeletionFence,
   pagePublishGateStatus,
   quotaRetryDecideChoice,
+  rebornReuseSessionKey,
   spaceMemberCreationDecision,
   startupFailureWakeGate,
   unansweredStartVerdict,
