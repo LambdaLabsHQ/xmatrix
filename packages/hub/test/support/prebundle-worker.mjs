@@ -1,15 +1,46 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
-async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile }) {
+function loadHubEsbuild(hubDir) {
   const hubRequire = createRequire(path.join(hubDir, "package.json"));
-  const esbuild = createRequire(hubRequire.resolve("tsx/package.json"))("esbuild");
+  return createRequire(hubRequire.resolve("tsx/package.json"))("esbuild");
+}
+
+function collectTypeScriptSources(directory, collected = []) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) collectTypeScriptSources(fullPath, collected);
+    else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) collected.push(fullPath);
+  }
+  return collected;
+}
+
+async function pretranspileHubSources({ hubDir, outDir }) {
+  const srcRoot = path.join(hubDir, "src");
+  const entryPoints = collectTypeScriptSources(srcRoot);
+  const transpiledSrcDir = path.join(outDir, "src");
+  mkdirSync(transpiledSrcDir, { recursive: true });
+  writeFileSync(path.join(outDir, "package.json"), '{"type":"module"}\n', "utf8");
+  await loadHubEsbuild(hubDir).build({
+    entryPoints,
+    outdir: transpiledSrcDir,
+    outbase: srcRoot,
+    bundle: false,
+    format: "esm",
+    platform: "node",
+    target: "node22",
+    sourcemap: false,
+  });
+  return transpiledSrcDir;
+}
+
+async function buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile }) {
   mkdirSync(path.dirname(outFile), { recursive: true });
-  await esbuild.build({
+  await loadHubEsbuild(hubDir).build({
     entryPoints: [entrypoint],
     outfile: outFile,
     bundle: true,
@@ -67,34 +98,49 @@ function writePrebundledRuntimeConfig(baseConfigText, targetPath) {
 }
 
 /**
- * Prebundle the default and PostgreSQL-aliased Hub test workers once per suite
- * invocation so `unstable_dev(..., { bundle: false })` skips repeated esbuild
- * compiles across all e2e test files.
+ * Prebundle the default and PostgreSQL-aliased Hub test workers and
+ * pre-transpile `packages/hub/src/**\/*.ts` once per suite invocation so child
+ * lanes load ESM directly without running `tsx` in every worker process.
  */
-export async function prebundleHubTestWorkers({ hubDir }) {
+export async function prebundleHubTestWorkers({ hubDir, includeWorkers = true }) {
   const startedAt = Date.now();
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "xmatrix-hub-prebundle-"));
-  const baseConfigPath = path.join(hubDir, "wrangler.test.toml");
-  const baseConfigText = readFileSync(baseConfigPath, "utf8");
-  const entrypoint = path.join(hubDir, "src/index-scoped-authority-test.ts");
-  const decisionModel = path.join(hubDir, "test/fixtures/local-routing-decision.mjs");
-
-  const defaultOutDir = path.join(rootDir, "default");
-  const pgOutDir = path.join(rootDir, "pg");
-  const inprocEntry = path.join(rootDir, "inproc", "index-scoped-authority-test.mjs");
-  const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
-  writeFileSync(
-    pgBuildConfigPath,
-    `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n`
-      + `"@xmatrix/decision-model" = ${JSON.stringify(decisionModel)}\n`,
-    "utf8",
-  );
+  const transpiledOutDir = path.join(rootDir, "transpiled");
 
   try {
-    await Promise.all([
+    if (!includeWorkers) {
+      const transpiledSrc = await pretranspileHubSources({ hubDir, outDir: transpiledOutDir });
+      const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
+      console.log(`[hub-tests] pretranspiled hub sources in ${seconds}s`);
+      return {
+        env: { XMATRIX_HUB_PRETRANSPILED_SRC: transpiledSrc },
+        cleanup() {
+          rmSync(rootDir, { recursive: true, force: true });
+        },
+      };
+    }
+
+    const baseConfigPath = path.join(hubDir, "wrangler.test.toml");
+    const baseConfigText = readFileSync(baseConfigPath, "utf8");
+    const entrypoint = path.join(hubDir, "src/index-scoped-authority-test.ts");
+    const decisionModel = path.join(hubDir, "test/fixtures/local-routing-decision.mjs");
+
+    const defaultOutDir = path.join(rootDir, "default");
+    const pgOutDir = path.join(rootDir, "pg");
+    const inprocEntry = path.join(rootDir, "inproc", "index-scoped-authority-test.mjs");
+    const pgBuildConfigPath = path.join(rootDir, "wrangler.pg-build.toml");
+    writeFileSync(
+      pgBuildConfigPath,
+      `${baseConfigText.replace('main = "src/index-scoped-authority-test.ts"', `main = ${JSON.stringify(entrypoint)}`)}\n[alias]\n`
+        + `"@xmatrix/decision-model" = ${JSON.stringify(decisionModel)}\n`,
+      "utf8",
+    );
+
+    const [, , , transpiledSrc] = await Promise.all([
       runWranglerDryRun({ hubDir, configPath: baseConfigPath, outDir: defaultOutDir, entrypoint }),
       runWranglerDryRun({ hubDir, configPath: pgBuildConfigPath, outDir: pgOutDir, entrypoint }),
       buildInProcessNodeBundle({ hubDir, entrypoint, decisionModel, outFile: inprocEntry }),
+      pretranspileHubSources({ hubDir, outDir: transpiledOutDir }),
     ]);
 
     const defaultConfig = path.join(defaultOutDir, "wrangler.prebundle.toml");
@@ -105,7 +151,7 @@ export async function prebundleHubTestWorkers({ hubDir }) {
     const defaultEntry = path.join(defaultOutDir, "index-scoped-authority-test.js");
     const pgEntry = path.join(pgOutDir, "index-scoped-authority-test.js");
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
-    console.log(`[hub-tests] prebundled default + pg + inproc test workers in ${seconds}s`);
+    console.log(`[hub-tests] prebundled default + pg + inproc workers + hub sources in ${seconds}s`);
 
     return {
       env: {
@@ -114,6 +160,7 @@ export async function prebundleHubTestWorkers({ hubDir }) {
         XMATRIX_HUB_PREBUNDLED_PG_ENTRY: pgEntry,
         XMATRIX_HUB_PREBUNDLED_PG_CONFIG: pgConfig,
         XMATRIX_HUB_PREBUNDLED_INPROC_ENTRY: inprocEntry,
+        XMATRIX_HUB_PRETRANSPILED_SRC: transpiledSrc,
       },
       cleanup() {
         rmSync(rootDir, { recursive: true, force: true });
