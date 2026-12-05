@@ -228,3 +228,48 @@ export function collectOpenReductionAnchorsByTarget(
   }
   return byTarget;
 }
+
+export interface SelectionPopoverPlacement {
+  readonly mode: "floating" | "mobile-dock";
+  readonly left?: number;
+  readonly top?: number;
+  readonly placeBelow?: boolean;
+  readonly bottomOffsetPx?: number;
+}
+
+/**
+ * Computes where to display the "批注" trigger for an active text selection.
+ * - On touch / narrow viewports, docks cleanly above the bottom safe area (and
+ *   above any mobile visualViewport offset) so it never collides with iOS/Android's
+ *   native Copy/Look Up callout bar floating directly above the selection.
+ * - On desktop fine-pointer viewports, floats directly above the selection (or
+ *   flips below if the selection sits near the top chrome).
+ */
+export function computeSelectionPopoverPlacement(input: {
+  readonly rect: { readonly left: number; readonly top: number; readonly bottom: number; readonly width: number };
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly coarsePointer: boolean;
+  readonly visualViewportHeight?: number;
+  readonly visualViewportOffsetTop?: number;
+}): SelectionPopoverPlacement {
+  if (input.coarsePointer || input.viewportWidth < 768) {
+    const vvHeight = input.visualViewportHeight ?? input.viewportHeight;
+    const vvTop = input.visualViewportOffsetTop ?? 0;
+    const bottomInset = Math.max(0, Math.round(input.viewportHeight - (vvTop + vvHeight)));
+    return {
+      mode: "mobile-dock",
+      bottomOffsetPx: bottomInset + 16,
+    };
+  }
+  const margin = 56;
+  const centerX = input.rect.left + input.rect.width / 2;
+  const left = Math.max(margin, Math.min(Math.max(margin, input.viewportWidth - margin), centerX));
+  const placeBelow = input.rect.top < 64;
+  return {
+    mode: "floating",
+    left,
+    top: placeBelow ? Math.min(input.viewportHeight - 44, input.rect.bottom + 8) : input.rect.top - 8,
+    placeBelow,
+  };
+}
