@@ -142,6 +142,7 @@ async fn pending_parameter_reports_use_text_until_the_hub_supports_pending_facts
                 let mut socket = trace_fixture_socket::registered_agent_socket(&listener,
                     AgentInstanceServerMessage::AgentInstanceConnected {
                         agent: test_serialized_agent("codex"), peers: Vec::new(),
+                        hub_version: None, hub_release_channel: None,
                         hub_capabilities: Some(capabilities),
                     }).await;
                 let frame = socket.next().await.unwrap().unwrap().into_text().unwrap();

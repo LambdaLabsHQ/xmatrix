@@ -252,3 +252,60 @@ test("formatChannelCommentResolveMessage addresses chosen agent or falls back to
   assert.match(withoutAgent, /^@auto 发起解决/u);
   assert.match(withoutAgent, /`c-2`/u);
 });
+
+test("collectInlineCommentThreads projects Phase 2 character-range annotations without polluting hostedMessageIds", () => {
+  const target = {
+    messageId: "m1",
+    body: "这是一段支持字符区间批注的正文。",
+    annotations: [
+      {
+        id: "ann-open",
+        namespace: "xmatrix.doc_comment.v1",
+        payload: {
+          charStart: 6,
+          charEnd: 12,
+          quote: "字符区间批注",
+          body: "这里改得更清晰一点",
+          status: "open",
+          authorLabel: "Daniel",
+          authorKind: "user",
+          createdAt: "2026-12-05T22:10:00.000Z",
+          replies: [
+            {
+              id: "rep-1",
+              body: "已收到",
+              authorLabel: "antigravity:1",
+              authorKind: "agent",
+              createdAt: "2026-12-05T22:11:00.000Z",
+            },
+          ],
+        },
+      },
+      {
+        id: "ann-resolved",
+        namespace: "xmatrix.doc_comment.v1",
+        payload: {
+          charStart: 0,
+          charEnd: 4,
+          quote: "这是一段",
+          body: "已解决旧批注",
+          status: "resolved",
+          authorLabel: "Daniel",
+          authorKind: "user",
+          createdAt: "2026-12-05T22:00:00.000Z",
+          replies: [],
+        },
+      },
+    ],
+  };
+
+  const result = collectInlineCommentThreads([target]);
+  const threads = result.threadsByTarget.get("m1") ?? [];
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].id, "ann-open");
+  assert.equal(threads[0].source, "annotation");
+  assert.equal(threads[0].charStart, 6);
+  assert.equal(threads[0].charEnd, 12);
+  assert.equal(threads[0].replies.length, 1);
+  assert.equal(result.hostedMessageIds.size, 0);
+});

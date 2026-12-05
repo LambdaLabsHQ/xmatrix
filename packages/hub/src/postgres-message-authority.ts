@@ -1167,7 +1167,7 @@ function normalizeMessageBodyForMerge(body: string): string {
 export async function postgresMessageMutation(
   env: Env,
   family: "edit-message" | "recall-message" | "delete-message" |
-    "message-reaction" | "message-annotation" | "message-attachment" |
+    "message-reaction" | "message-annotation" | "document-comment-annotation" | "message-attachment" |
     "message-rich-reply-app-metadata",
   input: Record<string, unknown>,
   dependencies: PostgresMessageDependencies = {},
@@ -1472,6 +1472,15 @@ export async function postgresMessageMutation(
           ...base, kind: "reaction",
           emoji: bounded(input.emoji, "emoji"),
           reactorLabel: bounded(input.reactorLabel ?? actor.id, "reactorLabel"),
+        });
+      }
+      if (family === "document-comment-annotation") {
+        return await messages.mutateCollection({
+          ...base,
+          kind: "document-comment",
+          annotationId: bounded(input.annotationId, "annotationId"),
+          payload: record(input.payload ?? {}, "payload"),
+          authorLabel: bounded(input.authorLabel ?? actor.id, "authorLabel"),
         });
       }
       if (family === "message-annotation") {

@@ -16,8 +16,13 @@ import {
   HUMAN_CLIENT_WORKING_PRESENCE,
 } from "@xmatrix/protocol/connections/human";
 import {
+  HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN,
+  inferClientReleaseChannel,
+  normalizeClientPlatform,
   parseLiveBlockDraftInput,
   parseWorkingPresenceInput,
+  type ClientPlatform,
+  type ClientReleaseChannel,
   type LiveBlockDraftInput,
   type WorkingPresenceInput,
 } from "@xmatrix/protocol";
@@ -78,8 +83,11 @@ export interface HumanRuntimeSession {
   focusedChannelId: string | null;
   deviceClient?: string;
   deviceLabel?: string;
-  platform?: string;
+  /** Coarse normalized platform enum (`macos | windows | linux | ios | android`), never raw fingerprints. */
+  platform?: ClientPlatform;
   clientVersion?: string;
+  /** Coarse release track (`stable | beta | dev`) for ephemeral session alignment only. */
+  releaseChannel?: ClientReleaseChannel;
   clientProtocolVersion?: number;
   /** The client takes Agent presence for conversations it is not showing as a once-a-second digest. */
   presenceDigest?: true;
@@ -93,6 +101,8 @@ export interface HumanRuntimeSession {
   instanceLive?: true;
   /** The client consumes unified `working_presence` frames (Agents and Humans). */
   workingPresence?: true;
+  /** The client consumes character-exact `working_presence` spans (`charOffset`/`charEnd`). */
+  workingPresenceCharSpan?: true;
   /** The client consumes real-time transient `channel_live_block_draft` frames. */
   liveBlockDraft?: true;
 }
@@ -437,8 +447,9 @@ export class HumanRuntimeTransport {
         : {};
       const deviceClient = typeof device.client === "string" ? device.client.trim() : "";
       const deviceLabel = typeof device.label === "string" ? device.label.trim() : "";
-      const platform = typeof device.platform === "string" ? device.platform.trim() : "";
+      const platform = normalizeClientPlatform(device.platform);
       const clientVersion = typeof device.version === "string" ? device.version.trim() : "";
+      const releaseChannel = inferClientReleaseChannel(clientVersion, device.releaseChannel);
       const clientProtocolVersion = Number(device.protocolVersion);
       const presenceDigest = Array.isArray(device.capabilities) &&
         device.capabilities.includes(HUMAN_CLIENT_PRESENCE_DIGEST);
@@ -448,6 +459,8 @@ export class HumanRuntimeTransport {
       const browserRead = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_BROWSER_READ);
       const instanceLive = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_INSTANCE_LIVE);
       const workingPresence = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_WORKING_PRESENCE);
+      const workingPresenceCharSpan = Array.isArray(device.capabilities) &&
+        device.capabilities.includes(HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN);
       const liveBlockDraft = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_LIVE_BLOCK_DRAFT);
       const session: HumanRuntimeSession = {
         user: authentication.user,
@@ -458,6 +471,7 @@ export class HumanRuntimeTransport {
         ...(deviceLabel ? { deviceLabel } : {}),
         ...(platform ? { platform } : {}),
         ...(clientVersion ? { clientVersion } : {}),
+        ...(releaseChannel ? { releaseChannel } : {}),
         ...(Number.isSafeInteger(clientProtocolVersion) ? { clientProtocolVersion } : {}),
         ...(presenceDigest ? { presenceDigest: true as const } : {}),
         ...(presenceCoverage ? { presenceCoverage: true as const } : {}),
@@ -465,6 +479,7 @@ export class HumanRuntimeTransport {
         ...(browserRead ? { browserRead: true as const } : {}),
         ...(instanceLive ? { instanceLive: true as const } : {}),
         ...(workingPresence ? { workingPresence: true as const } : {}),
+        ...(workingPresenceCharSpan ? { workingPresenceCharSpan: true as const } : {}),
         ...(liveBlockDraft ? { liveBlockDraft: true as const } : {}),
       };
       this.sockets.establish(ws, session, authentication.connected);

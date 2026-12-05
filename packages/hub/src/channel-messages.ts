@@ -119,6 +119,7 @@ export type ChannelMessageCommand =
   | "delete-message"
   | "message-reaction"
   | "message-annotation"
+  | "document-comment-annotation"
   | "message-attachment"
   | "message-rich-reply-app-metadata";
 

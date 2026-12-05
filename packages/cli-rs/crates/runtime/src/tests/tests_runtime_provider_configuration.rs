@@ -121,6 +121,21 @@ fn antigravity_model_rows_carry_their_pool_and_starting_default() {
     );
 }
 
+fn antigravity_model_config_options(current: &str) -> serde_json::Value {
+    serde_json::json!({
+        "configOptions": [{
+            "id": "model",
+            "category": "model",
+            "type": "select",
+            "currentValue": current,
+            "options": [
+                { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
+            ]
+        }]
+    })
+}
+
 #[test]
 fn antigravity_marks_tiered_current_model_default_when_config_options_precede_available_models() {
     let adapter = agent_presentation_adapter_for_acp_runtime("antigravity");
@@ -128,30 +143,17 @@ fn antigravity_marks_tiered_current_model_default_when_config_options_precede_av
     // Captured from `agy acp` 1.5.23 `session/new`: `configOptions` lists base
     // model ids without tier suffixes (`gemini-4-neon`) while `models` lists
     // the full tiered catalog (`gemini-4-neon-high`) with `currentModelId`.
-    adapter.observe_acp(
-        &serde_json::json!({
-            "configOptions": [{
-                "id": "model",
-                "category": "model",
-                "type": "select",
-                "currentValue": "gemini-4-neon",
-                "options": [
-                    { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
-                    { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
-                ]
-            }],
-            "models": {
-                "currentModelId": "gemini-4-neon-high",
-                "availableModels": [
-                    { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
-                    { "modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)" },
-                    { "modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)" }
-                ]
-            }
-        }),
-        &mut facts,
-    );
-    // Later switching models must keep the original starting row marked default.
+    let mut open_payload = antigravity_model_config_options("gemini-4-neon");
+    open_payload["models"] = serde_json::json!({
+        "currentModelId": "gemini-4-neon-high",
+        "availableModels": [
+            { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+            { "modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)" },
+            { "modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)" }
+        ]
+    });
+    adapter.observe_acp(&open_payload, &mut facts);
+    // Later switching models via `models` keeps the original starting row marked default.
     adapter.observe_acp(
         &serde_json::json!({
             "models": {
@@ -176,6 +178,82 @@ fn antigravity_marks_tiered_current_model_default_when_config_options_precede_av
     assert_eq!(
         rows[2].quota_scopes.as_deref(),
         Some(&["Claude & GPT".to_string()][..])
+    );
+
+    // Later `session/set_config_option` returns only `configOptions` with base ids and the
+    // switched model (`claude-opus-5-5`). The runtime default must stay `gemini-4-neon`
+    // and never flip to `claude-opus-5-5`.
+    adapter.observe_acp(&antigravity_model_config_options("claude-opus-5-5"), &mut facts);
+    let switched = adapter.present(&facts, &[]);
+    assert_eq!(switched.model.as_deref(), Some("claude-opus-5-5"));
+    let switched_rows = switched.models.expect("models");
+    let switched_defaults: Vec<(&str, Option<bool>, Option<&str>)> = switched_rows
+        .iter()
+        .map(|row| {
+            (
+                row.id.as_str(),
+                row.is_default,
+                row.quota_scopes.as_deref().and_then(|s| s.first()).map(String::as_str),
+            )
+        })
+        .collect();
+    assert_eq!(
+        switched_defaults,
+        vec![
+            ("gemini-4-neon", Some(true), Some("Gemini")),
+            ("claude-opus-5-5", None, Some("Claude & GPT")),
+        ]
+    );
+
+    // Locking before any model observation guarantees a switched model is never stamped default.
+    let mut locked_facts = AgentPresentationFacts::default();
+    locked_facts.lock_starting_models();
+    adapter.observe_acp(
+        &antigravity_model_config_options("claude-opus-5-5"),
+        &mut locked_facts,
+    );
+    assert!(
+        adapter
+            .present(&locked_facts, &[])
+            .models
+            .expect("models")
+            .iter()
+            .all(|row| row.is_default.is_none())
+    );
+}
+
+#[test]
+fn generic_acp_harnesses_preserve_initial_default_across_instance_model_switches() {
+    let adapter = agent_presentation_adapter_for_acp_runtime("deepseek");
+    let mut facts = AgentPresentationFacts::default();
+    let report = |current: &str| {
+        serde_json::json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": current,
+                "options": [
+                    { "value": "deepseek-v4-flash", "name": "DeepSeek-V4.1-Flash" },
+                    { "value": "deepseek-v4-pro", "name": "DeepSeek-V4-Pro" }
+                ]
+            }]
+        })
+    };
+    adapter.observe_acp(&report("deepseek-v4-flash"), &mut facts);
+    adapter.observe_acp(&report("deepseek-v4-pro"), &mut facts);
+    let presentation = adapter.present(&facts, &[]);
+    assert_eq!(presentation.model.as_deref(), Some("deepseek-v4-pro"));
+    let defaults: Vec<(&str, Option<bool>)> = presentation
+        .models
+        .as_deref()
+        .expect("models")
+        .iter()
+        .map(|row| (row.id.as_str(), row.is_default))
+        .collect();
+    assert_eq!(
+        defaults,
+        vec![("deepseek-v4-flash", Some(true)), ("deepseek-v4-pro", None)]
     );
 }
 

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   createAgentAttentionStream,
+  parseChannelDocumentCommentCreateRequest,
+  parseChannelDocumentCommentPayload,
+  parseChannelDocumentCommentUpdateRequest,
   parseChannelDocumentCursorRequest,
   parseChannelDocumentPatchRequest,
   parseWorkingPresenceInput,
@@ -68,4 +72,40 @@ test("blockless channel document patch and cursor parsers enforce fail-closed va
   );
   assert.equal(parseChannelDocumentCursorRequest({ verb: "reading" }), undefined);
   assert.equal(parseChannelDocumentCursorRequest({ docOffset: -5 }), undefined);
+});
+
+test("Phase 2 character-range document comment payloads and requests validate fail-closed", () => {
+  assert.equal(CHANNEL_DOCUMENT_COMMENT_NAMESPACE, "xmatrix.doc_comment.v1");
+  const payload = parseChannelDocumentCommentPayload({
+    charStart: 5,
+    charEnd: 15,
+    quote: "hello world",
+    body: "Please tighten this wording.",
+    status: "open",
+    authorLabel: "Daniel",
+    authorKind: "user",
+    createdAt: "2026-12-05T22:00:00.000Z",
+    replies: [
+      {
+        id: "rep-1",
+        body: "Done!",
+        authorLabel: "antigravity:1",
+        authorKind: "agent",
+        createdAt: "2026-12-05T22:01:00.000Z",
+      },
+    ],
+  });
+  assert.equal(payload?.charStart, 5);
+  assert.equal(payload?.charEnd, 15);
+  assert.equal(payload?.replies.length, 1);
+  assert.equal(parseChannelDocumentCommentPayload({ charStart: 10, charEnd: 5, quote: "x", body: "y", status: "open", authorLabel: "A", createdAt: "t" }), undefined);
+
+  assert.deepEqual(
+    parseChannelDocumentCommentCreateRequest({ quote: "hello", body: "  clarify  " }),
+    { quote: "hello", body: "clarify" },
+  );
+  assert.equal(parseChannelDocumentCommentCreateRequest({ body: "missing anchor" }), undefined);
+  assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "resolve" }), { action: "resolve" });
+  assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: " ok " }), { action: "reply", body: "ok" });
+  assert.equal(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: "   " }), undefined);
 });

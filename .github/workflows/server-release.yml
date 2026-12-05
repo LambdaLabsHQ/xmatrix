@@ -733,7 +733,6 @@ jobs:
           key: next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
           restore-keys: |
             next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-
-            next-cache-prod-
 
       # `build:cloudflare` builds `@xmatrix/protocol` and runs `next build` with
       # its own lint and typecheck (including generated `.next/types`) on the

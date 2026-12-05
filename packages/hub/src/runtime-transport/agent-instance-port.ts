@@ -12,12 +12,16 @@ import {
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
   crossChannelReplyRelay,
+  inferClientReleaseChannel,
   isLiveAgentStatus,
+  normalizeClientPlatform,
   routingModelEffortOptions,
   routingModelOptionNamed,
   routingModelOptions,
   sanitizeAgentInstancePresentation,
   type AgentStatus,
+  type ClientPlatform,
+  type ClientReleaseChannel,
   type LiveAgentStatus,
   type MessageSender,
 } from "@xmatrix/protocol";
@@ -134,6 +138,10 @@ export interface AgentInstanceRuntimeSession {
   connectedAt: string;
   lastSeenAt: string;
   clientVersion?: string;
+  /** Coarse normalized OS family (`macos | windows | linux | ios | android`), ephemeral only. */
+  clientPlatform?: ClientPlatform;
+  /** Coarse release track (`stable | beta | dev`), ephemeral only. */
+  clientReleaseChannel?: ClientReleaseChannel;
   clientProtocolVersion?: number;
   clientCapabilities?: string[];
   presentation?: AgentInstancePresentation;
@@ -1045,6 +1053,11 @@ export class AgentInstanceRuntimeTransport {
           oldSocket.close(1000, "Replaced by authenticated reconnect");
         }
         const now = new Date().toISOString();
+        const clientPlatform = normalizeClientPlatform(message.runtime.platform);
+        const clientReleaseChannel = inferClientReleaseChannel(
+          message.runtime.clientVersion,
+          message.runtime.releaseChannel,
+        );
         failureStage = "relay.send_confirmation";
         this.sockets.establish(ws, {
           principal: authentication.principal,
@@ -1052,6 +1065,8 @@ export class AgentInstanceRuntimeTransport {
           connectedAt: now,
           lastSeenAt: now,
           clientVersion: message.runtime.clientVersion,
+          ...(clientPlatform ? { clientPlatform } : {}),
+          ...(clientReleaseChannel ? { clientReleaseChannel } : {}),
           clientProtocolVersion: message.runtime.protocolVersion,
           clientCapabilities: message.runtime.capabilities,
           ...(authentication.presentation ? { presentation: authentication.presentation } : {}),
