@@ -107,8 +107,8 @@ test("a summon in the draft is drawn as its chip and wraps with the text, which 
   await expectDraft(input, "@auto repo:owner/xmatrix model:test-model effort:high\n\n@codex repo:owner/xmatrix");
   const chips = input.locator(".app-mention-chip[data-mention]");
   await expect(chips.filter({ hasText: "@auto repo:owner/xmatrix model:test-model effort:high" })).toHaveCount(1);
-  // The harness summon leads with that harness's face, inside the same pill.
-  await expect(input.locator(".app-composer-chip-lead .app-mention-chip-avatar-face")).toHaveCount(1);
+  // Draft mentions reuse the exact viewing-state highlight without an extra avatar lead.
+  await expect(input.locator(".app-composer-chip-lead, .app-mention-chip-avatar, .app-mention-chip-avatar-face")).toHaveCount(0);
   await expect(chips.filter({ hasText: "@codex repo:owner/xmatrix" })).toHaveCount(1);
   // Each wrapped line of the summon carries its own piece of the pill.
   const lines = await chips.first().evaluate(node => new Set([...node.getClientRects()].map(rect => Math.round(rect.top))).size);
