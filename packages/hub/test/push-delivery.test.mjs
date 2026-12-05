@@ -36,10 +36,11 @@ test("provider exceptions produce secret-free diagnostics without inspecting thr
     toString() { inspected++; throw new Error("must not stringify foreign errors"); },
   }];
   for (const [index, platform] of ["webpush", "apns", "fcm"].entries()) {
-    t.mock.method(globalThis, "fetch", async () => { throw failures[index]; });
+    const fetchMock = t.mock.method(globalThis, "fetch", async () => { throw failures[index]; });
     const batch = deliver(devices(platform));
     assert.deepEqual(await batch.result, { sent: 0, gone: 0, failed: 1 });
     assert.deepEqual(batch.forgotten, []);
+    fetchMock.mock.restore();
   }
   assert.equal(inspected, 0);
   assert.deepEqual(warnings, ["webpush", "apns", "fcm"].map(platform =>
@@ -209,18 +210,19 @@ test("OAuth response bytes share the provider decoder's bound and malformed gran
   for (const [name, reply] of [["oversize", JSON.stringify({ access_token: "token", padding: "x".repeat(16_384) })],
     ["malformed", "not json"], ["array", JSON.stringify([{ access_token: "token" }])]]) {
     let requests = 0;
-    t.mock.method(globalThis, "fetch", async () => { requests++; return new Response(reply, { status: 200 }); });
+    const fetchMock = t.mock.method(globalThis, "fetch", async () => { requests++; return new Response(reply, { status: 200 }); });
     const batch = deliver(devices("fcm"), { config: { fcm: { ...account, clientEmail: `${name}-grant@example.test` } } });
     assert.deepEqual(await batch.result, { sent: 0, gone: 0, failed: 1 });
     assert.equal(requests, 1, "no message request after an invalid grant");
     assert.deepEqual(batch.forgotten, []);
+    fetchMock.mock.restore();
   }
 });
 
 test("OAuth and message send consume the same deadline and successful responses release unused bodies", { timeout: 2000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const grant = Promise.withResolvers(), tokenSeen = Promise.withResolvers(), sendSeen = Promise.withResolvers();
-  t.mock.method(globalThis, "fetch", async (url, init) => {
+  const firstFetchMock = t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url.includes("oauth2")) { tokenSeen.resolve(init.signal); return grant.promise; }
     sendSeen.resolve(init.signal);
     return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
@@ -233,6 +235,7 @@ test("OAuth and message send consume the same deadline and successful responses 
   assert.equal(await sendSeen.promise, tokenSignal);
   t.mock.timers.tick(4000);
   assert.deepEqual(await batch.result, { sent: 0, gone: 0, failed: 1 });
+  firstFetchMock.mock.restore();
   let cancelled = 0;
   t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ cancel() { cancelled++; } }), { status: 201 }));
   assert.deepEqual(await deliver(devices("webpush")).result, { sent: 1, gone: 0, failed: 0 });

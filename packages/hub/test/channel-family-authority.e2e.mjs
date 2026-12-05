@@ -32,7 +32,7 @@ async function requestJson(worker, path, init = {}, token = TOKEN) {
   return bearerJsonRequest(worker, token, path, init);
 }
 
-describe("channel family authority", { concurrency: 2 }, () => {
+describe("channel family authority", { concurrency: 4 }, () => {
 test("every fresh Channel uses PostgreSQL authority before its first append", async () => {
   const worker = await workerFixture.get();
   const createdSpace = await requestJson(worker, "/api/spaces", {

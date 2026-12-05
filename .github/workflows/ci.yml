@@ -92,12 +92,8 @@ jobs:
         shell: bash
         run: git sparse-checkout disable || true
 
-      # The selector only runs dependency-free Node scripts: no PNPM.
-      - &setup_node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          package-manager-cache: false
+      # The selector runs zero-dependency ESM scripts using the runner's
+      # preinstalled Node (saving actions/setup-node on the serial gate).
 
       # Validate with the triggering revision's code before any target code or
       # local action can run with this branch's Actions cache scope. A beta is
@@ -256,7 +252,11 @@ jobs:
           git clean -ffdx
       # The ledger is dependency-free. On an identical-content release train,
       # installing the workspace before this lookup was the gate's serial tail.
-      - *setup_node
+      - &setup_node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
       - *select_ci_ref
       - uses: ./.github/actions/clear-linux-proxy
       - id: ledger
@@ -346,6 +346,7 @@ jobs:
       - uses: ./.github/actions/setup-pnpm-node
         with:
           setup-node: "false"
+          pnpm-filter: ". @xmatrix/web..."
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup web
@@ -452,6 +453,7 @@ jobs:
       - uses: ./.github/actions/setup-pnpm-node
         with:
           setup-node: "false"
+          pnpm-filter: ". @xmatrix/hub... @xmatrix/db... @xmatrix/billing-official..."
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup hub-suite
@@ -746,7 +748,6 @@ jobs:
           git config --local --unset-all core.sparseCheckoutCone || true
           git read-tree -mu HEAD
           test -f .github/scripts/check-ci-partitions.sh
-      - *setup_node
       - *select_ci_ref
       - name: Check partitioned CI result
         env:

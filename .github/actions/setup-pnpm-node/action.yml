@@ -17,6 +17,10 @@ inputs:
     description: When false, reuse Node 22 already installed by an earlier step in the job.
     required: false
     default: "true"
+  pnpm-filter:
+    description: Optional space-separated pnpm --filter selectors for hosted workspace installs.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -143,6 +147,7 @@ runs:
       env:
         HOSTED: ${{ runner.environment == 'github-hosted' }}
         ELECTRON_BINARY: ${{ inputs.electron-binary }}
+        PNPM_FILTER: ${{ inputs.pnpm-filter }}
       run: |
         if [ "$ELECTRON_BINARY" != true ]; then export ELECTRON_SKIP_BINARY_DOWNLOAD=1; fi
         set -o pipefail
@@ -155,7 +160,13 @@ runs:
         # stops on the first attempt.
         install_deps() {
           if [ "$HOSTED" = true ]; then
-            pnpm install --frozen-lockfile --prefer-offline
+            local filter_args=()
+            if [ -n "${PNPM_FILTER:-}" ]; then
+              for selector in $PNPM_FILTER; do
+                filter_args+=(--filter "$selector")
+              done
+            fi
+            pnpm install --frozen-lockfile --prefer-offline "${filter_args[@]}"
           else
             echo "Using persistent runner-local PNPM store: $(pnpm store path --silent)"
             pnpm install --frozen-lockfile --child-concurrency=1 --network-concurrency=4
