@@ -169,7 +169,7 @@
 :is(.page-document, .app-live-block-editor) li.page-task > input {
   appearance: none;
   flex: none;
-  margin-top: 0.3em;
+  margin-top: 0.32em;
   width: 1.05em;
   height: 1.05em;
   border: 1.5px solid color-mix(in oklch, var(--foreground) 38%, transparent);
@@ -686,7 +686,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .ProseMirror-yjs-cursor::after { content: ""; position: absolute; top: 0; bottom: 0; left: -5px; width: 10px; }
 
 /* A `page:<id>` or `channel:<id>` drawn as a chip: the id it stands for shows only where the caret is. */
-:is(.page-document, .app-live-block-editor) .page-reference-source { display: none; }
+:is(.page-document, .app-live-block-editor) .page-reference-source,
+:is(.page-document, .app-live-block-editor) code:has(> .page-reference-source:only-child) { display: none; }
 
 /* An `@` that called a live Instance: one chip, its face with whether it is free, its name, and the conversation it
    was called in, quieter than the name. */
