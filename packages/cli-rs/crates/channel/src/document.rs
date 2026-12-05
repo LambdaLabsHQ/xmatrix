@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use xmatrix_cli_args::ChannelDocCommand;
+use xmatrix_cli_args::{ChannelDocCommand, ChannelDocCommentCommand};
 use xmatrix_cli_core::error::{self, CliError};
 use xmatrix_cli_core::http;
 use xmatrix_cli_core::protocol::with_route;
@@ -8,48 +8,95 @@ use crate::resolve_channel_reference;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChannelDocumentViewResponse {
+pub struct ChannelDocumentView {
     pub channel_id: String,
-    pub version: String,
     pub text: String,
     pub total_chars: usize,
-    pub has_earlier: bool,
+    pub has_older: bool,
     #[serde(default)]
-    pub window_start_sequence: Option<u64>,
-    #[serde(default)]
-    pub window_end_sequence: Option<u64>,
+    pub before_cursor: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDocumentReadEnvelope {
+    pub ok: bool,
+    pub document: ChannelDocumentView,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelDocumentPatchResponse {
     pub ok: bool,
-    pub channel_id: String,
-    pub version: String,
-    pub char_offset: usize,
-    pub char_end: usize,
-    pub touched_chunks: usize,
+    pub mode: String,
+    pub applied_start: usize,
+    pub applied_end: usize,
+    pub total_chars: usize,
+    pub mutated_chunks: usize,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelDocumentCursorResponse {
     pub ok: bool,
-    pub channel_id: String,
-    pub cleared: bool,
-    #[serde(default)]
-    pub doc_offset: Option<usize>,
-    #[serde(default)]
-    pub doc_end: Option<usize>,
+    pub doc_offset: usize,
 }
 
-fn document_read_route(channel_id: &str, limit: Option<u32>, before_seq: Option<u64>) -> String {
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDocumentCommentReply {
+    pub id: String,
+    pub body: String,
+    pub author_label: String,
+    pub author_kind: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelDocumentCommentView {
+    pub id: String,
+    pub doc_start: usize,
+    pub doc_end: usize,
+    pub quote: String,
+    pub body: String,
+    pub status: String,
+    pub author_label: String,
+    pub author_kind: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+    #[serde(default)]
+    pub resolved_by: Option<String>,
+    #[serde(default)]
+    pub replies: Vec<ChannelDocumentCommentReply>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChannelDocumentCommentListEnvelope {
+    ok: bool,
+    comments: Vec<ChannelDocumentCommentView>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChannelDocumentCommentEnvelope {
+    ok: bool,
+    comment: ChannelDocumentCommentView,
+}
+
+fn document_read_route(
+    channel_id: &str,
+    limit: Option<u32>,
+    before_cursor: Option<u64>,
+) -> String {
     let mut query = Vec::new();
     if let Some(limit) = limit {
         query.push(format!("limit={limit}"));
     }
-    if let Some(before) = before_seq {
-        query.push(format!("beforeSequence={before}"));
+    if let Some(before) = before_cursor {
+        query.push(format!("beforeCursor={before}"));
     }
     let encoded = urlencoding::encode(channel_id);
     if query.is_empty() {
@@ -83,6 +130,147 @@ async fn post_channel_doc<T: for<'de> Deserialize<'de>>(
     .await
 }
 
+fn print_comment_summary(comment: &ChannelDocumentCommentView) {
+    println!(
+        "[{}] {} ({}..{}, {}): \"{}\"\n  {}",
+        comment.status,
+        comment.id,
+        comment.doc_start,
+        comment.doc_end,
+        comment.author_label,
+        comment.quote,
+        comment.body
+    );
+    for reply in &comment.replies {
+        println!("    - {}: {}", reply.author_label, reply.body);
+    }
+}
+
+async fn cmd_channel_doc_comment(
+    hub_url: &str,
+    token: &str,
+    command: ChannelDocCommentCommand,
+) -> error::Result<()> {
+    match command {
+        ChannelDocCommentCommand::List {
+            channel_id,
+            all,
+            json,
+        } => {
+            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
+            let suffix = if all {
+                "comments?includeResolved=true"
+            } else {
+                "comments"
+            };
+            let url = with_route(
+                hub_url,
+                &format!(
+                    "/api/channels/{}/document/{suffix}",
+                    urlencoding::encode(&channel_id)
+                ),
+            );
+            let res: ChannelDocumentCommentListEnvelope =
+                http::request_json(&url, "GET", Some(token), None).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res.comments)?);
+            } else if res.comments.is_empty() {
+                println!("No document comments.");
+            } else {
+                for comment in &res.comments {
+                    print_comment_summary(comment);
+                }
+            }
+            Ok(())
+        }
+        ChannelDocCommentCommand::Add {
+            channel_id,
+            quote,
+            start,
+            end,
+            body: text,
+            json,
+        } => {
+            if quote.is_none() && start.is_none() {
+                return Err(CliError::Http(
+                    "Pass --quote <text> or --start <N> to anchor the comment".into(),
+                ));
+            }
+            let mut body = serde_json::Map::new();
+            body.insert("body".into(), serde_json::Value::String(text));
+            if let Some(q) = quote {
+                body.insert("quote".into(), serde_json::Value::String(q));
+            }
+            if let Some(doc_start) = start {
+                body.insert("docStart".into(), serde_json::Value::Number(doc_start.into()));
+            }
+            if let Some(doc_end) = end {
+                body.insert("docEnd".into(), serde_json::Value::Number(doc_end.into()));
+            }
+            let res: ChannelDocumentCommentEnvelope =
+                post_channel_doc(hub_url, token, &channel_id, "comments", body).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&res.comment)?);
+            } else {
+                print_comment_summary(&res.comment);
+            }
+            Ok(())
+        }
+        ChannelDocCommentCommand::Reply {
+            channel_id,
+            comment_id,
+            body: text,
+            json,
+        } => {
+            update_document_comment(
+                hub_url,
+                token,
+                &channel_id,
+                &comment_id,
+                "reply",
+                Some(text),
+                json,
+            )
+            .await
+        }
+        ChannelDocCommentCommand::Resolve {
+            channel_id,
+            comment_id,
+            json,
+        } => {
+            update_document_comment(hub_url, token, &channel_id, &comment_id, "resolve", None, json)
+                .await
+        }
+    }
+}
+
+async fn update_document_comment(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    comment_id: &str,
+    action: &str,
+    reply_body: Option<String>,
+    json: bool,
+) -> error::Result<()> {
+    let mut body = serde_json::Map::new();
+    body.insert("action".into(), serde_json::Value::String(action.into()));
+    if let Some(text) = reply_body {
+        body.insert("body".into(), serde_json::Value::String(text));
+    }
+    let suffix = format!("comments/{}", urlencoding::encode(comment_id));
+    let res: ChannelDocumentCommentEnvelope =
+        post_channel_doc(hub_url, token, channel_id, &suffix, body).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&res.comment)?);
+    } else if action == "resolve" {
+        println!("Resolved document comment {}", res.comment.id);
+    } else {
+        print_comment_summary(&res.comment);
+    }
+    Ok(())
+}
+
 pub async fn cmd_channel_doc(
     hub_url: &str,
     token: &str,
@@ -92,13 +280,17 @@ pub async fn cmd_channel_doc(
         ChannelDocCommand::Read {
             channel_id,
             limit,
-            before_seq,
+            before_cursor,
             json,
         } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            let url = with_route(hub_url, &document_read_route(&channel_id, limit, before_seq));
-            let doc: ChannelDocumentViewResponse =
+            let url = with_route(
+                hub_url,
+                &document_read_route(&channel_id, limit, before_cursor),
+            );
+            let envelope: ChannelDocumentReadEnvelope =
                 http::request_json(&url, "GET", Some(token), None).await?;
+            let doc = envelope.document;
             if json {
                 println!("{}", serde_json::to_string_pretty(&doc)?);
             } else {
@@ -115,26 +307,20 @@ pub async fn cmd_channel_doc(
             new_text,
             before_context,
             after_context,
-            expected_version,
             json,
         } => {
             if old_text.is_empty() {
                 return Err(CliError::Http("--old must not be empty".into()));
             }
             let mut body = serde_json::Map::new();
+            body.insert("mode".into(), serde_json::Value::String("patch".into()));
             body.insert("oldText".into(), serde_json::Value::String(old_text));
             body.insert("newText".into(), serde_json::Value::String(new_text));
             if let Some(before) = before_context {
-                body.insert("beforeContext".into(), serde_json::Value::String(before));
+                body.insert("contextBefore".into(), serde_json::Value::String(before));
             }
             if let Some(after) = after_context {
-                body.insert("afterContext".into(), serde_json::Value::String(after));
-            }
-            if let Some(version) = expected_version {
-                body.insert(
-                    "expectedVersion".into(),
-                    serde_json::Value::String(version),
-                );
+                body.insert("contextAfter".into(), serde_json::Value::String(after));
             }
             let res: ChannelDocumentPatchResponse =
                 post_channel_doc(hub_url, token, &channel_id, "patch", body).await?;
@@ -142,8 +328,8 @@ pub async fn cmd_channel_doc(
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
                 println!(
-                    "Patched document (chars {}..{}, version {})",
-                    res.char_offset, res.char_end, res.version
+                    "Patched document (chars {}..{}, totalChars {})",
+                    res.applied_start, res.applied_end, res.total_chars
                 );
             }
             Ok(())
@@ -152,54 +338,42 @@ pub async fn cmd_channel_doc(
             channel_id,
             quote,
             offset,
-            end,
-            state,
-            label,
-            clear,
+            verb,
+            object,
             json,
         } => {
-            if !clear && quote.is_none() && offset.is_none() {
+            if quote.is_none() && offset.is_none() {
                 return Err(CliError::Http(
-                    "Pass --quote <text>, --offset <N>, or --clear to update the document cursor"
-                        .into(),
+                    "Pass --quote <text> or --offset <N> to place the document cursor".into(),
                 ));
             }
             let mut body = serde_json::Map::new();
-            if clear {
-                body.insert("state".into(), serde_json::Value::String("clear".into()));
-            } else {
-                if let Some(q) = quote {
-                    body.insert("quote".into(), serde_json::Value::String(q));
-                }
-                if let Some(doc_offset) = offset {
-                    body.insert(
-                        "docOffset".into(),
-                        serde_json::Value::Number(doc_offset.into()),
-                    );
-                }
-                if let Some(doc_end) = end {
-                    body.insert("docEnd".into(), serde_json::Value::Number(doc_end.into()));
-                }
-                if let Some(st) = state {
-                    body.insert("state".into(), serde_json::Value::String(st));
-                }
-                if let Some(lbl) = label {
-                    body.insert("label".into(), serde_json::Value::String(lbl));
-                }
+            if let Some(q) = quote {
+                body.insert("quote".into(), serde_json::Value::String(q));
+            }
+            if let Some(doc_offset) = offset {
+                body.insert(
+                    "docOffset".into(),
+                    serde_json::Value::Number(doc_offset.into()),
+                );
+            }
+            if let Some(v) = verb {
+                body.insert("verb".into(), serde_json::Value::String(v));
+            }
+            if let Some(obj) = object {
+                body.insert("object".into(), serde_json::Value::String(obj));
             }
             let res: ChannelDocumentCursorResponse =
                 post_channel_doc(hub_url, token, &channel_id, "cursor", body).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
-            } else if res.cleared {
-                println!("Cleared document cursor");
             } else {
-                println!(
-                    "Moved document cursor to chars {:?}..{:?}",
-                    res.doc_offset, res.doc_end
-                );
+                println!("Moved document cursor to char {}", res.doc_offset);
             }
             Ok(())
+        }
+        ChannelDocCommand::Comment { command } => {
+            cmd_channel_doc_comment(hub_url, token, command).await
         }
     }
 }
@@ -217,66 +391,106 @@ mod tests {
         );
         assert_eq!(
             document_read_route("ch-1", Some(40), Some(120)),
-            "/api/channels/ch-1/document?limit=40&beforeSequence=120"
+            "/api/channels/ch-1/document?limit=40&beforeCursor=120"
         );
     }
 
     #[tokio::test]
-    async fn channel_doc_read_patch_and_cursor_hit_blockless_endpoints() {
+    async fn channel_doc_read_patch_cursor_and_comments_match_hub_wire_contract() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let (hub_url, server) =
-            crate::http_fixture::spawn_barrier_server(3, "application/json", |headers, body| {
+            crate::http_fixture::spawn_barrier_server(5, "application/json", |headers, body| {
                 if headers.starts_with("GET /api/channels/ch-1/document?limit=25 ") {
                     return serde_json::to_vec(&json!({
-                        "channelId": "ch-1",
-                        "version": "1:5:abc123",
-                        "text": "Hello blockless world",
-                        "totalChars": 21,
-                        "hasEarlier": false,
-                        "windowStartSequence": 1,
-                        "windowEndSequence": 5
+                        "ok": true,
+                        "document": {
+                            "channelId": "ch-1",
+                            "text": "Hello blockless world",
+                            "totalChars": 21,
+                            "hasOlder": false
+                        }
                     }))
                     .unwrap();
                 }
                 if headers.starts_with("POST /api/channels/ch-1/document/patch ") {
                     let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["mode"], "patch");
                     assert_eq!(parsed["oldText"], "blockless");
                     assert_eq!(parsed["newText"], "continuous");
-                    assert_eq!(parsed["expectedVersion"], "1:5:abc123");
                     return serde_json::to_vec(&json!({
                         "ok": true,
-                        "channelId": "ch-1",
-                        "version": "1:5:def456",
-                        "charOffset": 6,
-                        "charEnd": 16,
-                        "touchedChunks": 1
+                        "mode": "patch",
+                        "appliedStart": 6,
+                        "appliedEnd": 16,
+                        "totalChars": 22,
+                        "mutatedChunks": 1
                     }))
                     .unwrap();
                 }
                 if headers.starts_with("POST /api/channels/ch-1/document/cursor ") {
                     let parsed: Value = serde_json::from_slice(body).unwrap();
                     assert_eq!(parsed["quote"], "continuous");
-                    assert_eq!(parsed["state"], "reading");
+                    assert_eq!(parsed["verb"], "reading");
                     return serde_json::to_vec(&json!({
                         "ok": true,
-                        "channelId": "ch-1",
-                        "cleared": false,
-                        "docOffset": 6,
-                        "docEnd": 16
+                        "docOffset": 6
+                    }))
+                    .unwrap();
+                }
+                if headers.starts_with("POST /api/channels/ch-1/document/comments ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["quote"], "continuous");
+                    assert_eq!(parsed["body"], "Tighten wording");
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "comment": {
+                            "id": "cmt-1",
+                            "docStart": 6,
+                            "docEnd": 16,
+                            "quote": "continuous",
+                            "body": "Tighten wording",
+                            "status": "open",
+                            "authorLabel": "Daniel",
+                            "authorKind": "user",
+                            "createdAt": "2026-12-05T22:20:00.000Z",
+                            "replies": []
+                        }
+                    }))
+                    .unwrap();
+                }
+                if headers.starts_with("POST /api/channels/ch-1/document/comments/cmt-1 ") {
+                    let parsed: Value = serde_json::from_slice(body).unwrap();
+                    assert_eq!(parsed["action"], "resolve");
+                    return serde_json::to_vec(&json!({
+                        "ok": true,
+                        "comment": {
+                            "id": "cmt-1",
+                            "docStart": 6,
+                            "docEnd": 16,
+                            "quote": "continuous",
+                            "body": "Tighten wording",
+                            "status": "resolved",
+                            "authorLabel": "Daniel",
+                            "authorKind": "user",
+                            "createdAt": "2026-12-05T22:20:00.000Z",
+                            "resolvedAt": "2026-12-05T22:21:00.000Z",
+                            "resolvedBy": "Daniel",
+                            "replies": []
+                        }
                     }))
                     .unwrap();
                 }
                 panic!("unexpected request: {headers}");
             });
 
-        let (read_res, patch_res, cursor_res) = tokio::join!(
+        let (read_res, patch_res, cursor_res, add_res, resolve_res) = tokio::join!(
             cmd_channel_doc(
                 &hub_url,
                 "tok",
                 ChannelDocCommand::Read {
                     channel_id: "ch-1".into(),
                     limit: Some(25),
-                    before_seq: None,
+                    before_cursor: None,
                     json: true,
                 },
             ),
@@ -289,7 +503,6 @@ mod tests {
                     new_text: "continuous".into(),
                     before_context: None,
                     after_context: None,
-                    expected_version: Some("1:5:abc123".into()),
                     json: true,
                 },
             ),
@@ -300,17 +513,42 @@ mod tests {
                     channel_id: "ch-1".into(),
                     quote: Some("continuous".into()),
                     offset: None,
-                    end: None,
-                    state: Some("reading".into()),
-                    label: None,
-                    clear: false,
+                    verb: Some("reading".into()),
+                    object: None,
                     json: true,
+                },
+            ),
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Comment {
+                    command: ChannelDocCommentCommand::Add {
+                        channel_id: "ch-1".into(),
+                        quote: Some("continuous".into()),
+                        start: None,
+                        end: None,
+                        body: "Tighten wording".into(),
+                        json: true,
+                    },
+                },
+            ),
+            cmd_channel_doc(
+                &hub_url,
+                "tok",
+                ChannelDocCommand::Comment {
+                    command: ChannelDocCommentCommand::Resolve {
+                        channel_id: "ch-1".into(),
+                        comment_id: "cmt-1".into(),
+                        json: true,
+                    },
                 },
             ),
         );
         read_res.expect("doc read");
         patch_res.expect("doc patch");
         cursor_res.expect("doc cursor");
+        add_res.expect("doc comment add");
+        resolve_res.expect("doc comment resolve");
         server.join().unwrap();
     }
 }
