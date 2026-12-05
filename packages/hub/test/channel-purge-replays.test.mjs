@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { integration, isolatedPostgres } from "../../db/test/postgres-database.fixture.mjs";
 import { createAuthorityDatabase, purgeChannelRows } from "@xmatrix/db";
 
@@ -23,6 +24,7 @@ async function explainPurgeStep(f, input, table) {
 
 // The existing deletion test has tiny replay tables. It cannot catch the full
 // scans that repeatedly roll back production erasure before its first commit.
+describe("channel purge replays", { concurrency: 3 }, () => {
 integration("Channel erasure finds every replay shape without scanning unrelated receipts", async () => {
   const f = await isolatedPostgres("purge_replays", { shard: true });
   const tables = [
@@ -155,4 +157,5 @@ integration("Channel erasure uses space-scoped Channel indexes on message facts 
     assert.equal((await f.run("SELECT count(*)::int AS n FROM data.messages"))[0].n, 5000);
     assert.equal((await f.run("SELECT count(*)::int AS n FROM data.message_reactions"))[0].n, 5000);
   } finally { await f.close(); }
+});
 });

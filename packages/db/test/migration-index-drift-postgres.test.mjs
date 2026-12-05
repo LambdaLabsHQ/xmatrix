@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { isolatedPostgres, integration } from "./postgres-database.fixture.mjs";
 import { applyMigration, loadMigrationManifest } from "../scripts/migrate.mjs";
 
@@ -28,6 +29,7 @@ const ACCEPTED_IMPLICIT_LOSSES = new Map([
   ["machine_run_snapshot_heads_legacy_observation_key", "0137_contract_retire_legacy_hostname"],
 ]);
 
+describe("migration index drift postgres", { concurrency: 2 }, () => {
 integration("an index leaves the schema only through a migration that names it", async () => {
   const isolated = await isolatedPostgres("index_drift", { migrate: false });
   const { client, role } = isolated;
@@ -90,4 +92,5 @@ integration("daemon reports and reconnects read a Machine's open work without sc
   } finally {
     await isolated.close();
   }
+});
 });

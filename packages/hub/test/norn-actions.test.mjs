@@ -212,8 +212,11 @@ test("the Norn host and the connectors load in any order", async () => {
   }
   // Confirm every listed entrypoint resolves cleanly in one cold runtime process.
   const entryUrls = entries.map((entry) => new URL(`../src/${entry}`, import.meta.url).href);
+  const loaderArgs = process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim()
+    ? ["--import", "./test/support/platform-preload.mjs"]
+    : ["--import", "tsx", "--import", "./test/support/platform-preload.mjs"];
   const child = spawn(process.execPath, [
-    "--import", "tsx", "--import", "./test/support/platform-preload.mjs", "--input-type=module",
+    ...loaderArgs, "--input-type=module",
     "-e", `for (const url of ${JSON.stringify(entryUrls)}) await import(url);`,
   ], { cwd, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";

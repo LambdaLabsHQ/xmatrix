@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import { DatabaseCommitUnknownError, PostgresMessageRepository, PostgresDingTalkInboundInboxRepository } from '@xmatrix/db';
 import { createDingTalkPrimaryInboundEffects } from '../src/connectors/dingtalk-inbound-effects.ts';
 import { postgresProductMessage } from '../src/postgres-message-authority.ts';
@@ -18,6 +18,7 @@ function afterAppendCommit(database, after) {
     } };
 }
 
+describe('connector dingtalk effects', { concurrency: 2 }, () => {
 integration('DingTalk closed primary adapter uses real Hub codec, readable append and stable commit-unknown recovery',async()=>{
   // The isolated fixture uses full migrated tables and test-only native grants.
   // Use the same source module graph as the Hub for opaque WeakMap capabilities.
@@ -72,4 +73,5 @@ integration('DingTalk commit-unknown recovery refuses retired source while prese
     assert.equal(history.messages.length,1,'an effect that committed before retirement cannot be undone by lost COMMIT acknowledgement');
     assert.equal(postgresProductMessage(history.messages[0]).body,current.candidate.text);
   },{PostgresDingTalkInboundInboxRepository});
+});
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { describe } from 'node:test';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createAuth } from '../src/better-auth.ts';
 import { InvalidAuthTokenError, verifyAuthToken, verifyMcpAccessToken } from '../src/auth.ts';
@@ -67,6 +68,7 @@ async function connect(f, { scope = 'openid offline_access xmatrix:read', resour
   return { clientId, ...(await tokens.json()) };
 }
 
+describe('mcp oauth postgres', { concurrency: 4 }, () => {
 integration('an outside app reaches the MCP endpoint, and only it, with the access the member allowed', async () => {
   const f = await fixture(); try {
     const { clientId, access_token: accessToken, refresh_token: refreshToken } = await connect(f);
@@ -203,4 +205,5 @@ integration('removing an app ends its grant: its refresh token no longer works',
     assert.notEqual(refreshed.status, 200);
     assert.equal((await f.run('SELECT count(*)::int n FROM control.auth_oauth_refresh_tokens'))[0].n, 0);
   } finally { await f.close(); }
+});
 });

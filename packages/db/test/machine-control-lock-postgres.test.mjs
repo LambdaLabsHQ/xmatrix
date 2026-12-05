@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { createAuthorityDatabase, databaseFailureEvidence, PostgresMachineControlRepository } from "../dist/index.js";
 import { integration, isolatedPostgres, postgresDiagnosticClients } from "./postgres-database.fixture.mjs";
 
 // HUB-BJ waits on the Machine advisory scope before any row query. Existing
 // Channel/head lock tests cannot retain the holder of this command boundary.
+describe("machine control lock postgres", { concurrency: 2 }, () => {
 integration("a blocked Machine report retains its scope holder and rejection across its one replay", async () => {
   const fixture = await isolatedPostgres("machine_scope_lock");
   const holder = fixture.client;
@@ -105,4 +107,5 @@ integration("daemon commands lock their row without its metadata; a connection s
   } finally {
     await fixture.close();
   }
+});
 });

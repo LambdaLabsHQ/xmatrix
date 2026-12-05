@@ -554,11 +554,13 @@ test("a cell admits only its owner's sockets, and the single cell admits none", 
 });
 
 /** A namespace that answers every cell, recording which were fetched. */
+const sharedOkResponse = Response.json({});
+const sharedAnyRequest = runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {});
 function answeringEnv(calls = []) {
-  return { calls, env: { RELAY_RUNTIME: recordingRuntimeNamespace(calls, async () => Response.json({})) } };
+  return { calls, env: { RELAY_RUNTIME: recordingRuntimeNamespace(calls, async () => sharedOkResponse) } };
 }
 const pause = () => new Promise((resolve) => setTimeout(resolve, 1));
-const anyRequest = () => runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {});
+const anyRequest = () => sharedAnyRequest;
 
 test("work of one cell publishes from that cell, interleaved with another's, nested, after a throw, or later", async () => {
   const { env, calls } = answeringEnv();
@@ -716,7 +718,7 @@ test("a daemon connect refused for another owner's cell advances no epoch and wa
   assert.deepEqual(woken, ["machine-1"]);
 });
 
-test("Instance records negotiate per Human socket and preserve their capability across hibernation", async () => {
+test("Instance records negotiate per Human socket and preserve their capability across hibernation", async (t) => {
   const records = { type: "instance_records", records: [] };
   const work = { instanceId: "channel-1:1", channelId: "channel-1", revision: { version: 1, sequence: 1 }, intent: "First work" };
   const activities = { type: "instance_activity", activities: [work] };
@@ -754,12 +756,13 @@ test("Instance records negotiate per Human socket and preserve their capability 
   assert.deepEqual(legacy.sent, [], "the focused-socket callback observes the same capability boundary");
   await human.handleFrame(modern, JSON.stringify({ type: "user_focus_channel", channelId: null }));
   modern.sent.length = 0;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   human.deliverToUser("reader", records);
   human.deliverToUser("reader", activities);
   const latest = { ...work, revision: { version: 1, sequence: 2 }, intent: "Latest work" };
   human.deliverToUser("reader", { type: "instance_activity", activities: [latest] });
   assert.deepEqual(modern.sent, [records], "durable facts are immediate while background work waits");
-  await new Promise(resolve => setTimeout(resolve, 1_050));
+  t.mock.timers.tick(1_050);
   assert.deepEqual(modern.sent, [records, { type: "instance_activity", activities: [latest] }]);
   assert.deepEqual(legacy.sent, []);
 });

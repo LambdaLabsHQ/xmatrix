@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import { createPgSpawnableScenario, homeSpaceId, isSpawnOf, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
 import {
@@ -17,6 +18,7 @@ const sharedLaunchContextWorker = createFileScopedHubWorker({}, () =>
     name: "Launch Context",
   }));
 
+describe("channel launch context", { concurrency: 2 }, () => {
 test("a launch reads the conversation as one Hub-rendered transcript, without the message it was started for", async () => {
   const worker = await sharedLaunchContextWorker.get();
   const channel = (await json(await worker.fetch("/api/channels", {
@@ -73,4 +75,5 @@ test("the Run a summon started reads its own conversation with its Run credentia
   } finally {
     daemon?.ws.close();
   }
+});
 });
