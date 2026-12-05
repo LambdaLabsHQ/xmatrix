@@ -431,7 +431,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "in-process-e2e",
         label: `http-inproc#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        estimatedMs: 2_000 + bin.weight,
+        // Account for in-process Hono+DO bundle boot + 4-vCPU contention so
+        // `http-inproc#1` (~25s) launches at t=0 rather than tailing behind PG.
+        estimatedMs: 12_000 + bin.weight,
       });
     });
   }
