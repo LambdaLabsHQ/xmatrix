@@ -795,7 +795,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const liveChannelRef = useRef(liveChannel);
   liveChannelRef.current = liveChannel;
   const declarationEditBuffered = useMemo(
-    () => props.mode === "edit" && shouldBufferCollaborationDeclarationEdit(baselineDraftText, draftText),
+    () => shouldBufferCollaborationDeclarationEdit(
+      props.mode === "edit" ? baselineDraftText : "",
+      draftText,
+    ),
     [props.mode, baselineDraftText, draftText],
   );
   const declarationEditIncomplete = useMemo(
@@ -1217,10 +1220,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         return false;
       }
-      const incompleteDeclaration = (propsRef.current.mode === "edit" || isBoundInsert)
-        && hasIncompleteAgentDeclaration(rawMd);
+      const incompleteDeclaration = hasIncompleteAgentDeclaration(rawMd);
       if (incompleteDeclaration && reason === "shortcut") {
-        setCommitError("Finish the agent declaration parameters before applying, or press Esc to cancel.");
+        setCommitError("Finish the agent declaration or Norn block before applying, or press Esc to cancel.");
         return false;
       }
       // In a zero-Agent Channel, persist fast at 450ms without triggering auto-summon mid-typing;
@@ -1505,19 +1507,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     resumeAutoCommitRef.current = scheduleAutoCommit;
 
     const cancelAndRevertIfBuffered = () => {
+      const effectiveBaseline = propsRef.current.mode === "edit" ? baselineMarkdown : "";
       if (
-        propsRef.current.mode === "edit"
-        && hasUserDocChange
+        hasUserDocChange
         && !view.isDestroyed
-        && shouldBufferCollaborationDeclarationEdit(baselineMarkdown, currentMarkdown())
+        && shouldBufferCollaborationDeclarationEdit(effectiveBaseline, currentMarkdown())
       ) {
-        const baselineDoc = buildInitialDoc(baselineMarkdown);
+        const baselineDoc = buildInitialDoc(effectiveBaseline);
         const tr = view.state.tr.replaceWith(0, view.state.doc.content.size, baselineDoc.content);
         tr.setMeta("liveBlockExternal", true);
         tr.setMeta("liveBlockSync", true);
         view.dispatch(tr);
         hasUserDocChange = false;
-        setDraftText(baselineMarkdown);
+        setDraftText(effectiveBaseline);
       }
       setCommitError(null);
       dismissAndClose();
@@ -2934,8 +2936,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         >
           <span>
             {declarationEditIncomplete
-              ? "Editing agent declaration — finish parameters before applying"
-              : "Buffered declaration edit — click outside or press ⌘↵ to apply"}
+              ? "Editing declaration / Norn block — finish before applying"
+              : "Buffered in document — click outside or press ⌘↵ to apply"}
           </span>
           <div className="flex items-center gap-2.5">
             <button

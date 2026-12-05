@@ -121,6 +121,76 @@ function formatStartProblems(
   return `${header}\n\n${details}`;
 }
 
+async function loadMessageNornLibraries(
+  env: Env,
+  spaceId: string,
+  actorUserId: string,
+  blocks: readonly NornMessageBlock[],
+): Promise<{
+  spaceLibs?: Record<string, string>;
+  checkOpts?: { libraries?: Record<string, string>; libraryProblems?: Record<string, string> };
+}> {
+  if (!blocks.some(block => !block.problem && referencedLibraryNames(block.source).size > 0)) return {};
+  const catalog = await loadSpaceLibraryCatalog(env, {
+    spaceId,
+    principal: { kind: "user", id: actorUserId },
+  });
+  const spaceLibs = Object.keys(catalog.libraries).length ? catalog.libraries : undefined;
+  const libraryProblems = Object.keys(catalog.problems).length ? catalog.problems : undefined;
+  return {
+    ...(spaceLibs ? { spaceLibs } : {}),
+    ...(spaceLibs || libraryProblems ? { checkOpts: { ...(spaceLibs ? { libraries: spaceLibs } : {}), ...(libraryProblems ? { libraryProblems } : {}) } } : {}),
+  };
+}
+
+async function startBlockNornProgram(
+  repo: Awaited<ReturnType<typeof repository>>,
+  input: ProductMessagePostCommitInput,
+  block: NornMessageBlock,
+  requestId: string,
+  step: ReturnType<typeof nornStep>,
+): Promise<boolean> {
+  const authorKind: "user" | "agent" = input.senderKind === "agent" ? "agent" : "user";
+  const started = await repo.start({
+    requestId,
+    channelId: input.channelId,
+    programId: nornMessageProgramId(input.messageId, block.index),
+    sourceMessageId: input.messageId,
+    authorKind,
+    authorityUserId: input.actorUserId,
+    authorId: authorKind === "agent" ? input.senderInstanceId ?? input.senderId : input.senderId,
+    source: block.source,
+    ledger: nornStartLedger,
+  }, step);
+  return Boolean(started);
+}
+
+async function wakeChannelNornCoordinator(env: Env, channelId: string, messageId: string, context: string): Promise<void> {
+  await wakeAgentLaunchCoordinator(env, channelId, ["norn"]).catch((error: unknown) => {
+    console.warn(`${context} could not wake its Channel`, {
+      channelId,
+      messageId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
+function prepareMessageNornBlock(
+  block: NornMessageBlock,
+  spaceLibs: Record<string, string> | undefined,
+  checkOpts: { libraries?: Record<string, string>; libraryProblems?: Record<string, string> } | undefined,
+  replacePinnedLibraries: boolean,
+): { problem: { block: NornMessageBlock; text: string; isCheckError: boolean } } | { step: ReturnType<typeof nornStep> } {
+  if (block.problem) return { problem: { block, text: block.problem, isCheckError: false } };
+  const checked = checkNornProgram(block.source, checkOpts);
+  if ("refusal" in checked) return { problem: { block, text: checked.refusal, isCheckError: true } };
+  const pinnedLibs = spaceLibs ? selectReferencedLibraries(block.source, spaceLibs) : undefined;
+  const opts = pinnedLibs && Object.keys(pinnedLibs).length
+    ? { libraries: pinnedLibs, ...(replacePinnedLibraries ? { replacePinnedLibraries: true } : {}) }
+    : (replacePinnedLibraries ? { replacePinnedLibraries: true } : undefined);
+  return { step: nornStep(undefined, undefined, opts) };
+}
+
 /**
  * A committed message that carries one or more `norn run` blocks starts each
  * valid program, with its author's authority. `(messageId, blockIndex)` is each
@@ -140,52 +210,83 @@ export async function startNornProgram(input: ProductMessagePostCommitInput): Pr
   const env = input.env as Env;
   const baseRequestId = await boundedMessageCommandId("norn-start", input.messageId);
   const repo = await repository(env, input.channelId, baseRequestId);
-  let spaceLibs: Record<string, string> | undefined;
-  let libraryProblems: Record<string, string> | undefined;
-  if (found.some(block => !block.problem && referencedLibraryNames(block.source).size > 0)) {
-    const catalog = await loadSpaceLibraryCatalog(env, {
-      spaceId: repo.spaceId,
-      principal: { kind: "user", id: input.actorUserId },
-    });
-    if (Object.keys(catalog.libraries).length) spaceLibs = catalog.libraries;
-    if (Object.keys(catalog.problems).length) libraryProblems = catalog.problems;
-  }
-  const checkOpts = spaceLibs || libraryProblems ? { libraries: spaceLibs, libraryProblems } : undefined;
+  const { spaceLibs, checkOpts } = await loadMessageNornLibraries(env, repo.spaceId, input.actorUserId, found);
   let startedCount = 0;
   const problems: { block: NornMessageBlock; text: string; isCheckError: boolean }[] = [];
   for (const block of found) {
-    if (block.problem) {
-      problems.push({ block, text: block.problem, isCheckError: false });
+    const prepared = prepareMessageNornBlock(block, spaceLibs, checkOpts, false);
+    if ("problem" in prepared) {
+      problems.push(prepared.problem);
       continue;
     }
-    const checked = checkNornProgram(block.source, checkOpts);
-    if ("refusal" in checked) {
-      problems.push({ block, text: checked.refusal, isCheckError: true });
-      continue;
-    }
-    const pinnedLibs = spaceLibs ? selectReferencedLibraries(block.source, spaceLibs) : undefined;
     const programId = nornMessageProgramId(input.messageId, block.index);
     const requestId = block.index === 0 ? baseRequestId : await boundedMessageCommandId("norn-start", programId);
-    const started = await repo.start({
-      requestId,
-      channelId: input.channelId,
-      programId,
-      sourceMessageId: input.messageId,
-      authorKind: input.senderKind,
-      authorityUserId: input.actorUserId,
-      authorId: input.senderKind === "agent" ? input.senderInstanceId ?? input.senderId : input.senderId,
-      source: block.source,
-      ledger: nornStartLedger,
-    }, nornStep(undefined, undefined, pinnedLibs && Object.keys(pinnedLibs).length ? { libraries: pinnedLibs } : undefined));
-    if (started) startedCount++;
+    if (await startBlockNornProgram(repo, input, block, requestId, prepared.step)) startedCount++;
   }
   // Their first requests wait in the ledger; the Channel's coordinator delivers them. A wake that fails loses
   // nothing: they stay due, and the coordinator's next pass for this conversation delivers them.
-  if (startedCount > 0) await wakeAgentLaunchCoordinator(env, input.channelId, ["norn"]).catch((error: unknown) => {
-    console.warn("Norn program start could not wake its Channel", { channelId: input.channelId, messageId: input.messageId,
-      error: error instanceof Error ? error.message : String(error) });
-  });
+  if (startedCount > 0) await wakeChannelNornCoordinator(env, input.channelId, input.messageId, "Norn program start");
   return problems.length ? { refusal: formatStartProblems(found.length, startedCount, problems) } : {};
+}
+
+/**
+ * Reconciles `norn run` blocks in a Channel message edited in place (`Doc -> Runtime`):
+ * removed blocks stop their running program, edited blocks revise the live program
+ * against its ledger, and newly added blocks start fresh.
+ */
+export async function syncChannelMessageNornPrograms(
+  input: ProductMessagePostCommitInput & { readonly previousBody: string },
+): Promise<{ refusal?: string } | undefined> {
+  if (input.senderKind === "system") return undefined;
+  const prevFound = nornProgramsIn(input.previousBody);
+  const nextFound = nornProgramsIn(input.body);
+  if (nextFound && "refusal" in nextFound) return nextFound;
+  const prevBlocks = Array.isArray(prevFound) ? prevFound : [];
+  const nextBlocks = Array.isArray(nextFound) ? nextFound : [];
+  if (prevBlocks.length === 0 && nextBlocks.length === 0) return undefined;
+  if (prevBlocks.length === 0) return startNornProgram(input);
+
+  const env = input.env as Env;
+  const baseRequestId = await boundedMessageCommandId("norn-sync", `${input.messageId}:${input.committedAt || ""}`);
+  const repo = await repository(env, input.channelId, baseRequestId);
+  const { spaceLibs, checkOpts } = await loadMessageNornLibraries(env, repo.spaceId, input.actorUserId, nextBlocks);
+  const prevByIndex = new Map(prevBlocks.map(block => [block.index, block] as const));
+  const nextIndices = new Set(nextBlocks.map(block => block.index));
+  let mutatedCount = 0;
+
+  for (const prev of prevBlocks) {
+    if (nextIndices.has(prev.index)) continue;
+    const programId = nornMessageProgramId(input.messageId, prev.index);
+    const requestId = await boundedMessageCommandId("norn-remove", `${programId}:${input.committedAt || ""}`);
+    await repo.remove({ requestId, channelId: input.channelId, programId });
+    mutatedCount++;
+  }
+
+  const problems: { block: NornMessageBlock; text: string; isCheckError: boolean }[] = [];
+  for (const block of nextBlocks) {
+    const prior = prevByIndex.get(block.index);
+    if (prior && !prior.problem && !block.problem && prior.source === block.source) continue;
+    const prepared = prepareMessageNornBlock(block, spaceLibs, checkOpts, true);
+    if ("problem" in prepared) {
+      problems.push(prepared.problem);
+      continue;
+    }
+    const programId = nornMessageProgramId(input.messageId, block.index);
+    const reviseRequestId = await boundedMessageCommandId("norn-revise", `${programId}:${input.committedAt || ""}`);
+    const revised = await repo.revise(
+      { requestId: reviseRequestId, channelId: input.channelId, programId, source: block.source, authorityUserId: input.actorUserId },
+      prepared.step,
+    );
+    if (revised !== undefined) {
+      mutatedCount++;
+      continue;
+    }
+    const startRequestId = await boundedMessageCommandId("norn-start", programId);
+    if (await startBlockNornProgram(repo, input, block, startRequestId, prepared.step)) mutatedCount++;
+  }
+
+  if (mutatedCount > 0) await wakeChannelNornCoordinator(env, input.channelId, input.messageId, "Norn program edit sync");
+  return problems.length ? { refusal: formatStartProblems(nextBlocks.length, mutatedCount, problems) } : {};
 }
 
 /** Ensures any newly opened branch conversations exist and wakes all affected coordinators. */

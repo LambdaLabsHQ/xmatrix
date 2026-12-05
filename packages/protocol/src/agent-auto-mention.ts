@@ -177,9 +177,6 @@ const CONDITION = new RegExp(
   `^${CONDITION_BREAK}+(${CONDITION_FIELDS}):(${QUOTED_DOUBLE}|${QUOTED_SINGLE}|[^\\s"'()]+)(?=[\\s()]|$)`, "u");
 const BROKEN_CONDITION = new RegExp(`^${CONDITION_BREAK}+(?:${CONDITION_FIELDS}|param\\.[^\\s:]*):`, "u");
 const RETIRED_MODE = new RegExp(`^${CONDITION_BREAK}+(?:mode|oneshot):`, "u");
-const PAREN_FIRST_FIELD = new RegExp(
-  `^\\(\\s*(?:~?(?:${CONDITION_FIELDS}|param\\.[^\\s:=,)]*)\\s*[:=]|(?:mode|oneshot)\\s*:)`, "u");
-const PAREN_KNOWN_FIELD = new RegExp(`^(?:${CONDITION_FIELDS})$`, "u");
 
 function assignConditionField(
   rawKey: string,
@@ -190,12 +187,6 @@ function assignConditionField(
   tags: AutoLaunchTags,
   conditions: AutoLaunchCondition[],
 ): string | undefined {
-  if (rawKey === "mode" || rawKey === "oneshot") {
-    return "This lifecycle option was removed. A launched Agent stays available for follow-up messages.";
-  }
-  if (!PAREN_KNOWN_FIELD.test(rawKey)) {
-    return rawKey.startsWith("param.") ? "Invalid harness parameter." : "Invalid launch parameter value.";
-  }
   const parameter = rawKey.startsWith("param.") ? rawKey.slice(6) : rawKey === "fast" ? "fast" : undefined;
   const field = parameter ? "parameters" : rawKey as AutoLaunchField;
   let selectedParameters: Record<string, string>;
@@ -213,100 +204,7 @@ function assignConditionField(
 }
 
 /**
- * Parses compact unified parenthesized attributes right after a mention:
- * `@claude(repo:owner/repo, model:opus, effort:high, goal:"fix bug")`
- * (also accepts legacy Norn `~repo="owner/repo"` inside parentheses).
- * Returns `undefined` when `(` does not begin a recognized attribute list
- * so natural parentheticals like `@claude(看这里)` remain ordinary prose.
- */
-function parseParenthesizedConditions(
-  body: string,
-  from: number,
-  tags: AutoLaunchTags,
-  conditions: AutoLaunchCondition[],
-): { end: number; error?: string } | undefined {
-  if (body[from] !== "(" || !PAREN_FIRST_FIELD.test(body.slice(from))) return undefined;
-  const len = body.length;
-  let index = from + 1;
-  while (index < len) {
-    while (index < len && /[\s,]/u.test(body[index]!)) index += 1;
-    if (index >= len) {
-      return { end: len, error: "Unclosed parenthesized launch attributes." };
-    }
-    if (body[index] === ")") {
-      return { end: index + 1 };
-    }
-    const entryStart = index;
-    const isTilde = body[index] === "~";
-    if (isTilde) index += 1;
-    const keyStart = index;
-    while (index < len && /[A-Za-z0-9_.-]/u.test(body[index]!)) index += 1;
-    const rawKey = body.slice(keyStart, index);
-    if (!rawKey) {
-      return { end: index, error: "Invalid launch parameter value." };
-    }
-    const sep = body[index];
-    if (sep !== ":" && !(isTilde && sep === "=")) {
-      return { end: index, error: "Invalid launch parameter value." };
-    }
-    index += 1;
-    while (index < len && /[\t\p{Zs}]/u.test(body[index]!)) index += 1;
-    const valueStart = index;
-    if (index >= len || body[index] === ")" || body[index] === ",") {
-      return { end: index, error: "Invalid launch parameter value." };
-    }
-    let rawValue = "";
-    const quote = body[index];
-    if (quote === '"' || quote === "'") {
-      index += 1;
-      let closed = false;
-      while (index < len) {
-        const ch = body[index]!;
-        if (ch === "\\" && index + 1 < len && (body[index + 1] === quote || body[index + 1] === "\\")) {
-          index += 2;
-          continue;
-        }
-        if (quote === '"' && ch === '"' && body[index + 1] === '"') {
-          index += 2;
-          continue;
-        }
-        if (ch === quote) {
-          index += 1;
-          closed = true;
-          break;
-        }
-        index += 1;
-      }
-      if (!closed) {
-        return { end: index, error: "Invalid launch parameter value." };
-      }
-      rawValue = body.slice(valueStart, index);
-    } else {
-      while (index < len && !/[\s,)"']/u.test(body[index]!)) index += 1;
-      rawValue = body.slice(valueStart, index);
-    }
-    const entryEnd = index;
-    if (!rawValue) {
-      return { end: entryEnd, error: "Invalid launch parameter value." };
-    }
-    const assignError = assignConditionField(rawKey, rawValue, entryStart, entryEnd, valueStart, tags, conditions);
-    if (assignError) return { end: entryEnd, error: assignError };
-    while (index < len && /\s/u.test(body[index]!)) index += 1;
-    if (index < len && body[index] === ",") {
-      index += 1;
-    } else if (index < len && body[index] !== ")") {
-      // Allow whitespace-separated attributes inside parens too, e.g. `@claude(model:opus effort:high)`.
-      if (!/(?:~?[A-Za-z])/u.test(body[index]!)) {
-        return { end: index, error: "Invalid launch parameter value." };
-      }
-    }
-  }
-  return { end: len, error: "Unclosed parenthesized launch attributes." };
-}
-
-/**
- * Read the `key:value` words (or unified parenthesized `(key:value, ...)`)
- * that follow a mention.
+ * Read the `key:value` words that follow a mention (`@claude repo:o/r model:opus`).
  *
  * Conditions stop at the first word that is not a condition, so an unknown key
  * is ordinary prose rather than an error. A repeated or conflicting field is
@@ -316,11 +214,6 @@ export function parseLaunchConditions(body: string, from: number): Omit<AutoLaun
   const tags: AutoLaunchTags = {};
   const conditions: AutoLaunchCondition[] = [];
   let end = from;
-  const paren = parseParenthesizedConditions(body, end, tags, conditions);
-  if (paren) {
-    end = paren.end;
-    if (paren.error) return { end, tags, conditions, error: paren.error };
-  }
   for (let match = CONDITION.exec(body.slice(end)); match; match = CONDITION.exec(body.slice(end))) {
     const start = end + match[0].length - match[1]!.length - match[2]!.length - 1;
     const itemEnd = end + match[0].length;
@@ -385,7 +278,6 @@ export function parseConditionSummon(body: string, at: number): Omit<AutoLaunchM
     conditions,
   );
   if (firstErr) return { end: firstEnd, tags, conditions, error: firstErr };
-  // Support `@machine:Laptop(model:opus, effort:high)` as well as `@machine:Laptop model:opus`.
   const rest = parseLaunchConditions(body, firstEnd);
   const mergedTags: AutoLaunchTags = { ...tags };
   const mergedConditions = [...conditions];
