@@ -26,11 +26,11 @@ export function postgresDiagnosticClients() {
 }
 
 /** Independent bounded commands plus a direct connection for connector fixture setup. */
-export async function connectorDatabase(applicationName) {
-  assert.ok(connectionString, "XMATRIX_TEST_POSTGRES_URL is required for connector tests");
-  const client = new Client({ connectionString });
+export async function connectorDatabase(applicationName, targetUrl = connectionString) {
+  assert.ok(targetUrl, "XMATRIX_TEST_POSTGRES_URL is required for connector tests");
+  const client = new Client({ connectionString: targetUrl });
   await client.connect();
-  const database = createAuthorityDatabase({ connectionString, shardId: "shard-0", applicationName,
+  const database = createAuthorityDatabase({ connectionString: targetUrl, shardId: "shard-0", applicationName,
     statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 });
   return { client, database, sql: (text, values) => client.query(text, values) };
 }
