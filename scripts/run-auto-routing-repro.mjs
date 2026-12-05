@@ -135,7 +135,8 @@ try {
   })();
 
   const setupPostgresPromise = (async () => {
-    const seededDir = process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR || "";
+    const rawSeededDir = process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR || "";
+    const seededDir = rawSeededDir.startsWith("~/") ? join(os.homedir(), rawSeededDir.slice(2)) : rawSeededDir;
     const saveSeed = Boolean(seededDir) && process.env.XMATRIX_TEST_POSTGRES_SAVE_SEED === "1";
     const hasSeededCluster = Boolean(seededDir) && existsSync(join(seededDir, "PG_VERSION"));
     const pgStartArgs = ["-D", data, "-l", join(directory, "postgres.log"),

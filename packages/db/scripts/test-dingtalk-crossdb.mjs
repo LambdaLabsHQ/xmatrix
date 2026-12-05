@@ -1,5 +1,5 @@
 import {chmodSync,existsSync,mkdirSync,mkdtempSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFile,execFileSync} from 'node:child_process';
@@ -15,7 +15,8 @@ async function runAsync(cmd,args,env={}) {
   if (stderr) process.stderr.write(stderr);
 }
 const urls={};
-const seededDir=process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR||'';
+const rawSeededDir=process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR||'';
+const seededDir=rawSeededDir.startsWith('~/')?join(homedir(),rawSeededDir.slice(2)):rawSeededDir;
 const hasSeededCluster=Boolean(seededDir)&&existsSync(join(seededDir,'PG_VERSION'));
 try {
   // Boot and migrate both isolated physical PostgreSQL clusters in parallel,
