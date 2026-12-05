@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Web inline co-edit trace for unreduced cross-author human edits
+
+Web renders newly inserted spans from cross-author human edits on existing blocks (e.g., a human inserting an inline question into an Agent's block) with a subtle author-colored ink tint and underline (`kind: "coedit"` via `collaborative-selection.ts`), preserving the pre-streak baseline across consecutive saves and page reloads until an Agent or the original author reduces the block back to settled prose. Self-edits and Agent crystallization edits keep zero highlighting. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: norn-end wakes the author without registration launch (HUB-FJ)
 
 Agent-authored `norn-end:` reports used to append with `launch: true`. An Answered payload that embeds a harness launcher token (for example `@agent`, which is cursor's launcher name) then triggered registration dispatch; the end message is not a Norn delivery source, so `readMessageInvocationSelections` threw `invocation_source_unavailable` into Sentry. End reports now wake the author Instance via `onlyInstanceId` (or stay quiet for Human/page ends) and never registration-launch. Hub only. Recovery is a CI-validated beta reverting this change.
