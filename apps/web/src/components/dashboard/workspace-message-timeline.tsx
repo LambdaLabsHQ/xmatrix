@@ -1121,9 +1121,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       rows,
       openRedexes,
       activeCursorBlockIds,
-      hasOlderMessages,
     }),
-    [rows, openRedexes, activeCursorBlockIds, hasOlderMessages],
+    [rows, openRedexes, activeCursorBlockIds],
   );
   const redexJumpCursorRef = useRef(0);
   const jumpToNextOpenRedex = useCallback(() => {
@@ -1137,10 +1136,19 @@ export const MessageTimeline = memo(function MessageTimeline({
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
 
   const timelineListKey = channel?.id || "channel";
+  const openingDecisionRef = useRef<{ listKey: string; anchor: typeof openingAnchor } | null>(null);
+  if (rows.length === 0 && openingDecisionRef.current?.listKey === timelineListKey) {
+    openingDecisionRef.current = null;
+  } else if (rows.length > 0 && openingDecisionRef.current?.listKey !== timelineListKey) {
+    openingDecisionRef.current = { listKey: timelineListKey, anchor: openingAnchor };
+  }
+  const initialOpeningAnchor = openingDecisionRef.current?.listKey === timelineListKey
+    ? openingDecisionRef.current.anchor
+    : openingAnchor;
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
-  const opening = rows.length > 0 && openingAnchor.useTailOpening && listStep !== "open";
+  const opening = rows.length > 0 && initialOpeningAnchor.useTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);
   const tailMounted = opening || tailHandedOver;
@@ -1244,7 +1252,17 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [rows.length, stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
+    if (rows.length === 0 || initialOpeningAnchor.useTailOpening || listStep === "open") return;
+    setListProgress({ listKey: timelineListKey, step: "open" });
+    if (jumpAwaitsOpeningRef.current) {
+      jumpAwaitsOpeningRef.current = false;
+      stableOnJumpCanLand();
+    }
+  }, [initialOpeningAnchor.useTailOpening, listStep, rows.length, stableOnJumpCanLand, timelineListKey]);
+
+  useLayoutEffect(() => {
     if (hasTimelineContent) return;
+    openingDecisionRef.current = null;
     openingHostsRef.current.hosts.clear();
     if (listProgress !== null) setListProgress(null);
   }, [hasTimelineContent, listProgress]);
@@ -3015,7 +3033,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
-                    initialTopMostItemIndex={{ index: openingAnchor.index, align: openingAnchor.align }}
+                    initialTopMostItemIndex={{ index: initialOpeningAnchor.index, align: initialOpeningAnchor.align }}
                     heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}

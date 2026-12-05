@@ -127,19 +127,16 @@ export interface DocumentOpeningAnchor {
 /**
  * Pure declarative document opening anchor: replaces blind chat-room bottom-snapping
  * with attention-driven placement:
- *   1. Open Redex (first pending card / Reduction Request / live PR / alert) -> focus it directly.
+ *   1. Open Redex (first pending card / Reduction Request / live PR / alert) above the tail -> focus it directly.
  *   2. Active working Agent cursor on an earlier block -> focus that active block.
- *   3. Fully loaded settled document (0 open Redexes, 0 active cursors, no unloaded older history)
- *      -> open at the document top like a Page.
- *   4. Otherwise (unloaded older history or active tail item) -> open at the tail.
+ *   3. Otherwise (settled document or active tail item) -> open at the latest document frontier (`LAST`).
  */
 export function resolveDocumentOpeningAnchor(params: {
   readonly rows: readonly TimelineItem[];
   readonly openRedexes: readonly OpenRedexEntry[];
   readonly activeCursorBlockIds?: ReadonlySet<string>;
-  readonly hasOlderMessages?: boolean;
 }): DocumentOpeningAnchor {
-  const { rows, openRedexes, activeCursorBlockIds, hasOlderMessages = false } = params;
+  const { rows, openRedexes, activeCursorBlockIds } = params;
   if (rows.length === 0) {
     return { index: "LAST", align: "end", useTailOpening: true };
   }
@@ -168,10 +165,6 @@ export function resolveDocumentOpeningAnchor(params: {
     }
   }
 
-  // 3. Settled document with full history loaded opens cleanly at the top.
-  if (!hasOlderMessages) {
-    return { index: 0, align: "start", useTailOpening: false };
-  }
-
+  // 3. Settled document with no non-tail redex or active cursor opens at the latest frontier.
   return { index: "LAST", align: "end", useTailOpening: true };
 }

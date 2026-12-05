@@ -98,7 +98,7 @@ test("collectOpenRedexes unifies all open card families, live PRs, and alerts wh
   );
 });
 
-test("resolveDocumentOpeningAnchor lands on open Redex, active cursor, or settled document top instead of blindly snapping to bottom", () => {
+test("resolveDocumentOpeningAnchor lands on non-tail open Redex or active cursor, else opens at the document frontier", () => {
   const rows = [row("b-0"), row("b-1"), row("b-2"), row("b-3")];
 
   // 1. Open Redex mid-document -> anchors directly on that Redex.
@@ -106,7 +106,6 @@ test("resolveDocumentOpeningAnchor lands on open Redex, active cursor, or settle
     resolveDocumentOpeningAnchor({
       rows,
       openRedexes: [{ blockId: "b-1", rowIndex: 1, kind: "norn_request", label: "待定" }],
-      hasOlderMessages: true,
     }),
     { index: 1, align: "center", useTailOpening: false },
   );
@@ -117,27 +116,24 @@ test("resolveDocumentOpeningAnchor lands on open Redex, active cursor, or settle
       rows,
       openRedexes: [],
       activeCursorBlockIds: new Set(["b-2"]),
-      hasOlderMessages: true,
     }),
     { index: 2, align: "center", useTailOpening: false },
   );
 
-  // 3. Settled document with full history loaded -> opens cleanly at top (index 0).
+  // 3. Open Redex or active cursor on tail block -> instant tail opening.
   assert.deepEqual(
     resolveDocumentOpeningAnchor({
       rows,
-      openRedexes: [],
-      hasOlderMessages: false,
+      openRedexes: [{ blockId: "b-3", rowIndex: 3, kind: "github_live", label: "PR #1" }],
     }),
-    { index: 0, align: "start", useTailOpening: false },
+    { index: "LAST", align: "end", useTailOpening: true },
   );
 
-  // 4. Unloaded older history with no open Redex -> lands at tail.
+  // 4. Settled document with no non-tail redex or active cursor -> opens at the latest frontier.
   assert.deepEqual(
     resolveDocumentOpeningAnchor({
       rows,
       openRedexes: [],
-      hasOlderMessages: true,
     }),
     { index: "LAST", align: "end", useTailOpening: true },
   );
