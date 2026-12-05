@@ -4,6 +4,15 @@
 
 Cloudflare's stackless `internal error; reference = …` on HTTP Durable Object stubs (channel-block yjs ticket mint and other routes) previously fell through to `500 internal_error` because only socket-upgrade fetches were treated as transient (HUB-FC). Those platform blips now answer retryable `503 service_restarting` like other Durable Object outages. Separately, a retryable Launch-coordinator handover failure while recording Run rest state warned via `console.error` (and passed the Error object), so CaptureConsole reopened HUB-8V; it now warns with bounded `code` / `errorClass` only. Hub only. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: MoonBit-verified wide-table horizontal scroll and cursor parity across read and edit modes
+
+Fixes wide Markdown tables losing horizontal scroll and snapping columns to equal widths as soon as the cursor enters a row (`LiveBlockEditor` / `PageEditor`), and unifies all five table surfaces (Channel view, Channel edit, Page live editor, Page static render/history/diff, and Public Page) behind a Z3-proved MoonBit core:
+
+- **Formally verified MoonBit core (`packages/core-mbt/mbt/table_scroll_and_cursor.mbt`)**: proves horizontal scrollport bounds/clamping, idempotent caret horizontal reveal (never fighting user trackpad/wheel/touch scrolling), editable vs read-only wrapper `tabIndex` isolation, Unicode/CJK short-cell classification, and `LocalHumanEditorCursor` horizontal scrollport clipping & pill clamping (216 Z3 goals proved).
+- **Read/edit CSS & DOM parity (`apps/web`)**: removes the unlayered `prosemirror-tables/style/tables.css` import whose `.ProseMirror table { table-layout: fixed; width: 100%; overflow: hidden; }` collapsed edit-mode tables to `scrollWidth === clientWidth`; shares one `table-auto overflow-visible min-w-max` `.message-table-scroll` contract across Channel, Page editor, Page static/diff renders, and Public Pages; preserves horizontal `scrollLeft` across view ↔ edit transitions with zero jump; and captures nested horizontal scroll events in `LocalHumanEditorCursor` so the caret and avatar pill track and clip cleanly inside scrolled tables.
+
+Core-MBT and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: unified declarative auto-summon and removal of legacy inline launchers
 
 Retires all four legacy inline launch bars (`FirstMessageLaunchChoice`, `MessageAskLine`, `PendingLaunchDecisionLine`, and `ComposerLaunchBar`) and client-side prose rewriting in document-ized Channels, replacing them with one unified declarative auto-summon flow:

@@ -2,7 +2,13 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { markdownToPageDoc, pageDocToMarkdown } = require("@xmatrix/protocol/page-document");
-const { liveBlockCodeBlockView, toggleMarkdownTaskCheckbox } = require("./live-block-node-views.ts");
+const {
+  captureTableScrollOffsets,
+  liveBlockCodeBlockView,
+  liveBlockTableView,
+  restoreTableScrollOffsets,
+  toggleMarkdownTaskCheckbox,
+} = require("./live-block-node-views.ts");
 
 test("markdownToPageDoc splits CJK punctuation off bare autolinks identically to read view", () => {
   const source = "看 https://example.com/docs，然后继续处理。";
@@ -46,18 +52,28 @@ test("toggleMarkdownTaskCheckbox toggles only real GFM task items and ignores fe
   assert.equal(toggleMarkdownTaskCheckbox(markdown, 3), null);
 });
 
-test("liveBlockCodeBlockView formats code language labels consistently with MarkdownPre", () => {
+function withMockDocument(run) {
   const prevDocument = globalThis.document;
-  const makeEl = (tag) => ({
-    tagName: tag.toUpperCase(),
-    dataset: {},
-    children: [],
-    append(child) {
-      this.children.push(child);
-    },
-  });
-  globalThis.document = { createElement: makeEl };
+  globalThis.document = {
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      className: "",
+      dataset: {},
+      children: [],
+      append(child) {
+        this.children.push(child);
+      },
+    }),
+  };
   try {
+    return run();
+  } finally {
+    globalThis.document = prevDocument;
+  }
+}
+
+test("liveBlockCodeBlockView formats code language labels consistently with MarkdownPre", () => {
+  withMockDocument(() => {
     const createView = liveBlockCodeBlockView();
     const type = { name: "code_block" };
     const view = createView({ type, attrs: { language: "ts" } });
@@ -73,7 +89,34 @@ test("liveBlockCodeBlockView formats code language labels consistently with Mark
     assert.equal(view.dom.dataset.languageLabel, undefined);
 
     assert.equal(view.update({ type: { name: "paragraph" }, attrs: {} }), false);
-  } finally {
-    globalThis.document = prevDocument;
-  }
+  });
+});
+
+test("liveBlockTableView omits tabIndex inside contenteditable and preserves clamped horizontal scroll offsets", () => {
+  withMockDocument(() => {
+    const view = liveBlockTableView()({ type: { name: "table" } });
+    assert.equal(view.dom.tabIndex, undefined);
+    assert.ok(view.dom.className.includes("message-table-scroll"));
+    assert.ok(view.dom.className.includes("overflow-x-auto"));
+    const table = view.dom.children[0];
+    assert.ok(table.className.includes("table-auto"));
+    assert.ok(table.className.includes("overflow-visible"));
+    assert.ok(table.className.includes("min-w-max"));
+    assert.equal(view.ignoreMutation({ type: "attributes", target: view.dom }), true);
+    assert.equal(view.ignoreMutation({ type: "attributes", target: table }), true);
+  });
+
+  const scrollers = [
+    { scrollLeft: 185, scrollWidth: 940, clientWidth: 760 },
+    { scrollLeft: 0, scrollWidth: 600, clientWidth: 760 },
+  ];
+  assert.deepEqual(captureTableScrollOffsets({ querySelectorAll: () => scrollers }), [185, 0]);
+
+  const targetScrollers = [
+    { scrollLeft: 0, scrollWidth: 940, clientWidth: 760 },
+    { scrollLeft: 0, scrollWidth: 600, clientWidth: 760 },
+  ];
+  restoreTableScrollOffsets({ querySelectorAll: () => targetScrollers }, [999, 50]);
+  assert.equal(targetScrollers[0].scrollLeft, 180);
+  assert.equal(targetScrollers[1].scrollLeft, 0);
 });

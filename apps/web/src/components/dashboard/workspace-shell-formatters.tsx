@@ -65,7 +65,9 @@ import {
   type DesktopUpdateStatus,
 } from "@/lib/desktop/bridge";
 
+import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
+import { isShortCell } from "../pages/page-table-cells";
 import { RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { AGENT_PRESETS } from "@xmatrix/protocol";
 
@@ -204,12 +206,12 @@ export function createMessageMarkdownComponents(
   },
   pre: MarkdownPre,
   table: ({ children }) => (
-    <div className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={0}>
+    <div className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={tableScrollWrapperTabIndex(false)}>
       <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
     </div>
   ),
-  th: ({ children, node }) => <th scope="col" className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
-  td: ({ children, node }) => <td className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</td>,
+  th: ({ children, node }) => <th scope="col" data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
+  td: ({ children, node }) => <td data-short-cell={isShortCell(markdownTextContent(children)) ? "" : undefined} className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</td>,
   del: ({ children }) => <del className="text-muted-foreground"><NonOperationalMentions>{children}</NonOperationalMentions></del>,
   span: ({ children, node: _node, ...props }) => {
     const isSelection = "data-collaborative-selection" in props;
