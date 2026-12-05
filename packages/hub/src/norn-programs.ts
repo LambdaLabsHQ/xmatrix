@@ -7,7 +7,7 @@ import { recordCommandResult } from "./command-result";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
 import { ensureAndWakeNornBranches } from "./norn-branches";
-import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAnswerBody, nornAsking, nornDelivery, nornEndBody, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
+import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAnswerBody, nornAsking, nornDelivery, nornEndBody, nornEndDelivery, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
   nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornRequestResolution, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
   type NornRequestCard } from "./norn-host";
 import { parseNornCardPresentation, parseNornFormAnswers, type NornRequestFormQuestion, type NornRequestResolution } from "@xmatrix/protocol";
@@ -353,8 +353,12 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
     // the people it worked for, and the Agent that stayed takes what they say next.
     const page = report.onPage ? nornPageEnd({ ended, requests: report.requests as Record<string, LedgerRequest> | null,
       people: report.people, authority: { userId: report.authorityUserId, name: report.authorityName } }) : undefined;
+    // End reports never registration-launch: Answered payloads can embed harness launcher
+    // tokens (e.g. `@agent` → cursor), which would hit invocation_source_unavailable on the
+    // norn-end message id (XMATRIX-HUB-FJ). Wake the author Instance directly when one wrote it.
     await say(env, postCommit, { channelId, messageId: `norn-end:${report.programId}`.slice(0, 300),
-      ...(page ? { quiet: true, waitsOn: page.waitsOn } : replyTo(report)),
+      ...nornEndDelivery(report, page),
+      ...(page ? {} : replyTo(report)),
       authorityUserId: report.authorityUserId,
       // An Agent that started the program is told by its address, so it wakes to read the result.
       body: page?.body ?? `${report.authorMention ? `${report.authorMention} ` : ""}${nornEndBody(ended)}` });

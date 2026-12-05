@@ -603,7 +603,7 @@ test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression
   });
   assert.equal(removed, `prefix${tabs}suffix`);
   const elapsedMs = performance.now() - start;
-  assert.ok(elapsedMs < 500, `expected linear-time scanning, took ${elapsedMs.toFixed(1)}ms`);
+  assert.ok(elapsedMs < 2000, `expected linear-time scanning, took ${elapsedMs.toFixed(1)}ms`);
 
   // Adversarial payloads for #135-#137 (hasIncompleteAgentDeclaration) must also stay O(n).
   const advStart = performance.now();

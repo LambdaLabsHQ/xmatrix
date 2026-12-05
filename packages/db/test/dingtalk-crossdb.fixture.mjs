@@ -70,10 +70,14 @@ export async function crossFixture(run,options={}) {
         }
         await f.sql('DELETE FROM control.dingtalk_effect_journal WHERE binding_digest=$1',[row.binding_digest]);
       }
-      for(const table of ['app_source_relations','message_sequence_reservations','message_mutations','message_attention','message_attention_revisions','messages','idempotency_keys','outbox','channel_content_counters','channel_message_sequences','channel_access','space_control_heads','channels','space_members','spaces'])
-        await sql(`DELETE FROM data.${table} WHERE space_id=$1`,[f.spaceId]);
-      await sql("DELETE FROM control.scoped_control_command_replays WHERE scope_kind='space' AND scope_id=$1",[f.spaceId]);
-      await sql('DELETE FROM control.space_placement WHERE space_id=$1',[f.spaceId]);await peer.end();
+      // Pipeline per-space cleanup on the single pg Client without 17 serial awaits.
+      const cleanupTables=['app_source_relations','message_sequence_reservations','message_mutations','message_attention','message_attention_revisions','messages','idempotency_keys','outbox','channel_content_counters','channel_message_sequences','channel_access','space_control_heads','channels','space_members','spaces'];
+      await Promise.all([
+        ...cleanupTables.map(table=>sql(`DELETE FROM data.${table} WHERE space_id=$1`,[f.spaceId])),
+        sql("DELETE FROM control.scoped_control_command_replays WHERE scope_kind='space' AND scope_id=$1",[f.spaceId]),
+        sql('DELETE FROM control.space_placement WHERE space_id=$1',[f.spaceId]),
+      ]);
+      await peer.end();
     }
   },{PostgresDingTalkInboundInboxRepository:modules.PostgresDingTalkInboundInboxRepository});
 }

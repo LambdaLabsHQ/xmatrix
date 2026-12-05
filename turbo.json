@@ -8,7 +8,7 @@
     },
     "@xmatrix/web#build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*"],
       "outputs": [".next/**", "dist/**", "!.next/cache/**"]
     },
     "ci:build": {
@@ -27,7 +27,7 @@
     },
     "@xmatrix/web#e2e:build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**", "!test/**", "!**/*.test.*", "!**/*.e2e.*"],
       "env": ["XMATRIX_NEXT_BUILD_SKIP_CHECKS"],
       "outputs": [".next/**", "!.next/cache/**"]
     },
@@ -52,6 +52,17 @@
     },
     "test": {
       "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@xmatrix/chrome-extension#test": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/web/src/**",
+        "$TURBO_ROOT$/apps/web/public/**",
+        "!$TURBO_ROOT$/apps/web/src/**/*.test.*",
+        "!$TURBO_ROOT$/apps/web/src/**/*.spec.*"
+      ],
       "outputs": []
     },
     "@xmatrix/web#test": {

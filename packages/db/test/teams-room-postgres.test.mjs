@@ -10,7 +10,8 @@ async function fixture(work) {
   const repo = new PostgresTeamsRoomRepository(database);
   const room = await teamsRoomId(reference);
   const input = fields => ({ requestId: crypto.randomUUID(), app, ...fields });
-  const time = async () => (await sql("SELECT clock_timestamp() AS at")).rows[0].at.toISOString();
+  // Round up 1ms so JS Date millisecond truncation never falls before PG microsecond started_at.
+  const time = async () => new Date((await sql("SELECT clock_timestamp() AS at")).rows[0].at.getTime() + 1).toISOString();
   const start = (index = 0, extra = {}) => repo.begin(input({ spaceId: spaces[index], actorUserId: "owner", chatSpace: "pending", ...extra }));
   const confirm = async (attempt, extra = {}) => repo.confirm(input({ chatSpace: room, nonce: attempt.nonce, eventTime: await time(), teamsReference: reference, ...extra }));
   const resolve = (index = 0) => repo.resolve(input({ spaceId: spaces[index] }));

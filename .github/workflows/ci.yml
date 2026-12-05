@@ -92,12 +92,8 @@ jobs:
         shell: bash
         run: git sparse-checkout disable || true
 
-      # The selector only runs dependency-free Node scripts: no PNPM.
-      - &setup_node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          package-manager-cache: false
+      # The selector runs zero-dependency ESM scripts using the runner's
+      # preinstalled Node (saving actions/setup-node on the serial gate).
 
       # Validate with the triggering revision's code before any target code or
       # local action can run with this branch's Actions cache scope. A beta is
@@ -256,7 +252,11 @@ jobs:
           git clean -ffdx
       # The ledger is dependency-free. On an identical-content release train,
       # installing the workspace before this lookup was the gate's serial tail.
-      - *setup_node
+      - &setup_node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          package-manager-cache: false
       - *select_ci_ref
       - uses: ./.github/actions/clear-linux-proxy
       - id: ledger
@@ -270,7 +270,7 @@ jobs:
         if: steps.ledger.outputs.hit != 'true' && contains(matrix.partitions, 'node-checks')
       - name: Restore the Turbo cache
         id: turbo-cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
@@ -307,7 +307,7 @@ jobs:
           key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
       - name: Trim the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
-        run: node scripts/turbo-cache.mjs prune --max-mb 32
+        run: node scripts/turbo-cache.mjs prune --max-mb 64
       - name: Save the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
         uses: actions/cache/save@v6
@@ -346,6 +346,7 @@ jobs:
       - uses: ./.github/actions/setup-pnpm-node
         with:
           setup-node: "false"
+          pnpm-filter: ". @xmatrix/web..."
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup web
@@ -452,6 +453,7 @@ jobs:
       - uses: ./.github/actions/setup-pnpm-node
         with:
           setup-node: "false"
+          pnpm-filter: ". @xmatrix/hub... @xmatrix/db... @xmatrix/billing-official..."
       - id: ledger
         name: Reuse a passing result for identical content
         run: node scripts/ci-ledger.mjs lookup hub-suite
@@ -472,6 +474,13 @@ jobs:
         with:
           path: ~/.cache/xmatrix-test-postgres
           key: test-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf') }}
+      - name: Restore pre-migrated PostgreSQL 17 template cluster
+        id: pg-seed-cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.postgres
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix-test-postgres-seeded
+          key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
       - name: Build isolated PostgreSQL 17 test tools
         if: steps.ledger.outputs.hit != 'true' && matrix.postgres
         timeout-minutes: 15
@@ -482,7 +491,15 @@ jobs:
           XMATRIX_HUB_TEST_SHARD: ${{ matrix.shard }}
           XMATRIX_HUB_TEST_CONCURRENCY: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && '6' || '' }}
           XMATRIX_HUB_TEST_HOST_SLOTS: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && 'off' || '' }}
+          XMATRIX_TEST_POSTGRES_SEEDED_DIR: ${{ runner.environment == 'github-hosted' && matrix.postgres && '~/.cache/xmatrix-test-postgres-seeded' || '' }}
+          XMATRIX_TEST_POSTGRES_SAVE_SEED: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && steps.pg-seed-cache.outputs.cache-hit != 'true' && '1' || '' }}
         run: node scripts/ci.mjs ${{ matrix.partition }}
+      - name: Save pre-migrated PostgreSQL 17 template cluster
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && success() && steps.pg-seed-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix-test-postgres-seeded
+          key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
       - name: Trim the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
         run: node scripts/turbo-cache.mjs prune --max-mb 32
@@ -746,7 +763,6 @@ jobs:
           git config --local --unset-all core.sparseCheckoutCone || true
           git read-tree -mu HEAD
           test -f .github/scripts/check-ci-partitions.sh
-      - *setup_node
       - *select_ci_ref
       - name: Check partitioned CI result
         env:

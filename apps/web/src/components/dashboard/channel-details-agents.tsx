@@ -460,7 +460,7 @@ const RailAgentRow = memo(function RailAgentRow({
   const problemCopy = PROBLEM_COPY[locale];
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [armedAction, setArmedAction] = useState<"reborn" | "stop" | null>(null);
+  const [armedAction, setArmedAction] = useState<"reborn" | "stop" | "inline-stop" | null>(null);
   const liveProgress = useInstanceLiveProgress(instance.id);
   const workingCursor = useWorkingCursorForAgent(instance.id);
   const liveNow = useNow(1000, Boolean(liveProgress || workingCursor));
@@ -488,7 +488,7 @@ const RailAgentRow = memo(function RailAgentRow({
   }, [armedAction, detailsOpen]);
 
   const controlsBusy = stopping || reborning;
-  const pressArmed = (action: "reborn" | "stop", run: () => void) => {
+  const pressArmed = (action: "reborn" | "stop" | "inline-stop", run: () => void) => {
     if (armedAction !== action) {
       setArmedAction(action);
       return;
@@ -513,11 +513,12 @@ const RailAgentRow = memo(function RailAgentRow({
   const canLocate = Boolean(effectiveAnchorMessageId && onJumpToMessage);
   const toggleDetails = () => {
     setDetailsOpen((open) => {
-      if (open) setArmedAction(null);
+      setArmedAction(null);
       return !open;
     });
   };
   const handleRowClick = () => {
+    if (armedAction) setArmedAction(null);
     if (effectiveAnchorMessageId && onJumpToMessage) {
       onJumpToMessage(effectiveAnchorMessageId);
       return;
@@ -541,14 +542,21 @@ const RailAgentRow = memo(function RailAgentRow({
   const capabilitiesReported = Array.isArray(instance.capabilities);
   const supportsInterrupt = !capabilitiesReported || instance.capabilities!.includes(AGENT_RUNTIME_TURN_INTERRUPT);
   const showInterrupt = isBusy && canStop && Boolean(onInterrupt);
+  const showStop = canStop && Boolean(onStop);
+  const inlineStopArmed = armedAction === "inline-stop";
   const interruptUnsupportedHint = "需要升级 CLI，或使用停止按钮";
   const pendingModelSummary = agentInstancePendingModelSummary(instance);
-  const showControls = canStop && Boolean(showInterrupt || onStop || (canReborn && (onReborn || onHandoff)));
+  const showControls = canStop && Boolean(showInterrupt || showStop || (canReborn && (onReborn || onHandoff)));
   const triggerInterrupt = () => {
     if (!supportsInterrupt || !onInterrupt) return;
     setArmedAction(null);
     setDetailsOpen(false);
     onInterrupt();
+  };
+  const triggerInlineStop = () => {
+    if (!onStop || controlsBusy) return;
+    if (detailsOpen) setDetailsOpen(false);
+    pressArmed("inline-stop", onStop);
   };
   void onRunCommand;
   const pendingModelBadge = pendingModelSummary ? (
@@ -580,28 +588,38 @@ const RailAgentRow = memo(function RailAgentRow({
       </span>
     )
   ) : null;
-  const inlineInterruptButton = showInterrupt ? (
+  const inlineStopButton = showStop ? (
     <button
       type="button"
-      disabled={!supportsInterrupt || controlsBusy}
-      title={supportsInterrupt ? `中断 ${controlLabel} 当前轮` : interruptUnsupportedHint}
-      aria-label={supportsInterrupt
-        ? `Interrupt ${controlLabel}`
-        : `Interrupt ${controlLabel} unavailable: ${interruptUnsupportedHint}`}
-      data-testid="rail-agent-interrupt-button"
-      data-rail-agent-interrupt={instance.id}
-      data-interrupt-unsupported={!supportsInterrupt ? "true" : undefined}
+      disabled={controlsBusy}
+      title={inlineStopArmed ? `再次点击确认停止 ${controlLabel}` : `停止 ${controlLabel}`}
+      aria-label={inlineStopArmed ? `Confirm stop ${controlLabel}` : `Stop ${controlLabel}`}
+      data-testid="rail-agent-stop-button"
+      data-rail-agent-stop={instance.id}
+      data-armed={inlineStopArmed || undefined}
       onClick={(event) => {
         event.stopPropagation();
-        triggerInterrupt();
+        triggerInlineStop();
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (!next || event.currentTarget.contains(next)) return;
+        if (inlineStopArmed) setArmedAction(null);
       }}
       className={cn(
-        "hidden size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/85 transition-opacity hover:bg-foreground/[0.08] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40",
-        "[@media(hover:hover)]:inline-flex [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100",
-        !supportsInterrupt && "[@media(hover:hover)]:group-hover:opacity-45",
+        "hidden h-6 shrink-0 items-center justify-center rounded-md transition-all focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-40",
+        inlineStopArmed
+          ? "gap-1 bg-destructive/12 px-1.5 text-[11px] font-medium text-destructive hover:bg-destructive/18"
+          : "w-6 text-muted-foreground/85 hover:bg-destructive/10 hover:text-destructive",
+        inlineStopArmed || stopping
+          ? "[@media(hover:hover)]:inline-flex [@media(hover:hover)]:opacity-100"
+          : "[@media(hover:hover)]:inline-flex [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100",
       )}
     >
-      <Pause className="size-3" aria-hidden="true" />
+      {stopping
+        ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+        : <Square className="size-2.5 fill-current" aria-hidden="true" />}
+      {inlineStopArmed && !stopping && <span>Confirm</span>}
     </button>
   ) : null;
   const avatarButton = (
@@ -612,6 +630,7 @@ const RailAgentRow = memo(function RailAgentRow({
       data-rail-agent-avatar={instance.id}
       onClick={(event) => {
         event.stopPropagation();
+        if (armedAction) setArmedAction(null);
         onOpenTrace();
       }}
       className="app-detail-agent-avatar-button shrink-0 rounded-full! border-0! bg-transparent! p-0! [box-shadow:none]! backdrop-filter-none! transform-none! before:content-none! after:content-none! focus-visible:outline-2! focus-visible:outline-offset-2 focus-visible:outline-[color-mix(in_oklch,var(--ring)_52%,transparent)]!"
@@ -638,7 +657,7 @@ const RailAgentRow = memo(function RailAgentRow({
   const rowTrailing = (
     <span className="inline-flex shrink-0 items-center gap-0.5">
       {pendingModelBadge}
-      {inlineInterruptButton}
+      {inlineStopButton}
       {detailsButton}
     </span>
   );
@@ -660,7 +679,10 @@ const RailAgentRow = memo(function RailAgentRow({
           leading={avatarButton}
           now={liveNow}
           currentUserId={currentUserId}
-          onJump={onJumpToMessage}
+          onJump={onJumpToMessage ? (messageId) => {
+            if (armedAction) setArmedAction(null);
+            onJumpToMessage(messageId);
+          } : undefined}
           onFallbackClick={toggleDetails}
           trailing={rowTrailing}
         />

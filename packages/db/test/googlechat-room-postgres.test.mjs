@@ -15,8 +15,9 @@ async function fixture(run) {
   const chatSpace = "spaces/AbC-opaque";
   const request = extra => ({ requestId: crypto.randomUUID(), app, ...extra });
   const begin = (index = 0, extra = {}) => repo.begin(request({ spaceId: spaces[index], actorUserId: "owner", chatSpace, ...extra }));
-  const time = async () => (await database.transaction({ requestId: crypto.randomUUID(), operation: "chat-test.clock" },
-    tx => tx.query({ name: "chat_test_clock_v1", text: "SELECT clock_timestamp() AS at", maxRows: 1 })))[0].at.toISOString();
+  // Round up 1ms so JS Date millisecond truncation never falls before PG microsecond started_at.
+  const time = async () => new Date((await database.transaction({ requestId: crypto.randomUUID(), operation: "chat-test.clock" },
+    tx => tx.query({ name: "chat_test_clock_v1", text: "SELECT clock_timestamp() AS at", maxRows: 1 })))[0].at.getTime() + 1).toISOString();
   const confirm = async (attempt, extra = {}) => repo.confirm(request({ chatSpace, nonce: attempt.nonce, eventTime: await time(), ...extra }));
   const resolve = (index = 0, extra = {}) => repo.resolve(request({ spaceId: spaces[index], ...extra }));
   const current = binding => repo.current(request({ binding }));

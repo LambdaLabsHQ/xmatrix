@@ -9,6 +9,14 @@ Removes the duplicate editor/composer `@mention` highlight implementation so sel
 
 Core-MBT and Web. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: Channel replies stay with the passage that prompted them
+
+The Agent runtime keeps edits and anchored inserts in deliveries that share a reply location. A new topic arriving in the same burst has its own delivery. The prompt tells the Agent where to answer a passage's question or apply a requested edit. CLI only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: Collaborators rail hover quick action uses Stop instead of Pause/Interrupt
+
+Replaces the inline hover quick-action icon next to `...` on Collaborators rows (`apps/web/src/components/dashboard/channel-details-agents.tsx`) from Interrupt (`Pause` icon) to Stop (`Square` icon) with inline two-step `Confirm` arming (Escape/outside-click/blur disarms cleanly) for both busy and idle stoppable instances. `Interrupt` remains available inside the `...` details popover toolbar, and touch viewports keep the inline button hidden to avoid accidental taps. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Cloudflare platform internal errors answer retryable 503 (HUB-FH, HUB-8V)
 
 Cloudflare's stackless `internal error; reference = …` on HTTP Durable Object stubs (channel-block yjs ticket mint and other routes) previously fell through to `500 internal_error` because only socket-upgrade fetches were treated as transient (HUB-FC). Those platform blips now answer retryable `503 service_restarting` like other Durable Object outages. Separately, a retryable Launch-coordinator handover failure while recording Run rest state warned via `console.error` (and passed the Error object), so CaptureConsole reopened HUB-8V; it now warns with bounded `code` / `errorClass` only. Hub only. Recovery is a CI-validated beta reverting this change.

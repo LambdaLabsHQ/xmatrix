@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path, { join } from "node:path";
 import process from "node:process";
@@ -122,8 +122,8 @@ try {
   // so fresh CI runners never pay both setups serially.
   buildAndPrebundlePromise = (async () => {
     const buildResult = await spawnBuffered("pnpm", [
-      "exec", "turbo", "run", "build", "--filter=@xmatrix/protocol", "--filter=@xmatrix/db",
-      "--filter=@xmatrix/billing-official", "--output-logs=new-only", ...turboCacheArgs(),
+      "exec", "turbo", "run", "build", "--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official",
+      "--output-logs=new-only", ...turboCacheArgs(),
     ]);
     if (buildResult.output.length > 0) process.stdout.write(buildResult.output);
     if (buildResult.status !== 0) {
@@ -135,12 +135,25 @@ try {
   })();
 
   const setupPostgresPromise = (async () => {
+    const rawSeededDir = process.env.XMATRIX_TEST_POSTGRES_SEEDED_DIR || "";
+    const seededDir = rawSeededDir.startsWith("~/") ? join(os.homedir(), rawSeededDir.slice(2)) : rawSeededDir;
+    const saveSeed = Boolean(seededDir) && process.env.XMATRIX_TEST_POSTGRES_SAVE_SEED === "1";
+    const hasSeededCluster = Boolean(seededDir) && existsSync(join(seededDir, "PG_VERSION"));
+    const pgStartArgs = ["-D", data, "-l", join(directory, "postgres.log"),
+      "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
+      "-w", "start"];
+    if (hasSeededCluster) {
+      mkdirSync(data, { recursive: true, mode: 0o700 });
+      await runAsync("cp", ["-a", `${seededDir}/.`, `${data}/`]);
+      chmodSync(data, 0o700);
+      await runAsync("pg_ctl", pgStartArgs);
+      started = true;
+      return;
+    }
     // Throwaway test cluster: skip crash-recovery fsyncs (non-durable mode) while
     // keeping identical PostgreSQL SQL, MVCC, lock, index and constraint semantics.
     await runAsync("initdb", ["-D", data, "-U", role, "-A", "trust", "--no-locale", "-E", "UTF8", "--no-sync"]);
-    await runAsync("pg_ctl", ["-D", data, "-l", join(directory, "postgres.log"),
-      "-o", `-k ${directory} -p ${port} -h '${needsTcp ? "127.0.0.1" : ""}' -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200`,
-      "-w", "start"]);
+    await runAsync("pg_ctl", pgStartArgs);
     started = true;
     await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "routing_repro"]);
     await runAsync("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro", "-v", "ON_ERROR_STOP=1",
@@ -151,14 +164,29 @@ try {
     });
     // Snapshot the cleanly migrated schema before seeding shard-0 so isolatedPostgres()
     // fixtures clone in milliseconds instead of re-applying every migration per test.
-    if (needsCleanTemplate) await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", cleanTemplate]);
+    if (needsCleanTemplate || saveSeed) {
+      await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", cleanTemplate]);
+    }
     if (needsTcp) await runAsync("psql", ["-h", directory, "-p", port, "-U", role, "-d", "routing_repro",
       "-v", "ON_ERROR_STOP=1", "-c", "INSERT INTO control.postgres_shards " +
       "(shard_id,state,capacity_class,created_at,updated_at) VALUES ('shard-0','active','local-repro',now(),now())"]);
     // Each PostgreSQL Hub test worker clones a private database from this copy
     // (agent-launch-postgres.fixture.mjs). The shared database cannot be the
     // template: CREATE DATABASE refuses a source other sessions are using.
-    if (needsWorkerTemplate) await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", workerTemplate]);
+    if (needsWorkerTemplate || saveSeed) {
+      await runAsync("createdb", ["-h", directory, "-p", port, "-U", role, "-T", "routing_repro", workerTemplate]);
+    }
+    if (saveSeed) {
+      // Cleanly checkpoint and copy PGDATA before any test writes to it so
+      // subsequent CI runs restore a pre-migrated PG 17 cluster in <1s.
+      await runAsync("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
+      started = false;
+      rmSync(seededDir, { recursive: true, force: true });
+      mkdirSync(seededDir, { recursive: true, mode: 0o700 });
+      await runAsync("cp", ["-a", `${data}/.`, `${seededDir}/`]);
+      await runAsync("pg_ctl", pgStartArgs);
+      started = true;
+    }
   })();
 
   await Promise.all([setupPostgresPromise, buildAndPrebundlePromise]);
@@ -197,7 +225,7 @@ try {
       // lanes with zero global advisory-lock serialization.
       const dbConcurrency = Math.min(
         dbSuite.parallel.length,
-        Math.min(8, Math.max(6, os.availableParallelism?.() || 4)),
+        Math.min(10, Math.max(8, os.availableParallelism?.() || 4)),
       );
       // Pack parallel PostgreSQL files onto lanes longest-first using measured
       // CI durations so no single lane accumulates the heaviest migration tests.
@@ -246,14 +274,16 @@ try {
           XMATRIX_TEST_POSTGRES_URL: dbUrl,
         }).then((result) => ({ label: serialFile, result }));
       });
+      // `@xmatrix/billing-official` was already built by `turbo run build`
+      // above, so run its PostgreSQL suite directly instead of re-invoking tsc.
       const otherPackagesPromise = spawnBuffered(
-        "pnpm",
-        ["--recursive", "--filter", "!@xmatrix/db", "--if-present", "run", "test:postgres"],
+        "node",
+        ["--test", "packages/billing-official/test/official-billing-postgres.test.mjs"],
         {
           ...packagePostgresEnv,
           XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
         },
-      ).then((result) => ({ label: "workspace test:postgres", result }));
+      ).then((result) => ({ label: "billing-official test:postgres", result }));
       const parallelPromises = parallelBuckets.map((bucket, index) =>
         spawnBuffered(
           "node",
