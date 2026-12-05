@@ -1,5 +1,6 @@
-import { digestCanonicalCloneCborV1, discussionHead, isOperationalInvocationSpan, nonOperationalMentionRanges,
-  parseAgentInvocationSelections, type AgentInvocationSelection, type AgentInvocationSelections, type DiscussionSource,
+import { agentInvocationSelectionWireOk, digestCanonicalCloneCborV1, discussionHead,
+  nonOperationalMentionRanges, parseAgentInvocationSelections, type AgentInvocationSelection,
+  type AgentInvocationSelections, type DiscussionSource,
 } from "@xmatrix/protocol";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 
@@ -50,7 +51,17 @@ function operationalBindings<T extends ComposerInvocationBinding>(body: string, 
   if (!bindings.some(isAgentBinding)) return bindings;
   const ranges = nonOperationalMentionRanges(body);
   return bindings.filter(binding => !isAgentBinding(binding) ||
-    isOperationalInvocationSpan(body, binding.start, binding.end, ranges));
+    agentInvocationSelectionWireOk(body, binding, ranges));
+}
+
+/** Wire fields only: draft labels and any other client-only keys never enter the envelope. */
+function wireAgentSelection(selection: AgentInvocationSelection): AgentInvocationSelection {
+  return {
+    start: selection.start,
+    end: selection.end,
+    text: selection.text,
+    target: structuredClone(selection.target),
+  };
 }
 
 function selectBinding(previous: ComposerInvocationDraft | undefined, body: string,
@@ -102,9 +113,27 @@ export function composerSendDraft(draft: ComposerInvocationDraft | undefined,
 export async function invocationSelectionsEnvelope(body: string, selections: readonly AgentInvocationSelection[],
   spaceId: string): Promise<AgentInvocationSelections | undefined> {
   if (!selections.length) return undefined;
+  const ranges = nonOperationalMentionRanges(body);
+  const wire = selections.map(wireAgentSelection).filter((selection) =>
+    agentInvocationSelectionWireOk(body, selection, ranges));
+  // An explicit pick that no longer matches the body is a precondition the person
+  // can fix (clear or re-pick), not a browser defect for Sentry (WEB-16).
+  if (!wire.length || wire.length !== selections.length) {
+    throw new UserFacingProblem(
+      "That @ mention pick is no longer valid. Clear it or pick the Agent again before sending.",
+      true,
+    );
+  }
   const sourceBodyHash = await digestCanonicalCloneCborV1(body);
-  return parseAgentInvocationSelections({ schemaVersion: 1, sourceRevision: 1, sourceBodyHash,
-    selections: [...selections] }, { spaceId, body, bodyHash: sourceBodyHash, revision: 1 });
+  try {
+    return parseAgentInvocationSelections({ schemaVersion: 1, sourceRevision: 1, sourceBodyHash,
+      selections: wire }, { spaceId, body, bodyHash: sourceBodyHash, revision: 1 });
+  } catch {
+    throw new UserFacingProblem(
+      "That @ mention pick is no longer valid. Clear it or pick the Agent again before sending.",
+      true,
+    );
+  }
 }
 
 /**

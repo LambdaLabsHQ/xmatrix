@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseAgentInvocationSelections } from "../dist/agent-invocation-selection.js";
+import { agentInvocationSelectionWireOk, parseAgentInvocationSelections } from "../dist/agent-invocation-selection.js";
 
 const key = { spaceId: "a", ownerUserId: "owner", machineId: "machine", harness: "codex" };
 const source = { spaceId: "a", body: "🙂 @codex:new:owner/repo do this", revision: 3, bodyHash: "a".repeat(64) };
@@ -40,7 +40,16 @@ test("quoted, escaped and code mentions cannot become operational selections", (
     const start = body.indexOf("@codex");
     assert.throws(() => parseAgentInvocationSelections({ ...envelope, selections: [{ ...selection,
       start, end: start + 6, text: "@codex" }] }, { ...source, body }));
+    assert.equal(agentInvocationSelectionWireOk(body, { start, end: start + 6, text: "@codex" }), false);
   }
+});
+
+test("wire-ok rejects mention text the envelope would refuse (spaces or drift)", () => {
+  assert.equal(agentInvocationSelectionWireOk("@codex task", { start: 0, end: 6, text: "@codex" }), true);
+  assert.equal(agentInvocationSelectionWireOk("@Owner · Machine task", {
+    start: 0, end: 16, text: "@Owner · Machine",
+  }), false);
+  assert.equal(agentInvocationSelectionWireOk("@codex task", { start: 0, end: 6, text: "@claude" }), false);
 });
 
 test("selection spans preserve the existing quoted workspace grammar", () => {
