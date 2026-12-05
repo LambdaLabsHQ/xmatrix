@@ -1,5 +1,6 @@
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { createHash, randomUUID } from "node:crypto";
 
 import { adoptLegacyMachineIds, PostgresMachineControlRepository } from "../dist/index.js";
@@ -16,6 +17,7 @@ const daemonId = machine => `daemon:${createHash("sha256").update(`${OWNER}\0${m
 const principal = (machine, host) => ({ kind: "machine", id: `machine-daemon:${OWNER}:${machine}:${host}`,
   ownerUserId: OWNER, machineId: machine, hostId: host });
 
+describe("machine rehost postgres", { concurrency: 4 }, () => {
 integration("a derived Machine follows its renamed host with one daemon", async () => {
   const fixture = await isolatedPostgres("machine_rehost", { shard: true });
   const { session, run } = fixture;
@@ -186,4 +188,5 @@ integration("a minted Machine id never enrolls or connects; a host-derived one d
     // A host-derived Machine always enrolls.
     await command("enroll", D, "desk");
   } finally { await fixture.close(); }
+});
 });

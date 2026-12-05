@@ -480,7 +480,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 66))));
+    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 100))));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({

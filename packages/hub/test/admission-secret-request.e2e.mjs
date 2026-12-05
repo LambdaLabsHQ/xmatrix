@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { withProgram } from "../../db/test/space-admission-policy-postgres.fixture.mjs";
 import { admitSecretUse, secretAdmission } from "../src/index-routes-secrets.ts";
 
@@ -12,6 +12,7 @@ const policy = (page) => `pub let admit = (req: Admission.request) =>
   | _ => if req.target == "retired-key" { Deny("PROD key is not saved for patrol") } else { AlsoAsk(@alice) }
   }`;
 
+describe("admission secret request", { concurrency: 3 }, () => {
 integration("a Run working for the Page program reads the secret with no card; any other Run gets the card", () => withProgram(async (f) => {
   for (const secretRef of ["database-read", "retired-key", "other-key"]) {
     await f.secret.put({ spaceId: f.ids.space, userId: f.ids.admin, secretRef, value: `${secretRef}-value` });
@@ -59,3 +60,4 @@ integration("what the store says about the Run or the secret stands; only a pass
   const unreachable = { runAdmission: async () => { throw new Error("connection lost"); } };
   assert.equal(await secretAdmission(unreachable, f.run, "database-read"), "card");
 }));
+});

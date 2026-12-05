@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import { createAuthorityDatabase, enqueueNornEventDeliveries, PostgresNornProgramRepository, readNornRequest, readNornRequestsOfPerson, readWaitingNornPrograms, NORN_CHANNEL_DUE_SQL } from "../../db/dist/index.js";
@@ -56,6 +57,7 @@ async function conversation(prefix, body) {
   }
 }
 
+describe("norn programs postgres", { concurrency: 4 }, () => {
 integration("a program's ledger, its delivery and its holder live in PostgreSQL, and an abandoned request is never silent", () =>
   conversation("norn_programs", async ({ sql, message, programs, scope, execution, instance, due, inTransaction, database }) => {
     await message("program", 1, "user", "owner");
@@ -561,4 +563,5 @@ integration("a Run killed mid-turn settles its Norn request Broke without respaw
     const [handedOn] = (await programs.channelWork(scope())).deliveries;
     assert.deepEqual([handedOn.requestId, handedOn.epoch, handedOn.handedOn], [crashedDelivery.requestId, 1, true]);
   }));
+});
 

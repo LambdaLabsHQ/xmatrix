@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { spaceSecretFixture } from "../../db/test/space-secret-postgres.fixture.mjs";
 import { postgresMessageAppend } from "../src/postgres-message-authority.ts";
 import { requestCardAppend, secretAccessRequestAppend, secretRequestAppend } from "../src/secret-request-card.ts";
@@ -27,6 +27,7 @@ async function withSecretSpace(work) {
   }
 }
 
+describe("secret request cards", { concurrency: 3 }, () => {
 test("saved inventory requests append and replay in PostgreSQL without granting the Run access", () =>
   withSecretSpace(async (f, owner, append) => {
   const card = { secretRef: "inventory", envName: "INVENTORY_TOKEN", runId: f.ids.run,
@@ -107,3 +108,4 @@ test("a settings card reads back from history as the Hub wrote it, and is answer
     [f.ids.space, answer])).rows;
   assert.deepEqual(rows.map((row) => [row.message_id, row.author_kind]), [[answer, "system"]]);
 }));
+});
