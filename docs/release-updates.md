@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
+
+Restricts `collectOpenRedexes` (`apps/web/src/components/dashboard/live-redex-index.ts`, `workspace-message-timeline.tsx`, `workspace-shell-view.tsx`) to items the signed-in viewer can actually act on and settle (open embedded comments, unsettled human-held Norn decision cards assigned to this viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read grants). Excludes live external GitHub PR/CI/workflow fact blocks (such as running release trains), agent-held or other-user Norn cards, and static historical cards/runtime alerts whose recovery state is not stored on the row, so the top "N 项待处理" pill and initial document opening anchor never point to non-actionable or already-settled blocks. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: unify paste/upload/read media frames and keep typing under placeholders
 
 Channel (and leftover Composer draft) image/video attachments now share one document media frame (`message-media-frame.ts`) from the moment of paste through upload progress and read mode: videos are inlined as ProseMirror media nodes like images (no below-editor strip preview), tiles are a single `12rem` size, and paste always inserts an empty paragraph below the placeholder so a new channel stays typable while uploads finish. Web only. Recovery is a CI-validated beta reverting this change.
