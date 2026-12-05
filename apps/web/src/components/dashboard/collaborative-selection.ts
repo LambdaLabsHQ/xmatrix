@@ -378,6 +378,12 @@ export function collaborativeSelectionBackground(color: string, alpha = COLLABOR
   return `color-mix(in srgb, ${trimmed || "#888888"} ${pct}%, transparent)`;
 }
 
+export function commentAnchorStyle(color: string, active = false): string {
+  const background = collaborativeSelectionBackground(color, active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA);
+  const underline = collaborativeSelectionBackground(color, REDUCTION_ANCHOR_UNDERLINE_ALPHA);
+  return `background-color: ${background}; border-bottom: 1px solid ${underline}; border-radius: 2px;`;
+}
+
 /**
  * Normalizes a `[start, end)` selection range. Strictly returns `null` unless
  * `start < end` after clamping, ensuring collapsed carets and normal typing emit
@@ -679,18 +685,13 @@ export function applyCollaborativeSelectionsToHast(
               ? (range.fading ? "transparent" : collaborativeSelectionBackground(range.color, READING_SELECTION_ALPHA))
               : isCoEdit
                 ? collaborativeSelectionBackground(range.color, COEDIT_TRACE_ALPHA)
-                : isAnchor
-                  ? collaborativeSelectionBackground(
-                    range.color,
-                    range.active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA,
-                  )
-                  : collaborativeSelectionBackground(range.color);
+                : collaborativeSelectionBackground(range.color);
             const style = isReading
               ? `background-color: ${bg}; border-radius: 2px; transition: background-color ${READING_SELECTION_FADE_MS}ms ease-out;`
               : isCoEdit
                 ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
                 : isAnchor
-                  ? `background-color: ${bg}; border-bottom: 1px solid ${collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_UNDERLINE_ALPHA)}; border-radius: 2px; cursor: pointer;`
+                  ? `${commentAnchorStyle(range.color, range.active)} cursor: pointer;`
                   : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",

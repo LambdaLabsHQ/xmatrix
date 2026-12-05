@@ -4,6 +4,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { createPortal } from "react-dom";
 import type { Node as DocNode } from "prosemirror-model";
 import { Decoration, type EditorView } from "prosemirror-view";
+import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "./collaborative-selection";
 import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "./live-block-editor-helpers";
 import { findAnchorQuoteRange, type ReductionAnchorReference } from "./reduction-request";
 
@@ -50,7 +51,7 @@ export function useLiveBlockComments(
       const start = doc.resolve(Math.min(from + 1, to));
       if (!start.parent.isTextblock) continue;
       decorations.push(
-        Decoration.inline(from, to, { class: "bg-amber-400/15 underline decoration-amber-400 underline-offset-2" }),
+        Decoration.inline(from, to, { style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR) }),
         Decoration.widget(start.after(), element, {
           side: -1,
           key: anchor.commentMessageId,
