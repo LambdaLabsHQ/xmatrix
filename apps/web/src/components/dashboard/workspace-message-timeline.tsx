@@ -1,6 +1,11 @@
 "use client";
 
-import { liveInsertScopeEditAction } from "@xmatrix/core-mbt";
+import {
+  channelEditRowSlotVisible,
+  channelEditSeedFromDisplay,
+  channelEditSurfaceMode,
+  liveInsertScopeEditAction,
+} from "@xmatrix/core-mbt";
 import {
   memo,
   startTransition,
@@ -113,6 +118,8 @@ import {
 } from "./live-block-dom-helpers";
 import {
   LazyLiveBlockEditor as LiveBlockEditor,
+  preloadLiveBlockEditor,
+  useLiveBlockEditorReady,
   type LiveBlockCaretTarget,
   type LiveBlockCommitMeta,
   type LiveBlockCrdtSessionConfig,
@@ -453,6 +460,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenTailDraft,
   onAttachTailFiles,
   onInlineDraftOpenChange,
+  onInlineDraftStateChange,
   onFocusTailComposer,
   timelineEditBridgeRef,
   consumePendingBlockEdit,
@@ -503,6 +511,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onOpenTailDraft?: () => void;
   onAttachTailFiles?: (files: readonly File[]) => void;
   onInlineDraftOpenChange?: (open: boolean) => void;
+  onInlineDraftStateChange?: (state: { readonly editOpen: boolean; readonly insertOpen: boolean }) => void;
   onFocusTailComposer?: () => void;
   timelineEditBridgeRef?: React.MutableRefObject<{
     focusLastCoEditable: (caret: LiveBlockCaretTarget) => boolean;
@@ -691,6 +700,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   const inlineEditingActiveRef = useRef(false);
   inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
+  const stableOnInlineDraftStateChange = useStableCallback((state: { readonly editOpen: boolean; readonly insertOpen: boolean }) =>
+    onInlineDraftStateChange?.(state),
+  );
   const inlineInsertOwner = useLiveInsertCommitOwner(`${channel?.id ?? ""}:${unifiedDocumentFlow ? 1 : 0}`);
   const prevChannelScopeRef = useRef<{ channelId: string | undefined; unified: boolean }>({
     channelId: channel?.id,
@@ -707,11 +719,15 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveLiveEdit(action === "adopt_pending" ? pending : null);
   }, [channel?.id, unifiedDocumentFlow, nextPendingLiveEdit]);
   useEffect(() => {
-    stableOnInlineDraftOpenChange(Boolean(activeLiveEdit || activeLiveInsert));
-  }, [activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange]);
+    const editOpen = Boolean(activeLiveEdit);
+    const insertOpen = Boolean(activeLiveInsert);
+    stableOnInlineDraftOpenChange(editOpen || insertOpen);
+    stableOnInlineDraftStateChange({ editOpen, insertOpen });
+  }, [activeLiveEdit, activeLiveInsert, stableOnInlineDraftOpenChange, stableOnInlineDraftStateChange]);
   useEffect(() => () => {
     stableOnInlineDraftOpenChange(false);
-  }, [stableOnInlineDraftOpenChange]);
+    stableOnInlineDraftStateChange({ editOpen: false, insertOpen: false });
+  }, [stableOnInlineDraftOpenChange, stableOnInlineDraftStateChange]);
   const openLiveEditBlock = useStableCallback((
     blockId: string,
     caret?: LiveBlockCaretTarget,
@@ -3173,7 +3189,12 @@ const MessageRow = memo(function MessageRow({
     readonly label: string;
     readonly face: FaceOf;
   };
-  onRequestLiveEdit?: (blockId: string, caret?: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
+  onRequestLiveEdit?: (
+    blockId: string,
+    caret?: LiveBlockCaretTarget,
+    initialBodyOverride?: string,
+    initialBaselineBody?: string,
+  ) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
   onMergeBlockWithPrevious?: (currentBody: string) => boolean;
   onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
@@ -3539,7 +3560,17 @@ const MessageRow = memo(function MessageRow({
   }
 
   const requestEdit = () => {
-    if (message.messageId) onRequestLiveEdit?.(message.messageId, { kind: "end" });
+    if (!message.messageId) return;
+    const seedFromDisplay = channelEditSeedFromDisplay(
+      Boolean(remoteEditDraft || liveEditDisplayedBody),
+      displayBody !== message.body,
+    );
+    onRequestLiveEdit?.(
+      message.messageId,
+      { kind: "end" },
+      seedFromDisplay ? displayBody : undefined,
+      seedFromDisplay ? message.body : undefined,
+    );
   };
   const cancelEdit = () => {
     onCancelLiveEdit?.(message.messageId);
@@ -3866,9 +3897,12 @@ const MessageRow = memo(function MessageRow({
     && message.senderKind !== "app"
     && message.messageId,
   );
+  const editorChunkReady = useLiveBlockEditorReady();
   // Once a block is already open in edit mode, never forcibly unmount the editor
   // because an Agent attached liveWork/activity or an outbound pending flag flickered.
-  const editing = Boolean(
+  // Never unmount Read mode into a collapsed loading stub while the editor chunk loads
+  // (proved in `channel_edit_surface_mode`).
+  const editRequested = Boolean(
     liveEditActive
     && isJoined
     && !inPageMargin
@@ -3877,6 +3911,12 @@ const MessageRow = memo(function MessageRow({
     && !message.isEvent
     && message.messageId,
   );
+  useEffect(() => {
+    if (editRequested && !editorChunkReady) {
+      void preloadLiveBlockEditor();
+    }
+  }, [editRequested, editorChunkReady]);
+  const editing = channelEditSurfaceMode(editRequested, editorChunkReady) === "edit";
   const canEditMessage = canCoEditBlock;
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -3898,7 +3938,16 @@ const MessageRow = memo(function MessageRow({
       return;
     }
     if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) return;
-    onRequestLiveEdit?.(message.messageId, { kind: "coords", left: event.clientX, top: event.clientY });
+    const seedFromDisplay = channelEditSeedFromDisplay(
+      Boolean(remoteEditDraft || liveEditDisplayedBody),
+      displayBody !== message.body,
+    );
+    onRequestLiveEdit?.(
+      message.messageId,
+      { kind: "coords", left: event.clientX, top: event.clientY },
+      seedFromDisplay ? displayBody : undefined,
+      seedFromDisplay ? message.body : undefined,
+    );
   };
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
@@ -4419,7 +4468,12 @@ const MessageRow = memo(function MessageRow({
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
             />
-            {attachedCursors.some((cursor) => cursor.actorKind === "agent") && (
+            {channelEditRowSlotVisible(
+              "attached_cursors",
+              editing,
+              hasCardBody,
+              !recalled && !(nornRequest && channel) && attachedCursors.some((cursor) => cursor.actorKind === "agent"),
+            ) && (
               <BlockAttachedCursors
                 blockId={cursorBlockId}
                 cursors={attachedCursors.filter((cursor) => cursor.actorKind === "agent")}
@@ -4438,14 +4492,24 @@ const MessageRow = memo(function MessageRow({
             )}
           >
             {presentedBody}
-            {!recalled && hasCardBody && !(nornRequest && channel) && attachedCursors.length > 0 && (
+            {channelEditRowSlotVisible(
+              "attached_cursors",
+              editing,
+              hasCardBody,
+              !recalled && !(nornRequest && channel) && attachedCursors.length > 0,
+            ) && (
               <BlockAttachedCursors
                 blockId={cursorBlockId}
                 cursors={attachedCursors}
                 onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
               />
             )}
-            {!recalled && !editing && !isOutboundPending && goalCommand && (
+            {channelEditRowSlotVisible(
+              "goal_receipt",
+              editing,
+              hasCardBody,
+              Boolean(!recalled && !isOutboundPending && goalCommand),
+            ) && goalCommand && (
               <GoalCommandReceiptBar
                 statement={goalCommand}
                 launches={agentLaunches}
@@ -4465,7 +4529,21 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {!recalled && !editing && !writing && !isOutboundPending && (message.senderKind === "user" || message.senderKind === "agent") && message.editedAt && (message.editedBy || message.previousBody) && message.messageId && channel && (
+        {channelEditRowSlotVisible(
+          "edit_diff",
+          editing,
+          hasCardBody,
+          Boolean(
+            !recalled
+            && !writing
+            && !isOutboundPending
+            && (message.senderKind === "user" || message.senderKind === "agent")
+            && message.editedAt
+            && (message.editedBy || message.previousBody)
+            && message.messageId
+            && channel,
+          ),
+        ) && (message.senderKind === "user" || message.senderKind === "agent") && message.messageId && channel && (
           <AgentBlockEditDiff
             channelId={channel.id}
             messageId={message.messageId}
