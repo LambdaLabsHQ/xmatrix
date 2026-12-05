@@ -11,18 +11,9 @@ import {
 } from "./reduction-request";
 import { MESSAGE_BODY_ATTRIBUTE } from "./selection-discussion";
 
-export interface PassageAnchorRect {
-  readonly left: number;
-  readonly top: number;
-  readonly bottom: number;
-  readonly width: number;
-  readonly height: number;
-}
-
 export interface SelectedPassageAnchor {
   readonly targetMessageId: string;
   readonly quote: string;
-  readonly anchorRect: PassageAnchorRect;
 }
 
 interface FloatingSelectionState extends SelectedPassageAnchor {
@@ -32,8 +23,9 @@ interface FloatingSelectionState extends SelectedPassageAnchor {
 const MIN_SELECTION_CHARS = 2;
 const MAX_SELECTION_CHARS = 400;
 const POPOVER_PRESS_HOLD_MS = 350;
+const POINTER_FRESH_MS = 600;
 
-export function subscribeViewportLayoutEvents(listener: () => void): () => void {
+function subscribeViewportLayoutEvents(listener: () => void): () => void {
   const vv = window.visualViewport;
   window.addEventListener("scroll", listener, true);
   window.addEventListener("resize", listener);
@@ -69,11 +61,6 @@ function messageBodyHost(node: Node | null): HTMLElement | null {
   return el.closest<HTMLElement>(`[${MESSAGE_BODY_ATTRIBUTE}]`);
 }
 
-/**
- * Resolves the single `[data-message-body]` host for a selection range.
- * Tolerates mobile selection handles snapping one boundary onto an ancestor
- * wrapper around the single block while still rejecting cross-block selections.
- */
 function resolveSelectionBodyHost(range: Range, container: HTMLElement): HTMLElement | null {
   const startHost = messageBodyHost(range.startContainer);
   const endHost = messageBodyHost(range.endContainer);
@@ -100,12 +87,34 @@ function measureRangeRect(range: Range): DOMRect | null {
   return null;
 }
 
+function measureSelectionFocusRect(selection: Selection): {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+} | null {
+  if (!selection.focusNode || typeof document === "undefined") return null;
+  try {
+    const caret = document.createRange();
+    caret.setStart(selection.focusNode, selection.focusOffset);
+    caret.collapse(true);
+    const rect = measureRangeRect(caret);
+    if (!rect) return null;
+    return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+  } catch {
+    return null;
+  }
+}
+
 function isCoarsePointerDevice(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches;
 }
 
-function readFloatingSelection(container: HTMLElement | null): FloatingSelectionState | null {
+function readFloatingSelection(
+  container: HTMLElement | null,
+  lastPointer: { readonly x: number; readonly y: number; readonly at: number } | null,
+): FloatingSelectionState | null {
   if (!container || typeof window === "undefined") return null;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
@@ -122,28 +131,28 @@ function readFloatingSelection(container: HTMLElement | null): FloatingSelection
   const rect = measureRangeRect(range);
   if (!rect) return null;
 
-  const anchorRect: PassageAnchorRect = {
-    left: rect.left,
-    top: rect.top,
-    bottom: rect.bottom,
-    width: rect.width,
-    height: rect.height,
-  };
+  const freshPointer = lastPointer && Date.now() - lastPointer.at <= POINTER_FRESH_MS
+    ? { x: lastPointer.x, y: lastPointer.y }
+    : undefined;
+  const focusRect = freshPointer ? undefined : (measureSelectionFocusRect(selection) ?? undefined);
   const vv = window.visualViewport;
   const placement = computeSelectionPopoverPlacement({
-    rect: anchorRect,
+    rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width },
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
     coarsePointer: isCoarsePointerDevice(),
+    ...(freshPointer ? { pointer: freshPointer } : {}),
+    ...(focusRect ? { focusRect } : {}),
     ...(vv ? { visualViewportHeight: vv.height, visualViewportOffsetTop: vv.offsetTop } : {}),
   });
-  return { targetMessageId, quote, anchorRect, placement };
+  return { targetMessageId, quote, placement };
 }
 
 /**
- * Selection-driven "评论" trigger for document blocks:
- * - Desktop fine pointer: crisp paper pill directly above the selection.
- * - Mobile / coarse pointer: thumb-reachable bottom bar above the safe area
+ * Selection-driven solid monochrome comment icon trigger:
+ * - Desktop fine pointer: pops up right beside the mouse pointer on release
+ *   (or at the selection focus caret for keyboard selection).
+ * - Mobile / coarse pointer: thumb-reachable bottom pill above the safe area
  *   (avoiding OS native Copy menu occlusion and tap-clears-selection races).
  */
 export function ReductionRequestSelectionPopover({
@@ -158,6 +167,7 @@ export function ReductionRequestSelectionPopover({
   const [floating, setFloating] = useState<FloatingSelectionState | null>(null);
   const pressingPopoverRef = useRef(false);
   const releasePressTimerRef = useRef<number | null>(null);
+  const lastPointerRef = useRef<{ readonly x: number; readonly y: number; readonly at: number } | null>(null);
 
   const clearPressReleaseTimer = useCallback(() => {
     if (releasePressTimerRef.current !== null && typeof window !== "undefined") {
@@ -169,6 +179,7 @@ export function ReductionRequestSelectionPopover({
   useEffect(() => {
     if (!enabled) {
       pressingPopoverRef.current = false;
+      lastPointerRef.current = null;
       clearPressReleaseTimer();
       setFloating(null);
       return;
@@ -176,13 +187,27 @@ export function ReductionRequestSelectionPopover({
     let frameId = 0;
     const sync = () => {
       frameId = 0;
-      const next = readFloatingSelection(containerRef.current);
+      const next = readFloatingSelection(containerRef.current, lastPointerRef.current);
       if (!next && pressingPopoverRef.current) return;
       setFloating(next);
     };
     const schedule = () => {
       if (frameId) window.cancelAnimationFrame(frameId);
       frameId = window.requestAnimationFrame(sync);
+    };
+    const handleMouseUp = (event: MouseEvent) => {
+      lastPointerRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
+      schedule();
+    };
+    const handlePointerUp = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") {
+        lastPointerRef.current = { x: event.clientX, y: event.clientY, at: Date.now() };
+      }
+      schedule();
+    };
+    const handleKeyUp = () => {
+      lastPointerRef.current = null;
+      schedule();
     };
     const releasePressLater = () => {
       if (!pressingPopoverRef.current) return;
@@ -193,11 +218,12 @@ export function ReductionRequestSelectionPopover({
         schedule();
       }, POPOVER_PRESS_HOLD_MS);
     };
+
     document.addEventListener("selectionchange", schedule);
-    document.addEventListener("mouseup", schedule);
-    document.addEventListener("keyup", schedule);
+    document.addEventListener("mouseup", handleMouseUp);
+    document.addEventListener("keyup", handleKeyUp);
     document.addEventListener("touchend", schedule);
-    document.addEventListener("pointerup", schedule);
+    document.addEventListener("pointerup", handlePointerUp);
     window.addEventListener("pointerup", releasePressLater);
     window.addEventListener("pointercancel", releasePressLater);
     window.addEventListener("touchend", releasePressLater);
@@ -207,10 +233,10 @@ export function ReductionRequestSelectionPopover({
       clearPressReleaseTimer();
       pressingPopoverRef.current = false;
       document.removeEventListener("selectionchange", schedule);
-      document.removeEventListener("mouseup", schedule);
-      document.removeEventListener("keyup", schedule);
+      document.removeEventListener("mouseup", handleMouseUp);
+      document.removeEventListener("keyup", handleKeyUp);
       document.removeEventListener("touchend", schedule);
-      document.removeEventListener("pointerup", schedule);
+      document.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointerup", releasePressLater);
       window.removeEventListener("pointercancel", releasePressLater);
       window.removeEventListener("touchend", releasePressLater);
@@ -231,7 +257,6 @@ export function ReductionRequestSelectionPopover({
     const anchor: SelectedPassageAnchor = {
       targetMessageId: floating.targetMessageId,
       quote: floating.quote,
-      anchorRect: floating.anchorRect,
     };
     if (containerRef.current) clearSelectionWithin(containerRef.current);
     setFloating(null);

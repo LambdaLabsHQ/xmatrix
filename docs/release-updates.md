@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: in-flow passage-level comment cards & cursor-positioned trigger icon
+
+Places the desktop monochrome comment icon trigger (`ReductionRequestSelectionPopover`) directly beside the mouse pointer on release (or at the selection caret for keyboard selection) instead of the selection midpoint, and injects comment composers and persisted comment cards directly in-flow (`INLINE_COMMENT_SLOT_TAG` via `collaborative-selection.ts` and `InlineCommentSlotProvider`) immediately beneath the exact highlighted paragraph or list item so comments occupy real space in the document and never vanish on outside clicks. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: passage-anchored paper comments with monochrome icon trigger
 
 Redesigned Channel inline comments so both composing and reading anchor directly to the exact highlighted words rather than attaching cards to the bottom of each message: text selection shows a clean monochrome comment icon trigger (no jargon labels), clicking it opens a clean paper popover directly below the highlighted passage, persisted open comments and their replies collapse into the exact highlighted text (clickable highlight + subtle monochrome line marker) instead of cluttering the timeline below messages, and internal jargon ("归约 / 待归约 / 归约为正文 / 已写回原段") is removed in favor of plain Resolve (`✓`) and inline Reply. Web only. Recovery is a CI-validated beta reverting this change.
