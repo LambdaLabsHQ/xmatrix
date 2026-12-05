@@ -69,6 +69,9 @@ function publisherFixture(t, reply) {
   const f = fixture(), reads = [];
   f.dependencies.grant = async (_env, spaceId, accountId) => ({ accountId, appClientId: env.CONNECTOR_STRIPE_CLIENT_ID,
     generation: f.state.connections[0]?.grantGeneration, accessToken: "retained-account-token" });
+  // Avoid stacking nested fetch mocks across loop iterations inside one test,
+  // which leaves a stale wrapper on globalThis.fetch after FIFO mock teardown.
+  t.mock.restoreAll();
   t.mock.method(globalThis, "fetch", async (url, init) => {
     reads.push({ url: String(url), headers: new Headers(init.headers) });
     return reply(url, init);
