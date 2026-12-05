@@ -1382,7 +1382,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   );
   const unifiedTailDraftOpen = channelEditTailSlotOpen({
     channelEligible: Boolean(selectedChannel && canUseSelectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
-    hasTailDraftState: Boolean(selectedChannel && tailDraftState?.channelId === selectedChannel.id),
+    // The commit owner keeps its editor mounted after the unsent draft is consumed.
+    hasTailDraftState: suppressedTailClientIds.size > 0 || Boolean(selectedChannel && tailDraftState?.channelId === selectedChannel.id),
     hasPersistedDraft: hasPersistedChannelDraftText,
     emptyDesktopTail: Boolean(!isMobileViewport && !desktopTailHasHistory && !timelineLoading),
     inlineEditActive: inlineDraftState.editOpen,
@@ -1428,15 +1429,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     });
     scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
   });
-  const dismissTailDraft = useStableCallback((channelId?: string) => {
-    const id = channelId ?? selectedChannel?.id;
-    if (!id) return;
+  const clearTailDraftText = useStableCallback((id: string) => {
     if (tailDraftBodyRef.current?.channelId === id) tailDraftBodyRef.current = null;
     composerDraftAtom.updateChannel(
       channelKey(id),
       (current) => patchDraft(editText(current, ""), { invocationDraft: undefined }),
       { persist: "immediate" },
     );
+  });
+  const dismissTailDraft = useStableCallback((channelId?: string) => {
+    const id = channelId ?? selectedChannel?.id;
+    if (!id) return;
+    clearTailDraftText(id);
     setTailDraftState((current) => (current?.channelId === id ? null : current));
   });
   const focusTailLiveEditor = useStableCallback(() => {
@@ -1873,7 +1877,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
   const unifiedDocumentTail = Boolean(isMainDraftChannel || (selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask));
-  const showTailSlot = Boolean(unifiedDocumentTail && (unifiedTailDraftOpen || isMainDraftChannel || Boolean(adoptedDraftSession)));
+  const showTailSlot = Boolean(unifiedDocumentTail && (unifiedTailDraftOpen || isMainDraftChannel || adoptedDraftSession));
   const activeTailDraft = selectedChannel && tailDraftState?.channelId === selectedChannel.id ? tailDraftState : null;
   const tailDraftKey = isMainDraftChannel
     ? (draftChannelSession?.key ?? "draft-ch:0")
@@ -2068,6 +2072,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                     current ? { key: current.key, adoptedChannelId: createdChannel.id } : null
                   ));
                   activateCreatedConversation(createdChannel);
+                } else if (selectedChannelIdRef.current) {
+                  clearTailDraftText(selectedChannelIdRef.current);
                 }
               }}
               onEditBoundBlock={handleEditTailBoundBlock}
@@ -2124,6 +2130,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     activateCreatedConversation,
     activeTailDraft,
     bindTailInsertBlock,
+    clearTailDraftText,
     commitDraftChannelFirstBlock,
     commitInlineDocumentBlock,
     companion,

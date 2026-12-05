@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { createPortal } from "react-dom";
 import {
   channelEditFocusPreventScroll,
-  liveInsertAcceptsBodyChange,
+  liveInsertAcceptsDraftChange,
   liveInsertCommitResolvedAction,
   liveMediaCanRevokeLocalUrl,
   liveMediaShouldClearEditorBuffer,
@@ -518,10 +518,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const uploadingCountRef = useRef(0);
   const [picks, setPicks] = useState<ComposerInvocationDraft | undefined>(() => props.initialInvocationDraft);
   const picksRef = useRef<ComposerInvocationDraft | undefined>(props.initialInvocationDraft);
+  const canPublishDraftRef = useRef<() => boolean>(() => false);
   const updatePicks = (next: ComposerInvocationDraft | undefined) => {
     picksRef.current = next;
     setPicks(next);
-    propsRef.current.onInvocationDraftChange?.(next);
+    if (canPublishDraftRef.current()) propsRef.current.onInvocationDraftChange?.(next);
   };
   const sendDraft = useSendLiveBlockDraft();
   const reportHumanCursor = useReportHumanWorkingCursor();
@@ -919,6 +920,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let committing = false;
     let queuedCommit: { reason: LiveBlockCommitMeta["reason"]; closeAfter: boolean } | null = null;
     let boundBlockId: string | null = propsRef.current.mode === "edit" ? (propsRef.current.blockId ?? null) : null;
+    const canPublishDraft = () => liveInsertAcceptsDraftChange(dismissed, boundBlockId !== null);
+    canPublishDraftRef.current = canPublishDraft;
     const committedAttachmentIds = new Set<string>();
     let committedOnce = false;
     let autoCommitTimer: number | null = null;
@@ -2051,7 +2054,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
       } else {
         setDraftText(syncedMd);
-        if (liveInsertAcceptsBodyChange(dismissed)) {
+        if (canPublishDraft()) {
           propsRef.current.onBodyChange?.(syncedMd);
         }
       }
@@ -2313,7 +2316,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           if (isRemoteYjsChange) {
             if (!hasUserDocChange) baselineMarkdown = nextMd;
             setDraftText(nextMd);
-            if (liveInsertAcceptsBodyChange(dismissed)) {
+            if (canPublishDraft()) {
               propsRef.current.onBodyChange?.(nextMd);
             }
             updateMentionMenu();
@@ -2331,7 +2334,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             updatePicks(updateComposerInvocationDraft(picksRef.current, nextMd));
             setDraftText(nextMd);
           }
-          if (liveInsertAcceptsBodyChange(dismissed)) {
+          if (canPublishDraft()) {
             propsRef.current.onBodyChange?.(nextMd);
           }
           updateMentionMenu();

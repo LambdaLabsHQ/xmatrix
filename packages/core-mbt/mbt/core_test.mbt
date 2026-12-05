@@ -221,10 +221,10 @@ test "wave3: github fact, block session, quota probe, presence merge, launch ran
   assert_eq(@core.live_insert_rendered_copies(2, true), 1)
   assert_eq(@core.live_insert_rendered_copies(3, true), 1)
   assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, true, true), 1)
-  assert_eq(@core.live_insert_remounts_on_bind(1), 0)
   assert_eq(@core.live_insert_commit_resolved_action(true, false, false, true, true, true), 2)
   assert_eq(@core.live_insert_commit_resolved_action(true, false, false, false, false, true), 2)
-  assert_eq(@core.live_insert_accepts_body_change(true), false)
+  assert_eq(@core.live_insert_accepts_draft_change(true, false), false)
+  assert_eq(@core.live_insert_accepts_draft_change(false, true), false)
   assert_eq(@core.live_insert_window_keydown_eligible(false, false, true), false)
 }
 

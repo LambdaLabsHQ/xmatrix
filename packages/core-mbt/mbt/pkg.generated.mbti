@@ -194,15 +194,13 @@ pub fn live_draft_valid_offsets(Int32, Int32, Bool, Int32, Bool, Int32) -> Bool
 
 pub fn live_draft_valid_timestamps(Bool, Int64, Bool, Int64, Bool, Int64) -> Bool
 
-pub fn live_insert_accepts_body_change(Bool) -> Bool
+pub fn live_insert_accepts_draft_change(Bool, Bool) -> Bool
 
 pub fn live_insert_commit_resolved_action(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn live_insert_commit_start(Bool) -> LiveInsertCommitPlan
 
 pub fn live_insert_new_conversation_cancel_action(Bool) -> Int32
-
-pub fn live_insert_remounts_on_bind(Int32) -> Int32
 
 pub fn live_insert_rendered_copies(Int32, Bool) -> Int32
 
