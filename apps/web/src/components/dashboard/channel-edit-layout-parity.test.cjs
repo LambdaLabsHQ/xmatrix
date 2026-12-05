@@ -115,6 +115,7 @@ function parseTwDecl(util) {
     "text-[0.95em]": [["font-size", "0.95em"]],
     "text-[0.9em]": [["font-size", "0.9em"]],
     "leading-5": [["line-height", "20px"]],
+    "leading-[1.65]": [["line-height", "1.65"]],
     "leading-[1.75]": [["line-height", "1.75"]],
     "leading-[1.3]": [["line-height", "1.3"]],
     "leading-[1.35]": [["line-height", "1.35"]],
@@ -445,7 +446,7 @@ function extractCssModel() {
   }
   readRules.push({ pred: "(and (or (= tag 15) (= tag 16)) is_last)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "padding-right", val: "0px" });
   readRules.push({ pred: "(and (= tag 16) is_last_row)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "border-bottom-width", val: "0px" });
-  addReadTokens("(= tag 12)", "mt-4 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
+  addReadTokens("(= tag 12)", "mt-2 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
   const mdImgClass = /LoadingImage[^>]*className="([^"]+)"/.exec(mdImgSrc)?.[1] ?? "";
   addReadTokens("(= tag 18)", `mt-2 inline-block max-w-full align-top ${mdImgClass}`);
   addReadTokens("(= tag 19)", "block w-[min(12rem,100%)] overflow-hidden aspect-square object-cover rounded-[0.75rem] border");

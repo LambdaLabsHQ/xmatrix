@@ -1,4 +1,5 @@
 import type { HumanRuntimeSession } from "./human-port";
+import { inferClientReleaseChannel, normalizeClientPlatform } from "@xmatrix/protocol";
 import {
   hibernationBoundedJson,
   hibernationClientVersions,
@@ -34,15 +35,16 @@ export function parseHumanHibernationAttachment(value: unknown): HumanHibernatio
   if (!hibernationRecord(session) ||
       !hibernationHasOnlyKeys(session, [
         "user", "connectedAt", "lastSeenAt", "focusedChannelId",
-        "deviceClient", "deviceLabel", "platform", "clientVersion", "clientProtocolVersion", "presenceDigest",
-        "presenceCoverage", "instanceRecords", "browserRead", "instanceLive", "workingPresence", "liveBlockDraft",
+        "deviceClient", "deviceLabel", "platform", "clientVersion", "releaseChannel", "clientProtocolVersion", "presenceDigest",
+        "presenceCoverage", "instanceRecords", "browserRead", "instanceLive", "workingPresence", "workingPresenceCharSpan", "liveBlockDraft",
       ]) ||
       !hibernationValidDate(session.connectedAt) || !hibernationValidDate(session.lastSeenAt) ||
       !(session.focusedChannelId === null || hibernationBoundedString(session.focusedChannelId)) ||
       !(session.deviceClient === undefined || hibernationBoundedString(session.deviceClient)) ||
       !(session.deviceLabel === undefined || hibernationBoundedString(session.deviceLabel)) ||
-      !(session.platform === undefined || hibernationBoundedString(session.platform)) ||
+      !(session.platform === undefined || normalizeClientPlatform(session.platform) !== undefined) ||
       !(session.clientVersion === undefined || hibernationBoundedString(session.clientVersion, 64)) ||
+      !(session.releaseChannel === undefined || inferClientReleaseChannel(undefined, session.releaseChannel) !== undefined) ||
       !(session.clientProtocolVersion === undefined ||
         (Number.isSafeInteger(session.clientProtocolVersion) && (session.clientProtocolVersion as number) > 0)) ||
       !(session.presenceDigest === undefined || session.presenceDigest === true) ||
@@ -51,6 +53,7 @@ export function parseHumanHibernationAttachment(value: unknown): HumanHibernatio
       !(session.browserRead === undefined || session.browserRead === true) ||
       !(session.instanceLive === undefined || session.instanceLive === true) ||
       !(session.workingPresence === undefined || session.workingPresence === true) ||
+      !(session.workingPresenceCharSpan === undefined || session.workingPresenceCharSpan === true) ||
       !(session.liveBlockDraft === undefined || session.liveBlockDraft === true)) {
     return undefined;
   }
@@ -71,7 +74,10 @@ export function parseHumanHibernationAttachment(value: unknown): HumanHibernatio
       focusedChannelId: session.focusedChannelId,
       ...(typeof session.deviceClient === "string" ? { deviceClient: session.deviceClient } : {}),
       ...(typeof session.deviceLabel === "string" ? { deviceLabel: session.deviceLabel } : {}),
-      ...(typeof session.platform === "string" ? { platform: session.platform } : {}),
+      ...(normalizeClientPlatform(session.platform) ? { platform: normalizeClientPlatform(session.platform) } : {}),
+      ...(inferClientReleaseChannel(undefined, session.releaseChannel)
+        ? { releaseChannel: inferClientReleaseChannel(undefined, session.releaseChannel) }
+        : {}),
       ...hibernationClientVersions(session),
       ...(session.presenceDigest === true ? { presenceDigest: true } : {}),
       ...(session.presenceCoverage === true ? { presenceCoverage: true } : {}),
@@ -79,6 +85,7 @@ export function parseHumanHibernationAttachment(value: unknown): HumanHibernatio
       ...(session.browserRead === true ? { browserRead: true } : {}),
       ...(session.instanceLive === true ? { instanceLive: true } : {}),
       ...(session.workingPresence === true ? { workingPresence: true } : {}),
+      ...(session.workingPresenceCharSpan === true ? { workingPresenceCharSpan: true } : {}),
       ...(session.liveBlockDraft === true ? { liveBlockDraft: true } : {}),
     },
   };

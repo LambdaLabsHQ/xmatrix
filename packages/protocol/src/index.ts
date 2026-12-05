@@ -17,6 +17,7 @@ export * from "./conversation-name.js";
 export * from "./app-connector-manifests.js";
 export { GOOGLE_IDENTITY_SCOPES } from "./app-connector-event-manifests.js";
 export * from "./client-compatibility.js";
+export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
 export * from "./channel-document.js";
 export * from "./collaborator-declaration.js";

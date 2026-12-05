@@ -9,6 +9,11 @@ import {
 import { channelHistoryAs } from "./runtime-messages";
 import { RuntimeClientOperationError } from "./runtime-operation-failure";
 import { admitRequest } from "../request-rate-limit";
+import {
+  HUMAN_HUB_CAPABILITIES,
+  resolveHubHandshakeIdentity,
+  type HubHandshakeIdentity,
+} from "./hub-handshake-metadata";
 
 export interface PostgresHumanPortDependencies {
   authenticate(token: string): Promise<AuthUser>;
@@ -16,6 +21,8 @@ export interface PostgresHumanPortDependencies {
   admitConnect?(userId: string): Promise<boolean>;
   /** A Channel's history as the signed-in Human reads it. */
   readHistory(input: Parameters<typeof channelHistoryAs>[1]): Promise<Record<string, unknown>>;
+  /** Optional Hub version/channel identity returned on `human_connected`. */
+  hubIdentity?: HubHandshakeIdentity;
 }
 
 /** Concrete Human composition using only typed auth, private Authority commands, and live projection fanout. */
@@ -25,6 +32,7 @@ export class PostgresHumanPort implements HumanSocketBackend {
       authenticate: (token) => verifyAuthToken(token, input.env),
       admitConnect: (userId) => admitRequest(input.env, "human_connect", userId),
       readHistory: (read) => channelHistoryAs(input.env, read),
+      hubIdentity: resolveHubHandshakeIdentity(input.env),
     });
   }
 
@@ -44,9 +52,17 @@ export class PostgresHumanPort implements HumanSocketBackend {
     if (this.dependencies.admitConnect && !await this.dependencies.admitConnect(user.id)) {
       throw new RuntimeClientOperationError("human_rate_limited");
     }
+    const hubIdentity = this.dependencies.hubIdentity ?? resolveHubHandshakeIdentity();
     return {
       user,
-      connected: { type: "human_connected" as const, requestId: message.requestId, user },
+      connected: {
+        type: "human_connected" as const,
+        requestId: message.requestId,
+        user,
+        ...(hubIdentity.hubVersion ? { hubVersion: hubIdentity.hubVersion } : {}),
+        hubReleaseChannel: hubIdentity.hubReleaseChannel,
+        hubCapabilities: [...HUMAN_HUB_CAPABILITIES],
+      },
     };
   }
 
