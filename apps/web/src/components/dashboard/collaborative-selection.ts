@@ -22,11 +22,11 @@ export const COEDIT_TRACE_UNDERLINE_ALPHA = 0.65;
 export const INLINE_COMMENT_SLOT_TAG = "xmatrix-comment-slot";
 
 /** Warm gold paper tint for text passages with an open inline comment. */
-export const REDUCTION_ANCHOR_ALPHA = 0.24;
+export const REDUCTION_ANCHOR_ALPHA = 0.13;
 /** Slightly richer warm gold tint while the passage's comment popover is open. */
-export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.42;
+export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.23;
 /** Crisp warm gold underline alpha for open inline comment anchor passages. */
-export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.78;
+export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.64;
 /** Google-Docs warm gold color for open inline comment highlights. */
 export const REDUCTION_ANCHOR_COLOR = "#f2b632";
 /** Total dwell window (ms) before a transient reading highlight fades out cleanly. */
@@ -378,6 +378,12 @@ export function collaborativeSelectionBackground(color: string, alpha = COLLABOR
   return `color-mix(in srgb, ${trimmed || "#888888"} ${pct}%, transparent)`;
 }
 
+export function commentAnchorStyle(color: string, active = false): string {
+  const background = collaborativeSelectionBackground(color, active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA);
+  const underline = collaborativeSelectionBackground(color, REDUCTION_ANCHOR_UNDERLINE_ALPHA);
+  return `background-color: ${background}; border-bottom: 1px solid ${underline}; border-radius: 2px;`;
+}
+
 /**
  * Normalizes a `[start, end)` selection range. Strictly returns `null` unless
  * `start < end` after clamping, ensuring collapsed carets and normal typing emit
@@ -679,18 +685,13 @@ export function applyCollaborativeSelectionsToHast(
               ? (range.fading ? "transparent" : collaborativeSelectionBackground(range.color, READING_SELECTION_ALPHA))
               : isCoEdit
                 ? collaborativeSelectionBackground(range.color, COEDIT_TRACE_ALPHA)
-                : isAnchor
-                  ? collaborativeSelectionBackground(
-                    range.color,
-                    range.active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA,
-                  )
-                  : collaborativeSelectionBackground(range.color);
+                : collaborativeSelectionBackground(range.color);
             const style = isReading
               ? `background-color: ${bg}; border-radius: 2px; transition: background-color ${READING_SELECTION_FADE_MS}ms ease-out;`
               : isCoEdit
                 ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
                 : isAnchor
-                  ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_UNDERLINE_ALPHA)}; border-radius: 2px; cursor: pointer;`
+                  ? `${commentAnchorStyle(range.color, range.active)} cursor: pointer;`
                   : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",

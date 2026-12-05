@@ -7892,3 +7892,7 @@ values are excluded. This supplies missing diagnosis, without attributing the
 original mismatch. Existing refusal codes, retry policy, failed-handshake close,
 connection claims and strict authority checks remain unchanged. Hub only; no
 schema or native change. Recovery is a CI-validated beta Hub reverting the change.
+
+## Unreleased: Channel comments stay beside the selected passage
+
+New comments retain the selected occurrence even when other passages repeat the same words. Open comments remain beside that paragraph or list item while editing the document. Comments use lighter inline styling and plain action labels. Older comments with a unique excerpt still attach by their text. Web only. Recovery is a CI-validated beta reverting this change.
