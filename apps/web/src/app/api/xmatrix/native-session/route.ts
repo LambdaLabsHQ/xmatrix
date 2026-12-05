@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { HUB_ROUTES, type AuthResponse, withRoute } from "@xmatrix/protocol";
+import { accessTokenNeedsRefresh } from "@/lib/auth-session-policy";
 import { getXMatrixHubUrl } from "@/lib/xmatrix";
 import {
   NATIVE_ACCESS_COOKIE,
@@ -23,7 +24,11 @@ export async function GET(request: Request) {
     return NextResponse.json({ session: null });
   }
 
-  const current = accessToken ? await loadUserFromAccessToken(accessToken) : null;
+  // Skip the doomed GET /api/auth/me round trip when the cached access JWT is
+  // already expired or within its refresh window; refresh straight away instead.
+  const current = accessToken && !accessTokenNeedsRefresh(accessToken)
+    ? await loadUserFromAccessToken(accessToken)
+    : null;
   if (current && accessToken) {
     return NextResponse.json({
       session: sessionResponse({

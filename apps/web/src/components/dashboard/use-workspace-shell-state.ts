@@ -989,17 +989,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [historyBook, user?.id, requestedLiveChannelId, requestLiveChannelSnapshot]);
   const hasChannelRoute = Boolean(routeInfo.channelKey || routeInfo.legacyChannelId);
   const startupHistoryChannelId = exactRouteHistoryId || routeChannelId;
+  const isMessagesChannelRoute = routeInfo.view === "messages" && hasChannelRoute;
   const startupBackgroundReady = useStartupBackgroundReady(
-    token && authenticatedUserId && routeInfo.view === "messages"
-      ? hasChannelRoute
+    token && authenticatedUserId
+      ? isMessagesChannelRoute
         ? JSON.stringify([authenticatedUserId, routeInfo.channelKey, routeInfo.legacyChannelId])
         : startupCatalogKey
       : null,
-    hasChannelRoute
+    isMessagesChannelRoute
       ? Boolean(historyError || (selectedChannelId === startupHistoryChannelId && !loadingHistory))
       : Boolean(mobileListFixture || spacesError ||
         (spacesAuthorityReady(spacesLoadedUserId, authenticatedUserId) && spaces.length === 0) ||
-        (startupCatalogKey && settledStartupCatalogKey === startupCatalogKey)),
+        (resolvedSpaceId && startupCatalogKey && settledStartupCatalogKey === startupCatalogKey)),
   );
 
   const markNativeMessageNotified = useCallback((messageId: string | null | undefined) => {
