@@ -85,6 +85,20 @@ export function attention_is_busy_verb(verb: MoonBit.Int): MoonBit.Bool;
 
 export function attention_is_active_verb(verb: MoonBit.Int): MoonBit.Bool;
 
+export function cross_space_grant_decide(current_status: MoonBit.Int,
+                                         action: MoonBit.Int,
+                                         scope_matches: MoonBit.Bool,
+                                         widens_channel_to_space: MoonBit.Bool): any;
+
+export function cross_space_grant_effective_status(stored_status: MoonBit.Int,
+                                                   is_expired: MoonBit.Bool): MoonBit.Int;
+
+export function tombstone_mutation_gate(is_original_author: MoonBit.Bool,
+                                        is_streaming: MoonBit.Bool,
+                                        is_collaboratively_editable: MoonBit.Bool,
+                                        actor_is_user: MoonBit.Bool,
+                                        revisions_flag_enabled: MoonBit.Bool): any;
+
 export function block_resolve_reply_intent(has_edit: MoonBit.Bool,
                                            has_coalesced: MoonBit.Bool,
                                            has_under: MoonBit.Bool,
