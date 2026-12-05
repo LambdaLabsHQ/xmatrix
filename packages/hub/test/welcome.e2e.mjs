@@ -7,7 +7,7 @@ import { connectDaemon, createWorkspace } from "./agent-launch-postgres.fixture.
 import { inWorkerTransaction, registerTestAgent } from "./registration-launch.fixture.mjs";
 import { personal, steps, welcome, withWelcomeAgent } from "./welcome.fixture.mjs";
 
-describe("welcome", { concurrency: 4 }, () => {
+describe("welcome", { concurrency: 8 }, () => {
 
 test("a personal Space opens with xMatrix's welcome, written once", () =>
   withOwnerWorker("Ada Lovelace", async ({ call }) => {

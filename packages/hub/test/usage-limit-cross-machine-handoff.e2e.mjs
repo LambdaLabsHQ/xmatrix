@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { usageLimitedOnMachineA } from "./usage-limit-cross-machine-handoff.fixture.mjs";
 
-describe("usage-limit cross-machine handoff", { concurrency: 4 }, () => {
+describe("usage-limit cross-machine handoff", { concurrency: 8 }, () => {
 test("a usage-limited Instance's checkout moves to another machine through one handoff:@auto", async () => {
   const commit = "d".repeat(40);
   const { branch, successor } = await usageLimitedOnMachineA(stop => ({

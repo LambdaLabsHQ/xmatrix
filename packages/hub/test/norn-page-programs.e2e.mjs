@@ -3,7 +3,7 @@ import { answerNornRequest, inTestTransaction, isSpawnOf, runHubCommand as run }
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, test } from "./agent-mention-spawn.fixture.mjs";
 import { block, pageScene, REVIEW } from "./norn-page-programs.fixture.mjs";
 
-describe("norn page programs", { concurrency: 4 }, () => {
+describe("norn page programs", { concurrency: 5 }, () => {
 test("a program block on a page runs in a conversation of its own, and the page says how it stands", () => pageScene("norn-page", async ({ worker, scenario, daemon, call, pages, until }) => {
     // A block that does not check starts nothing, and the page says why.
     const { page } = await call(pages, "POST", { title: "Design", body: `# Design\n\n${block(`run(@codex, "Review")`)}\n` });

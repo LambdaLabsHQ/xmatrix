@@ -1,3 +1,4 @@
+import { describe } from "node:test";
 import { assert, json, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 import { createPgSpawnableScenario, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { createFileScopedHubWorker } from "./e2e-utils.mjs";
@@ -9,6 +10,7 @@ const sharedMentionOnlyWorker = createFileScopedHubWorker({}, () =>
     name: "Mention Only E2E",
   }));
 
+describe("agent mention only source", { concurrency: 2 }, () => {
 test("a Channel message with trailing whitespace launches from its exact source", async () => {
   const worker = await sharedMentionOnlyWorker.get();
   let daemon;
@@ -93,4 +95,5 @@ test("a send without an Instance refuses summons until launch is explicitly requ
   } finally {
     daemon?.ws.close();
   }
+});
 });

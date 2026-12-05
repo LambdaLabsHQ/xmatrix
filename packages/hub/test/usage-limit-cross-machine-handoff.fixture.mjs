@@ -87,15 +87,15 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     const daemon = (machineId, hostId) => connectAgent(worker, { name: `xmatrix-daemon-${hostId}`, agentType: "xmatrix_daemon",
       metadata: { kind: "daemon", machineId, hostId, hostName: hostId,
         capabilities: modelScoped ? [...capabilities, "registration_native_model_v1"] : capabilities } }, ownerToken);
-    daemonA = await daemon(machineA, hostA);
-    daemonB = await daemon(machineB, hostB);
-    const claude = await createRoutableAgent(worker, { token: ownerToken, spaceId, name: "claude", harness: "claude",
-      machineId: machineA, hostId: hostA });
-    const codex = await createRoutableAgent(worker, { token: ownerToken, spaceId, name: "codex", harness: "codex",
-      machineId: machineB, hostId: hostB });
-    for (const { key } of [claude, codex]) {
-      await grantRegistrationRepository(worker, { token: ownerToken, key, repository, installationId });
-    }
+    [daemonA, daemonB] = await Promise.all([daemon(machineA, hostA), daemon(machineB, hostB)]);
+    const [claude, codex] = await Promise.all([
+      createRoutableAgent(worker, { token: ownerToken, spaceId, name: "claude", harness: "claude",
+        machineId: machineA, hostId: hostA }),
+      createRoutableAgent(worker, { token: ownerToken, spaceId, name: "codex", harness: "codex",
+        machineId: machineB, hostId: hostB }),
+    ]);
+    await Promise.all([claude, codex].map(({ key }) =>
+      grantRegistrationRepository(worker, { token: ownerToken, key, repository, installationId })));
     if (waitForQuota) await inTestTransaction(tx => recordRegistrationUsageLimit(tx, {
       ownerUserId: userId, machineId: machineB, harness: "codex", resetsAt: new Date(Date.now()+3_600_000).toISOString(),
     }));
