@@ -44,6 +44,8 @@ export interface AttentionLocus {
   readonly actor: WorkingPresenceActor;
   readonly container: AttentionContainer;
   readonly blockId?: string;
+  readonly charOffset?: number;
+  readonly charEnd?: number;
   readonly verb: WorkingPresenceVerb;
   readonly object?: string;
   readonly waitingOn?: WorkingPresenceWaitingOn;
@@ -56,6 +58,8 @@ export type AgentAttentionInput =
       readonly actor: WorkingPresenceActor;
       readonly container: AttentionContainer;
       readonly blockId?: string;
+      readonly charOffset?: number;
+      readonly charEnd?: number;
       readonly verb: WorkingPresenceVerb;
       readonly object?: string;
       readonly waitingOn?: WorkingPresenceWaitingOn;
@@ -122,6 +126,8 @@ function sameAttentionLocus(
     a.actor.name === b.actor.name &&
     sameAttentionContainer(a.container, b.container) &&
     a.blockId === b.blockId &&
+    a.charOffset === b.charOffset &&
+    a.charEnd === b.charEnd &&
     a.verb === b.verb &&
     a.object === b.object &&
     sameWaitingOn(a.waitingOn, b.waitingOn) &&
@@ -135,6 +141,8 @@ export function locusToWorkingPresenceRecord(locus: AttentionLocus): WorkingPres
     verb: locus.verb,
     since: locus.since,
     ...(locus.blockId ? { blockId: locus.blockId } : {}),
+    ...(locus.charOffset !== undefined ? { charOffset: locus.charOffset } : {}),
+    ...(locus.charEnd !== undefined ? { charEnd: locus.charEnd } : {}),
     ...(locus.object ? { object: locus.object } : {}),
     ...(locus.waitingOn ? { waitingOn: locus.waitingOn } : {}),
   };
@@ -217,10 +225,19 @@ function reduceAgentLocus(
       since: decision.since,
     };
   }
+  const sameResolvedBlock = sameTarget && prev !== null && prev.blockId === blockId;
+  const charOffset = input.charOffset !== undefined
+    ? input.charOffset
+    : (sameResolvedBlock ? prev.charOffset : undefined);
+  const charEnd = input.charEnd !== undefined
+    ? input.charEnd
+    : (input.charOffset !== undefined ? undefined : (sameResolvedBlock ? prev.charEnd : undefined));
   return {
     actor,
     container: input.container,
     ...(blockId ? { blockId } : {}),
+    ...(charOffset !== undefined ? { charOffset } : {}),
+    ...(charEnd !== undefined ? { charEnd } : {}),
     verb: input.verb,
     ...(input.object ? { object: input.object } : {}),
     ...(decision.keepWaitingOn && input.waitingOn ? { waitingOn: input.waitingOn } : {}),

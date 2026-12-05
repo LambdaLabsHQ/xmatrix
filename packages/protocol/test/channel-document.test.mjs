@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  createAgentAttentionStream,
+  parseChannelDocumentCursorRequest,
+  parseChannelDocumentPatchRequest,
+  parseWorkingPresenceInput,
+  parseWorkingPresenceRecord,
+} from "../dist/index.js";
+
+test("working_presence accepts bounded charOffset/charEnd and rejects negative or inverted spans", () => {
+  const ok = parseWorkingPresenceInput({
+    blockId: "chunk-1",
+    charOffset: 12,
+    charEnd: 24,
+    verb: "editing",
+  });
+  assert.deepEqual(ok, { blockId: "chunk-1", charOffset: 12, charEnd: 24, verb: "editing" });
+
+  assert.equal(parseWorkingPresenceInput({ blockId: "chunk-1", charOffset: -1, verb: "editing" }), undefined);
+  assert.equal(parseWorkingPresenceInput({ blockId: "chunk-1", charOffset: 20, charEnd: 10, verb: "editing" }), undefined);
+  assert.equal(parseWorkingPresenceInput({ blockId: "chunk-1", charOffset: 1.5, verb: "editing" }), undefined);
+
+  const rec = parseWorkingPresenceRecord({
+    actor: { kind: "agent", id: "inst-1", name: "antigravity:1" },
+    blockId: "chunk-1",
+    charOffset: 8,
+    charEnd: 14,
+    verb: "reading",
+    since: 1_000,
+  });
+  assert.equal(rec?.charOffset, 8);
+  assert.equal(rec?.charEnd, 14);
+});
+
+test("createAgentAttentionStream preserves charOffset on same chunk and clears it when moving chunks", () => {
+  const emitted = [];
+  const stream = createAgentAttentionStream((ev) => emitted.push(ev));
+  const actor = { kind: "agent", id: "inst-1", name: "antigravity:1" };
+  const container = { kind: "channel", id: "ch-1" };
+
+  stream.push({ kind: "focus", actor, container, blockId: "c1", charOffset: 42, charEnd: 48, verb: "editing", at: 1_000 });
+  assert.equal(emitted.at(-1)?.record.charOffset, 42);
+  assert.equal(emitted.at(-1)?.record.charEnd, 48);
+
+  // Moving within the same chunk emits a fresh record with updated charOffset.
+  stream.push({ kind: "focus", actor, container, blockId: "c1", charOffset: 90, verb: "editing", at: 2_000 });
+  assert.equal(emitted.at(-1)?.record.charOffset, 90);
+  assert.equal(emitted.at(-1)?.record.charEnd, undefined);
+
+  // Moving to another chunk without an explicit offset clears the stale offset from c1.
+  stream.push({ kind: "focus", actor, container, blockId: "c2", verb: "thinking", at: 3_000 });
+  assert.equal(emitted.at(-1)?.record.blockId, "c2");
+  assert.equal(emitted.at(-1)?.record.charOffset, undefined);
+});
+
+test("blockless channel document patch and cursor parsers enforce fail-closed validation", () => {
+  assert.deepEqual(
+    parseChannelDocumentPatchRequest({ mode: "patch", oldText: "foo", newText: "bar", contextBefore: "x " }),
+    { mode: "patch", oldText: "foo", newText: "bar", contextBefore: "x " },
+  );
+  assert.equal(parseChannelDocumentPatchRequest({ mode: "patch", oldText: "", newText: "bar" }), undefined);
+  assert.equal(parseChannelDocumentPatchRequest({ mode: "append", text: "   " }), undefined);
+
+  assert.deepEqual(
+    parseChannelDocumentCursorRequest({ quote: "target phrase", verb: "editing" }),
+    { quote: "target phrase", verb: "editing" },
+  );
+  assert.equal(parseChannelDocumentCursorRequest({ verb: "reading" }), undefined);
+  assert.equal(parseChannelDocumentCursorRequest({ docOffset: -5 }), undefined);
+});

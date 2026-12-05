@@ -167,6 +167,19 @@ export function decide_channel_switch_read(force_refresh: MoonBit.Bool,
                                            has_painted_window: MoonBit.Bool,
                                            socket_will_serve: MoonBit.Bool): MoonBit.Int;
 
+export function channel_doc_patch_chunk_slice(chunk_start: MoonBit.Int,
+                                              chunk_len: MoonBit.Int,
+                                              patch_start: MoonBit.Int,
+                                              patch_end: MoonBit.Int): any;
+
+export function channel_doc_local_offset(doc_offset: MoonBit.Int,
+                                         chunk_start: MoonBit.Int,
+                                         chunk_len: MoonBit.Int): MoonBit.Int;
+
+export function channel_doc_clamp_char_span(body_len: MoonBit.Int,
+                                            raw_start: MoonBit.Int,
+                                            raw_end: MoonBit.Int): any;
+
 export function css_utilities_beat_base_prosemirror(pm_spec: MoonBit.Int,
                                                     pm_order: MoonBit.Int,
                                                     util_spec: MoonBit.Int,
