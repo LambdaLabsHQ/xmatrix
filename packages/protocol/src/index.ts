@@ -300,4 +300,10 @@ export * from "./channel-block-yjs.js";
 export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
-export { pagePublishGateStatus, spaceMemberCreationDecision } from "@xmatrix/core-mbt";
+export {
+  pagePublishGateStatus,
+  quotaRetryDecideChoice,
+  spaceMemberCreationDecision,
+  startupFailureWakeGate,
+  unansweredStartVerdict,
+} from "@xmatrix/core-mbt";

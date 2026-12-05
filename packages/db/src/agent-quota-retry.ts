@@ -1,6 +1,7 @@
 import {
   digestCanonicalCloneCborV1,
   preparationRejectionMessage,
+  quotaRetryDecideChoice,
   type AgentQuotaRetry,
   type AgentQuotaRetryAdmission,
   type QuotaRetryRegistration,
@@ -283,9 +284,19 @@ export class PostgresQuotaRetryRepository {
       if (input.action === "wait" && ["waiting", "dispatching", "dispatched"].includes(String(row.state))) return;
       if (input.action === "wait" && (row.current !== true || Date.parse(String(row.expires_at)) <= Date.now()))
         throw new RegistrationAccessError("quota_retry_expired", 409);
-      if (row.state === "dispatched") throw new RegistrationAccessError("quota_retry_already_started", 409);
-      if (input.action === "wait" && row.state !== "offered" && row.state !== "waiting")
+      const currentState = String(row.state);
+      if (currentState === "offered" || currentState === "waiting" || currentState === "dispatching"
+          || currentState === "dispatched" || currentState === "cancelled") {
+        const decision = quotaRetryDecideChoice(currentState, input.action);
+        if (decision.httpStatus === 409) {
+          throw new RegistrationAccessError(
+            currentState === "dispatched" ? "quota_retry_already_started" : "quota_retry_cancelled",
+            409,
+          );
+        }
+      } else if (input.action === "wait") {
         throw new RegistrationAccessError("quota_retry_cancelled", 409);
+      }
       await tx.query({
         name: "quota_retry_choice_v2",
         text: `UPDATE data.agent_quota_retries SET state=$4,verify_until=NULL,
