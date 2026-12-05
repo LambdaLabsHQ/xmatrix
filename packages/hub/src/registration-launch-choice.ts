@@ -4,7 +4,7 @@ import {
   launchTierCompare,
 } from "@xmatrix/core-mbt";
 import { launchHarnessParameters, launchRefusal, validateHarnessParameterValues,
-  routingModelOptionNamed, routingQuotaScopeConstrains, routingQuotaVerdict, routingQuotaPace,
+  routingDefaultCatalogRow, routingModelOptionNamed, routingQuotaScopeConstrains, routingQuotaVerdict, routingQuotaPace,
   MACHINE_NETWORK_FRESH_MS, machineNetworkObservation,
   type EndpointNetworkObservation, type MachineNetworkObservation, type QuotaRetryModel, type QuotaRetryRegistration,
   type RoutingModelOption } from "@xmatrix/protocol";
@@ -99,11 +99,7 @@ function selectionFailure(phase: "environment" | "parameter", error: unknown): R
  * `isDefault`, or when an older/resumed catalog omitted `isDefault`, the row
  * matching the registration's observed `parameterModel`. */
 function defaultCatalogRow(candidate: RegistrationModelFacts): RoutingModelOption | undefined {
-  const catalog = candidate.modelCatalog ?? [];
-  return catalog.find(observed => observed.isDefault)
-    ?? (candidate.parameterModel
-      ? catalog.find(observed => routingModelOptionNamed(observed, candidate.parameterModel!))
-      : undefined);
+  return routingDefaultCatalogRow(candidate.modelCatalog, candidate.parameterModel);
 }
 
 /** The catalog row of the model a pair runs, or a summon names: the one the

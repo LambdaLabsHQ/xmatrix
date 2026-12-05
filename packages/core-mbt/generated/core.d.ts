@@ -316,6 +316,19 @@ export function daemon_spawn_outcome(spawn_ok: MoonBit.Bool,
                                      run_stopping: MoonBit.Bool,
                                      run_terminal: MoonBit.Bool): any;
 
+export function default_model_backfill_source(has_explicit_tag: MoonBit.Bool,
+                                              use_runtime_default: MoonBit.Bool,
+                                              has_written_model: MoonBit.Bool,
+                                              supports_native_model: MoonBit.Bool,
+                                              has_authoritative_default: MoonBit.Bool,
+                                              catalog_len: MoonBit.Int,
+                                              has_param_model: MoonBit.Bool): MoonBit.Int;
+
+export function default_model_catalog_index(explicit_default_idx: MoonBit.Int,
+                                            param_model_idx: MoonBit.Int,
+                                            catalog_len: MoonBit.Int,
+                                            allow_param_fallback: MoonBit.Bool): MoonBit.Int;
+
 export function workspace_launch_target_allowed(is_xmatrix_owned_dir: MoonBit.Bool): MoonBit.Bool;
 
 export function page_publish_gate_status(is_admin_or_owner: MoonBit.Bool,
