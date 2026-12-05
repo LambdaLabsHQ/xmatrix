@@ -1646,5 +1646,20 @@ integration("launch survives a hostname change with stale Workspace metadata and
       "runtime-default backfill must resolve the isDefault model, never an earlier switched parameterModel",
     );
 
+    // When a multi-model harness has no authoritative isDefault row at all, runtime-default
+    // preview/backfill must leave model unset rather than fabricating another instance's parameterModel.
+    await sql(`UPDATE data.instances SET presentation_json='{}'::jsonb`);
+    await sql(`UPDATE data.instances SET presentation_json=$2::jsonb,updated_at=now() WHERE instance_id=$1`,
+      [editedV3Launch.prepared[0].instanceId, JSON.stringify(newerResumedSwitchedPresentation)]);
+    const previewWithoutDefault = await launches.previewLaunch(
+      { actorUserId: "caller", body: "@codex check unknown default", tags: { harness: "codex" } },
+      chooseEdited,
+    );
+    assert.equal(
+      previewWithoutDefault.defaultModel,
+      undefined,
+      "multi-model preview without authoritative isDefault must not fabricate switched parameterModel",
+    );
+
   } finally { await setup.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await setup.end(); }
 });

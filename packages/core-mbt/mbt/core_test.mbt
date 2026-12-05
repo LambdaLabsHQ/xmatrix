@@ -1119,3 +1119,28 @@ test "quota_retry_machine_startup_failure_and_norn_request_policy" {
   let s_untouched = @core.channel_doc_patch_chunk_slice(36, 10, 6, 28)
   assert_eq(s_untouched.role, 0)
 }
+
+///|
+test "default model boundary: authoritative isDefault always beats earlier parameterModel and multi-model backfill never lies" {
+  // Authoritative isDefault at index 1 beats earlier parameterModel at index 0.
+  assert_eq(@core.default_model_catalog_index(1, 0, 2, true), 1)
+  assert_eq(@core.default_model_catalog_index(1, 0, 2, false), 1)
+  // Missing isDefault: allowed fallback uses param_model_idx; disallowed yields -1.
+  assert_eq(@core.default_model_catalog_index(-1, 0, 2, true), 0)
+  assert_eq(@core.default_model_catalog_index(-1, 0, 2, false), -1)
+  assert_eq(@core.default_model_catalog_index(-1, -1, 0, true), -1)
+
+  // Explicit model tag never backfills.
+  assert_eq(@core.default_model_backfill_source(true, true, false, true, true, 4, true), 0)
+  // Written/preferred model always uses written source (1).
+  assert_eq(@core.default_model_backfill_source(false, true, true, true, true, 4, true), 1)
+  // Runtime default with authoritative isDefault uses authoritative_default (2).
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, true, 4, true), 2)
+  // Multi-model harness without authoritative isDefault NEVER fabricates from parameterModel (0).
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, false, 4, true), 0)
+  // Single-model / catalog-less harness may still surface parameterModel (3).
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, false, 1, true), 3)
+  assert_eq(@core.default_model_backfill_source(false, true, false, true, false, 0, true), 3)
+  // Without native model support, runtime default omits backfill (0).
+  assert_eq(@core.default_model_backfill_source(false, true, false, false, true, 4, true), 0)
+}

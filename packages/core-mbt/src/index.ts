@@ -2118,3 +2118,49 @@ export function channelDocPatchChunkSlice(
     localEnd: raw.local_end,
   };
 }
+
+// --- 27. Registration default-model & launch backfill boundary algebra ---
+
+const DEFAULT_MODEL_BACKFILL_SOURCES = [
+  "none",
+  "written",
+  "authoritative_default",
+  "single_model_param",
+] as const;
+
+export type DefaultModelBackfillSource = (typeof DEFAULT_MODEL_BACKFILL_SOURCES)[number];
+
+export function defaultModelCatalogIndex(i: {
+  readonly explicitDefaultIndex: number;
+  readonly paramModelIndex: number;
+  readonly catalogLength: number;
+  readonly allowParamFallback: boolean;
+}): number {
+  const len = nat(i.catalogLength);
+  const explicitIdx = i.explicitDefaultIndex >= 0 && i.explicitDefaultIndex < len
+    ? Math.trunc(i.explicitDefaultIndex) : -1;
+  const paramIdx = i.paramModelIndex >= 0 && i.paramModelIndex < len
+    ? Math.trunc(i.paramModelIndex) : -1;
+  return mbt.default_model_catalog_index(explicitIdx, paramIdx, len, i.allowParamFallback);
+}
+
+export function defaultModelBackfillSource(i: {
+  readonly hasExplicitTag: boolean;
+  readonly useRuntimeDefault: boolean;
+  readonly hasWrittenModel: boolean;
+  readonly supportsNativeModel: boolean;
+  readonly hasAuthoritativeDefault: boolean;
+  readonly catalogLength: number;
+  readonly hasParamModel: boolean;
+}): DefaultModelBackfillSource {
+  const code = mbt.default_model_backfill_source(
+    i.hasExplicitTag,
+    i.useRuntimeDefault,
+    i.hasWrittenModel,
+    i.supportsNativeModel,
+    i.hasAuthoritativeDefault,
+    nat(i.catalogLength),
+    i.hasParamModel,
+  );
+  return DEFAULT_MODEL_BACKFILL_SOURCES[code] ?? "none";
+}

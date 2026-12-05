@@ -110,6 +110,10 @@ pub fn daemon_spawn_outcome(Bool, Bool, Bool, Bool) -> DaemonSpawnOutcome
 
 pub fn decide_channel_switch_read(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn default_model_backfill_source(Bool, Bool, Bool, Bool, Bool, Int32, Bool) -> Int32
+
+pub fn default_model_catalog_index(Int32, Int32, Int32, Bool) -> Int32
+
 pub fn device_approve_gate_status(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn device_waiting_request_status(Bool, Bool, Bool, Bool) -> Int32
