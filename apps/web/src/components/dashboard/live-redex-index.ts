@@ -1,30 +1,14 @@
-import {
-  connectorReceiptFixesOf,
-  harnessSignedOutNoticeOf,
-  machineOfflineNoticeOf,
-  quotaRetryOfferId,
-  settingsCardOf,
-} from "@xmatrix/protocol";
-import { supportHandoffCardOf } from "@/lib/support-handoff";
-import { isGitHubSlipEntrySettled } from "./conversation-activity-rows";
 import { crossSpaceReadMetadata } from "./cross-space-read-card";
 import { nornRequestMetadata } from "./norn-request-card";
 import { questionnaireMetadata } from "./questionnaire-card";
 import { parseReductionRequestBlock } from "./reduction-request";
-import { secretAccessRequestMetadata, secretRequestMetadata } from "./secret-request-card";
-import { turnFailureEvidenceOf } from "./turn-failure";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 export type OpenRedexKind =
   | "norn_request"
   | "reduction_request"
-  | "settings"
-  | "secret"
   | "cross_space_read"
-  | "questionnaire"
-  | "support_handoff"
-  | "github_live"
-  | "runtime_alert";
+  | "questionnaire";
 
 export interface OpenRedexEntry {
   readonly blockId: string;
@@ -33,14 +17,36 @@ export interface OpenRedexEntry {
   readonly label: string;
 }
 
+export interface CollectOpenRedexesOptions {
+  /** Signed-in viewer's user ID; filters Norn cards to those actionable by this viewer. */
+  readonly viewerUserId?: string;
+  /** Live pending cross-space read grant IDs confirmed by Hub for this viewer. */
+  readonly pendingCrossSpaceGrantIds?: ReadonlySet<string>;
+}
+
 /**
- * Pure functional Redex index over a rendered live document: unifies all
- * open human/agent pending items (Norn cards, embedded Reduction Requests,
- * Settings/Secret/Cross-Space/Support/Questionnaire cards, live PR/CI facts,
- * and unrecovered runtime alerts) into one ordered index without side-channel
- * state machines.
+ * Pure functional Redex index over a rendered live document: collects ONLY
+ * currently open, viewer-actionable items with deterministic settlement signals
+ * (open embedded comments, unsettled human-held Norn decision cards for this
+ * viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read
+ * grants).
+ *
+ * Intentionally excluded so "待处理" never points to items the user cannot act
+ * on or clear:
+ * - GitHub PR / CI / workflow fact blocks (`githubSlip`, `pr_lifecycle`):
+ *   self-updating external facts, not human-actionable tasks (e.g. a running
+ *   release train or historical failed workflow).
+ * - Agent-held or other-person-held Norn cards.
+ * - Static cards / runtime notices whose recovery state lives in per-card live
+ *   queries rather than row metadata (settings, secret, support handoff,
+ *   offline/signed-out/turn-failure/quota notices).
  */
-export function collectOpenRedexes(rows: readonly TimelineItem[]): OpenRedexEntry[] {
+export function collectOpenRedexes(
+  rows: readonly TimelineItem[],
+  options?: CollectOpenRedexesOptions,
+): OpenRedexEntry[] {
+  const viewerUserId = options?.viewerUserId?.trim() || undefined;
+  const pendingCrossSpaceGrantIds = options?.pendingCrossSpaceGrantIds;
   const redexes: OpenRedexEntry[] = [];
   for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex]!;
@@ -55,7 +61,7 @@ export function collectOpenRedexes(rows: readonly TimelineItem[]): OpenRedexEntr
       continue;
     }
 
-    // 2. Norn Request cards (open until a nornResolution / commandNotice settles it)
+    // 2. Norn Request cards (open human-held cards actionable by this viewer)
     const norn = nornRequestMetadata(
       hubMetadata
       ?? (row.senderKind === "system" ? row.metadata : undefined)
@@ -63,7 +69,10 @@ export function collectOpenRedexes(rows: readonly TimelineItem[]): OpenRedexEntr
     );
     if (norn) {
       const settled = Boolean(row.commandNotices?.[0]?.nornResolution || row.commandNotices?.[0]?.body);
-      if (!settled) {
+      const actionableByViewer =
+        norn.holderKind === "person"
+        && (!viewerUserId || !norn.holderUserId || norn.holderUserId === viewerUserId);
+      if (!settled && actionableByViewer) {
         redexes.push({ blockId, rowIndex, kind: "norn_request", label: norn.header || "待定决策" });
       }
       continue;
@@ -77,42 +86,10 @@ export function collectOpenRedexes(rows: readonly TimelineItem[]): OpenRedexEntr
       continue;
     }
 
-    // 4. Settings / Connector fix / Secret / Cross-space / Support cards
-    if (settingsCardOf(hubMetadata) || connectorReceiptFixesOf(row.metadata).length > 0) {
-      redexes.push({ blockId, rowIndex, kind: "settings", label: "待配置" });
-      continue;
-    }
-    if (crossSpaceReadMetadata(hubMetadata)) {
+    // 4. Cross-space read approval cards confirmed still pending on Hub for this viewer
+    const crossSpace = crossSpaceReadMetadata(hubMetadata);
+    if (crossSpace && pendingCrossSpaceGrantIds?.has(crossSpace.grantId)) {
       redexes.push({ blockId, rowIndex, kind: "cross_space_read", label: "跨空间授权" });
-      continue;
-    }
-    if (secretRequestMetadata(hubMetadata) || secretAccessRequestMetadata(hubMetadata)) {
-      redexes.push({ blockId, rowIndex, kind: "secret", label: "密钥请求" });
-      continue;
-    }
-    if (supportHandoffCardOf(hubMetadata)) {
-      redexes.push({ blockId, rowIndex, kind: "support_handoff", label: "支持移交" });
-      continue;
-    }
-
-    // 5. Live external GitHub facts (open PR, CI running/failed, pending review, active workflow)
-    if (row.githubSlip && row.githubSlip.some((entry) => !isGitHubSlipEntrySettled(entry))) {
-      redexes.push({ blockId, rowIndex, kind: "github_live", label: "进行中 PR/CI" });
-      continue;
-    }
-    if (row.autoFold?.kind === "pr_lifecycle" && (row.autoFold.needsAttention || row.autoFold.pendingReview)) {
-      redexes.push({ blockId, rowIndex, kind: "github_live", label: `PR #${row.autoFold.ref.number}` });
-      continue;
-    }
-
-    // 6. Unrecovered runtime alerts
-    if (
-      harnessSignedOutNoticeOf(hubMetadata)
-      || machineOfflineNoticeOf(hubMetadata)
-      || turnFailureEvidenceOf(row.metadata)
-      || quotaRetryOfferId(row.metadata)
-    ) {
-      redexes.push({ blockId, rowIndex, kind: "runtime_alert", label: "运行告警" });
     }
   }
   return redexes;
@@ -127,7 +104,7 @@ export interface DocumentOpeningAnchor {
 /**
  * Pure declarative document opening anchor: replaces blind chat-room bottom-snapping
  * with attention-driven placement:
- *   1. Open Redex (first pending card / Reduction Request / live PR / alert) above the tail -> focus it directly.
+ *   1. Open Redex (first viewer-actionable pending card / open comment) above the tail -> focus it directly.
  *   2. Active working Agent cursor on an earlier block -> focus that active block.
  *   3. Otherwise (settled document or active tail item) -> open at the latest document frontier (`LAST`).
  */
