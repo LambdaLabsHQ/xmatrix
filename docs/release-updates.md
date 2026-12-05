@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: stop restoring Next.js build caches across lockfile prefixes
+
+CI Budget (`regression:job:web-build`, run 47434910285) saw `web-build` P50 step from 111s to 130s after a lockfile change: the bare `next-cache-` / `next-cache-prod-` restore-key fell back to an older lockfile's webpack cache, which still cold-compiled (~115s vs ~24s same-lockfile warm) while burning restore egress. `ci.yml`, `ui-visual-review.yml`, and `server-release.yml` now restore only the current lockfile prefix; `scripts/next-build-cache.mjs` stamps a lockfile fingerprint into the carried cache and drops a stamped mismatch before compile. CI/scripts/docs only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: unify inline video/upload media frames and lock Z3 + e2e computed-style parity
 
 Adds `block` to `MESSAGE_VIDEO_ATTACHMENT_CLASS` so inline `<span>` video NodeViews preserve width and aspect ratio when mixed with text (matching `<div>` read frames), unifies `MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS` and `.message-picture-row` video margin resets, consolidates upload progress overlay/bar/remove button tokens in `message-media-frame.ts` across `LiveBlockImageNodeView`, `PendingAttachmentCard`, and `renderDraftAttachment` (removing mismatched image/video upload opacity fade and `inline-flex` placeholder descender gap), cleans the leftover `.message-image-attachment` timeline shadow-kill exclusion in `globals.css`, and extends both the Z3 CSS Cascade Level 5 verifier (`box-shadow`, `background-color`, `border-color`, `backdrop-filter`, real read-button extraction) and Playwright e2e (`getComputedStyle` parity between uploaded read tiles and newly pasted edit tiles). Web only. Recovery is a CI-validated beta reverting this change.
