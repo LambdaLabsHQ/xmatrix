@@ -17,7 +17,7 @@ import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-meta
 import { PostgresAgentInstancePort } from "../src/runtime-transport/postgres-agent-instance-port.ts";
 import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
 import { messageCall } from "../src/runtime-transport/runtime-messages.ts";
-import { ControlError, MessageAuthorityError } from "@xmatrix/db";
+import { ControlError, MachineControlError, MessageAuthorityError } from "@xmatrix/db";
 import { InvalidAuthTokenError } from "../src/auth.ts";
 import { capturingConsole } from "./support/capturing-console.mjs";
 
@@ -372,6 +372,15 @@ test("XMATRIX-HUB-FE: retryable Agent Launch handover unavailability warns witho
   assert.equal(logged.error.length, 0, "a retryable handover 503 is for the caller to replay, not a Hub error");
   assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.operation, detail.status]),
     [["xMatrix runtime authority rejection", "agent_launch_handover_unavailable", "Error", 503]]);
+});
+
+test("XMATRIX-HUB-FE: reused Machine command id (idempotency_mismatch) warns without a Hub error", async () => {
+  const { frame, logged } = await answered(
+    new MachineControlError("idempotency_mismatch", 409, "Machine command id was reused"));
+  assert.deepEqual([frame.failure.code, frame.failure.retryable], ["runtime.authority_rejected", false]);
+  assert.equal(logged.error.length, 0, "a reused Machine command id is the caller's fence, not a Hub error");
+  assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.operation, detail.status]),
+    [["xMatrix runtime authority rejection", "idempotency_mismatch", "MachineControlError", 409]]);
 });
 
 test("XMATRIX-HUB-AA: terminal Run or Instance reconnect rejections are ordinary client refusals", async () => {

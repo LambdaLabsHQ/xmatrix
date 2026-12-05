@@ -22,9 +22,39 @@ import {
 } from "./channel-messages";
 import { readSpaceFanoutChannelCatalog } from "./space-fanout-channel-catalog";
 import type { ChannelCatalogReadMetrics } from "./channel-catalog-observability";
-import type { ChannelCatalogDeadline } from "./channel-catalog-deadline";
+import {
+  isChannelCatalogTimeoutError,
+  type ChannelCatalogDeadline,
+} from "./channel-catalog-deadline";
+import { retryablePostgresFailure } from "./postgres-error-classification";
 
 import type { AuthUser } from "./auth";
+
+/** Bounded labels only: incomplete attention is the designed answer, so expected stalls warn. */
+function reportAttentionProjectionFailure(
+  error: unknown,
+  detail: { readonly channelCount?: number },
+): void {
+  const boundary = isChannelCatalogTimeoutError(error) ? error.boundary : undefined;
+  const ordinary = boundary !== undefined || retryablePostgresFailure(error);
+  const errorClass = error instanceof Error && /^[A-Za-z_$][\w$]{0,79}$/u.test(error.constructor.name)
+    ? error.constructor.name
+    : typeof error;
+  const rawCode = error && typeof error === "object" && "code" in error
+    ? (error as { code: unknown }).code
+    : undefined;
+  const code = typeof rawCode === "string" && /^[A-Za-z0-9_.]{1,40}$/u.test(rawCode) ? rawCode : undefined;
+  // XMATRIX-HUB-D5: catalog already answers `complete: false`; CaptureConsole must
+  // not open a Hub issue for catalog-budget or Hyperdrive single-read stalls.
+  (ordinary ? console.warn : console.error)("Space attention projection read failed", {
+    ...(typeof detail.channelCount === "number" && Number.isSafeInteger(detail.channelCount) &&
+      detail.channelCount >= 0 && detail.channelCount <= 1_000_000
+      ? { channelCount: detail.channelCount } : {}),
+    errorClass,
+    ...(boundary ? { boundary } : {}),
+    ...(code ? { code } : {}),
+  });
+}
 
 type CatalogPrincipal = { kind: "user"; id: string } | { kind: "agent"; id: string; spaceId?: string };
 
@@ -327,11 +357,7 @@ export function createChannelCatalogReader({
         }
       } catch (error) {
         complete = false;
-        console.error("Space attention projection read failed", {
-          spaceId: projectedSpaceId,
-          channelCount: ids.length,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        reportAttentionProjectionFailure(error, { channelCount: ids.length });
       } finally {
         if (metrics) metrics.projectionWallMs += Date.now() - startedAt;
       }
@@ -359,9 +385,7 @@ export function createChannelCatalogReader({
           return { spaceId, complete: true,
             summaries: rows.map((row) => row.summary as unknown as ChannelAttentionSummary) };
         } catch (error) {
-          console.error("Space attention projection read failed", {
-            spaceId, error: error instanceof Error ? error.message : String(error),
-          });
+          reportAttentionProjectionFailure(error, {});
           return { spaceId, complete: false, summaries: [] };
         }
       })));
