@@ -989,8 +989,8 @@ pub(crate) async fn cmd_send(
 fn command_refusal_message(refusals: &[String]) -> String {
     format!(
         "The message was sent, but its command did nothing:\n{}\nAddress an Instance by its \
-         number in this Channel, as in `@deepseek:3:reborn`, never by its full Instance id. \
-         Send the corrected command as a new message.",
+         number in this Channel, as in `@deepseek:3`, never by its full Instance id, or update \
+         collaborators declaratively.",
         refusals
             .iter()
             .map(|refusal| format!("- {refusal}"))
@@ -3244,7 +3244,7 @@ mod tests {
         ]);
         assert!(message.starts_with("The message was sent, but its command did nothing:\n"));
         assert!(message.contains("- xMatrix could not find @deepseek:45789d7f:3 to reborn.\n"));
-        assert!(message.contains("`@deepseek:3:reborn`"));
+        assert!(message.contains("`@deepseek:3`"));
     }
     use xmatrix_cli_core::protocol::{
         ChannelAttachment, ChannelMessage, MessageSender, SerializedChannel,

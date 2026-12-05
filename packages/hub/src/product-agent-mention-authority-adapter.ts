@@ -1,7 +1,6 @@
 /** PostgreSQL-backed port for agent mention orchestration. */
 
 import { recordCommandResult } from "./command-result";
-import type { ChannelAttachment } from "@xmatrix/protocol";
 import type { HubAuthorityEnv } from "./postgres-authority-fleet";
 import { appendChannelMessage } from "./channel-messages";
 import { deliverCommittedProductMessage } from "./product-message-append";
@@ -13,10 +12,8 @@ import { launchHandoffSuccessor } from "./handoff-successor";
 import { ControlError, RegistrationAccessError } from "@xmatrix/db";
 import { getChannel } from "./spaces";
 import {
-  orchestrateProductAgentMentions,
   orchestrateProductNewConversationStart,
   type ProductAgentMentionPort,
-  type ProductAgentMentionOrchestrationResult,
   type ProductChannelView } from "./product-agent-mention";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
@@ -236,50 +233,6 @@ export function createProductAgentMentionAuthorityPort(input: {
       console.error(`Product agent mention ${stage} failed: ${error}`, JSON.stringify(where));
     },
   };
-}
-
-interface AuthorityMessageMentionInput {
-  env: ProductAgentMentionAuthorityEnv;
-  channelId: string;
-  messageId: string;
-  body: string;
-  actorUserId: string;
-  triggerCommittedAt?: string;
-  interpretStartedAt?: string;
-  attachments?: ChannelAttachment[];
-  skipCreateInstanceMentions?: boolean;
-}
-
-function authorityMessageMentionInput(input: AuthorityMessageMentionInput) {
-  return {
-    channelId: input.channelId,
-    messageId: input.messageId,
-    body: input.body,
-    actorUserId: input.actorUserId,
-    ...(input.triggerCommittedAt ? { triggerCommittedAt: input.triggerCommittedAt } : {}),
-    ...(input.interpretStartedAt ? { interpretStartedAt: input.interpretStartedAt } : {}),
-    ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-    ...(input.skipCreateInstanceMentions ? { skipCreateInstanceMentions: true } : {}),
-    port: createProductAgentMentionAuthorityPort({
-      env: input.env,
-      actorUserId: input.actorUserId,
-      sourceMessageId: input.messageId,
-    }),
-  };
-}
-
-export async function dispatchProductAgentMentionsAfterAuthorityMessage(
-  input: AuthorityMessageMentionInput,
-): Promise<ProductAgentMentionOrchestrationResult> {
-  const result = await orchestrateProductAgentMentions(authorityMessageMentionInput(input));
-  console.log("Product agent mention orchestration completed", {
-    channelId: input.channelId,
-    messageId: input.messageId,
-    considered: result.considered,
-    spawned: result.spawned,
-    noticeCount: result.notices.length,
-  });
-  return result;
 }
 
 /** A new conversation's first message that summons nobody; see

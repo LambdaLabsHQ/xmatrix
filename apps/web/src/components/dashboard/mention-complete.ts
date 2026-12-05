@@ -30,8 +30,6 @@ import {
   MENTION_COMMAND_COMPLETION_SCHEMA,
   MENTION_BROADCAST_NAMES,
   canonicalMentionToken,
-  HANDOFF_INSTANCE_MENTION_AT_CARET_RE,
-  isHandoffSuccessorName,
 } from "@xmatrix/protocol";
 import {
   spaceMemberForChannelIdentity,
@@ -474,7 +472,7 @@ export function resolveMentionCompletion(
   space?: MentionSpace | null,
   dynamicValues: MentionDynamicCompletionValues = {},
   instanceTargetScope: MentionInstanceTargetScope = "channel",
-  successorHarnesses: readonly string[] = [],
+  _successorHarnesses: readonly string[] = [],
 ): MentionCompletionResult {
   const active = findActiveMention(draft, cursor);
   if (!active || !channel) {
@@ -563,20 +561,6 @@ export function resolveMentionCompletion(
     const addressedInstance = ordinal ? findAgentInstanceTarget(channel, agents,
       `${targetToken}:${ordinal}`, instanceTargetScope) : undefined;
     const agent = addressedInstance?.agent ?? findMentionAgent(agents, targetToken, localContext);
-    const handoffSuccessor = handoffSuccessorQuery(active.query);
-    if (handoffSuccessor) {
-      const fallbackSource = `${active.query.split(":handoff:")[0] ?? `${targetToken}:${handoffSuccessor.channelInstanceId}`}`;
-      return resolveHandoffSuccessorCompletion(
-        active,
-        agent ?? null,
-        fallbackSource,
-        channel,
-        successorHarnesses,
-        handoffSuccessor.channelInstanceId,
-        handoffSuccessor.successorQuery,
-        instanceTargetScope,
-      );
-    }
     if (agent) {
       const candidates = agentReferenceCandidates(channel, agent, agents, localContext, instanceTargetScope,
         agent.name);
@@ -608,60 +592,6 @@ export function resolveMentionCompletion(
     ], active.query),
     stage: "target",
     stageLabel: MENTION_COMMAND_COMPLETION_SCHEMA.label,
-  };
-}
-
-function handoffSuccessorQuery(
-  mentionQuery: string,
-): { channelInstanceId: string; successorQuery: string } | undefined {
-  const parsed = HANDOFF_INSTANCE_MENTION_AT_CARET_RE.exec(`@${mentionQuery}`);
-  if (!parsed) return undefined;
-  return { channelInstanceId: parsed[1]!, successorQuery: parsed[2] || "" };
-}
-
-/**
- * A handoff starts a new Run of a harness the Space has registered; the router
- * picks its location, so successors are harnesses, not particular Agents.
- */
-function resolveHandoffSuccessorCompletion(
-  active: ActiveMention,
-  sourceAgent: SerializedAgent | null,
-  fallbackSource: string,
-  channel: LiveChannel,
-  successorHarnesses: readonly string[],
-  channelInstanceId: string,
-  successorQuery: string,
-  instanceTargetScope: MentionInstanceTargetScope = "channel",
-): MentionCompletionResult {
-  const sourceInstance = sourceAgent
-    ? channelAgentInstances(channel, sourceAgent, instanceTargetScope)
-        .find((instance) => instance.channelInstanceId?.trim() === channelInstanceId)
-    : undefined;
-  const sourceMention = sourceAgent
-    ? sourceInstance
-      ? agentInstanceMentionLabel(sourceAgent.name, sourceInstance)
-      : `${sourceAgent.name}:${channelInstanceId}`
-    : fallbackSource;
-  const harnesses = [...new Set(successorHarnesses.map(mentionToken))]
-    .filter((harness) => harness && isHandoffSuccessorName(harness));
-  const idPrefix = sourceAgent?.id ?? sourceMention;
-  const candidates = harnesses.map<MentionCandidate>((harness) => ({
-    id: `${idPrefix}:${channelInstanceId}:handoff:${harness}`,
-    name: harness,
-    kind: "agent",
-    status: AGENT_IDENTITY_NEUTRAL_STATUS,
-    face: { kind: "agent", name: harness, harness },
-    mention: `${sourceMention}:handoff:@${harness}`,
-    action: "handoff-instance",
-    description: `New @${harness}`,
-    completionSuffix: " ",
-    schemaNodeId: "handoff-successor-profiles",
-  }));
-  return {
-    active,
-    candidates: filterMentionCandidates(candidates, successorQuery),
-    stage: "handoff-successor",
-    stageLabel: `Hand off @${sourceMention}`,
   };
 }
 
@@ -1182,12 +1112,6 @@ export function findActiveMention(draft: string, cursor: number): ActiveMention 
   const beforeCursor = draft.slice(0, cursor);
   let at = lastMentionAtIndex(beforeCursor);
   while (at > 0 && !MENTION_OPEN_BEFORE_RE.test(beforeCursor.charAt(at - 1))) {
-    // `@<agent>:<n>:handoff:@<successor>` carries a second `@` inside one
-    // mention token; step back to the outer `@` that opened the handoff.
-    if (beforeCursor.slice(0, at).endsWith(":handoff:")) {
-      at = lastMentionAtIndex(beforeCursor, at - 1);
-      continue;
-    }
     return null;
   }
   if (at < 0) return null;

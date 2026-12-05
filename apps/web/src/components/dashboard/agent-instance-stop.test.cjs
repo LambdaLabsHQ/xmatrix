@@ -5,59 +5,59 @@ async function load() {
   return await import("./agent-instance-stop.ts");
 }
 
-test("stop addresses the Channel ordinal by name, never by an internal id", async () => {
-  const { agentInstanceStopBody } = await load();
-  assert.equal(agentInstanceStopBody({ id: "instance:e3284238-170b-4a3a-b83c-d6bc07907367", name: "codex" },
-    { label: "codex:3", channelInstanceId: "3" }), "@codex:3:stop");
+test("target addresses the Channel ordinal by name, never by an internal id or imperative suffix", async () => {
+  const { agentInstanceTargetAddress } = await load();
+  assert.equal(agentInstanceTargetAddress({ id: "instance:e3284238-170b-4a3a-b83c-d6bc07907367", name: "codex" },
+    { label: "codex:3", channelInstanceId: "3" }), "codex:3");
 });
 
-test("stop uses the Instance card address when live agent_list is empty", async () => {
-  const { agentInstanceStopBody } = await load();
+test("target uses the Instance card address when live agent_list is empty", async () => {
+  const { agentInstanceTargetAddress } = await load();
   assert.equal(
-    agentInstanceStopBody(undefined, {
+    agentInstanceTargetAddress(undefined, {
       label: "grok:1",
       channelInstanceId: "1",
     }),
-    "@grok:1:stop",
+    "grok:1",
   );
 });
 
-test("stop prefers the card label over a missing catalog name", async () => {
-  const { agentInstanceStopBody } = await load();
+test("target prefers the card label over a missing catalog name", async () => {
+  const { agentInstanceTargetAddress } = await load();
   assert.equal(
-    agentInstanceStopBody(
+    agentInstanceTargetAddress(
       { name: "" },
       { label: "Codex:2", channelInstanceId: "2" },
       "ignored-when-label-has-the-slot",
     ),
-    "@Codex:2:stop",
+    "Codex:2",
   );
 });
 
-test("stop falls back to the presence label when the card has no address label", async () => {
-  const { agentInstanceStopBody } = await load();
+test("target falls back to the presence label when the card has no address label", async () => {
+  const { agentInstanceTargetAddress } = await load();
   assert.equal(
-    agentInstanceStopBody(
+    agentInstanceTargetAddress(
       undefined,
       { channelInstanceId: "3" },
       "grok",
     ),
-    "@grok:3:stop",
+    "grok:3",
   );
 });
 
-test("stop has no command for the reserved xMatrix name", async () => {
-  const { agentInstanceStopBody } = await load();
+test("target refuses the reserved xMatrix name", async () => {
+  const { agentInstanceTargetAddress } = await load();
   assert.equal(
-    agentInstanceStopBody(undefined, { label: "xMatrix:1", channelInstanceId: "1" }),
+    agentInstanceTargetAddress(undefined, { label: "xMatrix:1", channelInstanceId: "1" }),
     null,
   );
 });
 
-test("stop refuses a card that has no channel ordinal", async () => {
-  const { agentInstanceStopBody } = await load();
+test("target refuses a card that has no channel ordinal", async () => {
+  const { agentInstanceTargetAddress } = await load();
   assert.equal(
-    agentInstanceStopBody({ name: "grok" }, { label: "grok" }),
+    agentInstanceTargetAddress({ name: "grok" }, { label: "grok" }),
     null,
   );
 });

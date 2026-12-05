@@ -64,14 +64,7 @@ test("post-commit returns retired control refusal notices to the sender without 
   const notices = [];
   const postCommit = await loadCommonJsSourceModule(new URL("../src/product-message-post-commit.ts", import.meta.url), name => {
     if (name === "@xmatrix/protocol") return protocol;
-    if (name === "./product-agent-intervention-authority-adapter") return {
-      dispatchProductAgentInterventionAfterAuthorityMessage: async () => {
-        throw new Error("retired stop command must not execute");
-      } };
     if (name === "./product-agent-mention-authority-adapter") return {
-      dispatchProductAgentMentionsAfterAuthorityMessage: async () => {
-        throw new Error("retired reborn command must not execute");
-      },
       dispatchProductAgentSystemNotice: async (input) => { notices.push(input.body); } };
     if (name === "./registration-launch-dispatch") return { wakeRestingInstances: async () => ({}),
       dispatchRegistrationLaunchesAfterMessage: async () => false };

@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { recordingAgentInstancePort } from "./support/agent-instance-port.mjs";
 import { capturingConsole } from "./support/capturing-console.mjs";
-import { usageLimitHandoffCommand } from "../src/runtime-transport/agent-usage-limit-handoff.ts";
+import { usageLimitHandoffTarget } from "../src/runtime-transport/agent-usage-limit-handoff.ts";
 import { MessageAuthorityError } from "@xmatrix/db";
 import { messageCall } from "../src/runtime-transport/runtime-messages.ts";
 import { RuntimeAuthorityOperationError } from "../src/runtime-transport/runtime-operation-failure.ts";
@@ -39,11 +39,11 @@ const limited = {
   reason: "usage_limited", detail: "You've hit your limit · resets 1pm", resetsAt: "2026-10-01T13:00:00Z",
 };
 
-test("a usage-limited turn holds its pool before its notice wakes anyone, then only posts a handoff to @auto as the owner", async () => {
+test("a usage-limited turn holds its pool before its notice wakes anyone, then declaratively reconciles handoff to @auto (zero chat commands)", async () => {
   const { commands, port, session } = harness();
   await port.execute(session, limited);
   assert.deepEqual(commands.map(command => command.family),
-    ["registration-usage-limit-hold", "append-message", "append-message"]);
+    ["registration-usage-limit-hold", "append-message", "reconcile-usage-limit-handoff"]);
   // The notice wakes the Channel's resting Instances: those of this used-up
   // registration must already read it held, or they wake into the same limit.
   const [hold, notice, handoff] = commands;
@@ -53,18 +53,14 @@ test("a usage-limited turn holds its pool before its notice wakes anyone, then o
   assert.match(notice.input.body, /hit your limit/);
   assert.deepEqual(hold.input, { commandId: hold.input.commandId, actorUserId: "owner", channelId: "channel",
     sourceInstanceId: "instance-1", resetsAt: "2026-10-01T13:00:00Z" });
-  // Nothing but the handoff itself: it is interpreted like any typed handoff.
-  assert.equal(handoff.input.body, "@claude:3:handoff:@auto");
-  assert.equal(handoff.input.residual.appMetadata.xmatrixUsageLimitHandoff, true);
-  assert.equal(handoff.input.residual.appMetadata.xmatrixSystemNotice, true);
-  assert.equal(handoff.input.residual.appMetadata.sourceMessageId, notice.input.messageId);
-  // Posted as the owner, not under the source Run: the handoff may already be
-  // stopping that Run, and its proof would then refuse the message. As the
-  // owner it also reaches the same post-commit interpretation as a typed one.
-  assert.deepEqual(handoff.input.principal, { kind: "user", id: "owner" });
-  assert.equal(handoff.input.agentRunProof, undefined);
-  assert.equal(handoff.input.senderSnapshot.userId, "owner");
-  assert.equal(handoff.context.actorUserId, "owner");
+  // Declarative reconcile handoff — never posts an imperative `@claude:3:handoff:@auto` chat message.
+  assert.equal(handoff.input.channelId, "channel");
+  assert.equal(handoff.input.actorUserId, "owner");
+  assert.equal(handoff.input.target, "claude:3");
+  assert.equal(handoff.input.ordinal, 3);
+  assert.equal(handoff.input.instanceId, "instance-1");
+  assert.equal(handoff.input.sourceMessageId, notice.input.messageId);
+  assert.match(handoff.input.requestId, /^usage-limit-handoff:/u);
 });
 
 test("a Run that holds a Norn program's request is handed on by the program, not by a handoff besides", async () => {
@@ -75,14 +71,14 @@ test("a Run that holds a Norn program's request is handed on by the program, not
   assert.equal(commands[1].input.residual.appMetadata.xmatrixTurnFailure, true);
 });
 
-test("a replayed usage-limit signal resolves to the same hold and handoff message", async () => {
+test("a replayed usage-limit signal resolves to the same hold and handoff request id", async () => {
   const first = harness();
   await first.port.execute(first.session, limited);
   const second = harness();
   await second.port.execute(second.session, limited);
-  assert.deepEqual(second.commands.map(command => command.input.commandId ?? command.input.payload?.commandId),
-    first.commands.map(command => command.input.commandId ?? command.input.payload?.commandId));
-  assert.equal(second.commands[2].input.messageId, first.commands[2].input.messageId);
+  assert.deepEqual(second.commands.map(command => command.input.commandId ?? command.input.requestId ?? command.input.payload?.commandId),
+    first.commands.map(command => command.input.commandId ?? command.input.requestId ?? command.input.payload?.commandId));
+  assert.equal(second.commands[2].input.requestId, first.commands[2].input.requestId);
 });
 
 test("a turn that used up one model's quota carries its reading to the hold and waits for a retry, never a handoff", async () => {
@@ -126,7 +122,8 @@ test("a refused hold still hands the work off", async () => {
     throw new RuntimeAuthorityOperationError("registration-usage-limit-hold", 409, { code: "forbidden" });
   });
   await port.execute(session, limited);
-  assert.equal(commands.at(-1).input.body, "@claude:3:handoff:@auto");
+  assert.equal(commands.at(-1).family, "reconcile-usage-limit-handoff");
+  assert.equal(commands.at(-1).input.target, "claude:3");
 });
 
 /** The real append failure path: the message authority's refusal, classified by messageCall. */
@@ -149,8 +146,8 @@ test("a replayed failure whose notice is committed is not an error and still com
     // Hub may have stopped after the notice committed: the replay resumes the
     // hold and handoff, whose own ids make a repeat change nothing.
     assert.deepEqual(commands.map(command => command.family),
-      ["registration-usage-limit-hold", "append-message", "append-message"], code);
-    assert.equal(commands[2].input.body, "@claude:3:handoff:@auto", code);
+      ["registration-usage-limit-hold", "append-message", "reconcile-usage-limit-handoff"], code);
+    assert.equal(commands[2].input.target, "claude:3", code);
   }
 });
 
@@ -173,7 +170,7 @@ test("each failure has its own notice: a named failure by its id, an unnamed one
 test("Hub reads a usage limit from the original error even when the host said only turn_failed", async () => {
   const { commands, port, session } = harness();
   await port.execute(session, { ...limited, reason: "turn_failed", resetsAt: undefined });
-  assert.deepEqual(commands.map(command => command.family), ["registration-usage-limit-hold", "append-message", "append-message"]);
+  assert.deepEqual(commands.map(command => command.family), ["registration-usage-limit-hold", "append-message", "reconcile-usage-limit-handoff"]);
   assert.deepEqual(commands[1].input.residual.appMetadata.xmatrixFailureEvidence.usageLimit, {});
 });
 
@@ -185,7 +182,7 @@ test("Claude's session-limit error reaches the card without inventing an HTTP st
   assert.deepEqual(notice.residual.appMetadata.xmatrixFailureEvidence.usageLimit, {});
   assert.deepEqual(notice.residual.appMetadata.xmatrixFailureEvidence.httpStatuses, []);
   assert.match(notice.body, /resets 2:50am \(UTC\)/u);
-  assert.deepEqual(commands.map(command => command.family), ["registration-usage-limit-hold", "append-message", "append-message"]);
+  assert.deepEqual(commands.map(command => command.family), ["registration-usage-limit-hold", "append-message", "reconcile-usage-limit-handoff"]);
 });
 
 test("any other refused turn-failure notice is still reported as an error", async () => {
@@ -201,10 +198,10 @@ test("any other refused turn-failure notice is still reported as an error", asyn
   assert.deepEqual(commands.map(command => command.family), ["registration-usage-limit-hold", "append-message"]);
 });
 
-test("only an addressable Instance gets a handoff", () => {
-  assert.equal(usageLimitHandoffCommand(" claude ", "3"), "@claude:3:handoff:@auto");
-  assert.equal(usageLimitHandoffCommand("claude", undefined), undefined);
-  assert.equal(usageLimitHandoffCommand("  ", "3"), undefined);
+test("only an addressable Instance gets a handoff target", () => {
+  assert.deepEqual(usageLimitHandoffTarget(" claude ", "3"), { target: "claude:3", ordinal: 3 });
+  assert.equal(usageLimitHandoffTarget("claude", undefined), undefined);
+  assert.equal(usageLimitHandoffTarget("  ", "3"), undefined);
 });
 
 test("account billing refusals flag billingRefusal on the hold; scoped payment refusals carry the model's quota scope", async () => {

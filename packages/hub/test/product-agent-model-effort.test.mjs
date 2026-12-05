@@ -3,7 +3,6 @@ import { test } from "node:test";
 
 import {
   decideProductAgentSwitch,
-  orchestrateProductAgentControlCommands,
   parseProductAgentControlCommands,
 } from "../src/product-agent-model-effort.ts";
 
@@ -20,23 +19,6 @@ function intent(body) {
     channelId: "channel-1", messageId: "control", sequence: 1, body,
     from: { kind: "user", label: "Owner" }, sentAt: "2026-10-18T00:00:00Z",
   }, { agentName: "claude", channelInstanceId: "1" });
-}
-
-function portWith(outcome) {
-  const requests = [];
-  const outcomes = [];
-  return {
-    requests,
-    outcomes,
-    async switchControl(input) {
-      requests.push(input);
-      if (outcome instanceof Error) throw outcome;
-      return outcome;
-    },
-    async recordOutcomes(_channelId, recorded) {
-      outcomes.push(recorded);
-    },
-  };
 }
 
 test("model and effort commands keep the exact channel-instance address", () => {
@@ -71,77 +53,6 @@ test("prose that merely mentions a model is not a command", () => {
   assert.equal(parseOne("/model fable"), undefined);
 });
 
-test("a confirmed switch names the model the instance actually accepted", async () => {
-  const port = portWith({ status: "switched", selected: "fable" });
-  const result = await orchestrateProductAgentControlCommands({
-    channelId: "channel-1",
-    body: "@claude:1 /model fable",
-    port,
-  });
-  assert.deepEqual(port.requests, [{
-    channelId: "channel-1",
-    target: "claude:1",
-    kind: "model",
-    value: "fable",
-  }]);
-  assert.equal(result[0].outcome.status, "switched");
-  // The answer is recorded on the statement, not posted as a message.
-  assert.deepEqual(port.outcomes, [[{ kind: "model", target: "claude:1", status: "switched", selected: "fable" }]]);
-});
-
-test("a bare command lists the catalog and the current selection", async () => {
-  const port = portWith({ status: "catalog", current: "opus", options: ["fable", "opus"] });
-  await orchestrateProductAgentControlCommands({
-    channelId: "channel-1",
-    body: "@claude:1 /model",
-    port,
-  });
-  assert.equal(port.requests[0].value, undefined);
-  assert.deepEqual(port.outcomes[0], [{ kind: "model", target: "claude:1", status: "catalog",
-    options: ["fable", "opus"], current: "opus" }]);
-});
-
-test("a missing instance and a failed switch both report instead of going silent", async () => {
-  const missing = portWith({ status: "no_instance" });
-  await orchestrateProductAgentControlCommands({
-    channelId: "channel-1",
-    body: "@claude:9 /effort high",
-    port: missing,
-  });
-  assert.equal(missing.outcomes[0][0].status, "no_instance");
-
-  const failed = portWith({ status: "error", message: "timed out." });
-  await orchestrateProductAgentControlCommands({
-    channelId: "channel-1",
-    body: "@claude:1 /model fable",
-    port: failed,
-  });
-  assert.deepEqual(failed.outcomes[0][0], { kind: "model", target: "claude:1", status: "error", message: "timed out." });
-});
-
-test("a thrown port failure is narrated, not swallowed", async () => {
-  const port = portWith(new Error("runtime unavailable"));
-  const result = await orchestrateProductAgentControlCommands({
-    channelId: "channel-1",
-    body: "@claude:1 /model fable",
-    port,
-  });
-  assert.equal(result[0].outcome.status, "error");
-  assert.equal(port.outcomes[0][0].message, "runtime unavailable");
-});
-
-test("non-commands never reach the port", async () => {
-  const port = portWith({ status: "switched", selected: "fable" });
-  const result = await orchestrateProductAgentControlCommands({
-    channelId: "channel-1",
-    body: "just a normal message",
-    port,
-  });
-  assert.deepEqual(result, []);
-  assert.deepEqual(port.requests, []);
-  assert.deepEqual(port.outcomes, []);
-});
-
 test("a control command delivers as context so it cannot burn an instance turn", () => {
 
   assert.equal(intent("@claude:1 /model fable"), "context");
@@ -160,24 +71,6 @@ test("only Instance delivery is suppressed, never the Human or history read", ()
   }
 });
 
-test("one message carries several statements and answers with one receipt", async () => {
-  const port = portWith({ status: "switched", selected: "fable" });
-  const result = await orchestrateProductAgentControlCommands({
-    channelId: "channel-1",
-    body: "@claude:1 /model fable\n@claude:1 /effort high",
-    port,
-  });
-  assert.deepEqual(result.map((entry) => entry.kind), ["model", "effort"]);
-  assert.deepEqual(port.requests.map((request) => request.kind), ["model", "effort"]);
-  // A tag edit is one decision: one recording, not one per tag.
-  assert.equal(port.outcomes.length, 1);
-  // Each written statement gets its own result, in the order it was written.
-  assert.deepEqual(port.outcomes[0], [
-    { kind: "model", target: "claude:1", status: "switched", selected: "fable" },
-    { kind: "effort", target: "claude:1", status: "switched", selected: "fable" },
-  ]);
-});
-
 test("a statement that is not a command disqualifies the whole message", () => {
   // Executing half and delivering the other half as work would answer one
   // message twice.
@@ -194,45 +87,6 @@ test("a statement that is not a command disqualifies the whole message", () => {
 test("multi-statement control messages still deliver as context", () => {
   assert.equal(intent("@claude:1 /model fable\n@claude:1 /effort high"), "context");
   assert.equal(intent("@claude:1 /model fable\nand then ship it"), "work");
-});
-
-/**
- * A switch that cancels a running turn owes it a continuation. Hub decides it
- * and commits one instruction per Instance once every statement has landed,
- * worded by the Hub, rather than the Instance resuming itself.
- */
-function continuationPort(outcomes) {
-  const continuations = [];
-  const port = {
-    async switchControl(input) { return outcomes.shift()(input); },
-    async recordOutcomes() {},
-    async continueTurn(_channelId, input) { continuations.push(input); },
-  };
-  return { port, continuations };
-}
-
-test("the switches that cancelled a turn commit one continuation naming what was selected", async () => {
-  const { port, continuations } = continuationPort([
-    () => ({ status: "switched", selected: "fable", continuation: { instanceId: "instance-1", requestId: "switch-1" } }),
-    () => ({ status: "switched", selected: "high" }),
-  ]);
-  await orchestrateProductAgentControlCommands({ channelId: "channel", body: "@claude:1 /model fable\n@claude:1 /effort high", port });
-  assert.equal(continuations.length, 1);
-  assert.equal(continuations[0].instanceId, "instance-1");
-  assert.deepEqual(continuations[0].requestIds, ["switch-1"]);
-  assert.match(continuations[0].body, /so that the switch to model `fable` and effort `high` took effect at once/u);
-  assert.match(continuations[0].body, /no person interrupted or rejected anything/u);
-});
-
-test("a refused switch that cancelled the turn still continues it; one that cancelled nothing does not", async () => {
-  const refused = continuationPort([
-    () => ({ status: "error", message: "not offered", continuation: { instanceId: "instance-1", requestId: "switch-1" } }),
-  ]);
-  await orchestrateProductAgentControlCommands({ channelId: "channel", body: "@claude:1 /model nope", port: refused.port });
-  assert.match(refused.continuations[0].body, /for a model or effort switch, which was not applied/u);
-  const idle = continuationPort([() => ({ status: "switched", selected: "fable" })]);
-  await orchestrateProductAgentControlCommands({ channelId: "channel", body: "@claude:1 /model fable", port: idle.port });
-  assert.deepEqual(idle.continuations, []);
 });
 
 const NOW = Date.parse("2026-11-16T20:29:30Z");
@@ -317,7 +171,7 @@ test("an Instance no Runtime cell holds is named for what it is", async () => {
   assert.equal(await message("asleep"),
     "@claude:3 is asleep, so it has no session to switch. It wakes on its next message; send this again then.");
   assert.equal(await message("stopped"),
-    "@claude:3 has stopped. Start it again with @claude:3:reborn, then send this again.");
+    "@claude:3 has stopped. Restart it from the Collaborators panel (or restore its declaration), then try again.");
   // No such Instance, or one whose row names another Agent, stays not found.
   assert.deepEqual((await decide({ kind: "model", value: "fable" }, undefined, missing)).result, missing);
   assert.deepEqual((await decide({ kind: "model", value: "fable" }, running({ agentName: "codex", usage: FABLE_USED_UP }), missing)).result, missing);

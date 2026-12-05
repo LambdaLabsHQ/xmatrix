@@ -80,6 +80,7 @@ pub fn connector_edit_should_replay(
 //   3 = trace_window
 //   4 = pending_badge
 //   5 = message_sender_menu
+//   6 = channel_deletion_dialog
 //
 // Control actions:
 //   0 = model
@@ -90,6 +91,7 @@ pub fn connector_edit_should_replay(
 //   5 = reborn
 //   6 = handoff
 //   7 = spawn
+//   8 = stop_all
 //
 // Dispatch channel codes:
 //   0 = denied (fail-closed)
@@ -109,15 +111,15 @@ pub fn collaborator_ui_control_channel(
   proof_ensure: result => result != 2 && result != 3,
   // Theorem UI-2 (Fail-Closed Authorization): read-only callers or out-of-range kinds are always denied.
   proof_ensure: result => can_write || result == 0,
-  proof_ensure: result => (surface_kind >= 0 && surface_kind <= 5 && action_kind >= 0 && action_kind <= 7) || result == 0,
+  proof_ensure: result => (surface_kind >= 0 && surface_kind <= 6 && action_kind >= 0 && action_kind <= 8) || result == 0,
   // Theorem UI-3 (Declarative Completeness): every valid writable UI control routes strictly to reconcile_api.
-  proof_ensure: result => !(can_write && surface_kind >= 0 && surface_kind <= 5 && action_kind >= 0 && action_kind <= 7) || result == 1,
+  proof_ensure: result => !(can_write && surface_kind >= 0 && surface_kind <= 6 && action_kind >= 0 && action_kind <= 8) || result == 1,
 } {
   if !can_write {
     0
-  } else if surface_kind < 0 || surface_kind > 5 {
+  } else if surface_kind < 0 || surface_kind > 6 {
     0
-  } else if action_kind < 0 || action_kind > 7 {
+  } else if action_kind < 0 || action_kind > 8 {
     0
   } else {
     1
@@ -249,12 +251,12 @@ pub fn collaborator_birthplace_edit_dispatch(
   }
 }
 
-// --- Retired Imperative Chat Control Policy ---
+// --- Retired Imperative Chat Control Policy (Zero Backdoors) ---
 //
 // Control kinds:
 //   0 = none (ordinary text / declarative expression)
 //   1 = stop (/stop or @agent:N:stop)
-//   2 = kill (/kill)
+//   2 = kill (/kill or @agent:N:kill)
 //   3 = reborn (@agent:N:reborn)
 //   4 = handoff (@agent:N:handoff:@...)
 //   5 = interrupt (/interrupt or @agent:N:interrupt)
@@ -266,27 +268,122 @@ pub fn collaborator_birthplace_edit_dispatch(
 // Policy verdicts:
 //   0 = not_a_control
 //   1 = refuse_retired_syntax
-//   2 = allow_internal_system_handoff
+//   2 = allow_imperative (FORBIDDEN — proved unreachable)
 
 ///|
 #export_name("collaborator_chat_control_policy")
 pub fn collaborator_chat_control_policy(
   control_kind : Int,
-  is_internal_system_auto_handoff : Bool,
 ) -> Int where {
-  proof_ensure: result => result >= 0 && result <= 2,
+  proof_ensure: result => result >= 0 && result <= 1,
   // Theorem RC-1 (Non-Control Pass-Through): non-control text returns 0.
   proof_ensure: result => (control_kind >= 1 && control_kind <= 9) || result == 0,
-  // Theorem RC-2 (Zero User Imperative Execution): EVERY retired control (1..9) from any user/agent message is REFUSED (1).
-  proof_ensure: result => !(control_kind >= 1 && control_kind <= 9 && !is_internal_system_auto_handoff) || result == 1,
-  // Theorem RC-3 (Strict Internal Exception): ONLY internal system usage-limit auto-handoff (kind 4) may ever return 2.
-  proof_ensure: result => result != 2 || (control_kind == 4 && is_internal_system_auto_handoff),
+  // Theorem RC-2 (Universal Imperative Refusal — Zero Exceptions):
+  // EVERY retired imperative control (1..9) from ANY caller (human, agent, or system) is REFUSED (1).
+  proof_ensure: result => !(control_kind >= 1 && control_kind <= 9) || result == 1,
+  // Theorem RC-3 (No Backdoor): imperative execution (2) is universally unreachable.
+  proof_ensure: result => result != 2,
 } {
   if control_kind < 1 || control_kind > 9 {
     0
-  } else if control_kind == 4 && is_internal_system_auto_handoff {
-    2
   } else {
     1
+  }
+}
+
+// --- Fail-Closed Message Admission Policy (Zero Document Pollution) ---
+
+///|
+pub(all) struct MessageAdmissionDecision {
+  allow_commit : Bool
+  reject_retired_control : Bool
+  allow_imperative_exec : Bool
+}
+
+///|
+#export_name("collaborator_message_admission_policy")
+pub fn collaborator_message_admission_policy(
+  control_kind : Int,
+  is_system_fact_notice : Bool,
+) -> MessageAdmissionDecision where {
+  // Theorem MA-1 (Zero Imperative Execution): imperative control execution is universally impossible.
+  proof_ensure: out => !out.allow_imperative_exec,
+  // Theorem MA-2 (Zero Document Pollution): ANY speech message containing a retired imperative control (1..9)
+  // is rejected BEFORE commit so `@agent:N:stop` / `/stop all` can never enter the live Channel document.
+  proof_ensure: out => !(control_kind >= 1 && control_kind <= 9 && !is_system_fact_notice) || (!out.allow_commit && out.reject_retired_control),
+  // Theorem MA-3 (Ordinary Speech & System Fact Preservation): non-control messages and system fact notices commit cleanly.
+  proof_ensure: out => !(control_kind < 1 || control_kind > 9 || is_system_fact_notice) || (out.allow_commit && !out.reject_retired_control),
+  // Theorem MA-4 (Strict Partition): commit and retired-control rejection are mutually exclusive and exhaustive.
+  proof_ensure: out => (out.allow_commit && !out.reject_retired_control) || (!out.allow_commit && out.reject_retired_control),
+} {
+  let reject = !is_system_fact_notice && collaborator_chat_control_policy(control_kind) == 1
+  {
+    allow_commit: !reject,
+    reject_retired_control: reject,
+    allow_imperative_exec: false,
+  }
+}
+
+// --- Agent Runtime Control Channel Policy (Zero Imperative Agent Verbs) ---
+//
+// Agent control surfaces:
+//   0 = marked_collaborators_declaration (`⟦doc collaborators⟧...⟦/doc⟧`)
+//   1 = birthplace_doc_edit (`⟦doc edit:<birthplace>⟧`)
+//   2 = marked_imperative_verb (`⟦doc agent stop|reborn|handoff|...⟧` — RETIRED)
+//   3 = chat_message_command (`@agent:N:stop`, `/stop all`, etc. — RETIRED)
+//
+// Dispatch channel codes:
+//   0 = forbidden
+//   1 = declarative_reconcile
+
+///|
+#export_name("collaborator_agent_control_channel")
+pub fn collaborator_agent_control_channel(
+  surface_kind : Int,
+  can_write : Bool,
+) -> Int where {
+  proof_ensure: result => result >= 0 && result <= 1,
+  // Theorem AC-1 (Zero Imperative Agent Control): imperative verbs (2) and chat commands (3) are ALWAYS forbidden.
+  proof_ensure: result => !(surface_kind >= 2 && surface_kind <= 3) || result == 0,
+  // Theorem AC-2 (Fail-Closed): read-only or out-of-range surfaces are always forbidden.
+  proof_ensure: result => can_write || result == 0,
+  proof_ensure: result => (surface_kind >= 0 && surface_kind <= 1) || result == 0,
+  // Theorem AC-3 (Declarative Completeness): writable declarative surfaces route strictly to declarative_reconcile.
+  proof_ensure: result => !(can_write && surface_kind >= 0 && surface_kind <= 1) || result == 1,
+} {
+  if !can_write {
+    0
+  } else if surface_kind < 0 || surface_kind > 1 {
+    0
+  } else {
+    1
+  }
+}
+
+// --- Usage-Limit Auto-Handoff Channel Policy (Zero Internal Chat Handoff) ---
+//
+// Dispatch channel codes:
+//   0 = skip
+//   1 = declarative_reconcile_handoff
+//   2 = chat_message_handoff_command (FORBIDDEN — proved unreachable)
+
+///|
+#export_name("collaborator_usage_limit_handoff_channel")
+pub fn collaborator_usage_limit_handoff_channel(
+  has_addressable_instance : Bool,
+  holds_norn_request : Bool,
+) -> Int where {
+  proof_ensure: result => result >= 0 && result <= 1,
+  // Theorem UH-1 (Zero Internal Chat Handoff): Hub NEVER emits `@name:n:handoff:@auto` into the Channel.
+  proof_ensure: result => result != 2,
+  // Theorem UH-2 (Exact Declarative Routing): addressable instances without open Norn requests route to reconcile handoff.
+  proof_ensure: result => !(has_addressable_instance && !holds_norn_request) || result == 1,
+  // Theorem UH-3 (Guard Preservation): unaddressable instances or active Norn holders skip handoff.
+  proof_ensure: result => !(!has_addressable_instance || holds_norn_request) || result == 0,
+} {
+  if has_addressable_instance && !holds_norn_request {
+    1
+  } else {
+    0
   }
 }

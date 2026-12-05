@@ -1,12 +1,9 @@
 import { recordCommandResult } from "./command-result";
-import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
+import { publishChannelPresenceChanged } from "./channel-live-judgment";
 import { HANDOFF_CONTEXT_MAX_CHARS, plainRecord as record } from "@xmatrix/protocol";
 import {
-  orchestrateProductAgentIntervention,
-  parseProductAgentStopCommand,
   AgentStopPendingError,
   type ProductAgentInterventionPort,
-  type ProductAgentInterventionResult,
   type ProductAgentHandoffExport,
   type ProductAgentKillTarget,
 } from "./product-agent-intervention";
@@ -335,38 +332,6 @@ export function createProductAgentInterventionAuthorityPort(input: {
         key: key ?? "stop", entry: { note: { text, ...(outcome ? { stopOutcome: outcome } : {}) } } });
     },
   };
-}
-
-export async function dispatchProductAgentInterventionAfterAuthorityMessage(input: {
-  env: Env;
-  channelId: string;
-  messageId: string;
-  body: string;
-  actorUserId: string;
-}): Promise<ProductAgentInterventionResult | undefined> {
-  if (!parseProductAgentStopCommand(input.body)) return undefined;
-  const port = createProductAgentInterventionAuthorityPort({
-    env: input.env,
-    actorUserId: input.actorUserId,
-    sourceMessageId: input.messageId,
-  });
-  // The result stays on the message; a stop that stopped nothing also goes
-  // back to whoever sent it, who may not be looking at the message.
-  const refusals: string[] = [];
-  const recordResult = port.recordResult.bind(port);
-  port.recordResult = async (channelId, text, key, outcome) => {
-    if (outcome === "not_stopped") refusals.push(text);
-    await recordResult(channelId, text, key, outcome);
-  };
-  const result = { ...await orchestrateProductAgentIntervention({
-    channelId: input.channelId,
-    sourceMessageId: input.messageId,
-    body: input.body,
-    port,
-  }), ...(refusals.length ? { refusals } : {}) };
-  // The stops it issued are the command chip's next answer.
-  await publishChannelInvocationsChanged(input.env, input.channelId);
-  return result;
 }
 
 /** Validated daemon stop targets from an Authority result that terminalized live Runs. */
