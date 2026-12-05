@@ -55,11 +55,22 @@ test("a registry HTTP 503 recovers without broadening retry to authorization err
   assert.deepEqual(sequence.delays, [5_000]);
 });
 
+test("a Cargo dependency fetch hitting the process timeout retries", async () => {
+  const timeout = Object.assign(new Error("spawnSync cargo.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const sequence = transferSequence([
+    { status: null, signal: "SIGTERM", error: timeout, stderr: "Downloaded tower v0.5.3" },
+    success,
+  ]);
+  await fetchRustDependencies(sequence.options);
+  assert.equal(sequence.calls.length, 2);
+  assert.deepEqual(sequence.delays, [5_000]);
+});
+
 for (const [reason, result] of [
   ["invalid lockfile", { status: 101, stderr: "the lock file needs to be updated but --locked was passed" }],
   ["authentication", { status: 101, stderr: "failed to get successful HTTP response: 403 Forbidden" }],
   ["checksum", { status: 101, stderr: "checksum for dependency changed between lock files" }],
-  ["timeout", { status: null, error: new Error("ETIMEDOUT"), stderr: reset.stderr }],
+  ["spawn failure", { status: null, error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }), stderr: reset.stderr }],
   ["signal", { status: null, signal: "SIGTERM", stderr: reset.stderr }],
 ]) {
   test(`${reason} fails immediately`, async () => {
