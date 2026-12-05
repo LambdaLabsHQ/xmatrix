@@ -240,7 +240,7 @@ const HUB_ENV_WRITE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\
 const HUB_CUSTOM_ERROR_REPORTING_PATTERN = /\bstartErrorReporting\s*\(/u;
 const HUB_CAPTURE_ERROR_REPORTS_PATTERN = /\bcaptureErrorReports\b/u;
 
-const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)|Headers\.prototype|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile/u;
+const HUB_PURE_BATCH_UNSAFE_PATTERN = /process\.env\s*(?:\.[A-Za-z_$][\w$]*|\[[^\]]+\])\s*=(?!=)|delete\s+process\.env|Object\.assign\(\s*process\.env|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)|Headers\.prototype|setInterval|mkdtemp|writeFileSync|rmSync|fs\.writeFile|globalThis\s*\.\s*fetch\s*=(?!=)|mock\.method\(\s*globalThis\s*,\s*["']fetch["']/u;
 
 const HUB_E2E_SHARED_OK_PATTERN = /\bstartMockUserHubWorker\s*\(|\bpageScene\s*\(|\bstartPgHubWorker\b|\bstartJwtPgHubWorker\b|\bwithOwnerWorker\b|\bstartGitHubUserWorker\b|\bwithGitHubUserScenario\b|\bsharedHandoffWorker\b|\bwithHandoffFixture\b|\busageLimitedOnMachineA\b/u;
 const HUB_E2E_SHARED_DISQUALIFY_PATTERN = /\bstartHubWorker\s*\(|\bunstable_dev\b|GOOGLE_CLIENT_ID|GITHUB_APP_CLIENT_ID|process\.exit|(?<![A-Za-z0-9_$]\.)\bmock\.timers\b|Date\.now\s*=(?!=)/u;
