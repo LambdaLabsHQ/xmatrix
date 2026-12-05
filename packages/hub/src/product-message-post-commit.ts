@@ -375,10 +375,11 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
         messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
     } else if (
       !input.skipFirstMessageAutoStart &&
+      (input.sequence === undefined || input.sequence <= 5) &&
       (!input.workTarget || input.workTarget.mode === "none") &&
       isAutoSummonCandidateBody(input.body)
     ) {
-      // Nobody was summoned yet in this Channel: if this block carries settled prose
+      // Nobody was summoned yet in this Channel: if an early block carries settled prose
       // (not a half-finished draft or explicit `launch: false` mid-typing save) and
       // no Agent is present (`workTarget.mode === "none"`), evaluate automatic
       // declarative summon and insert the summon block directly below this block.
