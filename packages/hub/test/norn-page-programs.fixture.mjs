@@ -18,13 +18,15 @@ const sharedPageWorker = createFileScopedHubWorker({}, () =>
   }));
 
 /** A Hub worker with one person, an isolated Space, a Machine that can start `codex`, and calls to that Space's pages. */
-export async function pageScene(name, body) {
+export async function pageScene(name, body, { withDaemon = true } = {}) {
   const worker = await sharedPageWorker.get();
   let daemon;
   try {
     const space = await createSpace(worker, `${name}-${randomUUID()}`);
-    const scenario = await createPgSpawnableScenario(worker, { agentName: "codex", spaceId: space.id });
-    ({ daemon } = scenario);
+    const scenario = withDaemon
+      ? await createPgSpawnableScenario(worker, { agentName: "codex", spaceId: space.id })
+      : null;
+    daemon = scenario?.daemon;
     const call = async (path, method = "GET", payload) => {
       const response = await worker.fetch(path, { method, headers: { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }) });
@@ -35,7 +37,7 @@ export async function pageScene(name, body) {
       for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
         const value = await read();
         if (value) return value;
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await new Promise(resolve => setTimeout(resolve, 15));
       }
       throw new Error(`timed out waiting for ${what}`);
     };

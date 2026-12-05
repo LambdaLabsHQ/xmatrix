@@ -1,3 +1,4 @@
+import { quotaRecoveryRoute, quotaRetryEvaluateReadiness } from "@xmatrix/core-mbt";
 import {
   AGENT_QUOTA_RETRY_NOTICE_KIND,
   agentPresetForLauncher,
@@ -149,12 +150,18 @@ export async function offerUsageLimitRecovery(env: Env, input: UsageLimitRecover
   const sender = failure?.from as Record<string,unknown> | undefined;
   const original = failureMetadata?.xmatrixTurnFailure === true && sender?.instanceId === input.sourceInstanceId
     && typeof failure?.body === "string" && failure !== offered ? failure.body : undefined;
+  const recovery = quotaRecoveryRoute({
+    isModelScoped: Boolean(input.model),
+    hasAltModel: Boolean(input.model),
+    hasSuccessor: false,
+    sourceSleeping: false,
+  });
   await dispatchProductAgentSystemNotice({
     env,
     actorUserId: input.actorUserId,
     channelId: input.channelId,
     sourceMessageId: input.sourceMessageId,
-    body: [original, input.model
+    body: [original, recovery.route === "resume_alt_model"
       ? "This model's provider quota is used up. You can retry automatically: the task goes on with another model that has quota, or with this one once it recovers."
       : "No Agent could take over this task. You can wait for its provider quota to recover and retry automatically."]
       .filter(Boolean).join("\n\n"),
@@ -183,16 +190,24 @@ async function quotaRetryReadiness(
   const candidates = keys.map((key) => {
     const usage = usages.get(registrationQuotaKey(key));
     const quota = retryModelQuota(usage, key.model, now);
-    return { ready: quota.state === "open" && newer(quota.observedAt),
+    const verdict = quotaRetryEvaluateReadiness({
+      quotaOpen: quota.state === "open",
+      newerThanFence: quota.state === "open" ? newer(quota.observedAt) : false,
+      modelUsedUp: quota.state === "usedUp",
+      accountOpen: routingQuotaVerdict(usage, now).state !== "usedUp",
+    });
+    return {
+      ready: verdict.ready,
       nextCheckAt: quota.state === "usedUp" ? Date.parse(quota.until) + 1_000 : null,
-      accountOpen: quota.state === "usedUp" && routingQuotaVerdict(usage, now).state !== "usedUp" };
+      doorbell: verdict.doorbell,
+    };
   });
   const times = candidates.flatMap((candidate) => candidate.nextCheckAt === null ? [] : [candidate.nextCheckAt]);
   return {
     ready: candidates.some((candidate) => candidate.ready),
     nextCheckAt: times.length ? Math.min(new Date(row.expires_at).getTime(), ...times) : null,
     fence: fence.toISOString(),
-    doorbell: !candidates.some((candidate) => candidate.accountOpen),
+    doorbell: candidates.every((candidate) => candidate.doorbell),
   };
 }
 /** A continuation stopped by its own model's quota goes on with another

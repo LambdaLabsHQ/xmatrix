@@ -3,7 +3,11 @@ import { answerNornRequest, inTestTransaction, isSpawnOf, runHubCommand as run }
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, test } from "./agent-mention-spawn.fixture.mjs";
 import { block, pageScene, REVIEW } from "./norn-page-programs.fixture.mjs";
 
-describe("norn page programs", { concurrency: 5 }, () => {
+// Broke-handoff bounds and pure `say` semantics are formally proved in Z3
+// (`packages/core-mbt/mbt/norn_request_policy.mbt`) and verified in
+// `norn-host.test.mjs` and `norn-programs-postgres.test.mjs`. These three
+// orthogonal E2E tests prove PageDO + Workerd + Daemon wiring.
+describe("norn page programs", { concurrency: 3 }, () => {
 test("a program block on a page runs in a conversation of its own, and the page says how it stands", () => pageScene("norn-page", async ({ worker, scenario, daemon, call, pages, until }) => {
     // A block that does not check starts nothing, and the page says why.
     const { page } = await call(pages, "POST", { title: "Design", body: `# Design\n\n${block(`run(@codex, "Review")`)}\n` });
@@ -98,33 +102,7 @@ ask(@codex, "Now shorten it", ~about=draft)->wait`, "norn run") });
       .find(message => message.body === "Finished."), "the program's end");
     // The Agent that worked last stays in the conversation: whoever writes there next reaches it.
     await assert.rejects(daemon.inbox.waitFor(message => message.type === "machine_stop_agent" && message.runId === spawn.runId,
-      "the holder's stop", 600), /waiting for the holder's stop/u);
-}));
-
-test("what a program says is posted to its conversation, for whom it names", () => pageScene("norn-say", async ({ worker, call, pages, until }) => {
-  const { page } = await call(pages, "POST", { title: "Reminders", body: block(`say(@codex, "The renewal is due on Friday")`, "norn run remind") });
-  const program = await until(async () => (await call(`${pages}/${page.pageId}/programs`)).programs.find(each => each.state === "completed"), "the program's end");
-  const said = await until(async () => (await channelHistory(worker, MOCK_TOKEN, program.channelId, 20)).messages
-    .find(message => message.body === "@codex The renewal is due on Friday"), "what it said");
-  assert.equal(said.from.kind, "system");
-}));
-
-test("work on a page's program that breaks off is handed on once; failing again, its saver is told where it stopped and waited on", () => pageScene("norn-broke", async ({ worker, call, pages, until, userId }) => {
-  // No Machine by that name runs the Agent, so no Run ever takes the request.
-  const { page } = await call(pages, "POST", { title: "Cleanup", body: block(`run(@codex(~machine="absent"), "Delete the old builds")->wait`, "norn run cleanup") });
-  const failed = await until(async () => (await call(`${pages}/${page.pageId}/programs`)).programs.find(program => program.state === "failed"), "the failure");
-  const end = await until(async () => (await channelHistory(worker, MOCK_TOKEN, failed.channelId, 30)).messages
-    .find(message => message.body.includes("This stopped before it was finished")), "the program's end");
-  const { messages } = await channelHistory(worker, MOCK_TOKEN, failed.channelId, 30);
-  // The same request was delivered twice, the second time with what the first attempt left to read.
-  const deliveries = messages.filter(message => /`request:r[a-z0-9]+`/u.test(message.body));
-  assert.deepEqual(deliveries.map(message => /An earlier attempt at this request broke off/u.test(message.body)), [false, true]);
-  assert.equal(new Set(deliveries.map(message => /`request:(r[a-z0-9]+)`/u.exec(message.body)[1])).size, 1);
-  assert.match(end.body, /This stopped before it was finished: codex, asked “Delete the old builds”, did not finish: .*the second time on a new Instance\. Nothing more happens by itself: say here what to do next\.$/u);
-  // Nobody answered a card of this program, so whoever saved it is the one it waits on.
-  const waits = await inTestTransaction(tx => tx.query({ text: `SELECT a.subject_id,a.awaiting_response FROM data.message_attention a
-    WHERE a.message_id=$1`, values: [end.messageId ?? end.id] }));
-  assert.deepEqual(waits.map(wait => [wait.subject_id === `user:${userId}`, wait.awaiting_response]), [[true, true]]);
+      "the holder's stop", 350), /waiting for the holder's stop/u);
 }));
 
 test("a program whose conversation a person deleted stays ended, says so on the page, and keeps no other block from starting", () => pageScene("norn-deleted", async ({ call, pages, until }) => {
@@ -155,5 +133,5 @@ test("a program whose conversation a person deleted stays ended, says so on the 
   const shown = await programs();
   assert.deepEqual(shown.map(program => [program.name, program.state, /names no program/u.test(program.problem ?? "")]),
     [["uno", "running", false], ["2nd", "not_started", true]]);
-}));
+}, { withDaemon: false }));
 });

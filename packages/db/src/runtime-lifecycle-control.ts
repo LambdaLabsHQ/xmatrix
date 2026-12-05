@@ -1,4 +1,10 @@
-import { AGENT_SIGNED_OUT_LIFECYCLE_REASON, cleanRepositoryBaseline, type RepositoryBaseline } from "@xmatrix/protocol";
+import {
+  AGENT_SIGNED_OUT_LIFECYCLE_REASON,
+  cleanRepositoryBaseline,
+  startupFailureWakeGate,
+  unansweredStartVerdict,
+  type RepositoryBaseline,
+} from "@xmatrix/protocol";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { acknowledgeMachineExecution, recordMessageExecutions, recordMessageExecutionsBatch } from "./runtime-message-executions.js";
 import type { QueryResultRow } from "pg";
@@ -468,7 +474,7 @@ export class PostgresMachineLifecycleRepository {
       const connected = await tx.query<QueryResultRow>({ name: "machine_lifecycle_connected_launch_v1", text: `SELECT
         launch_id FROM data.agent_launches launch WHERE launch.run_id=$1 AND ${launchConnectedSql("launch")} LIMIT 1`,
         values: [runId], maxRows: 1 });
-      if (connected.length > 0) return undefined;
+      if (unansweredStartVerdict({ attempts: 3, agentConnected: connected.length > 0 }).verdict === "keep_live") return undefined;
     }
     const terminal = isTerminalRunStatus(run.status);
     let status: string | undefined;
@@ -637,7 +643,9 @@ export class PostgresMachineLifecycleRepository {
       rest = "stopped";
     }
     if (!rest) return false;
-    const reason = rest === "wake_failed" ? Array.from(failureDetail(input.payload)).slice(0, 200).join("") : null;
+    const wakeGate = startupFailureWakeGate({ isWrapperStartupFailed: rest === "wake_failed", priorRestState: rest });
+    const reason = !wakeGate.allowAutoWake && wakeGate.nextRestState === "wake_failed"
+      ? Array.from(failureDetail(input.payload)).slice(0, 200).join("") : null;
     const changed = await tx.query({ name: "machine_lifecycle_instance_rest_v2", text: `UPDATE data.instances SET
       rest_state=$1,rest_reason=$6,version=version+1,updated_at=GREATEST(updated_at,$2)
       WHERE instance_id=$3 AND run_id=$4 AND status='offline' AND rest_state IS DISTINCT FROM $1
