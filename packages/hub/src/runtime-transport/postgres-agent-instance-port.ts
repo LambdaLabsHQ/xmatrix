@@ -1,4 +1,3 @@
-import { collaboratorUsageLimitHandoffChannel } from "@xmatrix/core-mbt";
 import {
   createChannelCollaboratorReconcilePort,
   reconcileChannelCollaboratorAction,
@@ -984,10 +983,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     } else {
       const target = usageLimitHandoffTarget(session.principal.agentName, session.run.channelInstanceId);
       const holdsNorn = await this.holdsNornRequest(session);
-      if (collaboratorUsageLimitHandoffChannel({
-        hasAddressableInstance: target !== undefined,
-        holdsNornRequest: holdsNorn,
-      }) === "declarative_reconcile_handoff" && target) {
+      if (target && !holdsNorn) {
         await this.handOffUsageLimitedInstance(session, command.messageId, target);
       }
     }
@@ -997,8 +993,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
    * A turn was refused for its provider usage limit. What it used up (the
    * daemon's `quotaScope`) and the complete reading the daemon told it from
    * are recorded together: a used-up account holds the pool until the reset,
-   * then xMatrix posts `@<name>:<n>:handoff:@auto` as the owner, an ordinary
-   * handoff that picks the successor on any machine. The committed
+   * then xMatrix triggers declarative collaborator handoff reconciliation on
+   * behalf of the owner to pick the successor on any machine. The committed
    * turn-failure notice keys both, so a replayed lifecycle signal repeats
    * neither.
    */

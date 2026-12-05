@@ -606,7 +606,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     uploadingCountRef.current = pendingUploadsRef.current.size;
     entry.controller.abort();
     entry.request?.abort();
-    if (entry.previewUrl && liveMediaCanRevokeLocalUrl(false, false)) {
+    if (entry.previewUrl) {
       URL.revokeObjectURL(entry.previewUrl);
     }
     removeInlineImageBySrcRef.current(`attachment:${id}`);
