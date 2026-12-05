@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: unify inline video/upload media frames and lock Z3 + e2e computed-style parity
+
+Adds `block` to `MESSAGE_VIDEO_ATTACHMENT_CLASS` so inline `<span>` video NodeViews preserve width and aspect ratio when mixed with text (matching `<div>` read frames), unifies `MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS` and `.message-picture-row` video margin resets, consolidates upload progress overlay/bar/remove button tokens in `message-media-frame.ts` across `LiveBlockImageNodeView`, `PendingAttachmentCard`, and `renderDraftAttachment` (removing mismatched image/video upload opacity fade and `inline-flex` placeholder descender gap), cleans the leftover `.message-image-attachment` timeline shadow-kill exclusion in `globals.css`, and extends both the Z3 CSS Cascade Level 5 verifier (`box-shadow`, `background-color`, `border-color`, `backdrop-filter`, real read-button extraction) and Playwright e2e (`getComputedStyle` parity between uploaded read tiles and newly pasted edit tiles). Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: kill glass on message image tiles; edit inherits the flat read frame
 
 Unlayered `globals.css` painted `.message-image-attachment` with `--app-glass-edge` / glass fill. Read mode papered over that with a one-off `shadow-none!`; paste/edit tiles did not, so new images looked shaded. Media classes are removed from that glass applicator, `MESSAGE_IMAGE_ATTACHMENT_CLASS` now carries `shadow-none!` / `bg-transparent!` itself, edit extends the read class (no muted mat), and the timeline one-off patch is gone. Web only. Recovery is a CI-validated beta reverting this change.
@@ -7,7 +11,6 @@ Unlayered `globals.css` painted `.message-image-attachment` with `--app-glass-ed
 ## Unreleased: allow image paste when co-editing blocks and inside inline comments
 
 Consolidates message mutation access policy into a single exhaustive `MESSAGE_MUTATION_ACCESS` table in `@xmatrix/db` (`packages/db/src/message-control.ts`) keyed by mutation family with no fallback defaults, used directly by DB mutation/preflight/undo methods while Hub (`packages/hub/src/postgres-message-authority.ts`) passes only the mutation family. Aligns all block-content mutations (`edit-message`, `message-attachment`, and `block-undo`) to `coedit` access so Humans and Agents with Channel write access can paste/attach images and undo edits while co-editing Human/Agent prose blocks (keeping system/app/non-prose blocks fail-closed and recalled blocks author-only to un-recall). Also wires clipboard image paste upload, thumbnail previews, and attachment rendering into `InlineCommentComposerCard` and `InlineCommentThreadCard`. Hub and Web. Recovery is a CI-validated beta reverting this change.
-
 
 ## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
 

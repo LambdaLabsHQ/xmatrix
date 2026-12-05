@@ -209,3 +209,52 @@ test("pasting an image into a new channel leaves a typing line below the placeho
   await expect(composer).toContainText("caption under image");
   await releaseFixture(page, "picture-intent");
 });
+
+test("pasted in-editor image tiles match uploaded read-mode tiles with zero glass shadow or fill drift", async ({ page }) => {
+  const composer = await openComposer(page, [{
+    messageId: "m-uploaded-parity",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: "![uploaded.png](attachment:1)",
+    attachments: [{
+      id: "uploaded-parity-img",
+      kind: "image",
+      name: "uploaded.png",
+      mimeType: "image/png",
+      size: 68,
+      dataUrl: `data:image/png;base64,${RED}`,
+    }],
+  }]);
+  await composer.click();
+  await pasteClipboardPng(composer, BLUE, "pasted.png");
+  const readTile = page.locator("[data-message-body='m-uploaded-parity'] .message-image-attachment").first();
+  const editTile = composer.getByTestId("live-block-inline-image").first();
+  await expect(readTile).toBeVisible();
+  await expect(editTile).toBeVisible();
+  await expect(editTile.locator('img[alt="pasted.png"]')).toHaveAttribute("src", /^blob:/u);
+  const measure = (el: HTMLElement) => {
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return {
+      boxShadow: cs.boxShadow,
+      backdropFilter: cs.backdropFilter,
+      backgroundColor: cs.backgroundColor,
+      borderRadius: cs.borderRadius,
+      borderTopWidth: cs.borderTopWidth,
+      borderTopColor: cs.borderTopColor,
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+  };
+  const readStyle = await readTile.evaluate(measure);
+  const editStyle = await editTile.evaluate(measure);
+  expect(readStyle.boxShadow).toBe("none");
+  expect(editStyle.boxShadow).toBe("none");
+  expect(readStyle.backdropFilter).toBe("none");
+  expect(editStyle.backdropFilter).toBe("none");
+  expect(readStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  expect(editStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  expect(editStyle).toEqual(readStyle);
+});
