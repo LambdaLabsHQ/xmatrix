@@ -412,14 +412,14 @@ test("applyCollaborativeSelectionsToHast renders kind='coedit' with subtle tint,
   assert.match(String(highlighted[0].properties.style), /border-bottom: 1\.5px solid rgba\(37, 99, 235, 0\.65\)/);
 });
 
-test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm amber reduction highlight", () => {
-  assert.equal(REDUCTION_ANCHOR_ALPHA, 0.18);
-  assert.equal(REDUCTION_ANCHOR_UNDERLINE_ALPHA, 0.55);
+test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold comment highlight", () => {
+  assert.equal(REDUCTION_ANCHOR_ALPHA, 0.24);
+  assert.equal(REDUCTION_ANCHOR_UNDERLINE_ALPHA, 0.78);
   const raw = "必须长得和正文不一样，用户心智上还是要像是批注。";
   const tree = paragraphTree(raw);
   const applied = applyCollaborativeSelectionsToHast(
     tree,
-    [{ start: 0, end: 10, color: REDUCTION_ANCHOR_COLOR, label: "Daniel", kind: "anchor" }],
+    [{ start: 0, end: 10, color: REDUCTION_ANCHOR_COLOR, label: "Daniel", kind: "anchor", commentId: "c-1", active: true }],
     { rawSource: raw, mapRawRange: mapRawRangeToRendered },
   );
   assert.equal(applied, true);
@@ -427,7 +427,9 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm amber r
   assert.equal(spans.length, 1);
   assert.equal(textOf(spans[0]), "必须长得和正文不一样");
   assert.equal(spans[0].properties.dataReductionAnchor, "true");
-  assert.equal(spans[0].properties.title, "Open annotation by Daniel");
+  assert.equal(spans[0].properties.dataCommentId, "c-1");
+  assert.equal(spans[0].properties.dataCommentActive, "true");
+  assert.equal(spans[0].properties.title, "Daniel 的评论");
   assert.deepEqual(spans[0].properties.className, [
     "app-collaborative-selection",
     "app-reduction-anchor",

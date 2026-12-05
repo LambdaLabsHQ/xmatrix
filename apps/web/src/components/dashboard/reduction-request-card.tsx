@@ -1,50 +1,205 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CornerDownRight,
-  MessageSquarePlus,
-  RotateCcw,
-  Sparkles,
-  X,
-} from "lucide-react";
-import { noticeClass, statusChipClass, statusInkClass } from "@/components/ui/status-tone";
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import { ArrowUp, Check, X } from "lucide-react";
+import { statusInkClass } from "@/components/ui/status-tone";
+import { formatRelativeAge } from "./time-display";
 import {
+  computeAnchoredPopoverPosition,
   formatReductionRequestBlock,
   markReductionRequestResolved,
-  reopenReductionRequest,
-  resolveReductionRequestToProse,
+  type AnchoredPopoverPosition,
   type ParsedReductionRequest,
 } from "./reduction-request";
+import {
+  CommentBubbleIcon,
+  subscribeViewportLayoutEvents,
+  type PassageAnchorRect,
+} from "./reduction-request-selection";
+
+const POPOVER_PAPER_CLASS =
+  "rounded-xl bg-card text-foreground shadow-[0_2px_12px_oklch(0.25_0.01_60/0.16),0_1px_3px_oklch(0.25_0.01_60/0.08)] ring-1 ring-border/70";
+const ICON_ACTION_CLASS =
+  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
+
+function findAnchorSpanRect(
+  container: HTMLElement | null,
+  commentId: string,
+  fallbackRect?: PassageAnchorRect,
+): PassageAnchorRect | null {
+  if (container) {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(commentId)
+      : commentId.replace(/["\\]/gu, "\\$&");
+    const spans = container.querySelectorAll<HTMLElement>(`[data-comment-id="${escaped}"]`);
+    if (spans.length > 0) {
+      let left = Number.POSITIVE_INFINITY;
+      let top = Number.POSITIVE_INFINITY;
+      let right = Number.NEGATIVE_INFINITY;
+      let bottom = Number.NEGATIVE_INFINITY;
+      for (const span of spans) {
+        const rect = span.getBoundingClientRect();
+        if (rect.width <= 0 && rect.height <= 0) continue;
+        left = Math.min(left, rect.left);
+        top = Math.min(top, rect.top);
+        right = Math.max(right, rect.right);
+        bottom = Math.max(bottom, rect.bottom);
+      }
+      if (Number.isFinite(left) && Number.isFinite(top)) {
+        return { left, top, bottom, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+      }
+    }
+  }
+  return fallbackRect ?? null;
+}
 
 /**
- * Inline annotation composer shown directly below a selected paragraph when the
- * reader clicks "批注" on a text selection. Uses the app's brass `attention`
- * slip surface so it reads unmistakably as an unreduced Open Issue / Reduction
- * Request rather than settled white-paper prose.
+ * Keeps a floating comment composer or thread card pinned directly to its
+ * highlighted passage span across scrolling, resizing, and mobile keyboards,
+ * closing cleanly on Escape or outside clicks.
  */
-export function ReductionRequestComposerCard({
+function useAnchoredCommentPopover(options: {
+  readonly containerRef: RefObject<HTMLElement | null>;
+  readonly commentId: string;
+  readonly fallbackRect?: PassageAnchorRect;
+  readonly estimatedHeight: number;
+  readonly onClose: () => void;
+}) {
+  const { containerRef, commentId, fallbackRect, estimatedHeight, onClose } = options;
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [position, setPosition] = useState<AnchoredPopoverPosition | null>(null);
+
+  useLayoutEffect(() => {
+    if (typeof window === "undefined") return;
+    let frameId = 0;
+    const sync = () => {
+      frameId = 0;
+      const rect = findAnchorSpanRect(containerRef.current, commentId, fallbackRect);
+      if (!rect) return;
+      const vv = window.visualViewport;
+      setPosition(
+        computeAnchoredPopoverPosition({
+          anchorRect: rect,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          ...(vv ? { visualViewportHeight: vv.height, visualViewportOffsetTop: vv.offsetTop } : {}),
+          estimatedHeight,
+        }),
+      );
+    };
+    const schedule = () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(sync);
+    };
+    sync();
+    // Run one extra frame in case the highlighted span mounts right after state commit.
+    frameId = window.requestAnimationFrame(sync);
+    const unsubViewport = subscribeViewportLayoutEvents(schedule);
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      unsubViewport();
+    };
+  }, [commentId, containerRef, estimatedHeight, fallbackRect]);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (target.closest("[data-reduction-request-card], [data-reduction-anchor], [data-comment-line-marker]")) {
+        return;
+      }
+      onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onClose]);
+
+  return { popoverRef, position };
+}
+
+function AnchoredPaperPopoverPortal({
+  popoverRef,
+  position,
+  kind,
+  testId,
+  className,
+  children,
+}: {
+  readonly popoverRef: RefObject<HTMLDivElement | null>;
+  readonly position: AnchoredPopoverPosition | null;
+  readonly kind: "composer" | "open";
+  readonly testId: string;
+  readonly className: string;
+  readonly children: ReactNode;
+}) {
+  if (!position || typeof document === "undefined") return null;
+  return createPortal(
+    <div
+      ref={popoverRef}
+      data-reduction-request-card={kind}
+      data-testid={testId}
+      style={{
+        position: "fixed",
+        left: `${position.left}px`,
+        top: `${position.top}px`,
+        width: `${position.width}px`,
+        transform: position.placeAbove ? "translateY(-100%)" : undefined,
+      }}
+      className={`z-50 ${POPOVER_PAPER_CLASS} ${className}`}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * Clean white-paper comment composer anchored directly to the selected words.
+ */
+export function AnchoredCommentComposerPopover({
+  containerRef,
   targetMessageId,
   quote,
+  anchorRect,
   onSubmit,
   onCancel,
 }: {
+  readonly containerRef: RefObject<HTMLElement | null>;
   readonly targetMessageId: string;
   readonly quote: string;
+  readonly anchorRect: PassageAnchorRect;
   readonly onSubmit: (formattedBody: string) => Promise<void>;
   readonly onCancel: () => void;
 }) {
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const cardRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const { popoverRef, position } = useAnchoredCommentPopover({
+    containerRef,
+    commentId: "__draft__",
+    fallbackRect: anchorRect,
+    estimatedHeight: 152,
+    onClose: onCancel,
+  });
 
   useEffect(() => {
-    cardRef.current?.scrollIntoView({ block: "nearest" });
     inputRef.current?.focus();
   }, []);
 
@@ -61,43 +216,19 @@ export function ReductionRequestComposerCard({
       });
       await onSubmit(formatted);
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "提交批注失败，请重试。");
+      setError(err instanceof Error && err.message ? err.message : "发送评论失败，请重试。");
       setSubmitting(false);
     }
   };
 
   return (
-    <div
-      ref={cardRef}
-      data-reduction-request-card="composer"
-      data-testid="reduction-request-composer"
-      className={noticeClass(
-        "attention",
-        "my-1.5 rounded-r-[10px] rounded-l-none border-l-[3px] border-l-[var(--m-ink-attention,var(--accent))] px-3.5 py-2.5",
-      )}
+    <AnchoredPaperPopoverPortal
+      popoverRef={popoverRef}
+      position={position}
+      kind="composer"
+      testId="reduction-request-composer"
+      className="p-3"
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px]">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className={statusChipClass("attention", "inline-flex shrink-0 items-center gap-1")}>
-            <MessageSquarePlus aria-hidden="true" className="size-3" />
-            <span>批注 · 待归约</span>
-          </span>
-          {quote && (
-            <span className="truncate text-muted-foreground" title={quote}>
-              “{quote}”
-            </span>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={onCancel}
-          aria-label="取消批注"
-          className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground transition hover:bg-foreground/10 hover:text-foreground"
-        >
-          <X aria-hidden="true" className="size-3.5" />
-        </button>
-      </div>
-
       <textarea
         ref={inputRef}
         rows={2}
@@ -106,7 +237,7 @@ export function ReductionRequestComposerCard({
         onChange={(event) => {
           setText(event.target.value);
           event.currentTarget.style.height = "auto";
-          event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 240)}px`;
+          event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 180)}px`;
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -119,8 +250,8 @@ export function ReductionRequestComposerCard({
             void handleSubmit();
           }
         }}
-        placeholder="写下疑问、异议或修改要求…（Enter 提交，推送给当前频道原位讨论并归约）"
-        className="w-full resize-none bg-transparent text-[16px] leading-[1.6] text-foreground placeholder:text-muted-foreground/75 focus:outline-none md:text-[14px]"
+        placeholder="添加评论…"
+        className="w-full resize-none bg-transparent text-[16px] leading-[1.55] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
       />
 
       {error && (
@@ -129,12 +260,12 @@ export function ReductionRequestComposerCard({
         </p>
       )}
 
-      <div className="mt-2 flex items-center justify-end gap-2 text-[12px]">
+      <div className="mt-2 flex items-center justify-end gap-1.5 text-[12px]">
         <button
           type="button"
           disabled={submitting}
           onClick={onCancel}
-          className="cursor-pointer rounded px-2.5 py-1.5 text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground md:px-2 md:py-1"
+          className="cursor-pointer rounded-full px-3 py-1 text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground"
         >
           取消
         </button>
@@ -143,30 +274,281 @@ export function ReductionRequestComposerCard({
           data-action="submit-reduction-request"
           disabled={submitting || !text.trim()}
           onClick={() => void handleSubmit()}
-          className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--m-ink-attention,var(--accent))] px-3 py-1.5 font-medium text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 md:px-2.5 md:py-1"
+          className="inline-flex cursor-pointer items-center rounded-full bg-foreground px-3.5 py-1 font-medium text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <span>{submitting ? "提交中…" : "发起批注"}</span>
+          <span>{submitting ? "发送中…" : "发送"}</span>
         </button>
       </div>
-    </div>
+    </AnchoredPaperPopoverPortal>
+  );
+}
+
+export interface CommentThreadEntry {
+  readonly id: string;
+  readonly author: string;
+  readonly sentAt: string;
+  readonly renderedBody: ReactNode;
+}
+
+/**
+ * Clean white-paper comment thread card anchored directly beneath the
+ * highlighted words, showing the comment and its grouped replies with a single
+ * resolve checkmark and an inline reply field.
+ */
+export function AnchoredCommentThreadPopover({
+  containerRef,
+  commentId,
+  entries,
+  canEdit,
+  onResolve,
+  onReply,
+  onClose,
+}: {
+  readonly containerRef: RefObject<HTMLElement | null>;
+  readonly commentId: string;
+  readonly entries: readonly CommentThreadEntry[];
+  readonly canEdit: boolean;
+  readonly onResolve?: () => Promise<void>;
+  readonly onReply?: (replyBody: string) => Promise<void>;
+  readonly onClose: () => void;
+}) {
+  const [replyText, setReplyText] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { popoverRef, position } = useAnchoredCommentPopover({
+    containerRef,
+    commentId,
+    estimatedHeight: 240,
+    onClose,
+  });
+
+  const handleResolve = async () => {
+    if (!onResolve || resolving) return;
+    setResolving(true);
+    setError(null);
+    try {
+      await onResolve();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "操作失败，请重试。");
+      setResolving(false);
+    }
+  };
+
+  const handleReplySubmit = async () => {
+    const trimmed = replyText.trim();
+    if (!trimmed || !onReply || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onReply(trimmed);
+      setReplyText("");
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "回复失败，请重试。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AnchoredPaperPopoverPortal
+      popoverRef={popoverRef}
+      position={position}
+      kind="open"
+      testId="anchored-comment-thread"
+      className="overflow-hidden"
+    >
+      <div className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-1.5">
+        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-foreground/75">
+          <CommentBubbleIcon className="size-3.5" />
+          {entries.length > 1 && <span className="tabular-nums text-muted-foreground">{entries.length}</span>}
+        </span>
+        <div className="flex items-center gap-0.5">
+          {canEdit && onResolve && (
+            <button
+              type="button"
+              data-action="mark-reduction-resolved"
+              disabled={resolving}
+              onClick={() => void handleResolve()}
+              title="解决"
+              aria-label="解决评论"
+              className={ICON_ACTION_CLASS}
+            >
+              <Check aria-hidden="true" className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="关闭"
+            aria-label="关闭评论"
+            className={ICON_ACTION_CLASS}
+          >
+            <X aria-hidden="true" className="size-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="max-h-[min(18rem,42dvh)] space-y-3 overflow-y-auto px-3.5 py-2">
+        {entries.map((entry) => (
+          <div key={entry.id} className="min-w-0">
+            <div className="flex items-baseline gap-1.5">
+              <span className="truncate text-[13px] font-semibold text-foreground">{entry.author}</span>
+              <span className="shrink-0 text-[11px] text-muted-foreground">
+                {formatRelativeAge(entry.sentAt) ?? ""}
+              </span>
+            </div>
+            <div className="mt-0.5 text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]">
+              {entry.renderedBody}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {error && (
+        <p role="alert" className={statusInkClass("alert", "px-3.5 pb-1.5 text-[12px]")}>
+          {error}
+        </p>
+      )}
+
+      {canEdit && onReply && (
+        <div className="flex items-center gap-1.5 border-t border-border/50 px-3 py-2">
+          <input
+            type="text"
+            value={replyText}
+            disabled={submitting}
+            onChange={(event) => setReplyText(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void handleReplySubmit();
+              }
+            }}
+            placeholder="回复…"
+            className="min-w-0 flex-1 bg-transparent text-[16px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13px]"
+          />
+          <button
+            type="button"
+            data-action="reply-reduction-request"
+            disabled={submitting || !replyText.trim()}
+            onClick={() => void handleReplySubmit()}
+            aria-label="发送回复"
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+          >
+            <ArrowUp aria-hidden="true" className="size-3.5" />
+          </button>
+        </div>
+      )}
+    </AnchoredPaperPopoverPortal>
+  );
+}
+
+interface LineMarkerItem {
+  readonly commentId: string;
+  readonly top: number;
+  readonly count: number;
+}
+
+/**
+ * Places a quiet gold comment bubble right beside the exact line containing each
+ * highlighted passage inside a message, so readers can spot and open comments
+ * without looking away from the text.
+ */
+export function InlineCommentLineMarkers({
+  bodyRef,
+  comments,
+  activeCommentId,
+  onOpenComment,
+}: {
+  readonly bodyRef: RefObject<HTMLDivElement | null>;
+  readonly comments: readonly { readonly id: string; readonly count: number }[];
+  readonly activeCommentId: string | null;
+  readonly onOpenComment: (commentId: string) => void;
+}) {
+  const [markers, setMarkers] = useState<readonly LineMarkerItem[]>([]);
+
+  useLayoutEffect(() => {
+    const root = bodyRef.current;
+    if (!root || comments.length === 0) {
+      setMarkers([]);
+      return;
+    }
+    let frameId = 0;
+    const measure = () => {
+      frameId = 0;
+      const rootRect = root.getBoundingClientRect();
+      const next: LineMarkerItem[] = [];
+      let lastTop = -24;
+      for (const item of comments) {
+        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(item.id)
+          : item.id.replace(/["\\]/gu, "\\$&");
+        const span = root.querySelector<HTMLElement>(`[data-comment-id="${escaped}"]`);
+        if (!span) continue;
+        const rect = span.getBoundingClientRect();
+        const rawTop = Math.max(0, Math.round(rect.top - rootRect.top));
+        const top = Math.max(rawTop, lastTop + 24);
+        lastTop = top;
+        next.push({ commentId: item.id, top, count: item.count });
+      }
+      setMarkers(next);
+    };
+    const schedule = () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      frameId = window.requestAnimationFrame(measure);
+    };
+    measure();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(root);
+    return () => {
+      if (frameId) window.cancelAnimationFrame(frameId);
+      observer.disconnect();
+    };
+  }, [bodyRef, comments]);
+
+  if (markers.length === 0) return null;
+
+  return (
+    <>
+      {markers.map((marker) => {
+        const active = marker.commentId === activeCommentId;
+        return (
+          <button
+            key={marker.commentId}
+            type="button"
+            data-comment-line-marker={marker.commentId}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenComment(marker.commentId);
+            }}
+            style={{ top: `${marker.top}px` }}
+            title="查看评论"
+            aria-label="查看评论"
+            className={`absolute -right-1 hidden h-5 cursor-pointer items-center gap-0.5 rounded-full px-1.5 text-[11px] font-medium transition md:inline-flex md:-right-7 ${
+              active
+                ? "bg-foreground/10 text-foreground"
+                : "text-muted-foreground hover:bg-foreground/8 hover:text-foreground"
+            }`}
+          >
+            <CommentBubbleIcon className="size-3" />
+            {marker.count > 1 && <span className="tabular-nums">{marker.count}</span>}
+          </button>
+        );
+      })}
+    </>
   );
 }
 
 /**
- * Visually distinct document-embedded Annotation / Reduction Request card.
- * - Open state: brass `attention` paper slip with 3px left rail, anchored
- *   excerpt chip (click to jump back to target passage; flags "原文已变" if
- *   the passage changed), live rich Markdown body, reply trigger, and two
- *   reduction exits:
- *   1) "归约为正文" — converts this block in place into settled white-paper prose.
- *   2) "已写回原段" — marks `status: resolved` and collapses to a quiet provenance bar.
- * - Resolved state: collapses by default to a single quiet provenance strip.
+ * Quiet minimal fallback for an open comment whose target passage is outside
+ * the currently loaded timeline window or was edited away.
  */
 export function ReductionRequestCard({
   parsed,
   rawBody,
   author,
-  quoteChanged,
   canEdit,
   presentedContent,
   onJumpToTarget,
@@ -176,261 +558,69 @@ export function ReductionRequestCard({
   readonly parsed: ParsedReductionRequest;
   readonly rawBody: string;
   readonly author: string;
-  readonly quoteChanged: boolean;
   readonly canEdit: boolean;
   readonly presentedContent: ReactNode;
   readonly onJumpToTarget?: (targetMessageId: string) => void;
   readonly onSaveEdit?: (nextBody: string) => Promise<void>;
   readonly onReplyHere?: () => void;
 }) {
-  const isResolved = parsed.status === "resolved";
-  const [expanded, setExpanded] = useState(!isResolved);
-  const [resolvingMode, setResolvingMode] = useState(false);
-  const [conclusionDraft, setConclusionDraft] = useState(parsed.content);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setExpanded(!isResolved);
-    if (isResolved) setResolvingMode(false);
-  }, [isResolved]);
-
-  const handleConvertToProse = async () => {
-    if (!onSaveEdit || saving) return;
-    const prose = resolveReductionRequestToProse(conclusionDraft);
-    if (!prose) {
-      setError("请填写要写入正文的结论。");
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      await onSaveEdit(prose);
-      setResolvingMode(false);
-    } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "保存结论失败，请重试。");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleMarkResolved = async () => {
+  const handleResolve = async () => {
     if (!onSaveEdit || saving) return;
     setSaving(true);
-    setError(null);
     try {
       await onSaveEdit(markReductionRequestResolved(rawBody));
-    } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "标记已解决失败，请重试。");
     } finally {
       setSaving(false);
     }
   };
-
-  const handleReopen = async () => {
-    if (!onSaveEdit || saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await onSaveEdit(reopenReductionRequest(rawBody));
-    } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : "重新打开失败，请重试。");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (isResolved && !expanded) {
-    return (
-      <div
-        data-reduction-request-card="resolved"
-        className={noticeClass("secondary", "my-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1 text-[12px]")}
-      >
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="inline-flex cursor-pointer items-center gap-1 font-medium text-muted-foreground transition hover:text-foreground"
-        >
-          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
-          <Check aria-hidden="true" className="size-3 shrink-0" />
-          <span>已归约</span>
-        </button>
-        {parsed.quote && (
-          <button
-            type="button"
-            onClick={() => onJumpToTarget?.(parsed.targetMessageId)}
-            className="max-w-[26rem] cursor-pointer truncate text-left underline-offset-2 hover:text-foreground hover:underline"
-            title={parsed.quote}
-          >
-            “{parsed.quote}”
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="ml-auto cursor-pointer text-[11px] hover:text-foreground hover:underline"
-        >
-          展开来历
-        </button>
-      </div>
-    );
-  }
 
   return (
     <div
-      data-reduction-request-card={isResolved ? "resolved" : "open"}
-      className={noticeClass(
-        isResolved ? "settled" : "attention",
-        isResolved
-          ? "my-1 px-3.5 py-2.5"
-          : "my-1 rounded-r-[10px] rounded-l-none border-l-[3px] border-l-[var(--m-ink-attention,var(--accent))] px-3.5 py-2.5",
-      )}
+      data-reduction-request-card="open"
+      className={`my-1 px-3.5 py-2.5 ${POPOVER_PAPER_CLASS}`}
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
-        <button
-          type="button"
-          onClick={() => setExpanded((open) => !open)}
-          aria-expanded={expanded}
-          className={statusChipClass(
-            isResolved ? "secondary" : "attention",
-            "inline-flex cursor-pointer items-center gap-1",
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+          <CommentBubbleIcon className="size-3.5" />
+          <span className="truncate font-medium text-foreground">{author}</span>
+          {parsed.quote && (
+            <button
+              type="button"
+              onClick={() => onJumpToTarget?.(parsed.targetMessageId)}
+              className="max-w-[18rem] cursor-pointer truncate text-left hover:text-foreground hover:underline"
+              title={parsed.quote}
+            >
+              “{parsed.quote}”
+            </button>
           )}
-        >
-          {expanded
-            ? <ChevronDown aria-hidden="true" className="size-3" />
-            : <ChevronRight aria-hidden="true" className="size-3" />}
-          <span>{isResolved ? "已归约 · 来历" : "批注 · 待归约"}</span>
-        </button>
-
-        <span className="text-muted-foreground">{author}</span>
-
-        {parsed.quote && (
+        </div>
+        {canEdit && onSaveEdit && (
           <button
             type="button"
-            data-action="jump-reduction-anchor"
-            onClick={() => onJumpToTarget?.(parsed.targetMessageId)}
-            className="inline-flex max-w-[24rem] cursor-pointer items-center gap-1 truncate rounded bg-background/65 px-1.5 py-0.5 text-[11.5px] text-muted-foreground transition hover:text-foreground"
-            title={parsed.quote}
+            data-action="mark-reduction-resolved"
+            disabled={saving}
+            onClick={() => void handleResolve()}
+            title="解决"
+            aria-label="解决评论"
+            className={ICON_ACTION_CLASS}
           >
-            <CornerDownRight aria-hidden="true" className="size-3 shrink-0 opacity-70" />
-            <span className="truncate">“{parsed.quote}”</span>
+            <Check aria-hidden="true" className="size-3.5" />
           </button>
         )}
-
-        {quoteChanged && !isResolved && (
-          <span
-            data-testid="reduction-quote-changed"
-            className={statusChipClass("attention", "text-[11px]")}
-          >
-            原文已变
-          </span>
-        )}
-
-        {canEdit && onSaveEdit && (
-          <div className="ml-auto flex items-center gap-1.5">
-            {isResolved ? (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleReopen()}
-                className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground"
-              >
-                <RotateCcw aria-hidden="true" className="size-3" />
-                <span>重新打开</span>
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  data-action="open-resolve-to-prose"
-                  disabled={saving}
-                  onClick={() => {
-                    setConclusionDraft(parsed.content);
-                    setError(null);
-                    setResolvingMode((mode) => !mode);
-                    setExpanded(true);
-                  }}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-[var(--m-ink-attention,var(--accent))] px-2 py-0.5 text-[11.5px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
-                >
-                  <Sparkles aria-hidden="true" className="size-3" />
-                  <span>归约为正文</span>
-                </button>
-                <button
-                  type="button"
-                  data-action="mark-reduction-resolved"
-                  disabled={saving}
-                  onClick={() => void handleMarkResolved()}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-border/80 bg-background/60 px-2 py-0.5 text-[11.5px] font-medium text-foreground transition hover:bg-background disabled:opacity-50"
-                >
-                  <Check aria-hidden="true" className="size-3" />
-                  <span>已写回原段</span>
-                </button>
-              </>
-            )}
-          </div>
-        )}
       </div>
-
-      {expanded && (
-        <div className="mt-2">
-          <div className="text-[14.5px] leading-[1.65] text-foreground">{presentedContent}</div>
-
-          {resolvingMode && !isResolved && (
-            <div
-              data-testid="reduction-resolve-editor"
-              className="mt-2.5 rounded-md border border-border/75 bg-background/90 p-2.5"
-            >
-              <p className={statusInkClass("attention", "mb-1.5 text-[11.5px] font-medium")}>
-                写下归约后的正式正文结论（保存成功后此卡片将原位转为普通正文，讨论保留在块历史中）：
-              </p>
-              <textarea
-                rows={3}
-                value={conclusionDraft}
-                disabled={saving}
-                onChange={(event) => setConclusionDraft(event.target.value)}
-                className="w-full resize-y rounded border border-border/60 bg-background px-2.5 py-1.5 text-[16px] leading-[1.6] text-foreground focus:border-[var(--m-ink-attention,var(--accent))] focus:outline-none md:text-[14px]"
-              />
-              <div className="mt-2 flex items-center justify-end gap-2 text-[12px]">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => setResolvingMode(false)}
-                  className="cursor-pointer rounded px-2 py-1 text-muted-foreground hover:text-foreground"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  data-action="confirm-resolve-to-prose"
-                  disabled={saving || !conclusionDraft.trim()}
-                  onClick={() => void handleConvertToProse()}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded bg-foreground px-2.5 py-1 font-medium text-background transition hover:opacity-90 disabled:opacity-50"
-                >
-                  <Check aria-hidden="true" className="size-3.5" />
-                  <span>{saving ? "保存中…" : "保存为正文"}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {error && (
-            <p role="alert" className={statusInkClass("alert", "mt-1.5 text-[12px]")}>
-              {error}
-            </p>
-          )}
-
-          {!isResolved && !resolvingMode && onReplyHere && (
-            <div className="mt-2 flex items-center gap-2 border-t border-border/40 pt-1.5 text-[12px]">
-              <button
-                type="button"
-                data-action="reply-reduction-request"
-                onClick={onReplyHere}
-                className={statusInkClass("attention", "cursor-pointer font-medium hover:underline")}
-              >
-                继续讨论 / 补充
-              </button>
-            </div>
-          )}
+      <div className="mt-1.5 text-[13.5px] leading-[1.55] text-foreground/90">{presentedContent}</div>
+      {onReplyHere && (
+        <div className="mt-2 border-t border-border/40 pt-1.5 text-[12px]">
+          <button
+            type="button"
+            data-action="reply-reduction-request"
+            onClick={onReplyHere}
+            className="cursor-pointer font-medium text-muted-foreground transition hover:text-foreground"
+          >
+            回复
+          </button>
         </div>
       )}
     </div>

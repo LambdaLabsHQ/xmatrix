@@ -2,18 +2,27 @@
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { MessageSquarePlus, X } from "lucide-react";
+import { X } from "lucide-react";
+import { actionClass } from "@/components/ui/action-tone";
 import { clearSelectionWithin } from "@/lib/clear-selection-within";
-import { statusInkClass } from "@/components/ui/status-tone";
 import {
   computeSelectionPopoverPlacement,
   type SelectionPopoverPlacement,
 } from "./reduction-request";
 import { MESSAGE_BODY_ATTRIBUTE } from "./selection-discussion";
 
+export interface PassageAnchorRect {
+  readonly left: number;
+  readonly top: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface SelectedPassageAnchor {
   readonly targetMessageId: string;
   readonly quote: string;
+  readonly anchorRect: PassageAnchorRect;
 }
 
 interface FloatingSelectionState extends SelectedPassageAnchor {
@@ -23,6 +32,28 @@ interface FloatingSelectionState extends SelectedPassageAnchor {
 const MIN_SELECTION_CHARS = 2;
 const MAX_SELECTION_CHARS = 400;
 const POPOVER_PRESS_HOLD_MS = 350;
+
+export function subscribeViewportLayoutEvents(listener: () => void): () => void {
+  const vv = window.visualViewport;
+  window.addEventListener("scroll", listener, true);
+  window.addEventListener("resize", listener);
+  vv?.addEventListener("resize", listener);
+  vv?.addEventListener("scroll", listener);
+  return () => {
+    window.removeEventListener("scroll", listener, true);
+    window.removeEventListener("resize", listener);
+    vv?.removeEventListener("resize", listener);
+    vv?.removeEventListener("scroll", listener);
+  };
+}
+
+export function CommentBubbleIcon({ className = "size-3.5" }: { readonly className?: string }) {
+  return (
+    <svg className={`flex-none fill-current ${className}`} viewBox="0 0 34 30" aria-hidden="true">
+      <path d="M6 2h22a4 4 0 0 1 4 4v13a4 4 0 0 1-4 4H14l-6 5v-5H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4z" />
+    </svg>
+  );
+}
 
 function isExcludedSelectionNode(node: Node | null): boolean {
   if (!node) return false;
@@ -91,23 +122,29 @@ function readFloatingSelection(container: HTMLElement | null): FloatingSelection
   const rect = measureRangeRect(range);
   if (!rect) return null;
 
+  const anchorRect: PassageAnchorRect = {
+    left: rect.left,
+    top: rect.top,
+    bottom: rect.bottom,
+    width: rect.width,
+    height: rect.height,
+  };
   const vv = window.visualViewport;
   const placement = computeSelectionPopoverPlacement({
-    rect: { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width },
+    rect: anchorRect,
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
     coarsePointer: isCoarsePointerDevice(),
     ...(vv ? { visualViewportHeight: vv.height, visualViewportOffsetTop: vv.offsetTop } : {}),
   });
-  return { targetMessageId, quote, placement };
+  return { targetMessageId, quote, anchorRect, placement };
 }
 
 /**
- * Selection-driven "批注" trigger for document blocks:
- * - Desktop fine pointer: compact floating pill directly above the selection.
- * - Mobile / coarse pointer: thumb-reachable bottom floating bar above the safe
- *   area (and visualViewport keyboard), avoiding iOS/Android's native Copy menu
- *   and guarding against touch-tap selection collapse before `onClick` fires.
+ * Selection-driven "评论" trigger for document blocks:
+ * - Desktop fine pointer: crisp paper pill directly above the selection.
+ * - Mobile / coarse pointer: thumb-reachable bottom bar above the safe area
+ *   (avoiding OS native Copy menu occlusion and tap-clears-selection races).
  */
 export function ReductionRequestSelectionPopover({
   containerRef,
@@ -156,8 +193,6 @@ export function ReductionRequestSelectionPopover({
         schedule();
       }, POPOVER_PRESS_HOLD_MS);
     };
-    const vv = window.visualViewport;
-
     document.addEventListener("selectionchange", schedule);
     document.addEventListener("mouseup", schedule);
     document.addEventListener("keyup", schedule);
@@ -166,10 +201,7 @@ export function ReductionRequestSelectionPopover({
     window.addEventListener("pointerup", releasePressLater);
     window.addEventListener("pointercancel", releasePressLater);
     window.addEventListener("touchend", releasePressLater);
-    window.addEventListener("scroll", schedule, true);
-    window.addEventListener("resize", schedule);
-    vv?.addEventListener("resize", schedule);
-    vv?.addEventListener("scroll", schedule);
+    const unsubViewport = subscribeViewportLayoutEvents(schedule);
     return () => {
       if (frameId) window.cancelAnimationFrame(frameId);
       clearPressReleaseTimer();
@@ -182,10 +214,7 @@ export function ReductionRequestSelectionPopover({
       window.removeEventListener("pointerup", releasePressLater);
       window.removeEventListener("pointercancel", releasePressLater);
       window.removeEventListener("touchend", releasePressLater);
-      window.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-      vv?.removeEventListener("resize", schedule);
-      vv?.removeEventListener("scroll", schedule);
+      unsubViewport();
     };
   }, [clearPressReleaseTimer, containerRef, enabled]);
 
@@ -202,6 +231,7 @@ export function ReductionRequestSelectionPopover({
     const anchor: SelectedPassageAnchor = {
       targetMessageId: floating.targetMessageId,
       quote: floating.quote,
+      anchorRect: floating.anchorRect,
     };
     if (containerRef.current) clearSelectionWithin(containerRef.current);
     setFloating(null);
@@ -232,19 +262,17 @@ export function ReductionRequestSelectionPopover({
     <button
       type="button"
       data-action="start-reduction-request"
+      aria-label="评论"
+      title="评论"
       onMouseDown={handleGuardMouseDown}
       onClick={handleStartClick}
       className={
         isMobileDock
-          ? "inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[var(--m-ink-attention,var(--accent))] px-3.5 py-1.5 text-xs font-medium text-white shadow-xs transition active:opacity-85"
-          : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_35%,transparent)] bg-card/95 px-2.5 py-1 text-xs font-medium text-foreground shadow-md backdrop-blur transition hover:bg-muted"
+          ? "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition active:opacity-85"
+          : "inline-flex size-8 cursor-pointer items-center justify-center rounded-full bg-card text-foreground shadow-[0_1px_4px_oklch(0.25_0.01_60/0.16),0_1px_2px_oklch(0.25_0.01_60/0.08)] ring-1 ring-border/70 transition hover:bg-muted"
       }
     >
-      <MessageSquarePlus
-        aria-hidden="true"
-        className={isMobileDock ? "size-3.5" : statusInkClass("attention", "size-3.5")}
-      />
-      <span>批注</span>
+      <CommentBubbleIcon className="size-3.5" />
     </button>
   );
 
@@ -268,20 +296,20 @@ export function ReductionRequestSelectionPopover({
           bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomPx}px)`,
           transform: "translateX(-50%)",
         }}
-        className="z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full border border-[color-mix(in_oklch,var(--m-ink-attention,var(--accent))_40%,transparent)] bg-card/98 py-1.5 pr-1.5 pl-3 text-xs text-foreground shadow-lg backdrop-blur"
+        className="z-50 flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full bg-card py-1.5 pr-1.5 pl-3 text-xs text-foreground shadow-[0_2px_12px_oklch(0.25_0.01_60/0.2)] ring-1 ring-border/70"
       >
         <span className="max-w-[11rem] truncate text-muted-foreground">“{floating.quote}”</span>
         {actionButton}
         <button
           type="button"
-          aria-label="关闭批注提示"
+          aria-label="关闭评论提示"
           onMouseDown={handleGuardMouseDown}
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
             dismissSelection();
           }}
-          className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition hover:bg-muted hover:text-foreground"
+          className={actionClass({ variant: "quiet", size: "icon" }, "cursor-pointer rounded-full")}
         >
           <X aria-hidden="true" className="size-3.5" />
         </button>

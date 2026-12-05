@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: passage-anchored paper comments with monochrome icon trigger
+
+Redesigned Channel inline comments so both composing and reading anchor directly to the exact highlighted words rather than attaching cards to the bottom of each message: text selection shows a clean monochrome comment icon trigger (no jargon labels), clicking it opens a clean paper popover directly below the highlighted passage, persisted open comments and their replies collapse into the exact highlighted text (clickable highlight + subtle monochrome line marker) instead of cluttering the timeline below messages, and internal jargon ("归约 / 待归约 / 归约为正文 / 已写回原段") is removed in favor of plain Resolve (`✓`) and inline Reply. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Wave D — attention-driven document opening anchor, live sidebar signals, and calmer LiveSyncWatchdog
 
 Replaces blind chat-room bottom-snapping on Channel open with `resolveDocumentOpeningAnchor` (`live-redex-index.ts`, `workspace-message-timeline.tsx`), focusing the first open Redex, active working cursor block, or document top for fully settled documents. Upgrades sidebar Channel rows (`channel-row-preview.tsx`, `workspace-channel-sidebar.tsx`) to prioritize live evaluating Agents and pending Redex attention over raw chat-room unread counts. Relaxes periodic `LiveSyncWatchdog` mid-turn silence nudging (`runtime_live_sync.rs`) to 180s/8 tools and 420s/18 tools (max 3/turn) so solid live cursors own routine progress while preserving dropped bare-narration and turn-end zero-output recovery. Web and CLI. Recovery is a CI-validated beta reverting this change.
