@@ -115,7 +115,7 @@ export function createMessageMarkdownComponents(
   h4: ({ children, node }) => <h4 className="mt-[0.9em] text-[1em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h4>,
   h5: ({ children, node }) => <h5 className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h5>,
   h6: ({ children, node }) => <h6 className="mt-[0.9em] text-[0.95em] font-bold leading-[1.5] first:mt-0">{renderMentionChildren(children, node)}</h6>,
-  hr: () => <hr className="my-[1.5em] border-0 border-t border-border" />,
+  hr: () => <hr className="my-[1.5em] border-0 border-t border-border first:mt-0" />,
   // Mentions carry read state, so body text runs pass through the mention
   // renderer. Code spans keep their children untouched.
   p: ({ children, node }) => {
@@ -139,15 +139,28 @@ export function createMessageMarkdownComponents(
     }
     const items = Children.toArray(rendered);
     if (items.length > 0 && isTaskCheckboxElement(items[0])) {
+      const checked = isValidElement<{ checked?: unknown }>(items[0]) && Boolean(items[0].props.checked);
       return (
-        <li className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]">
+        <li className="task-list-item list-none -ml-[1.5em] flex items-start gap-[0.5em]" data-checked={String(checked)}>
           {items[0]}
-          <div className="min-w-0 flex-1">{items.slice(1)}</div>
+          <div className={checked ? "min-w-0 flex-1 text-muted-foreground" : "min-w-0 flex-1"}>{items.slice(1)}</div>
         </li>
       );
     }
+    const looseFirstChild = items[0];
+    const looseCheckbox = isValidElement<{ children?: React.ReactNode }>(looseFirstChild)
+      ? Children.toArray(looseFirstChild.props.children).find(isTaskCheckboxElement)
+      : undefined;
+    const looseChecked = isValidElement<{ checked?: unknown }>(looseCheckbox) && Boolean(looseCheckbox.props.checked);
     return (
-      <li className="task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top">
+      <li
+        className={
+          looseChecked
+            ? "task-list-item list-none -ml-[1.5em] pl-[1.55em] text-muted-foreground [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
+            : "task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
+        }
+        data-checked={String(looseChecked)}
+      >
         {rendered}
       </li>
     );
