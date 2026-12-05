@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Channel replies stay with the passage that prompted them
+
+The Agent runtime keeps edits and anchored inserts in deliveries that share a reply location. A new topic arriving in the same burst has its own delivery. The prompt tells the Agent where to answer a passage's question or apply a requested edit. CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Collaborators rail hover quick action uses Stop instead of Pause/Interrupt
 
 Replaces the inline hover quick-action icon next to `...` on Collaborators rows (`apps/web/src/components/dashboard/channel-details-agents.tsx`) from Interrupt (`Pause` icon) to Stop (`Square` icon) with inline two-step `Confirm` arming (Escape/outside-click/blur disarms cleanly) for both busy and idle stoppable instances. `Interrupt` remains available inside the `...` details popover toolbar, and touch viewports keep the inline button hidden to avoid accidental taps. Web only. Recovery is a CI-validated beta reverting this change.
