@@ -54,6 +54,16 @@
       "dependsOn": ["^build"],
       "outputs": []
     },
+    "@xmatrix/core-mbt#moon:check": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/verify-moonbit.mjs"],
+      "passThroughEnv": ["PATH", "HOME", "MOON_HOME", "Z3_BIN"],
+      "outputs": []
+    },
+    "@xmatrix/db#test:unit": {
+      "dependsOn": ["^build", "build"],
+      "env": ["XMATRIX_TEST_POSTGRES_URL", "XMATRIX_REQUIRE_POSTGRES_TEST"],
+      "outputs": []
+    },
     "@xmatrix/chrome-extension#test": {
       "dependsOn": ["^build"],
       "inputs": [
