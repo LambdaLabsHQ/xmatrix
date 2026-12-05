@@ -4,6 +4,59 @@ import type { WorkingPresenceVerb } from "./working-presence.js";
 /** Canonical separator inserted between adjacent storage chunks in the blockless document view. */
 export const CHANNEL_DOCUMENT_SEPARATOR = "\n\n";
 
+/**
+ * Annotation namespace storing Phase 2 character-range Channel document comments
+ * inside `data.message_annotations` (outside `channel_messages`, zero backfill).
+ */
+export const CHANNEL_DOCUMENT_COMMENT_NAMESPACE = "xmatrix.doc_comment.v1";
+
+export type ChannelDocumentCommentStatus = "open" | "resolved";
+
+export interface ChannelDocumentCommentReply {
+  readonly id: string;
+  readonly body: string;
+  readonly authorLabel: string;
+  readonly authorKind: "user" | "agent";
+  readonly createdAt: string;
+}
+
+interface ChannelDocumentCommentFields {
+  readonly quote: string;
+  readonly body: string;
+  readonly status: ChannelDocumentCommentStatus;
+  readonly authorLabel: string;
+  readonly authorKind: "user" | "agent";
+  readonly createdAt: string;
+  readonly resolvedAt?: string;
+  readonly resolvedBy?: string;
+  readonly replies: readonly ChannelDocumentCommentReply[];
+}
+
+export interface ChannelDocumentCommentPayload extends ChannelDocumentCommentFields {
+  readonly charStart: number;
+  readonly charEnd: number;
+}
+
+export interface ChannelDocumentCommentView extends ChannelDocumentCommentFields {
+  readonly id: string;
+  readonly docStart: number;
+  readonly docEnd: number;
+}
+
+export interface ChannelDocumentCommentCreateRequest {
+  readonly quote?: string;
+  readonly docStart?: number;
+  readonly docEnd?: number;
+  readonly contextBefore?: string;
+  readonly contextAfter?: string;
+  readonly body: string;
+}
+
+export type ChannelDocumentCommentUpdateRequest =
+  | { readonly action: "reply"; readonly body: string }
+  | { readonly action: "resolve" }
+  | { readonly action: "reopen" };
+
 export interface ChannelDocumentView {
   readonly channelId: string;
   /** Continuous Markdown text with all internal storage chunk boundaries hidden. */
@@ -129,4 +182,109 @@ export function parseChannelDocumentCursorRequest(value: unknown): ChannelDocume
     ...(docOffset !== undefined ? { docOffset } : {}),
     ...(object !== undefined ? { object: object.trim() } : {}),
   };
+}
+
+const MAX_DOC_COMMENT_BODY_CHARS = 16_000;
+const MAX_DOC_COMMENT_QUOTE_CHARS = 500;
+const MAX_DOC_COMMENT_REPLIES = 200;
+
+function parseCommentAuthorKind(raw: unknown): "user" | "agent" {
+  return raw === "agent" ? "agent" : "user";
+}
+
+function parseCommentReply(raw: unknown): ChannelDocumentCommentReply | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const id = parseBoundedText(raw.id, 128);
+  const body = parseBoundedText(raw.body, MAX_DOC_COMMENT_BODY_CHARS);
+  const authorLabel = parseBoundedText(raw.authorLabel, 160);
+  const createdAt = parseBoundedText(raw.createdAt, 64);
+  if (!id || !body || !authorLabel || !createdAt) return undefined;
+  return {
+    id,
+    body,
+    authorLabel,
+    authorKind: parseCommentAuthorKind(raw.authorKind),
+    createdAt,
+  };
+}
+
+export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumentCommentPayload | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  if (typeof raw.charStart !== "number" || !Number.isSafeInteger(raw.charStart) || raw.charStart < 0) {
+    return undefined;
+  }
+  if (typeof raw.charEnd !== "number" || !Number.isSafeInteger(raw.charEnd) || raw.charEnd < raw.charStart) {
+    return undefined;
+  }
+  const quote = parseBoundedText(raw.quote, MAX_DOC_COMMENT_QUOTE_CHARS, true);
+  const body = parseBoundedText(raw.body, MAX_DOC_COMMENT_BODY_CHARS);
+  const authorLabel = parseBoundedText(raw.authorLabel, 160);
+  const createdAt = parseBoundedText(raw.createdAt, 64);
+  const status = raw.status === "resolved" ? "resolved" : raw.status === "open" ? "open" : undefined;
+  if (quote === undefined || !body || !authorLabel || !createdAt || !status) return undefined;
+  const resolvedAt = raw.resolvedAt === undefined ? undefined : parseBoundedText(raw.resolvedAt, 64);
+  const resolvedBy = raw.resolvedBy === undefined ? undefined : parseBoundedText(raw.resolvedBy, 160);
+  const replies: ChannelDocumentCommentReply[] = [];
+  if (Array.isArray(raw.replies)) {
+    for (const item of raw.replies.slice(0, MAX_DOC_COMMENT_REPLIES)) {
+      const parsed = parseCommentReply(item);
+      if (parsed) replies.push(parsed);
+    }
+  }
+  return {
+    charStart: raw.charStart,
+    charEnd: raw.charEnd,
+    quote,
+    body,
+    status,
+    authorLabel,
+    authorKind: parseCommentAuthorKind(raw.authorKind),
+    createdAt,
+    ...(resolvedAt ? { resolvedAt } : {}),
+    ...(resolvedBy ? { resolvedBy } : {}),
+    replies,
+  };
+}
+
+export function parseChannelDocumentCommentCreateRequest(
+  value: unknown,
+): ChannelDocumentCommentCreateRequest | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  const body = parseBoundedText(value.body, MAX_DOC_COMMENT_BODY_CHARS);
+  if (!body || !body.trim()) return undefined;
+  const quote = value.quote === undefined ? undefined : parseBoundedText(value.quote, MAX_DOC_COMMENT_QUOTE_CHARS);
+  if (value.quote !== undefined && !quote) return undefined;
+  const docStart = value.docStart === undefined ? undefined : value.docStart;
+  const docEnd = value.docEnd === undefined ? undefined : value.docEnd;
+  if (docStart !== undefined && (typeof docStart !== "number" || !Number.isSafeInteger(docStart) || docStart < 0)) {
+    return undefined;
+  }
+  if (docEnd !== undefined && (typeof docEnd !== "number" || !Number.isSafeInteger(docEnd) || docEnd < (docStart ?? 0))) {
+    return undefined;
+  }
+  if (quote === undefined && docStart === undefined) return undefined;
+  const ctx = parsePatchContext(value);
+  if (!ctx) return undefined;
+  return {
+    ...(quote !== undefined ? { quote } : {}),
+    ...(docStart !== undefined ? { docStart } : {}),
+    ...(docEnd !== undefined ? { docEnd } : {}),
+    ...ctx,
+    body: body.trim(),
+  };
+}
+
+export function parseChannelDocumentCommentUpdateRequest(
+  value: unknown,
+): ChannelDocumentCommentUpdateRequest | undefined {
+  if (!isPlainRecord(value) || typeof value.action !== "string") return undefined;
+  if (value.action === "resolve" || value.action === "reopen") {
+    return { action: value.action };
+  }
+  if (value.action === "reply") {
+    const body = parseBoundedText(value.body, MAX_DOC_COMMENT_BODY_CHARS);
+    if (!body || !body.trim()) return undefined;
+    return { action: "reply", body: body.trim() };
+  }
+  return undefined;
 }

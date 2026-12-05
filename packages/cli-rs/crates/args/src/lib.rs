@@ -1552,9 +1552,9 @@ pub enum ChannelDocCommand {
         /// Maximum number of recent storage chunks in the window (default 80)
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
         limit: Option<u32>,
-        /// Page backward before a previously returned `windowStartSequence`
-        #[arg(long)]
-        before_seq: Option<u64>,
+        /// Page backward before a previously returned `beforeCursor`
+        #[arg(long, alias = "before-seq")]
+        before_cursor: Option<u64>,
         /// Print the raw JSON document payload instead of Markdown text
         #[arg(long)]
         json: bool,
@@ -1575,14 +1575,11 @@ pub enum ChannelDocCommand {
         /// Optional disambiguating text immediately after `--old`
         #[arg(long = "after")]
         after_context: Option<String>,
-        /// Optional optimistic concurrency `version` from `channel doc read --json`
-        #[arg(long = "version")]
-        expected_version: Option<String>,
         /// Print the JSON patch receipt
         #[arg(long)]
         json: bool,
     },
-    /// Place or clear a character-level working cursor in the channel document
+    /// Place a character-level working cursor in the channel document
     Cursor {
         /// Channel ID or xmatrix.sh channel URL
         channel_id: String,
@@ -1592,19 +1589,76 @@ pub enum ChannelDocCommand {
         /// Continuous document character offset (UTF-16 code units)
         #[arg(long)]
         offset: Option<u64>,
-        /// Optional end offset for a selection range
+        /// Cursor verb: reading | editing | writing
+        #[arg(long, alias = "state")]
+        verb: Option<String>,
+        /// Optional short single-line activity label
+        #[arg(long, alias = "label")]
+        object: Option<String>,
+        /// Print the JSON cursor acknowledgement
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage character-range document comments stored outside the message stream
+    Comment {
+        #[command(subcommand)]
+        command: ChannelDocCommentCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ChannelDocCommentCommand {
+    /// List open (or all) character-range document comments
+    List {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Include resolved comments
+        #[arg(long)]
+        all: bool,
+        /// Print raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Attach a character-range comment to a passage without adding a message row
+    Add {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Exact passage quote to anchor the comment on
+        #[arg(long)]
+        quote: Option<String>,
+        /// Optional continuous document UTF-16 start offset
+        #[arg(long)]
+        start: Option<u64>,
+        /// Optional continuous document UTF-16 end offset
         #[arg(long)]
         end: Option<u64>,
-        /// Cursor state: reading | thinking | typing | waiting | idle | clear
+        /// Comment body text
         #[arg(long)]
-        state: Option<String>,
-        /// Optional short cursor status label
+        body: String,
+        /// Print raw JSON
         #[arg(long)]
-        label: Option<String>,
-        /// Clear the active cursor instead of placing one
+        json: bool,
+    },
+    /// Reply to an existing document comment
+    Reply {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment ID
+        comment_id: String,
+        /// Reply body text
         #[arg(long)]
-        clear: bool,
-        /// Print the JSON cursor acknowledgement
+        body: String,
+        /// Print raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve an open document comment
+    Resolve {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Comment ID
+        comment_id: String,
+        /// Print raw JSON
         #[arg(long)]
         json: bool,
     },
