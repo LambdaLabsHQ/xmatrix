@@ -809,6 +809,17 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
 
+export function trim_js_ws_end_index(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Int;
+
+export function has_trailing_incomplete_trigger(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Bool;
+
+export function has_norn_run_line(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Bool;
+
+export function markdown_next_bracket_target(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                             start: MoonBit.Int,
+                                             is_image: MoonBit.Bool,
+                                             allow_empty_label: MoonBit.Bool): any;
+
 export function parse_stopped_collaborator_comment(codes: MoonBit.FixedArray<MoonBit.Int>): any;
 
 export function find_trailing_condition_summon_field(codes: MoonBit.FixedArray<MoonBit.Int>): any;
