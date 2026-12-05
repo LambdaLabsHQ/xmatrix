@@ -445,6 +445,8 @@ async fn a_waiting_trace_read_over_the_socket_answers_when_the_agent_publishes()
             AgentInstanceServerMessage::AgentInstanceConnected {
                 agent: hub_agent,
                 peers: Vec::new(),
+                hub_version: None,
+                hub_release_channel: None,
                 hub_capabilities: Some(vec!["channel_activity".into()]),
             },
         )
@@ -938,6 +940,8 @@ async fn bind_agent_ws_fixture() -> (
     let connected = AgentInstanceServerMessage::AgentInstanceConnected {
         agent: trace_test_agent("instance:1"),
         peers: Vec::new(),
+        hub_version: None,
+        hub_release_channel: None,
         hub_capabilities: None,
     };
     (listener, address, connected)
@@ -2006,5 +2010,38 @@ mod operation_failure_tests {
             .unwrap();
         client.disconnect();
         server.await.unwrap();
+    }
+
+    #[test]
+    fn connect_message_carries_coarse_platform_and_release_channel_without_fingerprints() {
+        let frame = serialize_connect_message(
+            "tok".into(),
+            Some("id-1".into()),
+            "builder".into(),
+            "codex".into(),
+            vec![crate::protocol::HUB_CAPABILITY_CHANNEL_DOCUMENT_V1.into()],
+            None,
+            None,
+        )
+        .expect("serialize connect message");
+        let parsed: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        let platform = parsed["runtime"]["platform"].as_str();
+        assert!(matches!(platform, Some("macos" | "windows" | "linux")));
+        assert!(matches!(
+            parsed["runtime"]["releaseChannel"].as_str(),
+            Some("stable" | "beta" | "dev")
+        ));
+        assert_eq!(
+            crate::protocol::infer_release_channel("4.16.1-beta.344").as_deref(),
+            Some("beta")
+        );
+        assert_eq!(
+            crate::protocol::infer_release_channel("4.16.1").as_deref(),
+            Some("stable")
+        );
+        assert_eq!(
+            crate::protocol::infer_release_channel("0.0.0").as_deref(),
+            Some("dev")
+        );
     }
 }

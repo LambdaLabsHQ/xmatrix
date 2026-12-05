@@ -4,6 +4,7 @@ import { BROWSER_PAGE_METADATA_KEY, browserPageOf, type BrowserPage } from "../b
 import type { AgentRegistrationKey } from "../agent-registration.js";
 import type { WorkingPresenceInput, WorkingPresenceRecord } from "../working-presence.js";
 import type { LiveBlockDraftInput, LiveBlockDraftRecord } from "../live-block-draft.js";
+import type { ClientPlatform, ClientReleaseChannel } from "./client-metadata.js";
 import type {
   AgentLifecycleLayer,
   AgentLifecycleReason,
@@ -38,8 +39,11 @@ export interface HumanConnectMessage {
   device?: {
     client?: string;
     label?: string;
-    platform?: string;
+    /** Coarse platform hint (normalized by Hub to `macos | windows | linux | ios | android`). */
+    platform?: ClientPlatform | string;
     version?: string;
+    /** Coarse release track (`stable | beta | dev`), derived from `version` if omitted. */
+    releaseChannel?: ClientReleaseChannel;
     protocolVersion?: number;
     /**
      * Optional behaviours this client handles. `presence_digest`: Agent
@@ -288,7 +292,17 @@ export type HumanServerMessage =
   | { type: "pong"; requestId?: string; ts?: string }
   | { type: "auth_refreshed"; requestId?: string; ts: string }
   | { type: "user_subscribed"; requestId?: string; user: AuthUser }
-  | { type: "human_connected"; requestId?: string; user: AuthUser }
+  | {
+      type: "human_connected";
+      requestId?: string;
+      user: AuthUser;
+      /** Canonical xMatrix Hub release semver when known (e.g. `4.16.1-beta.343`). */
+      hubVersion?: string;
+      /** Hub release track (`stable | beta | dev`) for client-to-Hub alignment. */
+      hubReleaseChannel?: ClientReleaseChannel;
+      /** Feature capabilities advertised by this Hub for progressive rollout. */
+      hubCapabilities?: string[];
+    }
   | { type: "unregistered"; requestId?: string }
   | { type: "shutdown_requested"; reason?: string }
   | { type: "agent_list"; requestId?: string; agents: SerializedAgent[] }

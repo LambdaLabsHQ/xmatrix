@@ -2801,6 +2801,8 @@ mod tests {
             let connected = serde_json::to_string(&AgentInstanceServerMessage::AgentInstanceConnected {
                 agent: connected_agent,
                 peers: Vec::new(),
+                hub_version: None,
+                hub_release_channel: None,
                 hub_capabilities: Some(vec![PAGE_OUTPUT_CAPABILITY.into()]),
             })
             .unwrap();

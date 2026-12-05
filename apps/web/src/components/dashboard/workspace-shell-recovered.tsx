@@ -6,7 +6,7 @@ import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
 import type { PresentedChannelMemberPresence as ChannelMemberPresence } from "./workspace-shell-presence";
-import { attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, type AgentInvocationSelections, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
+import { attachmentKind, detailsErrorCodeText, mediaTypeForName, mediaTypeOf, isAgentInstruction, isNornAskProgramMessage, agentInstanceMemberPresence, channelPresenceInstances, faceOfSender, presenceInstanceId, crossChannelReplyRelay, channelVisibilityScope, digestCanonicalCloneCborV1, parseLlmQuotaAccount, parseQuotaObservedAt, isUnlistedParameterTag, resolveBlockPlacementInMemory, statusTagIcon, toDetailsErrorCode, inferClientReleaseChannel, normalizeClientPlatform, type AgentInvocationSelections, type ClientPlatform, type ClientReleaseChannel, type FaceOf, type StatusTagIcon, type LiveChannel } from "@xmatrix/protocol";
 import { formatLocalClock } from "./time-display";
 
 import { matchClaimableOutgoing } from "./outgoing-message-claim";
@@ -1543,16 +1543,26 @@ export { shortId } from "./workspace-shell-message-model";
 
 export function browserDevicePresence(
   bridge: DesktopBridge | null
-): { client: string; label: string; platform?: string; version: string; protocolVersion: number } {
+): {
+  client: string;
+  label: string;
+  platform?: ClientPlatform;
+  version: string;
+  releaseChannel?: ClientReleaseChannel;
+  protocolVersion: number;
+} {
   const compatibility = requireAcceptedAppCompatibilityIdentity();
+  const releaseChannel = inferClientReleaseChannel(compatibility.version);
   if (bridge?.client) {
     const client = bridge.client.trim();
-    const platform = bridge.platform || undefined;
+    const rawPlatform = bridge.platform || undefined;
+    const platform = normalizeClientPlatform(rawPlatform ?? (client === "ios" || client === "android" ? client : undefined));
     return {
       client,
-      label: nativeDeviceLabel(client, platform),
-      platform,
+      label: nativeDeviceLabel(client, rawPlatform),
+      ...(platform ? { platform } : {}),
       version: compatibility.version,
+      ...(releaseChannel ? { releaseChannel } : {}),
       protocolVersion: compatibility.protocolVersion,
     };
   }
@@ -1561,6 +1571,7 @@ export function browserDevicePresence(
       client: "web",
       label: "web",
       version: compatibility.version,
+      ...(releaseChannel ? { releaseChannel } : {}),
       protocolVersion: compatibility.protocolVersion,
     };
   }
@@ -1568,11 +1579,13 @@ export function browserDevicePresence(
   const userAgentData = (navigator as Navigator & {
     userAgentData?: { platform?: string };
   }).userAgentData;
+  const platform = normalizeClientPlatform(userAgentData?.platform || navigator.platform);
   return {
     client: "web",
     label: "web",
-    platform: userAgentData?.platform || navigator.platform || undefined,
+    ...(platform ? { platform } : {}),
     version: compatibility.version,
+    ...(releaseChannel ? { releaseChannel } : {}),
     protocolVersion: compatibility.protocolVersion,
   };
 }
