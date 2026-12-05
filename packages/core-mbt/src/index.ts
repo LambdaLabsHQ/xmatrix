@@ -1564,6 +1564,128 @@ export function parseStoppedCollaboratorComment(line: string): {
   };
 }
 
+// --- Channel Read-to-Edit Layout Parity Algebra ---
+
+const CHANNEL_EDIT_ROW_SLOT_KINDS = {
+  edit_diff: 0,
+  goal_receipt: 1,
+  pending_launch: 2,
+  launch_choice: 3,
+  ask_line: 4,
+  attached_cursors: 5,
+} as const;
+
+export type ChannelEditRowSlotKind = keyof typeof CHANNEL_EDIT_ROW_SLOT_KINDS;
+
+export const channelEditSurfaceMode = (
+  editRequested: boolean,
+  editorChunkReady: boolean,
+): "read" | "edit" =>
+  mbt.channel_edit_surface_mode(editRequested, editorChunkReady) === 1 ? "edit" : "read";
+
+export const channelEditRowSlotVisible = (
+  slotKind: ChannelEditRowSlotKind,
+  editing: boolean,
+  hasCardBody: boolean,
+  slotEligible: boolean,
+): boolean =>
+  mbt.channel_edit_row_slot_visible(
+    CHANNEL_EDIT_ROW_SLOT_KINDS[slotKind],
+    editing,
+    hasCardBody,
+    slotEligible,
+  );
+
+export const channelEditTailSlotOpen = (input: {
+  readonly channelEligible: boolean;
+  readonly hasTailDraftState: boolean;
+  readonly hasPersistedDraft: boolean;
+  readonly emptyDesktopTail: boolean;
+  readonly inlineEditActive: boolean;
+  readonly inlineInsertActive: boolean;
+}): boolean =>
+  mbt.channel_edit_tail_slot_open(
+    input.channelEligible,
+    input.hasTailDraftState,
+    input.hasPersistedDraft,
+    input.emptyDesktopTail,
+    input.inlineEditActive,
+    input.inlineInsertActive,
+  );
+
+export const channelEditFocusPreventScroll = (
+  isEditMode: boolean,
+  hasPointerCoords: boolean,
+): boolean => mbt.channel_edit_focus_prevent_scroll(isEditMode, hasPointerCoords);
+
+export const channelEditImageLayoutMode = (
+  isAttachmentRef: boolean,
+): "natural" | "attachment_tile" =>
+  mbt.channel_edit_image_layout_mode(isAttachmentRef) === 1 ? "attachment_tile" : "natural";
+
+export const channelEditInlineCodeRefPromoted = (
+  isLoneRef: boolean,
+  isRequestRef: boolean,
+  caretInside: boolean,
+): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
+
+export const channelEditMentionShowsInterrupt = (
+  isInsertMode: boolean,
+  hasMentionToken: boolean,
+): boolean => mbt.channel_edit_mention_shows_interrupt(isInsertMode, hasMentionToken);
+
+export const channelEditMentionShowsAvatar = (isInsertMode: boolean): boolean =>
+  mbt.channel_edit_mention_shows_avatar(isInsertMode);
+
+export const channelEditSeedFromDisplay = (
+  hasLiveDisplayOverride: boolean,
+  displayDiffersFromCommitted: boolean,
+): boolean =>
+  mbt.channel_edit_seed_from_display(hasLiveDisplayOverride, displayDiffersFromCommitted);
+
+export function replaceMarkdownBracketTargets(
+  text: string,
+  options: {
+    readonly isImage: boolean;
+    readonly allowEmptyLabel: boolean;
+    readonly replace: (label: string) => string;
+  },
+): string {
+  if (!text || (options.isImage ? !text.includes("![") : !text.includes("["))) return text;
+  const codes = toUtf16Codes(text);
+  let out = "";
+  let emitFrom = 0;
+  let cursor = 0;
+  while (cursor < codes.length) {
+    const match = mbt.markdown_next_bracket_target(
+      codes,
+      cursor,
+      options.isImage,
+      options.allowEmptyLabel,
+    ) as {
+      found: boolean;
+      span_start: number;
+      label_start: number;
+      label_end: number;
+      span_end: number;
+    };
+    if (!match.found) break;
+    out += text.slice(emitFrom, match.span_start) + options.replace(text.slice(match.label_start, match.label_end));
+    emitFrom = match.span_end;
+    cursor = match.span_end;
+  }
+  return emitFrom === 0 ? text : out + text.slice(emitFrom);
+}
+
+export const hasNornRunLine = (text: string): boolean =>
+  Boolean(text && text.includes("norn") && text.includes("run") && mbt.has_norn_run_line(toUtf16Codes(text)));
+
+export const hasTrailingIncompleteTrigger = (text: string): boolean =>
+  Boolean(text && mbt.has_trailing_incomplete_trigger(toUtf16Codes(text)));
+
+export const trimJsWhitespaceEndIndex = (text: string): number =>
+  text ? mbt.trim_js_ws_end_index(toUtf16Codes(text)) : 0;
+
 // --- Quota retry state machine, startup failure policy & Norn request policy ---
 
 const QUOTA_RETRY_STATES = ["offered", "waiting", "dispatching", "dispatched", "cancelled"] as const;

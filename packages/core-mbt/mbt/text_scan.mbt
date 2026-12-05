@@ -51,6 +51,15 @@ pub struct StoppedCommentParse {
 }
 
 ///|
+pub struct MarkdownBracketSpan {
+  found : Bool
+  span_start : Int
+  label_start : Int
+  label_end : Int
+  span_end : Int
+}
+
+///|
 fn is_horizontal_ws_code(c : Int) -> Bool where {
   proof_ensure: res => res || !res,
 } {
@@ -847,5 +856,300 @@ pub fn parse_stopped_collaborator_comment(
         { matched: true, indent_end, body_start, body_end }
       }
     }
+  }
+}
+
+///|
+fn is_ascii_word_code(c : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  is_ascii_letter_code(c) || (c >= 0x30 && c <= 0x39) || c == 0x5F
+}
+
+///|
+fn find_code_from(codes : FixedArray[Int], from : Int, target : Int) -> Int where {
+  proof_require: from >= 0 && from <= codes.length(),
+  proof_ensure: res => res == -1 || (res >= from && res < codes.length()),
+} {
+  let len = codes.length()
+  for i = from; i < len; i = i + 1 {
+    if codes[i] == target {
+      break i
+    }
+  } nobreak {
+    -1
+  } where {
+    proof_invariant: i >= from && i <= len,
+    proof_yield: r => r == -1 || (r >= from && r < len),
+  }
+}
+
+///|
+fn find_bracket_prefix_from(
+  codes : FixedArray[Int],
+  from : Int,
+  is_image : Bool,
+) -> Int where {
+  proof_require: from >= 0 && from <= codes.length(),
+  proof_ensure: res => res == -1 ||
+    (if is_image {
+      res >= from && res + 1 < codes.length()
+    } else {
+      res >= from && res < codes.length()
+    }),
+} {
+  let len = codes.length()
+  if is_image {
+    if from + 1 >= len {
+      -1
+    } else {
+      let limit = len - 1
+      for i = from; i < limit; i = i + 1 {
+        if codes[i] == 0x21 && codes[i + 1] == 0x5B {
+          break i
+        }
+      } nobreak {
+        -1
+      } where {
+        proof_invariant: i >= from && i <= limit,
+        proof_yield: r => r == -1 || (r >= from && r < limit),
+      }
+    }
+  } else {
+    find_code_from(codes, from, 0x5B)
+  }
+}
+
+///|
+/// Single-pass O(n) Markdown image (`![alt](url)`) / link (`[label](url)`) span finder (#124/#139).
+/// Caches the nearest closing `]` and `)` so repeated unclosed `![` or `![](` sequences
+/// visit each code unit O(1) times and always advance strictly (`span_end > start`).
+#export_name("markdown_next_bracket_target")
+pub fn markdown_next_bracket_target(
+  codes : FixedArray[Int],
+  start : Int,
+  is_image : Bool,
+  allow_empty_label : Bool,
+) -> MarkdownBracketSpan where {
+  proof_require: start >= 0 && start <= codes.length(),
+  proof_ensure: res => if res.found {
+    res.span_start >= start &&
+    res.span_start < res.label_start &&
+    res.label_start <= res.label_end &&
+    res.label_end + 2 < res.span_end &&
+    res.span_end <= codes.length() &&
+    res.span_end > start
+  } else {
+    res.span_start == 0 &&
+    res.label_start == 0 &&
+    res.label_end == 0 &&
+    res.span_end == 0
+  },
+} {
+  let len = codes.length()
+  let prefix_len = if is_image { 2 } else { 1 }
+  for scan = start, close_b = -1, close_p = -1; scan < len; {
+    let hit = find_bracket_prefix_from(codes, scan, is_image)
+    if hit == -1 {
+      break { found: false, span_start: 0, label_start: 0, label_end: 0, span_end: 0 }
+    }
+    let label_start = hit + prefix_len
+    let next_b = if close_b < label_start {
+      find_code_from(codes, label_start, 0x5D)
+    } else {
+      close_b
+    }
+    if next_b == -1 {
+      break { found: false, span_start: 0, label_start: 0, label_end: 0, span_end: 0 }
+    }
+    let label_ok = allow_empty_label || next_b > label_start
+    if label_ok && next_b + 1 < len && codes[next_b + 1] == 0x28 {
+      let url_start = next_b + 2
+      let next_p = if close_p < url_start {
+        find_code_from(codes, url_start, 0x29)
+      } else {
+        close_p
+      }
+      if next_p == -1 {
+        break { found: false, span_start: 0, label_start: 0, label_end: 0, span_end: 0 }
+      }
+      if next_p > url_start {
+        break {
+          found: true,
+          span_start: hit,
+          label_start,
+          label_end: next_b,
+          span_end: next_p + 1,
+        }
+      }
+      continue label_start, next_b, next_p
+    } else {
+      continue label_start, next_b, close_p
+    }
+  } nobreak {
+    { found: false, span_start: 0, label_start: 0, label_end: 0, span_end: 0 }
+  } where {
+    proof_invariant: scan >= start && scan <= len,
+    proof_invariant: close_b == -1 || (close_b >= 0 && close_b < len),
+    proof_invariant: close_p == -1 || (close_p >= 0 && close_p < len),
+    proof_yield: res => if res.found {
+      res.span_start >= start &&
+      res.span_start < res.label_start &&
+      res.label_start <= res.label_end &&
+      res.label_end + 2 < res.span_end &&
+      res.span_end <= len &&
+      res.span_end > start
+    } else {
+      res.span_start == 0 &&
+      res.label_start == 0 &&
+      res.label_end == 0 &&
+      res.span_end == 0
+    },
+  }
+}
+
+///|
+/// Single-pass O(n) replacement for `/\bnorn\b[^\n]*\brun\b/u` in `isAutoSummonCandidateBody`.
+#export_name("has_norn_run_line")
+pub fn has_norn_run_line(codes : FixedArray[Int]) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  let len = codes.length()
+  for i = 0, seen_norn = false; i < len; {
+    let c = codes[i]
+    if c == 0x0A {
+      continue i + 1, false
+    }
+    let at_word_start = i == 0 || !is_ascii_word_code(codes[i - 1])
+    if at_word_start &&
+      !seen_norn &&
+      i + 4 <= len &&
+      codes[i] == 0x6E && // n
+      codes[i + 1] == 0x6F && // o
+      codes[i + 2] == 0x72 && // r
+      codes[i + 3] == 0x6E && // n
+      (i + 4 == len || !is_ascii_word_code(codes[i + 4])) {
+      continue i + 1, true
+    } else if at_word_start &&
+      seen_norn &&
+      i + 3 <= len &&
+      codes[i] == 0x72 && // r
+      codes[i + 1] == 0x75 && // u
+      codes[i + 2] == 0x6E && // n
+      (i + 3 == len || !is_ascii_word_code(codes[i + 3])) {
+      break true
+    } else {
+      continue i + 1, seen_norn
+    }
+  } nobreak {
+    false
+  } where {
+    proof_invariant: i >= 0 && i <= len,
+    proof_yield: b => b || !b,
+  }
+}
+
+///|
+fn is_hash_block_prev_code(c : Int) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  is_ascii_word_code(c) ||
+  c == 0x26 || // &
+  c == 0x2F || // /
+  c == 0x23 || // #
+  c == 0xFF03 || // ＃
+  c == 0x3A // :
+}
+
+///|
+/// Single-pass O(n) check for trailing half-finished triggers on trimmed draft text:
+/// - `(?:^|\s)[@＠][^\s]*$`
+/// - `(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$`
+/// - `(?:^|\s)(?:\[\[|【【)$`
+/// - `(?:^|\n)[ \t]*\/$`
+#export_name("has_trailing_incomplete_trigger")
+pub fn has_trailing_incomplete_trigger(codes : FixedArray[Int]) -> Bool where {
+  proof_ensure: res => res || !res,
+} {
+  let len = codes.length()
+  if len == 0 {
+    false
+  } else {
+    let last = codes[len - 1]
+    // 1) Trailing '#' or '＃' not preceded by identifier/entity/url/hash/colon chars.
+    let trailing_hash = (last == 0x23 || last == 0xFF03) &&
+      (len == 1 || !is_hash_block_prev_code(codes[len - 2]))
+    // 2) Trailing '[[' or '【【' preceded by start or whitespace.
+    let trailing_wiki = len >= 2 &&
+      ((codes[len - 2] == 0x5B && last == 0x5B) ||
+        (codes[len - 2] == 0x3010 && last == 0x3010)) &&
+      (len == 2 || is_js_ws_code(codes[len - 3]))
+    if trailing_hash || trailing_wiki {
+      true
+    } else if last == 0x2F {
+      // 3) Trailing '/' preceded only by ASCII space/tab back to start or '\n'.
+      let slash_ok = for offset = 0; offset < len - 1; offset = offset + 1 {
+        let c = codes[len - 2 - offset]
+        if c == 0x0A {
+          break true
+        }
+        if c != 0x20 && c != 0x09 {
+          break false
+        }
+      } nobreak {
+        true
+      } where {
+        proof_invariant: offset >= 0 && offset <= len - 1,
+        proof_yield: b => b || !b,
+      }
+      if slash_ok {
+        true
+      } else {
+        // Could still be `@foo/` (trailing `@[^\s]*$`), fall through to mention check.
+        let tok_start = for offset = 0; offset < len; offset = offset + 1 {
+          if is_js_ws_code(codes[len - 1 - offset]) {
+            break len - offset
+          }
+        } nobreak {
+          0
+        } where {
+          proof_invariant: offset >= 0 && offset <= len,
+          proof_yield: r => r >= 0 && r <= len,
+        }
+        tok_start < len && is_at_code(codes[tok_start])
+      }
+    } else {
+      // 4) Trailing `(?:^|\s)[@＠][^\s]*$`: scan back to last whitespace, check first char is `@`/`＠`.
+      let tok_start = for offset = 0; offset < len; offset = offset + 1 {
+        if is_js_ws_code(codes[len - 1 - offset]) {
+          break len - offset
+        }
+      } nobreak {
+        0
+      } where {
+        proof_invariant: offset >= 0 && offset <= len,
+        proof_yield: r => r >= 0 && r <= len,
+      }
+      tok_start < len && is_at_code(codes[tok_start])
+    }
+  }
+}
+
+///|
+/// Single-pass O(k) backward index of trailing JS whitespace (replaces unanchored `/\s*$/u`).
+#export_name("trim_js_ws_end_index")
+pub fn trim_js_ws_end_index(codes : FixedArray[Int]) -> Int where {
+  proof_ensure: res => res >= 0 && res <= codes.length(),
+} {
+  let len = codes.length()
+  for offset = 0; offset < len; offset = offset + 1 {
+    if !is_js_ws_code(codes[len - 1 - offset]) {
+      break len - offset
+    }
+  } nobreak {
+    0
+  } where {
+    proof_invariant: offset >= 0 && offset <= len,
+    proof_yield: r => r >= 0 && r <= len,
   }
 }

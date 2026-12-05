@@ -1,5 +1,6 @@
+import { channelEditInlineCodeRefPromoted } from "@xmatrix/core-mbt";
 import {
-  AGENT_PRESETS, agentFaceUrl, faceInitials, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
+  AGENT_PRESETS, agentFaceUrl, faceInitials, loneMessageReference, mentionAddressTokens, messageReferenceSpans, scanMentionAddresses,
   type MessageReferenceSpan,
 } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
@@ -45,6 +46,8 @@ export interface PageReferenceTargets {
   summonAt?: (state: EditorState, from: number, to: number) => SummonedMention | null;
   /** Whether the Instance `name` live in a conversation is free or busy now; null once it is not live there. */
   instanceStatus?: (conversationId: string, name: string) => string | null;
+  /** Promote lone backticked `page:<id>` / `channel:<id>` inline code spans to chips (matches Channel read mode). */
+  promoteInlineCodeReferences?: boolean;
 }
 
 /** The chip of an `@` that called an Agent, which another part of the page draws into. */
@@ -298,7 +301,26 @@ interface DocReference { chip: TextChip; from: number; to: number }
 function docReferences(doc: DocNode, targets: PageReferenceTargets): DocReference[] {
   const found: DocReference[] = [];
   doc.descendants((node, pos, parent) => {
-    if (!node.isText || parent?.type.spec.code || pageSchema.marks.code.isInSet(node.marks)) return;
+    if (!node.isText || parent?.type.spec.code) return;
+    if (pageSchema.marks.code.isInSet(node.marks)) {
+      if (!targets.promoteInlineCodeReferences) return;
+      const raw = node.text ?? "";
+      const span = loneMessageReference(raw);
+      if (span && channelEditInlineCodeRefPromoted(true, span.kind === "request", false) && span.kind !== "request") {
+        const label = referenceLabel(span, targets);
+        found.push({
+          chip: {
+            start: 0,
+            end: raw.length,
+            key: `code-reference:${span.text}:${label}`,
+            draw: () => referenceChip(span, label, targets),
+          },
+          from: pos,
+          to: pos + raw.length,
+        });
+      }
+      return;
+    }
     for (const chip of textChips(node.text ?? "", targets)) {
       found.push({ chip, from: pos + chip.start, to: pos + chip.end });
     }

@@ -153,6 +153,74 @@ export function decide_channel_switch_read(force_refresh: MoonBit.Bool,
                                            has_painted_window: MoonBit.Bool,
                                            socket_will_serve: MoonBit.Bool): MoonBit.Int;
 
+export function css_utilities_beat_base_prosemirror(pm_spec: MoonBit.Int,
+                                                    pm_order: MoonBit.Int,
+                                                    util_spec: MoonBit.Int,
+                                                    util_order: MoonBit.Int): MoonBit.Bool;
+
+export function css_edit_override_beats_prosemirror(pm_spec: MoonBit.Int,
+                                                    pm_order: MoonBit.Int,
+                                                    override_spec: MoonBit.Int,
+                                                    override_order: MoonBit.Int): MoonBit.Bool;
+
+export function css_cascade_priority(layer: MoonBit.Int,
+                                     important: MoonBit.Bool,
+                                     spec: MoonBit.Int,
+                                     order: MoonBit.Int): MoonBit.Int;
+
+export function channel_edit_seed_from_display(has_live_display_override: MoonBit.Bool,
+                                               display_differs_from_committed: MoonBit.Bool): MoonBit.Bool;
+
+export function channel_edit_mention_shows_avatar(is_insert_mode: MoonBit.Bool): MoonBit.Bool;
+
+export function channel_edit_mention_shows_interrupt(is_insert_mode: MoonBit.Bool,
+                                                     has_mention_token: MoonBit.Bool): MoonBit.Bool;
+
+export function channel_edit_inline_code_ref_promoted(is_lone_ref: MoonBit.Bool,
+                                                      is_request_ref: MoonBit.Bool,
+                                                      caret_inside: MoonBit.Bool): MoonBit.Bool;
+
+export function channel_edit_image_layout_mode(is_attachment_ref: MoonBit.Bool): MoonBit.Int;
+
+export function channel_edit_focus_prevent_scroll(is_edit_mode: MoonBit.Bool,
+                                                  has_pointer_coords: MoonBit.Bool): MoonBit.Bool;
+
+export function channel_edit_tail_height_delta(channel_eligible: MoonBit.Bool,
+                                               has_tail_draft_state: MoonBit.Bool,
+                                               has_persisted_draft: MoonBit.Bool,
+                                               empty_desktop_tail: MoonBit.Bool,
+                                               inline_insert_active: MoonBit.Bool,
+                                               tail_height: MoonBit.Int): MoonBit.Int;
+
+export function channel_edit_tail_slot_open(channel_eligible: MoonBit.Bool,
+                                            has_tail_draft_state: MoonBit.Bool,
+                                            has_persisted_draft: MoonBit.Bool,
+                                            empty_desktop_tail: MoonBit.Bool,
+                                            inline_edit_active: MoonBit.Bool,
+                                            inline_insert_active: MoonBit.Bool): MoonBit.Bool;
+
+export function channel_edit_row_chrome_delta(has_card_body: MoonBit.Bool,
+                                              e0: MoonBit.Bool,
+                                              h0: MoonBit.Int,
+                                              e1: MoonBit.Bool,
+                                              h1: MoonBit.Int,
+                                              e2: MoonBit.Bool,
+                                              h2: MoonBit.Int,
+                                              e3: MoonBit.Bool,
+                                              h3: MoonBit.Int,
+                                              e4: MoonBit.Bool,
+                                              h4: MoonBit.Int,
+                                              e5: MoonBit.Bool,
+                                              h5: MoonBit.Int): MoonBit.Int;
+
+export function channel_edit_row_slot_visible(slot_kind: MoonBit.Int,
+                                              editing: MoonBit.Bool,
+                                              has_card_body: MoonBit.Bool,
+                                              slot_eligible: MoonBit.Bool): MoonBit.Bool;
+
+export function channel_edit_surface_mode(edit_requested: MoonBit.Bool,
+                                          editor_chunk_ready: MoonBit.Bool): MoonBit.Int;
+
 export function compat_admit_client(identity_valid: MoonBit.Bool,
                                     protocol_matches: MoonBit.Bool,
                                     version_cmp_valid: MoonBit.Bool,
@@ -820,6 +888,17 @@ export function tail_begin_read_mark(live: MoonBit.Bool,
                                      current_epoch: MoonBit.Int64): MoonBit.Int64;
 
 export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
+
+export function trim_js_ws_end_index(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Int;
+
+export function has_trailing_incomplete_trigger(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Bool;
+
+export function has_norn_run_line(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Bool;
+
+export function markdown_next_bracket_target(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                             start: MoonBit.Int,
+                                             is_image: MoonBit.Bool,
+                                             allow_empty_label: MoonBit.Bool): any;
 
 export function parse_stopped_collaborator_comment(codes: MoonBit.FixedArray<MoonBit.Int>): any;
 

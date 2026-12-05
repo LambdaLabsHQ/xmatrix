@@ -1,7 +1,9 @@
+import { channelEditImageLayoutMode } from "@xmatrix/core-mbt";
 import { parseMarkdown } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 import type { Node as DocNode } from "prosemirror-model";
-import type { EditorView, NodeView } from "prosemirror-view";
+import { Plugin, PluginKey } from "prosemirror-state";
+import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
 
 export interface LiveBlockImageProgress {
@@ -64,6 +66,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   private removeBtn: HTMLButtonElement | null = null;
   private lastRemovable = false;
 
+  private lastLayoutMode: "natural" | "attachment_tile" | null = null;
+
   constructor(
     node: DocNode,
     view: EditorView,
@@ -77,9 +81,6 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     this.getResolver = getResolver;
     this.registry = registry;
     this.dom = document.createElement("span");
-    // Match read-mode `MessagePicture` + `message-image-attachment` geometry so
-    // uploading, insert, edit, and read views stay visually identical (0px jump).
-    this.dom.className = "group/img message-image-attachment relative my-1 mr-2 inline-block w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem] border border-border bg-muted/40 align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
     this.dom.contentEditable = "false";
     this.dom.dataset.testid = "live-block-inline-image";
     this.registry?.add(this);
@@ -94,6 +95,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     const rawSrc = String(this.node.attrs.src ?? "");
     const rawAlt = String(this.node.attrs.alt ?? "");
     const isAttachment = ATTACHMENT_SRC_PATTERN.test(rawSrc);
+    const layoutMode = channelEditImageLayoutMode(isAttachment);
+    const isNatural = layoutMode === "natural";
     const resolver = this.getResolver();
     const resolved = isAttachment ? resolver.resolve(rawSrc) : null;
     const effectiveUrl = isAttachment ? resolved?.url : rawSrc;
@@ -101,6 +104,15 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     const progress = resolved?.progress;
     const removable = Boolean(resolved?.removable);
     this.dom.dataset.attachmentSrc = rawSrc;
+    if (this.lastLayoutMode !== layoutMode) {
+      // Match read-mode `MessageMarkdownImage` (natural sizing) for external images
+      // and `MessagePicture` + `message-image-attachment` (12rem square) for `attachment:<n>` tiles.
+      this.dom.className = isNatural
+        ? "group/img message-markdown-image relative mt-2 inline-block max-w-full align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary"
+        : "group/img message-image-attachment relative block w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem] border border-border bg-muted/40 [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
+      this.lastLayoutMode = layoutMode;
+      this.lastUrl = undefined;
+    }
 
     // Preserve the live <img> element when the URL stays identical (e.g. during
     // upload progress ticks or pendingId -> uploaded.id handoff) so the browser
@@ -116,7 +128,9 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
         img.src = effectiveUrl;
         img.alt = label;
         img.draggable = false;
-        img.className = "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
+        img.className = isNatural
+          ? "block max-h-[28rem] max-w-full object-contain"
+          : "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
         this.dom.append(img);
         this.imgEl = img;
         this.lastUrl = effectiveUrl;
@@ -265,6 +279,58 @@ class LiveBlockCodeBlockNodeView implements NodeView {
 
 export function liveBlockCodeBlockView(): (node: DocNode) => NodeView {
   return (node) => new LiveBlockCodeBlockNodeView(node);
+}
+
+const PICTURE_ROW_KEY = new PluginKey<DecorationSet>("live-block-picture-row");
+
+/**
+ * Matches read-mode `pictureRow()` in `inline-pictures.tsx`: a paragraph whose
+ * inline children are exclusively `attachment:<n>` images (plus optional
+ * whitespace or hard breaks) renders as a horizontal `.message-picture-row`.
+ */
+export function isAttachmentPictureRowParagraph(node: DocNode): boolean {
+  if (node.type.name !== "paragraph" || node.childCount === 0) return false;
+  let pictures = 0;
+  for (let i = 0; i < node.childCount; i += 1) {
+    const child = node.child(i);
+    if (child.type.name === "image" && ATTACHMENT_SRC_PATTERN.test(String(child.attrs.src ?? ""))) {
+      pictures += 1;
+    } else if (child.type.name === "hard_break") {
+      continue;
+    } else if (child.isText && !(child.text ?? "").trim()) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+  return pictures > 0;
+}
+
+function buildPictureRowDecorations(doc: DocNode): DecorationSet {
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "paragraph") {
+      if (isAttachmentPictureRowParagraph(node)) {
+        decorations.push(Decoration.node(pos, pos + node.nodeSize, { class: "message-picture-row" }));
+      }
+      return false;
+    }
+    return true;
+  });
+  return decorations.length > 0 ? DecorationSet.create(doc, decorations) : DecorationSet.empty;
+}
+
+export function liveBlockPictureRowDecorations(): Plugin {
+  return new Plugin<DecorationSet>({
+    key: PICTURE_ROW_KEY,
+    state: {
+      init: (_config, state) => buildPictureRowDecorations(state.doc),
+      apply: (tr, set, _old, state) => (tr.docChanged ? buildPictureRowDecorations(state.doc) : set),
+    },
+    props: {
+      decorations: (state) => PICTURE_ROW_KEY.getState(state) ?? DecorationSet.empty,
+    },
+  });
 }
 
 /**
