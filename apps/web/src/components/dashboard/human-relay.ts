@@ -16,7 +16,7 @@ import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
-import { normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
+import { normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
@@ -918,7 +918,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // digest, and a Channel snapshot may speak for its Agents alone.
           device: { ...browserDevicePresence(desktopBridgeRef.current),
             capabilities: [HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE,
-              HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
+              HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
               // Only the extension's side panel reads pages for the person's Agents (`xmatrix browse`).
               ...(isExtensionCompanion() ? [HUMAN_CLIENT_BROWSER_READ] : [])] },
         }));
