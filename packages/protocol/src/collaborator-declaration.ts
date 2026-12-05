@@ -1,6 +1,5 @@
 import {
   collaboratorBirthplaceEditDispatch,
-  collaboratorChatControlPolicy,
   collaboratorFenceStep,
   collaboratorSlotTransition,
   findTrailingConditionSummonField,
@@ -10,8 +9,19 @@ import {
   scanTrailingFieldPrefixWord,
   trimHorizontalWhitespaceEnd,
   trimHorizontalWhitespaceStart,
-  type RetiredChatControlKind,
 } from "@xmatrix/core-mbt";
+
+type RetiredChatControlKind =
+  | "none"
+  | "stop"
+  | "kill"
+  | "reborn"
+  | "handoff"
+  | "interrupt"
+  | "model"
+  | "effort"
+  | "reasoning"
+  | "goal";
 import {
   isChannelResidentInstance,
   type SerializedAgentInstance,
@@ -342,7 +352,7 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
     if (!trimmed || trimmed.startsWith("#")) continue;
 
     const retiredKind = detectRetiredChatControlKind(trimmed);
-    if (collaboratorChatControlPolicy({ controlKind: retiredKind }) === "refuse_retired_syntax") {
+    if (retiredKind !== "none") {
       errors.push({
         line: lineNumber,
         text: rawLine,
@@ -1277,80 +1287,80 @@ export function diffBirthplaceSummonDelta(
     }
 
     const target = `${inst.agent}:${inst.ordinal}`;
-    if (!nextSpan) {
-      const decision = collaboratorBirthplaceEditDispatch({
-        isHumanAuthor: true,
-        isLiveBornInstance: true,
-        summonRemoved: true,
-        identityChanged: false,
-        configChanged: false,
-        isNewlyAddedSummon: false,
-      });
-      if (decision.reconcileAction === "stop") {
-        stops.push({
-          kind: "stop",
-          target,
-          ordinal: inst.ordinal,
-          instanceId: inst.instanceId,
-        });
-      }
-      continue;
-    }
-
-    if (nextSpan.parsed.error) {
+    const summonRemoved = !nextSpan;
+    if (nextSpan?.parsed.error) {
       modifiedSummonTexts.push(nextSpan.text.trim());
       continue;
     }
 
     const prevTags: AutoLaunchTags = prevSpan.parsed.tags;
-    const nextTags: AutoLaunchTags = nextSpan.parsed.tags;
+    const nextTags: AutoLaunchTags = nextSpan?.parsed.tags ?? {};
     const prevHarness = prevSpan.harness ?? prevTags.harness;
-    const nextHarness = nextSpan.harness ?? nextTags.harness;
+    const nextHarness = nextSpan ? (nextSpan.harness ?? nextTags.harness) : undefined;
 
     const harnessChanged =
+      !summonRemoved &&
       Boolean(nextHarness) &&
       !sameCaseInsensitive(prevHarness, nextHarness) &&
       !sameCaseInsensitive(inst.agent, nextHarness);
     const machineChanged =
+      !summonRemoved &&
       Boolean(nextTags.machine) &&
       !sameCaseInsensitive(prevTags.machine, nextTags.machine) &&
       !sameCaseInsensitive(inst.machine, nextTags.machine);
     const repoChanged =
+      !summonRemoved &&
       Boolean(nextTags.repo) &&
       !sameExact(prevTags.repo, nextTags.repo) &&
       !sameExact(inst.repo, nextTags.repo);
     const pwdChanged =
+      !summonRemoved &&
       Boolean(nextTags.pwd) &&
       !sameExact(prevTags.pwd, nextTags.pwd) &&
       !sameExact(inst.pwd, nextTags.pwd);
 
-    const modelCleared = Boolean(prevTags.model && !nextTags.model);
-    const effortCleared = Boolean(prevTags.effort && !nextTags.effort);
-    const goalCleared = Boolean(prevTags.goal && !nextTags.goal);
+    const modelCleared = !summonRemoved && Boolean(prevTags.model && !nextTags.model);
+    const effortCleared = !summonRemoved && Boolean(prevTags.effort && !nextTags.effort);
+    const goalCleared = !summonRemoved && Boolean(prevTags.goal && !nextTags.goal);
     const modelChanged =
       modelCleared ||
-      (Boolean(nextTags.model) &&
+      (!summonRemoved &&
+        Boolean(nextTags.model) &&
         !sameCaseInsensitive(prevTags.model, nextTags.model) &&
         !sameCaseInsensitive(inst.model, nextTags.model));
     const effortChanged =
       effortCleared ||
-      (Boolean(nextTags.effort) &&
+      (!summonRemoved &&
+        Boolean(nextTags.effort) &&
         !sameCaseInsensitive(prevTags.effort, nextTags.effort) &&
         !sameCaseInsensitive(inst.effort, nextTags.effort));
     const goalChanged =
       goalCleared ||
-      (Boolean(nextTags.goal) &&
+      (!summonRemoved &&
+        Boolean(nextTags.goal) &&
         !sameExact(prevTags.goal, nextTags.goal) &&
         !sameExact(inst.goal, nextTags.goal));
 
     const decision = collaboratorBirthplaceEditDispatch({
       isHumanAuthor: true,
       isLiveBornInstance: true,
-      summonRemoved: false,
+      summonRemoved,
       identityChanged: harnessChanged || machineChanged || repoChanged || pwdChanged,
       configChanged: modelChanged || effortChanged || goalChanged,
       isNewlyAddedSummon: false,
     });
+
+    if (decision.reconcileAction === "stop") {
+      stops.push({
+        kind: "stop",
+        target,
+        ordinal: inst.ordinal,
+        instanceId: inst.instanceId,
+      });
+      continue;
+    }
+
+    if (!nextSpan) continue;
 
     if (!decision.allowNewLaunch && prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
       modifiedSummonTexts.push(nextSpan.text.trim());

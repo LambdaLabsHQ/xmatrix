@@ -1,17 +1,16 @@
 #!/usr/bin/env node
 /**
- * Whole-repo mechanical ratchet & proof-to-code binding gate guarding against
+ * Whole-repo structural boundary & single-source-of-truth gate guarding against
  * imperative chat-command leaks across Web UI, Hub, CLI/Runtime, Prompts, and Skills.
  *
- * Companion to the Z3-proved formal algebra in
- * `packages/core-mbt/mbt/collaborator_reconcile.mbt`:
- *   - `collaborator_ui_control_channel`
- *   - `collaborator_birthplace_sync_plan`
- *   - `collaborator_birthplace_edit_dispatch`
- *   - `collaborator_chat_control_policy` (zero backdoors)
- *   - `collaborator_message_admission_policy` (fail-closed before commit)
- *   - `collaborator_agent_control_channel` (declarative agent control only)
- *   - `collaborator_usage_limit_handoff_channel` (declarative usage-limit handoff)
+ * Enforces the Tier 1 & Tier 3 invariants documented in
+ * `docs/architecture/formal-verification-practice.md`:
+ *   - Single persistence write boundary: `packages/hub/src/postgres-message-authority.ts`
+ *     is the ONLY file allowed to call `PostgresMessageRepository.append` / `edit`, and
+ *     it MUST invoke `evaluateMessageAdmission` before commit.
+ *   - Cross-language SSOT parity: `packages/protocol/src/channel-control-contract.json`
+ *     matches `message-interaction-grammar.json`, Rust CLI `runtime_say_marker.rs` /
+ *     `marked_control.rs`, and Agent prompts/skills.
  *
  * Counts are checked against `apps/web/declarative-control-budget.json`.
  * New leaks fail CI immediately; removing legacy leaks fails until the budget
@@ -52,7 +51,7 @@ const IMPERATIVE_SHAPES = {
 };
 
 /** Strip JS/TS comments while preserving line breaks and string/template literals. */
-function stripComments(text) {
+export function stripComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu, (found) => found.replace(/[^\n]/gu, " "));
 }
 
@@ -74,12 +73,13 @@ export function compareDeclarativeBudget(counts, budget) {
   return compareToBudget(counts, budget, Object.keys(IMPERATIVE_SHAPES));
 }
 
-function walkFiles(dir, predicate) {
+export function walkFiles(dir, predicate, skipDirs = new Set()) {
   if (!fs.existsSync(dir)) return [];
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && skipDirs.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkFiles(full, predicate));
+    if (entry.isDirectory()) out.push(...walkFiles(full, predicate, skipDirs));
     else if (predicate(entry.name, full)) out.push(full);
   }
   return out;
@@ -105,12 +105,16 @@ export function scanDeclarativeControlTree(root) {
 }
 
 /**
- * Whole-repo structural & surface invariant checks beyond `apps/web/src/components/`:
- *   1. Proof-to-code binding: Hub HTTP & WS message admission MUST call Z3-backed `evaluateMessageAdmission`.
- *   2. Zero imperative Hub execution/backdoors: no `internalUsageLimitHandoff`, no `:handoff:@auto` chat emit,
- *      no `:stop`/`/stop`/`:reborn` advice strings in Hub or CLI runtime notices.
- *   3. Zero imperative Agent runtime verbs: no `⟦doc agent stop|...⟧`, `MarkedControl::AgentAction`, or `parse_agent_control`.
- *   4. Zero imperative teaching in Prompts, Skills, and CLI send help.
+ * Whole-repo structural boundary & cross-language SSOT invariant checks beyond `apps/web/src/components/`:
+ *   1. Single persistence write boundary: ONLY `packages/hub/src/postgres-message-authority.ts`
+ *      may call `PostgresMessageRepository` append/edit, and it MUST call `evaluateMessageAdmission(`
+ *      inside both `postgresMessageAppend` and `postgresMessageMutation`.
+ *   2. Cross-language SSOT parity: `packages/protocol/src/channel-control-contract.json` matches
+ *      `message-interaction-grammar.json` (`retired: true` on every retired rule), Hub agent reconcile
+ *      route, Web deletion dialog, and Rust CLI embedded contract checks.
+ *   3. Zero imperative Hub execution/backdoors or retired runtime advice notices.
+ *   4. Zero imperative Agent runtime verbs (`⟦doc agent ...⟧`, `MarkedControl::AgentAction`) or
+ *      imperative teaching in Prompts, Skills, and CLI send help.
  */
 export function scanWholeRepoDeclarativeInvariants(repoRoot) {
   const violations = [];
@@ -119,38 +123,58 @@ export function scanWholeRepoDeclarativeInvariants(repoRoot) {
     return fs.existsSync(full) ? fs.readFileSync(full, "utf8") : "";
   };
 
-  // 1. Proof-to-code binding checks (Z3 models must stay wired into real system boundaries).
+  // 1. Single persistence boundary + SSOT contract parity checks.
+  const contractRaw = read("packages/protocol/src/channel-control-contract.json");
+  if (!contractRaw) {
+    violations.push("packages/protocol/src/channel-control-contract.json: missing canonical cross-language control contract");
+  } else {
+    const contract = JSON.parse(contractRaw);
+    const grammar = JSON.parse(read("packages/protocol/src/message-interaction-grammar.json") || "{\"rules\":[]}");
+    const grammarById = new Map((grammar.rules || []).map((r) => [r.id, r]));
+    for (const ruleId of contract.retiredChatControlRuleIds || []) {
+      const rule = grammarById.get(ruleId);
+      if (!rule || rule.retired !== true) {
+        violations.push(`packages/protocol/src/message-interaction-grammar.json: rule \`${ruleId}\` listed in channel-control-contract.json must have \`"retired": true\``);
+      }
+    }
+    const boundaryFile = contract.singleMessageWriteBoundary?.file || "packages/hub/src/postgres-message-authority.ts";
+    const boundaryCode = stripComments(read(boundaryFile));
+    const admissionCalls = (boundaryCode.match(/\bevaluateMessageAdmission\s*\(/gu) || []).length;
+    if (admissionCalls < 2) {
+      violations.push(`${boundaryFile}: single persistence boundary must enforce \`evaluateMessageAdmission(\` in both append and edit paths (found ${admissionCalls})`);
+    }
+    // No other Hub production file may directly call PostgresMessageRepository.append/edit.
+    for (const full of productionFiles(path.join(repoRoot, "packages/hub/src")).sort()) {
+      const rel = path.relative(repoRoot, full).replace(/\\/gu, "/");
+      if (rel === boundaryFile) continue;
+      const code = stripComments(fs.readFileSync(full, "utf8"));
+      if (/\bnew\s+PostgresMessageRepository\b[\s\S]{0,160}\.(?:append|edit)\s*\(/u.test(code)) {
+        violations.push(`${rel}: bypasses single persistence boundary \`${boundaryFile}\` by writing directly via PostgresMessageRepository`);
+      }
+    }
+  }
+
   const bindings = [
     {
-      file: "packages/hub/src/index-routes-channel-messages.ts",
-      mustContain: "evaluateMessageAdmission(",
-      reason: "HTTP message append/edit routes must enforce Z3-proved fail-closed admission before DB commit.",
-    },
-    {
-      file: "packages/hub/src/runtime-transport/runtime-messages.ts",
-      mustContain: "evaluateMessageAdmission(",
-      reason: "Runtime WebSocket message append must enforce Z3-proved fail-closed admission before DB commit.",
-    },
-    {
-      file: "packages/hub/src/runtime-transport/postgres-agent-instance-port.ts",
-      mustContain: "collaboratorUsageLimitHandoffChannel(",
-      reason: "Usage-limit auto-handoff must route through Z3-proved declarative reconcile channel.",
-    },
-    {
       file: "packages/hub/src/index-routes-channel-agent.ts",
-      mustContain: "collaboratorAgentControlChannel(",
-      reason: "Collaborator reconcile route must enforce Z3-proved declarative-only control for Agent runs.",
+      mustContain: "if (authUser.agentRun)",
+      reason: "Collaborator reconcile route must reject imperative action payloads from Agent runs (declaration-only).",
     },
     {
       file: "apps/web/src/components/dashboard/channel-deletion-dialog.tsx",
       mustContain: "channel_collaborators_reconcile(",
       reason: "Channel deletion stop-all must call declarative collaborator reconcile API, never /stop all.",
     },
+    {
+      file: "packages/cli-rs/crates/runtime/src/runtime_say_marker.rs",
+      mustContain: "channel-control-contract.json",
+      reason: "Rust CLI marked-doc parser tests must embed and verify the canonical channel-control-contract.json SSOT.",
+    },
   ];
   for (const { file, mustContain, reason } of bindings) {
     const text = stripComments(read(file));
     if (!text.includes(mustContain)) {
-      violations.push(`${file}: missing required proof binding \`${mustContain}\` (${reason})`);
+      violations.push(`${file}: missing required boundary binding \`${mustContain}\` (${reason})`);
     }
   }
 

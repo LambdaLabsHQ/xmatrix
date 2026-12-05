@@ -23,7 +23,7 @@ import {
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, isNornAskProgramMessage, mergePagePreservingConflicts, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, isNornAskProgramMessage, mergePagePreservingConflicts, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
   questionnaireStateOf, commandResultOf, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
@@ -478,7 +478,12 @@ export async function postgresMessageAppend(
   env: Env,
   channelIdValue: string,
   commandValue: Record<string, unknown>,
-  dependencies: PostgresMessageDependencies & { spaceId?: string; agentSendFingerprint?: string; dingtalkEffect?: DingTalkEffectAuthority } = {},
+  dependencies: PostgresMessageDependencies & {
+    spaceId?: string;
+    agentSendFingerprint?: string;
+    dingtalkEffect?: DingTalkEffectAuthority;
+    importedHistory?: boolean;
+  } = {},
 ): Promise<Record<string, unknown>> {
   const channelId = bounded(channelIdValue, "channelId");
   const command = commandValue as unknown as AppendMessageCommand & {
@@ -517,6 +522,31 @@ export async function postgresMessageAppend(
   const sentAt = command.sentAt ? new Date(command.sentAt).toISOString() : new Date().toISOString();
   if (!Number.isFinite(Date.parse(sentAt)) || typeof command.body !== "string") {
     throw new MessageAuthorityError("invalid_command", 400, "message payload is invalid");
+  }
+  // Single persistence boundary admission gate: retired imperative control commands
+  // are rejected before any DB write across HTTP, Runtime WS, and internal callers.
+  const isSystemFactNotice =
+    Boolean(presentedAuthor) ||
+    dependencies.importedHistory === true ||
+    messageKind !== "xmatrix.message.text" ||
+    Boolean(
+      command.residual &&
+      typeof command.residual === "object" &&
+      !Array.isArray(command.residual) &&
+      command.residual.appMetadata &&
+      typeof command.residual.appMetadata === "object" &&
+      !Array.isArray(command.residual.appMetadata) &&
+      (command.residual.appMetadata as Record<string, unknown>).xmatrixSystemNotice === true,
+    );
+  const appendAdmission = evaluateMessageAdmission(command.body, { isSystemFactNotice });
+  if (appendAdmission.rejectRetiredControl) {
+    throw new MessageAuthorityError(
+      CHANNEL_CONTROL_CONTRACT.singleMessageWriteBoundary.rejectionCode,
+      400,
+      appendAdmission.notice ?? "Imperative agent control commands are retired",
+      false,
+      appendAdmission.retiredControl,
+    );
   }
   const startedAt = performance.now();
   const durations: MessageCoordinationDurations = {
@@ -1331,6 +1361,16 @@ export async function postgresMessageMutation(
                 throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
               }
             }
+          }
+          const editAdmission = evaluateMessageAdmission(body, { isSystemFactNotice: false });
+          if (editAdmission.rejectRetiredControl) {
+            throw new MessageAuthorityError(
+              CHANNEL_CONTROL_CONTRACT.singleMessageWriteBoundary.rejectionCode,
+              400,
+              editAdmission.notice ?? "Imperative agent control commands are retired",
+              false,
+              editAdmission.retiredControl,
+            );
           }
         }
         const existingWorkTarget = existingAppMetadata?.[WORK_TARGET_INSTANCE_KEY];

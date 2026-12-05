@@ -1,4 +1,4 @@
-import { evaluateMessageAdmission, plainRecord, type ChannelActivity } from "@xmatrix/protocol";
+import { plainRecord, type ChannelActivity } from "@xmatrix/protocol";
 import { crossChannelReplyOrigin } from "../product-cross-channel-reply";
 import { RuntimeAuthorityOperationError } from "./runtime-operation-failure";
 import type { Env } from "../types";
@@ -61,19 +61,6 @@ export function runtimeMessages(
     },
     async append(input, context) {
       const channelId = requiredChannelId("append-message", input);
-      const rawBody = typeof input.body === "string" ? input.body : "";
-      const isSystemFactNotice =
-        (typeof input.messageKind === "string" && input.messageKind !== "xmatrix.message.text") ||
-        (isRecord(input.residual) && isRecord(input.residual.appMetadata) &&
-          input.residual.appMetadata.xmatrixSystemNotice === true);
-      const admission = evaluateMessageAdmission(rawBody, { isSystemFactNotice });
-      if (admission.rejectRetiredControl) {
-        throw new RuntimeAuthorityOperationError("append-message", 400, {
-          error: admission.notice,
-          code: "retired_control_syntax",
-          ...(admission.retiredControl ? { retiredControl: admission.retiredControl } : {}),
-        });
-      }
       const payload = await messageCall("append-message", () => appendChannelMessage(env, channelId, input));
       // Runtime append derives stable Agent identity from its authenticated Run.
       // Use the snapshot actually committed by Channel-family for live delivery

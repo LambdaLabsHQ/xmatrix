@@ -238,6 +238,7 @@ export {
 export type {
   InteractionGrammarMatch, InteractionGrammarRule, InteractionGrammarTerm,
 } from "./message-interaction-grammar.js";
+export * from "./channel-control-contract.js";
 export * from "./message-interaction.js";
 export * from "./message-interaction-registry.js";
 export * from "./message-interaction-targets.js";

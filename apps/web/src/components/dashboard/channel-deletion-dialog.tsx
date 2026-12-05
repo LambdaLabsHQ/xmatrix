@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { collaboratorUiControlChannel } from "@xmatrix/core-mbt";
 import { WEB_PROXY_ROUTES, type ChannelSnapshot } from "@xmatrix/protocol";
 import { XMatrixApiError, xmatrixApiRequest } from "@/lib/query/api-client";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -26,7 +25,7 @@ export function ChannelDeletionDialog({ channel, token, onCancel, onDeleted }: {
       const { signal } = controller;
       const timeout = setTimeout(() => controller.abort(new DOMException("Deletion timed out", "TimeoutError")), 30_000);
       try {
-        if (stopFirst && collaboratorUiControlChannel({ surface: "channel_deletion_dialog", action: "stop_all", canWrite: true }) === "reconcile_api") {
+        if (stopFirst) {
           // Stop every active/resting collaborator declaratively via Hub reconcile (zero chat commands).
           stopRequestId.current ??= crypto.randomUUID();
           await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.channel_collaborators_reconcile(channel.id), token, method: "POST", signal,

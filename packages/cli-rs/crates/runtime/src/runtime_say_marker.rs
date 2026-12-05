@@ -2227,6 +2227,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn marked_doc_verbs_and_prompt_match_channel_control_contract_ssot() {
+        #[derive(serde::Deserialize)]
+        struct MarkedDocVerbs {
+            allowed: Vec<String>,
+            forbidden: Vec<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ChannelControlContract {
+            #[serde(rename = "markedDocControlVerbs")]
+            marked_doc_control_verbs: MarkedDocVerbs,
+        }
+
+        let contract: ChannelControlContract = serde_json::from_str(include_str!(
+            "../../../../protocol/src/channel-control-contract.json"
+        ))
+        .expect("channel-control-contract.json must parse");
+        let prompt = include_str!("../../core/prompts/channel-contract-marked.md");
+
+        // Every forbidden verb in the canonical SSOT must be rejected by the parser AND absent from the prompt.
+        for verb in &contract.marked_doc_control_verbs.forbidden {
+            let marker = format!("⟦doc {verb} stop:@grok:1⟧⟦/doc⟧");
+            let events = parse(&[&marker]);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, SayEvent::InvalidMarker { .. })),
+                "forbidden marked-doc verb `{verb}` must fail-closed as InvalidMarker: {events:?}"
+            );
+            assert!(
+                !prompt.contains(&format!("⟦doc {verb} ")),
+                "channel-contract-marked.md must never advertise forbidden verb `⟦doc {verb} ...⟧`"
+            );
+        }
+
+        // Spot-check every allowed verb in the canonical SSOT parses to a valid control and is documented in the prompt.
+        let sample_headers: &[(&str, &str)] = &[
+            ("ask", "⟦doc ask @Daniel⟧question⟦/doc⟧"),
+            ("confirm", "⟦doc confirm @Daniel⟧ok?⟦/doc⟧"),
+            ("choose", "⟦doc choose @Daniel option:\"A\"⟧pick⟦/doc⟧"),
+            ("choose-many", "⟦doc choose-many @Daniel option:\"A\"⟧pick⟦/doc⟧"),
+            ("move", "⟦doc move:#1 after:#2⟧⟦/doc⟧"),
+            ("delete", "⟦doc delete:#1⟧⟦/doc⟧"),
+            ("react", "⟦doc react:#1 emoji:👍⟧⟦/doc⟧"),
+            ("request", "⟦doc request cancel:r1⟧⟦/doc⟧"),
+            ("card", "⟦doc card secret-add:KEY⟧⟦/doc⟧"),
+            ("channel", "⟦doc channel leave⟧⟦/doc⟧"),
+            ("page", "⟦doc page link:p1⟧⟦/doc⟧"),
+            ("goal", "⟦doc goal clear⟧⟦/doc⟧"),
+            ("collaborators", "⟦doc collaborators⟧@claude:1 model:opus⟦/doc⟧"),
+        ];
+        for verb in &contract.marked_doc_control_verbs.allowed {
+            let (_, sample) = sample_headers
+                .iter()
+                .find(|(v, _)| v == verb)
+                .unwrap_or_else(|| panic!("missing SSOT test vector for allowed verb `{verb}`"));
+            let events = parse(&[sample]);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, ReplyOpened(attrs) if attrs.control.is_some())),
+                "allowed SSOT verb `{verb}` must parse to a control: {events:?}"
+            );
+            assert!(
+                prompt.contains(verb),
+                "channel-contract-marked.md must document allowed SSOT verb `{verb}`"
+            );
+        }
+    }
+
     fn parse_finish(input: &str) -> (SayParser, Vec<SayEvent>) {
         let (parser, mut events) = SayParser::default().push(input);
         let (parser, tail) = parser.finish();
