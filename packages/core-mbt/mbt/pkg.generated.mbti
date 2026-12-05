@@ -116,7 +116,11 @@ pub fn gh_workflow_is_terminal(Int32, Bool) -> Bool
 
 pub fn gh_workflow_should_alert(Bool, Bool) -> Bool
 
+pub fn has_norn_run_line(FixedArray[Int32]) -> Bool
+
 pub fn has_trailing_handoff_incomplete(FixedArray[Int32]) -> Bool
+
+pub fn has_trailing_incomplete_trigger(FixedArray[Int32]) -> Bool
 
 pub fn history_can_apply_edit(Bool, Bool, Int64, Bool, Int64) -> Bool
 
@@ -199,6 +203,8 @@ pub fn live_stream_is_clipped(Bool, Bool, Bool) -> Bool
 pub fn live_stream_is_new_stretch(Bool, Bool, Bool) -> Bool
 
 pub fn live_stream_step_slice_start(Int32, Int32) -> Int32
+
+pub fn markdown_next_bracket_target(FixedArray[Int32], Int32, Bool, Bool) -> MarkdownBracketSpan
 
 pub fn markdown_parse_fence_line(FixedArray[Int32]) -> FenceLineParse
 
@@ -350,6 +356,8 @@ pub fn tail_next_drop_epoch(Int64) -> Int64
 
 pub fn trim_horizontal_ws_bounds(FixedArray[Int32]) -> SpanBounds
 
+pub fn trim_js_ws_end_index(FixedArray[Int32]) -> Int32
+
 pub fn turn_retry_delay_ms(Int32) -> Int64
 
 pub fn turn_retry_failure_state(Bool, Bool, Int32) -> Int32
@@ -448,6 +456,14 @@ pub struct LiveInsertCommitPlan {
   dismiss_editor_now : Bool
   suppress_timeline_row : Bool
   silent_pending : Bool
+}
+
+pub struct MarkdownBracketSpan {
+  found : Bool
+  span_start : Int32
+  label_start : Int32
+  label_end : Int32
+  span_end : Int32
 }
 
 pub struct NormalizedSelectionSpan {
