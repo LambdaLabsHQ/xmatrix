@@ -128,6 +128,10 @@ const MentionReceiptContext = createContext<Omit<MentionReadChannelScope, "index
 const MessageScopeContext = createContext<MentionReadMessageScope | null>(null);
 const OperationalMentionContext = createContext(true);
 
+export function useMentionReadIndex(): MentionReadIndex | null {
+  return useContext(MentionIndexContext);
+}
+
 export function NonOperationalMentions({ children }: { children: ReactNode }) {
   return <OperationalMentionContext.Provider value={false}>{children}</OperationalMentionContext.Provider>;
 }

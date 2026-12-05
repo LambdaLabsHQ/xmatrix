@@ -6,7 +6,6 @@ import { baseKeymap, splitBlock } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import { EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
-import type { FaceOf } from "@xmatrix/protocol";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { composerHintParts, useComposerHint } from "./composer-hints";
 import {
@@ -18,11 +17,8 @@ import {
   composerTextOfFragment,
 } from "./composer-editor-text";
 import {
-  MENTION_CHIP_AVATAR_CLASS,
-  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_CLASS,
   MENTION_CHIP_SELF_CLASS,
-  MentionChipFace,
 } from "./mention-chip-face";
 import { PAGE_REFERENCE_CHIP_CLASS } from "./page-reference-chip";
 import { composerBlocks } from "./composer-blocks";
@@ -130,7 +126,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     let reporting = true;
     let placeCaret = () => {};
     const fieldRef = propsRef.current.fieldRef;
-    const decorationsFor = spanDecorations(drawnRef, portals);
+    const decorationsFor = spanDecorations(drawnRef);
     // The view leaves composing only after compositionend, once it has read the composed text in.
     let redrawAfterComposition = 0;
     const redrawWhenComposed = () => {
@@ -335,8 +331,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     props.references]);
 
   return <div ref={hostRef} className="composer-field-host relative min-w-0 flex-1">
-    {portalEntries.map((entry) => createPortal(entry.face ? <MentionChipFace of={entry.face} />
-      : props.renderPicture?.(entry.picture!) ?? null, entry.element, entry.key))}
+    {portalEntries.map((entry) => createPortal(props.renderPicture?.(entry.picture) ?? null, entry.element, entry.key))}
     {showHint && (
       <span ref={hintRef} className="app-composer-hint-overlay absolute pointer-events-none select-none whitespace-pre" aria-hidden="true">
         {props.hint
@@ -449,11 +444,11 @@ class TextHistory {
   }
 }
 
-/** An element a decoration drew that React fills: a chip's face, or a picture of the draft by its reference. */
-export type PortalEntry = { key: string; element: HTMLElement } & ({ face: FaceOf; picture?: never } | { picture: string; face?: never });
+/** An element a decoration drew that React fills: a picture of the draft by its reference. */
+type PortalEntry = { key: string; element: HTMLElement; picture: string };
 
-/** The elements decorations drew that React fills: the chips' faces. */
-export class PortalRegistry {
+/** The elements decorations drew that React fills: inline draft pictures. */
+class PortalRegistry {
   private entries = new Map<HTMLElement, PortalEntry>();
   private listeners = new Set<() => void>();
   private current: PortalEntry[] = [];
@@ -488,31 +483,25 @@ export interface MentionDecorationInputs {
   readonly busyInstances?: readonly BusyMentionInstance[];
   readonly currentUserIdentityId?: string;
   readonly references?: ReadonlyArray<{ start: number; end: number; text: string }>;
-  /** Omit leading avatar widgets on plain mentions (matches Read mode `MentionReadChip` width in Channel edit mode). */
-  readonly omitAvatar?: boolean;
 }
 
 /**
- * Shared ProseMirror decorations for `@` mentions, summon chips (with harness
- * avatar + optional `· Interrupt` badge), and picked `#channel`/`[[page]]`
- * references. Used by both `ComposerEditor` and `LiveBlockEditor`.
+ * Shared ProseMirror decorations for `@` mentions and picked `#channel`/`[[page]]`
+ * references. Reuses the exact viewing-state `.app-mention-chip` highlight
+ * (`MENTION_CHIP_CLASS`) without any separate avatar widget or interrupt badge.
+ * Used by both `ComposerEditor` and `LiveBlockEditor`.
  */
 export function buildMentionSpanDecorations(
   doc: EditorState["doc"],
   text: string,
   posOf: (offset: number) => number,
   inputs: MentionDecorationInputs,
-  portals: PortalRegistry,
 ): DecorationSet {
   const decorations: Decoration[] = [];
-  const seen = new Map<string, number>();
   for (const span of draftSpans(text, inputs)) {
     const from = posOf(span.start);
     const to = posOf(span.end);
     if (to <= from) continue;
-    const written = text.slice(span.start, span.end);
-    const count = seen.get(written) ?? 0;
-    seen.set(written, count + 1);
     const data = chipData(span);
     if (span.kind === "reference") {
       decorations.push(Decoration.inline(from, to, { nodeName: "span", class: PAGE_REFERENCE_CHIP_CLASS, ...data }));
@@ -520,64 +509,20 @@ export function buildMentionSpanDecorations(
     }
     const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
     const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
-    const interruptFill = span.interrupt
-      ? "bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]" : "";
-    const face = inputs.omitAvatar ? undefined : span.face;
-    if (face) {
-      const drawn = Object.entries(data).filter(([name]) => name !== "data-start");
-      const key = `face\u0000${written}\u0000${count}\u0000${JSON.stringify(face)}\u0000${chip}\u0000${JSON.stringify(drawn)}`;
-      decorations.push(Decoration.widget(from, () => {
-        const lead = document.createElement("span");
-        lead.className = [chip, "app-composer-chip-lead pr-0 rounded-r-none select-none", interruptFill].filter(Boolean).join(" ");
-        lead.contentEditable = "false";
-        for (const [name, value] of Object.entries(data)) {
-          if (name !== "data-mention" && name !== "data-start") lead.setAttribute(name, value);
-        }
-        const avatar = document.createElement("span");
-        avatar.className = MENTION_CHIP_AVATAR_CLASS;
-        avatar.setAttribute("aria-hidden", "true");
-        const element = document.createElement("span");
-        element.className = MENTION_CHIP_AVATAR_FACE_CLASS;
-        avatar.append(element);
-        lead.append(avatar);
-        portals.add({ key, element, face });
-        return lead;
-      }, { key, side: -1, ignoreSelection: true, destroy: (node) => {
-        const element = (node as HTMLElement).querySelector<HTMLElement>(".app-mention-chip-avatar-face");
-        if (element) portals.remove(element);
-      } }));
-    }
-    const tailClass = [
-      chip,
-      face ? "app-composer-chip-tail pl-0 rounded-l-none" : "",
-      span.interrupt ? "pr-0 rounded-r-none" : "",
-      interruptFill,
-    ].filter(Boolean).join(" ");
     decorations.push(Decoration.inline(from, to, {
-      nodeName: "span", class: tailClass, ...data,
+      nodeName: "span",
+      class: chip,
+      ...data,
     }));
-    if (span.interrupt) {
-      const key = `interrupt\u0000${written}\u0000${count}\u0000${chip}`;
-      decorations.push(Decoration.widget(to, () => {
-        const badge = document.createElement("span");
-        badge.className = `${chip} app-composer-chip-interrupt app-ink-attention text-[var(--m-ink-attention,var(--accent))] pl-[0.28em] rounded-l-none text-[0.85em] font-medium select-none ${interruptFill}`;
-        badge.contentEditable = "false";
-        badge.setAttribute("data-interrupt", "true");
-        badge.setAttribute("aria-hidden", "true");
-        badge.textContent = "· Interrupt";
-        return badge;
-      }, { key, side: -1, ignoreSelection: true }));
-    }
   }
   return DecorationSet.create(doc, decorations);
 }
 
 /**
- * The chips over the draft: each mention is the message's `.app-mention-chip`,
- * drawn as two halves that read as one pill, the face as a widget and the
- * `@name` as the decorated text, since a decoration cannot wrap a widget.
+ * The chips over the draft: each mention reuses the message's `.app-mention-chip`
+ * highlight directly on the decorated text.
  */
-function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: PortalRegistry) {
+function spanDecorations(drawnRef: RefObject<ComposerEditorProps>) {
   let cache: { text: string; inputs: unknown[]; set: DecorationSet } | null = null;
   return (state: EditorState): DecorationSet => {
     const props = drawnRef.current!;
@@ -589,7 +534,6 @@ function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: Port
       text,
       (offset) => composerPosOf(state.doc, offset),
       props,
-      portals,
     );
     cache = { text, inputs, set };
     return set;
