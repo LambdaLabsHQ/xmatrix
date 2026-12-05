@@ -69,6 +69,21 @@ enum DraftPlacement {
     Append,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplyAnchor<'a> {
+    After(&'a str),
+    Under(&'a str),
+}
+
+impl<'a> ReplyAnchor<'a> {
+    pub(crate) fn marker(self) -> (&'static str, &'a str) {
+        match self {
+            Self::After(id) => ("after", id),
+            Self::Under(id) => ("under", id),
+        }
+    }
+}
+
 /// A marked reply whose closing marker came: the message to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClosedReply {
@@ -202,7 +217,7 @@ pub(crate) struct Reporter {
     trigger_message_id: Option<String>,
     /// Turn-scoped default `under:<id>` anchor when woken by a mid-channel edit
     /// or mid-channel inserted block; `None` for normal tail conversation turns.
-    default_reply_under: Option<String>,
+    default_reply_placement: Option<DraftPlacement>,
     /// Optimistic id of the living block created during this turn so a second
     /// `edit:self` before the first POST settles still streams in place.
     pending_own_block_id: Option<String>,
@@ -241,7 +256,7 @@ impl Reporter {
             tool_diff: None,
             anchor_message_id: None,
             trigger_message_id: trigger_message_for_channel(channel_id),
-            default_reply_under: default_reply_under_for_channel(channel_id),
+            default_reply_placement: default_reply_placement_for_channel(channel_id),
             pending_own_block_id: None,
             stretch_since_ms: None,
             work: None,
@@ -474,9 +489,8 @@ impl Reporter {
         self.trigger_message_id = message_id;
     }
 
-    /// Updates the turn-scoped default `under:<id>` anchor for mid-channel edits/inserts.
-    pub(crate) fn set_default_reply_under(&mut self, message_id: Option<String>) {
-        self.default_reply_under = message_id;
+    fn set_default_reply_placement(&mut self, placement: Option<DraftPlacement>) {
+        self.default_reply_placement = placement;
     }
 
     /// A turn begins: whatever the last one left open is over.
@@ -489,8 +503,8 @@ impl Reporter {
         if let Some(trigger) = trigger_message_for_channel(&self.channel_id) {
             self.trigger_message_id = Some(trigger);
         }
-        if let Some(default_under) = default_reply_under_for_channel(&self.channel_id) {
-            self.default_reply_under = Some(default_under);
+        if let Some(placement) = default_reply_placement_for_channel(&self.channel_id) {
+            self.default_reply_placement = Some(placement);
         }
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
@@ -509,7 +523,7 @@ impl Reporter {
         let summary = self.live_sync.on_turn_ended();
         self.finish_work_span();
         self.anchor_message_id = None;
-        self.default_reply_under = None;
+        self.default_reply_placement = None;
         self.set_state(LiveOutputState::Idle, None, None, None);
         (ends, summary)
     }
@@ -752,14 +766,12 @@ impl Reporter {
                                     mode: "replace",
                                 }
                             } else if targets_local {
-                                match self
-                                    .default_reply_under
+                                self.default_reply_placement
                                     .clone()
-                                    .or_else(|| self.trigger_message_id.clone())
-                                {
-                                    Some(under) => DraftPlacement::Under(under),
-                                    None => DraftPlacement::Append,
-                                }
+                                    .or_else(|| {
+                                        self.trigger_message_id.clone().map(DraftPlacement::Under)
+                                    })
+                                    .unwrap_or(DraftPlacement::Append)
                             } else {
                                 DraftPlacement::Append
                             }
@@ -783,10 +795,9 @@ impl Reporter {
                     } else if attrs.explicit_append {
                         DraftPlacement::Append
                     } else if targets_local {
-                        match self.default_reply_under.clone() {
-                            Some(under) => DraftPlacement::Under(under),
-                            None => DraftPlacement::Append,
-                        }
+                        self.default_reply_placement
+                            .clone()
+                            .unwrap_or(DraftPlacement::Append)
                     } else {
                         DraftPlacement::Append
                     };
@@ -1432,29 +1443,26 @@ struct Live {
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
 static TRIGGER_MESSAGES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
-static DEFAULT_REPLY_UNDERS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+static DEFAULT_REPLY_PLACEMENTS: LazyLock<Mutex<HashMap<String, DraftPlacement>>> =
+    LazyLock::new(Default::default);
 
 fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
     locked(&TRIGGER_MESSAGES).get(channel_id).cloned()
 }
 
-fn default_reply_under_for_channel(channel_id: &str) -> Option<String> {
-    locked(&DEFAULT_REPLY_UNDERS).get(channel_id).cloned()
+fn default_reply_placement_for_channel(channel_id: &str) -> Option<DraftPlacement> {
+    locked(&DEFAULT_REPLY_PLACEMENTS).get(channel_id).cloned()
 }
 
-fn update_channel_message_slot(
-    table: &'static Mutex<HashMap<String, String>>,
+fn update_channel_slot<T: Clone + 'static>(
+    table: &'static Mutex<HashMap<String, T>>,
     channel_id: Option<&str>,
-    message_id: Option<&str>,
-    apply_live: impl FnOnce(&mut Reporter, Option<String>),
+    next: Option<T>,
+    apply_live: impl FnOnce(&mut Reporter, Option<T>),
 ) {
     let Some(channel_id) = channel_id.map(str::trim).filter(|id| !id.is_empty()) else {
         return;
     };
-    let next = message_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_string);
     {
         let mut slots = locked(table);
         if let Some(id) = next.clone() {
@@ -1468,21 +1476,33 @@ fn update_channel_message_slot(
     }
 }
 
-/// Records or clears the turn-scoped default `under:<id>` reply placement for
-/// `channel_id` (set when a turn was woken by a mid-channel edit or mid-channel
-/// inserted block; cleared for tail turns and turn end).
-pub(crate) fn set_default_reply_under(channel_id: Option<&str>, message_id: Option<&str>) {
-    update_channel_message_slot(&DEFAULT_REPLY_UNDERS, channel_id, message_id, |r, id| {
-        r.set_default_reply_under(id);
+/// Records or clears the turn's default reply location for an edit or insert.
+pub(crate) fn set_default_reply_anchor(channel_id: Option<&str>, anchor: Option<ReplyAnchor<'_>>) {
+    let placement = anchor.map(|anchor| match anchor {
+        ReplyAnchor::After(id) => DraftPlacement::After(id.to_owned()),
+        ReplyAnchor::Under(id) => DraftPlacement::Under(id.to_owned()),
     });
+    update_channel_slot(
+        &DEFAULT_REPLY_PLACEMENTS,
+        channel_id,
+        placement,
+        Reporter::set_default_reply_placement,
+    );
 }
 
 /// Records or clears the triggering Channel message id for `channel_id` so live
 /// working-presence frames can anchor to it as the final `blockId` fallback.
 pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&str>) {
-    update_channel_message_slot(&TRIGGER_MESSAGES, channel_id, message_id, |r, id| {
-        r.set_trigger_message_id(id);
-    });
+    let message_id = message_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    update_channel_slot(
+        &TRIGGER_MESSAGES,
+        channel_id,
+        message_id,
+        Reporter::set_trigger_message_id,
+    );
 }
 
 /// Change what `channel_id` reports, see that its frames go out, and publish
@@ -1776,7 +1796,7 @@ pub(crate) fn observe_trace(
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
             let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
-            set_default_reply_under(Some(channel_id), None);
+            set_default_reply_anchor(Some(channel_id), None);
             // Only a turn that ran to its end hears of the reply it left
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
@@ -2716,7 +2736,7 @@ mod tests {
         assert_eq!(under_closed.after, None);
         assert!(under_closed.explicit_placement);
 
-        // 3. Normal tail turn (default_reply_under = None): plain reply streams and commits as tail.
+        // 3. A normal turn without an anchor streams and commits at the tail.
         assert!(reporter.text("⟦say final⟧Tail conclusion").is_empty());
         let tail_frames = frames(&mut reporter);
         assert!(tail_frames.iter().any(|f| {
@@ -2729,9 +2749,8 @@ mod tests {
         assert_eq!(tail_closed.under, None);
         assert!(!tail_closed.explicit_placement);
 
-        // 4. Mid-channel edit/insert trigger (default_reply_under = Some("m-mid")):
-        // plain reply streams and commits `under:m-mid` identically.
-        reporter.set_default_reply_under(Some("m-mid".into()));
+        // 4. A top-level edit streams and commits under its anchor.
+        reporter.set_default_reply_placement(Some(DraftPlacement::Under("m-mid".into())));
         assert!(reporter.text("⟦say final⟧In-place answer").is_empty());
         let mid_frames = frames(&mut reporter);
         assert!(mid_frames.iter().any(|f| {
@@ -2743,6 +2762,19 @@ mod tests {
         assert_eq!(mid_closed.under.as_deref(), Some("m-mid"));
         assert_eq!(mid_closed.after, None);
         assert!(!mid_closed.explicit_placement);
+
+        // 5. A child edit streams and commits immediately after that child.
+        reporter.set_default_reply_placement(Some(DraftPlacement::After("m-child".into())));
+        assert!(reporter.text("⟦say final⟧Answer at the child").is_empty());
+        assert!(frames(&mut reporter).iter().any(|frame| {
+            frame.reply_message_id.is_some()
+                && frame.reply_after_message_id.as_deref() == Some("m-child")
+                && frame.reply_under_message_id.is_none()
+        }));
+        let child_closed = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(child_closed.after.as_deref(), Some("m-child"));
+        assert_eq!(child_closed.under, None);
+        assert!(!child_closed.explicit_placement);
     }
 
     #[tokio::test]
@@ -3149,7 +3181,7 @@ mod tests {
 
         for prefix in leaking_prefixes {
             let mut reporter = reporter();
-            reporter.set_default_reply_under(Some("trigger-1".into()));
+            reporter.set_default_reply_placement(Some(DraftPlacement::Under("trigger-1".into())));
             reporter.turn_started();
 
             // First, establish a real living block via `edit:self`.
@@ -3202,7 +3234,7 @@ mod tests {
     #[test]
     fn unclosed_status_before_tool_never_swallows_next_doc_and_does_not_silence_watchdog() {
         let mut reporter = reporter();
-        reporter.set_default_reply_under(Some("trigger-1".into()));
+        reporter.set_default_reply_placement(Some(DraftPlacement::Under("trigger-1".into())));
         reporter.turn_started();
 
         // Emit unclosed `⟦status⟧` right before tools (exact `493a18b7` / `cf5d8e99` failure mode).
@@ -3232,7 +3264,7 @@ mod tests {
     #[test]
     fn edit_self_creates_living_block_under_trigger_then_updates_same_block_in_place() {
         let mut reporter = reporter();
-        reporter.set_default_reply_under(Some("trigger-1".into()));
+        reporter.set_default_reply_placement(Some(DraftPlacement::Under("trigger-1".into())));
         reporter.turn_started();
 
         // First `edit:self` in a fresh turn streams as a child under `trigger-1`.

@@ -689,7 +689,7 @@ impl AgentRuntimeStateTracker {
                 inner.active_message_id.as_deref(),
             );
             if inner.active_message_id.is_none() {
-                crate::runtime_live_output::set_default_reply_under(
+                crate::runtime_live_output::set_default_reply_anchor(
                     inner.active_channel_id.as_deref(),
                     None,
                 );
