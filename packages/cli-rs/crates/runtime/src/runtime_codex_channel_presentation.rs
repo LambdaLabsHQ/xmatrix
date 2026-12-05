@@ -185,7 +185,8 @@ pub(crate) fn model_catalog_presentation_with_commands(
     agent_presentation_adapter_for_runtime(&runtime_hint).present(
         &AgentPresentationFacts {
             model,
-            starting_model: None,
+            starting_models: Vec::new(),
+            starting_model_locked: false,
             session_resumed: false,
             models: models.unwrap_or_default(),
             models_reported,
