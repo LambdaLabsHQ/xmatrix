@@ -54,7 +54,9 @@ function pictureRow(node: Element | undefined): boolean {
 function MessagePicture({ place, alt }: { place: number; alt: string }) {
   const draw = useContext(MessagePicturesContext);
   const drawn = draw?.(place);
-  return drawn ? <span className="message-picture block w-[min(12rem,100%)]">{drawn}</span> : <span className="message-picture-missing">{alt}</span>;
+  // Size lives on the attachment frame itself (12rem image / video player), so
+  // inlined videos are not crushed to a square tile.
+  return drawn ? <span className="message-picture block max-w-full">{drawn}</span> : <span className="message-picture-missing">{alt}</span>;
 }
 
 const picturing = new WeakMap<Components, Components>();
