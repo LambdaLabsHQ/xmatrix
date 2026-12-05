@@ -226,10 +226,10 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
 }
 .page-document .page-media.ProseMirror-selectednode { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* A table is text on the paper, as in Apple Notes: columns fit what they hold, rows part on a hairline, and no
-   box or grid closes it in. The table scrolls sideways itself when its columns can't fit, so an id or an address
-   is never broken mid-word to squeeze a column. */
-.page-document table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: 0.95em; }
-.page-document table > tbody { display: table; width: 100%; border-collapse: collapse; }
+   box or grid closes it in. Wide tables scroll inside `.message-table-scroll` / `.page-table-scroll` (NodeView
+   and public Markdown), never as `display:block` on the table itself — that lost the scrollport under the
+   reading column's overflow clip. */
+.page-document table { border-collapse: collapse; font-size: 0.95em; }
 .page-document th, .page-document td {
   padding: 7px 1.2em 7px 0;
   border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
@@ -248,11 +248,26 @@ html[data-app-theme] .xmatrix-app.xmatrix-app :is(.page-document.page-document, 
   border-bottom-color: var(--border);
 }
 .page-document tr:last-child > td { border-bottom: 0; }
-/* A page drawn from markdown HTML (the public page) has a head and a body in its table, so the scrolling is the
-   wrapper's and the table stays a table. */
-.page-document .page-table-scroll { max-width: 100%; overflow-x: auto; }
-.page-document .page-table-scroll > table { display: table; width: 100%; overflow: visible; }
-.page-document .page-table-scroll > table > :is(thead, tbody) { display: revert; }
+/* Public Markdown pages and the live editor NodeView share one scroll wrapper. */
+:is(.page-document, .app-live-block-editor) :is(.page-table-scroll, .message-table-scroll) {
+  max-width: 100%;
+  min-width: 0;
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  scrollbar-width: thin;
+}
+:is(.page-document, .app-live-block-editor) :is(.page-table-scroll, .message-table-scroll) > table {
+  display: table;
+  width: 100%;
+  min-width: max-content;
+  overflow: visible;
+}
+:is(.page-document, .app-live-block-editor) :is(.page-table-scroll, .message-table-scroll) > table > :is(thead, tbody) {
+  display: revert;
+}
 :is(.page-document, .app-live-block-editor) .selectedCell { background: color-mix(in oklab, var(--primary) 12%, transparent); }
 /* Typora markers: the line's own type, muted, so a heading's # is the heading's size. */
 .page-document .page-md-syntax {

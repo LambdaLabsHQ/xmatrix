@@ -65,6 +65,7 @@ import {
   type DesktopUpdateStatus,
 } from "@/lib/desktop/bridge";
 
+import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
 import { RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./row-frames";
 import { AGENT_PRESETS } from "@xmatrix/protocol";
 
@@ -125,7 +126,7 @@ export function createMessageMarkdownComponents(
     return <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>{renderMentionChildren(children, node)}</p>;
   },
   blockquote: ({ children }) => (
-    <blockquote className="message-quote mt-3 border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
+    <blockquote className="message-quote mt-3 min-w-0 max-w-full border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
       <NonOperationalMentions>{children}</NonOperationalMentions>
     </blockquote>
   ),
@@ -190,8 +191,8 @@ export function createMessageMarkdownComponents(
   },
   pre: MarkdownPre,
   table: ({ children }) => (
-    <div className="message-table-scroll mt-3 max-w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0">
-      <table className="message-table w-full min-w-max border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0">{children}</table>
+    <div className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={0}>
+      <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
     </div>
   ),
   th: ({ children, node }) => <th scope="col" className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
