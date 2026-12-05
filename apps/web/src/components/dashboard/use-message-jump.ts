@@ -5,7 +5,14 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Disposer, Scope } from "@/lib/lifecycle/scope";
 import { useScopedLayoutEffect } from "@/lib/lifecycle/use-scope";
 import { MESSAGE_JUMP_SETTLE_FRAMES } from "./workspace-shell-constants";
-import { resolveTimelineAnchor, timelineRowIsOnScreen } from "./workspace-shell-helpers";
+import { findBlockElement, findCursorElement } from "./use-working-cursor";
+import { timelineRowMemberKeys, type TimelineRowIdentityLike } from "./timeline-view-model";
+import {
+  resolveTimelineAnchor,
+  timelineRowIsInFullView,
+  timelineRowIsOnScreen,
+  timelineRowIsSettled,
+} from "./workspace-shell-helpers";
 import { appLinkMessageIdFromHash, clearBrowserHash } from "./workspace-shell-navigation";
 import type { TimelineJumpHandle, TimelineJumpOutcome } from "./workspace-message-timeline";
 
@@ -15,6 +22,8 @@ export type MessageJumpIntent = {
   readonly messageId: string;
   readonly requestId: number;
   readonly sequence?: number;
+  /** Optional collaborative cursor actor key (`agent:<id>` / `user:<id>`) so landing centres the exact cursor. */
+  readonly actorKey?: string;
   readonly seekState: "idle" | "in_flight" | "attempted";
   readonly settleFrames: number;
 };
@@ -27,12 +36,15 @@ export function armJump(
   channelId: string,
   messageId: string,
   sequence?: number,
+  actorKey?: string,
 ): MessageJumpIntent {
+  const normalizedActorKey = actorKey?.trim() || undefined;
   return {
     channelId,
     messageId,
     requestId: prevRequestId + 1,
     ...(typeof sequence === "number" && Number.isFinite(sequence) && sequence > 0 ? { sequence } : {}),
+    ...(normalizedActorKey ? { actorKey: normalizedActorKey } : {}),
     seekState: "idle",
     settleFrames: 0,
   };
@@ -84,6 +96,63 @@ export function promoteLocationHashJump(
     return null;
   }
   return hashMessageId;
+}
+
+export interface ResolvedTimelineJumpTarget {
+  readonly rowEl: HTMLElement | null;
+  readonly focusEl: HTMLElement | null;
+  readonly hasCursorEl: boolean;
+}
+
+/** Finds the rendered row index matching `messageId` (direct, folded/attached member, or alias). */
+export function findTimelineJumpRowIndex(
+  rows: readonly TimelineRowIdentityLike[],
+  messageId: string,
+  blockAliases?: ReadonlyMap<string, string>,
+): number {
+  const match = (targetId: string) =>
+    rows.findIndex(
+      (row) => row.messageId === targetId || row.id === targetId || timelineRowMemberKeys(row).includes(targetId),
+    );
+  const direct = match(messageId);
+  if (direct >= 0) return direct;
+  const aliased = blockAliases?.get(messageId);
+  return aliased ? match(aliased) : -1;
+}
+
+/** Resolves the mounted row element and, when `actorKey` is given, the exact cursor element inside it. */
+export function resolveTimelineJumpTarget(
+  container: HTMLElement | null,
+  matchedRow: { readonly id: string; readonly messageId?: string },
+  messageId: string,
+  actorKey?: string,
+): ResolvedTimelineJumpTarget {
+  const rowEl =
+    resolveTimelineAnchor(`#message:${messageId}`, container)
+    ?? (matchedRow.messageId && matchedRow.messageId !== messageId
+      ? resolveTimelineAnchor(`#message:${matchedRow.messageId}`, container)
+      : null)
+    ?? (container ? findBlockElement(container, matchedRow.id) : null);
+  if (!actorKey || !container) return { rowEl, focusEl: rowEl, hasCursorEl: false };
+  const { caretEl } = findCursorElement(container, matchedRow.messageId || matchedRow.id, actorKey);
+  if (caretEl) {
+    const rect = caretEl.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) {
+      return { rowEl, focusEl: caretEl, hasCursorEl: true };
+    }
+  }
+  return { rowEl, focusEl: rowEl, hasCursorEl: false };
+}
+
+/** True when a jump target (exact cursor when mounted, else its host row) is visibly settled. */
+export function isTimelineJumpTargetLanded(
+  target: ResolvedTimelineJumpTarget,
+  container: HTMLElement | null,
+): boolean {
+  if (!target.focusEl || !container) return false;
+  return target.hasCursorEl
+    ? timelineRowIsInFullView(target.focusEl, container) && timelineRowIsSettled(target.focusEl, container)
+    : timelineRowIsOnScreen(target.focusEl, container) && timelineRowIsSettled(target.focusEl, container);
 }
 
 export function useMessageJump({
@@ -169,10 +238,10 @@ export function useMessageJump({
     }, MESSAGE_JUMP_HIGHLIGHT_MS);
   }, []);
 
-  const queueMessageJump = useCallback((channelId: string, messageId: string, sequence?: number) => {
+  const queueMessageJump = useCallback((channelId: string, messageId: string, sequence?: number, actorKey?: string) => {
     cancelSettle();
     abortSeek();
-    const next = armJump(requestIdRef.current, channelId, messageId, sequence);
+    const next = armJump(requestIdRef.current, channelId, messageId, sequence, actorKey);
     requestIdRef.current = next.requestId;
     pendingMessageJumpRef.current = next;
     bumpMessageJumpRevision();
@@ -195,8 +264,12 @@ export function useMessageJump({
     abortSeek();
   }, [abortSeek]);
 
-  const landMessageJump = useCallback((hash: string, messageId?: string): TimelineJumpOutcome => {
-    const outcome = messageId ? timelineJumpRef.current?.scrollToMessage(messageId) : undefined;
+  const landMessageJump = useCallback((
+    hash: string,
+    messageId?: string,
+    options?: { readonly actorKey?: string; readonly requestId?: number },
+  ): TimelineJumpOutcome => {
+    const outcome = messageId ? timelineJumpRef.current?.scrollToMessage(messageId, options) : undefined;
     if (outcome && outcome !== "unavailable") return outcome;
     const container = timelineScrollRef.current;
     const element = resolveTimelineAnchor(hash, container);

@@ -2222,9 +2222,9 @@ export const ChannelDetails = memo(function ChannelDetails({
     mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
   );
   const handleJumpInDetails = mobileOverlayOpen && onCloseMobileOverlay && onJumpToMessage
-    ? (messageId: string) => {
+    ? (messageId: string, sequence?: number, actorKey?: string) => {
         onCloseMobileOverlay();
-        onJumpToMessage(messageId);
+        onJumpToMessage(messageId, sequence, actorKey);
       }
     : onJumpToMessage;
   const handleOpenTraceInDetails = mobileOverlayOpen && onCloseMobileOverlay

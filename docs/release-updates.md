@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: reliable offscreen cursor click-to-jump across tall blocks and filtered/hosted targets
+
+Fixes clicking off-viewport solid-color cursor pills (`WorkingCursorEdgeCounter` / `OffscreenEdgeActorPill`) having no effect when the cursor sits inside a tall or partially visible block, on a folded/attached-trace row, or on a loaded-but-filtered message (hosted inline comment, recalled row, or recovered turn failure) in Channels with older history. Maps filtered/hosted loaded blocks via `filterTimelineForAttention` (`channel-attention-projection.ts`) so they anchor onto their visible host block instead of masquerading as unloaded history, resolves full row members and aliases in `findTimelineJumpRowIndex` (`use-message-jump.ts`), threads `actorKey` through `queueMessageJump` to center the exact `[data-cursor-actor-key]` element in `MessageTimeline.scrollToMessage` (`workspace-message-timeline.tsx`), and pauses reading-anchor stabilization while the jump lands. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: in-flow passage-level comment cards & cursor-positioned trigger icon
 
 Places the desktop monochrome comment icon trigger (`ReductionRequestSelectionPopover`) directly beside the mouse pointer on release (or at the selection caret for keyboard selection) instead of the selection midpoint, and injects comment composers and persisted comment cards directly in-flow (`INLINE_COMMENT_SLOT_TAG` via `collaborative-selection.ts` and `InlineCommentSlotProvider`) immediately beneath the exact highlighted paragraph or list item so comments occupy real space in the document and never vanish on outside clicks. Web only. Recovery is a CI-validated beta reverting this change.

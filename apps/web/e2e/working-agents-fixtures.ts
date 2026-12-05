@@ -95,9 +95,11 @@ export async function openWorkingAgentsSpace(
   messages: unknown[],
   lastRowText: string,
   options: { routeSocket?: typeof routeHumanSocket; initialAgentList?: typeof space.agents;
+    hasMore?: boolean;
     /** The spec's own answers, registered after the shared stubs so they win. */
     fixtures?: () => Promise<void> } = {},
 ): Promise<((frame: unknown) => void) & { connections(): number }> {
+  const hasMore = Boolean(options.hasMore);
   let send: ((frame: unknown) => void) | null = null;
   let connections = 0;
   await (options.routeSocket ?? routeHumanSocket)(page, (frame, reply) => {
@@ -113,7 +115,7 @@ export async function openWorkingAgentsSpace(
         requestId: frame.requestId,
         channelId: frame.channelId,
         messages: frame.channelId === E2E_CHANNEL.id ? messages : [],
-        hasMore: false,
+        hasMore: frame.channelId === E2E_CHANNEL.id ? hasMore : false,
       });
     }
   });
@@ -124,7 +126,7 @@ export async function openWorkingAgentsSpace(
   });
   await fixtureJson(page, "working-agents-history", "**/api/xmatrix/channels/channel-general/history**", {
     messages,
-    hasMore: false,
+    hasMore,
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".app-message-timeline").getByText(lastRowText)).toBeVisible({ timeout: 60_000 });

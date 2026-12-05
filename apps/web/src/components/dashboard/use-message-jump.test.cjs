@@ -5,6 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   armJump,
   beginJumpSeek,
+  findTimelineJumpRowIndex,
   finishJumpSeek,
   promoteLocationHashJump,
   reconcileJumpForChannel,
@@ -87,4 +88,36 @@ test("Law 5 (No Same-Commit Stale-Hash Re-Arm): cold hash promotes only when win
   const armed = armJump(0, "ch-a", "msg-1");
   assert.equal(promoteLocationHashJump("ch-a", "#message:msg-1", armed), null);
   assert.equal(promoteLocationHashJump("ch-b", "#message:msg-1", armed), "msg-1");
+});
+
+test("Law 6 (Cursor-Targeted Jump): armJump carries optional actorKey and trims empty values", () => {
+  const withActor = armJump(0, "ch-a", "msg-1", undefined, "agent:inst-2");
+  assert.equal(withActor.actorKey, "agent:inst-2");
+
+  const withBlank = armJump(1, "ch-a", "msg-1", 10, "   ");
+  assert.equal(withBlank.actorKey, undefined);
+  assert.equal(withBlank.sequence, 10);
+});
+
+test("Law 7 (Complete Row Lookup): findTimelineJumpRowIndex matches direct id, attached traces, autoFold items, and filtered aliases", () => {
+  const rows = [
+    {
+      id: "fold:pr-1",
+      messageId: "pr-latest",
+      autoFold: { items: [{ id: "message:pr-early", messageId: "pr-early" }] },
+    },
+    {
+      id: "message:host-1",
+      messageId: "host-1",
+      attachedWorkTraces: [{ id: "message:work-1", messageId: "work-1" }],
+      attachedConnectorTraces: [{ id: "message:conn-1", messageId: "conn-1" }],
+    },
+  ];
+  const aliases = new Map([["comment-1", "host-1"]]);
+  assert.equal(findTimelineJumpRowIndex(rows, "fold:pr-1", aliases), 0);
+  assert.equal(findTimelineJumpRowIndex(rows, "pr-early", aliases), 0);
+  assert.equal(findTimelineJumpRowIndex(rows, "work-1", aliases), 1);
+  assert.equal(findTimelineJumpRowIndex(rows, "conn-1", aliases), 1);
+  assert.equal(findTimelineJumpRowIndex(rows, "comment-1", aliases), 1);
+  assert.equal(findTimelineJumpRowIndex(rows, "missing", aliases), -1);
 });

@@ -633,6 +633,22 @@ export function timelineRowIsSettled(
   return offset < 0 ? scrollContainer.scrollTop <= 0 : scrollContainer.scrollTop >= maxScroll - 1;
 }
 
+/** Scrolls `scrollContainer` directly so `element` is centred inside its viewport. */
+export function scrollElementIntoContainerCenter(
+  element: HTMLElement,
+  scrollContainer: HTMLElement,
+): void {
+  const containerBox = scrollContainer.getBoundingClientRect();
+  const elementBox = element.getBoundingClientRect();
+  const desiredTop = containerBox.top + (containerBox.height - elementBox.height) / 2;
+  const delta = elementBox.top - desiredTop;
+  const maxScroll = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+  const nextScrollTop = Math.max(0, Math.min(maxScroll, scrollContainer.scrollTop + delta));
+  if (Math.abs(nextScrollTop - scrollContainer.scrollTop) >= 0.5) {
+    scrollContainer.scrollTop = nextScrollTop;
+  }
+}
+
 export function useStableCallback<T extends (...args: never[]) => unknown>(callback: T): T {
   const callbackRef = useRef(callback);
   useLayoutEffect(() => {
