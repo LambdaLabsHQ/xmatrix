@@ -1110,8 +1110,8 @@ export function findActiveMention(draft: string, cursor: number): ActiveMention 
   // immediately reopen the same panel after Escape.
   if (cursor < 0) return null;
   const beforeCursor = draft.slice(0, cursor);
-  let at = lastMentionAtIndex(beforeCursor);
-  while (at > 0 && !MENTION_OPEN_BEFORE_RE.test(beforeCursor.charAt(at - 1))) {
+  const at = lastMentionAtIndex(beforeCursor);
+  if (at > 0 && !MENTION_OPEN_BEFORE_RE.test(beforeCursor.charAt(at - 1))) {
     return null;
   }
   if (at < 0) return null;
