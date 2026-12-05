@@ -32,6 +32,7 @@ import {
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { mapRawRangeToRendered } from "./working-cursor-state";
 import {
+  INLINE_COMMENT_SLOT_TAG,
   applyCollaborativeSelectionsToHast,
   normalizeSelectionRange,
   sliceHastTextNode,
@@ -94,6 +95,25 @@ const CARET_BLOCK_CONTAINERS = new Set([
 ]);
 const COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 const CollaborativeCursorContext = createContext<RichMessageCollaborativeCursor | undefined>(undefined);
+const InlineCommentSlotContext = createContext<((commentIds: readonly string[]) => ReactNode) | undefined>(undefined);
+
+export function InlineCommentSlotProvider({
+  value,
+  children,
+}: {
+  readonly value: ((commentIds: readonly string[]) => ReactNode) | undefined;
+  readonly children: ReactNode;
+}) {
+  return <InlineCommentSlotContext.Provider value={value}>{children}</InlineCommentSlotContext.Provider>;
+}
+
+function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?: string }) {
+  const renderSlot = useContext(InlineCommentSlotContext);
+  if (!renderSlot || !rawIds) return null;
+  const ids = rawIds.split(",").map((id) => id.trim()).filter(Boolean);
+  if (ids.length === 0) return null;
+  return <>{renderSlot(ids)}</>;
+}
 
 function CollaborativeCursorSlot() {
   const cursor = useContext(CollaborativeCursorContext);
@@ -497,13 +517,15 @@ export function prepareRichMessageContent({
     : renderedBody;
 
   const baseComponents = picturingComponents(components);
-  const resolvedComponents = collaborativeCursor
+  const activeSelections = collectActiveSelections(collaborativeCursor, collaborativeSelections);
+  const hasCommentAnchors = activeSelections.some((selection) => selection.kind === "anchor" && Boolean(selection.commentId));
+  const resolvedComponents = collaborativeCursor || hasCommentAnchors
     ? ({
         ...baseComponents,
-        [COLLABORATIVE_CURSOR_TAG]: CollaborativeCursorSlot,
+        ...(collaborativeCursor ? { [COLLABORATIVE_CURSOR_TAG]: CollaborativeCursorSlot } : {}),
+        ...(hasCommentAnchors ? { [INLINE_COMMENT_SLOT_TAG]: InlineCommentSlot } : {}),
       } as Components)
     : baseComponents;
-  const activeSelections = collectActiveSelections(collaborativeCursor, collaborativeSelections);
   const useIncrementalBlocks = streaming && !collapsed && !renderPlainText && !command
     && activeSelections.length === 0
     && (!collaborativeCursor || typeof collaborativeCursor.editEndOffset !== "number");
