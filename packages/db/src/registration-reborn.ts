@@ -4,7 +4,7 @@ import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits, PERMANENT_WAKE_REFUSAL_CODES,
-  parseSpaceAgentConfiguration, rebornReuseSessionKey, registrationLaunchBindingForDaemon, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
+  parseSpaceAgentConfiguration, rebornReuseSessionKey, registrationLaunchBindingForDaemon, routingDefaultCatalogRow, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
   type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, type OfflineMachine, type QuotaExhausted, hasControlCharacter,
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
@@ -634,8 +634,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const catalog = facts.modelCatalog ?? [];
     const runtimeModel = runtimeDefault ? original : facts.modelAliases?.[original] ?? original;
     const row = runtimeModel ? catalog.find(option => routingModelOptionNamed(option, runtimeModel))
-      : catalog.find(option => option.isDefault)
-        ?? (facts.parameterModel ? catalog.find(option => routingModelOptionNamed(option, facts.parameterModel!)) : undefined);
+      : routingDefaultCatalogRow(catalog, facts.parameterModel);
     const now = Date.now();
     return row !== undefined && routingQuotaVerdict(facts.observations?.quota?.usage, now, { model: row }).state === "open";
   }

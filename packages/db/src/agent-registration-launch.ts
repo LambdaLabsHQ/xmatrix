@@ -34,7 +34,8 @@ import {
   type RegistrationLaunchBinding,
   registrationLaunchBindingForDaemon,
   parseStoredAgentRegistrationEnvironment,
-  routingModelCatalogObservation, routingModelOptionNamed, routingModelWrittenName, routingQuotaScopeConstrains,
+  routingDefaultCatalogRow, routingLaunchBackfillModel, routingModelCatalogObservation, routingModelOptionNamed,
+  routingModelWrittenName, routingQuotaScopeConstrains,
   hostObservedRequirements,
   machineResourceObservation,
   machineMentionValue, machineTagSelects,
@@ -1126,16 +1127,14 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         const writtenModel = rawModel
           ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
           : undefined;
-        const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
-          ? (catalog.find(item => item.isDefault)
-            ?? (candidate.parameterModel
-              ? catalog.find(item => routingModelOptionNamed(item, candidate.parameterModel!))
-              : undefined))
-          : undefined;
-        const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : candidate.parameterModel;
-        const resolvedModel = !options.tags.model
-          ? (writtenModel || (candidate.supportsNativeModel ? defaultModel : undefined))
-          : undefined;
+        const resolvedModel = routingLaunchBackfillModel({
+          hasExplicitTag: Boolean(options.tags.model),
+          useRuntimeDefault: selected.useRuntimeDefaultModel === true,
+          ...(writtenModel ? { writtenModel } : {}),
+          supportsNativeModel: candidate.supportsNativeModel === true,
+          catalog,
+          ...(candidate.parameterModel ? { parameterModel: candidate.parameterModel } : {}),
+        });
         const resolvedWorkspace = selected.workspaceReference
           ? candidate.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
           : undefined;
@@ -1489,13 +1488,15 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const writtenModel = rawModel
       ? (selected.useRuntimeDefaultModel && observed ? routingModelWrittenName(observed, catalog) : rawModel)
       : undefined;
-    const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
-      ? (catalog.find(item => item.isDefault)
-        ?? (matched?.parameterModel
-          ? catalog.find(item => routingModelOptionNamed(item, matched.parameterModel!))
-          : undefined))
+    const defaultModel = !writtenModel
+      ? routingLaunchBackfillModel({
+          hasExplicitTag: false,
+          useRuntimeDefault: selected.useRuntimeDefaultModel === true,
+          supportsNativeModel: true,
+          catalog,
+          ...(matched?.parameterModel ? { parameterModel: matched.parameterModel } : {}),
+        })
       : undefined;
-    const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : matched?.parameterModel;
     const workspace = selected.workspaceReference
       ? matched?.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
       : undefined;
@@ -1845,10 +1846,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const observedDefaultModel = parameterObservation?.parameterModel
         ?? (typeof observation?.parameter_model === "string" && observation.parameter_model.trim()
           ? observation.parameter_model.trim() : undefined);
-      const defaultRow = modelCatalog?.find(item => item.isDefault)
-        ?? (observedDefaultModel
-          ? modelCatalog?.find(item => routingModelOptionNamed(item, observedDefaultModel))
-          : undefined);
+      const defaultRow = routingDefaultCatalogRow(modelCatalog, observedDefaultModel);
       const accountQuota = registrationQuotaReading(fact);
       const quota = accountQuota ?? (defaultRow ? registrationQuotaReading(fact, defaultRow) : undefined);
       const quotaUsage = registrationQuotaUsage(fact);
