@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: allow image paste when co-editing blocks and inside inline comments
+
+Consolidates message mutation access policy into a single exhaustive `MESSAGE_MUTATION_ACCESS` table in `@xmatrix/db` (`packages/db/src/message-control.ts`) keyed by mutation family with no fallback defaults, used directly by DB mutation/preflight/undo methods while Hub (`packages/hub/src/postgres-message-authority.ts`) passes only the mutation family. Aligns all block-content mutations (`edit-message`, `message-attachment`, and `block-undo`) to `coedit` access so Humans and Agents with Channel write access can paste/attach images and undo edits while co-editing Human/Agent prose blocks (keeping system/app/non-prose blocks fail-closed and recalled blocks author-only to un-recall). Also wires clipboard image paste upload, thumbnail previews, and attachment rendering into `InlineCommentComposerCard` and `InlineCommentThreadCard`. Hub and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
 
 Restricts `collectOpenRedexes` (`apps/web/src/components/dashboard/live-redex-index.ts`, `workspace-message-timeline.tsx`, `workspace-shell-view.tsx`) to items the signed-in viewer can actually act on and settle (open embedded comments, unsettled human-held Norn decision cards assigned to this viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read grants). Excludes live external GitHub PR/CI/workflow fact blocks (such as running release trains), agent-held or other-user Norn cards, and static historical cards/runtime alerts whose recovery state is not stored on the row, so the top "N 项待处理" pill and initial document opening anchor never point to non-actionable or already-settled blocks. Web only. Recovery is a CI-validated beta reverting this change.

@@ -254,16 +254,13 @@ import {
 import {
   collectInlineCommentThreads,
   findAnchorQuoteRange,
-  markReductionRequestResolved,
   parseReductionRequestBlock,
   placementForReductionRequest,
   type ReductionAnchorReference,
 } from "./reduction-request";
 import {
-  InlineCommentComposerCard,
-  InlineCommentThreadCard,
   ReductionRequestCard,
-  type CommentThreadEntry,
+  renderInlineCommentSlotItems,
 } from "./reduction-request-card";
 import { ReductionRequestSelectionPopover, type SelectedPassageAnchor } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
@@ -867,80 +864,69 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => createMessageMarkdownComponents(stableOnOpenInternalAppLink),
     [stableOnOpenInternalAppLink],
   );
-  const commitCommentMessage = useStableCallback(async (anchor: TimelineItem, body: string) => {
+  const commitCommentMessage = useStableCallback(async (
+    anchor: TimelineItem,
+    body: string,
+    attachments?: readonly ChannelAttachment[],
+  ) => {
     const placement = placementForReductionRequest(anchor);
     if (!placement || !composeContext?.commitInlineBlock) {
       throw new Error("当前频道暂不支持发送评论。");
     }
     await composeContext.commitInlineBlock(
-      buildInlineBlockCommitInput(body, {}, (
-        placement.placement === "under"
-          ? { underMessageId: placement.anchorId }
-          : { afterMessageId: placement.anchorId }
-      )),
+      buildInlineBlockCommitInput(
+        body,
+        attachments && attachments.length > 0 ? { attachments } : {},
+        (
+          placement.placement === "under"
+            ? { underMessageId: placement.anchorId }
+            : { afterMessageId: placement.anchorId }
+        ),
+      ),
     );
   });
-  const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode => {
-    const nodes: ReactNode[] = [];
-    for (const id of commentIds) {
-      if (id === "__draft__" && activeReductionComposer) {
-        const targetMessage = messageById.get(activeReductionComposer.targetMessageId);
-        nodes.push(
-          <InlineCommentComposerCard
-            key="__draft__"
-            targetMessageId={activeReductionComposer.targetMessageId}
-            quote={activeReductionComposer.quote}
-            onCancel={() => setActiveReductionComposer(null)}
-            onSubmit={async (formattedBody) => {
-              if (!targetMessage) throw new Error("当前频道暂不支持发送评论。");
-              await commitCommentMessage(targetMessage, formattedBody);
-              setActiveReductionComposer(null);
-            }}
-          />,
-        );
-        continue;
-      }
-      const thread = inlineComments.threadById.get(id);
-      if (!thread) continue;
-      const entries: CommentThreadEntry[] = [
-        {
-          id: thread.root.id,
-          author: thread.root.author,
-          sentAt: thread.root.sentAt,
-          renderedBody: <RichMessageContent body={thread.parsed.content} components={commentMarkdownComponents} />,
-        },
-        ...thread.replies.map((reply) => ({
-          id: reply.id,
-          author: reply.author,
-          sentAt: reply.sentAt,
-          renderedBody: <RichMessageContent body={reply.body} components={commentMarkdownComponents} />,
-        })),
-      ];
-      nodes.push(
-        <InlineCommentThreadCard
-          key={thread.id}
-          commentId={thread.id}
-          entries={entries}
-          canEdit={Boolean(isJoined && !inPageMargin)}
-          onResolve={async () => {
-            await stableOnEdit(
-              thread.root,
-              markReductionRequestResolved(thread.root.body),
-              { notifyAgents: true, baseBody: thread.root.body },
-            );
-          }}
-          onReply={
-            composeContext?.commitInlineBlock
-              ? async (replyBody) => {
-                  await commitCommentMessage(thread.root, replyBody);
-                }
-              : undefined
-          }
-        />,
-      );
+  const resolveCommentAttachmentUrl = useStableCallback(async (
+    messageId: string,
+    attachment: ChannelAttachment,
+  ): Promise<string | null> => {
+    const identity = relayV2AttachmentMediaIdentity(attachment);
+    if (identity) {
+      const cached = mediaStore.resolved.get(identity);
+      const cachedUrl = cached ? attachmentSource(cached) : null;
+      if (cachedUrl) return cachedUrl;
     }
-    return nodes.length > 0 ? <>{nodes}</> : null;
-  }, [activeReductionComposer, commentMarkdownComponents, commitCommentMessage, composeContext?.commitInlineBlock, inPageMargin, inlineComments.threadById, isJoined, messageById, stableOnEdit]);
+    if (!token || !channel?.id) return null;
+    try {
+      const result = await productMessageAttachmentMediaClient.loadMessageAttachment(
+        token,
+        { channelId: channel.id, messageId, attachmentId: attachment.id },
+      );
+      if (!mediaStore.active || mediaStore.released) return null;
+      const objectUrl = URL.createObjectURL(result.body);
+      if (identity) {
+        mediaStore.resolved.set(identity, { ...attachment, url: objectUrl });
+        mediaStore.objectUrls.add(objectUrl);
+      }
+      return objectUrl;
+    } catch {
+      return null;
+    }
+  });
+  const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode =>
+    renderInlineCommentSlotItems({
+      commentIds,
+      activeComposer: activeReductionComposer,
+      getMessageById: (id) => messageById.get(id),
+      threadById: inlineComments.threadById,
+      canEdit: Boolean(isJoined && !inPageMargin),
+      renderBody: (markdown) => <RichMessageContent body={markdown} components={commentMarkdownComponents} />,
+      onUploadImage: composeContext?.uploadInlineImage,
+      resolveAttachmentUrl: resolveCommentAttachmentUrl,
+      onCancelComposer: () => setActiveReductionComposer(null),
+      onCommitComment: commitCommentMessage,
+      onResolveThread: (root, nextBody) => stableOnEdit(root, nextBody, { notifyAgents: true, baseBody: root.body }),
+      canReply: Boolean(composeContext?.commitInlineBlock),
+    }), [activeReductionComposer, commentMarkdownComponents, commitCommentMessage, composeContext?.commitInlineBlock, composeContext?.uploadInlineImage, inPageMargin, inlineComments.threadById, isJoined, messageById, resolveCommentAttachmentUrl, stableOnEdit]);
   const stableOnMessageExposed = useStableCallback(onMessageExposed);
   const stableOnJumpToMessage = useStableCallback(onJumpToMessage);
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);

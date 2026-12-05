@@ -129,6 +129,15 @@ function makeEditDb(row, { isAdmin = false, liveInstances = [], onBeforeLock } =
       };
       return [{ message_id: currentRow.message_id }];
     }
+    if (spec.name === "message_attachment_collection_update_v1") {
+      currentRow = {
+        ...currentRow,
+        attachments_json: JSON.parse(spec.values[3]),
+        entity_version: spec.values[4],
+        updated_at: spec.values[5],
+      };
+      return [{ message_id: currentRow.message_id }];
+    }
     if (spec.name === "message_recall_update_v1" || spec.name === "message_delete_update_v1") {
       currentRow = {
         ...currentRow,
@@ -423,6 +432,74 @@ test("Channel-authorized Agent collaboratively edits and removes Human and peer-
   assert.equal(recalled.entityVersion, 2);
   assert.ok(getRecallRow().recalled_at);
   assert.ok(recallRevisions.length > 0, "cross-author recall forces block_revisions audit snapshot");
+
+  // 4. Human co-editing an Agent prose block can attach a pasted image (coedit access).
+  const agentAttachRow = await makeStoredBlock({
+    messageId: "msg-agent-attach-1",
+    authorKind: "agent",
+    authorId: "agent:owner-1:antigravity",
+    body: "Agent prose block",
+    senderSnapshot: { kind: "agent", agentId: "agent:owner-1:antigravity", agentName: "antigravity", label: "antigravity:2" },
+  });
+  const { db: attachDb, getRow: getAttachRow } = makeEditDb(agentAttachRow);
+  const attached = await postgresMessageMutation(
+    ENV_BASE,
+    "message-attachment",
+    {
+      commandId: "cmd-human-coedit-attach",
+      channelId: "ch-1",
+      messageId: agentAttachRow.message_id,
+      expectedEntityVersion: 1,
+      actorUserId: "user-daniel",
+      principal: { kind: "user", id: "user-daniel" },
+      sealedAttachments: [{
+        id: "att-1",
+        name: "screenshot.png",
+        mimeType: "image/png",
+        size: 1234,
+        contentHash: "a".repeat(64),
+        objectKey: "private-r2/test/att-1",
+      }],
+    },
+    { ...scope, database: attachDb },
+  );
+  assert.equal(attached.attachments?.length, 1);
+  assert.equal(attached.attachments?.[0]?.id, "att-1");
+  assert.equal(getAttachRow().entity_version, 2);
+
+  // 5. Attaching to a non-prose system block still fails closed under coedit.
+  const systemAttachRow = await makeStoredBlock({
+    messageId: "msg-system-attach-1",
+    authorKind: "system",
+    authorId: "system",
+    body: "System event",
+    senderSnapshot: { kind: "system", label: "System" },
+  });
+  const { db: sysAttachDb } = makeEditDb(systemAttachRow);
+  await assert.rejects(
+    postgresMessageMutation(
+      ENV_BASE,
+      "message-attachment",
+      {
+        commandId: "cmd-human-system-attach",
+        channelId: "ch-1",
+        messageId: systemAttachRow.message_id,
+        expectedEntityVersion: 1,
+        actorUserId: "user-daniel",
+        principal: { kind: "user", id: "user-daniel" },
+        sealedAttachments: [{
+          id: "att-2",
+          name: "blocked.png",
+          mimeType: "image/png",
+          size: 1234,
+          contentHash: "b".repeat(64),
+          objectKey: "private-r2/test/att-2",
+        }],
+      },
+      { ...scope, database: sysAttachDb },
+    ),
+    (err) => err?.status === 409 && err?.code === "message_not_editable",
+  );
 });
 
 test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted Agent(s) when notifyAgents: true", async () => {
