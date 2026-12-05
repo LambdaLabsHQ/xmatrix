@@ -1607,7 +1607,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       attachments,
       selections: input.selections,
       launch: input.launch,
-      pendingLaunch: input.pendingLaunch,
     });
     return (await sendChannelMessage(undefined, {
       ...snapshot,
@@ -1869,7 +1868,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const handleAttachSelectedTailFiles = useStableCallback((files: readonly File[]) => {
     if (selectedChannel?.id && files.length > 0) attachFilesToChannelTail(selectedChannel.id, [...files]);
   });
-  const unifiedDocumentTail = Boolean((selectedChannel || isMainDraftChannel) && !showSpaceAgentSetup && !showSpaceFirstTask);
+  const unifiedDocumentTail = Boolean(isMainDraftChannel || (selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask));
   const showTailSlot = Boolean(unifiedDocumentTail && (unifiedTailDraftOpen || isMainDraftChannel || Boolean(adoptedDraftSession)));
   const activeTailDraft = selectedChannel && tailDraftState?.channelId === selectedChannel.id ? tailDraftState : null;
   const tailDraftKey = isMainDraftChannel
@@ -1915,7 +1914,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           attachments,
           selections: meta.selections,
           launch: meta.launch,
-          pendingLaunch: meta.pendingLaunch,
         });
         const committedId = await sendNewConversationMessage(
           ch,

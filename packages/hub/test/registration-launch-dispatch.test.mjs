@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  decideFirstMessageLaunch,
   dispatchRegistrationLaunchesAfterMessage,
+  executeChannelAutoSummon,
   executeRegistrationLaunchDispatch,
-  executeFirstMessageDecision,
   executeSpaceLaunchPreview,
+  formatAutoSummonDeclaration,
 } from "../src/registration-launch-dispatch.ts";
 import { databaseRequestContext } from "@xmatrix/db";
 
@@ -54,103 +54,7 @@ test('composite dispatch persists sanitized rejection through current source and
   assert.equal(writes.length, 1);
 });
 
-function firstMessageChoices({ chosenBy, claimed = true, deadlineAt = '2026-10-02T00:00:03.000Z' } = {}) {
-  const calls = [];
-  return { calls, choices: {
-    open: async input => { calls.push(['open', input.messageId]); return { deadlineAt, ...(chosenBy ? { chosenBy } : {}) }; },
-    recommend: async input => { calls.push(['recommend', input.harness ?? null]); return { deadlineAt }; },
-    claim: async input => { calls.push(['claim', input.by, input.harness ?? null]); return { claimed }; },
-    fail: async input => { calls.push(['fail', input.failureCode]); },
-  } };
-}
 const firstMessageInput = { commandId: 'new-conversation:m1', actorUserId: 'author', channelId: 'channel', messageId: 'm1' };
-const clock = () => Date.parse('2026-10-02T00:00:01.000Z');
-
-test('Jev waits out the author window, then its reading wins the one decision and names the harness', async () => {
-  const { calls, choices } = firstMessageChoices();
-  const waits = [];
-  const decision = await decideFirstMessageLaunch({ ...firstMessageInput, choices, read: async () => 'codex' },
-    async ms => { waits.push(ms); }, clock);
-  assert.deepEqual(decision, { claimed: true, harness: 'codex' });
-  assert.deepEqual(waits, [2_000]);
-  assert.deepEqual(calls, [['open', 'm1'], ['recommend', 'codex'], ['claim', 'jev', 'codex']]);
-});
-
-test('an author who chose first leaves Jev nothing to summon and nothing to report', async () => {
-  for (const state of [{ chosenBy: 'author' }, { claimed: false }]) {
-    const { calls, choices } = firstMessageChoices(state);
-    assert.deepEqual(await decideFirstMessageLaunch({ ...firstMessageInput, choices, read: async () => 'codex' },
-      async () => {}, clock), { claimed: false });
-    assert.equal(calls.some(([kind]) => kind === 'fail'), false);
-  }
-});
-
-test('Jev reading the message as conversation decides "none" once the window closes', async () => {
-  const { RegistrationAccessError } = await import('@xmatrix/db');
-  const { calls, choices } = firstMessageChoices();
-  assert.deepEqual(await decideFirstMessageLaunch({ ...firstMessageInput, choices,
-    read: async () => { throw new RegistrationAccessError('start_intent_declined', 409); } }, async () => {}, clock),
-  { claimed: true });
-  assert.deepEqual(calls, [['open', 'm1'], ['recommend', null], ['claim', 'jev', null]]);
-});
-
-test('Jev unable to read the message says why, so the card stops waiting', async () => {
-  const { RegistrationAccessError } = await import('@xmatrix/db');
-  const { calls, choices } = firstMessageChoices();
-  await assert.rejects(decideFirstMessageLaunch({ ...firstMessageInput, choices,
-    read: async () => { throw new RegistrationAccessError('registration_not_found', 404); } }, async () => {}, clock),
-  error => error.code === 'registration_not_found');
-  assert.deepEqual(calls, [['open', 'm1'], ['fail', 'registration_not_found']]);
-});
-
-test('an author who saw the card late moves the deadline, and Jev waits for the new one', async () => {
-  const { RegistrationAccessError } = await import('@xmatrix/db');
-  const { calls, choices } = firstMessageChoices();
-  let t = clock();
-  let claims = 0;
-  choices.claim = async input => {
-    calls.push(['claim', input.by, input.harness ?? null]);
-    if (++claims === 1) throw new RegistrationAccessError('launch_choice_window_open', 409);
-    return { claimed: true };
-  };
-  choices.open = async input => { calls.push(['open', input.messageId]);
-    return { deadlineAt: claims ? '2026-10-02T00:00:05.500Z' : '2026-10-02T00:00:03.000Z' }; };
-  const waits = [];
-  await decideFirstMessageLaunch({ ...firstMessageInput, choices, read: async () => 'codex' },
-    async ms => { waits.push(ms); t += ms; }, () => t);
-  assert.deepEqual(waits, [2_000, 2_500]);
-  assert.deepEqual(calls, [['open', 'm1'], ['recommend', 'codex'], ['claim', 'jev', 'codex'], ['open', 'm1'],
-    ['claim', 'jev', 'codex']]);
-});
-
-test("Jev's harness is written as its reading the moment Jev has it, before the parameters are chosen", async () => {
-  const { calls, choices } = firstMessageChoices();
-  let parametersChosen = false;
-  await decideFirstMessageLaunch({ ...firstMessageInput, choices,
-    read: async onHarness => {
-      await onHarness('codex');
-      assert.deepEqual(calls.at(-1), ['recommend', 'codex'], 'the reading is written before the parameters');
-      parametersChosen = true;
-      return 'codex';
-    } }, async () => {}, clock);
-  assert.equal(parametersChosen, true);
-  assert.equal(calls.filter(([kind]) => kind === 'recommend').length, 1, 'written once');
-});
-
-
-test("an Agent's first-message decision is persisted before its harness can be summoned", async t => {
-  const { PostgresRegistrationLaunchRepository, PostgresFirstMessageLaunchChoiceRepository } = await import('@xmatrix/db');
-  const { calls, choices } = firstMessageChoices({ deadlineAt: '2020-01-01T00:00:00.000Z' });
-  for (const [method, implementation] of Object.entries(choices)) {
-    t.mock.method(PostgresFirstMessageLaunchChoiceRepository.prototype, method, implementation);
-  }
-  t.mock.method(PostgresRegistrationLaunchRepository.prototype, 'readHarnessToStart', async () => 'codex');
-  const database = placedChannelDirectory();
-  const result = await executeFirstMessageDecision({ ...firstMessageInput, database, directory: database,
-    evaluatorFor: () => async () => { throw new Error('unused'); }, body: 'start an agent', window: false });
-  assert.deepEqual(result, { claimed: true, harness: 'codex' });
-  assert.deepEqual(calls, [['open', 'm1'], ['recommend', 'codex'], ['claim', 'jev', 'codex']]);
-});
 
 // A summon's stages before its Launch is prepared are recorded, so their
 // distribution across every launch says where "Starting" spends its time.
@@ -244,6 +148,75 @@ test('message launch dispatch bounds long command ids within databaseRequestCont
   assert.match(seen[1], /^registration-launch:sha256:[0-9a-f]{64}$/u);
   assert.equal(seen[1], seen[2], 'idempotent for the same long messageId');
   assert.notEqual(seen[1], seen[3], 'distinct long messageIds with shared prefix do not collide');
+});
+
+test('executeChannelAutoSummon skips half-finished drafts, stays silent on conversation, and claims full declarative syntax once', async t => {
+  const { PostgresRegistrationLaunchRepository, PostgresFirstMessageLaunchChoiceRepository, RegistrationAccessError } = await import('@xmatrix/db');
+  const database = placedChannelDirectory();
+  let eligible = true;
+  let previewMode = 'summon';
+  let previewCalls = 0;
+  const claims = [];
+  t.mock.method(PostgresFirstMessageLaunchChoiceRepository.prototype, 'isChannelEligibleForAutoSummon', async () => eligible);
+  t.mock.method(PostgresFirstMessageLaunchChoiceRepository.prototype, 'claimChannelAutoSummon', async (input) => {
+    claims.push(input.harness);
+    return { claimed: true };
+  });
+  t.mock.method(PostgresRegistrationLaunchRepository.prototype, 'previewLaunch', async () => {
+    previewCalls += 1;
+    if (previewMode === 'conversation') throw new RegistrationAccessError('start_intent_declined', 409);
+    return {
+      harness: 'claude',
+      machineId: 'machine:m1',
+      machineName: 'Workstation',
+      model: 'claude-opus-4-6',
+      effort: 'high',
+      repo: 'LambdaLabsHQ/xmatrix',
+      source: 'jev',
+    };
+  });
+
+  const run = (body) => executeChannelAutoSummon({
+    ...firstMessageInput,
+    database,
+    directory: database,
+    evaluatorFor: () => async () => ({ answers: {} }),
+    body,
+  });
+
+  // Image-only draft is rejected before touching DB or Jev.
+  assert.deepEqual(await run('![image.png](attachment:abc)'), { claimed: false });
+  assert.equal(previewCalls, 0);
+
+  // Ordinary conversation stays silent and leaves no claim tombstone.
+  previewMode = 'conversation';
+  assert.deepEqual(await run('记录一下今天的会议纪要'), { claimed: false });
+  assert.equal(claims.length, 0);
+
+  // Settled task prose claims once and emits full canonical declaration syntax.
+  previewMode = 'summon';
+  assert.deepEqual(await run('![image.png](attachment:abc) 帮我重构这个启动器并统一成声明式召唤语法'), {
+    claimed: true,
+    harness: 'claude',
+    declaration: '@claude repo:LambdaLabsHQ/xmatrix machine:Workstation model:claude-opus-4-6 effort:high',
+  });
+  assert.deepEqual(claims, ['claude']);
+
+  // Once an Agent is already present in the Channel, auto-summon skips Jev entirely.
+  eligible = false;
+  const beforeCalls = previewCalls;
+  assert.deepEqual(await run('继续帮我检查另外一个接口'), { claimed: false });
+  assert.equal(previewCalls, beforeCalls);
+  assert.equal(
+    formatAutoSummonDeclaration({
+      harness: 'codex',
+      machineId: 'm2',
+      machineName: 'My Laptop',
+      model: 'gpt-5.4',
+      source: 'jev',
+    }),
+    '@codex machine:"My Laptop" model:gpt-5.4',
+  );
 });
 
 test('edited message launch dispatch versions commandId per sourceRevision and forwards allowedSummonTexts', async () => {

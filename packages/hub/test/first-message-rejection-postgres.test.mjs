@@ -54,12 +54,15 @@ integration("a refused first-message summon posts one receipt and finishes acros
     await summonFirstMessageHarness(input, ports);
     assert.ok((await f.run("SELECT summoned_at FROM data.first_message_launch_choices"))[0].summoned_at);
     const history = await postgresMessageHistory(env, { channelId, principal, limit: 20 }, dependencies);
-    assert.equal(history.messages.length, 3, "first message, system summon and exactly one refusal receipt");
+    assert.equal(history.messages.length, 3, "first message, collaborative summon and exactly one refusal receipt");
+    const summon = history.messages.find(message => message.messageId === "xmatrix-summon:first");
+    assert.ok(summon);
+    assert.equal(summon.from.kind, "user");
     const notice = history.messages.find(message => message.body.startsWith("Agent launch failed:"));
     assert.ok(notice);
     assert.match(notice.body, /registration_quota_exhausted/);
     assert.equal(notice.messageResidual.appMetadata.sourceMessageId, "xmatrix-summon:first");
-    assert.equal(notice.messageResidual.replyToMessageId, undefined);
+    assert.equal(notice.messageResidual.replyToMessageId, "xmatrix-summon:first");
     assert.ok(live.length > 0, "the refusal reaches online readers without a history reload");
     assert.equal(new Set(live.map(message => message.messageId)).size, 1);
     assert.equal(live[0].messageId, notice.messageId);
