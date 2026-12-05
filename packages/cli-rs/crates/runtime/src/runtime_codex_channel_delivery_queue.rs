@@ -92,18 +92,22 @@ struct InboundChannelMessage {
 }
 
 impl InboundChannelMessage {
-    /// Whether this inbound message represents an in-place mid-channel action
-    /// (inline edit of an existing block, or an anchored mid-channel insert)
-    /// whose plain Agent replies should grow in place (`under:<id>`).
-    fn is_in_place_mid_channel_trigger(&self) -> bool {
-        self.after_message_id.is_some()
-            || self.parent_message_id.is_some()
+    fn reply_anchor(&self) -> Option<crate::runtime_live_output::ReplyAnchor<'_>> {
+        use crate::runtime_live_output::ReplyAnchor;
+        let id = self.message_id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        if self.parent_message_id.is_some() {
+            // `under` on a child appends to its parent's entire group.
+            Some(ReplyAnchor::After(id))
+        } else if self.after_message_id.is_some()
             || self.entity_version.is_some_and(|version| version > 1)
-    }
-
-    fn reply_under(&self) -> Option<&str> {
-        self.is_in_place_mid_channel_trigger()
-            .then_some(self.message_id.as_str())
+        {
+            Some(ReplyAnchor::Under(id))
+        } else {
+            None
+        }
     }
 
     /// This message as `agent` reads it in a turn prompt. The first message
@@ -146,9 +150,10 @@ impl InboundChannelMessage {
             text.push_str("\n\n[Edit diff]\n");
             text.push_str(&diff);
         }
-        if let Some(anchor) = self.reply_under() {
+        if let Some(anchor) = self.reply_anchor() {
+            let (placement, anchor) = anchor.marker();
             text.push_str(&format!(
-                "\n\n[xMatrix document placement] Address this input at block {anchor}. Write an explanation with `⟦doc under:{anchor}⟧`, or use `⟦doc patch:{anchor}⟧` when the user wants the passage clarified or changed. For a new progress block tied to this input, use `under:{anchor}`."
+                "\n\n[xMatrix document placement] Address this input at block {anchor}. Write an explanation with `⟦doc {placement}:{anchor}⟧`, or use `⟦doc patch:{anchor}⟧` when the user wants the passage clarified or changed. For a new progress block tied to this input, use `{placement}:{anchor}`."
             ));
         }
         // Exclude the waking message itself when a prior `channel_message_updated`
@@ -345,11 +350,11 @@ async fn prepare_channel_delivery_batch(
         &mut inbound_messages,
         Some(agent),
     );
-    crate::runtime_live_output::set_default_reply_under(
+    crate::runtime_live_output::set_default_reply_anchor(
         Some(&primary_channel_id),
         inbound_messages
             .first()
-            .and_then(InboundChannelMessage::reply_under),
+            .and_then(InboundChannelMessage::reply_anchor),
     );
     ChannelDeliveryPrep::Ready {
         primary_channel_id,
@@ -378,7 +383,7 @@ fn starts_new_delivery(
 ) -> bool {
     messages
         .first()
-        .is_some_and(|first| first.reply_under() != candidate.reply_under())
+        .is_some_and(|first| first.reply_anchor() != candidate.reply_anchor())
         || passthrough_agent
             .is_some_and(|agent| is_instance_slash_passthrough_message(candidate, agent))
 }

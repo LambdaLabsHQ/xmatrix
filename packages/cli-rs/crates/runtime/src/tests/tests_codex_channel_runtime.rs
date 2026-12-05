@@ -114,6 +114,19 @@ fn the_hubs_rendering_is_the_turn_and_this_machine_adds_where_its_files_are() {
 }
 
 #[test]
+fn replying_to_an_edited_child_uses_its_position_in_the_document() {
+    let mut edited = test_channel_message("m2", "chan-anchored-reply", "What does this mean?");
+    edited.entity_version = Some(2);
+    edited.parent_message_id = Some("m1".into());
+    let message =
+        inbound_channel_message_from_event(channel_live_event(edited, None, None)).unwrap();
+    let prompt = inbound_channel_batch_prompt(&[message], &test_agent_record());
+
+    assert!(prompt.contains("⟦doc after:m2⟧"), "{prompt}");
+    assert!(!prompt.contains("⟦doc under:m2⟧"), "{prompt}");
+}
+
+#[test]
 fn combined_inbound_attachments_collects_all_messages() {
     let messages = vec![
         InboundChannelMessage {
