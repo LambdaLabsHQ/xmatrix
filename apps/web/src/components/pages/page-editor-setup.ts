@@ -40,7 +40,7 @@ import { tableCells } from "./page-table-cells-plugin";
 import { mountHeadingMenu, type HeadingMenu } from "./page-heading-menu";
 import { NEW_PAGE_TITLE } from "./page-creation";
 import { mountSectionAgents, type SectionAgent } from "./page-section-agents";
-import { liveBlockTableView } from "@/components/dashboard/live-block-node-views";
+import { liveBlockTableView, tableHorizontalScrollPlugin } from "@/components/dashboard/live-block-node-views";
 
 /**
  * The page editor's behaviour (docs/design/pages-live-document.md §4): one
@@ -1260,6 +1260,7 @@ export function editorPlugins(input: {
     gapCursor(),
     tableEditing(),
     tableCells(),
+    tableHorizontalScrollPlugin(),
     placeholder(input.placeholder),
     presence(input.awareness, input.onBlockChange),
     sectionOverlay(input.openConversation, input.headingActions),

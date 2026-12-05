@@ -877,6 +877,51 @@ export function startup_failure_wake_gate(is_wrapper_startup_failed: MoonBit.Boo
 export function startup_notice_plan(has_source_message: MoonBit.Bool,
                                     is_held_session: MoonBit.Bool): any;
 
+export function local_cursor_layout_x2(caret_left_x4: MoonBit.Int,
+                                       caret_top_x2: MoonBit.Int,
+                                       caret_height_x2: MoonBit.Int,
+                                       container_width_x2: MoonBit.Int,
+                                       pill_width_x2: MoonBit.Int,
+                                       has_content_after: MoonBit.Bool,
+                                       has_placeholder: MoonBit.Bool,
+                                       available_above_x2: MoonBit.Int,
+                                       has_clip_x: MoonBit.Bool,
+                                       clip_left_x2: MoonBit.Int,
+                                       clip_right_x2: MoonBit.Int): any;
+
+export function local_cursor_use_custom_caret(focused: MoonBit.Bool,
+                                              editable: MoonBit.Bool,
+                                              composing: MoonBit.Bool,
+                                              fine_pointer: MoonBit.Bool): MoonBit.Bool;
+
+export function local_cursor_should_show(focused: MoonBit.Bool,
+                                         editable: MoonBit.Bool): MoonBit.Bool;
+
+export function table_cell_is_short_codes(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                          max_width: MoonBit.Int): MoonBit.Bool;
+
+export function table_cell_char_width(code: MoonBit.Int): MoonBit.Int;
+
+export function table_scroll_wrapper_tabindex(editable: MoonBit.Bool): MoonBit.Int;
+
+export function table_reveal_caret_scroll_x10(scroll_left_x10: MoonBit.Int,
+                                              client_width_x10: MoonBit.Int,
+                                              scroll_width_x10: MoonBit.Int,
+                                              caret_left_x10: MoonBit.Int,
+                                              caret_right_x10: MoonBit.Int,
+                                              margin_x10: MoonBit.Int): MoonBit.Int;
+
+export function table_can_scroll_horizontally_x10(scroll_width_x10: MoonBit.Int,
+                                                  client_width_x10: MoonBit.Int,
+                                                  tolerance_x10: MoonBit.Int): MoonBit.Bool;
+
+export function table_clamp_scroll_left_x10(desired_x10: MoonBit.Int,
+                                            scroll_width_x10: MoonBit.Int,
+                                            client_width_x10: MoonBit.Int): MoonBit.Int;
+
+export function table_max_scroll_left_x10(scroll_width_x10: MoonBit.Int,
+                                          client_width_x10: MoonBit.Int): MoonBit.Int;
+
 export function tail_is_contiguous(live: MoonBit.Bool,
                                    claimed_epoch: MoonBit.Int64,
                                    current_epoch: MoonBit.Int64): MoonBit.Bool;

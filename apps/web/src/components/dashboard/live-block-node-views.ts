@@ -1,4 +1,10 @@
-import { channelEditImageLayoutMode } from "@xmatrix/core-mbt";
+import {
+  channelEditImageLayoutMode,
+  tableCanScrollHorizontally,
+  tableClampScrollLeft,
+  tableRevealCaretScroll,
+  tableScrollWrapperTabIndex,
+} from "@xmatrix/core-mbt";
 import { parseMarkdown } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 import type { Node as DocNode } from "prosemirror-model";
@@ -334,31 +340,39 @@ export function liveBlockPictureRowDecorations(): Plugin {
 }
 
 /**
- * Channel/Page Markdown tables share one horizontal scroller with view-mode
- * `createMessageMarkdownComponents` (`.message-table-scroll`). Putting
- * `overflow-x: auto` on `display:block` `<table>` looked scrollable but lost
- * the scrollport inside contenteditable and under parent `overflow-x: hidden`,
- * so wide paper tables were clipped with no way to reach the right columns.
+ * Channel/Page Markdown tables share one horizontal scrollport contract across
+ * Channel view mode, Channel `LiveBlockEditor`, Page live editor, Page static
+ * render/history/diff, and Public Page. Explicit `table-auto` + `overflow-visible`
+ * + `min-w-max` guarantees natural content-fitted columns and a real horizontal
+ * scrollport in both read and `contenteditable` edit modes (0px layout jump).
  */
 export const MESSAGE_TABLE_SCROLL_CLASS_NAME =
   "message-table-scroll mt-3 max-w-full min-w-0 w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0 [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]";
 
 export const MESSAGE_TABLE_CLASS_NAME =
-  "message-table w-full min-w-max border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0";
+  "message-table table-auto w-full min-w-max overflow-visible border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:relative [&_:is(th,td)]:box-border [&_:is(th,td)]:align-top [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):is(.page-cell-short,[data-short-cell])]:whitespace-nowrap! [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0";
+
+export const TABLE_CARET_REVEAL_MARGIN_PX = 24;
 
 class LiveBlockTableNodeView implements NodeView {
   dom: HTMLDivElement;
+  table: HTMLTableElement;
   contentDOM: HTMLElement;
 
   constructor() {
     this.dom = document.createElement("div");
     this.dom.className = MESSAGE_TABLE_SCROLL_CLASS_NAME;
-    this.dom.tabIndex = 0;
-    const table = document.createElement("table");
-    table.className = MESSAGE_TABLE_CLASS_NAME;
+    // Inside `contenteditable` ProseMirror editors, MoonBit `tableScrollWrapperTabIndex(true)`
+    // omits `tabIndex` so the wrapper never steals focus away from the active caret/cell.
+    const tabIndex = tableScrollWrapperTabIndex(true);
+    if (tabIndex !== undefined) {
+      this.dom.tabIndex = tabIndex;
+    }
+    this.table = document.createElement("table");
+    this.table.className = MESSAGE_TABLE_CLASS_NAME;
     const tbody = document.createElement("tbody");
-    table.append(tbody);
-    this.dom.append(table);
+    this.table.append(tbody);
+    this.dom.append(this.table);
     this.contentDOM = tbody;
   }
 
@@ -367,12 +381,87 @@ class LiveBlockTableNodeView implements NodeView {
   }
 
   ignoreMutation(mutation: MutationRecord | { type: string; target: Node }): boolean {
-    return mutation.type === "attributes" && mutation.target === this.dom;
+    return mutation.type === "attributes" && (mutation.target === this.dom || mutation.target === this.table);
   }
 }
 
 export function liveBlockTableView(): (node: DocNode) => NodeView {
   return () => new LiveBlockTableNodeView();
+}
+
+/** Captures current horizontal `scrollLeft` of every `.message-table-scroll` under `root`. */
+export function captureTableScrollOffsets(root: ParentNode | null | undefined): number[] {
+  if (!root) return [];
+  return Array.from(root.querySelectorAll<HTMLElement>(".message-table-scroll"), (el) => el.scrollLeft);
+}
+
+/** Restores captured horizontal `scrollLeft` offsets using the Z3-proved MoonBit clamp. */
+export function restoreTableScrollOffsets(
+  root: ParentNode | null | undefined,
+  offsets: readonly number[] | null | undefined,
+): void {
+  if (!root || !offsets || offsets.length === 0) return;
+  const scrollers = root.querySelectorAll<HTMLElement>(".message-table-scroll");
+  const count = Math.min(scrollers.length, offsets.length);
+  for (let i = 0; i < count; i += 1) {
+    const scroller = scrollers[i];
+    const desired = offsets[i];
+    if (!scroller || desired === undefined || desired <= 0) continue;
+    scroller.scrollLeft = tableClampScrollLeft(desired, scroller.scrollWidth, scroller.clientWidth);
+  }
+}
+
+/**
+ * Reveals the active ProseMirror caret inside an enclosing `.message-table-scroll`
+ * via MoonBit `tableRevealCaretScroll`. Strictly idempotent when the caret already
+ * sits inside the visible scrollport window, so user trackpad/wheel/touch scrolling
+ * is never fought or snapped back.
+ */
+export function revealCaretInHorizontalTable(view: EditorView): void {
+  if (view.isDestroyed || !view.hasFocus()) return;
+  try {
+    const head = view.state.selection.head;
+    const { node } = view.domAtPos(head);
+    const el = node instanceof HTMLElement ? node : node.parentElement;
+    const scroller = el?.closest<HTMLElement>(".message-table-scroll");
+    if (!scroller || !view.dom.contains(scroller)) return;
+    if (!tableCanScrollHorizontally(scroller.scrollWidth, scroller.clientWidth)) return;
+    const coords = view.coordsAtPos(head);
+    const rect = scroller.getBoundingClientRect();
+    const caretLeftInContent = scroller.scrollLeft + (coords.left - rect.left);
+    const caretRightInContent = scroller.scrollLeft + (coords.right - rect.left);
+    const nextScrollLeft = tableRevealCaretScroll({
+      scrollLeft: scroller.scrollLeft,
+      clientWidth: scroller.clientWidth,
+      scrollWidth: scroller.scrollWidth,
+      caretLeft: caretLeftInContent,
+      caretRight: Math.max(caretLeftInContent, caretRightInContent),
+      marginPx: TABLE_CARET_REVEAL_MARGIN_PX,
+    });
+    if (Math.abs(nextScrollLeft - scroller.scrollLeft) > 0.5) {
+      scroller.scrollLeft = nextScrollLeft;
+    }
+  } catch {
+    // Ignore transient selection positions during document mounts/updates.
+  }
+}
+
+/**
+ * Shared ProseMirror plugin (used by both Channel `LiveBlockEditor` and Page
+ * editor) that keeps the active caret horizontally visible inside wide tables
+ * whenever the user moves selection or edits inside a cell, without ever
+ * interfering with manual horizontal scrolling.
+ */
+export function tableHorizontalScrollPlugin(): Plugin {
+  return new Plugin({
+    view: () => ({
+      update(view, prevState) {
+        if (!view.hasFocus()) return;
+        if (view.state.doc === prevState.doc && view.state.selection.eq(prevState.selection)) return;
+        revealCaretInHorizontalTable(view);
+      },
+    }),
+  });
 }
 
 /**
