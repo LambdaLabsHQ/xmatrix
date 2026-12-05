@@ -1,6 +1,6 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
-import { hasIncompleteAgentDeclaration, shouldBufferCollaborationDeclarationEdit } from "@xmatrix/protocol";
+import { hasIncompleteAgentDeclaration, landedCommandProjection } from "@xmatrix/protocol";
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { isImeKeyDown } from "../../lib/ime-keydown";
 import type { InlineMentionCandidate } from "./document-block-controls";
@@ -113,39 +113,49 @@ export function isDeferrableImeDecorationTransaction(
 }
 
 /**
- * Returns true when the text ends with a bare unfinished mention/reference/command
- * trigger or contains a half-typed/malformed agent collaboration declaration so
- * pause/keep-up auto-commit waits for the user to finish editing.
+ * What a pause may land of the block, or `null` when it must wait:
+ * - a bare or unfinished trigger (`@`, `#`, `[[`, `/`) waits as a whole;
+ * - otherwise every command that has not landed (a summon, handoff,
+ *   connector command, ` ```norn ` or ` ```collaborators ` block) is held back
+ *   in place while the prose around it lands (`landedCommandProjection`);
+ * - when what would land still holds a half-written command, or a landed
+ *   command was deleted, the block waits for `↵` / `⌘↵` / `blur`.
+ * A fresh `insert` has landed nothing, so its baseline is empty.
  */
-export function isIncompleteLiveTrigger(markdown: string): boolean {
-  if (/(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$/u.test(markdown)) return true;
-  const trimmedEnd = markdown.trimEnd();
-  if (!trimmedEnd) return false;
-  if (/(?:^|\s)[@＠]$/u.test(trimmedEnd)) return true;
-  if (/(?:^|\s)(?:\[\[|【【)$/u.test(trimmedEnd)) return true;
-  if (/(?:^|\n)[ \t]*\/$/u.test(trimmedEnd)) return true;
-  if (hasIncompleteAgentDeclaration(markdown)) return true;
-  return false;
+export function liveBlockPauseLanding(
+  mode: "edit" | "insert",
+  baselineMarkdown: string,
+  currentMarkdown: string,
+): string | null {
+  if (isBareLiveTrigger(currentMarkdown)) return null;
+  const landing = landedCommandProjection(mode === "edit" ? baselineMarkdown : "", currentMarkdown);
+  if (landing === null || hasIncompleteAgentDeclaration(landing)) return null;
+  return landing;
 }
 
 /**
- * Pure auto-commit buffering gate for `LiveBlockEditor`:
- * - Always pauses auto-commit on bare or incomplete triggers (`@`, `#`, `[[`, `/`, `model:`, `m`, unclosed `norn`/`collaborators` fence).
- * - In BOTH `insert` and `edit` modes, buffers any creation or in-place
- *   modification of an agent summon, ` ```collaborators ` block, or ` ```norn `
- *   block until explicit commit (`blur` / `⌘↵` / `Apply`), while keeping
- *   ordinary prose live.
+ * Pure auto-commit gate for `LiveBlockEditor`: true when a pause has nothing
+ * to land, because the block waits (`liveBlockPauseLanding` is `null`) or
+ * because only commands changed and they are held in place. Prose edits,
+ * including the words after a command being edited, keep landing live.
  */
 export function shouldBufferLiveBlockAutoCommit(
   mode: "edit" | "insert",
   baselineMarkdown: string,
   currentMarkdown: string,
 ): boolean {
-  if (isIncompleteLiveTrigger(currentMarkdown)) return true;
-  return shouldBufferCollaborationDeclarationEdit(
-    mode === "edit" ? baselineMarkdown : "",
-    currentMarkdown,
-  );
+  const landing = liveBlockPauseLanding(mode, baselineMarkdown, currentMarkdown);
+  if (landing === null) return true;
+  return landing.trim() === (mode === "edit" ? baselineMarkdown : "").trim();
+}
+
+function isBareLiveTrigger(markdown: string): boolean {
+  if (/(?:^|[^A-Za-z0-9_&/#＃:])[#＃]$/u.test(markdown)) return true;
+  const trimmedEnd = markdown.trimEnd();
+  if (!trimmedEnd) return false;
+  if (/(?:^|\s)[@＠]$/u.test(trimmedEnd)) return true;
+  if (/(?:^|\s)(?:\[\[|【【)$/u.test(trimmedEnd)) return true;
+  return /(?:^|\n)[ \t]*\/$/u.test(trimmedEnd);
 }
 
 /**

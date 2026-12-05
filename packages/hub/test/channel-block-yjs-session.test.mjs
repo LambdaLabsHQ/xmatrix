@@ -724,7 +724,9 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
     await h2.session.receive(daniel2.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
     assert.equal(h2.commits.length, 1);
     assert.equal(h2.commits[0].baseBody, "当前 web/hub");
-    assert.equal(h2.commits[0].body, full);
+    // A pause lands the prose; the new summon stays held in place in the live document until it lands.
+    assert.equal(h2.commits[0].body, "当前 web/hub 加载异常慢");
+    assert.equal(h2.session.currentMarkdown(), full);
 
     // 3) Same sole editor correcting words locally while an earlier HTTP PATCH with different wording syncs
     //    keeps the live editor's text cleanly with zero `[Concurrent edit by Daniel]` injection.
@@ -986,6 +988,40 @@ test("ChannelBlockSession preserves diffPreviousBody across silent-then-notify f
   }
 });
 
+test("ChannelBlockSession pause flush lands prose live and holds the summon being edited in place", async () => {
+  const h = createHarness({ initialBody: "@antigravity machine:srv-demo model:opus fix", initialVersion: 2 });
+  const editor = makeYjsPeer("c-editor", { id: "u-editor", label: "Editor" });
+  await h.join(editor);
+  const daniel = editor;
+  try {
+    const frame = daniel.mutate((_doc, frag) => {
+      const text = frag.get(0).get(0);
+      const at = text.toString().indexOf("opus");
+      text.delete(at, "opus".length);
+      text.insert(at, "sonnet");
+      text.insert(text.length, " the login bug");
+    });
+    await h.session.receive(daniel.id, frame);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv-demo model:sonnet fix the login bug");
+    // The prose changed, so an idle flush has something to land.
+    assert.equal(h.session.shouldDeferIdleFlush(), false);
+
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+    assert.equal(h.commits.at(-1).body, "@antigravity machine:srv-demo model:opus fix the login bug");
+    // The edited summon is still held in the live document, waiting to land.
+    assert.equal(h.session.hasPendingEdits, true);
+    assert.equal(h.session.currentMarkdown(), "@antigravity machine:srv-demo model:sonnet fix the login bug");
+    assert.equal(h.session.shouldDeferIdleFlush(), true);
+
+    await h.session.receive(daniel.id, encodeFlushFrame({ notifyAgents: true, reason: "shortcut" }));
+    assert.equal(h.commits.at(-1).body, "@antigravity machine:srv-demo model:sonnet fix the login bug");
+    assert.equal(h.session.hasPendingEdits, false);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    daniel.destroy();
+  }
+});
+
 test("ChannelBlockSession defers idle auto-flush while editing an agent collaboration declaration and suppresses notify on incomplete disconnect", async () => {
   const h = createHarness({
     initialBody: "@antigravity machine:srv-demo model:claude-opus-5-5",
@@ -1005,7 +1041,7 @@ test("ChannelBlockSession defers idle auto-flush while editing an agent collabor
     assert.equal(h.session.shouldDeferIdleFlush(), true);
     assert.equal(h.session.hasIncompleteDeclaration(), true);
 
-    // User finishes typing complete new model -> still buffered for idle alarm until explicit blur/apply
+    // User finishes typing complete new model -> the summon is still held in place for the idle alarm until it lands
     const completeFrame = daniel.mutate((_doc, frag) => {
       const text = frag.get(0).get(0);
       text.insert(text.length, "gemini-4-neon");
