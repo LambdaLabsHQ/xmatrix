@@ -121,7 +121,9 @@ test.describe("mock-auth app fixture", () => {
       mimeType: "video/mp4",
       buffer: Buffer.from("mobile video fixture"),
     });
-    await expect(page.getByTestId("live-block-attachments")).toContainText("mobile-bug.mp4");
+    await expect(editor.getByTestId("live-block-inline-video")).toBeVisible();
+    await expect(editor.locator("video")).toHaveAttribute("src", /^blob:/u);
+    await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
     await editor.press("ControlOrMeta+Enter");
 
     await expect
@@ -136,7 +138,7 @@ test.describe("mock-auth app fixture", () => {
         objectKey?: string;
       }>;
     }>;
-    expect(sentPayload.body).toBe("iOS video bug");
+    expect(sentPayload.body).toMatch(/iOS video bug[\s\S]*!\[mobile-bug\.mp4\]\(attachment:1\)/u);
     expect(sentPayload.attachments).toEqual([
       expect.objectContaining({
         attachmentId: expect.any(String),

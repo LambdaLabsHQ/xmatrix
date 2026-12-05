@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "./fixtures";
+import { expect, test, type Locator, type Page } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
@@ -8,6 +8,22 @@ test.use(E2E_DESKTOP_CONTEXT);
 const RED = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
 const BLUE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==";
 const png = (name: string, data: string) => ({ name, mimeType: "image/png", buffer: Buffer.from(data, "base64") });
+
+/** Paste one PNG via DataTransfer.items (empty `files`, as some browsers do for screenshots). */
+async function pasteClipboardPng(composer: Locator, data: string, name: string) {
+  await composer.evaluate((el, payload) => {
+    const bytes = Uint8Array.from(atob(payload.b64), (ch) => ch.charCodeAt(0));
+    const file = new File([bytes], payload.name, { type: "image/png" });
+    const clipboardData = {
+      files: [],
+      items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+      getData: () => "",
+    };
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: clipboardData });
+    el.dispatchEvent(event);
+  }, { b64: data, name });
+}
 
 async function openComposer(
   page: Page,
@@ -130,18 +146,7 @@ test("attachment examples in literal Markdown remain text through editing and se
 test("pasting a clipboard image via DataTransfer.items (with empty files) uploads, previews, and sends in LiveBlockEditor", async ({ page }) => {
   const composer = await openComposer(page);
   await composer.click();
-  await composer.evaluate((el, b64) => {
-    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-    const file = new File([bytes], "clipboard-shot.png", { type: "image/png" });
-    const clipboardData = {
-      files: [],
-      items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
-      getData: () => "",
-    };
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: clipboardData });
-    el.dispatchEvent(event);
-  }, RED);
+  await pasteClipboardPng(composer, RED, "clipboard-shot.png");
   await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(1);
   await expect(composer.locator('img[alt="clipboard-shot.png"]')).toHaveAttribute("src", /^blob:/u);
   await expect(composer).not.toContainText("attachment:");
@@ -153,41 +158,54 @@ test("pasting a clipboard image via DataTransfer.items (with empty files) upload
   })]);
 });
 
-test("attaching a video in LiveBlockEditor renders an inline WYSIWYG video player preview and sends it", async ({ page }) => {
+test("attaching a video in LiveBlockEditor renders an inline document video node and sends it", async ({ page }) => {
   const composer = await openComposer(page);
   await composer.click();
   await page.keyboard.type("Demo clip");
   const input = page.locator('input[type="file"]').first();
   await input.setInputFiles({ name: "demo.mp4", mimeType: "video/mp4", buffer: Buffer.from("00000018667479706d703432", "hex") });
-  const preview = page.getByTestId("live-block-video-preview");
+  const preview = composer.getByTestId("live-block-inline-video");
   await expect(preview).toBeVisible();
   await expect(preview.locator("video")).toHaveAttribute("src", /^blob:/u);
-  await expect(preview).toContainText("demo.mp4");
+  await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await expect(page.getByTestId("live-block-send-button")).toHaveCount(0);
   await expect.poll(() => fixtureRequestBodies(page, "picture-send"), { timeout: 6_000 }).toEqual([expect.objectContaining({
-    body: "Demo clip",
+    body: expect.stringMatching(/Demo clip[\s\S]*!\[demo\.mp4\]\(attachment:1\)/u),
     attachments: [expect.objectContaining({ name: "demo.mp4", mimeType: "video/mp4" })],
   })]);
 });
 
-test("video upload shows an inline placeholder with live progress immediately and survives blur while uploading", async ({ page }) => {
+test("video upload shows an inline placeholder with live progress immediately and keeps typing below", async ({ page }) => {
   const composer = await openComposer(page, [], { holdUploadIntent: true });
   const input = page.locator('input[type="file"]').first();
   await input.setInputFiles({ name: "in-flight.mp4", mimeType: "video/mp4", buffer: Buffer.from("00000018667479706d703432", "hex") });
 
-  const placeholder = page.getByTestId("live-block-upload-placeholder");
+  const placeholder = composer.getByTestId("live-block-upload-placeholder");
   await expect(placeholder).toBeVisible();
   await expect(placeholder.locator("video")).toHaveAttribute("src", /^blob:/u);
   await expect(placeholder.getByRole("progressbar")).toBeVisible();
-  await expect(placeholder).toContainText("in-flight.mp4");
-  await expect(placeholder).toContainText(/Uploading \d+%/u);
+  await expect(placeholder.getByRole("progressbar")).toHaveAttribute("aria-label", /in-flight\.mp4/u);
+
+  // Caret is below the placeholder: typing must work while upload is in flight.
+  await page.keyboard.type("while uploading");
+  await expect(composer).toContainText("while uploading");
 
   // Blurring the editor while a video is uploading must not cancel or hide the placeholder.
   await composer.evaluate((el) => (el as HTMLElement).blur());
   await expect(placeholder).toBeVisible();
 
   await releaseFixture(page, "picture-intent");
-  const preview = page.getByTestId("live-block-video-preview");
-  await expect(preview).toBeVisible();
-  await expect(placeholder).toHaveCount(0);
+  await expect(composer.getByTestId("live-block-inline-video")).toBeVisible();
+  await expect(composer.getByTestId("live-block-upload-placeholder")).toHaveCount(0);
+});
+
+test("pasting an image into a new channel leaves a typing line below the placeholder", async ({ page }) => {
+  const composer = await openComposer(page, [], { holdUploadIntent: true });
+  await composer.click();
+  await pasteClipboardPng(composer, RED, "shot.png");
+  await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(1);
+  await expect(composer.getByTestId("live-block-uploading")).toBeVisible();
+  await page.keyboard.type("caption under image");
+  await expect(composer).toContainText("caption under image");
+  await releaseFixture(page, "picture-intent");
 });

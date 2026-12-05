@@ -11,6 +11,11 @@ import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { codeLanguageLabel } from "./code-highlight";
+import {
+  MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS,
+  MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS,
+  messageVideoAspectStyle,
+} from "./message-media-frame";
 
 export interface LiveBlockImageProgress {
   readonly label: string;
@@ -21,6 +26,10 @@ export interface LiveBlockImageProgress {
 export interface LiveBlockResolvedImage {
   readonly url?: string;
   readonly name?: string;
+  /** Same document frame for image tiles and video players. */
+  readonly kind?: "image" | "video";
+  readonly width?: number;
+  readonly height?: number;
   readonly removable?: boolean;
   readonly progress?: LiveBlockImageProgress;
 }
@@ -37,6 +46,8 @@ export interface LiveBlockImageViewHandle {
 const ATTACHMENT_SRC_PATTERN = /^attachment:([^\s()]+)$/u;
 const IMAGE_RING_RADIUS = 15;
 const IMAGE_RING_CIRCUMFERENCE = 2 * Math.PI * IMAGE_RING_RADIUS;
+const NATURAL_IMAGE_CLASS =
+  "group/img message-markdown-image relative mt-2 inline-block max-w-full align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
 
 export function attachmentIdFromImageSrc(src: string): string | null {
   const match = ATTACHMENT_SRC_PATTERN.exec(src);
@@ -45,7 +56,7 @@ export function attachmentIdFromImageSrc(src: string): string | null {
 
 /**
  * Collects all `attachment:<id>` references currently present as ProseMirror
- * `image` nodes inside `doc`.
+ * `image` nodes inside `doc` (images and inlined videos share this path).
  */
 export function inlineImageAttachmentIdsOfDoc(doc: DocNode): Set<string> {
   const ids = new Set<string>();
@@ -65,14 +76,13 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   private getPos: () => number | undefined;
   private getResolver: () => LiveBlockImageResolver;
   private registry?: Set<LiveBlockImageViewHandle>;
-  private imgEl: HTMLImageElement | null = null;
+  private mediaEl: HTMLImageElement | HTMLVideoElement | null = null;
   private lastUrl: string | undefined = undefined;
   private lastFallbackText: string | undefined = undefined;
   private overlayEl: HTMLDivElement | null = null;
   private removeBtn: HTMLButtonElement | null = null;
   private lastRemovable = false;
-
-  private lastLayoutMode: "natural" | "attachment_tile" | null = null;
+  private lastFrame: "natural" | "image_tile" | "video" | null = null;
 
   constructor(
     node: DocNode,
@@ -101,59 +111,94 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
     const rawSrc = String(this.node.attrs.src ?? "");
     const rawAlt = String(this.node.attrs.alt ?? "");
     const isAttachment = ATTACHMENT_SRC_PATTERN.test(rawSrc);
-    const layoutMode = channelEditImageLayoutMode(isAttachment);
-    const isNatural = layoutMode === "natural";
     const resolver = this.getResolver();
     const resolved = isAttachment ? resolver.resolve(rawSrc) : null;
+    const isVideo = isAttachment && resolved?.kind === "video";
+    const layoutMode = isVideo ? "video" : channelEditImageLayoutMode(isAttachment) === "natural" ? "natural" : "image_tile";
     const effectiveUrl = isAttachment ? resolved?.url : rawSrc;
-    const label = resolved?.name || rawAlt || "image";
+    const label = resolved?.name || rawAlt || (isVideo ? "video" : "image");
     const progress = resolved?.progress;
     const removable = Boolean(resolved?.removable);
     this.dom.dataset.attachmentSrc = rawSrc;
-    if (this.lastLayoutMode !== layoutMode) {
-      // Match read-mode `MessageMarkdownImage` (natural sizing) for external images
-      // and `MessagePicture` + `message-image-attachment` (12rem square) for `attachment:<n>` tiles.
-      this.dom.className = isNatural
-        ? "group/img message-markdown-image relative mt-2 inline-block max-w-full align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary"
-        : "group/img message-image-attachment relative block w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem] border border-border bg-muted/40 [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
-      this.lastLayoutMode = layoutMode;
+    this.dom.dataset.testid = isVideo ? "live-block-inline-video" : "live-block-inline-image";
+    if (isVideo && progress) this.dom.dataset.testid = "live-block-upload-placeholder";
+
+    if (this.lastFrame !== layoutMode) {
+      // Read/edit/paste share one frame: natural markdown images, 12rem tiles, or MessageVideoAttachment.
+      this.dom.className = layoutMode === "natural"
+        ? NATURAL_IMAGE_CLASS
+        : layoutMode === "video"
+          ? `group/img ${MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS}`
+          : MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS;
+      this.lastFrame = layoutMode;
       this.lastUrl = undefined;
+      this.mediaEl = null;
     }
 
-    // Preserve the live <img> element when the URL stays identical (e.g. during
-    // upload progress ticks or pendingId -> uploaded.id handoff) so the browser
-    // never flashes or re-decodes the image.
+    if (layoutMode === "video") {
+      const aspect = messageVideoAspectStyle(resolved?.width, resolved?.height);
+      if (aspect) Object.assign(this.dom.style, aspect);
+      else this.dom.style.removeProperty("--message-video-aspect");
+    } else {
+      this.dom.style.removeProperty("--message-video-aspect");
+    }
+
+    // Keep the same <img>/<video> mounted across progress ticks and pending→uploaded
+    // id handoff so the browser never flashes or re-decodes.
     if (effectiveUrl) {
-      if (!this.imgEl || this.lastUrl !== effectiveUrl) {
+      const needsMedia = !this.mediaEl
+        || this.lastUrl !== effectiveUrl
+        || (isVideo ? !(this.mediaEl instanceof HTMLVideoElement) : !(this.mediaEl instanceof HTMLImageElement));
+      if (needsMedia) {
         this.dom.replaceChildren();
         this.overlayEl = null;
         this.removeBtn = null;
         this.lastRemovable = false;
         this.lastFallbackText = undefined;
-        const img = document.createElement("img");
-        img.src = effectiveUrl;
-        img.alt = label;
-        img.draggable = false;
-        img.className = isNatural
-          ? "block max-h-[28rem] max-w-full object-contain"
-          : "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
-        this.dom.append(img);
-        this.imgEl = img;
+        if (isVideo) {
+          const video = document.createElement("video");
+          video.src = effectiveUrl;
+          video.controls = !progress;
+          video.playsInline = true;
+          video.preload = "metadata";
+          video.muted = Boolean(progress);
+          video.draggable = false;
+          video.className = "absolute inset-0 block h-full w-full bg-black object-contain";
+          if (label) video.setAttribute("aria-label", label);
+          this.dom.append(video);
+          this.mediaEl = video;
+        } else {
+          const img = document.createElement("img");
+          img.src = effectiveUrl;
+          img.alt = label;
+          img.draggable = false;
+          img.className = layoutMode === "natural"
+            ? "block max-h-[28rem] max-w-full object-contain"
+            : "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
+          this.dom.append(img);
+          this.mediaEl = img;
+        }
         this.lastUrl = effectiveUrl;
-      } else if (this.imgEl.alt !== label) {
-        this.imgEl.alt = label;
+      } else if (this.mediaEl instanceof HTMLImageElement && this.mediaEl.alt !== label) {
+        this.mediaEl.alt = label;
+      } else if (this.mediaEl instanceof HTMLVideoElement) {
+        this.mediaEl.controls = !progress;
+        this.mediaEl.muted = Boolean(progress);
       }
-      this.imgEl.style.opacity = progress ? "0.8" : "";
-    } else if (this.imgEl || this.lastFallbackText !== label) {
+      if (this.mediaEl) this.mediaEl.style.opacity = progress ? "0.85" : "";
+    } else if (this.mediaEl || this.lastFallbackText !== label) {
       this.dom.replaceChildren();
-      this.imgEl = null;
+      this.mediaEl = null;
       this.overlayEl = null;
       this.removeBtn = null;
       this.lastRemovable = false;
       this.lastUrl = undefined;
       this.lastFallbackText = label;
       const fallback = document.createElement("span");
-      fallback.className = "inline-flex aspect-square w-full items-center justify-center bg-muted px-2.5 py-1.5 text-center text-xs text-muted-foreground";
+      fallback.dataset.testid = "live-block-media-placeholder";
+      fallback.className = isVideo
+        ? "absolute inset-0 flex items-center justify-center bg-black/80 px-2.5 text-center text-xs text-white/70"
+        : "inline-flex aspect-square w-full items-center justify-center bg-muted px-2.5 py-1.5 text-center text-xs text-muted-foreground";
       fallback.textContent = label;
       this.dom.append(fallback);
     }
@@ -218,6 +263,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.removeBtn.remove();
       this.removeBtn = null;
       this.lastRemovable = false;
+    } else if (this.removeBtn) {
+      this.removeBtn.setAttribute("aria-label", `Remove ${label}`);
     }
   }
 
@@ -233,6 +280,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
   }
 
   stopEvent(event: Event): boolean {
+    if (event.target instanceof HTMLVideoElement) return true;
     return event.target instanceof Element && Boolean(event.target.closest("button"));
   }
 
