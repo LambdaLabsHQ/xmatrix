@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: norn-end wakes the author without registration launch (HUB-FJ)
+
+Agent-authored `norn-end:` reports used to append with `launch: true`. An Answered payload that embeds a harness launcher token (for example `@agent`, which is cursor's launcher name) then triggered registration dispatch; the end message is not a Norn delivery source, so `readMessageInvocationSelections` threw `invocation_source_unavailable` into Sentry. End reports now wake the author Instance via `onlyInstanceId` (or stay quiet for Human/page ends) and never registration-launch. Hub only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: single viewing-state `@mention` highlight across read, edit, insert, and Pages
 
 Removes the duplicate editor/composer `@mention` highlight implementation so selecting or editing a document block reuses the exact viewing-state highlight (`MENTION_CHIP_CLASS`) everywhere:
