@@ -381,7 +381,7 @@
       "timeouts": 0
     },
     "test/agent-start-failure-notice.e2e.mjs": {
-      "durationMs": 16500,
+      "durationMs": 8000,
       "peakRssBytes": 446895040,
       "peakFdCount": 38,
       "samples": 5,
@@ -2821,7 +2821,7 @@
       "timeouts": 0
     },
     "test/norn-page-programs-v1.e2e.mjs": {
-      "durationMs": 14600,
+      "durationMs": 12000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2829,7 +2829,7 @@
       "timeouts": 0
     },
     "test/norn-page-programs.e2e.mjs": {
-      "durationMs": 15400,
+      "durationMs": 10000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
@@ -2845,12 +2845,20 @@
       "timeouts": 0
     },
     "test/norn-programs.e2e.mjs": {
-      "durationMs": 16000,
+      "durationMs": 8500,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
       "failures": 0,
       "timeouts": 0
+    },
+    "test/norn-request-formal-contract.test.mjs": {
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0,
+      "durationMs": 300
     },
     "test/norn-review-fixes.test.mjs": {
       "durationMs": 150,
@@ -3396,6 +3404,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/quota-retry-formal-contract.test.mjs": {
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0,
+      "durationMs": 200
+    },
     "test/quota-waits.test.mjs": {
       "durationMs": 150,
       "peakRssBytes": null,
@@ -3852,6 +3868,14 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/startup-failure-formal-contract.test.mjs": {
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0,
+      "durationMs": 300
+    },
     "test/summon-decision-cleanup.test.mjs": {
       "durationMs": 150,
       "peakRssBytes": null,
@@ -3941,7 +3965,7 @@
       "timeouts": 0
     },
     "test/usage-limit-cross-machine-handoff.e2e.mjs": {
-      "durationMs": 26000,
+      "durationMs": 10000,
       "peakRssBytes": null,
       "peakFdCount": null,
       "samples": 5,
