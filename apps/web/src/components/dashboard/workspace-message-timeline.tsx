@@ -3975,7 +3975,7 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <button type="button" aria-label={`Open ${display.name}`}
             onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
-            className={cn(MESSAGE_IMAGE_ATTACHMENT_CLASS, "shadow-none!")}>
+            className={MESSAGE_IMAGE_ATTACHMENT_CLASS}>
             {upload && <SentUploadProgress upload={upload} media />}
             {source ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
