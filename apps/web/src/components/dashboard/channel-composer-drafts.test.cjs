@@ -3,10 +3,12 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { selectComposerInvocation, updateComposerInvocationDraft, composerSendDraft, selectComposerReference } =
-  require("./composer-invocation-bindings.ts");
+const { selectComposerInvocation, updateComposerInvocationDraft, composerSendDraft, selectComposerReference,
+  invocationSelectionsEnvelope } = require("./composer-invocation-bindings.ts");
 const { registrationMentionCandidates } = require("./registration-mention-candidates.ts");
 const { parseAgentInvocationSelections, staticFace } = require("@xmatrix/protocol");
+const { UserFacingProblem, describeError } = require("../../lib/user-facing-error.ts");
+const { capturedDiagnosticPosts } = require("../../lib/diagnostic-posts-test-capture.cjs");
 
 const {
   accountId,
@@ -304,4 +306,31 @@ test("session persistence bounds stored channels and survives corrupted storage"
   storage.setItem("xmatrix:composer-drafts:v1:user-a", "{corrupt");
   const fromCorrupt = createDraftBook(accountId("user-a"), storage);
   assert.equal(fromCorrupt.drafts.size, 0);
+});
+
+test("WEB-16: a stale @ pick on update is a user-facing refusal, not a browser defect", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const sent = capturedDiagnosticPosts(t);
+  const body = "@codex task";
+  await assert.rejects(
+    () => invocationSelectionsEnvelope(body, [{ ...selection, start: 1, end: 7 }], "space"),
+    (error) => error instanceof UserFacingProblem && /no longer valid/u.test(error.message),
+  );
+  const shown = describeError(
+    new UserFacingProblem("That @ mention pick is no longer valid. Clear it or pick the Agent again before sending.", true),
+    "Couldn't update the message",
+  );
+  assert.match(shown.message, /no longer valid/);
+  assert.equal(shown.retryable, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 0);
+});
+
+test("WEB-16: draft labels are stripped so the envelope only carries wire fields", async () => {
+  const body = "@codex task";
+  const withLabel = { ...selection, label: "Codex on Workstation" };
+  const envelope = await invocationSelectionsEnvelope(body, [withLabel], "space");
+  assert.equal(envelope.selections.length, 1);
+  assert.equal("label" in envelope.selections[0], false);
+  assert.deepEqual(envelope.selections[0].target, selection.target);
 });
