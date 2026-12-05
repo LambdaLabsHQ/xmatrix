@@ -659,6 +659,7 @@ impl AcpSession {
         if let Some(config_id) = model_config_id {
             return self.set_parameter(&config_id, model_id).await;
         }
+        self.presentation.lock_starting_models();
         let result = self
             .request(
                 "session/set_model",
@@ -698,6 +699,7 @@ impl AcpSession {
             .session_id
             .clone()
             .ok_or_else(|| CliError::Launch("ACP session not initialized".into()))?;
+        self.presentation.lock_starting_models();
         let result = self
             .request(
                 "session/set_config_option",
