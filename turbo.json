@@ -50,6 +50,11 @@
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
       "outputs": []
     },
+    "@xmatrix/web#check:ci": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docs/guide/**"],
+      "outputs": []
+    },
     "test": {
       "dependsOn": ["^build"],
       "outputs": []
