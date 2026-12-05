@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Wave B — eliminate settled system transition logs, recovered failure tombstones, and chat-bubble grouping
+
+Folds settled system lifecycle transition logs (`norn-end:` answered receipts, `settings-ready:` wakes, `xmatrix.questionnaire.withdrawn`, standalone `xmatrixSwitchContinuation`, and `xmatrixTurnRetry` notices) out of the live document (`command-notices.ts`) while preserving Hub wake delivery; filters recovered transient turn-failure tombstones (`continuedTurnFailures`) and collapses standalone `RoutingDecisionBoard` diagnostics into an expandable proof disclosure (`workspace-message-timeline.tsx`); removes legacy chat-room `CONTINUATION_WINDOW_MS`, `retaggedFrom` / `RetaggedHeaderTags`, and dead `message.isEvent` gray event banners (`conversation-activity-rows.ts`, `message-row-chrome.tsx`, `workspace-message-timeline.tsx`). Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Wave A — execution traces as block-level proof terms and declarative GitHub fact stratification
 
 Moves execution traces (`kind: "work"`) and recorded read-only connector calls (`xmatrixConnectorResultVisibility`) out of the main document prose stream onto their causal host block's expandable `BlockProofTermBar` via the Z3-verified `work_trace_attachment_slot` algebra (`packages/core-mbt/mbt/pr_lifecycle.mbt`). Interleaved traces no longer split adjacent GitHub PR/workflow slips (`conversation-activity-rows.ts`), and `PullRequestSlip` now stratifies entries declaratively via `pr_slip_should_collapse_settled` / `pr_slip_visible_row_count` so live Redexes stay prominent while settled terminal PRs collapse into a single expandable summary line; chat-room `arrivalFoldReadSequence` watermark folding is removed from `workspace-message-timeline.tsx`. Core-MBT and Web. Recovery is a CI-validated beta reverting this change.

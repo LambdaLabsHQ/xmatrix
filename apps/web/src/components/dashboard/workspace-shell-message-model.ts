@@ -331,11 +331,6 @@ export type TimelineItem = {
   /** Write-time anchor block id when positioned `after:<messageId>`. */
   afterMessageId?: string;
   /**
-   * Same sender moments later, but these header tags changed since `previous`:
-   * the header shows only those, old → new (conversation-activity-rows.ts).
-   */
-  retagged?: { keys: string[]; previous: TimelineItem };
-  /**
    * A reply its Agent is still writing (instance-live-state.ts). The row is
    * the coming message's own row, by its id; its words are read live and it
    * cannot be answered, reacted to or copied until the message stands there.

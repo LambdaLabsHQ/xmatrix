@@ -108,71 +108,20 @@ test("a pull request is named by the latest title GitHub said, in later stretche
   assert.equal("title" in untitled[0].githubSlip[0], false, "a pull request GitHub has not named is its number");
 });
 
-test("a message right after its sender's own drops the header, until tags or time change", () => {
+test("contiguous blocks by the same author drop repeated chrome without chat-room 10-minute windows or retagged headers", () => {
   const first = said(yiming, "one", 0);
   const second = said(yiming, "two", 5);
   const late = said(yiming, "three", 20);
   const [a, b, c] = buildConversationRows([first, second, late]);
   assert.equal(a.continuation, undefined);
   assert.equal(b.continuation, true);
-  assert.equal(c.continuation, undefined, "more than ten minutes later");
+  assert.equal(c.continuation, true, "no 10-minute chat-bubble timeout splits same-author document blocks");
   const branch = (branchName, minute) => said(claude1, "x", minute, { senderGitBranch: branchName });
   const [, changed] = buildConversationRows([branch("main", 0), branch("feat/x", 1)]);
-  assert.equal(changed.continuation, undefined, "changed tags reappear");
-  assert.deepEqual(changed.retagged.keys, ["branch"], "the header names the tag that changed");
+  assert.equal(changed.continuation, true, "branch/model changes live in Collaborators, not retagged chat headers");
+  assert.equal(changed.retagged, undefined);
   const [, other] = buildConversationRows([said(claude1, "x", 0), said(claude2, "y", 1)]);
-  assert.equal(other.continuation, undefined, "another Instance of the same Agent");
-  const beforeMidnight = { ...said(yiming, "late", 0), sentAt: new Date(2026, 8, 27, 23, 59).toISOString() };
-  const afterMidnight = { ...said(yiming, "early", 0), sentAt: new Date(2026, 8, 28, 0, 1).toISOString() };
-  const [, nextDay] = buildConversationRows([beforeMidnight, afterMidnight]);
-  assert.equal(nextDay.continuation, undefined, "a new local day shows its dated header; there is no day divider");
-});
-
-test("a header back within a turn names the changed tags, across the sender's own fold", () => {
-  const chips = (effort) => [{ id: "Model", value: "opus" }, { id: "effort", value: effort }];
-  const rows = buildConversationRows([
-    said(claude1, "merging was my call", 30, { senderGitBranch: "paper-label-tags", senderStatusChips: chips("med") }),
-    pullRequest(claude1, 245, 30),
-    said(claude1, "effort is its own tag again", 31, { senderGitBranch: "split-effort-tag", senderStatusChips: chips("high") }),
-  ]);
-  assert.equal(rows.length, 3);
-  assert.equal(rows[2].continuation, undefined);
-  assert.equal(rows[2].retagged.previous, rows[0], "compared with the message above the fold");
-  assert.deepEqual(rows[2].retagged.keys, ["branch", "effort"]);
-  const [, sameTags] = buildConversationRows([said(claude1, "a", 0), pullRequest(claude1, 1, 1), said(claude1, "b", 2)]);
-  assert.equal(sameTags.retagged, undefined);
-  const [, , afterOther] = buildConversationRows([
-    said(claude1, "a", 0, { senderGitBranch: "x" }), said(yiming, "ok", 1), said(claude1, "b", 2, { senderGitBranch: "y" }),
-  ]);
-  assert.equal(afterOther.retagged, undefined, "someone else in between starts a fresh header");
-});
-
-test("resolving the same model from its raw id to its display name does not retag the header", () => {
-  const [, resolved] = buildConversationRows([
-    said(claude1, "first", 0, {
-      senderModelId: "claude-fable-5-2",
-      senderStatusChips: [{ id: "model", value: "claude-fable-5-2" }],
-    }),
-    said(claude1, "second", 1, {
-      senderModelId: "claude-fable-5-2",
-      senderStatusChips: [{ id: "model", value: "Fable 5.2" }],
-    }),
-  ]);
-  assert.equal(resolved.continuation, true);
-  assert.equal(resolved.retagged, undefined);
-
-  const [, switched] = buildConversationRows([
-    said(claude1, "first", 0, {
-      senderModelId: "claude-fable-5-2",
-      senderStatusChips: [{ id: "model", value: "Fable 5.2" }],
-    }),
-    said(claude1, "second", 1, {
-      senderModelId: "claude-sonnet-5-5",
-      senderStatusChips: [{ id: "model", value: "Sonnet 5.5" }],
-    }),
-  ]);
-  assert.equal(switched.continuation, undefined);
-  assert.deepEqual(switched.retagged.keys, ["model"]);
+  assert.equal(other.continuation, undefined, "another Instance of the same Agent starts a new author header");
 });
 
 test("a message on its way is grouped the way it will be once the server confirms it", () => {

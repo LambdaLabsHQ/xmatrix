@@ -72,7 +72,6 @@ import {
   Download,
   FileText,
   Globe,
-  Hash,
   ImagePlus,
   Loader2,
   Maximize2,
@@ -187,7 +186,6 @@ import {
   MessageTimestamp,
   NamedAgentIdentityLabels,
   NamedMachineRunFailureNotice,
-  RetaggedHeaderTags,
   TimelineHeightProbe,
 } from "./message-row-chrome";
 import { normalizeMessageBodyForDisplay } from "./message-text";
@@ -320,7 +318,6 @@ import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
 import {
   COUNT_CHIP_MATERIAL_CLASS,
-  EVENT_ICONS,
   TIMELINE_OPENING_ROW_MIN_PX,
   TIMELINE_OPENING_TAIL_ROWS,
   TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS,
@@ -1026,6 +1023,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     [channel?.id, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
+  const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
     rows,
@@ -1037,9 +1035,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   } = useMemo(() => {
     const baseRows = buildConversationRows(
       timeline.filter((m) => {
-        // A recalled message leaves no trace: a "This message was recalled."
-        // stub only adds noise to the live document.
+        // A recalled message or an already-recovered transient turn failure leaves
+        // no permanent tombstone in the live document.
         if (m.recalledAt) return false;
+        if (continuedTurnFailures.has(m.id)) return false;
         if (isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)) {
           return false;
         }
@@ -1079,6 +1078,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     };
   }, [
     timeline,
+    continuedTurnFailures,
     suppressedClientMessageIds,
     inlineInsertOwner.suppressedIds,
     inPageMargin,
@@ -1106,7 +1106,6 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined),
     [activeLiveInsert, rows],
   );
-  const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
@@ -3939,7 +3938,17 @@ const MessageRow = memo(function MessageRow({
   } else if (questionnaire) {
     baseCardBody = <QuestionnaireMessage questionnaire={questionnaire} message={message} onAnswer={onQuestionnaireAnswer} onHandleInSidePanel={handleThisCardInSidePanel} />;
   } else if (routingDecision) {
-    baseCardBody = <RoutingDecisionBoard decision={routingDecision} />;
+    baseCardBody = (
+      <details className="group/routing text-xs text-muted-foreground" data-testid="routing-decision-proof">
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 py-0.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronDown aria-hidden="true" className="size-3 shrink-0 -rotate-90 transition-transform group-open/routing:rotate-0" />
+          <span>Routing decision</span>
+        </summary>
+        <div className="mt-1.5">
+          <RoutingDecisionBoard decision={routingDecision} />
+        </div>
+      </details>
+    );
   } else if (quotaRetryId && channel) {
     supportOfferInCard = true;
     baseCardBody = <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={subtleSupportOffer} />;
@@ -4440,26 +4449,6 @@ const MessageRow = memo(function MessageRow({
     [message.editedAt],
   );
 
-  if (message.isEvent) {
-    const Icon = message.eventType ? EVENT_ICONS[message.eventType] || Hash : Hash;
-    return (
-      <div className={cn("app-message-row group py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}>
-        <div className="flex items-center gap-2">
-          <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
-          <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
-          <MessageTimestamp value={message.sentAt} />
-        </div>
-        {attachedCursors.length > 0 && (
-          <BlockAttachedCursors
-            blockId={cursorBlockId}
-            cursors={attachedCursors}
-            onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
-          />
-        )}
-      </div>
-    );
-  }
-
   const onAuthorClick = writing
     ? () => setLiveIdentityOpen((open) => !open)
     : message.senderKind === "agent" && !message.reservedSystemAgent
@@ -4540,8 +4529,7 @@ const MessageRow = memo(function MessageRow({
           <BlockEditedTimestamp value={message.editedAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
         )}
         <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
-          {message.senderKind === "agent" && !message.reservedSystemAgent
-            && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
+          {message.senderKind === "agent" && !message.reservedSystemAgent && (
             <NamedAgentIdentityLabels message={message} spaceId={channel?.spaceId} token={token} />
           )}
           {message.linkOrigin && <LinkOriginTag origin={message.linkOrigin} onOpenInternalAppLink={onOpenInternalAppLink} />}
@@ -4556,15 +4544,9 @@ const MessageRow = memo(function MessageRow({
               instance offline
             </span>
           )}
-          {message.retagged ? (
-            <RetaggedHeaderTags message={message} previous={message.retagged.previous} keys={message.retagged.keys} />
-          ) : (
-            <>
-              {message.senderKind === "agent" && <GoalStatusBadge goal={message.senderGoal} />}
-              {message.senderKind === "agent" && message.senderGitBranch && <BranchBadge branch={message.senderGitBranch} />}
-              {message.senderKind === "agent" && message.senderStatusChips?.map((c) => <StatusChipBadge key={c.id} chip={c} />)}
-            </>
-          )}
+          {message.senderKind === "agent" && <GoalStatusBadge goal={message.senderGoal} />}
+          {message.senderKind === "agent" && message.senderGitBranch && <BranchBadge branch={message.senderGitBranch} />}
+          {message.senderKind === "agent" && message.senderStatusChips?.map((c) => <StatusChipBadge key={c.id} chip={c} />)}
         </span>
       </div>
   );
