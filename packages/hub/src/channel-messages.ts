@@ -1691,7 +1691,7 @@ export function applyResolvedLaunchConditionsToBody(
   let current = body;
   let changed = false;
   for (const entry of entries) {
-    if (!entry.machine && !entry.model && !entry.effort && !entry.repo && !entry.pwd) continue;
+    if (!entry.agent && !entry.machine && !entry.model && !entry.effort && !entry.repo && !entry.pwd) continue;
     const rewritten = rewriteBirthplaceSummonExpression(current, {
       selectionIndex: entry.selectionIndex,
       agentName: entry.agent,
@@ -1714,9 +1714,9 @@ export function applyResolvedLaunchConditionsToBody(
 }
 
 /**
- * Backfills Hub-inferred launch parameters (`machine:`, `model:`, `effort:`,
- * `repo:`/`pwd:`) into the birthplace message body after launch dispatch for
- * bare summons (`@antigravity`, `@auto`), syncing live Yjs blocks with
+ * Backfills Hub-inferred launch parameters (`agent`, `machine:`, `model:`,
+ * `effort:`, `repo:`/`pwd:`) into the birthplace message body as soon as a
+ * buffered summon commits and resolves, syncing live Yjs blocks with
  * `notifyAgents: false` + `skipLaunchDispatch: true`.
  */
 export async function backfillBirthplaceLaunchConditionsFromPrepared(input: {
@@ -1749,6 +1749,12 @@ export async function backfillBirthplaceLaunchConditionsFromPrepared(input: {
     notifyAgents: false,
     skipLaunchDispatch: true,
     principal,
-  }).catch(() => undefined);
+  }).catch((error: unknown) => {
+    console.warn("Birthplace launch parameter backfill failed", {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
   return true;
 }

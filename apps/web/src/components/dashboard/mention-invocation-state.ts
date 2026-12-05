@@ -770,12 +770,20 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
   segments = refine(segments, (run, offset) => {
     const out: Segment[] = [];
     let cursor = 0;
-    for (const mention of parseAutoLaunchMentions(run)) {
+    const parsedMentions = parseAutoLaunchMentions(run);
+    for (const mention of parsedMentions) {
       if (!allowed(mention.start + offset)) continue;
       const rejection = rejections.find(item => item.sourceMention === mention.text);
       if (mention.error && !rejection) continue;
       if (mention.start > cursor) out.push(plain(run.slice(cursor, mention.start)));
-      const launch = records.launches?.filter(item => item.sourceMention === mention.text)
+      const exactLaunches = records.launches?.filter(item => item.sourceMention === mention.text) ?? [];
+      const matchedLaunches = exactLaunches.length > 0
+        ? exactLaunches
+        : (records.launches?.filter(item =>
+            (mention.tags.harness && item.targetHarness?.toLowerCase() === mention.tags.harness.toLowerCase())
+            || (parsedMentions.length === 1 && records.launches?.length === 1),
+          ) ?? []);
+      const launch = matchedLaunches
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
       out.push({ presentationRef: "launch.v1", text: run.slice(mention.start, mention.end), mention,
         ...(launch ? { launch } : rejection ? { rejection } : {}) });

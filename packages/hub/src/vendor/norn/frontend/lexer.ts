@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@8d817a3509d674c14a4ba11843ea898a40030aa7; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * The Norn lexer: source text to tokens.
  *
@@ -66,7 +66,7 @@ class LexError extends Error {
 }
 
 /** An open `{`, or the `${` of a template whose matching `}` resumes the template text. */
-type Brace = { template: false } | { template: true; start: Pos };
+type Brace = { template: false } | { template: true; start: Pos; resumeParticipantAttr?: boolean };
 
 const IDENT = /[A-Za-z_][A-Za-z0-9_]*/y;
 const DIGITS = /[0-9]+/y;
@@ -85,7 +85,8 @@ class Lexer {
   private readonly tokens: Token[] = [];
   private readonly diagnostics: Diagnostic[] = [];
   private readonly braces: Brace[] = [];
-  private readonly parens: Array<"normal" | "participant"> = [];
+  private readonly parens: Array<"normal" | "participant" | "participant-expr"> = [];
+  private participantAttrLine: number | null = null;
   private readonly docs = new Map<number, string>();
   private pendingDoc: string | null = null;
 
@@ -202,64 +203,92 @@ class Lexer {
   private token(): void {
     const start = this.here();
     const character = this.peekChar();
+    const prev = this.tokens[this.tokens.length - 1];
+    if (this.participantAttrLine !== null && start.line !== this.participantAttrLine) {
+      this.participantAttrLine = null;
+    }
     if (character === "(") {
-      const prev = this.tokens[this.tokens.length - 1];
-      const isParticipant = prev?.kind === "Participant" && prev.span.end.line === start.line;
-      this.parens.push(isParticipant ? "participant" : "normal");
+      if (prev?.kind === "Participant" && prev.span.end.line === start.line) {
+        this.parens.push("participant");
+      } else if (prev?.kind === ":" && this.participantAttrLine === start.line) {
+        this.parens.push("participant-expr");
+      } else {
+        this.parens.push("normal");
+      }
+      this.participantAttrLine = null;
       this.skipAscii(1);
       return this.push({ kind: "(", ...this.base(start) });
     }
     if (character === ")") {
-      this.parens.pop();
+      const popped = this.parens.pop();
       this.skipAscii(1);
+      this.participantAttrLine = popped === "participant-expr" ? this.line : null;
       return this.push({ kind: ")", ...this.base(start) });
     }
-    if (this.parens[this.parens.length - 1] === "participant" && /[a-z]/.test(character)) {
-      const prev = this.tokens[this.tokens.length - 1];
-      if (prev && (prev.kind === "(" || prev.kind === ",")) {
-        const keyMatch = this.match(COMPACT_PARTICIPANT_KEY);
-        if (keyMatch !== null) {
-          this.skipAscii(keyMatch[0].length);
-          this.push({ kind: "Ident", ...this.base(start) });
-          const colonStart = this.here();
-          this.skipAscii(1);
-          this.push({ kind: ":", ...this.base(colonStart) });
-          const nextChar = this.peekChar();
-          if (
-            nextChar !== "" && nextChar !== '"' && nextChar !== "`" && nextChar !== "(" &&
-            nextChar !== "," && nextChar !== ")" && nextChar !== " " && nextChar !== "\t" &&
-            nextChar !== "\r" && nextChar !== "\n"
-          ) {
-            const valueStart = this.here();
-            while (this.offset < this.source.length) {
-              const ch = this.peekChar();
-              if (
-                ch === " " || ch === "\t" || ch === "\r" || ch === "\n" ||
-                ch === "," || ch === ")" || ch === '"' || ch === "`"
-              ) break;
-              this.advance();
-            }
-            const value = this.source.slice(valueStart.offset, this.offset);
-            this.push({ kind: "BareValue", value, ...this.base(valueStart) });
+    const inParenParticipant =
+      this.parens[this.parens.length - 1] === "participant" &&
+      prev !== undefined &&
+      (prev.kind === "(" || prev.kind === ",");
+    const inUnparenParticipant = this.participantAttrLine === start.line && prev?.kind !== ":";
+    if ((inParenParticipant || inUnparenParticipant) && /[a-z]/.test(character)) {
+      const keyMatch = this.match(COMPACT_PARTICIPANT_KEY);
+      if (keyMatch !== null && !(KEYWORDS as readonly string[]).includes(keyMatch[0]!)) {
+        this.skipAscii(keyMatch[0]!.length);
+        this.push({ kind: "Ident", ...this.base(start) });
+        const colonStart = this.here();
+        this.skipAscii(1);
+        this.push({ kind: ":", ...this.base(colonStart) });
+        const nextChar = this.peekChar();
+        const isArrow = (nextChar === "-" || nextChar === "=") && this.peekChar(1) === ">";
+        if (nextChar === '"' || nextChar === "`" || nextChar === "(") {
+          this.participantAttrLine = inUnparenParticipant ? this.line : null;
+        } else if (
+          nextChar !== "" && !isArrow &&
+          nextChar !== "," && nextChar !== ")" && nextChar !== "]" && nextChar !== "}" &&
+          nextChar !== ";" && nextChar !== " " && nextChar !== "\t" && nextChar !== "\r" && nextChar !== "\n"
+        ) {
+          const valueStart = this.here();
+          while (this.offset < this.source.length) {
+            const ch = this.peekChar();
+            if (
+              ch === " " || ch === "\t" || ch === "\r" || ch === "\n" ||
+              ch === "," || ch === ")" || ch === "]" || ch === "}" || ch === ";" ||
+              ch === '"' || ch === "`" ||
+              ((ch === "-" || ch === "=") && this.peekChar(1) === ">")
+            ) break;
+            this.advance();
           }
-          return;
+          const value = this.source.slice(valueStart.offset, this.offset);
+          this.push({ kind: "BareValue", value, ...this.base(valueStart) });
+          this.participantAttrLine = inUnparenParticipant ? this.line : null;
+        } else {
+          this.participantAttrLine = null;
         }
+        return;
       }
     }
-    if (/[A-Za-z_]/.test(character)) return this.word(start);
-    if (/[0-9]/.test(character)) return this.number(start);
-    if (character === '"') return this.push({ kind: "String", value: this.quoted(start), ...this.base(start) });
+    if (character === '"') {
+      const wasAttrValue = this.participantAttrLine === start.line && prev?.kind === ":";
+      const value = this.quoted(start);
+      this.participantAttrLine = wasAttrValue ? this.line : null;
+      return this.push({ kind: "String", value, ...this.base(start) });
+    }
     if (character === "`") {
+      const wasAttrValue = this.participantAttrLine === start.line && prev?.kind === ":";
+      this.participantAttrLine = null;
       this.advance();
-      return this.templateText(start, start, true);
+      return this.templateText(start, start, true, wasAttrValue);
     }
     if (character === "@") return this.participant(start);
+    this.participantAttrLine = null;
+    if (/[A-Za-z_]/.test(character)) return this.word(start);
+    if (/[0-9]/.test(character)) return this.number(start);
     if (character === "'") return this.typeVar(start);
     if (character === "}") {
       const brace = this.braces.pop();
       if (brace?.template) {
         this.advance();
-        return this.templateText(start, brace.start, false);
+        return this.templateText(start, brace.start, false, Boolean(brace.resumeParticipantAttr));
       }
     }
     if (character === "{") this.braces.push({ template: false });
@@ -374,6 +403,7 @@ class Lexer {
     this.skipAscii(found[0].length);
     const instance = found[2] === undefined ? null : canonicalDigits(found[2]);
     this.push({ kind: "Participant", name: found[1]!, instance, ...this.base(start) });
+    this.participantAttrLine = this.line;
   }
 
   private typeVar(start: Pos): void {
@@ -409,18 +439,19 @@ class Lexer {
    * Template text from just after `` ` `` or the `}` that closes an
    * interpolation, up to the next `${` or the closing `` ` ``.
    */
-  private templateText(start: Pos, templateStart: Pos, isHead: boolean): void {
+  private templateText(start: Pos, templateStart: Pos, isHead: boolean, resumeParticipantAttr = false): void {
     let value = "";
     for (;;) {
       const character = this.peekChar();
       if (character === "") this.fail("unterminated template string", templateStart, templateStart);
       if (character === "`") {
         this.advance();
+        if (resumeParticipantAttr) this.participantAttrLine = this.line;
         return this.push({ kind: isHead ? "TemplateFull" : "TemplateTail", value, ...this.base(start) });
       }
       if (character === "$" && this.peekChar(1) === "{") {
         this.skipAscii(2);
-        this.braces.push({ template: true, start: templateStart });
+        this.braces.push({ template: true, start: templateStart, ...(resumeParticipantAttr ? { resumeParticipantAttr: true } : {}) });
         return this.push({ kind: isHead ? "TemplateHead" : "TemplateMiddle", value, ...this.base(start) });
       }
       if (character === "\r" && this.peekChar(1) === "\n") {
