@@ -171,11 +171,14 @@ test("socket metadata rejects private fields, unknown kinds and unbounded durati
   }
 });
 
-// HUB-FC: a stackless platform internal error without retryable/overloaded flags
-// falls through to requestFailure 500; both its HTTP route tag (even on already-stored
-// events) and bounded platform flags must be readable without weakening 500 or leaking data.
-test("non-transient platform 500s retain HTTP route and bounded platform flags without weakening status (HUB-FC)", async t => {
+// HUB-FH: Cloudflare's stackless `internal error; reference = …` on an HTTP DO
+// stub (e.g. channel-block yjs ticket mint) is the same platform blip as HUB-FC
+// socket upgrades — answer retryable 503 so the client replays. Unrelated
+// Errors stay 500; route-tagged platform_failure evidence remains readable for
+// any 500 that still carries those flags.
+test("HTTP platform internal errors answer 503 while unrelated errors stay 500 (HUB-FH)", async t => {
   const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
   const app = new Hono();
   app.onError((error, c) => requestErrorResponse(c, error));
   let executed = 0;
@@ -184,35 +187,44 @@ test("non-transient platform 500s retain HTTP route and bounded platform flags w
   Object.freeze(first);
   const second = Object.assign(new Error("internal error; reference = secondplatformref99"), { remote: false });
   second.stack = undefined;
-  app.post("/api/channels/:channelId/messages", async () => { executed++; await Promise.resolve(); throw first; });
+  const unrelated = new Error("unexpected application defect");
+  app.post("/api/channels/:channelId/blocks/:blockId/yjs", async () => { executed++; await Promise.resolve(); throw first; });
   app.get("/api/spaces/:spaceId/pages/:pageId", async () => { executed++; await Promise.resolve(); throw second; });
-  const [r1, r2] = await Promise.all([
-    app.request("/api/channels/private-channel/messages?secret=private-query", {
+  app.post("/api/channels/:channelId/messages", async () => { executed++; await Promise.resolve(); throw unrelated; });
+  const [r1, r2, r3] = await Promise.all([
+    app.request("/api/channels/private-channel/blocks/private-block/yjs?secret=private-query", {
       method: "POST", body: "private-body", headers: { authorization: "private-token" },
     }),
     app.request("/api/spaces/private-space/pages/private-page", { method: "GET" }),
+    app.request("/api/channels/chan-unrelated/messages", { method: "POST", body: "{}" }),
   ]);
   for (const response of [r1, r2]) {
-    assert.equal(response.status, 500);
-    const body = await response.json();
-    assert.equal(body.code, "internal_error");
-    assert.equal(body.retryable, false);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("retry-after"), "1");
+    assert.deepEqual(await response.json(), {
+      error: "xMatrix is restarting; try again",
+      code: "service_restarting",
+      retryable: true,
+    });
   }
-  assert.equal(executed, 2, "unclassified platform 500s are never replayed");
+  assert.equal(r3.status, 500);
+  const body = await r3.json();
+  assert.equal(body.code, "internal_error");
+  assert.equal(body.retryable, false);
+  assert.equal(executed, 3, "platform and application failures are never replayed at the Worker");
   await sendErrorReports();
   const events = exceptionEvents(envelopes);
-  assert.equal(events.length, 2);
-  assert.deepEqual(events[0].fingerprint, ["{{ default }}", "request.platform_error", "POST /api/channels/:channelId/messages"]);
-  assert.deepEqual(events[1].fingerprint, ["{{ default }}", "request.platform_error", "GET /api/spaces/:spaceId/pages/:pageId"]);
+  assert.equal(events.length, 3);
+  assert.deepEqual(events[0].fingerprint, ["{{ default }}", "durable-object.unavailable", "POST /api/channels/:channelId/blocks/:blockId/yjs"]);
+  assert.deepEqual(events[1].fingerprint, ["{{ default }}", "durable-object.unavailable", "GET /api/spaces/:spaceId/pages/:pageId"]);
   const lines = events.flatMap(event => sentryEventMetadata({
     context: event.extra,
     tags: Object.entries(event.tags).map(([key, value]) => ({ key, value })),
   }));
-  assert.ok(lines.includes("Capture operation: POST /api/channels/:channelId/messages"), lines.join("\n"));
-  assert.ok(lines.includes("Capture operation: GET /api/spaces/:spaceId/pages/:pageId"), lines.join("\n"));
-  assert.ok(lines.includes("Platform failure: POST /api/channels/:channelId/messages · retryable=false · overloaded=false · remote=unavailable"), lines.join("\n"));
-  assert.ok(lines.includes("Platform failure: GET /api/spaces/:spaceId/pages/:pageId · retryable=false · overloaded=false · remote=false"), lines.join("\n"));
-  assert.doesNotMatch(JSON.stringify(events.map(event => ({ extra: event.extra, tags: event.tags }))), /private-|authorization|secret/u);
+  assert.ok(lines.includes("Durable Object failure: POST /api/channels/:channelId/blocks/:blockId/yjs · retryable=false · overloaded=false"), lines.join("\n"));
+  assert.ok(lines.includes("Durable Object failure: GET /api/spaces/:spaceId/pages/:pageId · retryable=false · overloaded=false"), lines.join("\n"));
+  assert.doesNotMatch(JSON.stringify(events.slice(0, 2).map(event => ({ extra: event.extra, tags: event.tags }))),
+    /private-|authorization|secret/u);
 
   // Even a pre-existing Sentry event that only carried tags.operation exposes its safe route template and rejects private paths.
   assert.deepEqual(sentryEventMetadata({ tags: [{ key: "operation", value: "GET /api/channels/:channelId/messages" }] }),
