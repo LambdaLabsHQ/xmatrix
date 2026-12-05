@@ -5,7 +5,6 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   MAX_REDUCTION_QUOTE_CHARS,
   collectInlineCommentThreads,
-  collectOpenReductionAnchorsByTarget,
   computeAnchoredPopoverPosition,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
@@ -13,8 +12,6 @@ const {
   markReductionRequestResolved,
   parseReductionRequestBlock,
   placementForReductionRequest,
-  reopenReductionRequest,
-  resolveReductionRequestToProse,
 } = require("./reduction-request.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
@@ -32,19 +29,12 @@ test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open
     content: "这里改成暖琥珀底 + 左侧色条的批注卡？",
   });
 
-  // Resolving to prose strips the comment fence cleanly.
-  assert.equal(resolveReductionRequestToProse(openBody), "这里改成暖琥珀底 + 左侧色条的批注卡？");
-
   // Marking resolved keeps target, quote, and content while flipping status.
   const resolvedBody = markReductionRequestResolved(openBody);
   const parsedResolved = parseReductionRequestBlock(resolvedBody);
   assert.equal(parsedResolved.status, "resolved");
   assert.equal(parsedResolved.targetMessageId, "msg-99");
   assert.equal(parsedResolved.content, "这里改成暖琥珀底 + 左侧色条的批注卡？");
-
-  // Reopening restores status to open.
-  const reopened = parseReductionRequestBlock(reopenReductionRequest(resolvedBody));
-  assert.equal(reopened.status, "open");
 });
 
 test("parseReductionRequestBlock ignores ordinary prose and malformed fences", () => {
@@ -90,20 +80,6 @@ test("placementForReductionRequest places under top-level targets and after chil
     placement: "after",
   });
   assert.equal(placementForReductionRequest({}), null);
-});
-
-test("collectOpenReductionAnchorsByTarget indexes only open non-recalled annotations", () => {
-  const open1 = formatReductionRequestBlock({ targetMessageId: "m1", quote: "第一句", content: "问 1" });
-  const resolved1 = markReductionRequestResolved(
-    formatReductionRequestBlock({ targetMessageId: "m1", quote: "第二句", content: "问 2" }),
-  );
-  const byTarget = collectOpenReductionAnchorsByTarget([
-    { messageId: "c1", body: open1, author: "Daniel" },
-    { messageId: "c2", body: resolved1, author: "Daniel" },
-    { messageId: "c3", body: open1, author: "Daniel", recalledAt: "2026-12-05T18:00:00Z" },
-  ]);
-  assert.equal(byTarget.size, 1);
-  assert.deepEqual(byTarget.get("m1"), [{ commentMessageId: "c1", quote: "第一句", author: "Daniel" }]);
 });
 
 test("computeSelectionPopoverPlacement docks at bottom on touch/narrow viewports and floats on desktop", () => {

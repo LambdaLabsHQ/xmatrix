@@ -104,38 +104,18 @@ export function formatReductionRequestBlock(input: {
 }
 
 /**
- * Resolves a Reduction Request block in place into settled plain prose by
- * removing any leading ` ```comment ` fence.
+ * Marks a comment block as resolved (`status: resolved`) while keeping its
+ * anchor and discussion content intact for history.
  */
-export function resolveReductionRequestToProse(conclusionBody: string): string {
-  const parsed = parseReductionRequestBlock(conclusionBody);
-  return (parsed ? parsed.content : conclusionBody).trim();
-}
-
-function withReductionRequestStatus(rawBody: string, status: ReductionRequestStatus): string {
+export function markReductionRequestResolved(rawBody: string): string {
   const parsed = parseReductionRequestBlock(rawBody);
   if (!parsed) return rawBody;
   return formatReductionRequestBlock({
     targetMessageId: parsed.targetMessageId,
     quote: parsed.quote,
-    status,
+    status: "resolved",
     content: parsed.content,
   });
-}
-
-/**
- * Marks a Reduction Request block as resolved (`status: resolved`) while keeping
- * its anchor and discussion content intact for provenance/history inspection.
- */
-export function markReductionRequestResolved(rawBody: string): string {
-  return withReductionRequestStatus(rawBody, "resolved");
-}
-
-/**
- * Re-opens a resolved Reduction Request block (`status: open`).
- */
-export function reopenReductionRequest(rawBody: string): string {
-  return withReductionRequestStatus(rawBody, "open");
 }
 
 /**
@@ -199,34 +179,6 @@ export function findAnchorQuoteRange(targetBody: string, quote: string): AnchorT
   const endRaw = rawOffsets[matchIdx + normalizedQuote.length - 1];
   if (startRaw === undefined || endRaw === undefined) return null;
   return { start: startRaw, end: endRaw + 1 };
-}
-
-/**
- * Groups all active (`status === "open"`) Reduction Requests by `targetMessageId`
- * so target prose blocks can highlight their anchored passages in O(N) time.
- */
-export function collectOpenReductionAnchorsByTarget(
-  messages: readonly {
-    readonly messageId?: string;
-    readonly body: string;
-    readonly author?: string;
-    readonly recalledAt?: string;
-  }[],
-): ReadonlyMap<string, readonly ReductionAnchorReference[]> {
-  const byTarget = new Map<string, ReductionAnchorReference[]>();
-  for (const message of messages) {
-    if (message.recalledAt || !message.messageId) continue;
-    const parsed = parseReductionRequestBlock(message.body);
-    if (!parsed || parsed.status !== "open" || !parsed.quote) continue;
-    const list = byTarget.get(parsed.targetMessageId) ?? [];
-    list.push({
-      commentMessageId: message.messageId,
-      quote: parsed.quote,
-      ...(message.author ? { author: message.author } : {}),
-    });
-    byTarget.set(parsed.targetMessageId, list);
-  }
-  return byTarget;
 }
 
 export interface SelectionPopoverPlacement {
