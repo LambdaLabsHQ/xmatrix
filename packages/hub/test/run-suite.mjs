@@ -422,6 +422,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const inProcessE2eBatches = [];
   if (inProcessE2e.length > 0) {
+    // Minimize cold Hono+DO bundle loads on 4-vCPU runners while keeping the
+    // heaviest in-process suites on distinct lanes.
     const batchCount = Math.max(1, Math.min(inProcessE2e.length, 2));
     const bins = packBatchesByWeight(inProcessE2e, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
@@ -435,8 +437,8 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const e2eSharedBatches = [];
   if (e2eShared.length > 0) {
-    // Cap batch count at workerFloor so an un-sharded Hub run boots at most
-    // one pre-warmed Workerd per worker slot (6 instead of 12 across 2 shards).
+    // Share a single pre-warmed Workerd process across up to 4 shared smokes so
+    // CPU-bound 4-vCPU runners never pay duplicate Workerd cold boots.
     const batchCount = Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
     const bins = packBatchesByWeight(e2eShared, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
@@ -450,7 +452,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pgBatches = [];
   if (pgBatched.length > 0) {
-    const batchCount = Math.max(1, Math.min(pgBatched.length, Math.ceil(pgBatched.length / 6)));
+    const batchCount = Math.max(1, Math.min(pgBatched.length, 3));
     const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
       pgBatches.push({
@@ -480,7 +482,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 100))));
+    // Consolidate 400 pure files into 3 balanced in-process lanes to avoid
+    // repeating 4+ full ESM module graph loads on CPU-saturated 4-vCPU VMs.
+    const batchCount = Math.max(1, Math.min(pure.length, 3));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({

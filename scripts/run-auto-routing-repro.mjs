@@ -122,8 +122,8 @@ try {
   // so fresh CI runners never pay both setups serially.
   buildAndPrebundlePromise = (async () => {
     const buildResult = await spawnBuffered("pnpm", [
-      "exec", "turbo", "run", "build", "--filter=@xmatrix/protocol", "--filter=@xmatrix/db",
-      "--filter=@xmatrix/billing-official", "--output-logs=new-only", ...turboCacheArgs(),
+      "exec", "turbo", "run", "build", "--filter=@xmatrix/hub^...", "--filter=@xmatrix/billing-official",
+      "--output-logs=new-only", ...turboCacheArgs(),
     ]);
     if (buildResult.output.length > 0) process.stdout.write(buildResult.output);
     if (buildResult.status !== 0) {
@@ -197,7 +197,7 @@ try {
       // lanes with zero global advisory-lock serialization.
       const dbConcurrency = Math.min(
         dbSuite.parallel.length,
-        Math.min(8, Math.max(6, os.availableParallelism?.() || 4)),
+        Math.min(10, Math.max(8, os.availableParallelism?.() || 4)),
       );
       // Pack parallel PostgreSQL files onto lanes longest-first using measured
       // CI durations so no single lane accumulates the heaviest migration tests.
@@ -246,14 +246,16 @@ try {
           XMATRIX_TEST_POSTGRES_URL: dbUrl,
         }).then((result) => ({ label: serialFile, result }));
       });
+      // `@xmatrix/billing-official` was already built by `turbo run build`
+      // above, so run its PostgreSQL suite directly instead of re-invoking tsc.
       const otherPackagesPromise = spawnBuffered(
-        "pnpm",
-        ["--recursive", "--filter", "!@xmatrix/db", "--if-present", "run", "test:postgres"],
+        "node",
+        ["--test", "packages/billing-official/test/official-billing-postgres.test.mjs"],
         {
           ...packagePostgresEnv,
           XMATRIX_TEST_POSTGRES_URL: cloneDatabaseUrl("routing_repro_workspace_packages"),
         },
-      ).then((result) => ({ label: "workspace test:postgres", result }));
+      ).then((result) => ({ label: "billing-official test:postgres", result }));
       const parallelPromises = parallelBuckets.map((bucket, index) =>
         spawnBuffered(
           "node",
