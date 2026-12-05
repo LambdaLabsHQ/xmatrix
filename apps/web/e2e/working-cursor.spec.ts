@@ -1931,4 +1931,26 @@ test("clicking an offscreen cursor pill scrolls directly to the cursor inside a 
   await expect(tallCaret).toBeVisible();
   await expectInTimelineViewport(tallCaret);
   await expect(tallBelowPill).toHaveCount(0);
+
+  // 3. Character-exact working_presence (`charOffset`): moving tallAgent's cursor to the FIRST paragraph
+  // of the same tall block places the caret at that character (near the top, offscreen above while we sit at the bottom),
+  // and clicking the top offscreen pill scrolls directly back up to that exact character position.
+  const introAnchorText = "Tall diff summary paragraph";
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: tallAgent.id, name: tallAgent.label },
+      blockId: tallRow.messageId,
+      charOffset: introAnchorText.length,
+      charEnd: introAnchorText.length,
+      verb: "editing",
+      since: Date.now() - 5_000,
+    },
+  });
+  const tallAbovePill = aboveRail.locator(`[data-offscreen-actor="agent:${tallAgent.id}"]`);
+  await expect(tallAbovePill).toBeVisible();
+  await tallAbovePill.click();
+  await expectInTimelineViewport(tallCaret);
+  await expect(tallAbovePill).toHaveCount(0);
 });

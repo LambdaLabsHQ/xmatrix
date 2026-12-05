@@ -195,6 +195,11 @@ export interface LiveBlockCommitMeta {
   readonly launch?: boolean;
   /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
   readonly crdtFlushed?: boolean;
+  /**
+   * True when `↵` landed a command in place: the editor stays open with the
+   * caret where it was, so the host keeps it mounted as it does on a pause.
+   */
+  readonly keepOpen?: boolean;
 }
 
 export interface LiveBlockCrdtSessionConfig {
@@ -920,9 +925,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
     };
     let lastConfirmedServerBody = baselineMarkdown;
-    // Commands compare against what has landed; a fresh insert has landed nothing.
+    // Commands compare against what has landed; a fresh insert has landed nothing until
+    // its first commit, even while that POST is still on its way to binding the block.
     const landedMarkdown = (): string =>
-      propsRef.current.mode === "edit" || boundBlockId !== null ? baselineMarkdown : "";
+      propsRef.current.mode === "edit" || boundBlockId !== null || committedOnce ? baselineMarkdown : "";
     let preHttpCommitServerBody = baselineMarkdown;
     let hasLocalHttpCommit = false;
     let hasReceivedPostCommitSync = false;
@@ -1085,12 +1091,14 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       reason: LiveBlockCommitMeta["reason"],
       attachments: readonly ChannelAttachment[],
       notifyAgents = true,
+      keepOpen = false,
     ) => {
       const trimmed = rawMd.trim();
       const sent = trimmed ? composerSendDraft(picksRef.current, trimmed) : { body: "", selections: [] };
       const meta: LiveBlockCommitMeta = {
         reason,
         notifyAgents,
+        ...(keepOpen ? { keepOpen } : {}),
         ...(sent.selections.length > 0 ? { selections: sent.selections } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       };
@@ -1224,6 +1232,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const holdsCommands = pauseLanding !== rawMd;
       if (holdsCommands && attachments.length === 0 && pauseLanding.trim() === baselineMarkdown.trim()) return false;
       const md = pauseLanding;
+      // `↵` on a command line lands it and keeps editing (see `landCommandOnEnter`).
+      const landsInPlace = reason === "shortcut" && !closeAfter;
       const incompleteDeclaration = hasIncompleteAgentDeclaration(md);
       if (incompleteDeclaration && reason === "shortcut") {
         setCommitError("Finish the command before it lands (↵), or press Esc to cancel.");
@@ -1282,7 +1292,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       // When #channel / [[page]] reference bindings are present, fall through to HTTP PATCH so
       // `composerSendDraft` rewrites display text to canonical `channel:<id>` / `page:<id>` wire
       // tokens (and `invocationSelectionsEnvelope` hashes the exact persisted body).
-      const hasExplicitSelections = Boolean(picksRef.current?.bindings.some(isAgentBinding));
+      // A pause that holds commands back lands no picked @agent: the picks wait for the command to land.
+      const hasExplicitSelections = !holdsCommands && Boolean(picksRef.current?.bindings.some(isAgentBinding));
       const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
       if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && !settleFlush && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
@@ -1299,7 +1310,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             landBaseline(md);
             hasUserDocChange = holdsCommands;
             setCommitError(null);
-            const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
+            const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
             if (closeAfter) {
               flushedBeforeDestroy = true;
               dismissed = true;
@@ -1315,7 +1326,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const prevBaseline = baselineMarkdown;
           const prevDirty = hasUserDocChange;
           const prevPicks = picksRef.current;
-          const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
+          const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
           const selectedTargets = meta.selections ?? [];
           landBaseline(md);
           hasUserDocChange = false;
@@ -1383,7 +1394,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         clearTimers();
         emitDraft(false, true);
       }
-      const { body: builtBody, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
+      const { body: builtBody, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
       const wireBody = isBoundInsert ? normalizeAttachmentRefs(builtBody, allAttachments) : builtBody;
       const effectiveMeta: LiveBlockCommitMeta = {
         ...meta,
@@ -1418,7 +1429,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             hasLocalHttpCommit = true;
             hasReceivedPostCommitSync = false;
           }
-          clearCommittedAgentPicks();
+          if (!holdsCommands) clearCommittedAgentPicks();
           if (
             attachments.length > 0
             && propsRef.current.mode === "edit"
@@ -1866,10 +1877,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return landCommandOnEnter();
     };
 
-    // `↵` on a line holding a command that has not landed lands the block, as
-    // ⌘↵ does; anywhere else (prose, a code block) it writes a new line.
+    // `↵` on a line holding a command that has not landed lands it and keeps the
+    // caret where it is, so the next `↵` (nothing left to land) writes a new line.
+    // Anywhere else (prose, a code block) `↵` writes a new line at once. A fresh
+    // message that is not bound to a block yet is sent, as ⌘↵ sends it.
+    // Runs only once the completion menu and the mention picker have let `↵` through:
+    // a passive launch-field hint left open after a pick must not stop the command landing.
     const landCommandOnEnter = (): boolean => {
-      if (isAnyCompletionOpen()) return false;
       const { state } = view;
       const commands = commandStateOf(state);
       if (commands.inline.length === 0) return false;
@@ -1880,7 +1894,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
       );
       if (!holds) return false;
-      commitIfDirty("shortcut", true);
+      const sendsMessage = propsRef.current.mode === "insert" && boundBlockId === null
+        && propsRef.current.onEditBoundBlock === undefined;
+      if (commitIfDirty("shortcut", sendsMessage) && propsRef.current.completion?.enabled) {
+        completionRef.current.dismissCompletion();
+      }
       return true;
     };
 
