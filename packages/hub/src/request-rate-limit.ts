@@ -1,6 +1,7 @@
 import { sha256Hex } from "@xmatrix/protocol";
 import type { Hono } from "hono";
 import { admitAttempt, loginEmailAttemptLimits, type AttemptLimit } from "./auth-attempt-limit";
+import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import { takeAllowance, type AllowanceClass } from "./request-allowance";
 import type { Env } from "./types";
 
@@ -24,7 +25,7 @@ export type RateLimitClass = AllowanceClass;
  */
 const ALWAYS_ENFORCED: ReadonlySet<RateLimitClass> = new Set(["jev_evaluate", "search_rerank"]);
 
-type AllowanceEnv = Pick<Env, "RELAY_REQUEST_ALLOWANCE" | "RATE_LIMIT_ENFORCED">;
+type AllowanceEnv = Pick<Env, "RELAY_REQUEST_ALLOWANCE" | "RATE_LIMIT_ENFORCED" | "XMATRIX_RUNTIME_LOCATION_HINT">;
 
 /**
  * Seconds `key` must wait before one more request; 0 when it is admitted.
@@ -41,7 +42,13 @@ export async function requestWait(
   detail: Record<string, string> = {},
 ): Promise<number> {
   if (!env.RELAY_REQUEST_ALLOWANCE) return 0;
-  const wait = await takeAllowance(env.RELAY_REQUEST_ALLOWANCE, rateClass, key);
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  const wait = await takeAllowance(
+    env.RELAY_REQUEST_ALLOWANCE,
+    rateClass,
+    key,
+    locationHint ? { locationHint } : undefined,
+  );
   if (wait === 0) return 0;
   const enforced = ALWAYS_ENFORCED.has(rateClass) || env.RATE_LIMIT_ENFORCED === "true";
   console.warn("xMatrix rate limit exceeded", { rateClass, enforced, ...detail });

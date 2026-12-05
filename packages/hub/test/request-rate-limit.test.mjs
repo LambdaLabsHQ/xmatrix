@@ -188,3 +188,26 @@ test("direct-read CORS OPTIONS preflight answers 204 without calling the rate-li
   assert.equal(actual.headers.get("access-control-allow-origin"), "https://xmatrix.sh");
   assert.equal(allowance.keys.length, 1, "actual direct GET still passes through rate limiting");
 });
+
+test("rate-limit DO pins to XMATRIX_RUNTIME_LOCATION_HINT and scopes its object name", async () => {
+  const seen = [];
+  const env = {
+    RELAY_REQUEST_ALLOWANCE: {
+      idFromName: (name) => name,
+      get: (id, options) => ({
+        async take(rateClass) {
+          seen.push({ id, options, rateClass });
+          return 0;
+        },
+      }),
+    },
+    RATE_LIMIT_ENFORCED: "true",
+    XMATRIX_RUNTIME_LOCATION_HINT: "apac",
+  };
+  const call = hub(env);
+  assert.equal((await call("/api/spaces", { Authorization: "Bearer token-pinned" })).status, 200);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].id, /^credential:[0-9a-f]{32}@apac$/);
+  assert.deepEqual(seen[0].options, { locationHint: "apac" });
+  assert.equal(seen[0].rateClass, "credential");
+});

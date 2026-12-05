@@ -740,7 +740,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const phonePageOpen = isMobileViewport && view === "pages" && Boolean(selectedPageId);
   // On a phone, a conversation opened from a page is a screen pushed over it; the page stays where it was.
   const phonePageConversation = phonePageOpen && Boolean(selectedChannel);
-  const pageTree = usePageTree(currentSpaceId, token ?? "", { live: view === "pages" });
+  const pageTree = usePageTree(currentSpaceId, token ?? "", {
+    live: view === "pages",
+    enabled: view === "pages" || startupBackgroundReady,
+  });
   // The Space's conversations, for what waits on the reader in the Overview.
   const spaceChannels = useMemo(() => channels.filter((channel) => channel.spaceId === currentSpaceId), [channels, currentSpaceId]);
   const voicePages = useMemo(
