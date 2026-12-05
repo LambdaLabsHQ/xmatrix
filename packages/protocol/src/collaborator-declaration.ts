@@ -37,6 +37,7 @@ import {
   type AutoLaunchTags,
 } from "./agent-auto-mention.js";
 import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
+import { hasIncompleteConnectorCommand, parseConnectorInvocation } from "./connector-command.js";
 import { isHarnessParameterId } from "./harness-parameters.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
 
@@ -1486,30 +1487,111 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
     if (handoff.error || hasTrailingIncompleteFieldWord(markdown, handoff.end)) return true;
   }
 
-  return false;
+  return hasIncompleteConnectorCommand(markdown);
+}
+
+/**
+ * One command written in a block: an `@agent k:v` summon, a handoff, the
+ * `@provider:action[:target]` head of a connector command, or a whole
+ * ` ```norn ` / ` ```collaborators ` fence. `start`/`end` are offsets into the
+ * markdown; `key` is the normalized text the buffering rule compares. Prose
+ * written after a command is never part of it, so it stays live.
+ */
+export interface WrittenBlockCommand {
+  readonly kind: "summon" | "handoff" | "connector" | "collaborators" | "norn";
+  readonly start: number;
+  readonly end: number;
+  readonly key: string;
+}
+
+function lineStartOffsets(markdown: string, lines: readonly string[]): number[] {
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    offsets.push(offset);
+    offset += line.length;
+    if (markdown.charCodeAt(offset) === 0x0d) offset += 1;
+    if (markdown.charCodeAt(offset) === 0x0a) offset += 1;
+  }
+  return offsets;
+}
+
+/** Every command written in `markdown`, in document order. */
+export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
+  if (!markdown) return [];
+  const commands: WrittenBlockCommand[] = [];
+  const handoffs = parseHandoffInstanceMentions(markdown);
+  for (const item of handoffs) {
+    commands.push({
+      kind: "handoff",
+      start: item.start,
+      end: item.end,
+      key: `handoff:${markdown.slice(item.start, item.end).trim().toLowerCase()}`,
+    });
+  }
+  for (const item of parseAutoLaunchMentions(markdown)) {
+    if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
+    commands.push({ kind: "summon", start: item.start, end: item.end, key: `summon:${item.text.trim().toLowerCase()}` });
+  }
+  const connector = parseConnectorInvocation(markdown);
+  if (connector) {
+    commands.push({
+      kind: "connector",
+      start: connector.start,
+      end: connector.commandEnd,
+      key: `connector:${markdown.slice(connector.start, connector.commandEnd).trim().toLowerCase()}`,
+    });
+  }
+  if (markdown.includes("```") || markdown.includes("~~~")) {
+    const lines = markdown.split(/\r?\n/u);
+    const offsets = lineStartOffsets(markdown, lines);
+    const fence = (kind: "collaborators" | "norn", span: CollaboratorFenceSpan, key: string) => {
+      const start = offsets[span.startLine] ?? 0;
+      const end = (offsets[span.endLine] ?? 0) + (lines[span.endLine]?.length ?? 0);
+      commands.push({ kind, start, end, key: `${kind}:${key}` });
+    };
+    for (const span of scanCollaboratorFences(lines)) {
+      fence("collaborators", span, lines.slice(span.startLine + 1, span.endLine).join("\n").trim());
+    }
+    for (const span of scanFencesWithState(lines, NORN_FENCE_INFO_RE).spans) {
+      fence("norn", span, lines.slice(span.startLine, span.endLine + 1).join("\n").trim());
+    }
+  }
+  return commands.sort((left, right) => left.start - right.start);
+}
+
+/**
+ * The commands of `currentMarkdown` that have not landed yet: those whose
+ * normalized text the landed `baselineMarkdown` does not hold (counted, so a
+ * second copy of a landed summon is still pending). The editor draws these in
+ * their editing state; every other command keeps its landed look.
+ */
+export function pendingBlockCommands(
+  baselineMarkdown: string,
+  currentMarkdown: string,
+): WrittenBlockCommand[] {
+  const current = writtenBlockCommands(currentMarkdown);
+  if (current.length === 0) return current;
+  const landed = new Map<string, number>();
+  for (const command of writtenBlockCommands(baselineMarkdown)) {
+    landed.set(command.key, (landed.get(command.key) ?? 0) + 1);
+  }
+  return current.filter((command) => {
+    const remaining = landed.get(command.key) ?? 0;
+    if (remaining === 0) return true;
+    landed.set(command.key, remaining - 1);
+    return false;
+  });
 }
 
 function collaborationDeclarationSignature(markdown: string): {
   readonly hasAny: boolean;
   readonly key: string;
 } {
-  const autoTexts = parseAutoLaunchMentions(markdown).map((item) => item.text.trim().toLowerCase());
-  const handoffTexts = parseHandoffInstanceMentions(markdown).map((item) =>
-    markdown.slice(item.start, item.end).trim().toLowerCase(),
-  );
-  const fenceBlocks = extractCollaboratorDeclarationBlocks(markdown).map((block) => block.trim());
-  const nornBlocks = markdown.includes("```") || markdown.includes("~~~")
-    ? (() => {
-        const lines = markdown.split(/\r?\n/u);
-        return scanFencesWithState(lines, NORN_FENCE_INFO_RE).spans.map((span) =>
-          lines.slice(span.startLine, span.endLine + 1).join("\n").trim(),
-        );
-      })()
-    : [];
-  const hasAny = autoTexts.length > 0 || handoffTexts.length > 0 || fenceBlocks.length > 0 || nornBlocks.length > 0;
+  const keys = writtenBlockCommands(markdown).map((command) => command.key).sort();
   return {
-    hasAny,
-    key: JSON.stringify([autoTexts, handoffTexts, fenceBlocks, nornBlocks]),
+    hasAny: keys.length > 0,
+    key: JSON.stringify(keys),
   };
 }
 
@@ -1517,10 +1599,11 @@ function collaborationDeclarationSignature(markdown: string): {
  * Pure single-source-of-truth buffering rule shared by Web (`LiveBlockEditor`)
  * and Hub (`ChannelBlockDoHost` / `ChannelBlockSession`):
  *
- * Returns `true` when an in-place edit modifies an agent collaboration
- * declaration (birthplace summon, handoff, or inline ` ```collaborators ` block)
- * or holds an incomplete/malformed declaration, so pause/idle auto-commit
- * buffers the draft until explicit commit (`blur` / `⌘↵` / `Apply`).
+ * Returns `true` when an in-place edit writes or modifies a command (birthplace
+ * summon, handoff, connector `@provider:action`, inline ` ```collaborators ` or
+ * ` ```norn ` block) or holds an incomplete/malformed one, so pause/idle
+ * auto-commit holds the draft until the command lands (`↵` on its line,
+ * `⌘↵`, or `blur`).
  *
  * Editing ordinary prose around an unchanged declaration stays live (returns `false`).
  */

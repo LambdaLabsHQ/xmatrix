@@ -133,7 +133,7 @@ export function isIncompleteLiveTrigger(markdown: string): boolean {
  * - Always pauses auto-commit on bare or incomplete triggers (`@`, `#`, `[[`, `/`, `model:`, `m`, unclosed `norn`/`collaborators` fence).
  * - In BOTH `insert` and `edit` modes, buffers any creation or in-place
  *   modification of an agent summon, ` ```collaborators ` block, or ` ```norn `
- *   block until explicit commit (`blur` / `⌘↵` / `Apply`), while keeping
+ *   block until it lands (`↵` on its line / `⌘↵` / `blur`), while keeping
  *   ordinary prose live.
  */
 export function shouldBufferLiveBlockAutoCommit(

@@ -485,19 +485,31 @@ export interface MentionDecorationInputs {
   readonly references?: ReadonlyArray<{ start: number; end: number; text: string }>;
 }
 
+/** The editing look of a command that has not landed (page-document.css). */
+export const COMMAND_EDITING_CLASS = "app-command-editing";
+
 /**
  * Shared ProseMirror decorations for `@` mentions and picked `#channel`/`[[page]]`
  * references. Reuses the exact viewing-state `.app-mention-chip` highlight
  * (`MENTION_CHIP_CLASS`) without any separate avatar widget or interrupt badge.
  * Used by both `ComposerEditor` and `LiveBlockEditor`.
+ *
+ * `editing` lists the inline commands (`@agent k:v`, `@provider:action`) the
+ * live document holds but has not landed yet: their highlight switches to the
+ * editing look (`.app-command-editing`) in place, and a command with no chip
+ * of its own gets the same highlight drawn over it.
  */
 export function buildMentionSpanDecorations(
   doc: EditorState["doc"],
   text: string,
   posOf: (offset: number) => number,
   inputs: MentionDecorationInputs,
+  editing: ReadonlyArray<{ start: number; end: number }> = [],
 ): DecorationSet {
   const decorations: Decoration[] = [];
+  const covered = new Set<number>();
+  const editingIndexOf = (start: number, end: number) =>
+    editing.findIndex((range) => range.start < end && start < range.end);
   for (const span of draftSpans(text, inputs)) {
     const from = posOf(span.start);
     const to = posOf(span.end);
@@ -509,12 +521,26 @@ export function buildMentionSpanDecorations(
     }
     const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
     const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
+    const editingIndex = editingIndexOf(span.start, span.end);
+    if (editingIndex >= 0) covered.add(editingIndex);
     decorations.push(Decoration.inline(from, to, {
       nodeName: "span",
-      class: chip,
+      class: editingIndex >= 0 ? `${chip} ${COMMAND_EDITING_CLASS}` : chip,
       ...data,
+      ...(editingIndex >= 0 ? { "data-command-state": "editing" } : {}),
     }));
   }
+  editing.forEach((range, index) => {
+    if (covered.has(index)) return;
+    const from = posOf(range.start);
+    const to = posOf(range.end);
+    if (to <= from) return;
+    decorations.push(Decoration.inline(from, to, {
+      nodeName: "span",
+      class: `${MENTION_CHIP_CLASS} ${COMMAND_EDITING_CLASS}`,
+      "data-command-state": "editing",
+    }));
+  });
   return DecorationSet.create(doc, decorations);
 }
 

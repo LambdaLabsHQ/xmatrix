@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: commands are edited in place in their highlight and land on ↵
+
+Only commands are held before they take effect: `@agent k:v` summons and handoffs, connector commands (`@github:create_issue …`, which had no hold and could post half-typed on a pause), and ` ```norn ` / ` ```collaborators ` blocks. Prose, including the words after a summon, still lands live. The "Buffered in document — click outside or press ⌘↵ to apply" bar with Cancel / Apply under the block is gone. A command that has not landed is drawn hollow (dashed ink outline, no fill) in its own highlight, and a landed command fills to the chip messages show. While the caret is on a line holding an editing command, a faint `↵` stands at the line's end and Enter lands the block. Shift+Enter still breaks the line, Enter inside a code block still writes a new line, and Esc reverts. `writtenBlockCommands` / `pendingBlockCommands` (protocol) are the one reading of what a command is, shared by the Web hold, the editing look, and the Hub idle-flush deferral. Protocol, Hub (shared predicate), Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: in-flow passage-level comment cards & cursor-positioned trigger icon
 
 Places the desktop monochrome comment icon trigger (`ReductionRequestSelectionPopover`) directly beside the mouse pointer on release (or at the selection caret for keyboard selection) instead of the selection midpoint, and injects comment composers and persisted comment cards directly in-flow (`INLINE_COMMENT_SLOT_TAG` via `collaborative-selection.ts` and `InlineCommentSlotProvider`) immediately beneath the exact highlighted paragraph or list item so comments occupy real space in the document and never vanish on outside clicks. Web only. Recovery is a CI-validated beta reverting this change.

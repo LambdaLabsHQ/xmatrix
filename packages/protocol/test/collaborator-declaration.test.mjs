@@ -10,9 +10,11 @@ import {
   hasIncompleteAgentDeclaration,
   HUB_ROUTES,
   parseCollaboratorDeclaration,
+  pendingBlockCommands,
   rewriteBirthplaceSummonExpression,
   shouldBufferCollaborationDeclarationEdit,
   WEB_PROXY_ROUTES,
+  writtenBlockCommands,
 } from "../dist/index.js";
 
 test("parseCollaboratorDeclaration and formatCollaboratorDeclaration round-trip quoted and CJK attributes", () => {
@@ -583,6 +585,41 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
     ),
     true,
   );
+});
+
+test("connector commands buffer like summons while their trailing prose stays live", () => {
+  for (const incomplete of ["@github:", "@github:create_iss", "  @github:cre"]) {
+    assert.equal(hasIncompleteAgentDeclaration(incomplete), true, `expected incomplete: ${JSON.stringify(incomplete)}`);
+  }
+  for (const notConnector of ["@unknownprovider:", "@codex:1", "see @github: later", "@github:zzz"]) {
+    assert.equal(hasIncompleteAgentDeclaration(notConnector), false, `expected not incomplete: ${JSON.stringify(notConnector)}`);
+  }
+  const command = writtenBlockCommands("@github:create_issue Fix login\nmore detail");
+  assert.deepEqual(command.map(({ kind, start, end }) => ({ kind, start, end })), [{ kind: "connector", start: 0, end: 20 }]);
+  // Writing a connector command in a fresh block buffers until it lands.
+  assert.equal(shouldBufferCollaborationDeclarationEdit("", "@github:create_issue Fix login"), true);
+  // Editing the prose after a landed connector command stays live.
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit("@github:create_issue Fix login", "@github:create_issue Fix login flow"),
+    false,
+  );
+});
+
+test("pendingBlockCommands marks only the commands that have not landed", () => {
+  const baseline = "@antigravity machine:srv-demo model:opus 帮我看 bug\n\n```norn run\nask(@claude, \"a\")->wait\n```";
+  assert.deepEqual(pendingBlockCommands(baseline, baseline), []);
+  assert.deepEqual(pendingBlockCommands(baseline, baseline.replace("帮我看", "帮我看紧急")), []);
+  const edited = baseline.replace("model:opus", "model:sonnet");
+  const pending = pendingBlockCommands(baseline, edited);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].kind, "summon");
+  assert.equal(edited.slice(pending[0].start, pending[0].end).trim(), "@antigravity machine:srv-demo model:sonnet");
+  const nornEdited = baseline.replace('"a"', '"b"');
+  const nornPending = pendingBlockCommands(baseline, nornEdited).filter((item) => item.kind === "norn");
+  assert.equal(nornPending.length, 1);
+  assert.equal(nornEdited.slice(nornPending[0].start, nornPending[0].end), "```norn run\nask(@claude, \"b\")->wait\n```");
+  // In a new block every command is pending.
+  assert.ok(pendingBlockCommands("", baseline).some((item) => item.kind === "summon"));
 });
 
 test("extractCollaboratorDeclarationBlocks and rewriteBirthplaceSummonExpression stay O(n) on adversarial inputs", () => {

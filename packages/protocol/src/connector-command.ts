@@ -43,6 +43,28 @@ export function parseConnectorInvocation(body: string): ConnectorInvocation | un
   return manifest && connectorOperationIds(manifest).includes(invocation.action) ? invocation : undefined;
 }
 
+/**
+ * A connector command still being written on the message's first line
+ * (`@github:`, `@github:create_iss`): the provider is one the protocol knows,
+ * nothing follows the action word yet, and that word names no operation of
+ * the connector but begins one. Such a line must never land on a pause.
+ */
+export function hasIncompleteConnectorCommand(body: string): boolean {
+  const lineStart = body.search(/[^\s\u200B-\u200D\uFEFF]/u);
+  if (lineStart < 0) return false;
+  const newline = body.indexOf("\n", lineStart);
+  const line = body.slice(lineStart, newline < 0 ? undefined : newline).trimEnd();
+  const match = /^[@＠][\u200B-\u200D\uFEFF]*([A-Za-z0-9_-]+):([A-Za-z0-9_.-]*)$/u.exec(line);
+  if (!match) return false;
+  const provider = match[1]!.toLowerCase();
+  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find(candidate => candidate.id === provider);
+  if (!manifest) return false;
+  const word = match[2]!.toLowerCase();
+  const operations = connectorOperationIds(manifest);
+  if (operations.includes(word)) return false;
+  return operations.some(operation => operation.startsWith(word));
+}
+
 /** The one reading of a connector statement: its first line, where zero-width
  * characters before or right after the `@` (an escape Agents write so the text
  * does not summon) are invisible, and its offsets are into the body as written. */
