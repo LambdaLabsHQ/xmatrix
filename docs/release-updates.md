@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: commands are edited in place in their highlight and land on ↵
+
+Only commands are held before they take effect: `@agent k:v` summons and handoffs, connector commands (`@github:create_issue …`, which had no hold and could post half-typed on a pause), and ` ```norn ` / ` ```collaborators ` blocks. Prose, including the words after a summon, still lands live. The "Buffered in document — click outside or press ⌘↵ to apply" bar with Cancel / Apply under the block is gone. A command that has not landed is drawn hollow (dashed ink outline, no fill) in its own highlight, and a landed command fills to the chip messages show. While the caret is on a line holding an editing command, a faint `↵` stands at the line's end and Enter lands the block. Shift+Enter still breaks the line, Enter inside a code block still writes a new line, and Esc reverts. `writtenBlockCommands` / `pendingBlockCommands` (protocol) are the one reading of what a command is, shared by the Web hold, the editing look, and the Hub idle-flush deferral. Protocol, Hub (shared predicate), Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: passage-anchored paper comments with monochrome icon trigger
 
 Redesigned Channel inline comments so both composing and reading anchor directly to the exact highlighted words rather than attaching cards to the bottom of each message: text selection shows a clean monochrome comment icon trigger (no jargon labels), clicking it opens a clean paper popover directly below the highlighted passage, persisted open comments and their replies collapse into the exact highlighted text (clickable highlight + subtle monochrome line marker) instead of cluttering the timeline below messages, and internal jargon ("归约 / 待归约 / 归约为正文 / 已写回原段") is removed in favor of plain Resolve (`✓`) and inline Reply. Web only. Recovery is a CI-validated beta reverting this change.

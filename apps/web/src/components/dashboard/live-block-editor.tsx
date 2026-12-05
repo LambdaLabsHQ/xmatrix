@@ -119,6 +119,13 @@ import {
   shouldDeferLiveBlockCommit,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
+import {
+  caretLineHoldsEditingCommand,
+  commandFenceDecorations,
+  landHintDecoration,
+  liveBlockCommandState,
+  type LiveBlockCommandState,
+} from "./live-block-command-state";
 import { useMentionReadIndex } from "./mention-read-chip";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { usePageReferenceScope } from "./page-reference-chip";
@@ -743,25 +750,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   };
   const applyExternalDraftRef = useRef<(next: string) => void>(() => {});
   const resumeAutoCommitRef = useRef<() => void>(() => {});
-  const applyBufferedCommitRef = useRef<() => void>(() => {});
-  const cancelBufferedEditRef = useRef<() => void>(() => {});
-  const [baselineDraftText, setBaselineDraftText] = useState(() => props.initialBaselineBody ?? props.initialBody);
 
   const completionEnabled = Boolean(props.completion?.enabled);
   const liveChannel = useChannelForComposer(props.completion?.channel ?? null);
   const liveChannelRef = useRef(liveChannel);
   liveChannelRef.current = liveChannel;
-  const declarationEditBuffered = useMemo(
-    () => shouldBufferCollaborationDeclarationEdit(
-      props.mode === "edit" ? baselineDraftText : "",
-      draftText,
-    ),
-    [props.mode, baselineDraftText, draftText],
-  );
-  const declarationEditIncomplete = useMemo(
-    () => declarationEditBuffered && hasIncompleteAgentDeclaration(draftText),
-    [declarationEditBuffered, draftText],
-  );
 
   useEffect(() => {
     refreshImageViews();
@@ -906,6 +899,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let baselineMarkdown = propsRef.current.initialBaselineBody !== undefined
       ? editableMarkdownOf(buildInitialDoc(propsRef.current.initialBaselineBody))
       : editableMarkdownOf(initialDoc);
+    // The landed body: commands it holds keep their landed look; any other is drawn editing.
+    let commandRefreshQueued = false;
+    const landBaseline = (next: string) => {
+      baselineMarkdown = next;
+      if (commandRefreshQueued) return;
+      commandRefreshQueued = true;
+      queueMicrotask(() => {
+        commandRefreshQueued = false;
+        if (!view.isDestroyed) view.setProps({});
+      });
+    };
     let lastConfirmedServerBody = baselineMarkdown;
     let preHttpCommitServerBody = baselineMarkdown;
     let hasLocalHttpCommit = false;
@@ -1201,7 +1205,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       const incompleteDeclaration = hasIncompleteAgentDeclaration(rawMd);
       if (incompleteDeclaration && reason === "shortcut") {
-        setCommitError("Finish the agent declaration or Norn block before applying, or press Esc to cancel.");
+        setCommitError("Finish the command before it lands (↵), or press Esc to cancel.");
         return false;
       }
       // In a zero-Agent Channel, persist fast at 450ms without triggering auto-summon mid-typing;
@@ -1239,7 +1243,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         restoreAttachments?: readonly ChannelAttachment[],
         restorePicks?: ComposerInvocationDraft,
       ) => {
-        baselineMarkdown = prevBaseline;
+        landBaseline(prevBaseline);
         hasUserDocChange = prevDirty || true;
         dismissed = false;
         if (propsRef.current.mode === "insert" && !boundBlockId) committedOnce = false;
@@ -1272,8 +1276,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (!hasExplicitSelections) {
           const sent = crdtSession!.flush({ notifyAgents, reason: flushReason });
           if (sent) {
-            baselineMarkdown = md;
-            setBaselineDraftText(md);
+            landBaseline(md);
             hasUserDocChange = false;
             setCommitError(null);
             const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
@@ -1294,7 +1297,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const prevPicks = picksRef.current;
           const { body, meta } = buildCommitPayload(md, reason, attachments, notifyAgents);
           const selectedTargets = meta.selections ?? [];
-          baselineMarkdown = md;
+          landBaseline(md);
           hasUserDocChange = false;
           committing = true;
           setCommitError(null);
@@ -1350,7 +1353,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const prevDirty = hasUserDocChange;
       const prevPicks = picksRef.current;
       const httpBaseBody = lastConfirmedServerBody;
-      baselineMarkdown = md;
+      landBaseline(md);
       hasUserDocChange = false;
       committing = true;
       if (propsRef.current.mode === "insert" && !isBoundInsert) committedOnce = true;
@@ -1387,7 +1390,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         .then((committedId) => {
           preHttpCommitServerBody = httpBaseBody;
           lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, allAttachments);
-          setBaselineDraftText(wireBody);
           for (const id of committedIds) committedAttachmentIds.add(id);
           if (deferAutoSummon && !closeAfter) {
             scheduleAutoSummonSettle();
@@ -1503,12 +1505,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       setCommitError(null);
       dismissAndClose();
     };
-    applyBufferedCommitRef.current = () => {
-      if (!dismissed && !view.isDestroyed) {
-        commitIfDirty("shortcut", true);
-      }
-    };
-    cancelBufferedEditRef.current = cancelAndRevertIfBuffered;
 
     const activePendingUploads = pendingUploadsRef.current;
     const findImagePosBySrc = (src: string): { pos: number; node: DocNode } | null => {
@@ -1791,7 +1787,25 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           return true;
         }
       }
-      return false;
+      return landCommandOnEnter();
+    };
+
+    // `↵` on a line holding a command that has not landed lands the block, as
+    // ⌘↵ does; anywhere else (prose, a code block) it writes a new line.
+    const landCommandOnEnter = (): boolean => {
+      if (isAnyCompletionOpen()) return false;
+      const { state } = view;
+      const commands = commandStateOf(state);
+      if (commands.inline.length === 0) return false;
+      const text = editableMarkdownOf(state.doc);
+      const holds = caretLineHoldsEditingCommand(
+        caretLineOf(state),
+        commands.inline,
+        (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
+      );
+      if (!holds) return false;
+      commitIfDirty("shortcut", true);
+      return true;
     };
 
     const handleSplitEnter = (): boolean => {
@@ -1839,30 +1853,59 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return true;
     };
 
-    let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; set: DecorationSet } | null = null;
+    let decoCache: {
+      doc: DocNode;
+      inputs: MentionDecorationInputs;
+      landed: string;
+      commands: LiveBlockCommandState;
+      set: DecorationSet;
+    } | null = null;
+    // Commands compare against what has landed; a fresh insert has landed nothing.
+    const landedMarkdown = (): string =>
+      propsRef.current.mode === "edit" || boundBlockId !== null ? baselineMarkdown : "";
+    const commandStateOf = (state: EditorState): LiveBlockCommandState => {
+      const landed = landedMarkdown();
+      if (decoCache && decoCache.doc === state.doc && decoCache.landed === landed) return decoCache.commands;
+      return liveBlockCommandState(landed, editableMarkdownOf(state.doc));
+    };
+    const caretLineOf = (state: EditorState) => {
+      const { $from } = state.selection;
+      return { lineStart: $from.start(), lineEnd: $from.end(), inCode: $from.parent.type.spec.code === true };
+    };
     const mentionDecorations = (state: EditorState): DecorationSet => {
       const inputs = decorationInputsRef.current;
+      const landed = landedMarkdown();
+      let set: DecorationSet;
+      let commands: LiveBlockCommandState;
       if (
         decoCache &&
         decoCache.doc === state.doc &&
+        decoCache.landed === landed &&
         decoCache.inputs.mentionIndex === inputs.mentionIndex &&
         decoCache.inputs.busyInstances === inputs.busyInstances &&
         decoCache.inputs.currentUserIdentityId === inputs.currentUserIdentityId &&
         decoCache.inputs.references === inputs.references
       ) {
-        return decoCache.set;
+        set = decoCache.set;
+        commands = decoCache.commands;
+      } else {
+        const text = editableMarkdownOf(state.doc);
+        commands = liveBlockCommandState(landed, text);
+        const posOf = (offset: number) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text);
+        set = text
+          ? buildMentionSpanDecorations(state.doc, text, posOf, inputs, commands.inline)
+            .add(state.doc, commandFenceDecorations(state.doc, text, commands.fences))
+          : DecorationSet.empty;
+        decoCache = { doc: state.doc, inputs, landed, commands, set };
       }
+      if (commands.inline.length === 0 || view.isDestroyed || !view.hasFocus()) return set;
       const text = editableMarkdownOf(state.doc);
-      const set = text
-        ? buildMentionSpanDecorations(
-            state.doc,
-            text,
-            (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
-            inputs,
-          )
-        : DecorationSet.empty;
-      decoCache = { doc: state.doc, inputs, set };
-      return set;
+      const hint = landHintDecoration(
+        caretLineOf(state),
+        commands.inline,
+        (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
+      );
+      return hint ? set.add(state.doc, [hint]) : set;
     };
 
     const runUndo = () => {
@@ -2027,9 +2070,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       view.dom.dataset.liveBlockCrdt = "active";
 
       const syncedMd = editableMarkdownOf(view.state.doc);
-      baselineMarkdown = syncedMd;
+      landBaseline(syncedMd);
       lastConfirmedServerBody = syncedMd;
-      setBaselineDraftText(syncedMd);
       if (crdtSyncWaitTimer !== null) {
         window.clearTimeout(crdtSyncWaitTimer);
         crdtSyncWaitTimer = null;
@@ -2314,7 +2356,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           setIsEmptyDoc(nextMd.trim().length === 0);
           if (isRemoteYjsChange) {
-            if (!hasUserDocChange) baselineMarkdown = nextMd;
+            if (!hasUserDocChange) landBaseline(nextMd);
             setDraftText(nextMd);
             if (canPublishDraft()) {
               propsRef.current.onBodyChange?.(nextMd);
@@ -2511,7 +2553,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           if (event.type === "committed") {
             lastConfirmedServerBody = event.body;
-            if (!hasUserDocChange) baselineMarkdown = event.body;
+            if (!hasUserDocChange) landBaseline(event.body);
             if (!crdtAttached && pendingCrdtAttach) {
               hasReceivedPostCommitSync = true;
               scheduleCrdtAttach();
@@ -2523,7 +2565,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             if (crdtAttached) {
               if (!hasUserDocChange) {
                 const syncedNow = currentMarkdown();
-                baselineMarkdown = syncedNow;
+                landBaseline(syncedNow);
                 lastConfirmedServerBody = syncedNow;
               }
             } else {
@@ -2898,41 +2940,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               </span>
             );
           })}
-        </div>
-      )}
-      {declarationEditBuffered && (
-        <div
-          data-testid="live-block-declaration-buffer-bar"
-          className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground"
-        >
-          <span>
-            {declarationEditIncomplete
-              ? "Editing declaration / Norn block — finish before applying"
-              : "Buffered in document — click outside or press ⌘↵ to apply"}
-          </span>
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                cancelBufferedEditRef.current();
-              }}
-              className="text-muted-foreground transition-colors hover:text-foreground"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={declarationEditIncomplete}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                applyBufferedCommitRef.current();
-              }}
-              className="font-medium text-foreground transition-colors hover:text-primary disabled:opacity-45"
-            >
-              Apply
-            </button>
-          </div>
         </div>
       )}
       {commitError && (
