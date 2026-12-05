@@ -290,12 +290,12 @@ test("applyResolvedLaunchConditionsToBody materializes inferred launch parameter
       {
         selectionIndex: 0,
         agent: "claude",
-        machine: "srv2006562",
+        machine: "srv-demo",
         model: "opus",
         effort: "high",
       },
     ]),
-    "@claude repo:LambdaLabsHQ/xmatrix machine:srv2006562 model:opus effort:high 修一下",
+    "@claude repo:LambdaLabsHQ/xmatrix machine:srv-demo model:opus effort:high 修一下",
   );
 
   // @auto with all conditions written still materializes the chosen harness.
