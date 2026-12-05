@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: wide Channel/Page tables scroll sideways again
+
+Wide Markdown tables in Channels and Pages were clipped at the reading column with no usable horizontal scroll. LiveBlockEditor and the Page editor now wrap tables in the same `.message-table-scroll` scrollport as read-mode Markdown (instead of `display:block` overflow on the `<table>` itself), and quote blocks keep `min-w-0` so nested tables stay constrained. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: autonomous global Space reasoning brain for Codex Voice (`dynamicTools` dual-brain)
 
 Enables Codex Realtime v3's native dual-brain autonomous reasoning thread (`clientManagedHandoffs: false`, `backendReasoningStatus: true`) backed by typed Space-wide `dynamicTools` so the voice companion can autonomously inspect the entire Space and think across multiple Pages, Channels, Overview results, and waiting approvals:
