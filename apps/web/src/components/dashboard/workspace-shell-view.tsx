@@ -336,7 +336,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineReact,
     handleTimelineEdit,
     handleTimelineRecall,
-    handleTimelineUndoBlock,
     handleTimelineUnsentAction,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
@@ -2455,7 +2454,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onReact={handleTimelineReact}
         onEdit={handleTimelineEdit}
         onRecall={handleTimelineRecall}
-        onUndoBlock={canUseSelectedChannel ? handleTimelineUndoBlock : undefined}
         onUnsentAction={handleTimelineUnsentAction}
         onOpenThread={handleTimelineOpenThread}
         onMentionSender={handleDocumentMentionSender}
