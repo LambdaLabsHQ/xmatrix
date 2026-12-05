@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   createAgentAttentionStream,
+  extractChannelDocumentOutline,
   parseChannelDocumentCommentCreateRequest,
   parseChannelDocumentCommentPayload,
   parseChannelDocumentCommentUpdateRequest,
@@ -108,4 +109,24 @@ test("Phase 2 character-range document comment payloads and requests validate fa
   assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "resolve" }), { action: "resolve" });
   assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: " ok " }), { action: "reply", body: "ok" });
   assert.equal(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: "   " }), undefined);
+});
+
+test("extractChannelDocumentOutline projects Markdown heading tree and skips fenced code blocks", () => {
+  const sample = [
+    "# Architecture",
+    "Intro prose",
+    "```bash",
+    "# not a heading inside code",
+    "```",
+    "## Phase 1",
+    "### Coordinate Core ###",
+  ].join("\n");
+  const outline = extractChannelDocumentOutline(sample);
+  assert.equal(outline.length, 3);
+  assert.deepEqual(outline.map((h) => [h.level, h.title]), [
+    [1, "Architecture"],
+    [2, "Phase 1"],
+    [3, "Coordinate Core"],
+  ]);
+  assert.equal(sample.slice(outline[1].docOffset, outline[1].docEnd), "## Phase 1");
 });
