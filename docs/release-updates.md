@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: allow image paste when co-editing blocks and inside inline comments
+
+Consolidates message mutation access policy into a single exhaustive `MESSAGE_MUTATION_ACCESS` table in `@xmatrix/db` (`packages/db/src/message-control.ts`) keyed by mutation family with no fallback defaults, used directly by DB mutation/preflight/undo methods while Hub (`packages/hub/src/postgres-message-authority.ts`) passes only the mutation family. Aligns all block-content mutations (`edit-message`, `message-attachment`, and `block-undo`) to `coedit` access so Humans and Agents with Channel write access can paste/attach images and undo edits while co-editing Human/Agent prose blocks (keeping system/app/non-prose blocks fail-closed and recalled blocks author-only to un-recall). Also wires clipboard image paste upload, thumbnail previews, and attachment rendering into `InlineCommentComposerCard` and `InlineCommentThreadCard`. Hub and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the first ↵ lands a command, the next ↵ writes a new line
 
 Enter on a line holding an unlanded command landed it but also closed the editor, so there was no way to write a real new line after a command. The first ↵ now lands the command and leaves the caret where it is. With nothing left to land, the next ↵ splits the line as usual. A fresh message that is not yet bound to a block is still sent by ↵, as ⌘↵ sends it. Hosts keep the editor mounted on that landing (`meta.keepOpen`). ↵ also lands while a passive launch-field hint is open. A pause that holds a command back no longer clears the editor's dirty flag or the picked @agent, which had made the next ↵ do nothing. A fresh insert compares commands against its first landed body even before that POST binds the block. Web only. Recovery is a CI-validated beta reverting this change.

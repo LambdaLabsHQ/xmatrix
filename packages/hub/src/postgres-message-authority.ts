@@ -12,6 +12,7 @@ import {
   type DingTalkEffectAuthority,
   type AuthorityDatabaseSession,
   type AppendPostgresMessage,
+  type MessageEditFamily,
   type MessagePrincipal,
   type BlockRevisionRecord,
   type PostgresMessageSenderIdentity,
@@ -1110,7 +1111,7 @@ export async function postgresReadCollaborativeChannelBlock(
     channelId,
     messageId: blockId,
     principal: actor,
-    access: "coedit",
+    family: "edit-message",
   });
   if (candidate.recalledAt) {
     throw new MessageAuthorityError("message_recalled", 409, "Recalled blocks cannot be edited");
@@ -1181,13 +1182,6 @@ export async function postgresMessageMutation(
     });
   }
   messageId = bounded(messageId, "messageId");
-  const mutationAccess = family === "message-reaction"
-    ? "participant"
-    : family === "edit-message"
-      ? "coedit"
-      : family === "recall-message" || family === "delete-message"
-        ? "coedit_or_admin"
-        : "author";
   const { sealedAttachments: _sealedAttachments, ...digestInput } = input;
   const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
     family, input: digestInput,
@@ -1199,10 +1193,8 @@ export async function postgresMessageMutation(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const candidate = await messages.mutationCandidate({
       requestId, spaceId, channelId, messageId, principal: actor,
-      // A reaction is the reactor's own response; collaborative editing/removal
-      // lets Humans and Agents with Channel write access edit or clean up
-      // Human/Agent prose blocks in place (with non-prose blocks fail-closed).
-      access: mutationAccess,
+      // DB resolves access from MESSAGE_MUTATION_ACCESS[family] as the single source of truth.
+      family,
       includeDeleted: family === "delete-message",
     });
     const expectedEntityVersion = explicitExpectedVersion
@@ -1253,15 +1245,14 @@ export async function postgresMessageMutation(
             "System, app, and card blocks cannot be removed collaboratively",
           );
         }
-        // Non-prose card/thread-root/norn blocks require Space owner/admin authority.
-        const tombstoneAccess: "coedit_or_admin" | "author" =
-          gate.verdict === "allow_author_escalated" ? "author" : "coedit_or_admin";
+        // Non-prose card/thread-root/norn blocks require original-author or Space admin authority.
+        const escalatedAuthorOnly = gate.verdict === "allow_author_escalated";
         // Always persist block_revisions on cross-author recall/delete so original
         // content and actor attribution remain recoverable and auditable.
         const recordBlockRevision = gate.recordBlockRevision;
         const result = await messages.tombstone({
           ...base,
-          access: tombstoneAccess,
+          ...(escalatedAuthorOnly ? { escalatedAuthorOnly: true } : {}),
           kind: family === "recall-message" ? "recall" : "delete",
           redactedContentHash: REDACTED_CONTENT_HASH,
           recordBlockRevision,
@@ -1435,7 +1426,7 @@ export async function postgresMessageMutation(
         const selectionMatchesBody = body === incomingBody;
         const result = await messages.updatePrepared({
           ...base,
-          access: mutationAccess,
+          family,
           editedAt,
           prepared: stored,
           recordBlockRevision,
@@ -1630,8 +1621,7 @@ async function updateEditableRelayMessage<TPlan extends {
     channelId: string;
     messageId: string;
     principal: AuthorityPrincipal;
-    family: string;
-    access: "author" | "participant";
+    family: MessageEditFamily;
     bumpContentRevision?: boolean;
     validateCandidate: (candidate: Record<string, unknown>) => void;
     plan: (bundle: ReturnType<typeof decodeRelayV2MessagePayloadBundle>) => TPlan;
@@ -1649,7 +1639,7 @@ async function updateEditableRelayMessage<TPlan extends {
   let candidate: Record<string, unknown>;
   try {
     candidate = await messages.mutationCandidate({
-      requestId, spaceId, channelId, messageId, principal: actor, access: input.access,
+      requestId, spaceId, channelId, messageId, principal: actor, family: input.family,
     });
   } catch (error) {
     if (error instanceof MessageAuthorityError && error.code === "message_not_found") {
@@ -1697,7 +1687,7 @@ async function updateEditableRelayMessage<TPlan extends {
   }))));
   const receipt = await messages.updatePrepared({
     requestId, commandId, requestDigest, spaceId, channelId, messageId,
-    expectedEntityVersion, principal: actor, editedAt, prepared: stored, access: input.access,
+    expectedEntityVersion, principal: actor, editedAt, prepared: stored, family: input.family,
     // Activity/live-status blocks are status counters, never block revision history (design §2.5).
     recordBlockRevision: false,
     ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
@@ -1731,7 +1721,6 @@ export async function postgresMessageUpdateWorkActivity(
   const updated = await updateEditableRelayMessage(env, {
     ...input,
     family: "work-activity-update",
-    access: "author",
     // Ephemeral in-progress checkpoints already stream live over WS; only finalizing
     // bumps content_revision so daemon/web history caches do not full-walk on every checkpoint.
     bumpContentRevision: input.activity.inProgress !== true,
@@ -1803,7 +1792,6 @@ export async function postgresMessageUpdateAppFact<TMerge extends {
   const updated = await updateEditableRelayMessage(env, {
     ...input,
     family: expectedAppAuthorId === "github" ? "github-fact-update" : "app-fact-update",
-    access: "participant",
     validateCandidate(candidate) {
       if (candidate.senderKind !== "app" || candidate.senderId !== expectedAppAuthorId || candidate.recalledAt) {
         throw new MessageAuthorityError("message_not_editable", 409, `Message is not an editable ${expectedAppAuthorId} fact block`);
