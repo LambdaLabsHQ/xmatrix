@@ -1,5 +1,6 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
+import { trailingAsciiSpaces, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { hasIncompleteAgentDeclaration, landedCommandProjection } from "@xmatrix/protocol";
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { isImeKeyDown } from "../../lib/ime-keydown";
@@ -485,12 +486,11 @@ function normalizeEditableMarkdown(markdown: string): string {
 }
 
 export function editableMarkdownOf(doc: DocNode): string {
-  const canonical = normalizeEditableMarkdown(pageDocToMarkdown(doc).replace(/\n+$/u, ""));
+  const canonical = normalizeEditableMarkdown(trimTrailingNewlines(pageDocToMarkdown(doc)));
   const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
   let result = canonical;
   if (canonical.length === 0) {
-    const trailingSpaces = /[ \t]+$/u.exec(fullPlain)?.[0] ?? "";
-    result = trailingSpaces;
+    result = trailingAsciiSpaces(fullPlain);
   } else {
     // Restore trailing horizontal spaces on paragraph textblocks that CommonMark
     // trims during serialization so typing `@agent ` on any paragraph (not only
@@ -502,7 +502,7 @@ export function editableMarkdownOf(doc: DocNode): string {
       if (index > 0) plainCursor += 2;
       const childPlain = child.textBetween(0, child.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
       if (child.type.name === "paragraph" && childPlain.trim().length > 0) {
-        const trailing = /[ \t]+$/u.exec(childPlain)?.[0];
+        const trailing = trailingAsciiSpaces(childPlain);
         if (trailing) {
           const nonSpacePlainEnd = plainCursor + childPlain.length - trailing.length;
           let lineEnd = mapPlainOffsetToMarkdown(canonical, fullPlain, nonSpacePlainEnd);

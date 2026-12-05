@@ -9,6 +9,7 @@ import {
   scanTrailingFieldPrefixWord,
   trimHorizontalWhitespaceEnd,
   trimHorizontalWhitespaceStart,
+  trimJsWhitespaceEnd,
 } from "@xmatrix/core-mbt";
 
 type RetiredChatControlKind =
@@ -1651,7 +1652,7 @@ export function landedCommandProjection(landedMarkdown: string, currentMarkdown:
   if (replaced.length > 0) return null;
   if (pending.length === 0) return currentMarkdown;
   out += currentMarkdown.slice(cursor);
-  return /\s$/u.test(currentMarkdown) ? out : out.replace(/\s+$/u, "");
+  return /\s$/u.test(currentMarkdown) ? out : trimJsWhitespaceEnd(out);
 }
 
 function collaborationDeclarationSignature(markdown: string): {

@@ -1,4 +1,4 @@
-import { connectorEditShouldReplay } from "@xmatrix/core-mbt";
+import { connectorEditShouldReplay, hasNornRunLine } from "@xmatrix/core-mbt";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
@@ -490,7 +490,7 @@ export async function dispatchProductMessagePostCommit(
     );
   }
   // A message that carries `norn run` (or `norn 1 run`) blocks starts each program; its author reads why when one could not.
-  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body)) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
+  if (hasNornRunLine(input.body)) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
     logPostCommitFailure("post_commit.norn_start", input, error);
     return { refusal: "The program could not be started. Send it again." };
   }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({ ...input, sourceMessageId: input.messageId,
@@ -660,7 +660,7 @@ export async function dispatchProductMessageEditPostCommit(
       }),
     );
   }
-  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body) || /\bnorn\b[^\n]*\brun\b/u.test(input.previousBody)) {
+  if (hasNornRunLine(input.body) || hasNornRunLine(input.previousBody)) {
     tasks.push(
       syncChannelMessageNornPrograms({ ...baseInput, previousBody: input.previousBody }).catch((error): { refusal: string } => {
         logPostCommitFailure("edit_post_commit.norn_sync", baseInput, error);

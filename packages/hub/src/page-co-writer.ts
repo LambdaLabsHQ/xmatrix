@@ -2,6 +2,7 @@ import {
   PAGE_AGENT_INK_MS, PAGE_CO_WRITE_RATE, PageCoWriteParser, pageBlocks, pageChangedBlocks, type PageCoWriteAction, type PageCoWriteEvent,
   type PageCoWriteReply, type PageCoWriteRequest,
 } from "@xmatrix/protocol";
+import { trimJsWhitespaceEnd, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { Fragment, type Node as DocNode } from "prosemirror-model";
 import { Selection } from "prosemirror-state";
@@ -154,7 +155,7 @@ function enqueue(turn: Turn, events: PageCoWriteEvent[]): void {
 
 /** A block of the page as markdown, as the Agent reads it. */
 function blockMarkdown(node: DocNode): string {
-  return pageDocToMarkdown(pageSchema.topNodeType.create(null, node)).replace(/\n+$/u, "");
+  return trimTrailingNewlines(pageDocToMarkdown(pageSchema.topNodeType.create(null, node)));
 }
 
 /** The blocks some markdown describes; none for none. */
@@ -583,7 +584,7 @@ export class PageCoWriter {
     // The retired request may have been queued behind other work and never reached the harness.
     if (first || refreshed) lines.push("", INSTRUCTIONS);
     if (full) {
-      lines.push("", "The page now:", "<<<PAGE", now.replace(/\n+$/u, ""), "PAGE>>>");
+      lines.push("", "The page now:", "<<<PAGE", trimTrailingNewlines(now), "PAGE>>>");
     } else if (changedIds.length) {
       const sections = new Map(pageBlocks(now).map((block) => [block.id, now.slice(block.start, block.end)]));
       const titles = new Map(pageBlocks(this.seen).map((block) => [block.id, block.title]));
@@ -591,7 +592,7 @@ export class PageCoWriter {
       for (const id of changedIds) {
         const section = sections.get(id);
         if (section === undefined) lines.push(`- Removed: the section "${titles.get(id) ?? id}".`);
-        else lines.push(`<<<SECTION${id ? "" : " (top of the page)"}`, section.replace(/\n+$/u, ""), "SECTION>>>");
+        else lines.push(`<<<SECTION${id ? "" : " (top of the page)"}`, trimTrailingNewlines(section), "SECTION>>>");
       }
     } else {
       lines.push("", "Nothing changed in the text since you last read it.");
@@ -797,7 +798,7 @@ export class PageCoWriter {
       this.yieldTurn("someone edited what you were writing");
       return;
     }
-    const text = final ? action.text.replace(/\s+$/u, "") : action.text;
+    const text = final ? trimJsWhitespaceEnd(action.text) : action.text;
     const existing = new Set<string>();
     if (action.kind === "replace") markdownToPageDoc(action.original).descendants((node) => {
       if (node.type.name === "image") existing.add(String(node.attrs.src ?? ""));

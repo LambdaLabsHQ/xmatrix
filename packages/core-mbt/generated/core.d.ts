@@ -951,6 +951,9 @@ export function tail_next_drop_epoch(epoch: MoonBit.Int64): MoonBit.Int64;
 
 export function trim_js_ws_end_index(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Int;
 
+export function trim_trailing_class_end_index(codes: MoonBit.FixedArray<MoonBit.Int>,
+                                              mode: MoonBit.Int): MoonBit.Int;
+
 export function has_trailing_incomplete_trigger(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Bool;
 
 export function has_norn_run_line(codes: MoonBit.FixedArray<MoonBit.Int>): MoonBit.Bool;
