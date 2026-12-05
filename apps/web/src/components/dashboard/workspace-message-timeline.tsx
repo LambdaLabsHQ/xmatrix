@@ -174,7 +174,7 @@ import {
   noteMessageAttachmentMediaProgress,
 } from "./message-attachment-media-store";
 import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-menu";
-import { collectOpenRedexes } from "./live-redex-index";
+import { collectOpenRedexes, resolveDocumentOpeningAnchor } from "./live-redex-index";
 import { carriesNornBlock, MessageProgramFlowProvider } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
@@ -1109,6 +1109,22 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
   const openRedexes = useMemo(() => collectOpenRedexes(rows), [rows]);
+  const activeCursorBlockIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [blockId, placed] of agentCursorsByBlock) {
+      if (placed.some((entry) => !entry.resting)) ids.add(blockId);
+    }
+    return ids;
+  }, [agentCursorsByBlock]);
+  const openingAnchor = useMemo(
+    () => resolveDocumentOpeningAnchor({
+      rows,
+      openRedexes,
+      activeCursorBlockIds,
+      hasOlderMessages,
+    }),
+    [rows, openRedexes, activeCursorBlockIds, hasOlderMessages],
+  );
   const redexJumpCursorRef = useRef(0);
   const jumpToNextOpenRedex = useCallback(() => {
     if (openRedexes.length === 0) return;
@@ -1124,7 +1140,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [listProgress, setListProgress] = useState<{ listKey: string; step: "settling" | "open" } | null>(null);
   const listStep = listProgress?.listKey === timelineListKey ? listProgress.step : "landing";
   const [openingMeasure, setOpeningMeasure] = useState<OpeningRowMeasure | null>(null);
-  const opening = rows.length > 0 && listStep !== "open";
+  const opening = rows.length > 0 && openingAnchor.useTailOpening && listStep !== "open";
   const settling = opening && listStep === "settling";
   const [tailHandedOver, setTailHandedOver] = useState(false);
   const tailMounted = opening || tailHandedOver;
@@ -2999,7 +3015,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <Virtuoso
                     key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                     skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
-                    initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+                    initialTopMostItemIndex={{ index: openingAnchor.index, align: openingAnchor.align }}
                     heightEstimates={timelineHeightEstimates}
                     increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
                     minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={olderPrefetchThresholdPx}

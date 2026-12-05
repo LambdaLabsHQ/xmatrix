@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Wave D — attention-driven document opening anchor, live sidebar signals, and calmer LiveSyncWatchdog
+
+Replaces blind chat-room bottom-snapping on Channel open with `resolveDocumentOpeningAnchor` (`live-redex-index.ts`, `workspace-message-timeline.tsx`), focusing the first open Redex, active working cursor block, or document top for fully settled documents. Upgrades sidebar Channel rows (`channel-row-preview.tsx`, `workspace-channel-sidebar.tsx`) to prioritize live evaluating Agents and pending Redex attention over raw chat-room unread counts. Relaxes periodic `LiveSyncWatchdog` mid-turn silence nudging (`runtime_live_sync.rs`) to 180s/8 tools and 420s/18 tools (max 3/turn) so solid live cursors own routine progress while preserving dropped bare-narration and turn-end zero-output recovery. Web and CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Wave C — in-place external fact upserts for stateful connectors and unified live Redex index
 
 Generalizes `postgresMessageUpdateGitHubFact` / `upsertChannelGitHubFact` into a single-boundary `postgresMessageUpdateAppFact` / `upsertChannelAppFact` (`packages/hub/src/postgres-message-authority.ts`, `channel-messages.ts`, `product-message-append.ts`) and adds `ConnectorEvent.factKey` (`event-ingress.ts`) so stateful external pushes from Vercel deployments, Sentry issues/alerts, Stripe objects, and App Store Connect commerce states update one stable fact block in place instead of appending webhook logs. Adds a unified pure functional `collectOpenRedexes` index (`apps/web/src/components/dashboard/live-redex-index.ts`) surfaced as a clickable top-edge jump pill across all open cards, embedded Reduction Requests, live PR/CI facts, and unrecovered alerts. Hub and Web. Recovery is a CI-validated beta reverting this change.
