@@ -9,14 +9,19 @@ import { captureErrorReports, exceptionEvents } from "./support/error-reports.mj
 import { routeDomainSocket } from "../src/runtime-transport/domain-socket-route.ts";
 import { RELAY_RUNTIME_CELL_HEADER } from "../src/runtime-transport/runtime-cell-locator.ts";
 
-// HUB-BT: a Hub deploy that resets a Durable Object mid-call is expected
-// (same fence as HUB-A0 for the minute cron). Clients still get retryable 503
-// service_restarting; Sentry must not open an issue for the deploy text alone.
-test("a Durable Object reset because its code was updated warns without opening Sentry (HUB-BT)", async t => {
+function appReportingFailures(t) {
   const envelopes = captureErrorReports(t);
   const warned = t.mock.method(console, "warn", () => {});
   const app = new Hono();
   app.onError((error, c) => requestErrorResponse(c, error));
+  return { envelopes, warned, app };
+}
+
+// HUB-BT: a Hub deploy that resets a Durable Object mid-call is expected
+// (same fence as HUB-A0 for the minute cron). Clients still get retryable 503
+// service_restarting; Sentry must not open an issue for the deploy text alone.
+test("a Durable Object reset because its code was updated warns without opening Sentry (HUB-BT)", async t => {
+  const { envelopes, warned, app } = appReportingFailures(t);
   app.get("/ws/machine-daemons", () => {
     throw new Error("Durable Object reset because its code was updated.");
   });
@@ -42,10 +47,7 @@ test("a Durable Object reset because its code was updated warns without opening 
 // whose console report discarded the route. Existing status-only coverage
 // cannot protect the evidence needed to locate the failed operation.
 test("DO failures retain each HTTP route and platform flags in one readable report", async t => {
-  const envelopes = captureErrorReports(t);
-  t.mock.method(console, "warn", () => {});
-  const app = new Hono();
-  app.onError((error, c) => requestErrorResponse(c, error));
+  const { envelopes, app } = appReportingFailures(t);
   let executed = 0;
   const failures = [
     Object.assign(new Error("Connection closed: this Durable Object instance is no longer active. Reconnect or retry the request."), { retryable: true }),
@@ -177,28 +179,25 @@ test("socket metadata rejects private fields, unknown kinds and unbounded durati
 // Errors stay 500; route-tagged platform_failure evidence remains readable for
 // any 500 that still carries those flags.
 test("HTTP platform internal errors answer 503 while unrelated errors stay 500 (HUB-FH)", async t => {
-  const envelopes = captureErrorReports(t);
-  t.mock.method(console, "warn", () => {});
-  const app = new Hono();
-  app.onError((error, c) => requestErrorResponse(c, error));
-  let executed = 0;
-  const first = new Error("internal error; reference = sifej7mog8kgsjgl79jj3mn3");
-  first.stack = undefined;
-  Object.freeze(first);
-  const second = Object.assign(new Error("internal error; reference = secondplatformref99"), { remote: false });
-  second.stack = undefined;
-  const unrelated = new Error("unexpected application defect");
-  app.post("/api/channels/:channelId/blocks/:blockId/yjs", async () => { executed++; await Promise.resolve(); throw first; });
-  app.get("/api/spaces/:spaceId/pages/:pageId", async () => { executed++; await Promise.resolve(); throw second; });
-  app.post("/api/channels/:channelId/messages", async () => { executed++; await Promise.resolve(); throw unrelated; });
-  const [r1, r2, r3] = await Promise.all([
+  const { envelopes, app } = appReportingFailures(t);
+  let hits = 0;
+  const platform = new Error("internal error; reference = sifej7mog8kgsjgl79jj3mn3");
+  platform.stack = undefined;
+  Object.freeze(platform);
+  const platformRemote = Object.assign(new Error("internal error; reference = secondplatformref99"), { remote: false });
+  platformRemote.stack = undefined;
+  const defect = new Error("unexpected application defect");
+  app.post("/api/channels/:channelId/blocks/:blockId/yjs", async () => { hits++; await Promise.resolve(); throw platform; });
+  app.get("/api/spaces/:spaceId/pages/:pageId", async () => { hits++; await Promise.resolve(); throw platformRemote; });
+  app.post("/api/channels/:channelId/messages", async () => { hits++; await Promise.resolve(); throw defect; });
+  const [ticket, page, messages] = await Promise.all([
     app.request("/api/channels/private-channel/blocks/private-block/yjs?secret=private-query", {
       method: "POST", body: "private-body", headers: { authorization: "private-token" },
     }),
     app.request("/api/spaces/private-space/pages/private-page", { method: "GET" }),
     app.request("/api/channels/chan-unrelated/messages", { method: "POST", body: "{}" }),
   ]);
-  for (const response of [r1, r2]) {
+  for (const response of [ticket, page]) {
     assert.equal(response.status, 503);
     assert.equal(response.headers.get("retry-after"), "1");
     assert.deepEqual(await response.json(), {
@@ -207,11 +206,11 @@ test("HTTP platform internal errors answer 503 while unrelated errors stay 500 (
       retryable: true,
     });
   }
-  assert.equal(r3.status, 500);
-  const body = await r3.json();
+  assert.equal(messages.status, 500);
+  const body = await messages.json();
   assert.equal(body.code, "internal_error");
   assert.equal(body.retryable, false);
-  assert.equal(executed, 3, "platform and application failures are never replayed at the Worker");
+  assert.equal(hits, 3, "platform and application failures are never replayed at the Worker");
   await sendErrorReports();
   const events = exceptionEvents(envelopes);
   assert.equal(events.length, 3);
