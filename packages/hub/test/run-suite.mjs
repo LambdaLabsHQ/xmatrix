@@ -422,7 +422,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const inProcessE2eBatches = [];
   if (inProcessE2e.length > 0) {
-    const batchCount = Math.max(1, Math.min(inProcessE2e.length, 2));
+    const batchCount = Math.max(1, Math.min(inProcessE2e.length, 4));
     const bins = packBatchesByWeight(inProcessE2e, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
       inProcessE2eBatches.push({
@@ -435,9 +435,11 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const e2eSharedBatches = [];
   if (e2eShared.length > 0) {
-    // Cap batch count at workerFloor so an un-sharded Hub run boots at most
-    // one pre-warmed Workerd per worker slot (6 instead of 12 across 2 shards).
-    const batchCount = Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
+    // Run the remaining 1-2 shared Workerd infrastructure smokes in parallel so
+    // they never serialize behind each other; cap larger sets at workerFloor.
+    const batchCount = e2eShared.length <= 2
+      ? e2eShared.length
+      : Math.max(1, Math.min(e2eShared.length, workerFloor, Math.ceil(e2eShared.length / 4)));
     const bins = packBatchesByWeight(e2eShared, batchCount, (file) => knownDuration(file, 4_000));
     bins.forEach((bin, index) => {
       e2eSharedBatches.push({
@@ -450,7 +452,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pgBatches = [];
   if (pgBatched.length > 0) {
-    const batchCount = Math.max(1, Math.min(pgBatched.length, Math.ceil(pgBatched.length / 6)));
+    const batchCount = Math.max(1, Math.min(pgBatched.length, Math.ceil(pgBatched.length / 5)));
     const bins = packBatchesByWeight(pgBatched, batchCount, (file) => knownDuration(file, 1_800));
     bins.forEach((bin, index) => {
       pgBatches.push({
@@ -480,7 +482,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 100))));
+    const batchCount = Math.max(1, Math.min(pure.length, Math.max(4, Math.ceil(pure.length / 60))));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
