@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: single viewing-state `@mention` highlight across read, edit, insert, and Pages
+
+Removes the duplicate editor/composer `@mention` highlight implementation so selecting or editing a document block reuses the exact viewing-state highlight (`MENTION_CHIP_CLASS`) everywhere:
+
+- **Single highlight style (`composer-editor.tsx`, `live-block-editor.tsx`, `page-reference-chips.ts`, `page-document.css`)**: removes the split `.app-composer-chip-lead` avatar portal, `.app-composer-chip-tail`, amber `.app-composer-chip-interrupt` suffix widget, duplicate `buildLiveMentionDecorations` regex plugin, and Page mention chip avatar DOM. `LiveBlockEditor` now reuses the Channel's `MentionReadIndex` (`useMentionReadIndex()`) so historical/stopped Agent mentions keep identical highlighting when entering edit mode.
+- **Dead-branch removal (`packages/core-mbt/mbt/channel_edit_layout.mbt`)**: removes the obsolete `channel_edit_mention_shows_avatar` and `channel_edit_mention_shows_interrupt` mode toggles now that neither edit nor insert mode renders a separate mention chip style.
+
+Core-MBT and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Cloudflare platform internal errors answer retryable 503 (HUB-FH, HUB-8V)
 
 Cloudflare's stackless `internal error; reference = …` on HTTP Durable Object stubs (channel-block yjs ticket mint and other routes) previously fell through to `500 internal_error` because only socket-upgrade fetches were treated as transient (HUB-FC). Those platform blips now answer retryable `503 service_restarting` like other Durable Object outages. Separately, a retryable Launch-coordinator handover failure while recording Run rest state warned via `console.error` (and passed the Error object), so CaptureConsole reopened HUB-8V; it now warns with bounded `code` / `errorClass` only. Hub only. Recovery is a CI-validated beta reverting this change.

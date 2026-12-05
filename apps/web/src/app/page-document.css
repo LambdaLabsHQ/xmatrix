@@ -692,13 +692,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 /* An `@` that called a live Instance: one chip, its face with whether it is free, its name, and the conversation it
    was called in, quieter than the name. */
 .xmatrix-app .app-mention-chip-status {
-  position: absolute;
-  right: -0.12em;
-  top: -0.12em;
-  width: 0.4em;
-  height: 0.4em;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 0.28em;
+  width: 0.42em;
+  height: 0.42em;
   border-radius: 999px;
-  box-shadow: 0 0 0 1.5px var(--background);
 }
 .xmatrix-app .app-mention-chip-conversation {
   margin-left: 0.35em;

@@ -939,10 +939,6 @@ test "channel_edit_layout: zero-collapse surface, chrome conservation, tail pres
   assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, false), true)
   assert_eq(@core.channel_edit_inline_code_ref_promoted(true, false, true), false)
   assert_eq(@core.channel_edit_inline_code_ref_promoted(true, true, false), false)
-  assert_eq(@core.channel_edit_mention_shows_interrupt(false, true), false)
-  assert_eq(@core.channel_edit_mention_shows_interrupt(true, true), true)
-  assert_eq(@core.channel_edit_mention_shows_avatar(false), false)
-  assert_eq(@core.channel_edit_mention_shows_avatar(true), true)
 
   // CSS Cascade Level 5: unlayered beats @layer utilities; @layer utilities beats @layer base; !important reverses layer order.
   assert_true(@core.css_cascade_priority(4, false, 101, 1) > @core.css_cascade_priority(3, false, 300, 999))
