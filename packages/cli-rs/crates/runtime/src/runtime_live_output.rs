@@ -1776,6 +1776,7 @@ pub(crate) fn observe_trace(
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
             let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
+            set_default_reply_under(Some(channel_id), None);
             // Only a turn that ran to its end hears of the reply it left
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
