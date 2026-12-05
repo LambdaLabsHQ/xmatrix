@@ -4,6 +4,7 @@ import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
 import { REGISTRATION_QUOTA_POOL_SQL, registrationQuotaColumns, registrationQuotaUsage,
   upsertRegistrationQuotaObservation, type RegistrationQuotaUsage } from "./agent-registration-quota-probe.js";
+import { retryBeforeCommit } from "./transaction-recovery.js";
 
 /** Coordinates supplied by an authorized registration/Run read, never by provider metadata. */
 export interface RegistrationQuotaKey { ownerUserId: string; machineId: string; harness: string }
@@ -16,7 +17,9 @@ export async function observeRegistrationQuota(database: AuthorityDatabase, key:
   usage: unknown, requestId: string): Promise<boolean> {
   const record = routingQuotaRecord(fromPreScopeCursorWire(usage, key.harness), Date.now());
   if (!record) return false;
-  return database.transaction({ requestId, operation: "registration.quota.observe-instance" }, async tx => {
+  // HUB-FK: database-only upsert; CONNECTION_TERMINATED before COMMIT committed
+  // nothing, so one fresh session may run it again (same fence as presentation).
+  return retryBeforeCommit(() => database.transaction({ requestId, operation: "registration.quota.observe-instance" }, async tx => {
     const rows = await tx.query<QueryResultRow>({ name: "registration_quota_instance_pool_v1",
       text: `SELECT ${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id FROM control.agent_registration_environments e
         WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=$3`,
@@ -24,7 +27,7 @@ export async function observeRegistrationQuota(database: AuthorityDatabase, key:
     if (!rows[0]) return false;
     return upsertRegistrationQuotaObservation(tx, { ownerUserId: key.ownerUserId,
       quotaPoolId: String(rows[0].quota_pool_id), record });
-  });
+  }));
 }
 
 /** A registration and its pool's reading, as both readers select them. */
