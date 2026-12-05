@@ -273,3 +273,154 @@ export function computeSelectionPopoverPlacement(input: {
     placeBelow,
   };
 }
+
+export interface CommentTimelineLike {
+  readonly messageId?: string;
+  readonly parentMessageId?: string;
+  readonly afterMessageId?: string;
+  readonly body: string;
+  readonly author?: string;
+  readonly recalledAt?: string;
+}
+
+export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
+  readonly id: string;
+  readonly targetMessageId: string;
+  readonly quote: string;
+  readonly parsed: ParsedReductionRequest;
+  readonly root: T;
+  readonly replies: readonly T[];
+}
+
+export interface InlineCommentCollection<T extends CommentTimelineLike = CommentTimelineLike> {
+  readonly threadsByTarget: ReadonlyMap<string, readonly InlineCommentThread<T>[]>;
+  readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
+  /**
+   * Message IDs rendered inside their anchored passage popover (or hidden because
+   * resolved) so they do not clutter the bottom of the message timeline.
+   */
+  readonly hostedMessageIds: ReadonlySet<string>;
+}
+
+/**
+ * Groups persisted ` ```comment ` messages and their direct/chained replies into
+ * passage-anchored comment threads. Open comments whose target message and quote
+ * exist in the live timeline are hosted directly on the highlighted words; resolved
+ * comments disappear cleanly from the document flow without leaving leftover cards.
+ */
+export function collectInlineCommentThreads<T extends CommentTimelineLike>(
+  messages: readonly T[],
+): InlineCommentCollection<T> {
+  const byId = new Map<string, T>();
+  for (const message of messages) {
+    if (!message.recalledAt && message.messageId) byId.set(message.messageId, message);
+  }
+
+  const parsedByCommentId = new Map<string, { readonly message: T; readonly parsed: ParsedReductionRequest }>();
+  for (const message of messages) {
+    if (message.recalledAt || !message.messageId) continue;
+    const parsed = parseReductionRequestBlock(message.body);
+    if (parsed) parsedByCommentId.set(message.messageId, { message, parsed });
+  }
+
+  // Assign non-comment replies to their owning comment root (following parentMessageId / afterMessageId chains).
+  const ownerOfMessage = new Map<string, string>();
+  const repliesByCommentId = new Map<string, T[]>();
+  for (const commentId of parsedByCommentId.keys()) {
+    ownerOfMessage.set(commentId, commentId);
+    repliesByCommentId.set(commentId, []);
+  }
+
+  for (const message of messages) {
+    if (message.recalledAt || !message.messageId) continue;
+    if (parsedByCommentId.has(message.messageId)) continue;
+    const owner = (message.parentMessageId && ownerOfMessage.get(message.parentMessageId))
+      ?? (message.afterMessageId && ownerOfMessage.get(message.afterMessageId));
+    if (!owner) continue;
+    ownerOfMessage.set(message.messageId, owner);
+    repliesByCommentId.get(owner)?.push(message);
+  }
+
+  const threadsByTarget = new Map<string, InlineCommentThread<T>[]>();
+  const threadById = new Map<string, InlineCommentThread<T>>();
+  const hostedMessageIds = new Set<string>();
+
+  for (const [commentId, { message, parsed }] of parsedByCommentId.entries()) {
+    const replies = repliesByCommentId.get(commentId) ?? [];
+    if (parsed.status === "resolved") {
+      hostedMessageIds.add(commentId);
+      for (const reply of replies) {
+        if (reply.messageId) hostedMessageIds.add(reply.messageId);
+      }
+      continue;
+    }
+
+    const target = byId.get(parsed.targetMessageId);
+    const anchoredInTarget = Boolean(
+      target && parsed.quote && findAnchorQuoteRange(target.body, parsed.quote),
+    );
+    const thread: InlineCommentThread<T> = {
+      id: commentId,
+      targetMessageId: parsed.targetMessageId,
+      quote: parsed.quote,
+      parsed,
+      root: message,
+      replies,
+    };
+    threadById.set(commentId, thread);
+    if (!anchoredInTarget) continue;
+
+    const list = threadsByTarget.get(parsed.targetMessageId) ?? [];
+    list.push(thread);
+    threadsByTarget.set(parsed.targetMessageId, list);
+    hostedMessageIds.add(commentId);
+    for (const reply of replies) {
+      if (reply.messageId) hostedMessageIds.add(reply.messageId);
+    }
+  }
+
+  return { threadsByTarget, threadById, hostedMessageIds };
+}
+
+export interface AnchoredPopoverPosition {
+  readonly left: number;
+  readonly top: number;
+  readonly placeAbove: boolean;
+  readonly width: number;
+}
+
+/**
+ * Places a floating comment composer or thread card directly beneath (or above,
+ * when near the viewport/keyboard bottom) the exact highlighted text span,
+ * clamped horizontally inside the viewport with zero sightline jump.
+ */
+export function computeAnchoredPopoverPosition(input: {
+  readonly anchorRect: { readonly left: number; readonly top: number; readonly bottom: number; readonly width: number };
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly visualViewportHeight?: number;
+  readonly visualViewportOffsetTop?: number;
+  readonly preferredWidth?: number;
+  readonly estimatedHeight?: number;
+}): AnchoredPopoverPosition {
+  const gutter = 12;
+  const preferredWidth = input.preferredWidth ?? 352;
+  const estimatedHeight = input.estimatedHeight ?? 200;
+  const width = Math.max(240, Math.min(preferredWidth, input.viewportWidth - gutter * 2));
+  const vvTop = input.visualViewportOffsetTop ?? 0;
+  const vvHeight = input.visualViewportHeight ?? input.viewportHeight;
+  const visibleBottom = vvTop + vvHeight;
+  const roomBelow = visibleBottom - input.anchorRect.bottom - 12;
+  const roomAbove = input.anchorRect.top - vvTop - 12;
+  const placeAbove = roomBelow < estimatedHeight && roomAbove > roomBelow;
+
+  const left = Math.max(
+    gutter,
+    Math.min(Math.max(gutter, input.viewportWidth - width - gutter), input.anchorRect.left),
+  );
+  const top = placeAbove
+    ? Math.max(vvTop + gutter + 48, input.anchorRect.top - 8)
+    : Math.min(Math.max(vvTop + gutter, visibleBottom - 80), input.anchorRect.bottom + 8);
+
+  return { left, top, placeAbove, width };
+}

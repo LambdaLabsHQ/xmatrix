@@ -4,7 +4,9 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   MAX_REDUCTION_QUOTE_CHARS,
+  collectInlineCommentThreads,
   collectOpenReductionAnchorsByTarget,
+  computeAnchoredPopoverPosition,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
   formatReductionRequestBlock,
@@ -141,4 +143,56 @@ test("computeSelectionPopoverPlacement docks at bottom on touch/narrow viewports
     }),
     { mode: "floating", left: 56, top: 64, placeBelow: true },
   );
+});
+
+test("collectInlineCommentThreads hosts anchored comments with replies and hides resolved threads", () => {
+  const target = { messageId: "m1", body: "第一段正文。\n\n第二段里有一句需要讨论的话。" };
+  const openComment = {
+    messageId: "c1",
+    parentMessageId: "m1",
+    author: "Daniel",
+    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "需要讨论的话", content: "这里怎么改？" }),
+  };
+  const reply1 = { messageId: "r1", parentMessageId: "c1", author: "agent", body: "建议精简。" };
+  const reply2 = { messageId: "r2", afterMessageId: "r1", author: "Daniel", body: "好的。" };
+  const resolvedComment = {
+    messageId: "c2",
+    parentMessageId: "m1",
+    author: "Daniel",
+    body: markReductionRequestResolved(
+      formatReductionRequestBlock({ targetMessageId: "m1", quote: "第一段正文", content: "旧问题" }),
+    ),
+  };
+  const orphanComment = {
+    messageId: "c3",
+    parentMessageId: "m1",
+    author: "Daniel",
+    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "已删除的句子", content: "找不到了" }),
+  };
+
+  const result = collectInlineCommentThreads([target, openComment, reply1, reply2, resolvedComment, orphanComment]);
+  assert.equal(result.threadsByTarget.get("m1")?.length, 1);
+  assert.deepEqual(result.threadsByTarget.get("m1")?.[0].replies.map((r) => r.messageId), ["r1", "r2"]);
+  assert.equal(result.hostedMessageIds.has("c1"), true);
+  assert.equal(result.hostedMessageIds.has("r1"), true);
+  assert.equal(result.hostedMessageIds.has("r2"), true);
+  assert.equal(result.hostedMessageIds.has("c2"), true);
+  assert.equal(result.hostedMessageIds.has("c3"), false);
+});
+
+test("computeAnchoredPopoverPosition pins beneath selection and flips above near bottom", () => {
+  const below = computeAnchoredPopoverPosition({
+    anchorRect: { left: 120, top: 200, bottom: 222, width: 160 },
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  });
+  assert.deepEqual(below, { left: 120, top: 230, placeAbove: false, width: 352 });
+
+  const above = computeAnchoredPopoverPosition({
+    anchorRect: { left: 1000, top: 680, bottom: 702, width: 180 },
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    estimatedHeight: 200,
+  });
+  assert.deepEqual(above, { left: 916, top: 672, placeAbove: true, width: 352 });
 });

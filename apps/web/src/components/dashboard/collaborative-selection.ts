@@ -18,12 +18,14 @@ export const READING_SELECTION_ALPHA = 0.15;
 export const COEDIT_TRACE_ALPHA = 0.12;
 /** Crisp author-colored underline alpha for unreduced cross-author human co-edit insertions. */
 export const COEDIT_TRACE_UNDERLINE_ALPHA = 0.65;
-/** Warm amber paper tint for text passages with an open inline Reduction Request. */
-export const REDUCTION_ANCHOR_ALPHA = 0.18;
-/** Warm amber underline alpha for open Reduction Request anchor passages. */
-export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.55;
-/** Default warm amber color for open Reduction Request anchor highlights. */
-export const REDUCTION_ANCHOR_COLOR = "#d97706";
+/** Warm gold paper tint for text passages with an open inline comment. */
+export const REDUCTION_ANCHOR_ALPHA = 0.24;
+/** Slightly richer warm gold tint while the passage's comment popover is open. */
+export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.42;
+/** Crisp warm gold underline alpha for open inline comment anchor passages. */
+export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.78;
+/** Google-Docs warm gold color for open inline comment highlights. */
+export const REDUCTION_ANCHOR_COLOR = "#f2b632";
 /** Total dwell window (ms) before a transient reading highlight fades out cleanly. */
 export const READING_SELECTION_DURATION_MS = 6_000;
 /** Smooth fade-out tail (ms) at the end of the reading dwell window. */
@@ -39,9 +41,13 @@ export interface CollaborativeSelectionRange {
   /**
    * - `"reading"`: gentler 15% tint, `data-reading-selection="true"`, and smooth fade-out.
    * - `"coedit"`: subtle 12% author tint + underline for unreduced cross-author human insertions.
-   * - `"anchor"`: warm amber tint + underline marking a passage with an open Reduction Request.
+   * - `"anchor"`: warm gold highlight marking a passage with an open inline comment.
    */
   readonly kind?: "selection" | "reading" | "coedit" | "anchor";
+  /** For `"anchor"` ranges: comment message ID (or `"__draft__"`) attached to this span. */
+  readonly commentId?: string;
+  /** For `"anchor"` ranges: whether this comment popover is currently open/focused. */
+  readonly active?: boolean;
   /** True during the fade-out tail of a transient reading selection. */
   readonly fading?: boolean;
 }
@@ -671,14 +677,17 @@ export function applyCollaborativeSelectionsToHast(
               : isCoEdit
                 ? collaborativeSelectionBackground(range.color, COEDIT_TRACE_ALPHA)
                 : isAnchor
-                  ? collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_ALPHA)
+                  ? collaborativeSelectionBackground(
+                    range.color,
+                    range.active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA,
+                  )
                   : collaborativeSelectionBackground(range.color);
             const style = isReading
               ? `background-color: ${bg}; border-radius: 2px; transition: background-color ${READING_SELECTION_FADE_MS}ms ease-out;`
               : isCoEdit
                 ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
                 : isAnchor
-                  ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_UNDERLINE_ALPHA)}; border-radius: 2px;`
+                  ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_UNDERLINE_ALPHA)}; border-radius: 2px; cursor: pointer;`
                   : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",
@@ -693,12 +702,14 @@ export function applyCollaborativeSelectionsToHast(
                 ...(isReading ? { dataReadingSelection: "true" } : {}),
                 ...(isCoEdit ? { dataCoeditTrace: "true" } : {}),
                 ...(isAnchor ? { dataReductionAnchor: "true" } : {}),
+                ...(isAnchor && range.commentId ? { dataCommentId: range.commentId } : {}),
+                ...(isAnchor && range.active ? { dataCommentActive: "true" } : {}),
                 dataSelectionColor: range.color,
                 ...(range.actorId ? { dataSelectionActorId: range.actorId } : {}),
                 ...(range.actorKind ? { dataSelectionActorKind: range.actorKind } : {}),
                 ...(range.label ? { dataSelectionLabel: range.label } : {}),
                 ...(isCoEdit && range.label ? { title: `Edited by ${range.label}` } : {}),
-                ...(isAnchor ? { title: range.label ? `Open annotation by ${range.label}` : "Open annotation" } : {}),
+                ...(isAnchor ? { title: range.label ? `${range.label} 的评论` : "查看评论" } : {}),
                 style,
               },
               children: [wrapped],
