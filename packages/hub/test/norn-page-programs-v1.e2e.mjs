@@ -85,7 +85,7 @@ test("a page program resolves Space libraries from another page, stays pinned ac
     "adopted library request",
   );
   assert.equal(afterAdopt.channelId, running.channelId);
-}));
+}, { withDaemon: false }));
 
 test("keyed branches of a page program run in isolated conversations with separate Agent instances and per-branch status", () => pageScene("norn-branches", async ({
   worker, daemon, scenario, call, pages, until,
