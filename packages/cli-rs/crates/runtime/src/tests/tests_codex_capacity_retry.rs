@@ -16,6 +16,8 @@ async fn capacity_fixture_relay(
             AgentInstanceServerMessage::AgentInstanceConnected {
                 agent: connected_agent.clone(),
                 peers: vec![],
+                hub_version: None,
+                hub_release_channel: None,
                 hub_capabilities: Some(vec!["agent_turn_retry".into(), "agent_turn_retry_channel_message".into()]),
             },
         )

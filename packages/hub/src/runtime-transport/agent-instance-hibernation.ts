@@ -1,5 +1,5 @@
 import type { LiveAgentStatus } from "@xmatrix/protocol";
-import { isLiveAgentStatus } from "@xmatrix/protocol";
+import { inferClientReleaseChannel, isLiveAgentStatus, normalizeClientPlatform } from "@xmatrix/protocol";
 import type { AgentInstanceRuntimeSession } from "./agent-instance-port";
 import {
   hibernationBoundedJson,
@@ -37,26 +37,23 @@ export function serializeAgentInstanceHibernationAttachment(
     });
   const full = parseSession(session);
   if (full) return full;
+  const baseSession: AgentInstanceRuntimeSession = {
+    principal: session.principal,
+    run: session.run,
+    connectedAt: session.connectedAt,
+    lastSeenAt: session.lastSeenAt,
+    clientVersion: session.clientVersion,
+    ...(session.clientPlatform ? { clientPlatform: session.clientPlatform } : {}),
+    ...(session.clientReleaseChannel ? { clientReleaseChannel: session.clientReleaseChannel } : {}),
+    clientProtocolVersion: session.clientProtocolVersion,
+    clientCapabilities: session.clientCapabilities,
+  };
   const compactPresentation = compactAgentInstancePresentationForHibernation(session.presentation);
   const compact = parseSession({
-      principal: session.principal,
-      run: session.run,
-      connectedAt: session.connectedAt,
-      lastSeenAt: session.lastSeenAt,
-      clientVersion: session.clientVersion,
-      clientProtocolVersion: session.clientProtocolVersion,
-      clientCapabilities: session.clientCapabilities,
-      ...(compactPresentation ? { presentation: compactPresentation } : {}),
+    ...baseSession,
+    ...(compactPresentation ? { presentation: compactPresentation } : {}),
   });
-  const parsed = compact || parseSession({
-      principal: session.principal,
-      run: session.run,
-      connectedAt: session.connectedAt,
-      lastSeenAt: session.lastSeenAt,
-      clientVersion: session.clientVersion,
-      clientProtocolVersion: session.clientProtocolVersion,
-      clientCapabilities: session.clientCapabilities,
-  });
+  const parsed = compact || parseSession(baseSession);
   if (!parsed) throw new Error("Agent Instance session cannot be serialized as a bounded hibernation attachment");
   return parsed;
 }
@@ -68,6 +65,7 @@ export function parseAgentInstanceHibernationAttachment(value: unknown): AgentIn
   if (!hibernationRecord(session) ||
       !hibernationHasOnlyKeys(session, [
         "principal", "run", "connectedAt", "lastSeenAt", "clientVersion",
+        "clientPlatform", "clientReleaseChannel",
         "clientProtocolVersion", "clientCapabilities", "presentation",
       ]) ||
       !["principal", "run", "connectedAt", "lastSeenAt"].every((key) =>
@@ -75,9 +73,13 @@ export function parseAgentInstanceHibernationAttachment(value: unknown): AgentIn
       !hibernationValidDate(session.connectedAt) || !hibernationValidDate(session.lastSeenAt)) return undefined;
   const hasValidClientVersion = session.clientVersion === undefined ||
     hibernationBoundedString(session.clientVersion, 64);
+  const hasValidClientPlatform = session.clientPlatform === undefined ||
+    normalizeClientPlatform(session.clientPlatform) !== undefined;
+  const hasValidClientReleaseChannel = session.clientReleaseChannel === undefined ||
+    inferClientReleaseChannel(undefined, session.clientReleaseChannel) !== undefined;
   const hasValidClientProtocol = session.clientProtocolVersion === undefined ||
     (Number.isSafeInteger(session.clientProtocolVersion) && (session.clientProtocolVersion as number) > 0);
-  if (!hasValidClientVersion || !hasValidClientProtocol || (session.clientCapabilities !== undefined &&
+  if (!hasValidClientVersion || !hasValidClientPlatform || !hasValidClientReleaseChannel || !hasValidClientProtocol || (session.clientCapabilities !== undefined &&
       (!Array.isArray(session.clientCapabilities) || session.clientCapabilities.length > 100 ||
        !session.clientCapabilities.every(value => hibernationBoundedString(value, 100))))) {
     return undefined;
@@ -148,6 +150,12 @@ export function parseAgentInstanceHibernationAttachment(value: unknown): AgentIn
       connectedAt: session.connectedAt,
       lastSeenAt: session.lastSeenAt,
       ...hibernationClientVersions(session),
+      ...(normalizeClientPlatform(session.clientPlatform)
+        ? { clientPlatform: normalizeClientPlatform(session.clientPlatform) }
+        : {}),
+      ...(inferClientReleaseChannel(undefined, session.clientReleaseChannel)
+        ? { clientReleaseChannel: inferClientReleaseChannel(undefined, session.clientReleaseChannel) }
+        : {}),
       ...(Array.isArray(session.clientCapabilities) ? { clientCapabilities: [...session.clientCapabilities] as string[] } : {}),
       ...(presentation ? { presentation } : {}),
     },
