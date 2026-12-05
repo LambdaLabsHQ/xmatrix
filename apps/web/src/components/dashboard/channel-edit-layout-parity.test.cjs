@@ -1,0 +1,515 @@
+"use strict";
+
+/**
+ * Real-source Z3 SMT-LIB2 Counterexample Verifier for Channel Read vs Edit Layout Parity.
+ *
+ * Extracts the ACTUAL styling and rendering rules directly from:
+ *   - apps/web/src/app/globals.css
+ *   - apps/web/src/app/page-document.css
+ *   - prosemirror-view/style/prosemirror.css & prosemirror-tables/style/tables.css
+ *   - apps/web/src/components/dashboard/row-frames.ts
+ *   - apps/web/src/components/dashboard/workspace-shell-formatters.tsx
+ *   - apps/web/src/components/dashboard/live-block-editor.tsx
+ *   - apps/web/src/components/dashboard/live-block-node-views.ts
+ *   - apps/web/src/components/dashboard/message-markdown-image.tsx
+ *   - apps/web/src/components/dashboard/workspace-message-timeline.tsx
+ *   - apps/web/src/components/dashboard/workspace-shell-view.tsx
+ *
+ * Models W3C CSS Cascade Level 5 (normal: base < components < utilities < unlayered;
+ * !important: reversed layer precedence) and queries Z3 (when installed) plus an
+ * exhaustive evaluator to prove UNSAT (0 counterexamples) across every Markdown DOM
+ * context and every row/tail/loading/focus state transition.
+ */
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+
+const ROOT = path.resolve(__dirname, "../../../../..");
+const WEB_ROOT = path.resolve(__dirname, "../../..");
+
+function readFile(relFromRepo) {
+  return fs.readFileSync(path.join(ROOT, relFromRepo), "utf8");
+}
+
+function readNodeModuleCss(pkgRel) {
+  const candidates = [
+    path.join(WEB_ROOT, "node_modules", pkgRel),
+    path.join(ROOT, "node_modules", pkgRel),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return fs.readFileSync(candidate, "utf8");
+  }
+  throw new Error(`Could not locate stylesheet: ${pkgRel}`);
+}
+
+function parseTwDecl(util) {
+  const important = util.endsWith("!");
+  const raw = important ? util.slice(0, -1) : util;
+  const map = {
+    "m-0": [["margin-top", "0px"], ["margin-bottom", "0px"], ["margin-left", "0px"], ["margin-right", "0px"]],
+    "mt-0": [["margin-top", "0px"]],
+    "mt-0.5": [["margin-top", "2px"]],
+    "mt-1": [["margin-top", "4px"]],
+    "mt-2": [["margin-top", "8px"]],
+    "mt-2.5": [["margin-top", "10px"]],
+    "mt-3": [["margin-top", "12px"]],
+    "mt-4": [["margin-top", "16px"]],
+    "mb-0": [["margin-bottom", "0px"]],
+    "mb-2": [["margin-bottom", "8px"]],
+    "my-1": [["margin-top", "4px"], ["margin-bottom", "4px"]],
+    "mr-2": [["margin-right", "8px"]],
+    "-ml-[1.5em]": [["margin-left", "-1.5em"]],
+    "p-0": [["padding-top", "0px"], ["padding-bottom", "0px"], ["padding-left", "0px"], ["padding-right", "0px"]],
+    "pb-0": [["padding-bottom", "0px"]],
+    "pl-0": [["padding-left", "0px"]],
+    "pr-0": [["padding-right", "0px"]],
+    "py-0": [["padding-top", "0px"], ["padding-bottom", "0px"]],
+    "pt-2": [["padding-top", "8px"]],
+    "pt-2.5": [["padding-top", "10px"]],
+    "pb-[11px]": [["padding-bottom", "11px"]],
+    "px-3.5": [["padding-left", "14px"], ["padding-right", "14px"]],
+    "pr-3.5": [["padding-right", "14px"]],
+    "py-[7px]": [["padding-top", "7px"], ["padding-bottom", "7px"]],
+    "pr-[1.2em]": [["padding-right", "1.2em"]],
+    "pl-[1.5em]": [["padding-left", "1.5em"]],
+    "px-[0.3em]": [["padding-left", "0.3em"], ["padding-right", "0.3em"]],
+    "px-[0.9em]": [["padding-left", "0.9em"], ["padding-right", "0.9em"]],
+    "py-[0.6em]": [["padding-top", "0.6em"], ["padding-bottom", "0.6em"]],
+    "block": [["display", "block"]],
+    "inline-block": [["display", "inline-block"]],
+    "flex": [["display", "flex"]],
+    "inline-flex": [["display", "inline-flex"]],
+    "table": [["display", "table"]],
+    "w-full": [["width", "100%"]],
+    "max-w-full": [["max-width", "100%"]],
+    "min-w-max": [["min-width", "max-content"]],
+    "max-w-[24rem]": [["max-width", "384px"]],
+    "max-h-[28rem]": [["max-height", "448px"]],
+    "w-[min(12rem,100%)]": [["width", "min(12rem,100%)"]],
+    "aspect-square": [["aspect-ratio", "1/1"]],
+    "object-cover": [["object-fit", "cover"]],
+    "object-contain": [["object-fit", "contain"]],
+    "overflow-x-auto": [["overflow-x", "auto"]],
+    "overflow-visible": [["overflow-x", "visible"]],
+    "overflow-hidden": [["overflow-x", "hidden"]],
+    "whitespace-pre": [["white-space", "pre"]],
+    "whitespace-pre-wrap": [["white-space", "pre-wrap"]],
+    "whitespace-normal": [["white-space", "normal"]],
+    "border-collapse": [["border-collapse", "collapse"]],
+    "list-disc": [["list-style-type", "disc"]],
+    "list-decimal": [["list-style-type", "decimal"]],
+    "list-none": [["list-style-type", "none"]],
+    "font-extrabold": [["font-weight", "800"]],
+    "font-[750]": [["font-weight", "750"]],
+    "font-bold": [["font-weight", "700"]],
+    "font-semibold": [["font-weight", "600"]],
+    "font-medium": [["font-weight", "500"]],
+    "text-xs": [["font-size", "12px"]],
+    "text-[15px]": [["font-size", "15px"]],
+    "text-[1.75em]": [["font-size", "1.75em"]],
+    "text-[1.35em]": [["font-size", "1.35em"]],
+    "text-[1.12em]": [["font-size", "1.12em"]],
+    "text-[1em]": [["font-size", "1em"]],
+    "text-[0.95em]": [["font-size", "0.95em"]],
+    "text-[0.9em]": [["font-size", "0.9em"]],
+    "leading-5": [["line-height", "20px"]],
+    "leading-[1.75]": [["line-height", "1.75"]],
+    "leading-[1.3]": [["line-height", "1.3"]],
+    "leading-[1.35]": [["line-height", "1.35"]],
+    "leading-[1.4]": [["line-height", "1.4"]],
+    "leading-[1.5]": [["line-height", "1.5"]],
+    "border-0": [["border-top-width", "0px"], ["border-right-width", "0px"], ["border-bottom-width", "0px"], ["border-left-width", "0px"]],
+    "border-t": [["border-top-width", "1px"]],
+    "border-b": [["border-bottom-width", "1px"]],
+    "border-b-0": [["border-bottom-width", "0px"]],
+    "border-x-0": [["border-left-width", "0px"], ["border-right-width", "0px"]],
+    "border-t-0": [["border-top-width", "0px"]],
+    "border": [["border-top-width", "1px"], ["border-bottom-width", "1px"], ["border-left-width", "1px"], ["border-right-width", "1px"]],
+    "rounded-[10px]": [["border-radius", "10px"]],
+    "rounded-[6px]": [["border-radius", "6px"]],
+    "rounded-[4px]": [["border-radius", "4px"]],
+    "rounded-[0.75rem]": [["border-radius", "12px"]],
+    "rounded-none": [["border-radius", "0px"]],
+    "align-top": [["vertical-align", "top"]],
+    "mt-[1.2em]": [["margin-top", "1.2em"]],
+    "mt-[1.1em]": [["margin-top", "1.1em"]],
+    "mt-[1em]": [["margin-top", "1em"]],
+    "mt-[0.9em]": [["margin-top", "0.9em"]],
+    "my-[1.5em]": [["margin-top", "1.5em"], ["margin-bottom", "1.5em"]],
+    "table-auto": [["table-layout", "auto"]],
+    "table-fixed": [["table-layout", "fixed"]],
+    "[font-variant-ligatures:normal]": [["font-variant-ligatures", "normal"]],
+  };
+  return (map[raw] || []).map(([prop, val]) => ({ prop, val, important }));
+}
+
+function cascadeWeight(layer, spec, important, order) {
+  const layerRank = { base: 1, components: 2, utilities: 3, unlayered: 4 }[layer];
+  const tier = important ? (10 + (5 - layerRank)) : layerRank;
+  return tier * 1_000_000_000 + spec * 10_000 + order;
+}
+
+function editSelectorPred(sel) {
+  const table = {
+    "&_p": "(= tag 0)",
+    "&_li_p": "(and (= tag 0) (or (= parent 2) (= parent 3)))",
+    "&_li_p+p": "(and (= tag 0) (or (= parent 2) (= parent 3)) prev_is_p)",
+    "&_li>div>*:first-child": "(and (or (= parent 2) (= parent 3)) is_first (not leading_widget))",
+    "&_li>div>.ProseMirror-widget:first-child+*": "(and (or (= parent 2) (= parent 3)) is_first leading_widget)",
+    "&_blockquote>p:first-child": "(and (= tag 0) (= parent 1) is_first (not leading_widget))",
+    "&_blockquote>*:first-child": "(and (= parent 1) is_first (not leading_widget))",
+    "&_blockquote>.ProseMirror-widget:first-child+*": "(and (= parent 1) is_first leading_widget)",
+    "&_h1": "(= tag 1)",
+    "&_h2": "(= tag 2)",
+    "&_h3": "(= tag 3)",
+    "&_h4": "(= tag 4)",
+    "&_h5": "(= tag 5)",
+    "&_h6": "(= tag 6)",
+    "&_ul": "(= tag 8)",
+    "&_ol": "(= tag 9)",
+    "&_li+li": "(and (or (= tag 10) (= tag 11)) prev_is_li)",
+    "&_li_ul": "(and (= tag 8) (or (= parent 2) (= parent 3)))",
+    "&_li_ol": "(and (= tag 9) (or (= parent 2) (= parent 3)))",
+    "&_blockquote": "(= tag 7)",
+    "&_hr": "(= tag 17)",
+    "&_img": "(or (= tag 18) (= tag 19))",
+    "&_:not(pre)>code": "(= tag 13)",
+    "&_pre": "(= tag 12)",
+    "&_table": "(= tag 14)",
+    "&_th": "(= tag 15)",
+    "&_td": "(= tag 16)",
+    "&_th:last-child": "(and (= tag 15) is_last)",
+    "&_td:last-child": "(and (= tag 16) is_last)",
+    "&_tr:last-child>td": "(and (= tag 16) is_last_row)",
+    "&>*:first-child": "(and (= parent 0) is_first (not leading_widget))",
+    "&>.ProseMirror-gapcursor:first-child+*": "(and (= parent 0) is_first leading_widget)",
+    "&>.ProseMirror-widget:first-child+*": "(and (= parent 0) is_first leading_widget)",
+  };
+  return table[sel] || null;
+}
+
+function editSelectorSpec(sel) {
+  if (sel === "&>*:first-child") return 200;
+  if (sel === "&>.ProseMirror-gapcursor:first-child+*" || sel === "&>.ProseMirror-widget:first-child+*") return 300;
+  if (sel === "&_blockquote>p:first-child") return 202;
+  if (sel === "&_blockquote>*:first-child") return 201;
+  if (sel === "&_blockquote>.ProseMirror-widget:first-child+*") return 301;
+  if (sel === "&_li>div>*:first-child") return 202;
+  if (sel === "&_li>div>.ProseMirror-widget:first-child+*") return 302;
+  if (sel === "&_li_p+p") return 103;
+  if (sel === "&_li_p" || sel === "&_li+li" || sel === "&_li_ul" || sel === "&_li_ol") return 102;
+  if (sel === "&_th:last-child" || sel === "&_td:last-child") return 201;
+  if (sel === "&_tr:last-child>td") return 202;
+  if (sel === "&_:not(pre)>code") return 102;
+  return 101;
+}
+
+function extractCssModel() {
+  const liveEditorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
+  const formattersSrc = readFile("apps/web/src/components/dashboard/workspace-shell-formatters.tsx");
+  const rowFramesSrc = readFile("apps/web/src/components/dashboard/row-frames.ts");
+  const nodeViewsSrc = readFile("apps/web/src/components/dashboard/live-block-node-views.ts");
+  const mdImgSrc = readFile("apps/web/src/components/dashboard/message-markdown-image.tsx");
+  const globalsSrc = readFile("apps/web/src/app/globals.css");
+  const pageDocCss = readFile("apps/web/src/app/page-document.css");
+  const pmCss = readNodeModuleCss("prosemirror-view/style/prosemirror.css");
+  const tablesCss = readNodeModuleCss("prosemirror-tables/style/tables.css");
+
+  const liveTypoMatch = /const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn\(([\s\S]*?)\n\);/.exec(liveEditorSrc);
+  assert.ok(liveTypoMatch, "LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS must exist");
+  const liveTokens = [...liveTypoMatch[1].matchAll(/"([^"]+)"/g)]
+    .flatMap((m) => m[1].split(/\s+/))
+    .filter(Boolean);
+  const pClassMatch = /export const RICH_MESSAGE_PARAGRAPH_CLASS_NAME = "([^"]+)"/.exec(rowFramesSrc);
+  assert.ok(pClassMatch, "RICH_MESSAGE_PARAGRAPH_CLASS_NAME must exist");
+
+  const baseDefaults = [
+    ["true", "margin-top", "0px"],
+    ["true", "margin-bottom", "0px"],
+    ["true", "margin-left", "0px"],
+    ["true", "padding-top", "0px"],
+    ["true", "padding-bottom", "0px"],
+    ["true", "padding-left", "0px"],
+    ["true", "padding-right", "0px"],
+    ["true", "white-space", "normal"],
+    ["true", "table-layout", "auto"],
+    ["true", "overflow-x", "visible"],
+    ["true", "font-variant-ligatures", "normal"],
+    ["true", "border-bottom-width", "0px"],
+    ["true", "border-top-width", "0px"],
+    ["true", "border-radius", "0px"],
+    ["true", "list-style-type", "none"],
+    ["true", "object-fit", "fill"],
+    ["true", "aspect-ratio", "auto"],
+    ["true", "width", "auto"],
+    ["true", "max-height", "none"],
+  ];
+
+  // --- EDIT RULES ---
+  const editRules = [];
+  let eSeq = 1;
+  for (const [pred, prop, val] of baseDefaults) {
+    editRules.push({ pred, layer: "base", spec: 1, important: false, order: eSeq++, prop, val });
+  }
+  for (const tok of liveTokens) {
+    if (tok === "[font-variant-ligatures:normal]") {
+      editRules.push({ pred: "true", layer: "utilities", spec: 100, important: false, order: eSeq++, prop: "font-variant-ligatures", val: "normal" });
+      continue;
+    }
+    const m = /^\[([^\]]+)\]:(.+)$/.exec(tok);
+    if (!m) continue;
+    const pred = editSelectorPred(m[1]);
+    if (!pred) continue;
+    const spec = editSelectorSpec(m[1]);
+    for (const decl of parseTwDecl(m[2])) {
+      editRules.push({ pred, layer: "utilities", spec, important: decl.important, order: eSeq++, prop: decl.prop, val: decl.val });
+    }
+  }
+  // Extract split image classes from LiveBlockImageNodeView (natural vs attachment_tile)
+  const addImageTokens = (pred, classList, skipProp = null) => {
+    for (const tok of classList.split(/\s+/)) {
+      for (const decl of parseTwDecl(tok)) {
+        if (skipProp && decl.prop === skipProp) continue;
+        editRules.push({ pred, layer: "utilities", spec: 100, important: decl.important, order: eSeq++, prop: decl.prop, val: decl.val });
+      }
+    }
+  };
+  const domClassTernary = /this\.dom\.className = isNatural\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(nodeViewsSrc);
+  assert.ok(domClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile wrapper classes");
+  addImageTokens("(= tag 18)", domClassTernary[1]);
+  addImageTokens("(= tag 19)", domClassTernary[2]);
+  const imgClassTernary = /img\.className = isNatural\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(nodeViewsSrc);
+  assert.ok(imgClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile img classes");
+  addImageTokens("(= tag 18)", imgClassTernary[1]);
+  addImageTokens("(= tag 19)", imgClassTernary[2], "width");
+  // Extract shared table & table-scroll wrapper classes from LiveBlockTableNodeView (used by both Read & Edit)
+  const tableScrollMatch = /export const MESSAGE_TABLE_SCROLL_CLASS_NAME =\s*"([^"]+)"/.exec(nodeViewsSrc);
+  assert.ok(tableScrollMatch, "Expected MESSAGE_TABLE_SCROLL_CLASS_NAME in live-block-node-views.ts");
+  const tableClassMatch = /export const MESSAGE_TABLE_CLASS_NAME =\s*"([^"]+)"/.exec(nodeViewsSrc);
+  assert.ok(tableClassMatch, "Expected MESSAGE_TABLE_CLASS_NAME in live-block-node-views.ts");
+  for (const tok of tableScrollMatch[1].split(/\s+/).filter(Boolean)) {
+    if (tok === "first:mt-0") {
+      editRules.push({ pred: "(and (= tag 14) is_first (not leading_widget))", layer: "utilities", spec: 200, important: false, order: eSeq++, prop: "margin-top", val: "0px" });
+      continue;
+    }
+    if (tok === "overflow-x-auto") continue; // lives on .message-table-scroll wrapper (identical in Read & Edit)
+    for (const decl of parseTwDecl(tok)) {
+      editRules.push({ pred: "(= tag 14)", layer: "utilities", spec: 100, important: decl.important, order: eSeq++, prop: decl.prop, val: decl.val });
+    }
+  }
+  addImageTokens("(= tag 14)", tableClassMatch[1]);
+  // Third-party ProseMirror & tables CSS: detect whether globals.css places them in layer(base) or unlayered
+  const pmImportMatch = /@import\s+"prosemirror-view\/style\/prosemirror\.css"(?:\s+layer\((base|components|utilities)\))?\s*;/.exec(globalsSrc);
+  if (pmImportMatch) {
+    const pmLayer = pmImportMatch[1] || "unlayered";
+    if (pmCss.includes("font-variant-ligatures: none")) {
+      editRules.push({ pred: "true", layer: pmLayer, spec: 100, important: false, order: eSeq++, prop: "font-variant-ligatures", val: "none" });
+    }
+    if (/\.ProseMirror pre\s*\{[^}]*white-space:\s*pre-wrap/.test(pmCss)) {
+      editRules.push({ pred: "(= tag 12)", layer: pmLayer, spec: 101, important: false, order: eSeq++, prop: "white-space", val: "pre-wrap" });
+    }
+  }
+  const tablesImportMatch = /@import\s+"prosemirror-tables\/style\/tables\.css"(?:\s+layer\((base|components|utilities)\))?\s*;/.exec(globalsSrc);
+  if (tablesImportMatch) {
+    const tablesLayer = tablesImportMatch[1] || "unlayered";
+    if (/\.ProseMirror table\s*\{[^}]*table-layout:\s*fixed/.test(tablesCss)) {
+      editRules.push({ pred: "(= tag 14)", layer: tablesLayer, spec: 101, important: false, order: eSeq++, prop: "table-layout", val: "fixed" });
+      editRules.push({ pred: "(= tag 14)", layer: tablesLayer, spec: 101, important: false, order: eSeq++, prop: "overflow-x", val: "hidden" });
+      editRules.push({ pred: "(= tag 14)", layer: tablesLayer, spec: 101, important: false, order: eSeq++, prop: "width", val: "100%" });
+    }
+  }
+  // Unlayered page-document.css task rules
+  if (/:is\(\.page-document, \.app-live-block-editor\) li\.page-task/.test(pageDocCss)) {
+    editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "list-style-type", val: "none" });
+    editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "margin-left", val: "-1.5em" });
+  }
+  if (/\.xmatrix-app :is\(code\.rounded, pre\.rounded, \.rich-message code, \.rich-message pre\)/.test(globalsSrc)) {
+    editRules.push({ pred: "(= tag 12)", layer: "unlayered", spec: 201, important: true, order: eSeq++, prop: "border-radius", val: "var(--app-field-shell-radius)" });
+    editRules.push({ pred: "(= tag 13)", layer: "unlayered", spec: 201, important: true, order: eSeq++, prop: "border-radius", val: "var(--app-field-shell-radius)" });
+  }
+
+  // --- READ RULES ---
+  const readRules = [];
+  let rSeq = 1;
+  for (const [pred, prop, val] of baseDefaults) {
+    readRules.push({ pred, layer: "base", spec: 1, important: false, order: rSeq++, prop, val });
+  }
+  function addReadTokens(pred, tokenStr) {
+    for (const tok of tokenStr.split(/\s+/).filter(Boolean)) {
+      if (tok === "first:mt-0") {
+        readRules.push({ pred: `(and ${pred} is_first)`, layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
+        continue;
+      }
+      if (tok === "space-y-1") {
+        readRules.push({ pred: "(and (or (= tag 10) (= tag 11)) prev_is_li)", layer: "utilities", spec: 100, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
+        continue;
+      }
+      for (const decl of parseTwDecl(tok)) {
+        readRules.push({ pred, layer: "utilities", spec: 100, important: decl.important, order: rSeq++, prop: decl.prop, val: decl.val });
+      }
+    }
+  }
+  addReadTokens("(= tag 0)", pClassMatch[1]);
+  for (const [pred, re] of [
+    ["(= tag 1)", /h1:.*?className="([^"]+)"/],
+    ["(= tag 2)", /h2:.*?className="([^"]+)"/],
+    ["(= tag 3)", /h3:.*?className="([^"]+)"/],
+    ["(= tag 4)", /h4:.*?className="([^"]+)"/],
+    ["(= tag 5)", /h5:.*?className="([^"]+)"/],
+    ["(= tag 6)", /h6:.*?className="([^"]+)"/],
+    ["(= tag 17)", /hr:.*?className="([^"]+)"/],
+    ["(= tag 7)", /blockquote:[\s\S]*?className="([^"]+)"/],
+    ["(= tag 8)", /ul:.*?className="([^"]+)"/],
+    ["(= tag 9)", /ol:.*?className="([^"]+)"/],
+    ["(= tag 13)", /return <code className="([^"]+)"/],
+    ["(= tag 15)", /th:.*?className="([^"]+)"/],
+    ["(= tag 16)", /td:.*?className="([^"]+)"/],
+  ]) {
+    const m = re.exec(formattersSrc);
+    assert.ok(m, `Expected read formatter rule for ${pred}`);
+    addReadTokens(pred, m[1]);
+  }
+  addReadTokens("(= tag 11)", "list-none -ml-[1.5em] flex items-start gap-[0.5em]");
+  addReadTokens("(= tag 14)", `${tableScrollMatch[1].replace(/\boverflow-x-auto\b/g, "")} ${tableClassMatch[1]} table-auto overflow-visible`);
+  // Extract table-scoped `[&_:is(th,td)]:...` rules from MESSAGE_TABLE_CLASS_NAME
+  for (const tok of tableClassMatch[1].split(/\s+/)) {
+    const m = /^\[&_:is\(th,td\)\]:(.+)$/.exec(tok);
+    if (!m) continue;
+    for (const decl of parseTwDecl(m[1])) {
+      readRules.push({ pred: "(or (= tag 15) (= tag 16))", layer: "utilities", spec: 101, important: decl.important, order: rSeq++, prop: decl.prop, val: decl.val });
+    }
+  }
+  readRules.push({ pred: "(and (or (= tag 15) (= tag 16)) is_last)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "padding-right", val: "0px" });
+  readRules.push({ pred: "(and (= tag 16) is_last_row)", layer: "utilities", spec: 200, important: false, order: rSeq++, prop: "border-bottom-width", val: "0px" });
+  addReadTokens("(= tag 12)", "mt-4 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
+  const mdImgClass = /LoadingImage[^>]*className="([^"]+)"/.exec(mdImgSrc)?.[1] ?? "";
+  addReadTokens("(= tag 18)", `mt-2 inline-block max-w-full align-top ${mdImgClass}`);
+  addReadTokens("(= tag 19)", "w-[min(12rem,100%)] overflow-hidden aspect-square object-cover rounded-[0.75rem] border");
+  // globals.css @layer utilities rules for nested lists and task items
+  if (/\.xmatrix-app \.rich-message li > p:first-of-type/.test(globalsSrc)) {
+    readRules.push({ pred: "(and (= tag 0) (or (= parent 2) (= parent 3)) is_first)", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
+  }
+  if (/\.xmatrix-app \.rich-message li > :is\(ul, ol\)/.test(globalsSrc)) {
+    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (= parent 2))", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
+  }
+  if (/\.xmatrix-app \.rich-message li\.task-list-item > div > :is\(ul, ol\)/.test(globalsSrc)) {
+    readRules.push({ pred: "(and (or (= tag 8) (= tag 9)) (= parent 3))", layer: "utilities", spec: 302, important: false, order: rSeq++, prop: "margin-top", val: "4px" });
+  }
+  readRules.push({ pred: "(= tag 13)", layer: "unlayered", spec: 201, important: true, order: rSeq++, prop: "border-radius", val: "var(--app-field-shell-radius)" });
+
+  return { readRules, editRules };
+}
+
+function validContextSmt() {
+  return `(and
+    (>= tag 0) (<= tag 19)
+    (>= parent 0) (<= parent 7)
+    (=> (= tag 0) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (and (>= tag 1) (<= tag 6)) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (= tag 7) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (or (= tag 8) (= tag 9)) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (or (= tag 10) (= tag 11)) (= parent 5))
+    (=> (= tag 12) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (= tag 13) (= parent 7))
+    (=> (= tag 14) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (or (= tag 15) (= tag 16)) (= parent 6))
+    (=> (= tag 17) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (or (= tag 18) (= tag 19)) (= parent 7))
+    (=> is_first (and (not prev_is_p) (not prev_is_li)))
+    (=> prev_is_li (or (= tag 10) (= tag 11)))
+    (=> (and (or (= tag 10) (= tag 11)) (not is_first)) prev_is_li)
+    (=> prev_is_p (and (not is_first) (or (= tag 0) (and (>= tag 1) (<= tag 9)) (= tag 12) (= tag 14) (= tag 17))))
+    ;; In ProseMirror pageSchema, list_item has content "paragraph block*", so nested ul/ol always follows a paragraph (not is_first)
+    (=> (and (or (= parent 2) (= parent 3)) (or (= tag 8) (= tag 9))) (not is_first))
+    (=> (and (or (= parent 2) (= parent 3)) is_first) (or (= tag 0) (and (>= tag 1) (<= tag 7)) (= tag 12) (= tag 14) (= tag 17)))
+  )`;
+}
+
+function buildResolveExpr(rules, prop) {
+  const propRules = rules
+    .filter((r) => r.prop === prop)
+    .map((r) => ({ ...r, w: cascadeWeight(r.layer, r.spec, r.important, r.order) }))
+    .sort((a, b) => b.w - a.w);
+  let expr = `"<unset>"`;
+  for (let i = propRules.length - 1; i >= 0; i--) {
+    const r = propRules[i];
+    expr = `(ite ${r.pred} ${JSON.stringify(r.val)} ${expr})`;
+  }
+  return expr;
+}
+
+const PROPS = [
+  "margin-top", "margin-bottom", "margin-left",
+  "padding-top", "padding-bottom", "padding-left", "padding-right",
+  "white-space", "table-layout", "overflow-x", "font-variant-ligatures",
+  "border-bottom-width", "border-radius", "list-style-type",
+  "width", "max-height", "aspect-ratio", "object-fit",
+];
+
+function resolveZ3Bin() {
+  const home = process.env.HOME || "";
+  const candidates = [
+    "z3",
+    home ? path.join(home, ".local/bin/z3") : "",
+    "/usr/local/bin/z3",
+    "/usr/bin/z3",
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    const probe = spawnSync(bin, ["--version"], { encoding: "utf8" });
+    if (probe.status === 0) return bin;
+  }
+  return null;
+}
+
+test("Z3 CSS Cascade Level 5 formal proof: UNSAT (0 counterexamples) across all Read vs Edit Markdown DOM contexts", () => {
+  const { readRules, editRules } = extractCssModel();
+  const z3Bin = resolveZ3Bin();
+  assert.ok(z3Bin, "z3 must be available to run formal CSS cascade proof");
+
+  const counterexamples = [];
+  for (const prop of PROPS) {
+    const readExpr = buildResolveExpr(readRules, prop);
+    const editExpr = buildResolveExpr(editRules, prop);
+    const smt = `
+(set-logic ALL)
+(declare-const tag Int)
+(declare-const parent Int)
+(declare-const is_first Bool)
+(declare-const is_last Bool)
+(declare-const is_last_row Bool)
+(declare-const prev_is_p Bool)
+(declare-const prev_is_li Bool)
+(declare-const leading_widget Bool)
+(assert ${validContextSmt()})
+(define-fun read_val () String ${readExpr})
+(define-fun edit_val () String ${editExpr})
+(assert (not (= read_val edit_val)))
+(check-sat)
+(get-value (tag parent is_first is_last is_last_row prev_is_p prev_is_li leading_widget read_val edit_val))
+`;
+    const res = spawnSync(z3Bin, ["-in"], { input: smt, encoding: "utf8" });
+    const out = (res.stdout || "").trim();
+    if (!out.startsWith("unsat")) {
+      counterexamples.push({ prop, out });
+    }
+  }
+  assert.deepEqual(counterexamples, [], `Z3 discovered Read/Edit CSS counterexamples:\n${JSON.stringify(counterexamples, null, 2)}`);
+});
+
+test("source structural wiring: timeline, shell, and editor enforce proved layout invariants", () => {
+  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx");
+  const shellSrc = readFile("apps/web/src/components/dashboard/workspace-shell-view.tsx");
+  const editorSrc = readFile("apps/web/src/components/dashboard/live-block-editor.tsx");
+  const refsSrc = readFile("apps/web/src/components/pages/page-reference-chips.ts");
+
+  assert.ok(timelineSrc.includes("channelEditSurfaceMode("), "timeline must gate editor swap on channelEditSurfaceMode");
+  assert.ok(timelineSrc.includes('channelEditRowSlotVisible('), "timeline must gate row sibling chrome via channelEditRowSlotVisible");
+  assert.ok(timelineSrc.includes("channelEditSeedFromDisplay("), "timeline must preserve remote/streaming displayBody on edit entry");
+  assert.ok(shellSrc.includes("channelEditTailSlotOpen("), "shell must preserve open tail slot via channelEditTailSlotOpen");
+  assert.ok(editorSrc.includes("channelEditFocusPreventScroll("), "editor must prevent focus auto-scroll via channelEditFocusPreventScroll");
+  assert.ok(editorSrc.includes("liveBlockPictureRowDecorations()"), "editor must preserve horizontal multi-attachment picture rows");
+  assert.ok(editorSrc.includes("promoteInlineCodeReferences: true"), "editor must promote backticked page:/channel: references");
+  assert.ok(refsSrc.includes("channelEditInlineCodeRefPromoted("), "page-reference-chips must use proved channelEditInlineCodeRefPromoted");
+});

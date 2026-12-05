@@ -20,7 +20,11 @@ import {
   useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
-import { liveInsertNewConversationCancelAction, liveInsertWindowKeydownEligible } from "@xmatrix/core-mbt";
+import {
+  channelEditTailSlotOpen,
+  liveInsertNewConversationCancelAction,
+  liveInsertWindowKeydownEligible,
+} from "@xmatrix/core-mbt";
 import {
   readStoredDesktopChannelDetailsOpen,
   scrollTimelineToBottom,
@@ -1310,7 +1314,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ) => void;
     closeInlineDrafts: () => void;
   } | null>(null);
-  const [inlineDraftActive, setInlineDraftActive] = useState(false);
+  const [inlineDraftState, setInlineDraftState] = useState<{ readonly editOpen: boolean; readonly insertOpen: boolean }>({
+    editOpen: false,
+    insertOpen: false,
+  });
+  const inlineDraftActive = inlineDraftState.editOpen || inlineDraftState.insertOpen;
   const isMainDraftChannel = Boolean(!companion && view === "messages" && composingConversation);
   const adoptedDraftSession = !isMainDraftChannel
     && draftChannelSession
@@ -1372,18 +1380,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     !showSpaceAgentSetup &&
     !showSpaceFirstTask,
   );
-  const unifiedTailDraftOpen = Boolean(
-    selectedChannel &&
-    canUseSelectedChannel &&
-    !showSpaceAgentSetup &&
-    !showSpaceFirstTask &&
-    !inlineDraftActive &&
-    (
-      tailDraftState?.channelId === selectedChannel.id ||
-      hasPersistedChannelDraftText ||
-      (!isMobileViewport && !desktopTailHasHistory && !timelineLoading)
-    ),
-  );
+  const unifiedTailDraftOpen = channelEditTailSlotOpen({
+    channelEligible: Boolean(selectedChannel && canUseSelectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
+    hasTailDraftState: Boolean(selectedChannel && tailDraftState?.channelId === selectedChannel.id),
+    hasPersistedDraft: hasPersistedChannelDraftText,
+    emptyDesktopTail: Boolean(!isMobileViewport && !desktopTailHasHistory && !timelineLoading),
+    inlineEditActive: inlineDraftState.editOpen,
+    inlineInsertActive: inlineDraftState.insertOpen,
+  });
   const readActiveTailDraftBody = useStableCallback((channelId: string): string => {
     const el = timelineScrollRef.current?.querySelector<HTMLElement & { composerField?: { value: string } }>(
       '[data-testid="document-tail-slot"] [data-live-block-editor]',
@@ -1414,7 +1418,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
     flushSync(() => {
       timelineEditBridgeRef.current?.closeInlineDrafts();
-      setInlineDraftActive(false);
+      setInlineDraftState({ editOpen: false, insertOpen: false });
       setTailDraftState({
         channelId: id,
         initialDirty: Boolean(options?.initialDirty || nextBody.trim().length > 0),
@@ -1988,7 +1992,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               startsConversation={isMainDraftChannel}
               ariaLabel={isMainDraftChannel ? "What should happen" : "Write in document"}
               placeholder="Write, or @agent…"
-              autoFocus={isMainDraftChannel ? !isMobileViewport : undefined}
+              autoFocus={
+                isMainDraftChannel || (!isMobileViewport && !desktopTailHasHistory)
+                  ? !isMobileViewport
+                  : Boolean(activeTailDraft)
+              }
               initialBody={initialDraft.text}
               initialInvocationDraft={initialDraft.invocationDraft}
               initialCaret={isMainDraftChannel && !initialDraft.text ? { kind: "start" } : { kind: "end" }}
@@ -2122,6 +2130,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     commitInlineDocumentBlock,
     companion,
     composerDraftAtom,
+    desktopTailHasHistory,
     dismissTailDraft,
     handleEditTailBoundBlock,
     inlineMentionCandidates,
@@ -2466,7 +2475,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         tailSlot={placement === "page-margin" ? pageMarginTailSlot : mainTailSlot}
         onOpenTailDraft={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleOpenSelectedTailDraft : undefined}
         onAttachTailFiles={unifiedDocumentTail && !isDraftSurface && selectedChannel ? handleAttachSelectedTailFiles : undefined}
-        onInlineDraftOpenChange={unifiedDocumentTail ? setInlineDraftActive : undefined}
+        onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
         onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
       />

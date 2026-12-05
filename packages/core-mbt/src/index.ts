@@ -1584,3 +1584,82 @@ export function parseStoppedCollaboratorComment(line: string): {
     body: line.slice(raw.body_start, raw.body_end),
   };
 }
+
+// --- Channel Read-to-Edit Layout Parity Algebra ---
+
+const CHANNEL_EDIT_ROW_SLOT_KINDS = {
+  edit_diff: 0,
+  goal_receipt: 1,
+  pending_launch: 2,
+  launch_choice: 3,
+  ask_line: 4,
+  attached_cursors: 5,
+} as const;
+
+export type ChannelEditRowSlotKind = keyof typeof CHANNEL_EDIT_ROW_SLOT_KINDS;
+
+export const channelEditSurfaceMode = (
+  editRequested: boolean,
+  editorChunkReady: boolean,
+): "read" | "edit" =>
+  mbt.channel_edit_surface_mode(editRequested, editorChunkReady) === 1 ? "edit" : "read";
+
+export const channelEditRowSlotVisible = (
+  slotKind: ChannelEditRowSlotKind,
+  editing: boolean,
+  hasCardBody: boolean,
+  slotEligible: boolean,
+): boolean =>
+  mbt.channel_edit_row_slot_visible(
+    CHANNEL_EDIT_ROW_SLOT_KINDS[slotKind],
+    editing,
+    hasCardBody,
+    slotEligible,
+  );
+
+export const channelEditTailSlotOpen = (input: {
+  readonly channelEligible: boolean;
+  readonly hasTailDraftState: boolean;
+  readonly hasPersistedDraft: boolean;
+  readonly emptyDesktopTail: boolean;
+  readonly inlineEditActive: boolean;
+  readonly inlineInsertActive: boolean;
+}): boolean =>
+  mbt.channel_edit_tail_slot_open(
+    input.channelEligible,
+    input.hasTailDraftState,
+    input.hasPersistedDraft,
+    input.emptyDesktopTail,
+    input.inlineEditActive,
+    input.inlineInsertActive,
+  );
+
+export const channelEditFocusPreventScroll = (
+  isEditMode: boolean,
+  hasPointerCoords: boolean,
+): boolean => mbt.channel_edit_focus_prevent_scroll(isEditMode, hasPointerCoords);
+
+export const channelEditImageLayoutMode = (
+  isAttachmentRef: boolean,
+): "natural" | "attachment_tile" =>
+  mbt.channel_edit_image_layout_mode(isAttachmentRef) === 1 ? "attachment_tile" : "natural";
+
+export const channelEditInlineCodeRefPromoted = (
+  isLoneRef: boolean,
+  isRequestRef: boolean,
+  caretInside: boolean,
+): boolean => mbt.channel_edit_inline_code_ref_promoted(isLoneRef, isRequestRef, caretInside);
+
+export const channelEditMentionShowsInterrupt = (
+  isInsertMode: boolean,
+  hasMentionToken: boolean,
+): boolean => mbt.channel_edit_mention_shows_interrupt(isInsertMode, hasMentionToken);
+
+export const channelEditMentionShowsAvatar = (isInsertMode: boolean): boolean =>
+  mbt.channel_edit_mention_shows_avatar(isInsertMode);
+
+export const channelEditSeedFromDisplay = (
+  hasLiveDisplayOverride: boolean,
+  displayDiffersFromCommitted: boolean,
+): boolean =>
+  mbt.channel_edit_seed_from_display(hasLiveDisplayOverride, displayDiffersFromCommitted);
