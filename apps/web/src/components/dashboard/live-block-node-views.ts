@@ -268,6 +268,48 @@ export function liveBlockCodeBlockView(): (node: DocNode) => NodeView {
 }
 
 /**
+ * Channel/Page Markdown tables share one horizontal scroller with view-mode
+ * `createMessageMarkdownComponents` (`.message-table-scroll`). Putting
+ * `overflow-x: auto` on `display:block` `<table>` looked scrollable but lost
+ * the scrollport inside contenteditable and under parent `overflow-x: hidden`,
+ * so wide paper tables were clipped with no way to reach the right columns.
+ */
+export const MESSAGE_TABLE_SCROLL_CLASS_NAME =
+  "message-table-scroll mt-3 max-w-full min-w-0 w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0 [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]";
+
+export const MESSAGE_TABLE_CLASS_NAME =
+  "message-table w-full min-w-max border-collapse text-left text-[0.95em] [overflow-wrap:normal] break-normal [&_:is(th,td)]:max-w-[24rem] [&_:is(th,td)]:whitespace-pre-wrap [&_:is(th,td):last-child]:pr-0 [&_tbody_tr:last-child>td]:border-b-0";
+
+class LiveBlockTableNodeView implements NodeView {
+  dom: HTMLDivElement;
+  contentDOM: HTMLElement;
+
+  constructor() {
+    this.dom = document.createElement("div");
+    this.dom.className = MESSAGE_TABLE_SCROLL_CLASS_NAME;
+    this.dom.tabIndex = 0;
+    const table = document.createElement("table");
+    table.className = MESSAGE_TABLE_CLASS_NAME;
+    const tbody = document.createElement("tbody");
+    table.append(tbody);
+    this.dom.append(table);
+    this.contentDOM = tbody;
+  }
+
+  update(node: DocNode): boolean {
+    return node.type.name === "table";
+  }
+
+  ignoreMutation(mutation: MutationRecord | { type: string; target: Node }): boolean {
+    return mutation.type === "attributes" && mutation.target === this.dom;
+  }
+}
+
+export function liveBlockTableView(): (node: DocNode) => NodeView {
+  return () => new LiveBlockTableNodeView();
+}
+
+/**
  * Toggles the `checkboxIndex`-th GFM task list item (`[ ]` <-> `[x]`) in
  * `markdown` using the shared mdast tree so code fences and literal text are
  * never altered. Returns null when the index does not match a task item.

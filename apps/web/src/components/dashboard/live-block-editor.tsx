@@ -130,6 +130,7 @@ import {
   inlineImageAttachmentIdsOfDoc,
   liveBlockCodeBlockView,
   liveBlockImageView,
+  liveBlockTableView,
   type LiveBlockImageResolver,
   type LiveBlockImageViewHandle,
 } from "./live-block-node-views";
@@ -462,7 +463,7 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&_ul]:mt-2.5 [&_ul]:list-disc [&_ul]:pl-[1.5em] [&_ol]:mt-2.5 [&_ol]:list-decimal [&_ol]:pl-[1.5em]",
   "[&_li+li]:mt-1 [&_li_ul]:mt-1 [&_li_ol]:mt-1",
   // Blockquotes, links, inline formatting, dividers, images
-  "[&_blockquote]:mt-3 [&_blockquote]:border-0! [&_blockquote]:rounded-[10px]! [&_blockquote]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_blockquote]:shadow-none! [&_blockquote]:px-[0.9em] [&_blockquote]:py-[0.6em]",
+  "[&_blockquote]:mt-3 [&_blockquote]:min-w-0 [&_blockquote]:max-w-full [&_blockquote]:border-0! [&_blockquote]:rounded-[10px]! [&_blockquote]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_blockquote]:shadow-none! [&_blockquote]:px-[0.9em] [&_blockquote]:py-[0.6em]",
   "[&_a]:font-medium [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-2",
   "[&_strong]:font-bold [&_em]:italic [&_s]:text-muted-foreground [&_s]:line-through [&_del]:text-muted-foreground [&_del]:line-through",
   "[&_hr]:my-[1.5em] [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border [&_img]:max-w-full [&_img]:rounded-[6px]",
@@ -472,9 +473,7 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&_pre]:mt-4 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
   "[&_pre[data-language-label]]:before:content-[attr(data-language-label)] [&_pre[data-language-label]]:before:block [&_pre[data-language-label]]:before:mb-2 [&_pre[data-language-label]]:before:font-sans [&_pre[data-language-label]]:before:text-[12px] [&_pre[data-language-label]]:before:font-semibold [&_pre[data-language-label]]:before:leading-4 [&_pre[data-language-label]]:before:text-muted-foreground [&_pre[data-language-label]]:before:pointer-events-none [&_pre[data-language-label]]:before:select-none",
   "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
-  // Tables (matches createMessageMarkdownComponents table/th/td)
-  "[&_table]:mt-3 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-left [&_table]:text-[0.95em] [&_table]:[overflow-wrap:normal] [&_table]:break-normal",
-  "[&_table>tbody]:table [&_table>tbody]:w-full [&_table>tbody]:min-w-max [&_table>tbody]:border-collapse",
+  // Tables: scroll wrapper comes from liveBlockTableView (same .message-table-scroll as view mode)
   "[&_th]:border-0 [&_th]:border-b [&_th]:border-border [&_th]:py-[7px] [&_th]:pr-[1.2em] [&_th]:pl-0 [&_th]:text-left [&_th]:text-[0.9em] [&_th]:font-semibold [&_th]:text-muted-foreground [&_th]:align-top [&_th]:max-w-[24rem] [&_th]:whitespace-pre-wrap",
   "[&_td]:border-0 [&_td]:border-b [&_td]:border-border/70 [&_td]:py-[7px] [&_td]:pr-[1.2em] [&_td]:pl-0 [&_td]:align-top [&_td]:max-w-[24rem] [&_td]:whitespace-pre-wrap",
   "[&_th:last-child]:pr-0 [&_td:last-child]:pr-0 [&_tr:last-child>td]:border-b-0",
@@ -2202,6 +2201,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         list_item: (node, editorView, getPos) => new ListItemView(node, editorView, getPos),
         image: liveBlockImageView(() => imageResolverRef.current, imageViewsRef.current),
         code_block: liveBlockCodeBlockView(),
+        table: liveBlockTableView(),
       },
       decorations: mentionDecorations,
       handleKeyDown: (_view, event) => {

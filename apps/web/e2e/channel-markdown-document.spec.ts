@@ -115,6 +115,62 @@ test("channel markdown aligns headings, paper tables, inline code, rules and che
   expect(typography.taskCodeHeight).toBeLessThan(34);
 });
 
+test("wide channel tables keep a horizontal scrollport in view and edit mode", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 860 });
+  const wideCell = "MapLibre GL + Cloudflare R2 自托管 Protomaps (.pmtiles) 与 Google Places + Gemini Search Grounding 替换高德底图与大陆 POI";
+  const body = [
+    "去高德依赖表：",
+    "",
+    "| 依赖项 | 涉及代码 / 设施 | 去高德后的处置 |",
+    "| --- | --- | --- |",
+    `| **1. Web 大陆底图** | \`amapAdapter.ts\` (2,244行)、\`amapScriptLoader.ts\`、上海 ECS \`amap.xaccelerator.cn\` | 换 **${wideCell}** |`,
+    `| **2. 大陆咖啡雷达召回** | \`plannerAmapGrounding.ts\` (643行)、\`nomad-planner-amap-intents.ts\` | 改到 Cloudflare 后端统一走 **${wideCell}** |`,
+  ].join("\n");
+  const channel = {
+    ...E2E_CHANNEL,
+    messageCount: 1,
+    lastMessageSequence: 1,
+    updatedAt: E2E_NOW,
+  };
+  const history = [{
+    messageId: "message-wide-table",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    body,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+  }];
+
+  await openGeneralChannelWithHistory(page, channel, history);
+  const row = page.locator(".app-message-row", { hasText: "去高德依赖表" });
+  const viewScroller = row.locator(".message-table-scroll");
+  await expect(viewScroller).toBeVisible();
+  await expect.poll(() => viewScroller.evaluate((element) => ({
+    canScroll: element.scrollWidth > element.clientWidth + 1,
+    overflowX: getComputedStyle(element).overflowX,
+  }))).toEqual({ canScroll: true, overflowX: "auto" });
+  const viewScrollLeft = await viewScroller.evaluate((element) => {
+    element.scrollLeft = 160;
+    return element.scrollLeft;
+  });
+  expect(viewScrollLeft).toBeGreaterThan(0);
+
+  await row.locator("td").first().click();
+  const editor = row.locator('[data-live-block-editor="edit"]');
+  await expect(editor).toBeVisible();
+  const editScroller = editor.locator(".message-table-scroll");
+  await expect(editScroller).toBeVisible();
+  await expect.poll(() => editScroller.evaluate((element) => ({
+    canScroll: element.scrollWidth > element.clientWidth + 1,
+    overflowX: getComputedStyle(element).overflowX,
+  }))).toEqual({ canScroll: true, overflowX: "auto" });
+  const editScrollLeft = await editScroller.evaluate((element) => {
+    element.scrollLeft = 160;
+    return element.scrollLeft;
+  });
+  expect(editScrollLeft).toBeGreaterThan(0);
+});
+
 test("interrupted @mention keeps prose quiet and exposes interrupt status in hover title and receipt", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   const busy = { ...codexInstanceRecord(E2E_CHANNEL.id), status: "busy" as const };
