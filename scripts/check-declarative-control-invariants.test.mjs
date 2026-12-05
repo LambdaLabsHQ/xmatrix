@@ -46,7 +46,7 @@ test("allows declarative reconcile API calls with zero leaks", () => {
   });
 });
 
-test("whole-repo declarative invariants & Z3 proof bindings pass with zero violations", () => {
+test("whole-repo single-boundary & cross-language SSOT invariants pass with zero violations", () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   assert.deepEqual(scanWholeRepoDeclarativeInvariants(repoRoot), []);
 });

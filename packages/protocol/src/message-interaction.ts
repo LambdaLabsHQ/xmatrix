@@ -1,5 +1,4 @@
 import {
-  collaboratorMessageAdmissionPolicy,
   hasNornRunLine,
   hasTrailingIncompleteTrigger,
 } from "@xmatrix/core-mbt";
@@ -52,27 +51,21 @@ export interface MessageAdmissionVerdict {
 }
 
 /**
- * Z3-proved fail-closed message admission gate (`collaborator_message_admission_policy`).
- * Any speech message carrying a retired imperative control command is rejected BEFORE
- * persistence so imperative chat commands can never pollute the live Channel document.
+ * Fail-closed message admission gate enforced inside Hub's single persistence
+ * authority (`packages/hub/src/postgres-message-authority.ts`).
+ * Any speech message carrying a retired imperative control command is rejected
+ * BEFORE persistence so imperative chat commands can never pollute the live
+ * Channel document.
  */
 export function evaluateMessageAdmission(
   body: string,
   options?: { readonly isSystemFactNotice?: boolean },
 ): MessageAdmissionVerdict {
-  const isSystemFactNotice = options?.isSystemFactNotice === true;
-  if (isSystemFactNotice) {
+  if (options?.isSystemFactNotice === true) {
     return { allowCommit: true, rejectRetiredControl: false };
   }
   const interaction = parseMessageInteraction(body);
-  const controlKind = interaction.refused === "retired_control_syntax"
-    ? (interaction.retiredControl ?? "stop")
-    : "none";
-  const decision = collaboratorMessageAdmissionPolicy({
-    controlKind,
-    isSystemFactNotice: false,
-  });
-  if (decision.rejectRetiredControl) {
+  if (interaction.refused === "retired_control_syntax") {
     return {
       allowCommit: false,
       rejectRetiredControl: true,

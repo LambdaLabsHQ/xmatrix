@@ -4,14 +4,12 @@
  * editable when the instance advertises a typed command whose argument comes
  * from a catalog the instance also reports — `argumentSource` is the protocol's
  * own statement of "this command picks from that list", and that is the whole
- * rule. Clicking the tag prefills the visible command (`@agent:1 /model `) into
- * the composer draft so the reader chooses via existing completion and sends
- * explicitly with Enter — never a hidden mini-form.
+ * rule. Selecting a value updates the collaborator declaratively via Hub
+ * reconciliation rather than emitting an imperative chat command.
  *
  * Kept apart from the component so a test can run it rather than read it.
  */
 
-import { collaboratorUiControlChannel } from "@xmatrix/core-mbt";
 import {
   agentModelLabel,
   channelPresenceInstances,
@@ -110,15 +108,6 @@ export function buildCollaboratorAttributeUpdateDeclaration(input: {
   value: string;
   machines?: readonly CollaboratorMachineInfo[];
 }): string | null {
-  if (
-    collaboratorUiControlChannel({
-      surface: "rail_popover",
-      action: input.chipId,
-      canWrite: true,
-    }) !== "reconcile_api"
-  ) {
-    return null;
-  }
   const nextValue = input.value.trim();
   if (!nextValue) return null;
   const currentFacts = collaboratorFactsFromInstances(

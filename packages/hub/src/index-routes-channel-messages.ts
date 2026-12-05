@@ -9,7 +9,6 @@ import {
   CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
   CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
   channelBlockYjsSocketPath,
-  evaluateMessageAdmission,
   messagePublicationEvidence,
   sha256Hex,
   summonMentions,
@@ -340,17 +339,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             {
               error: "Refusing raw ⟦say⟧ reply markers in message body: write ⟦say⟧ … ⟦/say⟧ directly in your output instead of passing markers to a send command.",
               code: "raw_say_marker_in_message_body",
-            },
-            400,
-          );
-        }
-        const admission = evaluateMessageAdmission(message.body ?? "", { isSystemFactNotice: false });
-        if (admission.rejectRetiredControl) {
-          return c.json(
-            {
-              error: admission.notice,
-              code: "retired_control_syntax",
-              ...(admission.retiredControl ? { retiredControl: admission.retiredControl } : {}),
             },
             400,
           );
@@ -712,19 +700,6 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         },
         400,
       );
-    }
-    if (typeof body.body === "string") {
-      const editAdmission = evaluateMessageAdmission(body.body, { isSystemFactNotice: false });
-      if (editAdmission.rejectRetiredControl) {
-        return c.json(
-          {
-            error: editAdmission.notice,
-            code: "retired_control_syntax",
-            ...(editAdmission.retiredControl ? { retiredControl: editAdmission.retiredControl } : {}),
-          },
-          400,
-        );
-      }
     }
     const sourceExecutionId = typeof body.sourceExecutionId === "string" && body.sourceExecutionId.trim()
       ? body.sourceExecutionId.trim().slice(0, 300)

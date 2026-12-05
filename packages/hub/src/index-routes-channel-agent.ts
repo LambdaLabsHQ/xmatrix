@@ -1,5 +1,4 @@
 import {
-  collaboratorAgentControlChannel,
   spaceAgentRunChannelCreateAllowed,
   spaceAgentRunChannelMoveAllowed,
 } from "@xmatrix/core-mbt";
@@ -16,6 +15,7 @@ import { registerMessageReceiptRoutes } from "./index-routes-message-receipt";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
 import {
+  CHANNEL_CONTROL_CONTRACT,
   CHANNEL_CREATE_KEY_HEADER,
   channelCreateId,
   HUB_ROUTES,
@@ -128,20 +128,17 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       requestId,
     });
     if (body && typeof body.declaration === "string") {
-      if (authUser.agentRun && collaboratorAgentControlChannel({ surface: "marked_collaborators_declaration", canWrite: true }) !== "declarative_reconcile") {
-        return c.json({ ok: false, applied: [], error: "Agent collaborator reconciliation is forbidden" }, 403, NO_STORE);
-      }
       const result = await reconcileChannelCollaborators({ declaration: body.declaration, port });
       return c.json(result.body, result.status, NO_STORE);
     }
     if (body && body.action && typeof body.action === "object" && !Array.isArray(body.action)) {
-      if (authUser.agentRun && collaboratorAgentControlChannel({ surface: "marked_imperative_verb", canWrite: true }) !== "declarative_reconcile") {
+      if (authUser.agentRun) {
         return c.json(
           {
             ok: false,
             applied: [],
             error: "Agent runs must reconcile collaborators declaratively via `declaration`, never imperative action verbs.",
-            code: "retired_control_syntax",
+            code: CHANNEL_CONTROL_CONTRACT.singleMessageWriteBoundary.rejectionCode,
           },
           403,
           NO_STORE,

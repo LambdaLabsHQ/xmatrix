@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { evaluateMessageAdmission, isAutoSummonCandidateBody, matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
+import { CHANNEL_CONTROL_CONTRACT, evaluateMessageAdmission, isAutoSummonCandidateBody, matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
   parseConnectorActionCommand, parseConnectorInvocation, parseAgentControlCommands, parseAgentControlInvocations, parseAgentStopCommand, parseAgentStopInvocation,
   summarizeStopReceipts, agentInteractionTarget, connectorInteractionTarget,
   humanInteractionTarget, interactionRegistry, formatHandoffMention, parseHandoffInstanceMentions, hasOperationalAgentInvocation } from "../dist/index.js";
@@ -316,6 +316,21 @@ test("evaluateMessageAdmission rejects all retired imperative controls before co
     assert.equal(verdict.rejectRetiredControl, false, `must not reject: ${allowed}`);
   }
   assert.equal(evaluateMessageAdmission("@grok:1:stop", { isSystemFactNotice: true }).allowCommit, true);
+});
+
+test("channel-control-contract.json SSOT stays in lockstep with message-interaction-grammar.json", async () => {
+  const grammar = JSON.parse(
+    await readFile(new URL("../src/message-interaction-grammar.json", import.meta.url), "utf8"),
+  );
+  const byId = new Map(grammar.rules.map((r) => [r.id, r]));
+  assert.ok(CHANNEL_CONTROL_CONTRACT.retiredChatControlRuleIds.length >= 7);
+  for (const ruleId of CHANNEL_CONTROL_CONTRACT.retiredChatControlRuleIds) {
+    const rule = byId.get(ruleId);
+    assert.ok(rule, `contract rule ${ruleId} must exist in message-interaction-grammar.json`);
+    assert.equal(rule.retired, true, `contract rule ${ruleId} must remain retired: true`);
+  }
+  assert.ok(CHANNEL_CONTROL_CONTRACT.markedDocControlVerbs.allowed.includes("collaborators"));
+  assert.ok(CHANNEL_CONTROL_CONTRACT.markedDocControlVerbs.forbidden.includes("agent"));
 });
 
 test("isAutoSummonCandidateBody guards against half-finished drafts and explicit controls", () => {
