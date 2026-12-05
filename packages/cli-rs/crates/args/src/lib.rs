@@ -1604,6 +1604,17 @@ pub enum ChannelDocCommand {
         #[command(subcommand)]
         command: ChannelDocCommentCommand,
     },
+    /// Show the live Markdown heading-tree outline projected from the channel document
+    Outline {
+        /// Channel ID or xmatrix.sh channel URL
+        channel_id: String,
+        /// Maximum number of recent storage chunks in the window (default 80)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
+        limit: Option<u32>,
+        /// Print raw JSON outline array
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]

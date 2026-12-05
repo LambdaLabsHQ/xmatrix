@@ -8,6 +8,15 @@ use crate::resolve_channel_reference;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChannelDocumentHeading {
+    pub level: u8,
+    pub title: String,
+    pub doc_offset: usize,
+    pub doc_end: usize,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelDocumentView {
     pub channel_id: String,
     pub text: String,
@@ -15,6 +24,8 @@ pub struct ChannelDocumentView {
     pub has_older: bool,
     #[serde(default)]
     pub before_cursor: Option<u64>,
+    #[serde(default)]
+    pub outline: Vec<ChannelDocumentHeading>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -374,6 +385,28 @@ pub async fn cmd_channel_doc(
         }
         ChannelDocCommand::Comment { command } => {
             cmd_channel_doc_comment(hub_url, token, command).await
+        }
+        ChannelDocCommand::Outline {
+            channel_id,
+            limit,
+            json,
+        } => {
+            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
+            let url = with_route(hub_url, &document_read_route(&channel_id, limit, None));
+            let envelope: ChannelDocumentReadEnvelope =
+                http::request_json(&url, "GET", Some(token), None).await?;
+            let outline = envelope.document.outline;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outline)?);
+            } else if outline.is_empty() {
+                println!("No headings in channel document.");
+            } else {
+                for heading in &outline {
+                    let indent = "  ".repeat(heading.level.saturating_sub(1) as usize);
+                    println!("{indent}- {} (@{})", heading.title, heading.doc_offset);
+                }
+            }
+            Ok(())
         }
     }
 }

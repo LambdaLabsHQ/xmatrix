@@ -57,6 +57,15 @@ export type ChannelDocumentCommentUpdateRequest =
   | { readonly action: "resolve" }
   | { readonly action: "reopen" };
 
+export interface ChannelDocumentHeading {
+  readonly level: 1 | 2 | 3 | 4 | 5 | 6;
+  readonly title: string;
+  /** 0-based UTF-16 character offset where this heading starts in the continuous document. */
+  readonly docOffset: number;
+  /** 0-based UTF-16 character offset where this heading line ends. */
+  readonly docEnd: number;
+}
+
 export interface ChannelDocumentView {
   readonly channelId: string;
   /** Continuous Markdown text with all internal storage chunk boundaries hidden. */
@@ -67,6 +76,8 @@ export interface ChannelDocumentView {
   readonly hasOlder: boolean;
   /** Opaque cursor token for paging earlier text without exposing message IDs. */
   readonly beforeCursor?: number;
+  /** Pure heading-tree outline projected directly from Markdown headings (zero separate storage). */
+  readonly outline?: readonly ChannelDocumentHeading[];
 }
 
 export type ChannelDocumentPatchRequest =
@@ -287,4 +298,59 @@ export function parseChannelDocumentCommentUpdateRequest(
     return { action: "reply", body: body.trim() };
   }
   return undefined;
+}
+
+const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/u;
+const ATX_HEADING_RE = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*$/u;
+
+/**
+ * Projects a live hierarchical outline directly from Markdown ATX headings in
+ * continuous document text, skipping fenced code blocks so shell/Python comments
+ * never leak into the heading tree. Zero separate storage required.
+ */
+export function extractChannelDocumentOutline(text: string): ChannelDocumentHeading[] {
+  if (!text) return [];
+  const headings: ChannelDocumentHeading[] = [];
+  let offset = 0;
+  let activeFenceChar: string | null = null;
+  let activeFenceLen = 0;
+
+  while (offset <= text.length) {
+    const newlineIdx = text.indexOf("\n", offset);
+    const lineEnd = newlineIdx === -1 ? text.length : newlineIdx;
+    const rawLine = text.slice(offset, lineEnd);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+
+    const fenceMatch = FENCE_OPEN_RE.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const fenceChar = marker[0]!;
+      if (activeFenceChar === null) {
+        activeFenceChar = fenceChar;
+        activeFenceLen = marker.length;
+      } else if (fenceChar === activeFenceChar && marker.length >= activeFenceLen &&
+          line.trim().length === marker.length) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+      }
+    } else if (activeFenceChar === null) {
+      const headingMatch = ATX_HEADING_RE.exec(line);
+      if (headingMatch) {
+        const level = headingMatch[1]!.length as 1 | 2 | 3 | 4 | 5 | 6;
+        const title = headingMatch[2]!.trim();
+        if (title) {
+          headings.push({
+            level,
+            title,
+            docOffset: offset,
+            docEnd: offset + line.length,
+          });
+        }
+      }
+    }
+
+    if (newlineIdx === -1) break;
+    offset = newlineIdx + 1;
+  }
+  return headings;
 }

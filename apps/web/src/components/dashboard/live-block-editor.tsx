@@ -1919,6 +1919,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return true;
     };
 
+    const navigateAcrossBoundary = (direction: "up" | "down", goalX: number): boolean => {
+      if (!propsRef.current.onNavigateAdjacent) return false;
+      const md = currentMarkdown();
+      const moved = propsRef.current.onNavigateAdjacent(direction, goalX, md);
+      if (!moved) return false;
+      commitIfDirty("navigate", false);
+      dismissed = true;
+      clearTimers();
+      emitDraft(false, true);
+      releaseBoundOwnership();
+      return true;
+    };
+
     const handleVerticalNav = (direction: "up" | "down"): boolean => {
       if (isImeBusy()) return false;
       if (mentionOpenRef.current) {
@@ -1930,15 +1943,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       if (!propsRef.current.onNavigateAdjacent || !isAtVisualBoundary(view, direction)) return false;
       const coords = view.coordsAtPos(view.state.selection.from);
-      const md = currentMarkdown();
-      const moved = propsRef.current.onNavigateAdjacent(direction, coords.left, md);
-      if (!moved) return false;
-      commitIfDirty("navigate", false);
-      dismissed = true;
-      clearTimers();
-      emitDraft(false, true);
-      releaseBoundOwnership();
-      return true;
+      return navigateAcrossBoundary(direction, coords.left);
+    };
+
+    const handleHorizontalNav = (direction: "left" | "right"): boolean => {
+      if (isImeBusy() || mentionOpenRef.current || !propsRef.current.onNavigateAdjacent) return false;
+      const { selection, doc } = view.state;
+      if (!selection.empty) return false;
+      if (direction === "left") {
+        if (selection.from !== TextSelection.atStart(doc).from) return false;
+        return navigateAcrossBoundary("up", Number.MAX_SAFE_INTEGER);
+      }
+      if (selection.to !== TextSelection.atEnd(doc).to) return false;
+      return navigateAcrossBoundary("down", 0);
     };
 
     let decoCache: {
@@ -2086,6 +2103,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         Enter: handleMentionEnter,
         ArrowUp: () => handleVerticalNav("up"),
         ArrowDown: () => handleVerticalNav("down"),
+        ArrowLeft: () => handleHorizontalNav("left"),
+        ArrowRight: () => handleHorizontalNav("right"),
       }),
       typoraKeymap(),
       keymap({
