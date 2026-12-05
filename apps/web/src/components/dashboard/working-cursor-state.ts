@@ -19,6 +19,7 @@ import {
 import type { HumanWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
 import { createChannelFrameStream } from "./channel-frame-stream";
 import {
+  commonAffixLengths,
   extractWorkingPresenceSelection,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
@@ -249,28 +250,7 @@ export function collaborativeInkRange(previousBody: string | undefined, currentB
   if (!previousBody) return { start: 0, end: currentBody.length };
   if (previousBody === currentBody) return { start: 0, end: currentBody.length };
 
-  const minLen = Math.min(previousBody.length, currentBody.length);
-  let prefix = 0;
-  while (prefix < minLen && previousBody.charCodeAt(prefix) === currentBody.charCodeAt(prefix)) {
-    prefix += 1;
-  }
-  if (prefix > 0 && prefix < currentBody.length) {
-    const code = currentBody.charCodeAt(prefix);
-    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
-  }
-
-  let suffix = 0;
-  const maxSuffix = minLen - prefix;
-  while (
-    suffix < maxSuffix &&
-    previousBody.charCodeAt(previousBody.length - 1 - suffix) === currentBody.charCodeAt(currentBody.length - 1 - suffix)
-  ) {
-    suffix += 1;
-  }
-  if (suffix > 0 && currentBody.length - suffix < currentBody.length) {
-    const code = currentBody.charCodeAt(currentBody.length - suffix);
-    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
-  }
+  const { prefix, suffix } = commonAffixLengths(previousBody, currentBody);
 
   // If an in-place edit only deleted characters (empty span), place the caret at `start`.
   return cursorInkSpanBounds(currentBody.length, prefix, suffix);
