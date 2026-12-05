@@ -88,6 +88,10 @@ pub fn connector_edit_should_replay(Bool, Bool) -> Bool
 
 pub fn content_revision_advance(Int64, Int32) -> Int64
 
+pub fn cross_space_grant_decide(Int32, Int32, Bool, Bool) -> CrossSpaceGrantDecision
+
+pub fn cross_space_grant_effective_status(Int32, Bool) -> Int32
+
 pub fn css_cascade_priority(Int32, Bool, Int32, Int32) -> Int32
 
 pub fn css_edit_override_beats_prosemirror(Int32, Int32, Int32, Int32) -> Bool
@@ -426,6 +430,8 @@ pub fn tail_is_contiguous(Bool, Int64, Int64) -> Bool
 
 pub fn tail_next_drop_epoch(Int64) -> Int64
 
+pub fn tombstone_mutation_gate(Bool, Bool, Bool, Bool, Bool) -> TombstoneMutationGate
+
 pub fn trim_horizontal_ws_bounds(FixedArray[Int32]) -> SpanBounds
 
 pub fn trim_js_ws_end_index(FixedArray[Int32]) -> Int32
@@ -473,6 +479,11 @@ pub(all) struct BirthplaceSyncPlan {
 pub(all) struct ClampedObservedTime {
   valid : Bool
   observed_ms : Int64
+}
+
+pub(all) struct CrossSpaceGrantDecision {
+  outcome : Int32
+  next_status : Int32
 }
 
 pub(all) struct DaemonSpawnOutcome {
@@ -659,6 +670,11 @@ pub struct TokenScanStep {
   token_start : Int32
   token_end : Int32
   next_index : Int32
+}
+
+pub(all) struct TombstoneMutationGate {
+  verdict : Int32
+  record_block_revision : Bool
 }
 
 pub struct TrailingBadgeMatch {
