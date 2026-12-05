@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "description": "Single cross-language source of truth for Channel control boundaries across @xmatrix/protocol, @xmatrix/hub, apps/web, packages/cli-rs, and Agent runtime prompts.",
+  "singleMessageWriteBoundary": {
+    "file": "packages/hub/src/postgres-message-authority.ts",
+    "functions": [
+      "postgresMessageAppend",
+      "postgresMessageMutation"
+    ],
+    "admissionHelper": "evaluateMessageAdmission",
+    "rejectionCode": "retired_control_syntax"
+  },
+  "retiredChatControlRuleIds": [
+    "runtime.model.v1",
+    "runtime.effort.v1",
+    "runtime.goal.v1",
+    "lifecycle.reborn.v1",
+    "lifecycle.handoff.v1",
+    "channel.stop.v1",
+    "channel.interrupt.v1"
+  ],
+  "markedDocControlVerbs": {
+    "allowed": [
+      "ask",
+      "confirm",
+      "choose",
+      "choose-many",
+      "move",
+      "delete",
+      "react",
+      "request",
+      "card",
+      "channel",
+      "page",
+      "goal",
+      "collaborators"
+    ],
+    "forbidden": [
+      "agent"
+    ]
+  },
+  "collaboratorReconcile": {
+    "agentRunAllowedModes": [
+      "declaration"
+    ],
+    "humanActionKinds": [
+      "reconfigure",
+      "handoff",
+      "stop",
+      "stop_all",
+      "interrupt",
+      "reborn",
+      "spawn"
+    ]
+  }
+}
