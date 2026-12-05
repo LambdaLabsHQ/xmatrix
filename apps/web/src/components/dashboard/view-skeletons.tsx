@@ -479,8 +479,8 @@ export function ChannelHeaderSkeleton() {
         </div>
       </div>
       <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
-        <span className="flex h-8 items-center gap-1 px-2">
-          <SkeletonBar width="2.25rem" />
+        <span className="flex size-8 items-center justify-center">
+          <SkeletonBar width="1rem" />
         </span>
         <span className="hidden size-8 items-center justify-center md:flex">
           <SkeletonBar width="1rem" />

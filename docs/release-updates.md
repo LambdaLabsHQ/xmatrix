@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: flat paper color-block hover highlights and removal of cryptic header `0/1` fraction
+
+Removes leftover glass-era hover rules in `apps/web/src/app/globals.css` and `apps/web/src/app/liquid-glass.css` that injected frosted shadows, backdrop blur, forced pill radius, and vertical lift on hover across paper surfaces (channel header buttons such as `Voice`, sidebar triggers/buttons, tool-page buttons/rows, and composer buttons), replacing them with flat paper color-block highlights and enforcing the rule via `status-vocabulary.test.cjs` (and lowering `css-rule-budget.json` from 986 to 981). Also removes the unexplained `0/1` human online/total fraction next to the desktop `Channel details` toggle button (`ChannelHeader` / `DraftChannelHeaderBar` / `ChannelHeaderSkeleton`), keeping the icon-only drawer toggle and attention dot. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: norn-end wakes the author without registration launch (HUB-FJ)
 
 Agent-authored `norn-end:` reports used to append with `launch: true`. An Answered payload that embeds a harness launcher token (for example `@agent`, which is cursor's launcher name) then triggered registration dispatch; the end message is not a Norn delivery source, so `readMessageInvocationSelections` threw `invocation_source_unavailable` into Sentry. End reports now wake the author Instance via `onlyInstanceId` (or stay quiet for Human/page ends) and never registration-launch. Hub only. Recovery is a CI-validated beta reverting this change.

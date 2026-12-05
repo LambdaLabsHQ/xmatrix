@@ -88,7 +88,6 @@ export function DraftChannelHeaderBar({
   hasDraftText,
   disabled,
   detailsOpen = false,
-  presenceLabel,
   onToggleMode,
   onToggleDetails,
   onOpenSearch,
@@ -99,7 +98,6 @@ export function DraftChannelHeaderBar({
   readonly hasDraftText: boolean;
   readonly disabled: boolean;
   readonly detailsOpen?: boolean;
-  readonly presenceLabel?: string;
   readonly onToggleMode: () => void;
   readonly onToggleDetails?: () => void;
   readonly onOpenSearch?: () => void;
@@ -118,7 +116,7 @@ export function DraftChannelHeaderBar({
             disabled={disabled}
             onMouseDown={(event) => event.preventDefault()}
             onClick={onToggleMode}
-            className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+            className="-ml-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
           >
             {mode === "closed" ? <Lock className="size-5" aria-hidden="true" /> : <Hash className="size-5" aria-hidden="true" />}
           </button>
@@ -135,14 +133,13 @@ export function DraftChannelHeaderBar({
             onMouseDown={(event) => event.preventDefault()}
             onClick={onToggleDetails}
             className={cn(
-              "relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground",
+              "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground",
               detailsOpen && "text-foreground",
             )}
           >
             {detailsOpen
               ? <PanelRightClose className="size-4" aria-hidden="true" />
               : <PanelRightOpen className="size-4" aria-hidden="true" />}
-            {presenceLabel ?? "1"}
           </button>
         )}
         {onOpenSearch && (

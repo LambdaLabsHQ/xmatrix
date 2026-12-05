@@ -50,6 +50,38 @@ test.describe("desktop", () => {
     await expect(nameInput).toHaveCount(0);
   });
 
+  test("paper header and sidebar controls highlight with flat color blocks on hover (no shadow or blur)", async ({ page }) => {
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+    await page.goto(channelPath, { waitUntil: "domcontentloaded" });
+
+    const header = page.locator(".app-panel-header");
+    const details = header.getByRole("button", { name: "Channel details" });
+    await expect(details).toBeVisible();
+    await expect(details).toHaveText("");
+
+    const targets = [
+      header.getByTestId("codex-voice-button"),
+      details,
+      header.getByRole("button", { name: "Copy channel link" }),
+      page.locator(".app-sidebar .app-space-switcher-trigger"),
+    ];
+    for (const target of targets) {
+      await expect(target).toBeVisible();
+      await target.hover();
+      const styles = await target.evaluate((el) => {
+        const s = getComputedStyle(el);
+        const visibleShadow = s.boxShadow !== "none" && s.boxShadow.split(/,(?![^(]*\))/).some((layer) => {
+          const trimmed = layer.trim();
+          return trimmed.length > 0 && !trimmed.startsWith("rgba(0, 0, 0, 0)");
+        });
+        return { visibleShadow, boxShadow: s.boxShadow, backdropFilter: s.backdropFilter, backgroundColor: s.backgroundColor };
+      });
+      expect(styles.visibleShadow, styles.boxShadow).toBe(false);
+      expect(styles.backdropFilter).toBe("none");
+      expect(styles.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    }
+  });
+
   test("members who cannot change visibility still read it from the glyph", async ({ page }) => {
     const space = {
       ...E2E_SPACE,
