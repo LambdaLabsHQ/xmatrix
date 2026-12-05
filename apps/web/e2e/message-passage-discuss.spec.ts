@@ -1,7 +1,7 @@
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { fixtureJson } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import { draftValue, expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -201,4 +201,132 @@ test("Chinese IME composition commits cleanly in the live document editor", asyn
   await cdp.send("Input.insertText", { text: "你好" });
 
   await expect.poll(() => draftValue(editor)).toMatch(/你好$/u);
+});
+
+test("inline comment Resolve initiates AI crystallization and keeps the thread visible until resolved", async ({ page }) => {
+  const channelWithAgent = {
+    ...E2E_CHANNEL,
+    memberPresence: {
+      "inst-codex-1": {
+        kind: "agent",
+        status: "idle",
+        label: "codex",
+        registration: FIXTURE_AGENT_REGISTRATION,
+        instances: [{
+          id: "inst-codex-1",
+          channelId: E2E_CHANNEL.id,
+          channelInstanceId: "1",
+          agentName: "codex",
+          label: "codex:1",
+          status: "idle",
+          hostName: "srv",
+          connectedAt: E2E_NOW,
+          lastSeenAt: E2E_NOW,
+        }],
+      },
+    },
+  };
+  const openCommentBody = [
+    "```comment",
+    "target: m-target",
+    "quote: 解决评论应该交由 AI 总结结晶",
+    "```",
+    "这里需要确认要不要同时更新设计页。",
+  ].join("\n");
+  const resolvingCommentBody = [
+    "```comment",
+    "target: m-target",
+    "quote: 解决评论应该交由 AI 总结结晶",
+    "status: resolving",
+    "```",
+    "这里需要确认要不要同时更新设计页。",
+  ].join("\n");
+  const resolvedCommentBody = [
+    "```comment",
+    "target: m-target",
+    "quote: 解决评论应该交由 AI 总结结晶",
+    "status: resolved",
+    "```",
+    "这里需要确认要不要同时更新设计页。",
+  ].join("\n");
+
+  const commentRoot = {
+    messageId: "c-open",
+    channelId: E2E_CHANNEL.id,
+    sequence: 2,
+    parentMessageId: "m-target",
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: openCommentBody,
+  };
+  const messages = [
+    {
+      messageId: "m-target",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body: "新约定：解决评论应该交由 AI 总结结晶，而不是由人直接关闭。",
+    },
+    commentRoot,
+  ];
+
+  await openGeneralChannelWithHistory(page, channelWithAgent, messages);
+  await fixtureRule(page, {
+    id: "comment-patch",
+    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/c-open`,
+    method: "PATCH",
+    responder: {
+      kind: "sequence",
+      responses: [
+        { json: { message: { ...commentRoot, body: resolvingCommentBody, entityVersion: 2 } } },
+        { json: { message: { ...commentRoot, body: resolvedCommentBody, entityVersion: 3 } } },
+      ],
+    },
+  });
+  await fixtureJson(
+    page,
+    "comment-resolve-reply",
+    `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    {
+      message: {
+        messageId: "c-resolve-reply",
+        channelId: E2E_CHANNEL.id,
+        sequence: 3,
+        parentMessageId: "c-open",
+        sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+        from: E2E_USER_SENDER,
+        body: "@codex:1 发起解决：请总结这条评论讨论。",
+      },
+    },
+    { method: "POST" },
+  );
+
+  const card = page.locator("[data-comment-card-id='c-open']");
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute("data-reduction-request-card", "open");
+
+  await card.locator("[data-action='initiate-reduction-resolve']").click();
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "comment-patch")).length).toBe(1);
+  const [firstPatch] = await fixtureRequestBodies(page, "comment-patch");
+  expect(String(firstPatch?.body)).toContain("status: resolving");
+  expect(firstPatch?.notifyAgents).not.toBe(true);
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "comment-resolve-reply")).length).toBe(1);
+  const [resolveReply] = await fixtureRequestBodies(page, "comment-resolve-reply");
+  expect(String(resolveReply?.body)).toMatch(/^@codex:1 发起解决/u);
+  expect(String(resolveReply?.body)).toContain("`c-open`");
+  expect(String(resolveReply?.body)).toContain("status: resolved");
+
+  // Card stays visible in resolving state showing AI crystallization progress.
+  await expect(card).toHaveAttribute("data-reduction-request-card", "resolving");
+  await expect(card.locator("[data-comment-resolve-state='resolving']")).toContainText("AI 结晶中…");
+
+  // Direct dismiss fallback marks status: resolved and hides the card.
+  await card.locator("[data-action='mark-reduction-resolved']").click();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "comment-patch")).length).toBe(2);
+  const [, secondPatch] = await fixtureRequestBodies(page, "comment-patch");
+  expect(String(secondPatch?.body)).toContain("status: resolved");
+  await expect(card).toHaveCount(0);
 });

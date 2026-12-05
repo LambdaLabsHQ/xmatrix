@@ -7,10 +7,13 @@ const {
   collectInlineCommentThreads,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
+  formatChannelCommentResolveMessage,
   formatReductionRequestBlock,
   markReductionRequestResolved,
+  markReductionRequestResolving,
   parseReductionRequestBlock,
   placementForReductionRequest,
+  selectCommentResolverAgent,
 } = require("./reduction-request.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
@@ -28,8 +31,16 @@ test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open
     content: "这里改成暖琥珀底 + 左侧色条的批注卡？",
   });
 
+  // Marking resolving keeps target, quote, and content while flipping status to resolving.
+  const resolvingBody = markReductionRequestResolving(openBody);
+  assert.match(resolvingBody, /\nstatus: resolving\n```/u);
+  const parsedResolving = parseReductionRequestBlock(resolvingBody);
+  assert.equal(parsedResolving.status, "resolving");
+  assert.equal(parsedResolving.targetMessageId, "msg-99");
+  assert.equal(parsedResolving.content, "这里改成暖琥珀底 + 左侧色条的批注卡？");
+
   // Marking resolved keeps target, quote, and content while flipping status.
-  const resolvedBody = markReductionRequestResolved(openBody);
+  const resolvedBody = markReductionRequestResolved(resolvingBody);
   const parsedResolved = parseReductionRequestBlock(resolvedBody);
   assert.equal(parsedResolved.status, "resolved");
   assert.equal(parsedResolved.targetMessageId, "msg-99");
@@ -132,6 +143,14 @@ test("collectInlineCommentThreads hosts anchored comments with replies and hides
   };
   const reply1 = { messageId: "r1", parentMessageId: "c1", author: "agent", body: "建议精简。" };
   const reply2 = { messageId: "r2", afterMessageId: "r1", author: "Daniel", body: "好的。" };
+  const resolvingComment = {
+    messageId: "c-resolving",
+    parentMessageId: "m1",
+    author: "Daniel",
+    body: markReductionRequestResolving(
+      formatReductionRequestBlock({ targetMessageId: "m1", quote: "第一段正文", content: "等 AI 总结结晶" }),
+    ),
+  };
   const resolvedComment = {
     messageId: "c2",
     parentMessageId: "m1",
@@ -147,12 +166,89 @@ test("collectInlineCommentThreads hosts anchored comments with replies and hides
     body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "已删除的句子", content: "找不到了" }),
   };
 
-  const result = collectInlineCommentThreads([target, openComment, reply1, reply2, resolvedComment, orphanComment]);
-  assert.equal(result.threadsByTarget.get("m1")?.length, 1);
+  const result = collectInlineCommentThreads([target, openComment, reply1, reply2, resolvingComment, resolvedComment, orphanComment]);
+  assert.equal(result.threadsByTarget.get("m1")?.length, 2);
   assert.deepEqual(result.threadsByTarget.get("m1")?.[0].replies.map((r) => r.messageId), ["r1", "r2"]);
+  assert.equal(result.threadsByTarget.get("m1")?.[1].parsed.status, "resolving");
   assert.equal(result.hostedMessageIds.has("c1"), true);
   assert.equal(result.hostedMessageIds.has("r1"), true);
   assert.equal(result.hostedMessageIds.has("r2"), true);
+  assert.equal(result.hostedMessageIds.has("c-resolving"), true);
   assert.equal(result.hostedMessageIds.has("c2"), true);
   assert.equal(result.hostedMessageIds.has("c3"), false);
+});
+
+test("selectCommentResolverAgent prefers thread participant, then target author, then idle/live/resting, else null", () => {
+  const busyCodex = { id: "inst-codex", label: "codex:1", agentName: "codex", status: "busy" };
+  const idleClaude = { id: "inst-claude", label: "claude:2", agentName: "claude", status: "idle" };
+  const restingAgy = { id: "inst-agy", label: "antigravity:3", agentName: "antigravity", status: "offline", rest: "sleeping" };
+  const deadBot = { id: "inst-dead", label: "dead:9", agentName: "dead", status: "offline" };
+
+  // 1. Thread participant wins over idle peer.
+  assert.equal(
+    selectCommentResolverAgent({
+      instances: [busyCodex, idleClaude],
+      threadMessages: [
+        { senderKind: "user", author: "Daniel" },
+        { senderKind: "agent", senderInstanceId: "inst-codex", author: "codex:1" },
+      ],
+    }),
+    "codex:1",
+  );
+
+  // 2. Target author wins when no agent replied in thread.
+  assert.equal(
+    selectCommentResolverAgent({
+      instances: [busyCodex, idleClaude],
+      threadMessages: [{ senderKind: "user", author: "Daniel" }],
+      targetMessage: { senderKind: "agent", senderInstanceId: "inst-codex", author: "codex:1" },
+    }),
+    "codex:1",
+  );
+
+  // 3. Idle live beats busy live when neither participated.
+  assert.equal(
+    selectCommentResolverAgent({
+      instances: [busyCodex, idleClaude],
+      threadMessages: [{ senderKind: "user", author: "Daniel" }],
+    }),
+    "claude:2",
+  );
+
+  // 4. Resting addressable instance is woken rather than spawning @auto; stopped offline instance is ignored.
+  assert.equal(
+    selectCommentResolverAgent({
+      instances: [deadBot, restingAgy],
+      threadMessages: [{ senderKind: "user", author: "Daniel" }],
+    }),
+    "antigravity:3",
+  );
+  assert.equal(
+    selectCommentResolverAgent({
+      instances: [deadBot],
+      threadMessages: [{ senderKind: "user", author: "Daniel" }],
+    }),
+    null,
+  );
+});
+
+test("formatChannelCommentResolveMessage addresses chosen agent or falls back to @auto", () => {
+  const withAgent = formatChannelCommentResolveMessage({
+    commentMessageId: "c-1",
+    targetMessageId: "m-1",
+    quote: "一段需要讨论的句子",
+    resolverAgentName: "codex:1",
+  });
+  assert.match(withAgent, /^@codex:1 发起解决/u);
+  assert.match(withAgent, /一段需要讨论的句子/u);
+  assert.match(withAgent, /`m-1`/u);
+  assert.match(withAgent, /`c-1`/u);
+  assert.match(withAgent, /status: resolved/u);
+
+  const withoutAgent = formatChannelCommentResolveMessage({
+    commentMessageId: "c-2",
+    resolverAgentName: null,
+  });
+  assert.match(withoutAgent, /^@auto 发起解决/u);
+  assert.match(withoutAgent, /`c-2`/u);
 });

@@ -255,13 +255,10 @@ import {
   collectInlineCommentThreads,
   findAnchorQuoteRange,
   parseReductionRequestBlock,
-  placementForReductionRequest,
   type ReductionAnchorReference,
 } from "./reduction-request";
-import {
-  ReductionRequestCard,
-  renderInlineCommentSlotItems,
-} from "./reduction-request-card";
+import { ReductionRequestCard } from "./reduction-request-card";
+import { useChannelInlineComments } from "./use-channel-inline-comments";
 import { ReductionRequestSelectionPopover, type SelectedPassageAnchor } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
@@ -860,73 +857,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnOpenAgentTrace = useStableCallback(onOpenAgentTrace);
   const stableOnOpenHumanProfile = useStableCallback(onOpenHumanProfile);
   const stableOnOpenInternalAppLink = useStableCallback(onOpenInternalAppLink);
-  const commentMarkdownComponents = useMemo(
-    () => createMessageMarkdownComponents(stableOnOpenInternalAppLink),
-    [stableOnOpenInternalAppLink],
-  );
-  const commitCommentMessage = useStableCallback(async (
-    anchor: TimelineItem,
-    body: string,
-    attachments?: readonly ChannelAttachment[],
-  ) => {
-    const placement = placementForReductionRequest(anchor);
-    if (!placement || !composeContext?.commitInlineBlock) {
-      throw new Error("当前频道暂不支持发送评论。");
-    }
-    await composeContext.commitInlineBlock(
-      buildInlineBlockCommitInput(
-        body,
-        attachments && attachments.length > 0 ? { attachments } : {},
-        (
-          placement.placement === "under"
-            ? { underMessageId: placement.anchorId }
-            : { afterMessageId: placement.anchorId }
-        ),
-      ),
-    );
+  const { initiateFallbackCommentResolve, renderInlineCommentSlot } = useChannelInlineComments({
+    channel,
+    token,
+    isJoined,
+    inPageMargin,
+    mediaStore,
+    composeContext,
+    activeReductionComposer,
+    setActiveReductionComposer,
+    messageById,
+    threadById: inlineComments.threadById,
+    onEdit: stableOnEdit,
+    onOpenInternalAppLink: stableOnOpenInternalAppLink,
   });
-  const resolveCommentAttachmentUrl = useStableCallback(async (
-    messageId: string,
-    attachment: ChannelAttachment,
-  ): Promise<string | null> => {
-    const identity = relayV2AttachmentMediaIdentity(attachment);
-    if (identity) {
-      const cached = mediaStore.resolved.get(identity);
-      const cachedUrl = cached ? attachmentSource(cached) : null;
-      if (cachedUrl) return cachedUrl;
-    }
-    if (!token || !channel?.id) return null;
-    try {
-      const result = await productMessageAttachmentMediaClient.loadMessageAttachment(
-        token,
-        { channelId: channel.id, messageId, attachmentId: attachment.id },
-      );
-      if (!mediaStore.active || mediaStore.released) return null;
-      const objectUrl = URL.createObjectURL(result.body);
-      if (identity) {
-        mediaStore.resolved.set(identity, { ...attachment, url: objectUrl });
-        mediaStore.objectUrls.add(objectUrl);
-      }
-      return objectUrl;
-    } catch {
-      return null;
-    }
-  });
-  const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode =>
-    renderInlineCommentSlotItems({
-      commentIds,
-      activeComposer: activeReductionComposer,
-      getMessageById: (id) => messageById.get(id),
-      threadById: inlineComments.threadById,
-      canEdit: Boolean(isJoined && !inPageMargin),
-      renderBody: (markdown) => <RichMessageContent body={markdown} components={commentMarkdownComponents} />,
-      onUploadImage: composeContext?.uploadInlineImage,
-      resolveAttachmentUrl: resolveCommentAttachmentUrl,
-      onCancelComposer: () => setActiveReductionComposer(null),
-      onCommitComment: commitCommentMessage,
-      onResolveThread: (root, nextBody) => stableOnEdit(root, nextBody, { notifyAgents: true, baseBody: root.body }),
-      canReply: Boolean(composeContext?.commitInlineBlock),
-    }), [activeReductionComposer, commentMarkdownComponents, commitCommentMessage, composeContext?.commitInlineBlock, composeContext?.uploadInlineImage, inPageMargin, inlineComments.threadById, isJoined, messageById, resolveCommentAttachmentUrl, stableOnEdit]);
   const stableOnMessageExposed = useStableCallback(onMessageExposed);
   const stableOnJumpToMessage = useStableCallback(onJumpToMessage);
   const stableOnScrollPositionChange = useStableCallback(onScrollPositionChange);
@@ -2270,6 +2214,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           foldsDiscussionHead={inPageMargin}
           inPageMargin={inPageMargin}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
+          onInitiateCommentResolve={message.messageId ? initiateFallbackCommentResolve : undefined}
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
@@ -3349,6 +3294,7 @@ const MessageRow = memo(function MessageRow({
   inPageMargin = false,
   compactLayout = false,
   onWriteAtBlock,
+  onInitiateCommentResolve,
   onRerunCommand,
   isWriteTarget = false,
   isJumpHighlighted = false,
@@ -3418,6 +3364,7 @@ const MessageRow = memo(function MessageRow({
   inPageMargin?: boolean;
   compactLayout?: boolean;
   onWriteAtBlock?: (message: TimelineItem) => void;
+  onInitiateCommentResolve?: (message: TimelineItem) => Promise<void>;
   onRerunCommand?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
@@ -4610,10 +4557,15 @@ const MessageRow = memo(function MessageRow({
         canEdit={Boolean(isJoined && !contextOnly && message.messageId)}
         presentedContent={renderedProseContent}
         onJumpToTarget={onJumpToMessage}
+        onInitiateResolve={
+          message.messageId && onInitiateCommentResolve
+            ? () => onInitiateCommentResolve(message)
+            : undefined
+        }
         onSaveEdit={
           message.messageId
             ? async (nextBody) => {
-                await onEdit(message, nextBody, { notifyAgents: true, baseBody: message.body });
+                await onEdit(message, nextBody, { notifyAgents: false, baseBody: message.body });
               }
             : undefined
         }

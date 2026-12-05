@@ -441,6 +441,7 @@ function ComposerInputSurface({
             }}
             onPaste={onFieldPaste}
             disabled={disabled || !enabled}
+            autoFocus={autoFocus}
             onKeyDown={(event) => {
               if (onKeyDownFirst?.(event)) return;
               if (

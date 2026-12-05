@@ -15,6 +15,7 @@ import { formatRelativeAge } from "./time-display";
 import {
   formatReductionRequestBlock,
   markReductionRequestResolved,
+  markReductionRequestResolving,
   type InlineCommentThread,
   type ParsedReductionRequest,
 } from "./reduction-request";
@@ -196,25 +197,53 @@ function CommentAttachmentItem({
   );
 }
 
-function ResolveCommentButton({
-  disabled,
-  onClick,
+function ResolveCommentActions({
+  status,
+  busy,
+  onInitiateResolve,
+  onDismiss,
 }: {
-  readonly disabled: boolean;
-  readonly onClick: () => void;
+  readonly status: "open" | "resolving";
+  readonly busy: boolean;
+  readonly onInitiateResolve?: () => void;
+  readonly onDismiss?: () => void;
 }) {
+  if (status === "resolving") {
+    return (
+      <div className="flex shrink-0 items-center gap-1" data-comment-resolve-state="resolving">
+        <span className="inline-flex h-6 items-center gap-1 rounded-full bg-foreground/6 px-2 text-[11.5px] font-medium text-muted-foreground">
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          <span>AI 结晶中…</span>
+        </span>
+        {onDismiss && (
+          <button
+            type="button"
+            data-action="mark-reduction-resolved"
+            disabled={busy}
+            onClick={onDismiss}
+            title="不等待 AI，直接标记为已解决并收起"
+            aria-label="不等待 AI，直接标记为已解决并收起"
+            className={RESOLVE_BUTTON_CLASS}
+          >
+            <span>直接收起</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (!onInitiateResolve) return null;
   return (
     <button
       type="button"
-      data-action="mark-reduction-resolved"
-      disabled={disabled}
-      onClick={onClick}
-      title="解决并收起此评论"
-      aria-label="解决并收起此评论"
+      data-action="initiate-reduction-resolve"
+      disabled={busy}
+      onClick={onInitiateResolve}
+      title="发起解决：让 AI 总结并结晶到页面"
+      aria-label="发起解决：让 AI 总结并结晶到页面"
       className={RESOLVE_BUTTON_CLASS}
     >
-      <Check aria-hidden="true" className="size-3" />
-      <span>解决</span>
+      {busy ? <Loader2 aria-hidden="true" className="size-3 animate-spin" /> : <Check aria-hidden="true" className="size-3" />}
+      <span>{busy ? "发起中…" : "解决"}</span>
     </button>
   );
 }
@@ -360,19 +389,23 @@ interface CommentThreadEntry {
  */
 function InlineCommentThreadCard({
   commentId,
+  status,
   entries,
   canEdit,
   onUploadImage,
   resolveAttachmentUrl,
-  onResolve,
+  onInitiateResolve,
+  onDismiss,
   onReply,
 }: {
   readonly commentId: string;
+  readonly status: "open" | "resolving";
   readonly entries: readonly CommentThreadEntry[];
   readonly canEdit: boolean;
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
   readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
-  readonly onResolve?: () => Promise<void>;
+  readonly onInitiateResolve?: () => Promise<void>;
+  readonly onDismiss?: () => Promise<void>;
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
   const [replyText, setReplyText] = useState("");
@@ -385,12 +418,25 @@ function InlineCommentThreadCard({
     onReply && (replyText.trim() || paste.attachments.length > 0) && !submitting && paste.uploadingCount === 0,
   );
 
-  const handleResolve = async () => {
-    if (!onResolve || resolving) return;
+  const handleInitiateResolve = async () => {
+    if (!onInitiateResolve || resolving) return;
     setResolving(true);
     setError(null);
     try {
-      await onResolve();
+      await onInitiateResolve();
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "操作失败，请重试。");
+    } finally {
+      setResolving(false);
+    }
+  };
+
+  const handleDismiss = async () => {
+    if (!onDismiss || resolving) return;
+    setResolving(true);
+    setError(null);
+    try {
+      await onDismiss();
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : "操作失败，请重试。");
       setResolving(false);
@@ -414,7 +460,7 @@ function InlineCommentThreadCard({
 
   return (
     <div
-      data-reduction-request-card="open"
+      data-reduction-request-card={status}
       data-comment-card-id={commentId}
       data-testid="inline-comment-thread"
       onClick={(event) => event.stopPropagation()}
@@ -451,8 +497,13 @@ function InlineCommentThreadCard({
             </div>
           ))}
         </div>
-        {canEdit && onResolve && (
-          <ResolveCommentButton disabled={resolving} onClick={() => void handleResolve()} />
+        {canEdit && (
+          <ResolveCommentActions
+            status={status}
+            busy={resolving}
+            onInitiateResolve={onInitiateResolve ? () => void handleInitiateResolve() : undefined}
+            onDismiss={onDismiss ? () => void handleDismiss() : undefined}
+          />
         )}
       </div>
 
@@ -513,6 +564,7 @@ export function ReductionRequestCard({
   canEdit,
   presentedContent,
   onJumpToTarget,
+  onInitiateResolve,
   onSaveEdit,
   onReplyHere,
 }: {
@@ -522,12 +574,29 @@ export function ReductionRequestCard({
   readonly canEdit: boolean;
   readonly presentedContent: ReactNode;
   readonly onJumpToTarget?: (targetMessageId: string) => void;
+  readonly onInitiateResolve?: () => Promise<void>;
   readonly onSaveEdit?: (nextBody: string) => Promise<void>;
   readonly onReplyHere?: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const status: "open" | "resolving" = parsed.status === "resolving" ? "resolving" : "open";
 
-  const handleResolve = async () => {
+  const handleInitiateResolve = async () => {
+    if (saving) return;
+    if (!onInitiateResolve && !onSaveEdit) return;
+    setSaving(true);
+    try {
+      if (onInitiateResolve) {
+        await onInitiateResolve();
+      } else if (onSaveEdit) {
+        await onSaveEdit(markReductionRequestResolving(rawBody));
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDismiss = async () => {
     if (!onSaveEdit || saving) return;
     setSaving(true);
     try {
@@ -539,7 +608,7 @@ export function ReductionRequestCard({
 
   return (
     <div
-      data-reduction-request-card="open"
+      data-reduction-request-card={status}
       className={`px-3.5 py-2.5 ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
       <div className="flex items-center justify-between gap-2">
@@ -559,8 +628,13 @@ export function ReductionRequestCard({
             </button>
           )}
         </div>
-        {canEdit && onSaveEdit && (
-          <ResolveCommentButton disabled={saving} onClick={() => void handleResolve()} />
+        {canEdit && (onInitiateResolve || onSaveEdit) && (
+          <ResolveCommentActions
+            status={status}
+            busy={saving}
+            onInitiateResolve={() => void handleInitiateResolve()}
+            onDismiss={onSaveEdit ? () => void handleDismiss() : undefined}
+          />
         )}
       </div>
       <div className="mt-1.5 text-[13.5px] leading-[1.55] text-foreground/90">{presentedContent}</div>
@@ -600,7 +674,8 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
   readonly onCancelComposer: () => void;
   readonly onCommitComment: (anchor: T, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
-  readonly onResolveThread: (root: T, nextBody: string) => void | Promise<void>;
+  readonly onInitiateResolveThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
+  readonly onDismissThread: (root: T, nextBody: string) => void | Promise<void>;
   readonly canReply: boolean;
 }): ReactNode {
   const nodes: ReactNode[] = [];
@@ -647,12 +722,16 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
       <InlineCommentThreadCard
         key={thread.id}
         commentId={thread.id}
+        status={thread.parsed.status === "resolving" ? "resolving" : "open"}
         entries={entries}
         canEdit={options.canEdit}
         onUploadImage={options.onUploadImage}
         resolveAttachmentUrl={options.resolveAttachmentUrl}
-        onResolve={async () => {
-          await options.onResolveThread(thread.root, markReductionRequestResolved(thread.root.body));
+        onInitiateResolve={async () => {
+          await options.onInitiateResolveThread(thread);
+        }}
+        onDismiss={async () => {
+          await options.onDismissThread(thread.root, markReductionRequestResolved(thread.root.body));
         }}
         onReply={
           options.canReply

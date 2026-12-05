@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: comment Resolve initiates AI summarization and crystallization to Pages
+
+Clicking Resolve on a Channel inline comment or a Page discussion no longer silently closes the comment without capturing its outcome. On Channel inline comments (`reduction-request.ts`, `reduction-request-card.tsx`, `workspace-message-timeline.tsx`), Resolve transitions the comment root to `status: resolving` and posts an in-thread resolution request targeting the participating/idle/resting Agent (or `@auto` if none is present), keeping the card visible in an `AI 结晶中…` state (with a secondary `直接收起` escape hatch) until AI summarizes the thread, crystallizes conclusions to the relevant Page / target passage, and marks `status: resolved`. On Page discussions (`page-comment.ts`, `pages-view.tsx`, `page-margin.tsx`, `page-chrome.tsx`), Resolve sends a crystallization request naming the page section, quoted passage, and `linkId` into the discussion conversation (showing `结晶中…` with a direct-close fallback) so AI writes the outcome into the Page and calls `page resolve`. CLI launch prompts (`bootstrap.md`, `channel-contract-marked.md`) document the AI-driven comment resolution contract. Web and CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: kill glass on message image tiles; edit inherits the flat read frame
 
 Unlayered `globals.css` painted `.message-image-attachment` with `--app-glass-edge` / glass fill. Read mode papered over that with a one-off `shadow-none!`; paste/edit tiles did not, so new images looked shaded. Media classes are removed from that glass applicator, `MESSAGE_IMAGE_ATTACHMENT_CLASS` now carries `shadow-none!` / `bg-transparent!` itself, edit extends the read class (no muted mat), and the timeline one-off patch is gone. Web only. Recovery is a CI-validated beta reverting this change.

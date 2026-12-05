@@ -1,3 +1,5 @@
+import { isAddressableAgentInstance, isLiveAgentStatus } from "@xmatrix/protocol";
+
 /**
  * Pure domain helpers for document-embedded Reduction Requests ("批注 / 归约请求").
  *
@@ -7,7 +9,7 @@
  * ```comment
  * target: <targetMessageId>
  * quote: <single-line selected passage>
- * status: open | resolved   (omitted when open)
+ * status: open | resolving | resolved   (omitted when open)
  * ```
  * <comment / discussion markdown>
  *
@@ -15,12 +17,13 @@
  * - No new thread/channel table or Hub migration is needed.
  * - Live Agents in the same Channel immediately read the target block ID, exact
  *   quoted passage, and question without losing context.
- * - Resolving into settled prose strips the header via `PATCH /messages/:id`,
- *   turning the card into a pure white-paper prose block in place while keeping
- *   the full prior discussion in `data.block_revisions`.
+ * - Resolution is AI-driven: a person initiates resolution (`status: resolving`),
+ *   waking/summoning an Agent to summarize the thread and crystallize conclusions
+ *   into the relevant Page (and/or target passage), after which the Agent marks
+ *   the comment `status: resolved` while full history stays in `data.block_revisions`.
  */
 
-export type ReductionRequestStatus = "open" | "resolved";
+export type ReductionRequestStatus = "open" | "resolving" | "resolved";
 
 export interface ParsedReductionRequest {
   readonly targetMessageId: string;
@@ -70,7 +73,9 @@ export function parseReductionRequestBlock(body: string | undefined): ParsedRedu
     const value = rawLine.slice(colon + 1).trim();
     if (key === "target") targetMessageId = value;
     else if (key === "quote") quote = value;
-    else if (key === "status" && (value === "open" || value === "resolved")) status = value;
+    else if (key === "status" && (value === "open" || value === "resolving" || value === "resolved")) {
+      status = value;
+    }
   }
 
   if (!targetMessageId) return null;
@@ -97,10 +102,30 @@ export function formatReductionRequestBlock(input: {
   const status = input.status ?? "open";
   const headerLines = [`target: ${target}`];
   if (quote) headerLines.push(`quote: ${quote}`);
-  if (status === "resolved") headerLines.push("status: resolved");
+  if (status === "resolving" || status === "resolved") headerLines.push(`status: ${status}`);
   const body = input.content.trim();
   const fence = `\`\`\`comment\n${headerLines.join("\n")}\n\`\`\``;
   return body ? `${fence}\n${body}` : fence;
+}
+
+function withReductionRequestStatus(rawBody: string, status: ReductionRequestStatus): string {
+  const parsed = parseReductionRequestBlock(rawBody);
+  if (!parsed) return rawBody;
+  return formatReductionRequestBlock({
+    targetMessageId: parsed.targetMessageId,
+    quote: parsed.quote,
+    status,
+    content: parsed.content,
+  });
+}
+
+/**
+ * Marks a comment block as resolving (`status: resolving`) when a person
+ * initiates resolution so an Agent can summarize and crystallize it before
+ * marking `status: resolved`.
+ */
+export function markReductionRequestResolving(rawBody: string): string {
+  return withReductionRequestStatus(rawBody, "resolving");
 }
 
 /**
@@ -108,14 +133,130 @@ export function formatReductionRequestBlock(input: {
  * anchor and discussion content intact for history.
  */
 export function markReductionRequestResolved(rawBody: string): string {
-  const parsed = parseReductionRequestBlock(rawBody);
-  if (!parsed) return rawBody;
-  return formatReductionRequestBlock({
-    targetMessageId: parsed.targetMessageId,
-    quote: parsed.quote,
-    status: "resolved",
-    content: parsed.content,
-  });
+  return withReductionRequestStatus(rawBody, "resolved");
+}
+
+export interface CommentResolverCandidate {
+  readonly id: string;
+  readonly label?: string;
+  readonly agentName: string;
+  readonly status?: unknown;
+  readonly rest?: unknown;
+}
+
+export interface CommentAuthorMessageLike {
+  readonly senderKind?: string;
+  readonly senderInstanceId?: string;
+  readonly author?: string;
+}
+
+function candidateMentionName(candidate: CommentResolverCandidate): string {
+  return (candidate.label || candidate.agentName).trim();
+}
+
+function matchAuthorCandidate(
+  message: CommentAuthorMessageLike | null | undefined,
+  addressable: readonly CommentResolverCandidate[],
+): CommentResolverCandidate | undefined {
+  if (!message) return undefined;
+  const instanceId = message.senderInstanceId?.trim();
+  if (instanceId) {
+    const byId = addressable.find((inst) => inst.id === instanceId);
+    if (byId) return byId;
+  }
+  if (message.senderKind === "agent" && message.author?.trim()) {
+    const authorLower = message.author.trim().toLowerCase();
+    return addressable.find((inst) => candidateMentionName(inst).toLowerCase() === authorLower);
+  }
+  return undefined;
+}
+
+/**
+ * Picks the single addressable Agent Instance in the Channel that should summarize
+ * and crystallize a comment thread when a person initiates resolution:
+ * 1. Most recent addressable Agent that participated in the comment thread;
+ * 2. Addressable Agent that authored the anchored target block;
+ * 3. Idle live addressable Agent, else any live addressable Agent, else resting addressable Agent;
+ * 4. `null` when the Channel has no addressable Agent (caller falls back to `@auto`).
+ */
+export function selectCommentResolverAgent(input: {
+  readonly instances: readonly CommentResolverCandidate[];
+  readonly threadMessages?: readonly CommentAuthorMessageLike[];
+  readonly targetMessage?: CommentAuthorMessageLike | null;
+}): string | null {
+  const addressable = input.instances.filter(
+    (inst) => isAddressableAgentInstance(inst) && candidateMentionName(inst).length > 0,
+  );
+  if (addressable.length === 0) return null;
+
+  const threadMessages = input.threadMessages ?? [];
+  for (let i = threadMessages.length - 1; i >= 0; i -= 1) {
+    const matched = matchAuthorCandidate(threadMessages[i], addressable);
+    if (matched) return candidateMentionName(matched);
+  }
+
+  const targetMatched = matchAuthorCandidate(input.targetMessage, addressable);
+  if (targetMatched) return candidateMentionName(targetMatched);
+
+  const idleLive = addressable.find((inst) => inst.status === "idle" || inst.status === "online");
+  if (idleLive) return candidateMentionName(idleLive);
+
+  const anyLive = addressable.find((inst) => isLiveAgentStatus(inst.status));
+  if (anyLive) return candidateMentionName(anyLive);
+
+  return candidateMentionName(addressable[0]!);
+}
+
+/**
+ * Formats the in-thread resolution request sent when a person clicks Resolve on
+ * a Channel inline comment, handing summarization and crystallization to AI.
+ */
+export function formatChannelCommentResolveMessage(input: {
+  readonly commentMessageId: string;
+  readonly targetMessageId?: string;
+  readonly quote?: string;
+  readonly resolverAgentName?: string | null;
+}): string {
+  const mention = input.resolverAgentName?.trim() ? `@${input.resolverAgentName.trim()}` : "@auto";
+  const quote = input.quote ? sanitizeQuoteLine(input.quote) : "";
+  const quotePart = quote ? `（围绕「${quote}」）` : "";
+  const targetId = input.targetMessageId?.trim();
+  const targetPart = targetId ? `原块 \`${targetId}\`` : "原段正文";
+  return `${mention} 发起解决：请总结这条评论讨论${quotePart}，将结论结晶写入相关页面（如有）并按需更新${targetPart}，完成后将评论块 \`${input.commentMessageId.trim()}\` 标记为 \`status: resolved\`。`;
+}
+
+/**
+ * Coordinates initiating AI-driven resolution for a Channel inline comment:
+ * transitions the root block to `status: resolving` and posts the in-thread
+ * crystallization trigger addressing the chosen Agent (or `@auto`).
+ */
+export async function initiateChannelCommentResolve<T extends CommentTimelineLike & CommentAuthorMessageLike>(input: {
+  readonly thread: InlineCommentThread<T>;
+  readonly instances: readonly CommentResolverCandidate[];
+  readonly targetMessage?: CommentAuthorMessageLike | null;
+  readonly editRoot: (root: T, nextBody: string, notifyAgents: boolean) => Promise<void> | void;
+  readonly postReply?: (root: T, replyBody: string) => Promise<void>;
+}): Promise<void> {
+  const nextBody = markReductionRequestResolving(input.thread.root.body);
+  if (input.postReply) {
+    const resolverAgentName = selectCommentResolverAgent({
+      instances: input.instances,
+      threadMessages: [input.thread.root, ...input.thread.replies],
+      targetMessage: input.targetMessage,
+    });
+    await input.editRoot(input.thread.root, nextBody, false);
+    await input.postReply(
+      input.thread.root,
+      formatChannelCommentResolveMessage({
+        commentMessageId: input.thread.id,
+        targetMessageId: input.thread.targetMessageId,
+        quote: input.thread.quote,
+        resolverAgentName,
+      }),
+    );
+    return;
+  }
+  await input.editRoot(input.thread.root, nextBody, true);
 }
 
 /**

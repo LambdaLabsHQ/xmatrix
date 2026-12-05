@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  automaticConversationName, channelPresenceInstances, faceOfSender, isLiveAgentStatus, pageAuthorColor,
-  pageAuthorLabel, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
+  automaticConversationName, channelPresenceInstances, faceOfSender, isLiveAgentStatus, isLiveChannel,
+  pageAuthorColor, pageAuthorLabel, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
   type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel, type PageAuthor,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
@@ -64,7 +64,12 @@ import { PageOverviewView, type PageOverviewProps } from "./page-overview";
 import { discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
 import { PageMigrationReview, usePageMigration } from "./page-migration-review";
-import { commentBody, commentTaker } from "./page-comment";
+import {
+  commentBody,
+  commentTaker,
+  formatPageDiscussionResolveMessage,
+  selectPageDiscussionResolver,
+} from "./page-comment";
 import type { PageCommentComposerContext } from "./page-comment-box";
 import { instanceCall, pageInstances, type PageInstance } from "./page-instances";
 import { NEW_PAGE_ID, NEW_PAGE_TITLE, type PageCreation } from "./page-creation";
@@ -674,6 +679,26 @@ function PagesView({
     prevNeedsScrollViewportRef.current = needs;
   });
 
+  const [resolvingLinkIds, setResolvingLinkIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    setResolvingLinkIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [pageId]);
+  useEffect(() => {
+    setResolvingLinkIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set(prev);
+      for (const linkId of prev) {
+        const entry = conversations.find((item) => item.linkId === linkId);
+        if (!entry || entry.resolved) {
+          next.delete(linkId);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [conversations]);
+
   if (!spaceId) return <div className="p-6 text-sm text-muted-foreground">Choose a Space to see its pages.</div>;
   if (canMigrate && tree.data && (!page || reviewing === spaceId)) {
     return (
@@ -743,7 +768,48 @@ function PagesView({
       setNotice(userErrorMessage(cause, "Couldn't send the message"));
     }
   };
-  const resolveDiscussion = (linkId: string) => pageApi.resolveLink(spaceId, token, linkId, true).then(() => links.refetch(), (e: Error) => setNotice(e.message));
+  const resolveDiscussion = async (linkId: string) => {
+    if (!page || resolvingLinkIds.has(linkId)) return;
+    const item = conversations.find((entry) => entry.linkId === linkId);
+    if (!item) {
+      await pageApi.resolveLink(spaceId, token, linkId, true).then(() => links.refetch(), (e: Error) => setNotice(e.message));
+      return;
+    }
+    setResolvingLinkIds((prev) => new Set(prev).add(linkId));
+    try {
+      const home = conversation(item.conversationId) ?? await onResolveConversation(item.conversationId);
+      if (!home) throw new UserFacingProblem("This conversation is no longer available.");
+      const instances = isLiveChannel(home) ? channelPresenceInstances(home.presence) : [];
+      const resolverAgentName = selectPageDiscussionResolver({ instances, listedAgents: item.agents });
+      const message = formatPageDiscussionResolveMessage({
+        pageId: page.pageId,
+        blockId: item.blockId || null,
+        quote: item.quote,
+        linkId,
+        resolverAgentName,
+      });
+      const sentId = await onSend(home, message);
+      if (!sentId) throw new UserFacingProblem("Couldn't send the resolve request to the conversation.");
+    } catch (cause) {
+      setResolvingLinkIds((prev) => {
+        if (!prev.has(linkId)) return prev;
+        const next = new Set(prev);
+        next.delete(linkId);
+        return next;
+      });
+      setNotice(userErrorMessage(cause, "Couldn't send the message"));
+    }
+  };
+  const forceResolveDiscussion = (linkId: string) =>
+    pageApi.resolveLink(spaceId, token, linkId, true).then(() => {
+      setResolvingLinkIds((prev) => {
+        if (!prev.has(linkId)) return prev;
+        const next = new Set(prev);
+        next.delete(linkId);
+        return next;
+      });
+      return links.refetch();
+    }, (e: Error) => setNotice(e.message));
 
   const coWrite = async (
     harness: string,
@@ -1173,7 +1239,10 @@ function PagesView({
                           {...(renderConversation ? { renderOpen: () => renderConversation("margin") } : {})}
                           {...(onCloseConversation ? { onClose: onCloseConversation } : {})}
                           {...(onExpandConversation ? { onExpand: onExpandConversation } : {})}
-                          onOpen={openConversation} onResolve={(linkId) => void resolveDiscussion(linkId)} onFocus={setFocused} />
+                          onOpen={openConversation} onResolve={(linkId) => void resolveDiscussion(linkId)}
+                          resolvingLinkIds={resolvingLinkIds}
+                          onForceResolve={(linkId) => void forceResolveDiscussion(linkId)}
+                          onFocus={setFocused} />
                       )}
                     </aside>
                   )}
@@ -1218,7 +1287,11 @@ function PagesView({
           <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>
             <ConversationList conversations={conversations} blocks={blocks} onOpen={openConversation}
               focusBlockId={listSection?.blockId ?? null}
-              {...(canEdit ? { onResolve: (linkId: string) => void resolveDiscussion(linkId) } : {})} />
+              {...(canEdit ? {
+                onResolve: (linkId: string) => void resolveDiscussion(linkId),
+                resolvingLinkIds,
+                onForceResolve: (linkId: string) => void forceResolveDiscussion(linkId),
+              } : {})} />
           </PageDialog>
         </>
       )}

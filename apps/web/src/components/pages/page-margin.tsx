@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Check, Maximize2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Loader2, Maximize2, X } from "lucide-react";
 import { Face } from "@/components/dashboard/face";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { cn } from "@/lib/utils";
@@ -117,14 +117,16 @@ function UnreadBadge({ unread, className }: { unread: number; className?: string
   );
 }
 
-function ConversationCard({ conversation, writer, focused, canResolve, onOpen, onResolve, onFocus }: {
+function ConversationCard({ conversation, writer, focused, canResolve, resolving = false, onOpen, onResolve, onForceResolve, onFocus }: {
   conversation: MarginConversation;
   /** Its Agent at work on its own passage, whose pill the card holds in place of its working line. */
   writer?: MarginWriter | undefined;
   focused: boolean;
   canResolve: boolean;
+  resolving?: boolean;
   onOpen: () => void;
   onResolve: () => void;
+  onForceResolve?: () => void;
   onFocus: (focused: boolean) => void;
 }) {
   const { lastMessage, agents, unread } = conversation;
@@ -164,11 +166,27 @@ function ConversationCard({ conversation, writer, focused, canResolve, onOpen, o
           : <WorkingLine agents={agents} className="mt-2" />}
       </button>
       {canResolve && conversation.linkId && (
-        <button type="button" onClick={onResolve} title="Resolve: its outcome is in the page"
-          aria-label="Resolve the discussion"
-          className="absolute top-2 right-2 hidden size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground group-hover:flex">
-          <Check className="size-3.5" />
-        </button>
+        resolving ? (
+          <div className="absolute top-2 right-2 flex items-center gap-1" data-page-resolve-state="resolving">
+            <span className="inline-flex h-6 items-center gap-1 rounded-full bg-card/95 px-2 text-[11px] font-medium text-muted-foreground shadow-xs ring-1 ring-border/60">
+              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+              <span>结晶中…</span>
+            </span>
+            {onForceResolve && (
+              <button type="button" onClick={onForceResolve} title="不等待 AI，直接标记为已解决"
+                aria-label="Mark discussion resolved directly"
+                className="inline-flex size-6 items-center justify-center rounded-full bg-card/95 text-muted-foreground shadow-xs ring-1 ring-border/60 hover:bg-foreground/10 hover:text-foreground">
+                <Check className="size-3" />
+              </button>
+            )}
+          </div>
+        ) : (
+          <button type="button" onClick={onResolve} title="发起解决：让 AI 总结并结晶到页面"
+            aria-label="Resolve the discussion"
+            className="absolute top-2 right-2 hidden size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground group-hover:flex">
+            <Check className="size-3.5" />
+          </button>
+        )
       )}
     </div>
   );
@@ -190,7 +208,7 @@ const threadAction = "flex size-7 shrink-0 items-center justify-center rounded-f
  * on one sheet: its head, the comments, the Agents in it on the thread's last
  * line, and the reply box; nothing floats over what was said.
  */
-function OpenConversationCard({ conversation, quietAgents = false, room = null, canResolve, children, onResolve, onExpand, onClose,
+function OpenConversationCard({ conversation, quietAgents = false, room = null, canResolve, resolving = false, children, onResolve, onForceResolve, onExpand, onClose,
   onFocus }: {
   conversation: MarginConversation;
   /** The room left down to the page's end: the thread is no taller, and its messages scroll inside it. */
@@ -198,8 +216,10 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
   /** Opened under an Agent's pill, which already says who works in it: the thread's own line of Agents is not drawn. */
   quietAgents?: boolean;
   canResolve: boolean;
+  resolving?: boolean;
   children: ReactNode;
   onResolve: () => void;
+  onForceResolve?: () => void;
   onExpand?: () => void;
   onClose?: () => void;
   onFocus: (focused: boolean) => void;
@@ -284,10 +304,25 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
           )}
         </span>
         {canResolve && conversation.linkId && (
-          <button type="button" onClick={onResolve} title="Resolve: its outcome is in the page"
-            aria-label="Resolve the discussion" className={threadAction}>
-            <Check className="size-4" />
-          </button>
+          resolving ? (
+            <div className="flex shrink-0 items-center gap-1" data-page-resolve-state="resolving">
+              <span className="inline-flex h-7 items-center gap-1 rounded-full bg-foreground/6 px-2 text-[11.5px] font-medium text-muted-foreground">
+                <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                <span>结晶中…</span>
+              </span>
+              {onForceResolve && (
+                <button type="button" onClick={onForceResolve} title="不等待 AI，直接标记为已解决"
+                  aria-label="Mark discussion resolved directly" className={threadAction}>
+                  <Check className="size-3.5" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button type="button" onClick={onResolve} title="发起解决：让 AI 总结并结晶到页面"
+              aria-label="Resolve the discussion" className={threadAction}>
+              <Check className="size-4" />
+            </button>
+          )
         )}
         {onExpand && (
           <button type="button" onClick={onExpand} title="Open in Conversations" aria-label="Open in Conversations"
@@ -424,7 +459,7 @@ export function PageOffscreenCard({ side, entries, onJump }: {
  * and the other cards make room above and below it.
  */
 export function PageMargin({ conversations, writers = [], editors = [], view = null, end = null, tops, focusedId, openId = null,
-  draft = null, renderOpen, canResolve, onOpen, onResolve, onExpand, onClose, onFocus, onJump, onWriter, writerActions }: {
+  draft = null, renderOpen, canResolve, resolvingLinkIds, onOpen, onResolve, onForceResolve, onExpand, onClose, onFocus, onJump, onWriter, writerActions }: {
   conversations: MarginConversation[];
   /** The Agents at work on the page. Each stands beside its line, and its channel's card is not drawn again. */
   writers?: readonly MarginWriter[];
@@ -445,8 +480,10 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
   draft?: { top: number; height: number } | null;
   renderOpen?: () => ReactNode;
   canResolve: boolean;
+  resolvingLinkIds?: ReadonlySet<string>;
   onOpen: (conversationId: string) => void;
   onResolve: (linkId: string) => void;
+  onForceResolve?: (linkId: string) => void;
   /** Gives the open conversation the whole window, or closes it. */
   onExpand?: (conversationId: string) => void;
   onClose?: () => void;
@@ -553,7 +590,9 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
   const bottom = Math.max(0, ...shown.map((item) => positions.get(item.id)! + (heights.get(item.id) ?? item.estimate)));
   const openCard = (conversation: MarginConversation, quietAgents: boolean) => renderOpen && (
     <OpenConversationCard conversation={conversation} quietAgents={quietAgents} room={openRoom} canResolve={canResolve}
+      resolving={Boolean(conversation.linkId && resolvingLinkIds?.has(conversation.linkId))}
       onResolve={() => conversation.linkId && onResolve(conversation.linkId)}
+      {...(onForceResolve && conversation.linkId ? { onForceResolve: () => onForceResolve(conversation.linkId!) } : {})}
       {...(onExpand ? { onExpand: () => onExpand(conversation.conversationId) } : {})}
       {...(onClose ? { onClose } : {})}
       onFocus={(focused) => onFocus(focused ? conversation.conversationId : null)}>
@@ -611,8 +650,10 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
         {cards.filter((card) => !(card.conversationId === openId && renderOpen)).map((card) => place(card.conversationId, (
           <ConversationCard conversation={card} writer={inCard.get(card.conversationId)}
             focused={card.conversationId === focusedId} canResolve={canResolve}
+            resolving={Boolean(card.linkId && resolvingLinkIds?.has(card.linkId))}
             onOpen={() => onOpen(card.conversationId)}
             onResolve={() => card.linkId && onResolve(card.linkId)}
+            {...(onForceResolve && card.linkId ? { onForceResolve: () => onForceResolve(card.linkId!) } : {})}
             onFocus={(focused) => onFocus(focused ? card.conversationId : null)} />
         )))}
         {pens.filter((writer) => !(writer === holder && renderOpen)).map((writer) => {
