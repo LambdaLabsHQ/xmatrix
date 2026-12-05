@@ -1,4 +1,5 @@
 import { readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
+import type { BlockRevisionKind } from "@xmatrix/protocol";
 
 /**
  * Pure helpers for rendering Google Docs-style remote collaborator text selections
@@ -701,4 +702,86 @@ export function applyCollaborativeSelectionsToHast(
 
   visit(tree);
   return highlighted;
+}
+
+export interface ChannelBlockRevisionAuthor {
+  kind: "user" | "agent" | "system";
+  id: string;
+  label?: string;
+}
+
+export interface ChannelBlockRevisionEntry {
+  revision: number;
+  kind: BlockRevisionKind;
+  basedOnRevision: number | null;
+  authors: readonly ChannelBlockRevisionAuthor[];
+  body: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChannelBlockRevisionsPayload {
+  blockId: string;
+  channelId: string;
+  currentVersion: number;
+  recalledAt: string | null;
+  revisions: readonly ChannelBlockRevisionEntry[];
+}
+
+function walkRevisionBaseline(
+  sorted: readonly ChannelBlockRevisionEntry[],
+  latest: ChannelBlockRevisionEntry,
+  shouldStepPast: (prev: ChannelBlockRevisionEntry) => boolean,
+): ChannelBlockRevisionEntry | undefined {
+  const byRevision = new Map(sorted.map((entry) => [entry.revision, entry]));
+  let baseline: ChannelBlockRevisionEntry | undefined;
+  let cursor: ChannelBlockRevisionEntry | undefined = latest;
+  const visited = new Set<number>();
+
+  while (cursor && !visited.has(cursor.revision)) {
+    visited.add(cursor.revision);
+    const prev: ChannelBlockRevisionEntry | undefined = cursor.basedOnRevision !== null
+      ? byRevision.get(cursor.basedOnRevision)
+      : sorted.find((entry) => entry.revision < cursor!.revision);
+    if (!prev || prev.body === null) break;
+    baseline = prev;
+    if (!shouldStepPast(prev)) break;
+    cursor = prev;
+  }
+  return baseline;
+}
+
+function revisionAuthoredByHuman(
+  entry: ChannelBlockRevisionEntry,
+  editor: CoEditActorIdentity,
+): boolean {
+  if (entry.kind !== "edit" || entry.authors.length === 0) return false;
+  return entry.authors.every((author) =>
+    isSameHumanEditor(
+      { kind: author.kind, userId: author.id, identityId: author.id, label: author.label },
+      editor,
+    ),
+  );
+}
+
+/**
+ * Resolves the pre-streak baseline body before consecutive edits by `editedBy`
+ * from `/revisions`, used to restore unreduced cross-author inline co-edit traces
+ * after a page reload.
+ */
+export function resolveCoEditBaselineBody(
+  payload: Pick<ChannelBlockRevisionsPayload, "revisions"> | null | undefined,
+  currentBody: string,
+  editedBy: CoEditActorIdentity | undefined,
+): string | null {
+  if (!editedBy || editedBy.kind !== "user") return null;
+  if (!payload || !Array.isArray(payload.revisions) || payload.revisions.length === 0) return null;
+  const sorted = [...payload.revisions].sort((a, b) => b.revision - a.revision);
+  const latest = sorted[0];
+  if (!latest || !revisionAuthoredByHuman(latest, editedBy)) return null;
+
+  const baseline = walkRevisionBaseline(sorted, latest, (prev) => revisionAuthoredByHuman(prev, editedBy));
+
+  if (!baseline || baseline.body === null || baseline.body === currentBody) return null;
+  return baseline.body;
 }

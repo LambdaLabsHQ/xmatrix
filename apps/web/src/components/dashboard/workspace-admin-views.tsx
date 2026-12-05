@@ -707,25 +707,6 @@ export async function recallChannelMessage(
   return requireMessageResponse(res);
 }
 
-export async function undoChannelMessage(
-  token: string,
-  channelId: string,
-  messageId: string,
-  options?: { targetRevision?: number; expectedEntityVersion?: number },
-): Promise<ChannelMessage> {
-  const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message_undo(channelId, messageId), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(options ?? {}),
-    cache: "no-store",
-  });
-
-  return requireMessageResponse(res);
-}
-
 export function replaceChannel(channels: readonly ChannelSnapshot[], channel: LiveChannel | SerializedChannel): ChannelSnapshot[] {
   const index = channels.findIndex((current) => current.id === channel.id);
   const merged = mergeChannelListHydratedFields(index >= 0 ? channels[index] : undefined, channel);

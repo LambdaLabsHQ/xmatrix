@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: remove Channel block `Edited by · View diff · Undo` chrome
+
+Removes the `Edited by <who> · View diff · Undo` inline diff and one-click undo bar (`AgentBlockEditDiff`) and its frontend undo plumbing (`onUndoBlock`, `undoBlockMessage`, `undoChannelMessage`) from Channel blocks, relocating `resolveCoEditBaselineBody` into `collaborative-selection.ts` so cross-author inline co-edit traces (#2730) remain intact. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: replies to a child block stay beside that block
 
 The runtime defaults to `after:` when a reply addresses an edited or inserted child block. The prompt, live preview, and saved reply use the same location. CLI only. Recovery is a CI-validated beta reverting this change.

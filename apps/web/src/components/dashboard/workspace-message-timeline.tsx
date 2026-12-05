@@ -237,7 +237,9 @@ import {
   isPendingHumanCoEdit,
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
+  resolveCoEditBaselineBody,
   resolveReadingSelectionPhase,
+  type ChannelBlockRevisionsPayload,
   type CoEditActorIdentity,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
@@ -284,11 +286,6 @@ import {
   type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
-import {
-  AgentBlockEditDiff,
-  resolveCoEditBaselineBody,
-  type ChannelBlockRevisionsPayload,
-} from "./agent-block-edit-diff";
 import { beginTimelineSendRise, isJustSentRow, playSentRowEntrance } from "./timeline-send-rise";
 import {
   attachmentCopyLabel,
@@ -448,7 +445,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   onReact,
   onEdit,
   onRecall,
-  onUndoBlock,
   onUnsentAction,
   writeTargetMessageId,
   onOpenThread,
@@ -544,7 +540,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
-  "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
+  "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink"
 >) {
   const channel = useChannelForComposer(catalogChannel);
@@ -823,12 +819,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnReact = useStableCallback(onReact);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
-  const stableOnUndoBlock = useStableCallback(async (
-    message: TimelineItem,
-    options?: { targetRevision?: number; expectedEntityVersion?: number },
-  ) => {
-    if (onUndoBlock) await onUndoBlock(message, options);
-  });
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
   const stableOnOpenThread = useStableCallback(onOpenThread);
   const stableOnMentionSender = useStableCallback(onMentionSender);
@@ -1654,7 +1644,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
     currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
-    onUndoBlock: onUndoBlock ? stableOnUndoBlock : undefined,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
     onMentionSender: stableOnMentionSender, onRebornSender: stableOnRebornSender,
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
@@ -1662,7 +1651,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   }), [
     retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
     coEditBaselineCache,
-    stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnOpenThread,
+    stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
   ]);
@@ -3211,7 +3200,6 @@ const MessageRow = memo(function MessageRow({
   onReact,
   onEdit,
   onRecall,
-  onUndoBlock,
   onUnsentAction,
   onOpenThread,
   onMentionSender,
@@ -4667,33 +4655,6 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {channelEditRowSlotVisible(
-          "edit_diff",
-          editing,
-          hasCardBody,
-          Boolean(
-            !recalled
-            && !writing
-            && !isOutboundPending
-            && (message.senderKind === "user" || message.senderKind === "agent")
-            && message.editedAt
-            && (message.editedBy || message.previousBody)
-            && message.messageId
-            && channel,
-          ),
-        ) && (message.senderKind === "user" || message.senderKind === "agent") && message.messageId && channel && (
-          <AgentBlockEditDiff
-            channelId={channel.id}
-            messageId={message.messageId}
-            currentBody={message.body}
-            livePreviousBody={message.previousBody}
-            entityVersion={message.entityVersion}
-            editedBy={message.editedBy ?? { kind: message.senderKind, label: message.author }}
-            token={token}
-            canUndo={Boolean(isJoined)}
-            onUndo={onUndoBlock ? (options) => onUndoBlock(message, options) : undefined}
-          />
-        )}
         {!recalled && receiptCollapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
