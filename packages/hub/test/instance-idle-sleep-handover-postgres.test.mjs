@@ -22,7 +22,9 @@ for (const failure of ["transport", "refused"]) {
         VALUES ('channel:2','channel:2#1','channel',2,'idle',1,$1,$1)`, [at]);
       const calls = [];
       const transportError = Object.assign(new Error("coordinator transport lost"), { retryable: true });
-      const logged = t.mock.method(console, "error", () => {});
+      // HUB-8V: retryable handover failures warn (CaptureConsole ignores warn).
+      const warned = t.mock.method(console, "warn", () => {});
+      const errored = t.mock.method(console, "error", () => {});
       const port = PostgresAgentInstancePort.fromEnv({
         env: { RELAY_POSTGRES: { connectionString: f.url.toString() }, RELAY_POSTGRES_SHARD_ID: "shard-0",
           RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: {
@@ -48,13 +50,13 @@ for (const failure of ["transport", "refused"]) {
       await presence("idle", 1);
       const firstDeadline = await deadline();
       assert.ok(firstDeadline, "the database committed before the handoff failed");
-      assert.equal(logged.mock.calls.length, 1, "a failed handoff is still reported");
+      assert.equal(errored.mock.calls.length, 0, "retryable handover must not console.error");
+      assert.equal(warned.mock.calls.length, 1, "a failed handoff is still reported");
+      assert.equal(warned.mock.calls[0].arguments[0], "Run rest state could not be recorded");
+      assert.equal(warned.mock.calls[0].arguments[1]?.code, "agent_launch_handover_unavailable");
+      assert.equal(warned.mock.calls[0].arguments.length, 2, "Error object must not be a console argument");
       await presence("idle", 1);
       assert.equal(calls.length, 2, "the unchanged presence must retry the handoff");
-      if (failure === "transport") {
-        const reported = logged.mock.calls.flatMap(call => call.arguments).find(value => value instanceof Error);
-        assert.equal(reported?.cause, transportError);
-      }
       assert.deepEqual(calls[1], calls[0], "the retry targets the same Channel and work");
       assert.equal(calls[1].id, "channel");
       assert.deepEqual(calls[1].body.work, ["idleSleep"]);

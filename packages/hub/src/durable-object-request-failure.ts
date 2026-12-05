@@ -21,6 +21,13 @@ const PLATFORM_INTERNAL_MESSAGE = /^internal error; reference = [a-z0-9]+$/u;
 const HTTP_ROUTE_OPERATION =
   /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?:\*|\/|\/\.well-known\/[a-z-]+|\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*)(?:\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*))*)$/u;
 
+/** Cloudflare's stackless platform `internal error; reference = …` (HUB-FC/FH). */
+export function isPlatformInternalError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && PLATFORM_INTERNAL_MESSAGE.test(message);
+}
+
 /** Annotate once at the socket fetch boundary; the HTTP boundary still owns reporting. */
 export function recordSocketFetchFailure(error: unknown, cell: SocketFailure["cell"], started: number): void {
   if (!error || typeof error !== "object") return;
