@@ -237,12 +237,22 @@ import {
   isPendingHumanCoEdit,
   READING_SELECTION_DURATION_MS,
   READING_SELECTION_FADE_MS,
+  REDUCTION_ANCHOR_COLOR,
   resolveCoEditBaselineBody,
   resolveReadingSelectionPhase,
   type ChannelBlockRevisionsPayload,
   type CoEditActorIdentity,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
+import {
+  collectOpenReductionAnchorsByTarget,
+  findAnchorQuoteRange,
+  parseReductionRequestBlock,
+  placementForReductionRequest,
+  type ReductionAnchorReference,
+} from "./reduction-request";
+import { ReductionRequestCard, ReductionRequestComposerCard } from "./reduction-request-card";
+import { ReductionRequestSelectionPopover, type SelectedPassageAnchor } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -706,8 +716,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     draftId: string;
     seed: number;
   } | null>(null);
+  const [activeReductionComposer, setActiveReductionComposer] = useState<SelectedPassageAnchor | null>(null);
+  const openReductionAnchorsByTarget = useMemo(() => collectOpenReductionAnchorsByTarget(timeline), [timeline]);
+  const messageBodyById = useMemo(
+    () => new Map(timeline.filter((item) => item.messageId && !item.recalledAt).map((item) => [item.messageId!, item.body])),
+    [timeline],
+  );
   const inlineEditingActiveRef = useRef(false);
-  inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert);
+  inlineEditingActiveRef.current = Boolean(activeLiveEdit || activeLiveInsert || activeReductionComposer);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
   const stableOnInlineDraftStateChange = useStableCallback((state: { readonly editOpen: boolean; readonly insertOpen: boolean }) =>
     onInlineDraftStateChange?.(state),
@@ -725,6 +741,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const pending = nextPendingLiveEdit(channel?.id);
     const action = liveInsertScopeEditAction(true, Boolean(pending));
     setActiveLiveInsert(null);
+    setActiveReductionComposer(null);
     setActiveLiveEdit(action === "adopt_pending" ? pending : null);
   }, [channel?.id, unifiedDocumentFlow, nextPendingLiveEdit]);
   useEffect(() => {
@@ -1908,6 +1925,14 @@ export const MessageTimeline = memo(function MessageTimeline({
           workingCursorColors,
         )
       : undefined;
+    const openReductionAnchors = message.messageId ? openReductionAnchorsByTarget.get(message.messageId) : undefined;
+    const parsedReduction = !message.recalledAt ? parseReductionRequestBlock(message.body) : null;
+    const reductionTargetBody = parsedReduction ? messageBodyById.get(parsedReduction.targetMessageId) : undefined;
+    const reductionQuoteChanged = Boolean(
+      parsedReduction?.quote
+      && reductionTargetBody !== undefined
+      && !findAnchorQuoteRange(reductionTargetBody, parsedReduction.quote),
+    );
     const readingAgentRecord = cursorAssignment?.readingAgentRecord;
     const readingFocus: ReadingFocusDescriptor | undefined = readingAgentRecord
       ? (() => {
@@ -2118,6 +2143,8 @@ export const MessageTimeline = memo(function MessageTimeline({
           extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           coEditEditorColor={coEditEditorColor}
+          openReductionAnchors={openReductionAnchors}
+          reductionQuoteChanged={reductionQuoteChanged}
           readingFocus={readingFocus}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
@@ -2159,6 +2186,31 @@ export const MessageTimeline = memo(function MessageTimeline({
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
         />
+        {activeReductionComposer && message.messageId === activeReductionComposer.targetMessageId && (
+          <div className={cn(compactLayout ? "px-4 py-1" : cn(MESSAGE_ROW_CLASS_NAME, "py-1"))}>
+            <div className={MESSAGE_COLUMN_CLASS_NAME}>
+              <ReductionRequestComposerCard
+                targetMessageId={activeReductionComposer.targetMessageId}
+                quote={activeReductionComposer.quote}
+                onCancel={() => setActiveReductionComposer(null)}
+                onSubmit={async (formattedBody) => {
+                  const placement = placementForReductionRequest(message);
+                  if (!placement || !composeContext?.commitInlineBlock) {
+                    throw new Error("当前频道暂不支持发起批注。");
+                  }
+                  await composeContext.commitInlineBlock(
+                    buildInlineBlockCommitInput(formattedBody, {}, (
+                      placement.placement === "under"
+                        ? { underMessageId: placement.anchorId }
+                        : { afterMessageId: placement.anchorId }
+                    )),
+                  );
+                  setActiveReductionComposer(null);
+                }}
+              />
+            </div>
+          </div>
+        )}
         {isInsertingAtBlock && activeLiveInsert && message.messageId && (
           <div
             data-live-insert-slot={message.messageId}
@@ -2561,6 +2613,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       closeInlineDrafts: () => {
         setActiveLiveEdit(null);
         setActiveLiveInsert(null);
+        setActiveReductionComposer(null);
       },
       focusLastCoEditable: (caret: LiveBlockCaretTarget) => {
         for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -2980,6 +3033,15 @@ export const MessageTimeline = memo(function MessageTimeline({
                   {tailDraftBelowViewport && <DocumentJumpToTail onClick={jumpToTailDraft} />}
                 </nav>
               )}
+              <ReductionRequestSelectionPopover
+                containerRef={timelineScrollRef}
+                enabled={Boolean(unifiedDocumentFlow && isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock)}
+                onStartAnnotation={(anchor) => {
+                  setActiveLiveEdit(null);
+                  setActiveLiveInsert(null);
+                  setActiveReductionComposer(anchor);
+                }}
+              />
               {openCursorPopover && (
                 <CursorInstancePopover
                   channelId={channel?.id}
@@ -3174,6 +3236,8 @@ const MessageRow = memo(function MessageRow({
   collaborativeSelections,
   coEditEditorColor,
   coEditBaselineCache,
+  openReductionAnchors,
+  reductionQuoteChanged = false,
   readingFocus,
   parkedCursors,
   onCursorFlagClick,
@@ -3241,6 +3305,8 @@ const MessageRow = memo(function MessageRow({
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
   coEditEditorColor?: string;
   coEditBaselineCache?: Map<string, string | null>;
+  openReductionAnchors?: readonly ReductionAnchorReference[];
+  reductionQuoteChanged?: boolean;
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
@@ -4019,7 +4085,11 @@ const MessageRow = memo(function MessageRow({
       }
       return;
     }
-    if (isInlineEditBypassTarget(event.target) || hasNonEmptyDocumentSelection()) return;
+    if (
+      isInlineEditBypassTarget(event.target)
+      || hasNonEmptyDocumentSelection()
+      || (event.target instanceof Element && Boolean(event.target.closest("[data-reduction-request-card]")))
+    ) return;
     tableScrollOffsetsRef.current = captureTableScrollOffsets(event.currentTarget);
     const seedFromDisplay = channelEditSeedFromDisplay(
       Boolean(remoteEditDraft || liveEditDisplayedBody),
@@ -4169,13 +4239,34 @@ const MessageRow = memo(function MessageRow({
       kind: "coedit" as const,
     }));
   }, [coEditBaselineBody, coEditEditorColor, coEditTraceEnabled, displayBody, message.editedBy]);
+  const parsedReductionRequest = useMemo(
+    () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
+    [displayBody, hasCardBody, recalled],
+  );
+  const anchorSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+    if (recalled || editing || hasCardBody || writing || !openReductionAnchors?.length) return undefined;
+    const out: CollaborativeSelectionRange[] = [];
+    for (const anchor of openReductionAnchors) {
+      const span = findAnchorQuoteRange(displayBody, anchor.quote);
+      if (!span) continue;
+      out.push({
+        start: span.start,
+        end: span.end,
+        color: REDUCTION_ANCHOR_COLOR,
+        ...(anchor.author ? { label: anchor.author } : {}),
+        kind: "anchor",
+      });
+    }
+    return out.length > 0 ? out : undefined;
+  }, [displayBody, editing, hasCardBody, openReductionAnchors, recalled, writing]);
   const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
     const out: CollaborativeSelectionRange[] = [];
+    if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
     if (coEditSelections && coEditSelections.length > 0) out.push(...coEditSelections);
     if (activeReadingSelection) out.push(activeReadingSelection);
     if (collaborativeSelections && collaborativeSelections.length > 0) out.push(...collaborativeSelections);
     return out.length > 0 ? out : undefined;
-  }, [activeReadingSelection, coEditSelections, collaborativeSelections]);
+  }, [activeReadingSelection, anchorSelections, coEditSelections, collaborativeSelections]);
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
@@ -4309,7 +4400,7 @@ const MessageRow = memo(function MessageRow({
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({
-      body: hasCardBody ? "" : displayBody,
+      body: hasCardBody ? "" : (parsedReductionRequest ? parsedReductionRequest.content : displayBody),
       collapsed: false,
       streaming: writing,
       components: markdownComponents,
@@ -4318,15 +4409,15 @@ const MessageRow = memo(function MessageRow({
       ...(collaborativeCursor ? { collaborativeCursor } : {}),
       ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
     }),
-    [hasCardBody, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections],
+    [hasCardBody, parsedReductionRequest, displayBody, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];
     return attachment ? renderAttachment(attachment) : null;
   };
-  const presentedBody = cardBody ?? (
+  const renderedProseContent = (
     <MentionReadMessageScopeProvider scope={mentionReadMessageScope}>
-      <div {...(message.messageId && !recalled ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
+      <div {...(message.messageId && !recalled && !parsedReductionRequest ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
         <MessagePicturesContext.Provider value={drawPicture}>
           {programSpaceId && token && message.messageId ? (
             <MessageProgramFlowProvider
@@ -4343,6 +4434,27 @@ const MessageRow = memo(function MessageRow({
         </MessagePicturesContext.Provider>
       </div>
     </MentionReadMessageScopeProvider>
+  );
+  const presentedBody = cardBody ?? (
+    parsedReductionRequest ? (
+      <ReductionRequestCard
+        parsed={parsedReductionRequest}
+        rawBody={displayBody}
+        author={message.author}
+        quoteChanged={reductionQuoteChanged}
+        canEdit={Boolean(isJoined && !contextOnly && message.messageId)}
+        presentedContent={renderedProseContent}
+        onJumpToTarget={onJumpToMessage}
+        onSaveEdit={
+          message.messageId
+            ? async (nextBody) => {
+                await onEdit(message, nextBody, { notifyAgents: true, baseBody: message.body });
+              }
+            : undefined
+        }
+        onReplyHere={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
+      />
+    ) : renderedProseContent
   );
   const browserPage = message.own ? browserPageOf(message.metadata) : null;
   const underWords = (message.attachments ?? []).filter((_a, i) => !richMessage.picturedPlaces.has(i + 1));
