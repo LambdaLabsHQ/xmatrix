@@ -177,6 +177,18 @@ const suiteFiles = shard
 if (shard) {
   console.log(`[hub-tests] shard ${shard.index + 1}/${shard.count}: ${suiteFiles.length} of ${allSuiteFiles.length} files`);
 }
+const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY
+  && suiteFiles.some((file) => file.endsWith(".e2e.mjs"));
+const needsSourcePretranspile = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
+  && !process.env.XMATRIX_HUB_PRETRANSPILED_SRC;
+const prebundle = needsWorkerPrebundle || needsSourcePretranspile
+  ? await prebundleHubTestWorkers({ hubDir, includeWorkers: needsWorkerPrebundle })
+  : null;
+const prebundleEnv = prebundle?.env ?? {};
+const hasPretranspiledSources = Boolean(
+  prebundleEnv.XMATRIX_HUB_PRETRANSPILED_SRC || process.env.XMATRIX_HUB_PRETRANSPILED_SRC,
+);
 const telemetry = createNodeSuiteTelemetry({
   suite: "hub",
   rootDirectory: hubDir,
@@ -188,8 +200,12 @@ const telemetry = createNodeSuiteTelemetry({
   historyOutputFile: generatedHistoryFile,
   sourceRevision: sourceRevision(),
   // Tests import TypeScript sources with plain static imports, so standard
-  // tools (esbuild, tsc) see every dependency; one loader serves one module graph.
-  imports: ["tsx", "./test/support/platform-preload.mjs"],
+  // tools (esbuild, tsc) see every dependency. When `prebundleHubTestWorkers`
+  // has pre-transpiled `packages/hub/src/**` once, `platform-preload.mjs`
+  // resolves them directly as ESM without booting `tsx` in every worker.
+  imports: hasPretranspiledSources
+    ? ["./test/support/platform-preload.mjs"]
+    : ["tsx", "./test/support/platform-preload.mjs"],
 });
 
 function runBatchProcessCleanup(batchEnvironment) {
@@ -464,7 +480,7 @@ function buildHubPoolTasks(files, workerFloor, history) {
   }
   const pureBatches = [];
   if (pure.length > 0) {
-    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 45))));
+    const batchCount = Math.max(1, Math.min(pure.length, Math.max(2, Math.ceil(pure.length / 66))));
     const bins = packBatchesByWeight(pure, batchCount, (file) => knownDuration(file, 150));
     bins.forEach((bin, index) => {
       pureBatches.push({
@@ -516,11 +532,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
   };
 }
 
-let prebundleEnv = {};
-
 // One file per short-lived runner process for stateful/Workerd/e2e files so
 // completed Workerd fixtures can never accumulate, and its orphans are
-// reclaimed as soon as it ends. Strictly pure unit files share a tsx worker,
+// reclaimed as soon as it ends. Strictly pure unit files share a worker,
 // HTTP-only E2Es run in-process against the real Hono app + real PostgreSQL,
 // and non-Workerd mock/global-mutating unit files run in process-isolated
 // Node batches without per-file bash orphan cleanup.
@@ -533,13 +547,13 @@ async function runTask(task, batchId, currentWorkers) {
       ? { ...prebundleEnv, XMATRIX_HUB_IN_PROCESS_HTTP_E2E: "1" }
       : task.kind === "isolated"
         ? { ...prebundleEnv, XMATRIX_ACTIONS_CLEANUP_BATCH: batchId }
-        : undefined;
+        : prebundleEnv;
   const result = task.kind === "pure-batch" || task.kind === "pg-batch"
-    ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none" })
+    ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
     : task.kind === "e2e-shared" || task.kind === "in-process-e2e"
       ? await telemetry.runLaneAsync(task.label, 1, task.files, { isolation: "none", env: batchEnvironment })
       : task.kind === "process-batch"
-        ? await telemetry.runLaneAsync(task.label, 1, task.files)
+        ? await telemetry.runLaneAsync(task.label, 1, task.files, { env: batchEnvironment })
         : await telemetry.runLaneAsync(task.files[0], 1, task.files, { env: batchEnvironment });
   const seconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
   const outcome = result.error ? "spawn error" : result.status === 0 ? "passed" : `exit ${result.status ?? result.signal}`;
@@ -598,13 +612,6 @@ const acquireSlot = hostSlotsEnabled
 // the pool.
 const hostPressureGated = !resourcePlan.dedicated;
 if (!hostPressureGated) console.log("[hub-tests] host CPU-pressure admission gate: off (machine of its own)");
-const needsWorkerPrebundle = process.env.XMATRIX_HUB_PREBUNDLE !== "0"
-  && !process.env.XMATRIX_HUB_PREBUNDLED_PG_ENTRY
-  && scheduledFiles.some((file) => file.endsWith(".e2e.mjs"));
-const prebundle = needsWorkerPrebundle
-  ? await prebundleHubTestWorkers({ hubDir })
-  : null;
-prebundleEnv = prebundle?.env ?? {};
 let poolResults;
 try {
   poolResults = await runAdaptivePool(poolPlan.tasks, {

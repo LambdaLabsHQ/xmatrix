@@ -3,6 +3,62 @@
 // those sources statically, so the redirect must exist before any test module
 // evaluates: every cloudflare:* specifier resolves to a stub whose platform
 // classes throw if an injected test port ever constructs them.
-import { register } from "node:module";
+import { readFileSync, statSync } from "node:fs";
+import Module, { createRequire, register } from "node:module";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 register(new URL("./platform-preload-hooks.mjs", import.meta.url));
+
+// When Hub sources are pre-transpiled (`XMATRIX_HUB_PRETRANSPILED_SRC`), the
+// suite runs without `--import tsx`. Support the handful of tests that use
+// `createRequire(new URL("../src/...", import.meta.url))` to load sibling `.ts`
+// files via CommonJS, while leaving `node_modules` (e.g. miniflare) untouched.
+if (process.env.XMATRIX_HUB_PRETRANSPILED_SRC?.trim() && !Module._extensions[".ts"]) {
+  const hubSrcPrefix = `${fileURLToPath(new URL("../../src", import.meta.url))}${path.sep}`;
+  let cachedEsbuild;
+  const loadEsbuild = () => {
+    if (cachedEsbuild) return cachedEsbuild;
+    const requireFromHere = createRequire(import.meta.url);
+    cachedEsbuild = createRequire(requireFromHere.resolve("tsx/package.json"))("esbuild");
+    return cachedEsbuild;
+  };
+  const isFile = (filePath) => {
+    try {
+      return statSync(filePath).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const originalResolveFilename = Module._resolveFilename;
+  Module._resolveFilename = function resolveHubTypeScript(request, parent, isMain, options) {
+    try {
+      return originalResolveFilename.call(this, request, parent, isMain, options);
+    } catch (error) {
+      const parentFilename = parent?.filename;
+      if (
+        error?.code === "MODULE_NOT_FOUND"
+        && parentFilename
+        && parentFilename.startsWith(hubSrcPrefix)
+        && (request.startsWith(".") || request.endsWith(".ts"))
+      ) {
+        const candidate = path.resolve(path.dirname(parentFilename), request);
+        for (const next of [candidate, `${candidate}.ts`, `${candidate}${path.sep}index.ts`]) {
+          if (isFile(next)) return next;
+        }
+      }
+      throw error;
+    }
+  };
+  Module._extensions[".ts"] = function loadHubTypeScriptCjs(cjsModule, filename) {
+    const source = readFileSync(filename, "utf8");
+    const { code } = loadEsbuild().transformSync(source, {
+      loader: "ts",
+      format: "cjs",
+      target: "node22",
+      sourcefile: filename,
+    });
+    cjsModule._compile(code, filename);
+  };
+}
