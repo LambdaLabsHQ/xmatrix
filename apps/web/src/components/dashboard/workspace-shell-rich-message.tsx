@@ -156,7 +156,7 @@ function collectActiveSelections(
   const add = (range: CollaborativeSelectionRange) => {
     const valid = normalizeSelectionRange(range.start, range.end);
     if (!valid) return;
-    const key = `${range.color}:${valid.start}:${valid.end}`;
+    const key = `${range.color}:${valid.start}:${valid.end}:${range.commentId ?? ""}`;
     if (seen.has(key)) return;
     seen.add(key);
     ranges.push({ ...range, start: valid.start, end: valid.end });

@@ -11,6 +11,7 @@ const {
   markReductionRequestResolved,
   parseReductionRequestBlock,
   placementForReductionRequest,
+  selectedAnchorQuoteRange,
 } = require("./reduction-request.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
@@ -67,6 +68,22 @@ test("findAnchorQuoteRange matches exact quotes, Markdown-wrapped quotes, and de
 
   // Changed target text returns null so the card displays an "原文已变" hint.
   assert.equal(findAnchorQuoteRange("这句话已经被完全重写了。", "必须长得和正文不一样"), null);
+});
+
+test("a saved passage identifies repeated text and survives resolving the comment", () => {
+  const first = "Repeated phrase.";
+  const body = `${first}\n\n- Second item: **Repeated phrase** and Repeated phrase.`;
+  const quote = "Repeated phrase";
+  const start = body.lastIndexOf(quote);
+  const range = selectedAnchorQuoteRange(body, quote, body.indexOf("- Second"), body.length, "Second item: Repeated phrase and ");
+  assert.deepEqual(range, { start, end: start + quote.length });
+  const resolved = markReductionRequestResolved(formatReductionRequestBlock({
+    targetMessageId: "m1", quote, range, content: "Here.",
+  }));
+  assert.deepEqual(parseReductionRequestBlock(resolved).range, range);
+  assert.deepEqual(findAnchorQuoteRange(body, quote, range), range);
+  assert.equal(findAnchorQuoteRange(body, quote), null);
+  assert.equal(findAnchorQuoteRange(`New draft. ${body}`, quote, range), null);
 });
 
 test("placementForReductionRequest places under top-level targets and after child targets", () => {

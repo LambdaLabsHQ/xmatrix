@@ -7,7 +7,7 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type ReactNode,
 } from "react";
-import { ArrowUp, Check, Loader2, Paperclip, X } from "lucide-react";
+import { ArrowUp, Loader2, Paperclip, X } from "lucide-react";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { extractTransferFiles } from "./composer-attachment-drop";
@@ -15,15 +15,16 @@ import { formatRelativeAge } from "./time-display";
 import {
   formatReductionRequestBlock,
   markReductionRequestResolved,
+  type CommentDraftAnchor,
   type InlineCommentThread,
   type ParsedReductionRequest,
 } from "./reduction-request";
-import { CommentBubbleIcon, type SelectedPassageAnchor } from "./reduction-request-selection";
+import { CommentBubbleIcon } from "./reduction-request-selection";
 
 const INLINE_PAPER_CARD_CLASS =
-  "my-2 rounded-xl bg-card text-foreground shadow-[0_1px_3px_oklch(0.25_0.01_60/0.12),0_1px_2px_oklch(0.25_0.01_60/0.06)] ring-1 ring-border/70";
-const INLINE_COMPOSER_WIDTH_CLASS = "w-full max-w-[min(100%,32rem)]";
-const INLINE_THREAD_WIDTH_CLASS = "w-full max-w-[min(100%,40rem)] sm:w-fit sm:min-w-[min(100%,18rem)]";
+  "my-1.5 min-w-0 border-s-2 border-border ps-3 text-foreground";
+const INLINE_COMPOSER_WIDTH_CLASS = "w-full max-w-[32rem]";
+const INLINE_THREAD_WIDTH_CLASS = "w-fit max-w-full";
 const RESOLVE_BUTTON_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
 
@@ -213,7 +214,6 @@ function ResolveCommentButton({
       aria-label="解决并收起此评论"
       className={RESOLVE_BUTTON_CLASS}
     >
-      <Check aria-hidden="true" className="size-3" />
       <span>解决</span>
     </button>
   );
@@ -227,12 +227,14 @@ function ResolveCommentButton({
 function InlineCommentComposerCard({
   targetMessageId,
   quote,
+  range,
   onUploadImage,
   onSubmit,
   onCancel,
 }: {
   readonly targetMessageId: string;
   readonly quote: string;
+  readonly range: CommentDraftAnchor["range"];
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
   readonly onSubmit: (formattedBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCancel: () => void;
@@ -259,6 +261,7 @@ function InlineCommentComposerCard({
       const formatted = formatReductionRequestBlock({
         targetMessageId,
         quote,
+        range,
         content: text.trim() || (paste.attachments[0]?.name ? `[${paste.attachments[0].name}]` : " "),
       });
       await onSubmit(formatted, paste.attachments.length > 0 ? paste.attachments : undefined);
@@ -275,7 +278,7 @@ function InlineCommentComposerCard({
       data-reduction-request-card="composer"
       data-testid="reduction-request-composer"
       onClick={(event) => event.stopPropagation()}
-      className={`p-3 ${INLINE_COMPOSER_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
+      className={`py-1 ${INLINE_COMPOSER_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
       <div className="flex items-start gap-2">
         <span className="mt-1 text-foreground/70">
@@ -418,13 +421,10 @@ function InlineCommentThreadCard({
       data-comment-card-id={commentId}
       data-testid="inline-comment-thread"
       onClick={(event) => event.stopPropagation()}
-      className={`overflow-hidden ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
+      className={`max-w-full ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
-      <div className="flex items-start gap-2.5 px-3.5 py-2.5">
-        <span className="mt-1 shrink-0 text-foreground/75">
-          <CommentBubbleIcon className="size-3.5" />
-        </span>
-        <div className="min-w-0 flex-1 space-y-2.5 break-words [overflow-wrap:anywhere]">
+      <div className="flex max-w-[40rem] flex-wrap items-start gap-x-2 gap-y-1">
+        <div className="min-w-0 flex-1 space-y-2 [overflow-wrap:anywhere]">
           {entries.map((entry) => (
             <div key={entry.id} className="min-w-0">
               <div className="flex items-baseline gap-1.5">
@@ -463,7 +463,7 @@ function InlineCommentThreadCard({
       )}
 
       {canEdit && onReply && (
-        <div className="border-t border-border/50 px-3 py-1.5">
+        <div className="mt-1 max-w-[40rem]">
           <PendingCommentAttachmentsStrip
             attachments={paste.attachments}
             uploadingCount={paste.uploadingCount}
@@ -540,7 +540,7 @@ export function ReductionRequestCard({
   return (
     <div
       data-reduction-request-card="open"
-      className={`px-3.5 py-2.5 ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
+      className={`py-1 ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -591,7 +591,7 @@ export interface CommentSlotMessageLike {
 
 export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(options: {
   readonly commentIds: readonly string[];
-  readonly activeComposer: SelectedPassageAnchor | null;
+  readonly activeComposer: CommentDraftAnchor | null;
   readonly getMessageById: (id: string) => T | undefined;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
   readonly canEdit: boolean;
@@ -612,6 +612,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
           key="__draft__"
           targetMessageId={options.activeComposer.targetMessageId}
           quote={options.activeComposer.quote}
+          range={options.activeComposer.range}
           onUploadImage={options.onUploadImage}
           onCancel={options.onCancelComposer}
           onSubmit={async (formattedBody, attachments) => {
