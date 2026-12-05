@@ -221,6 +221,7 @@ function extractCssModel() {
   const mdImgSrc = readFile("apps/web/src/components/dashboard/message-markdown-image.tsx");
   const globalsSrc = readFile("apps/web/src/app/globals.css");
   const pageDocCss = readFile("apps/web/src/app/page-document.css");
+  const timelineSrc = readFile("apps/web/src/components/dashboard/workspace-message-timeline.tsx");
   const pmCss = readNodeModuleCss("prosemirror-view/style/prosemirror.css");
   const tablesCss = readNodeModuleCss("prosemirror-tables/style/tables.css");
 
@@ -299,9 +300,38 @@ function extractCssModel() {
   const mediaFrameSrc = readFile("apps/web/src/components/dashboard/message-media-frame.ts");
   const imageSizeClass = /MESSAGE_IMAGE_SIZE_CLASS = "([^"]+)"/.exec(mediaFrameSrc);
   assert.ok(imageSizeClass, "Expected MESSAGE_IMAGE_SIZE_CLASS in message-media-frame.ts");
+  const readImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
+  assert.ok(readImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_CLASS in message-media-frame.ts");
+  const readImageClass = readImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(readImageClass.includes("shadow-none!"), "Read image frame must force shadow-none! (beats unlayered glass)");
+  assert.ok(readImageClass.includes("bg-transparent!"), "Read image frame must force transparent fill");
+  const glassApplicator = /background-color:\s*var\(--app-glass-fill-strong\)\s*!important;[\s\S]{0,280}?box-shadow:\s*var\(--app-glass-edge\)\s*!important;/.exec(globalsSrc);
+  assert.ok(glassApplicator, "Expected unlayered glass fill+edge applicator in globals.css");
+  const glassSelectorStart = globalsSrc.lastIndexOf(".xmatrix-app :is(", glassApplicator.index);
+  assert.ok(glassSelectorStart >= 0, "Glass applicator must sit under a .xmatrix-app :is(...) selector");
+  const glassSelector = globalsSrc.slice(glassSelectorStart, glassApplicator.index);
+  assert.ok(
+    !/\.message-image-attachment|\.composer-image-attachment/.test(glassSelector),
+    "Glass applicator must not select .message-image-attachment / .composer-image-attachment (edit tiles had no shadow-none! patch)",
+  );
   const editImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
   assert.ok(editImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS in message-media-frame.ts");
-  const editImageClass = editImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(
+    editImageClassTpl[1].includes("${MESSAGE_IMAGE_ATTACHMENT_CLASS}"),
+    "Edit image frame must extend MESSAGE_IMAGE_ATTACHMENT_CLASS (same pattern as video) — do not restate the box",
+  );
+  assert.ok(
+    !editImageClassTpl[1].includes("bg-muted"),
+    "Edit image frame must not add a muted fill that diverges from read",
+  );
+  const editImageClass = editImageClassTpl[1]
+    .replaceAll("${MESSAGE_IMAGE_ATTACHMENT_CLASS}", readImageClass)
+    .replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(editImageClass.includes("shadow-none!"), "Edit image frame must inherit shadow-none! from read");
+  assert.ok(
+    !/MESSAGE_IMAGE_ATTACHMENT_CLASS,\s*"shadow-none!"/.test(timelineSrc),
+    "Timeline must not paper over glass with a one-off shadow-none! — the shared class already forces it",
+  );
   assert.ok(
     /layoutMode === "natural"[\s\S]*NATURAL_IMAGE_CLASS[\s\S]*MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS/.test(nodeViewsSrc),
     "LiveBlockImageNodeView must distinguish natural vs attachment_tile wrapper classes",
