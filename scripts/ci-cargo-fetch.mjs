@@ -25,7 +25,11 @@ export async function fetchRustDependencies({
     const diagnostic = `${result.stdout ?? ""}${result.stderr ?? ""}`;
     output(diagnostic);
     if (!result.error && !result.signal && result.status === 0) return;
-    if (result.error || result.signal || attempt === 3 || !transientTransfer.test(diagnostic)) {
+    // A cold runner can reach the process deadline while downloading crates.
+    // The next bounded fetch can reuse the downloads that already completed.
+    const retryable = result.error?.code === "ETIMEDOUT"
+      || (!result.error && !result.signal && transientTransfer.test(diagnostic));
+    if (attempt === 3 || !retryable) {
       throw new Error(`Cargo dependency fetch failed (attempt ${attempt}, exit ${result.status ?? "unknown"})`, { cause: result.error });
     }
     output(`Transient Cargo dependency transfer failure; retry ${attempt}/2 in 5 seconds.\n`);
