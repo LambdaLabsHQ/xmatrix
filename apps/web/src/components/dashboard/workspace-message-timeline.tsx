@@ -174,6 +174,7 @@ import {
   noteMessageAttachmentMediaProgress,
 } from "./message-attachment-media-store";
 import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-menu";
+import { collectOpenRedexes } from "./live-redex-index";
 import { carriesNornBlock, MessageProgramFlowProvider } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
@@ -1107,6 +1108,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     [activeLiveInsert, rows],
   );
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
+  const openRedexes = useMemo(() => collectOpenRedexes(rows), [rows]);
+  const redexJumpCursorRef = useRef(0);
+  const jumpToNextOpenRedex = useCallback(() => {
+    if (openRedexes.length === 0) return;
+    const idx = redexJumpCursorRef.current % openRedexes.length;
+    redexJumpCursorRef.current = (idx + 1) % openRedexes.length;
+    stableOnJumpToMessage(openRedexes[idx]!.blockId);
+  }, [openRedexes, stableOnJumpToMessage]);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
@@ -2857,6 +2866,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot
+                  data-open-redex-count={openRedexes.length || undefined}
                   className={cn(
                     "z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]",
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
@@ -2868,6 +2878,17 @@ export const MessageTimeline = memo(function MessageTimeline({
                     items={aboveOffscreenItems}
                     onJump={stableOnJumpToMessage}
                   />
+                  {openRedexes.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="open-redex-jump-pill"
+                      onClick={jumpToNextOpenRedex}
+                      className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_12%,transparent)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--m-ink-attention,var(--accent))] transition-colors hover:bg-[color-mix(in_oklab,var(--m-ink-attention,var(--accent))_20%,transparent)]"
+                      title={openRedexes.map((entry) => entry.label).join(" · ")}
+                    >
+                      <span>{openRedexes.length} 项待处理</span>
+                    </button>
+                  )}
                 </div>
               )}
               <div

@@ -43,7 +43,8 @@ export async function readAppleCommerceStates(api: AppStoreConnectApi, appId: st
 }
 function event(job: AppleCommerceJob, change: AppleCommerceChange) {
   const bundle = job.sourceRef.slice("appstoreconnect:".length);
-  return connectorEvent({ eventId: `commerce:${job.watchId}:${change.sequence}`, sourceRef: job.sourceRef,
+  return connectorEvent({ eventId: `commerce:${job.watchId}:${change.sequence}`,
+    factKey: `commerce:${change.kind}:${change.id}`, sourceRef: job.sourceRef,
     feature: "commerce", summary: `${bundle}: ${change.kind} ${change.id} ${change.previous} → ${change.state}`,
     provider: `App Store Connect · ${bundle}`, title: `${change.kind} review state ${change.previous} → ${change.state}`,
     details: [`Apple product id: ${change.id}. Read subscriptions or in_app_purchases for product names.`] });

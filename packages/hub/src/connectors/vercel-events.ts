@@ -15,10 +15,12 @@ export const receiveVercelDelivery = createSignedJsonReceiver({
   const deployment = record(body.deployment);
   const project = text(body.name) || text(deployment.name) || text(record(body.project).name);
   const url = safeUrl(record(body.links).deployment) ?? safeUrl(text(deployment.url) ? `https://${text(deployment.url)}` : "");
+  const deploymentId = text(deployment.id);
   const verb = type.slice("deployment.".length);
   const target = text(body.target) || "preview";
   return { ok: true, events: [connectorEvent({
-    eventId: `vercel:${text(payload.id) || `${text(deployment.id)}:${type}`}`,
+    eventId: `vercel:${text(payload.id) || `${deploymentId}:${type}`}`,
+    ...(deploymentId ? { factKey: `deployment:${deploymentId}` } : {}),
     sourceRef: `vercel:${sourceToken(project) || "*"}`,
     feature: verb === "error" || verb === "canceled" ? "failed" : verb === "succeeded" || verb === "ready" ? "succeeded" : "created",
     summary: `${project} ${target} deployment ${verb}`,

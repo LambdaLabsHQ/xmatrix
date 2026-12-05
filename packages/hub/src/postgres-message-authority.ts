@@ -1773,7 +1773,12 @@ export async function postgresMessageUpdateWorkActivity(
  * `appMetadata` under optimistic version concurrency. Returns `null` when the block does
  * not exist yet so the caller appends it instead.
  */
-export async function postgresMessageUpdateGitHubFact<TMerge extends {
+/**
+ * Atomically read and update an existing app-authored fact block in place
+ * (GitHub PR/CI/Workflow, Vercel deployments, Sentry issues/alerts, Stripe
+ * objects, App Store Connect commerce states).
+ */
+export async function postgresMessageUpdateAppFact<TMerge extends {
   body: string;
   appMetadata: Record<string, unknown>;
   unchanged?: boolean;
@@ -1783,6 +1788,7 @@ export async function postgresMessageUpdateGitHubFact<TMerge extends {
     commandId: string;
     channelId: string;
     messageId: string;
+    appAuthorId?: string;
     principal: AuthorityPrincipal;
     merge: (existingMetadata: Record<string, unknown> | undefined) => TMerge;
   },
@@ -1793,13 +1799,14 @@ export async function postgresMessageUpdateGitHubFact<TMerge extends {
   editedMessage?: Record<string, unknown>;
   receipt: Record<string, unknown>;
 } | null> {
+  const expectedAppAuthorId = input.appAuthorId ?? "github";
   const updated = await updateEditableRelayMessage(env, {
     ...input,
-    family: "github-fact-update",
+    family: expectedAppAuthorId === "github" ? "github-fact-update" : "app-fact-update",
     access: "participant",
     validateCandidate(candidate) {
-      if (candidate.senderKind !== "app" || candidate.senderId !== "github" || candidate.recalledAt) {
-        throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable GitHub fact block");
+      if (candidate.senderKind !== "app" || candidate.senderId !== expectedAppAuthorId || candidate.recalledAt) {
+        throw new MessageAuthorityError("message_not_editable", 409, `Message is not an editable ${expectedAppAuthorId} fact block`);
       }
     },
     plan(bundle) {
