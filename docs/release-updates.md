@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
+
+Restricts `collectOpenRedexes` (`apps/web/src/components/dashboard/live-redex-index.ts`, `workspace-message-timeline.tsx`, `workspace-shell-view.tsx`) to items the signed-in viewer can actually act on and settle (open embedded comments, unsettled human-held Norn decision cards assigned to this viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read grants). Excludes live external GitHub PR/CI/workflow fact blocks (such as running release trains), agent-held or other-user Norn cards, and static historical cards/runtime alerts whose recovery state is not stored on the row, so the top "N 项待处理" pill and initial document opening anchor never point to non-actionable or already-settled blocks. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
 
 Improves in-flow Channel comments (`reduction-request-card.tsx`, `workspace-shell-rich-message.tsx`, `workspace-message-timeline.tsx`): (1) adapts card width to content and viewport (`w-fit` bounded by `18rem`–`40rem` on desktop, `32rem` cap for composers, 100% bounded on mobile/nested lists); (2) replaces the ambiguous bare `✓` icon with an explicit `解决` button; (3) prevents clicking beside a comment card or entering `LiveBlockEditor` on the target block from collapsing/unmounting open inline comment cards. Web only. Recovery is a CI-validated beta reverting this change.
