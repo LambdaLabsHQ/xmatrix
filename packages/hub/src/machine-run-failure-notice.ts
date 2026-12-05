@@ -1,3 +1,4 @@
+import { startupNoticePlan } from "@xmatrix/core-mbt";
 import { HARNESS_SESSION_IN_USE, HARNESS_SIGNED_OUT_NOTICE_KIND, harnessSignedOutSentence, publicMachineStartupFailure, sha256Hex,
   type HarnessSignedOut, type RepositoryBaseline } from "@xmatrix/protocol";
 import { appendChannelMessage } from "./channel-messages";
@@ -73,8 +74,12 @@ export async function publishMachineRunFailureNotice(env: Env, input: MachineRun
   // A summon's chip records one note per failure key, so later Runs failing
   // on the same held session add nothing to the message that asked.
   const code = command.residual.appMetadata.failureCode;
+  const plan = startupNoticePlan({
+    hasSourceMessage: Boolean(input.sourceMessageId),
+    isHeldSession: code === HARNESS_SESSION_IN_USE,
+  });
   await deliverMachineNotice(env, command, input, "startup-failure",
-    code === HARNESS_SESSION_IN_USE ? command.messageId : undefined, code);
+    plan.dedupeScope === "instance" ? command.messageId : undefined, code);
 }
 
 /**
@@ -112,11 +117,12 @@ export async function publishSignedOutStartNotice(env: Env,
  */
 async function deliverMachineNotice(env: Env, command: Record<string, unknown> & { channelId: string; body: string },
   input: { runId: string; sourceMessageId?: string }, key: string, noteKey = input.runId, code?: string): Promise<void> {
-  if (!input.sourceMessageId) {
+  const plan = startupNoticePlan({ hasSourceMessage: Boolean(input.sourceMessageId), isHeldSession: false });
+  if (plan.postChannelMessage) {
     await appendChannelMessage(env, command.channelId, command);
     return;
   }
-  await recordCommandResult(env, { channelId: command.channelId, messageId: input.sourceMessageId,
+  await recordCommandResult(env, { channelId: command.channelId, messageId: input.sourceMessageId!,
     key: `${key}:${noteKey}`, entry: { note: { text: command.body, runId: input.runId, ...(code ? { code } : {}) } } });
 }
 

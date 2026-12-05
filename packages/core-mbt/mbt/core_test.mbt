@@ -909,3 +909,60 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
   let ws_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x09] // "a \n\t"
   assert_eq(@core.trim_js_ws_end_index(ws_tail), 1)
 }
+
+///|
+test "quota_retry_machine_startup_failure_and_norn_request_policy" {
+  // QR1-QR2: cancelled cannot be reopened by stale wait; offered -> waiting schedules.
+  let stale = @core.quota_retry_decide_choice(4, 0)
+  assert_eq(stale.next_state, 4)
+  assert_eq(stale.http_status, 409)
+  assert_eq(stale.schedule_check, false)
+  let opted = @core.quota_retry_decide_choice(0, 0)
+  assert_eq(opted.next_state, 1)
+  assert_eq(opted.http_status, 202)
+  assert_eq(opted.schedule_check, true)
+  // QR3: expired hold alone never becomes ready.
+  let expired_hold = @core.quota_retry_evaluate_readiness(false, false, true, true, true)
+  assert_eq(expired_hold.ready, false)
+  assert_eq(expired_hold.doorbell, false)
+  let confirmed = @core.quota_retry_evaluate_readiness(true, true, false, true, false)
+  assert_eq(confirmed.ready, true)
+  assert_eq(confirmed.doorbell, true)
+  // QR4-QR5: model-scoped alt model emits no handoff; sleeping handoff stops source first.
+  let model_route = @core.quota_recovery_route(true, true, true, false)
+  assert_eq(model_route.route_code, 0)
+  assert_eq(model_route.emit_handoff, false)
+  let sleeping_route = @core.quota_recovery_route(false, false, true, true)
+  assert_eq(sleeping_route.route_code, 1)
+  assert_eq(sleeping_route.stop_source_first, true)
+  assert_eq(sleeping_route.allow_source_wake, false)
+  // SF1-SF3: summoned chip placement, wake_failed fence, connected-agent immunity.
+  let chip = @core.startup_notice_plan(true, true)
+  assert_eq(chip.target, 1)
+  assert_eq(chip.dedupe_scope, 1)
+  assert_eq(chip.post_channel_message, false)
+  let wake = @core.startup_failure_wake_gate(true, 1)
+  assert_eq(wake.next_rest_state, 3)
+  assert_eq(wake.allow_auto_wake, false)
+  let connected = @core.unanswered_start_verdict(5, true)
+  assert_eq(connected.verdict, 0)
+  assert_eq(connected.emit_notice, false)
+  let silent = @core.unanswered_start_verdict(3, false)
+  assert_eq(silent.verdict, 2)
+  assert_eq(silent.emit_notice, true)
+  // NR1-NR4: authority partition, choose options, multi-block, broke handoff.
+  let wrong_kind = @core.norn_answer_gate(true, false, true, 0)
+  assert_eq(wrong_kind.admitted, false)
+  assert_eq(wrong_kind.http_status, 403)
+  let ok_run = @core.norn_answer_gate(true, true, true, 0)
+  assert_eq(ok_run.admitted, true)
+  assert_eq(ok_run.http_status, 200)
+  assert_eq(@core.norn_question_ask_gate(2, 1), false)
+  assert_eq(@core.norn_question_ask_gate(2, 2), true)
+  let partial = @core.norn_multi_block_partition(2, 1)
+  assert_eq(partial.started, 1)
+  assert_eq(partial.outcome, 1)
+  assert_eq(@core.norn_broke_handoff_gate(0, true), 0)
+  assert_eq(@core.norn_broke_handoff_gate(0, false), 1)
+  assert_eq(@core.norn_broke_handoff_gate(1, false), 0)
+}

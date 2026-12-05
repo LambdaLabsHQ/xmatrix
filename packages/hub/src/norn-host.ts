@@ -1,3 +1,4 @@
+import { nornBrokeHandoffGate, nornQuestionAskGate } from "@xmatrix/core-mbt";
 import {
   APP_CONNECTOR_PROVIDER_MANIFESTS, inferSelectedValuesFromAnswer, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS,
   nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, parseNornCardPresentation,
@@ -1046,7 +1047,7 @@ export function nornQuestionSource(input: NornQuestion): { source: string } | { 
   const { prompt, options: richOptions } = normalizeQuestionOptions(input);
   const optionValues = richOptions.map(option => option.value);
   if (input.verb === "choose") {
-    if (richOptions.length < 2 || new Set(optionValues).size !== optionValues.length) {
+    if (!nornQuestionAskGate(input.verb, new Set(optionValues).size) || new Set(optionValues).size !== optionValues.length) {
       return { refusal: "Give two or more different options for choose" };
     }
   }
@@ -1450,7 +1451,7 @@ export function nornStep(act?: NornAct,
         const handedOn = ledger.evidence.some(entry => entry.request === request.id && entry.reason === NORN_HANDED_ON_REASON);
         // Work that broke off (a turn that failed, a Run that never started) is not the Agent giving up: the request
         // goes once to a new Instance, as a new holding, which is delivered again. What the first one left is evidence.
-        if (!person && row.brokeOff && !handedOn) {
+        if (!person && row.brokeOff && nornBrokeHandoffGate(handedOn ? 1 : 0, false) === "hand_on_once") {
           ledger.evidence.push({ request: request.id, holder: request.holder, at: now, reason: NORN_HANDED_ON_REASON,
             reply: { tag: "Broke", reason: "The Agent's work on this request broke off without an answer" } });
           request.epoch++;

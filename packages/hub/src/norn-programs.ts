@@ -1,3 +1,4 @@
+import { nornMultiBlockPartition } from "@xmatrix/core-mbt";
 import { ControlError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
@@ -113,8 +114,9 @@ function formatStartProblems(
       ? `- Block ${block.index + 1} (\`${block.name}\`):\n\n\`\`\`text\n${text}\n\`\`\``
       : `- Block ${block.index + 1} (\`${block.name}\`): ${text}`,
   ).join("\n\n");
-  const header = startedCount > 0
-    ? `Started ${startedCount} of ${total} programs; ${problems.length} ${problems.length === 1 ? "was" : "were"} not started:`
+  const partition = nornMultiBlockPartition(total, Math.max(problems.length, total - startedCount));
+  const header = partition.outcome === "partial_started"
+    ? `Started ${partition.started} of ${total} programs; ${problems.length} ${problems.length === 1 ? "was" : "were"} not started:`
     : `None of the ${total} programs were started:`;
   return `${header}\n\n${details}`;
 }
