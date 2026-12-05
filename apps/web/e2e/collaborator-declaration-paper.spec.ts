@@ -52,6 +52,13 @@ for (const mobile of [false, true]) {
       await expect(page.getByText("Collaborators", { exact: true }).first()).toBeVisible();
     }
 
+    // Humans and AI stand side-by-side in the same Collaborators list (never split into a separate Members block or header fraction).
+    const humanRow = page.locator('[data-rail-collaborator="human"]:visible').first();
+    const agentRow = page.locator('[data-rail-agent]:visible').first();
+    await expect(humanRow).toBeVisible();
+    await expect(agentRow).toBeVisible();
+    await expect(humanRow).toContainText("Online");
+
     await page.screenshot({
       path: testInfo.outputPath(`collaborator-rail-view-${mobile ? "mobile" : "desktop"}.png`),
     });

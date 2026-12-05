@@ -37,7 +37,7 @@ html[data-app-theme] .xmatrix-app .app-empty-state p {
 }
 
 /* ---- controls inside panels: glass troughs ---- */
-html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.hidden):not([hidden]):not([type="file"]), textarea, select) {
+html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.hidden):not([hidden]):not([type="file"]):not(.app-paper-inline-field), textarea:not(.app-paper-inline-field), select) {
   background: var(--m-trough-bg) !important;
   border-color: transparent !important;
   box-shadow: var(--m-trough-shadow) !important;
@@ -45,7 +45,7 @@ html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input
   backdrop-filter: blur(2px) saturate(1.08);
 }
 
-html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input, textarea):focus {
+html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.app-paper-inline-field), textarea:not(.app-paper-inline-field)):focus {
   box-shadow: var(--m-trough-focus) !important;
 }
 
