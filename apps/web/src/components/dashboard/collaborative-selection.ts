@@ -18,6 +18,9 @@ export const READING_SELECTION_ALPHA = 0.15;
 export const COEDIT_TRACE_ALPHA = 0.12;
 /** Crisp author-colored underline alpha for unreduced cross-author human co-edit insertions. */
 export const COEDIT_TRACE_UNDERLINE_ALPHA = 0.65;
+/** Custom HAST element tag injected directly beneath a highlighted block for in-flow comments. */
+export const INLINE_COMMENT_SLOT_TAG = "xmatrix-comment-slot";
+
 /** Warm gold paper tint for text passages with an open inline comment. */
 export const REDUCTION_ANCHOR_ALPHA = 0.24;
 /** Slightly richer warm gold tint while the passage's comment popover is open. */
@@ -728,7 +731,110 @@ export function applyCollaborativeSelectionsToHast(
   };
 
   visit(tree);
+  if (highlighted && mappedRanges.some((range) => range.kind === "anchor" && range.commentId)) {
+    insertInlineCommentSlots(tree);
+  }
   return highlighted;
+}
+
+const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
+const LIST_CONTAINERS = new Set(["ul", "ol"]);
+
+function collectCommentIds(node: SelectionHastNode, out: Set<string>, skipLists: boolean): void {
+  if (node.type === "element") {
+    if (skipLists && node.tagName && LIST_CONTAINERS.has(node.tagName)) return;
+    const id = node.properties?.dataCommentId;
+    if (typeof id === "string" && id) out.add(id);
+  }
+  if (!Array.isArray(node.children)) return;
+  for (const child of node.children) collectCommentIds(child, out, skipLists);
+}
+
+function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
+  return {
+    type: "element",
+    tagName: INLINE_COMMENT_SLOT_TAG,
+    properties: {
+      dataCommentIds: ids.join(","),
+    },
+    children: [],
+  };
+}
+
+/**
+ * Injects `<xmatrix-comment-slot>` in-flow directly after the exact paragraph,
+ * heading, table, code block, or list item containing each highlighted comment
+ * passage so comments occupy real document space right where the user selected.
+ */
+function insertInlineCommentSlots(root: SelectionHastNode): void {
+  const emitted = new Set<string>();
+
+  const takeUnemitted = (ids: ReadonlySet<string>): string[] => {
+    const fresh: string[] = [];
+    for (const id of ids) {
+      if (emitted.has(id)) continue;
+      emitted.add(id);
+      fresh.push(id);
+    }
+    return fresh;
+  };
+
+  const walk = (node: SelectionHastNode): void => {
+    if (!Array.isArray(node.children) || node.children.length === 0) return;
+
+    if (node.type === "element" && node.tagName === "li") {
+      // First walk child blocks (e.g. loose-list <p> or nested <ul>/<ol>).
+      const nextChildren: SelectionHastNode[] = [];
+      let insertedOwnSlot = false;
+      const ownIds = new Set<string>();
+      for (const child of node.children) {
+        if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
+          const childIds = new Set<string>();
+          collectCommentIds(child, childIds, false);
+          nextChildren.push(child);
+          const fresh = takeUnemitted(childIds);
+          if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
+          continue;
+        }
+        if (child.type === "element" && child.tagName && LIST_CONTAINERS.has(child.tagName)) {
+          if (!insertedOwnSlot) {
+            const fresh = takeUnemitted(ownIds);
+            if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
+            insertedOwnSlot = true;
+          }
+          walk(child);
+          nextChildren.push(child);
+          continue;
+        }
+        collectCommentIds(child, ownIds, true);
+        walk(child);
+        nextChildren.push(child);
+      }
+      if (!insertedOwnSlot) {
+        const fresh = takeUnemitted(ownIds);
+        if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
+      }
+      node.children = nextChildren;
+      return;
+    }
+
+    const nextChildren: SelectionHastNode[] = [];
+    for (const child of node.children) {
+      if (child.type === "element" && child.tagName && LEAF_COMMENT_BLOCKS.has(child.tagName)) {
+        const childIds = new Set<string>();
+        collectCommentIds(child, childIds, false);
+        nextChildren.push(child);
+        const fresh = takeUnemitted(childIds);
+        if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
+        continue;
+      }
+      walk(child);
+      nextChildren.push(child);
+    }
+    node.children = nextChildren;
+  };
+
+  walk(root);
 }
 
 export interface ChannelBlockRevisionAuthor {
