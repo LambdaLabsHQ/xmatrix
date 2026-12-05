@@ -306,10 +306,11 @@ jobs:
       - name: Run shared Node checks
         if: steps.ledger.outputs.hit != 'true'
         env:
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && needs.changes.outputs.tier == 'fast' && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partitions }}
       - name: Save content-addressed test pass cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && needs.changes.outputs.tier == 'fast' && contains(matrix.partitions, 'node-checks') && success() && steps.test-pass-cache.outputs.cache-hit != 'true'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && contains(matrix.partitions, 'node-checks') && success() && steps.test-pass-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/test-pass-cache
@@ -523,10 +524,11 @@ jobs:
           XMATRIX_HUB_TEST_HOST_SLOTS: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && 'off' || '' }}
           XMATRIX_TEST_POSTGRES_SEEDED_DIR: ${{ runner.environment == 'github-hosted' && matrix.postgres && '~/.cache/xmatrix-test-postgres-seeded' || '' }}
           XMATRIX_TEST_POSTGRES_SAVE_SEED: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && steps.pg-seed-cache.outputs.cache-hit != 'true' && '1' || '' }}
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && needs.changes.outputs.tier == 'fast' && matrix.postgres && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && matrix.postgres && '~/.cache/xmatrix/test-pass-cache' || '' }}
+          XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partition }}
       - name: Save content-addressed test pass cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && needs.changes.outputs.tier == 'fast' && matrix.postgres && success() && steps.test-pass-cache.outputs.cache-hit != 'true'
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || github.ref == 'refs/heads/main') && matrix.postgres && success() && steps.test-pass-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/xmatrix/test-pass-cache

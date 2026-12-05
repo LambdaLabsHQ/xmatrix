@@ -91,4 +91,19 @@ test("invalidates dependents when an imported @xmatrix/* workspace package chang
   const next = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
   assert.deepEqual(next.uncachedFiles, ["packages/hub/test/uses-proto.test.mjs"]);
   assert.deepEqual(next.cachedFiles, ["packages/hub/test/pure-local.test.mjs"]);
+
+  // write-only mode (used by main release trains) executes every test uncached
+  // while still seeding the pass manifest for downstream pull requests.
+  const writeOnly = partitionCachedTests({
+    rootDir: root,
+    scope: "hub",
+    files,
+    env: { ...env, XMATRIX_TEST_CONTENT_CACHE_MODE: "write-only" },
+  });
+  assert.deepEqual(writeOnly.cachedFiles, []);
+  assert.deepEqual(writeOnly.uncachedFiles, files);
+  writeOnly.recordPassed();
+  const afterSeed = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(afterSeed.cachedFiles, files);
+  assert.deepEqual(afterSeed.uncachedFiles, []);
 });

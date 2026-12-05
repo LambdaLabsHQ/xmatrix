@@ -383,7 +383,8 @@ export function partitionCachedTests({
       recordPassed() {},
     };
   }
-  const existingEntries = loadTestContentCache(cacheFile);
+  const writeOnly = env.XMATRIX_TEST_CONTENT_CACHE_MODE === "write-only";
+  const existingEntries = writeOnly ? new Map() : loadTestContentCache(cacheFile);
   const hasher = createTestHasher(rootDir);
   const hashes = new Map();
   const cachedFiles = [];
@@ -392,7 +393,7 @@ export function partitionCachedTests({
     const key = toPosix(file);
     const digest = hasher.computeTestInputHash(key, { extraFiles, forcePostgres });
     hashes.set(key, digest);
-    if (existingEntries.get(key) === digest) {
+    if (!writeOnly && existingEntries.get(key) === digest) {
       cachedFiles.push(file);
     } else {
       uncachedFiles.push(file);
