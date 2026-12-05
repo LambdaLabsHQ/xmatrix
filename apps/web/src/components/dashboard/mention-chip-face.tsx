@@ -13,7 +13,7 @@ export const MENTION_CHIP_AVATAR_CLASS =
   "app-mention-chip-avatar relative inline-block size-[0.95em] mr-[0.2em] align-[-0.11em]";
 export const MENTION_CHIP_AVATAR_FACE_CLASS =
   "app-mention-chip-avatar-face absolute inset-0 inline-flex size-full items-center justify-center rounded-full overflow-hidden bg-[color-mix(in_oklab,var(--primary)_24%,var(--card))] shadow-[0_0_0_1.5px_transparent] [&_img]:size-full [&_img]:rounded-full has-[.app-mention-chip-mark]:bg-white has-[.app-mention-chip-mark]:shadow-none has-[.app-mention-chip-mark]:outline-none [&_img.app-mention-chip-mark]:rounded-none group-data-[read-state=unread]/mention:shadow-[0_0_0_1.25px_color-mix(in_oklab,oklch(0.64_0.12_235)_70%,transparent)] group-data-[read-state=unknown]/mention:outline group-data-[read-state=unknown]/mention:outline-dashed group-data-[read-state=unknown]/mention:outline-[color-mix(in_oklab,var(--muted-foreground)_46%,transparent)] group-data-[read-state=unknown]/mention:outline-offset-[1px]";
-export const MENTION_CHIP_INITIAL_CLASS =
+const MENTION_CHIP_INITIAL_CLASS =
   "app-mention-chip-initial text-[0.62em] font-black leading-none text-primary-foreground";
 export const MENTION_CHIP_LABEL_CLASS =
   "app-mention-chip-label min-w-0 [overflow-wrap:anywhere]";

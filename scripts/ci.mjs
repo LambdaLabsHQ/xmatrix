@@ -99,7 +99,16 @@ function turboArgs(tasks, filter) {
 const hubWorkspaceBuild = {
   label: "Build Hub workspace dependencies",
   command: pnpm,
-  args: turboArgs(["build"], "@xmatrix/hub^..."),
+  args: [
+    "exec",
+    "turbo",
+    "run",
+    "build",
+    "--filter=@xmatrix/hub^...",
+    "--filter=@xmatrix/billing-official",
+    "--output-logs=new-only",
+    ...turboCacheArgs(),
+  ],
 };
 const hubRenderConfig = {
   label: "Render the CI Hub deployment config",
@@ -351,9 +360,11 @@ const nodeSetupStages = [
 ];
 const nodeTestLanes = [
   {
+    // Content-addressed Turbo cache replays unchanged MoonBit Z3 proofs in
+    // <0.2s while re-verifying automatically on any core-mbt or prover change.
     label: "Verify MoonBit core (check, test, Z3 moon prove, zero-drift ESM)",
-    command: process.execPath,
-    args: ["scripts/verify-moonbit.mjs", "--check"],
+    command: pnpm,
+    args: turboArgs(["moon:check"], "@xmatrix/core-mbt"),
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "moonbit-prove",
   },
@@ -376,12 +387,11 @@ const nodeTestLanes = [
     parallelLane: "billing-test",
   },
   {
-    // `nodeBuildStage` already built `@xmatrix/db`, `@xmatrix/billing-official`,
-    // `@xmatrix/billing`, and `@xmatrix/protocol`, so run the ungated unit suite
-    // and migration check directly without repeating serial `tsc` builds.
+    // Content-addressed Turbo cache replays unchanged `@xmatrix/db` unit tests
+    // while invalidating automatically on any db/protocol/billing change.
     label: "Check PostgreSQL package and migrations",
-    command: process.execPath,
-    args: ["packages/db/scripts/package-tests.mjs"],
+    command: pnpm,
+    args: turboArgs(["test:unit"], "@xmatrix/db"),
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "db-check",
   },

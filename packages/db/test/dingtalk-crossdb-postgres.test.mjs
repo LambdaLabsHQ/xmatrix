@@ -5,7 +5,18 @@ import {PostgresMessageRepository} from '../dist/index.js';
 import {DatabasePreparedUnknownError} from '../dist/errors.js';
 import {dingtalkPreparation} from '../dist/dingtalk-prepared-port.js';
 import {crossFixture,serversFile,waitLock,latch} from './dingtalk-crossdb.fixture.mjs';
-const integration=serversFile?test:test.skip;
+const partMatch = process.env.XMATRIX_DINGTALK_CROSSDB_PART
+  ? /^(\d+)\/(\d+)$/u.exec(process.env.XMATRIX_DINGTALK_CROSSDB_PART)
+  : null;
+const partIndex = partMatch ? Number(partMatch[1]) : 0;
+const partCount = partMatch ? Number(partMatch[2]) : 1;
+let integrationIndex = 0;
+const integration = (name, fn) => {
+  const index = integrationIndex++;
+  if (!serversFile) return test.skip(name, fn);
+  if (index % partCount !== partIndex) return;
+  return test(name, fn);
+};
 const write=async(f,db,cap)=>new PostgresMessageRepository(db).append(await f.appendInput(cap),cap);
 const sourceChange=(f,kind)=>kind==='retire'?f.companies.retire(f.request({corpId:f.selection.corpId,eventTime:new Date().toISOString()})):
   kind==='revoke'?f.consent.revoke(f.request({scopeDigest:f.job.scopeDigest})):f.inbound();

@@ -1168,6 +1168,25 @@ export function nornEndBody(ended: Ledger["ended"], onPage = false): string {
   return ended.error ? `${stopped}: ${ended.error}` : `${lost}: ${ended.result ? show(ended.result) : "failed"}`;
 }
 
+/**
+ * How a `norn-end:` message is posted: never with `launch: true`. An Answered
+ * payload can embed harness launcher tokens (`@agent` is cursor's launcher),
+ * and registration dispatch then fails because the end message is not a Norn
+ * delivery source (XMATRIX-HUB-FJ). A page end stays quiet; an Agent-authored
+ * program wakes that Instance alone; a Human-authored program stays quiet.
+ */
+export function nornEndDelivery(report: {
+  authorInstanceId?: string | null;
+}, page?: { waitsOn: string[] }): {
+  quiet?: true;
+  onlyInstanceId?: string;
+  waitsOn?: string[];
+} {
+  if (page) return { quiet: true, waitsOn: page.waitsOn };
+  if (report.authorInstanceId) return { onlyInstanceId: report.authorInstanceId };
+  return { quiet: true };
+}
+
 /** An answer as a reader takes it in: a report is its text, anything else is written as Norn writes it. */
 export const plainAnswer = (value: Value): string =>
   value.type === "record" && Object.keys(value.fields).length === 1 && value.fields.text?.type === "string" ? value.fields.text.value : show(value);
