@@ -2251,7 +2251,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onToggleDetails={toggleMainChannelDetails}
       onOpenSearch={openWorkspaceSearch}
       detailsOpen={desktopDetailsOpen}
-      presenceLabel={currentSpace ? `1/${Math.max(1, currentSpace.members.length)}` : "1"}
       allowance={composerAllowance}
       companion={Boolean(companion)}
     />
@@ -2354,7 +2353,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           hasDraftText={Boolean(newConversationTitleBody.trim())}
           disabled={newConversationLocked}
           detailsOpen={desktopDetailsOpen}
-          presenceLabel={currentSpace ? `1/${Math.max(1, currentSpace.members.length)}` : "1"}
           onToggleMode={() => setNewConversationMode((mode) => (mode === "closed" ? "open" : "closed"))}
           onToggleDetails={toggleMainChannelDetails}
           onOpenSearch={openWorkspaceSearch}
@@ -2378,12 +2376,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             <>
               <button type="button" title="Open in Conversations" aria-label="Open in Conversations"
                 onClick={() => navigateToChannel(selectedChannel.id)}
-                className="hidden size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
+                className="hidden size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
                 <Maximize2 className="size-4" />
               </button>
               <button type="button" title="Close" aria-label="Close the conversation"
                 onClick={closePageConversation}
-                className="hidden size-8 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
+                className="hidden size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground md:flex">
                 <X className="size-4" />
               </button>
             </>

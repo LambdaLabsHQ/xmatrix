@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: flat paper color-block hover highlights and removal of cryptic header `0/1` fraction
+
+Removes leftover glass-era hover rules in `apps/web/src/app/globals.css` and `apps/web/src/app/liquid-glass.css` that injected frosted shadows, backdrop blur, forced pill radius, and vertical lift on hover across paper surfaces (channel header buttons such as `Voice`, sidebar triggers/buttons, tool-page buttons/rows, and composer buttons), replacing them with flat paper color-block highlights and enforcing the rule via `status-vocabulary.test.cjs` (and lowering `css-rule-budget.json` from 986 to 981). Also removes the unexplained `0/1` human online/total fraction next to the desktop `Channel details` toggle button (`ChannelHeader` / `DraftChannelHeaderBar` / `ChannelHeaderSkeleton`), keeping the icon-only drawer toggle and attention dot. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Web inline co-edit trace for unreduced cross-author human edits
 
 Web renders newly inserted spans from cross-author human edits on existing blocks (e.g., a human inserting an inline question into an Agent's block) with a subtle author-colored ink tint and underline (`kind: "coedit"` via `collaborative-selection.ts`), preserving the pre-streak baseline across consecutive saves and page reloads until an Agent or the original author reduces the block back to settled prose. Self-edits and Agent crystallization edits keep zero highlighting. Web only. Recovery is a CI-validated beta reverting this change.

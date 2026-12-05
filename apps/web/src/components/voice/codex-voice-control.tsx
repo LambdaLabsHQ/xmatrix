@@ -99,7 +99,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
                 : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
           )
         : cn(
-            "relative flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors",
+            "relative flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors",
             isActive
               ? "bg-primary text-primary-foreground hover:opacity-90"
               : isAvailable

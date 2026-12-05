@@ -484,7 +484,7 @@ function ComposerInputSurface({
             className={cn(
               "app-composer-send flex shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors disabled:pointer-events-none disabled:*:opacity-40",
               sendLabel && "app-composer-send-eval h-10 min-w-10 gap-1 px-2.5 text-xs font-bold",
-              readyToSend && "app-composer-send-ready"
+              readyToSend && "app-composer-send-ready hover:opacity-90"
             )}
           >
             {sending ? (

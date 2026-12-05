@@ -157,16 +157,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-chan
   backdrop-filter: none !important;
 }
 
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-channel-row:hover {
-  border-color: transparent !important;
-  background: var(--app-liquid-surface-bg) !important;
-  background-color: var(--app-liquid-surface-bg) !important;
-  box-shadow: var(--app-glass-edge) !important;
-  --app-liquid-backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-channel-row.app-liquid-glass-fill:not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex) {
   overflow: visible !important;
 }
