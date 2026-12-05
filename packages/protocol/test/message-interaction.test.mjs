@@ -36,14 +36,14 @@ test("imperative control commands are retired in parseMessageInteraction while l
   assert.equal(stopped.refused, "retired_control_syntax");
   assert.equal(stopped.retiredControl, "stop");
 
-  const collabOnly = parseMessageInteraction("```collaborators\n@claude:1(machine:Mac, model:opus, goal:\"修 bug\")\n```");
+  const collabOnly = parseMessageInteraction("```collaborators\n@claude:1 machine:Mac model:opus goal:\"修 bug\"\n```");
   assert.equal(collabOnly.refused, undefined);
   assert.equal(collabOnly.collaborators.wholeMessage, true);
   assert.equal(collabOnly.collaborators.facts.length, 1);
   assert.equal(collabOnly.collaborators.facts[0].model, "opus");
   assert.equal(collabOnly.collaborators.facts[0].goal, "修 bug");
 
-  const mixed = parseMessageInteraction("请按下面协作：\n```collaborators\n@claude(model:opus)\n```");
+  const mixed = parseMessageInteraction("请按下面协作：\n```collaborators\n@claude model:opus\n```");
   assert.equal(mixed.collaborators.wholeMessage, false);
   assert.equal(mixed.collaborators.facts.length, 1);
 });
@@ -302,7 +302,7 @@ test("isAutoSummonCandidateBody guards against half-finished drafts and explicit
     "/help",
     "@claude 帮我看一下",
     "@auto model:opus 修一下",
-    "```collaborators\n@claude(model:opus)\n```",
+    "```collaborators\n@claude model:opus\n```",
     "```norn run\nask(@Daniel, \"hi\")->wait\n```",
     "@github:list_issues",
   ]) {
