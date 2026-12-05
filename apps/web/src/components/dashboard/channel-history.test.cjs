@@ -248,3 +248,55 @@ test("sortChannelHistory unifies sequence stream and fractional block positions 
   const withLive = [...merged, liveAnchored, liveTail].sort(compareHistoryOrder);
   assert.deepEqual(withLive.map((m) => m.messageId), ["m1", "m3-under-1", "live-anchored-1", "m2", "live-1"]);
 });
+
+test("editedHistoryMessage keeps pre-streak previousBody across consecutive same-human edits and survives history refresh", () => {
+  const daniel = { kind: "user", userId: "u-daniel", label: "Daniel" };
+  const agent = { kind: "agent", instanceId: "ch:2", label: "antigravity:2" };
+  const original = {
+    messageId: "m-agent",
+    channelId: "c",
+    sequence: 7,
+    sentAt: "2026-12-05T12:22:00.000Z",
+    body: "原句。",
+  };
+  const v2 = editedHistoryMessage([original], {
+    ...original,
+    body: "原句。这是什么意思？",
+    previousBody: "原句。",
+    editedAt: "2026-12-05T12:24:00.000Z",
+    editedBy: daniel,
+  });
+  assert.equal(v2.previousBody, "原句。");
+
+  // Second consecutive flush by Daniel preserves "原句。" instead of overwriting with v2.
+  const v3 = editedHistoryMessage([v2], {
+    ...original,
+    body: "原句。这是什么意思？展开说说。",
+    previousBody: "原句。这是什么意思？",
+    editedAt: "2026-12-05T12:24:10.000Z",
+    editedBy: daniel,
+  });
+  assert.equal(v3.previousBody, "原句。");
+
+  // Background GET /history refresh omits previousBody: held baseline survives while body matches.
+  const [afterRefresh] = mergeChannelHistory("c", [v3], [{
+    messageId: "m-agent",
+    channelId: "c",
+    sequence: 7,
+    sentAt: original.sentAt,
+    body: v3.body,
+    editedAt: v3.editedAt,
+    editedBy: daniel,
+  }]);
+  assert.equal(afterRefresh.previousBody, "原句。");
+
+  // Once an Agent reduces the block, previousBody resets to the pre-agent body (v3).
+  const v4 = editedHistoryMessage([afterRefresh], {
+    ...original,
+    body: "原句（已补充说明）。",
+    previousBody: v3.body,
+    editedAt: "2026-12-05T12:25:00.000Z",
+    editedBy: agent,
+  });
+  assert.equal(v4.previousBody, v3.body);
+});

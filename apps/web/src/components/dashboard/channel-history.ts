@@ -10,6 +10,7 @@ import {
   type CommandResult,
 } from "@xmatrix/protocol";
 import { dateTimeFormat, formatInstant, formatZonedDateTime } from "./time-display";
+import { isSameHumanEditor, type CoEditActorIdentity } from "./collaborative-selection";
 
 type SequencedHistoryEntry = {
   sequence?: number;
@@ -163,6 +164,7 @@ export function editedHistoryMessage<
     body?: string;
     previousBody?: string;
     editedAt?: string;
+    editedBy?: CoEditActorIdentity;
     recalledAt?: string;
   },
 >(
@@ -178,8 +180,15 @@ export function editedHistoryMessage<
   })) {
     return undefined;
   }
-  const previousBody =
-    typeof edit.previousBody === "string" && edit.previousBody !== edit.body
+  // Keep the pre-streak baseline across consecutive flushes by the same human co-editor
+  // so inline co-edit traces highlight everything they inserted before reduction.
+  const keepStreakBaseline =
+    isSameHumanEditor(held.editedBy, edit.editedBy) &&
+    typeof held.previousBody === "string" &&
+    held.previousBody !== edit.body;
+  const previousBody = keepStreakBaseline
+    ? held.previousBody
+    : typeof edit.previousBody === "string" && edit.previousBody !== edit.body
       ? edit.previousBody
       : typeof held.body === "string" && typeof edit.body === "string" && held.body !== edit.body
         ? held.body
@@ -240,8 +249,22 @@ function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): 
   };
   const kept = HUB_JUDGMENTS.filter((key) => (held as Record<string, unknown>)[key] !== undefined &&
     (incoming as Record<string, unknown>)[key] === undefined);
-  if (!kept.length) return incoming;
-  return { ...incoming, ...Object.fromEntries(kept.map((key) => [key, (held as Record<string, unknown>)[key]])) };
+  const heldPrevBody = (held as { previousBody?: unknown }).previousBody;
+  const incomingPrevBody = (incoming as { previousBody?: unknown }).previousBody;
+  const heldBody = (held as { body?: unknown }).body;
+  const incomingBody = (incoming as { body?: unknown }).body;
+  const keepPreviousBody =
+    typeof heldPrevBody === "string" &&
+    incomingPrevBody === undefined &&
+    typeof incomingBody === "string" &&
+    incomingBody === heldBody &&
+    heldPrevBody !== incomingBody;
+  if (!kept.length && !keepPreviousBody) return incoming;
+  return {
+    ...incoming,
+    ...Object.fromEntries(kept.map((key) => [key, (held as Record<string, unknown>)[key]])),
+    ...(keepPreviousBody ? { previousBody: heldPrevBody } : {}),
+  };
 }
 
 export function compactChannelHistoryWindow<T extends ChannelHistoryLike>(
