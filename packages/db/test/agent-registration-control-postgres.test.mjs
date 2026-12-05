@@ -473,7 +473,7 @@ integration("registration catalog scans recent Instances once via index and dedu
       cacheMode: "disabled",
       transaction: async (_ctx, fn) => fn({
         query: async (q) => {
-          if (q.name === "registration_catalog_page_v10") {
+          if (q.name === "registration_catalog_page_v11") {
             capturedSql = q.text;
             capturedValues = q.values;
           }
@@ -509,9 +509,9 @@ integration("registration catalog scans recent Instances once via index and dedu
     const nodes = function* (node) { yield node; for (const child of node.Plans ?? []) yield* nodes(child); };
     const allNodes = [...nodes(plan)];
     const instanceSeqScans = allNodes.filter(n => n["Node Type"] === "Seq Scan" && n["Relation Name"] === "instances");
-    assert.deepEqual(instanceSeqScans, [], "registration_catalog_page_v10 must not seq-scan data.instances");
+    assert.deepEqual(instanceSeqScans, [], "registration_catalog_page_v11 must not seq-scan data.instances");
     const usedUpdatedAtIndex = allNodes.some(n => n["Index Name"] === "instances_updated_at_idx");
-    assert.equal(usedUpdatedAtIndex, true, "registration_catalog_page_v10 must scan recent instances via instances_updated_at_idx");
+    assert.equal(usedUpdatedAtIndex, true, "registration_catalog_page_v11 must scan recent instances via instances_updated_at_idx");
   } finally {
     await isolated.close();
   }
