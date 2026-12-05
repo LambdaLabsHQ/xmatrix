@@ -112,7 +112,17 @@ function InlineCommentSlot({ "data-comment-ids": rawIds }: { "data-comment-ids"?
   if (!renderSlot || !rawIds) return null;
   const ids = rawIds.split(",").map((id) => id.trim()).filter(Boolean);
   if (ids.length === 0) return null;
-  return <>{renderSlot(ids)}</>;
+  const content = renderSlot(ids);
+  if (!content) return null;
+  return (
+    <div
+      data-inline-comment-slot="true"
+      className="block w-full"
+      onClick={(event) => event.stopPropagation()}
+    >
+      {content}
+    </div>
+  );
 }
 
 function CollaborativeCursorSlot() {

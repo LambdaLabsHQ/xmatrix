@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
+
+Improves in-flow Channel comments (`reduction-request-card.tsx`, `workspace-shell-rich-message.tsx`, `workspace-message-timeline.tsx`): (1) adapts card width to content and viewport (`w-fit` bounded by `18rem`–`40rem` on desktop, `32rem` cap for composers, 100% bounded on mobile/nested lists); (2) replaces the ambiguous bare `✓` icon with an explicit `解决` button; (3) prevents clicking beside a comment card or entering `LiveBlockEditor` on the target block from collapsing/unmounting open inline comment cards. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: reliable offscreen cursor click-to-jump across tall blocks and filtered/hosted targets
 
 Fixes clicking off-viewport solid-color cursor pills (`WorkingCursorEdgeCounter` / `OffscreenEdgeActorPill`) having no effect when the cursor sits inside a tall or partially visible block, on a folded/attached-trace row, or on a loaded-but-filtered message (hosted inline comment, recalled row, or recovered turn failure) in Channels with older history. Maps filtered/hosted loaded blocks via `filterTimelineForAttention` (`channel-attention-projection.ts`) so they anchor onto their visible host block instead of masquerading as unloaded history, resolves full row members and aliases in `findTimelineJumpRowIndex` (`use-message-jump.ts`), threads `actorKey` through `queueMessageJump` to center the exact `[data-cursor-actor-key]` element in `MessageTimeline.scrollToMessage` (`workspace-message-timeline.tsx`), and pauses reading-anchor stabilization while the jump lands. Web only. Recovery is a CI-validated beta reverting this change.
