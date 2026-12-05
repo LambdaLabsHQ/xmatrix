@@ -99,7 +99,9 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate" && isAppShellPath(url.pathname)) {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL_CACHE);
-      if (request.cache === "reload") {
+      // A reload the person asked for (⌘R is `no-cache`, a hard reload `reload`) wants the deploy that is live
+      // now, never the shell an earlier visit cached; the cache stays the offline fallback.
+      if (request.cache === "reload" || request.cache === "no-cache") {
         try {
           return await fetchAndCacheShell(cache);
         } catch {

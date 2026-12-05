@@ -139,6 +139,7 @@ test("startWebBuildMonitor detects a newer build and silently reloads only after
 
   const stop = startWebBuildMonitor({
     currentBuildId: "build-1",
+    checkOnStart: false,
     canReloadQuietly: () => safeToReload,
     onBeforeReload: () => events.push("flush"),
     fetchBuildId: async () => {
@@ -212,4 +213,55 @@ test("startWebBuildMonitor detects a newer build and silently reloads only after
 
   stop();
   assert.equal(visibilityListener, null);
+});
+
+test("startWebBuildMonitor reloads at start onto the live build when the page opened a stale cached shell", async () => {
+  const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+  const start = (serverBuild, safe, storage) => {
+    const events = [];
+    const timers = fakeTimers();
+    const stop = startWebBuildMonitor({
+      currentBuildId: "build-1",
+      canReloadQuietly: () => safe,
+      onBeforeReload: () => events.push("flush"),
+      fetchBuildId: async () => {
+        events.push(`fetch:${serverBuild}`);
+        return serverBuild;
+      },
+      storage,
+      reload: () => events.push("reload"),
+      now: () => 50_000,
+      isHidden: () => false,
+      isOnline: () => true,
+      subscribeVisibility: () => () => {},
+      ...timers,
+    });
+    return { events, timers, stop };
+  };
+
+  // The live build is the one running: nothing happens and polling continues.
+  const current = start("build-1", true, memoryStorage());
+  await flushMicrotasks();
+  assert.deepEqual(current.events, ["fetch:build-1"]);
+  assert.equal(current.timers.intervals.size, 1);
+  current.stop();
+
+  // A newer build is live: drafts flush and the page reloads at once, even while visible.
+  const storage = memoryStorage();
+  const stale = start("build-2", true, storage);
+  await flushMicrotasks();
+  assert.deepEqual(stale.events, ["fetch:build-2", "flush", "reload"]);
+  stale.stop();
+
+  // The cooldown keeps a shell that is still stale after the reload from looping.
+  const again = start("build-2", true, storage);
+  await flushMicrotasks();
+  assert.deepEqual(again.events, ["fetch:build-2", "flush"]);
+  again.stop();
+
+  // Something unsafe in flight waits for the quiet hidden reload instead.
+  const busy = start("build-2", false, memoryStorage());
+  await flushMicrotasks();
+  assert.deepEqual(busy.events, ["fetch:build-2"]);
+  busy.stop();
 });

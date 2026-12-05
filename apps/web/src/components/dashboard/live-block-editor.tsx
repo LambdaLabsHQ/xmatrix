@@ -1833,8 +1833,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return landCommandOnEnter();
     };
 
-    // `↵` on a line holding a command that has not landed lands the block, as
-    // ⌘↵ does; anywhere else (prose, a code block) it writes a new line.
+    // `↵` on a line holding a command that has not landed lands it and keeps the
+    // caret where it is, so the next `↵` (nothing left to land) writes a new line.
+    // Anywhere else (prose, a code block) `↵` writes a new line at once. A fresh
+    // message that is not bound to a block yet is sent, as ⌘↵ sends it.
     const landCommandOnEnter = (): boolean => {
       if (isAnyCompletionOpen()) return false;
       const { state } = view;
@@ -1847,7 +1849,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         (offset) => proseMirrorPosOfMarkdownOffset(state.doc, offset, text),
       );
       if (!holds) return false;
-      commitIfDirty("shortcut", true);
+      const sendsMessage = propsRef.current.mode === "insert" && boundBlockId === null
+        && propsRef.current.onEditBoundBlock === undefined;
+      commitIfDirty("shortcut", sendsMessage);
       return true;
     };
 
