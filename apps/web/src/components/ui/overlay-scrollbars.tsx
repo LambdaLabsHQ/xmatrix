@@ -45,11 +45,6 @@ function scrollingElementOf(target: EventTarget | null): Element | null {
 
 function scrollAxes(element: Element, style: CSSStyleDeclaration): Axis[] {
   if (style.getPropertyValue("scrollbar-width") === "none") return [];
-  // Paper tables and fenced code keep a native thin bar (globals.css); drawing
-  // an overlay thumb on top would double the gutter and hide the affordance.
-  if (element instanceof HTMLElement && element.matches(".message-table-scroll, .page-table-scroll, .message-code-scroll")) {
-    return [];
-  }
   const root = element === document.scrollingElement;
   const scrolls = (overflow: string) => overflow === "auto" || overflow === "scroll" || (root && overflow === "visible");
   const axes: Axis[] = [];

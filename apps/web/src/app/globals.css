@@ -4421,26 +4421,10 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
 /* Overlay scrollbars (components/ui/overlay-scrollbars.tsx): where native bars
    would take a permanent gutter they are hidden, and a thin thumb floats over
    the scroller while it moves, as on macOS and iOS. Chrome only honours
-   ::-webkit-scrollbar while scrollbar-width and scrollbar-color are auto.
-   Nested paper tables and fenced code keep a thin native bar so a clipped
-   column stays obviously slideable without waiting for an overlay thumb. */
+   ::-webkit-scrollbar while scrollbar-width and scrollbar-color are auto. */
 html[data-overlay-scrollbars]::-webkit-scrollbar,
 html[data-overlay-scrollbars] ::-webkit-scrollbar {
   display: none;
-}
-html[data-overlay-scrollbars] :is(.message-table-scroll, .page-table-scroll, .message-code-scroll) {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in oklch, var(--foreground) 24%, transparent) transparent;
-}
-html[data-overlay-scrollbars] :is(.message-table-scroll, .page-table-scroll, .message-code-scroll)::-webkit-scrollbar {
-  display: block;
-  width: 8px;
-  height: 8px;
-  background: transparent;
-}
-html[data-overlay-scrollbars] :is(.message-table-scroll, .page-table-scroll, .message-code-scroll)::-webkit-scrollbar-thumb {
-  background: color-mix(in oklch, var(--foreground) 24%, transparent);
-  border-radius: 999px;
 }
 
 /* Explicitly registered animation hosts keep their geometry outside scrolling
