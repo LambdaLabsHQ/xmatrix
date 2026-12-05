@@ -66,7 +66,7 @@ export interface RequestAllowanceStub {
 
 export interface RequestAllowanceNamespace {
   idFromName(name: string): unknown;
-  get(id: never): unknown;
+  get(id: never, options?: { locationHint?: DurableObjectLocationHint }): unknown;
 }
 
 /** The longest an allowance answer is awaited before the request is admitted unanswered. */
@@ -74,6 +74,10 @@ export const ALLOWANCE_ANSWER_TIMEOUT_MS = 1_000;
 
 /**
  * Seconds until `key` may send another `rateClass` request; 0 when admitted.
+ *
+ * When a `locationHint` is given (e.g. `apac` beside a Smart-Placed Hub), the
+ * hint is folded into the object name and passed to `namespace.get` so fresh
+ * objects sit beside the Hub instead of incurring a cross-ocean RPC per call.
  *
  * An unreachable or slow allowance object admits the request: the allowance
  * protects the Hub, it must not become a way for the Hub to refuse everyone.
@@ -84,10 +88,14 @@ export async function takeAllowance(
   namespace: RequestAllowanceNamespace,
   rateClass: AllowanceClass,
   key: string,
+  options?: { locationHint?: DurableObjectLocationHint },
 ): Promise<number> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const stub = namespace.get(namespace.idFromName(`${rateClass}:${key}`) as never) as RequestAllowanceStub;
+    const locationHint = options?.locationHint;
+    const objectName = locationHint ? `${rateClass}:${key}@${locationHint}` : `${rateClass}:${key}`;
+    const id = namespace.idFromName(objectName) as never;
+    const stub = (locationHint ? namespace.get(id, { locationHint }) : namespace.get(id)) as RequestAllowanceStub;
     const unanswered = new Promise<number>((resolve) => {
       timer = setTimeout(() => resolve(0), ALLOWANCE_ANSWER_TIMEOUT_MS);
     });

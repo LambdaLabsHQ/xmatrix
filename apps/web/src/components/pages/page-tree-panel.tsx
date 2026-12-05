@@ -34,7 +34,7 @@ import {
   writeCachedPageTree,
 } from "@/lib/pages/page-presentation-cache";
 
-export function usePageTree(spaceId: string | null, token: string, options: { live?: boolean } = {}) {
+export function usePageTree(spaceId: string | null, token: string, options: { live?: boolean; enabled?: boolean } = {}) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const userId = user?.id ?? null;
@@ -52,7 +52,7 @@ export function usePageTree(spaceId: string | null, token: string, options: { li
   }, [queryClient, spaceId, userId]);
   return useQuery({
     queryKey,
-    enabled: Boolean(spaceId && token && userId),
+    enabled: options.enabled !== false && Boolean(spaceId && token && userId),
     staleTime: 30_000,
     ...(options.live !== false ? { refetchInterval: () => refetchUnlessHumanPush(30_000) } : {}),
     queryFn: ({ signal }) => pageApi.tree(spaceId!, token, signal).then((r) => {
@@ -254,6 +254,10 @@ function OverviewRow({ left, selected, onOpen }: { left: { changed: number; need
 
 const PREFETCHED_PAGES = 40;
 const PHONE_PREFETCHED_PAGES = 8;
+const PAGE_PREFETCH_BATCH = 4;
+const PHONE_PAGE_PREFETCH_BATCH = 2;
+const PAGE_PREFETCH_DELAY_MS = 500;
+const PHONE_PAGE_PREFETCH_DELAY_MS = 1_500;
 
 export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, channels, creation, layout = "sidebar", create }: {
   spaceId: string | null; token: string; selectedPageId: string | null; onSelectPage: (pageId: string) => void;
@@ -275,15 +279,22 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
   }, [queryClient, spaceId, token, tree.data, userId]);
 
   const prefetchLimit = layout === "phone" ? PHONE_PREFETCHED_PAGES : PREFETCHED_PAGES;
+  const prefetchBatch = layout === "phone" ? PHONE_PAGE_PREFETCH_BATCH : PAGE_PREFETCH_BATCH;
+  const prefetchDelayMs = layout === "phone" ? PHONE_PAGE_PREFETCH_DELAY_MS : PAGE_PREFETCH_DELAY_MS;
   useScopedEffect("visit", "page-tree-prefetch", (scope) => {
-    if (!paneActive || !spaceId) return;
-    const pages = (tree.data ?? []).slice(0, prefetchLimit);
-    void scope.run(async (signal) => {
-      for (let i = 0; i < pages.length && !signal.aborted; i += 4) {
-        await Promise.all(pages.slice(i, i + 4).map((p) => queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, p.pageId, token))));
-      }
-    });
-  }, [paneActive, prefetchLimit, queryClient, spaceId, token, tree.data, userId]);
+    if (!paneActive || !spaceId || !tree.data?.length) return;
+    const pages = tree.data.slice(0, prefetchLimit);
+    // Defer speculative document prefetches so the primary view (overview, briefing,
+    // catalog) settles without competing for cross-origin CORS preflights and bandwidth.
+    scope.timeout(() => {
+      void scope.run(async (signal) => {
+        for (let i = 0; i < pages.length && !signal.aborted; i += prefetchBatch) {
+          await Promise.all(pages.slice(i, i + prefetchBatch).map((p) =>
+            queryClient.prefetchQuery(pageDocumentQuery(userId, spaceId, p.pageId, token))));
+        }
+      });
+    }, prefetchDelayMs);
+  }, [paneActive, prefetchBatch, prefetchDelayMs, prefetchLimit, queryClient, spaceId, token, tree.data, userId]);
 
   const moveMutation = useMutation({
     mutationFn: async ({ pageId, drop }: { pageId: string; drop: PageDrop }) => {

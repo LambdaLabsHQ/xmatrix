@@ -90,6 +90,26 @@ test("a native replacement session refreshes on the next load without returning 
   assert.equal(response.cookies.get(NATIVE_REFRESH_COOKIE).value, SESSION_TOKEN);
 });
 
+test("native-session skips the doomed /api/auth/me round trip when the cached access JWT is expired", async (t) => {
+  const { GET } = require("../app/api/xmatrix/native-session/route.ts");
+  const expiredPayload = Buffer.from(JSON.stringify({ sub: "user-id", exp: Math.floor(Date.now() / 1000) - 60 })).toString("base64url");
+  const expiredJwt = `eyJhbGciOiJIUzI1NiJ9.${expiredPayload}.sig`;
+  const urls = [];
+  t.mock.method(globalThis, "fetch", async (target, init) => {
+    urls.push(String(target));
+    assert.match(String(target), /\/api\/auth\/refresh$/);
+    assert.equal(JSON.parse(init.body).refreshToken, SESSION_TOKEN);
+    return Response.json({ token: "fresh-access", refreshToken: SESSION_TOKEN, user: { id: "user-id" },
+      authProvider: "better-auth", hubUrl: "https://hub.native.test", relayUrl: "wss://hub.native.test" });
+  });
+  const response = await GET(new Request(`${APP}/api/xmatrix/native-session`, {
+    headers: { cookie: `${NATIVE_ACCESS_COOKIE}=${expiredJwt}; ${NATIVE_REFRESH_COOKIE}=${SESSION_TOKEN}` },
+  }));
+  const payload = await response.json();
+  assert.equal(payload.session.token, "fresh-access");
+  assert.deepEqual(urls.length, 1, "only the refresh call should hit the Hub");
+});
+
 test("native account capabilities preserve setup, lists and refusals while dropping unlisted fields", async (t) => {
   for (const [path, method, body, expected] of [
     ["two-factor/enable", "POST", { totpURI: "otpauth://fixture", backupCodes: ["backup"], token: SESSION_TOKEN },

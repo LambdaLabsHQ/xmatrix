@@ -11,7 +11,7 @@ import {
   requestAuthorizationNeedsRefresh,
   resolveProxyAuthorization,
 } from "@/lib/xmatrix-proxy-auth";
-import { jwtExpiresAtSeconds } from "@/lib/auth-session-policy";
+import { accessTokenNeedsRefresh } from "@/lib/auth-session-policy";
 import {
   NATIVE_ACCESS_COOKIE,
   NATIVE_REFRESH_COOKIE,
@@ -228,15 +228,4 @@ async function getBetterAuthCookieAuthorization(): Promise<string | undefined> {
   const payload = (await response.json().catch(() => ({}))) as { token?: string };
   const token = payload.token?.trim();
   return token ? `Bearer ${token}` : undefined;
-}
-// Refresh only when the access token is missing or within this margin of
-// expiry, so each active session refreshes roughly once per token lifetime
-// instead of once per request.
-const REFRESH_MARGIN_SECONDS = 5 * 60;
-
-function accessTokenNeedsRefresh(token: string): boolean {
-  const expiresAt = jwtExpiresAtSeconds(token);
-  if (!expiresAt) return false;
-  const secondsUntilExpiry = expiresAt - Math.floor(Date.now() / 1000);
-  return secondsUntilExpiry < REFRESH_MARGIN_SECONDS;
 }
