@@ -128,11 +128,14 @@ import { usePageReferenceScope } from "./page-reference-chip";
 import { channelLabel } from "./reference-complete";
 import {
   attachmentIdFromImageSrc,
+  captureTableScrollOffsets,
   inlineImageAttachmentIdsOfDoc,
   liveBlockCodeBlockView,
   liveBlockImageView,
   liveBlockPictureRowDecorations,
   liveBlockTableView,
+  restoreTableScrollOffsets,
+  tableHorizontalScrollPlugin,
   type LiveBlockImageResolver,
   type LiveBlockImageViewHandle,
 } from "./live-block-node-views";
@@ -211,6 +214,10 @@ export interface LiveBlockEditorProps {
   readonly initialBaselineBody?: string;
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
+  /** Horizontal `scrollLeft` offsets captured from view-mode `.message-table-scroll` wrappers for 0px jump on enter. */
+  readonly initialTableScrollOffsets?: readonly number[];
+  /** Captures `.message-table-scroll` `scrollLeft` offsets right before unmount so view mode resumes at the same horizontal scroll. */
+  readonly onCaptureTableScrollOffsets?: (offsets: readonly number[]) => void;
   readonly initialDirty?: boolean;
   readonly initialFiles?: readonly File[];
   /** Existing block attachments (1-based `attachment:<n>`) resolved to renderable URLs for WYSIWYG edit parity. */
@@ -472,7 +479,7 @@ const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
   "[&_pre]:mt-4 [&_pre]:w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_pre]:border-0! [&_pre]:rounded-[10px]! [&_pre]:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! [&_pre]:shadow-none! [&_pre]:px-3.5 [&_pre]:pt-2.5 [&_pre]:pb-[11px] [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre]:whitespace-pre",
   "[&_pre[data-language-label]]:before:content-[attr(data-language-label)] [&_pre[data-language-label]]:before:block [&_pre[data-language-label]]:before:mb-2 [&_pre[data-language-label]]:before:font-sans [&_pre[data-language-label]]:before:text-[12px] [&_pre[data-language-label]]:before:font-semibold [&_pre[data-language-label]]:before:leading-4 [&_pre[data-language-label]]:before:text-muted-foreground [&_pre[data-language-label]]:before:pointer-events-none [&_pre[data-language-label]]:before:select-none",
   "[&_pre>code]:block [&_pre>code]:min-w-max [&_pre>code]:whitespace-pre [&_pre>code]:border-0! [&_pre>code]:rounded-none! [&_pre>code]:bg-transparent! [&_pre>code]:shadow-none! [&_pre>code]:p-0 [&_pre>code]:pr-3.5! [&_pre>code]:font-mono [&_pre>code]:text-inherit [&_pre>code]:leading-inherit",
-  // Tables: scroll wrapper comes from liveBlockTableView (same .message-table-scroll as view mode); prosemirror-tables is imported into layer(base)
+  // Tables: scroll wrapper comes from liveBlockTableView (same .message-table-scroll as view mode)
   "[&_table]:table-auto [&_table]:overflow-visible",
   "[&_th]:min-w-0 [&_th]:border-0 [&_th]:border-b [&_th]:border-border [&_th]:py-[7px] [&_th]:pr-[1.2em] [&_th]:pl-0 [&_th]:text-left [&_th]:text-[0.9em] [&_th]:font-semibold [&_th]:text-muted-foreground [&_th]:align-top [&_th]:max-w-[24rem] [&_th]:whitespace-pre-wrap",
   "[&_td]:min-w-0 [&_td]:border-0 [&_td]:border-b [&_td]:border-border/70 [&_td]:py-[7px] [&_td]:pr-[1.2em] [&_td]:pl-0 [&_td]:align-top [&_td]:max-w-[24rem] [&_td]:whitespace-pre-wrap",
@@ -1983,6 +1990,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       codeHighlight(),
       tableEditing(),
       tableCells(),
+      tableHorizontalScrollPlugin(),
       referenceChips(() => referenceTargetsRef.current),
       liveBlockPictureRowDecorations(),
       liveMentionDecorations(() => !propsRef.current.completion?.enabled),
@@ -2443,6 +2451,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       scheduleAutoCommit();
     };
 
+    restoreTableScrollOffsets(view.dom, propsRef.current.initialTableScrollOffsets);
     const initialSelection = resolveInitialSelection(view, propsRef.current.initialCaret);
     view.dispatch(view.state.tr.setSelection(initialSelection).setMeta("liveBlockInit", true));
     const focusEditorView = () => {
@@ -2578,6 +2587,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     }, LIVE_BLOCK_KEEPALIVE_MS);
 
     return () => {
+      propsRef.current.onCaptureTableScrollOffsets?.(captureTableScrollOffsets(view.dom));
       window.removeEventListener("pointerdown", onWindowPointerDown, true);
       window.removeEventListener("pointerup", onWindowPointerEnd, true);
       window.removeEventListener("pointercancel", onWindowPointerEnd, true);
@@ -2678,7 +2688,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   return (
     <div
       ref={wrapRef}
-      className={cn("relative", props.className)}
+      className={cn("relative min-w-0 max-w-full", props.className)}
       data-live-block-editor-wrap={props.mode}
       onClick={(event) => event.stopPropagation()}
     >
@@ -2704,7 +2714,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }}
         />
       )}
-      <div ref={editorHostWrapRef} className="relative">
+      <div ref={editorHostWrapRef} className="relative min-w-0 max-w-full">
         {props.placeholder && isEmptyDoc && (
           <div
             aria-hidden="true"
@@ -2713,7 +2723,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             {props.placeholder}
           </div>
         )}
-        <div ref={hostRef} />
+        <div ref={hostRef} className="min-w-0 max-w-full" />
         <LocalHumanEditorCursor
           view={editorView}
           containerRef={editorHostWrapRef}

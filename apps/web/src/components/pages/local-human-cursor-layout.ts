@@ -1,19 +1,32 @@
+import {
+  localCursorLayout,
+  localCursorShouldShow,
+  localCursorUseCustomCaret,
+  type LocalCursorPlacement,
+} from "@xmatrix/core-mbt";
+
 /**
  * Pure geometry and placement engine for the local human editing cursor so
  * human editing renders the exact same pure solid-color collaborative cursor
  * (`2.5px` vertical bar + `24px` concentric avatar pill) as AI Agents without
  * mutating ProseMirror's DOM or obscuring adjacent text.
+ *
+ * Delegated to the Z3-proved MoonBit core (`packages/core-mbt/mbt/table_scroll_and_cursor.mbt`)
+ * with horizontal scrollport clipping so carets inside `.message-table-scroll`
+ * tables or `<pre>` code blocks track horizontal scrolling and hide cleanly
+ * whenever scrolled out of the horizontal viewport.
  */
 
-export const LOCAL_CURSOR_BAR_WIDTH_PX = 2.5;
-export const LOCAL_CURSOR_PILL_HEIGHT_PX = 24;
-export const LOCAL_CURSOR_INLINE_GAP_PX = 4;
-export const LOCAL_CURSOR_ABOVE_GAP_PX = 3;
-export const LOCAL_CURSOR_MIN_BAR_HEIGHT_PX = 16;
 export const LOCAL_CURSOR_DEFAULT_PILL_WIDTH_PX = 88;
-const INLINE_RIGHT_TOLERANCE_PX = 0;
 
-export type LocalHumanCursorPillPlacement = "inline" | "above" | "below";
+export type LocalHumanCursorPillPlacement = LocalCursorPlacement;
+
+export interface LocalHumanCursorHorizontalClip {
+  /** Left edge of the active horizontal scrollport relative to the overlay host (CSS px). */
+  readonly left: number;
+  /** Right edge of the active horizontal scrollport relative to the overlay host (CSS px). */
+  readonly right: number;
+}
 
 export interface LocalHumanCursorGeometryInput {
   /** Caret left offset relative to the positioned overlay host (CSS px). */
@@ -32,9 +45,12 @@ export interface LocalHumanCursorGeometryInput {
   readonly hasPlaceholder: boolean;
   /** Visible vertical clearance above `caretTop` before hitting the scroll/viewport top edge (CSS px). */
   readonly availableSpaceAbove: number;
+  /** Optional visible horizontal viewport bounds of an enclosing scroller (e.g. `.message-table-scroll`). */
+  readonly horizontalClip?: LocalHumanCursorHorizontalClip | null;
 }
 
 export interface LocalHumanCursorLayout {
+  readonly visible: boolean;
   readonly barLeft: number;
   readonly barTop: number;
   readonly barHeight: number;
@@ -43,80 +59,10 @@ export interface LocalHumanCursorLayout {
   readonly placement: LocalHumanCursorPillPlacement;
 }
 
-function roundHalfPx(value: number): number {
-  return Math.round(value * 2) / 2;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (max < min) return min;
-  return Math.min(Math.max(value, min), max);
-}
-
-/**
- * Computes exact coordinates for the `2.5px` solid caret bar and `24px` solid avatar pill:
- * - Prefers `"inline"` (immediately right of the caret bar, vertically centered — 1:1 with
- *   AI's `PageCollaborativeCursor`) when the caret sits at the visual end of a line with no
- *   placeholder underneath and enough horizontal room.
- * - Lifts cleanly `"above"` the caret bar (1:1 with `yCursorPlugin` peer cursors) whenever
- *   editing mid-line, hovering over a placeholder, or near the right edge, clamping X inside
- *   the editor width.
- * - Flips `"below"` only when `"above"` would clip past the top edge of the scroll viewport.
- */
 export function computeLocalHumanCursorLayout(
   input: LocalHumanCursorGeometryInput,
 ): LocalHumanCursorLayout {
-  const barHeight = Math.max(
-    LOCAL_CURSOR_MIN_BAR_HEIGHT_PX,
-    Number.isFinite(input.caretHeight) ? roundHalfPx(input.caretHeight) : LOCAL_CURSOR_MIN_BAR_HEIGHT_PX,
-  );
-  const safeCaretLeft = Number.isFinite(input.caretLeft) ? input.caretLeft : 0;
-  const safeCaretTop = Number.isFinite(input.caretTop) ? input.caretTop : 0;
-  const barLeft = Math.max(0, roundHalfPx(safeCaretLeft - LOCAL_CURSOR_BAR_WIDTH_PX / 2));
-  const barTop = roundHalfPx(safeCaretTop);
-
-  const containerWidth = Number.isFinite(input.containerWidth) ? Math.max(0, input.containerWidth) : 0;
-  const pillWidth = Number.isFinite(input.pillWidth) && input.pillWidth > 0
-    ? input.pillWidth
-    : LOCAL_CURSOR_DEFAULT_PILL_WIDTH_PX;
-  const inlineLeft = roundHalfPx(barLeft + LOCAL_CURSOR_BAR_WIDTH_PX + LOCAL_CURSOR_INLINE_GAP_PX);
-  const fitsInline = containerWidth <= 0 || inlineLeft + pillWidth <= containerWidth + INLINE_RIGHT_TOLERANCE_PX;
-
-  if (!input.hasContentAfterCaretOnLine && !input.hasPlaceholder && fitsInline) {
-    const inlineTop = roundHalfPx(barTop + (barHeight - LOCAL_CURSOR_PILL_HEIGHT_PX) / 2);
-    return {
-      barLeft,
-      barTop,
-      barHeight,
-      pillLeft: inlineLeft,
-      pillTop: inlineTop,
-      placement: "inline",
-    };
-  }
-
-  const maxFloatingLeft = containerWidth > 0 ? Math.max(0, containerWidth - pillWidth) : Math.max(0, barLeft - 1);
-  const floatingLeft = roundHalfPx(clamp(barLeft - 1, 0, maxFloatingLeft));
-  const neededAbove = LOCAL_CURSOR_PILL_HEIGHT_PX + LOCAL_CURSOR_ABOVE_GAP_PX;
-  const availableAbove = Number.isFinite(input.availableSpaceAbove) ? input.availableSpaceAbove : neededAbove;
-
-  if (availableAbove >= neededAbove) {
-    return {
-      barLeft,
-      barTop,
-      barHeight,
-      pillLeft: floatingLeft,
-      pillTop: roundHalfPx(barTop - neededAbove),
-      placement: "above",
-    };
-  }
-
-  return {
-    barLeft,
-    barTop,
-    barHeight,
-    pillLeft: floatingLeft,
-    pillTop: roundHalfPx(barTop + barHeight + LOCAL_CURSOR_ABOVE_GAP_PX),
-    placement: "below",
-  };
+  return localCursorLayout(input);
 }
 
 /**
@@ -126,7 +72,7 @@ export function shouldShowLocalHumanCursor(params: {
   readonly focused: boolean;
   readonly editable: boolean;
 }): boolean {
-  return params.focused && params.editable;
+  return localCursorShouldShow(params.focused, params.editable);
 }
 
 /**
@@ -141,5 +87,10 @@ export function shouldUseCustomLocalCaret(params: {
   readonly composing: boolean;
   readonly finePointer: boolean;
 }): boolean {
-  return params.focused && params.editable && !params.composing && params.finePointer;
+  return localCursorUseCustomCaret(
+    params.focused,
+    params.editable,
+    params.composing,
+    params.finePointer,
+  );
 }

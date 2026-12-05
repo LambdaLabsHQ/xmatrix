@@ -4,14 +4,15 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
   computeLocalHumanCursorLayout,
-  LOCAL_CURSOR_ABOVE_GAP_PX,
-  LOCAL_CURSOR_BAR_WIDTH_PX,
-  LOCAL_CURSOR_INLINE_GAP_PX,
-  LOCAL_CURSOR_MIN_BAR_HEIGHT_PX,
-  LOCAL_CURSOR_PILL_HEIGHT_PX,
   shouldShowLocalHumanCursor,
   shouldUseCustomLocalCaret,
 } = require("./local-human-cursor-layout.ts");
+
+const BAR_WIDTH_PX = 2.5;
+const PILL_HEIGHT_PX = 24;
+const INLINE_GAP_PX = 4;
+const ABOVE_GAP_PX = 3;
+const MIN_BAR_HEIGHT_PX = 16;
 
 test("computeLocalHumanCursorLayout places the solid 24px pill inline beside the 2.5px bar at line end", () => {
   const layout = computeLocalHumanCursorLayout({
@@ -30,7 +31,7 @@ test("computeLocalHumanCursorLayout places the solid 24px pill inline beside the
   // Centered around caretLeft (`180 - 1.25 = 178.75` rounded to half-px `179`)
   assert.equal(layout.barLeft, 179);
   assert.equal(layout.barTop, 32);
-  assert.equal(layout.pillLeft, layout.barLeft + LOCAL_CURSOR_BAR_WIDTH_PX + LOCAL_CURSOR_INLINE_GAP_PX);
+  assert.equal(layout.pillLeft, layout.barLeft + BAR_WIDTH_PX + INLINE_GAP_PX);
   // Vertically centered against the 22px caret bar: `32 + (22 - 24) / 2 = 31`
   assert.equal(layout.pillTop, 31);
 });
@@ -48,7 +49,7 @@ test("computeLocalHumanCursorLayout lifts the pill above the caret during mid-li
   });
 
   assert.equal(layout.placement, "above");
-  assert.equal(layout.pillTop, 64 - LOCAL_CURSOR_PILL_HEIGHT_PX - LOCAL_CURSOR_ABOVE_GAP_PX);
+  assert.equal(layout.pillTop, 64 - PILL_HEIGHT_PX - ABOVE_GAP_PX);
   assert.equal(layout.pillLeft, layout.barLeft - 1);
 });
 
@@ -94,8 +95,8 @@ test("computeLocalHumanCursorLayout flips below when floating above would clip p
   });
 
   assert.equal(layout.placement, "below");
-  assert.equal(layout.barHeight, LOCAL_CURSOR_MIN_BAR_HEIGHT_PX);
-  assert.equal(layout.pillTop, 4 + LOCAL_CURSOR_MIN_BAR_HEIGHT_PX + LOCAL_CURSOR_ABOVE_GAP_PX);
+  assert.equal(layout.barHeight, MIN_BAR_HEIGHT_PX);
+  assert.equal(layout.pillTop, 4 + MIN_BAR_HEIGHT_PX + ABOVE_GAP_PX);
 });
 
 test("shouldShowLocalHumanCursor and shouldUseCustomLocalCaret preserve native carets during IME and coarse touch", () => {
@@ -115,4 +116,27 @@ test("shouldShowLocalHumanCursor and shouldUseCustomLocalCaret preserve native c
     shouldUseCustomLocalCaret({ focused: true, editable: true, composing: false, finePointer: false }),
     false,
   );
+});
+
+test("computeLocalHumanCursorLayout clips and clamps cursor inside horizontal table scrollports", () => {
+  const layoutInTableClip = (caretLeft, overrides = {}) => computeLocalHumanCursorLayout({
+    caretLeft,
+    caretTop: 40,
+    caretHeight: 22,
+    containerWidth: 760,
+    pillWidth: 88,
+    hasContentAfterCaretOnLine: false,
+    hasPlaceholder: false,
+    availableSpaceAbove: 100,
+    horizontalClip: { left: 0, right: 760 },
+    ...overrides,
+  });
+
+  assert.equal(layoutInTableClip(820).visible, false);
+  assert.equal(layoutInTableClip(-12).visible, false);
+
+  const nearClipRight = layoutInTableClip(720, { caretTop: 48, containerWidth: 900, pillWidth: 96, availableSpaceAbove: 80 });
+  assert.equal(nearClipRight.visible, true);
+  assert.equal(nearClipRight.placement, "above");
+  assert.equal(nearClipRight.pillLeft, 760 - 96);
 });
