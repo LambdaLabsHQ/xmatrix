@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@8d817a3509d674c14a4ba11843ea898a40030aa7; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * The Norn parser: tokens to the syntax tree of ast.ts.
  *
@@ -620,8 +620,38 @@ class Parser {
         if (!this.eat(",")) break;
       }
       this.closeList(")", open, "a participant attribute");
+    } else {
+      let lastLine = token.span.end.line;
+      while (
+        this.peek().kind === "Ident" &&
+        this.peek(1).kind === ":" &&
+        this.peek().span.start.line === lastLine
+      ) {
+        const arg = this.parseCompactParticipantArgument();
+        args.push(arg);
+        lastLine = arg.span.end.line;
+      }
     }
     return { kind: "ParticipantLiteral", name: token.name, instance: token.instance, args, span: this.spanFrom(token) };
+  }
+
+  private parseCompactParticipantArgument(): A.LabelledArg {
+    const start = this.peek();
+    const label = this.next();
+    this.next(); // ':'
+    const valTok = this.peek();
+    let value: A.Expression;
+    if (valTok.kind === "BareValue") {
+      this.next();
+      value = { kind: "StringLiteral", value: valTok.value, span: spanOf(valTok) };
+    } else if (valTok.kind === "String" || valTok.kind === "TemplateFull" || valTok.kind === "TemplateHead") {
+      value = this.parseAtom();
+    } else if (valTok.kind === "(") {
+      value = this.parseParenthesized();
+    } else {
+      this.fail(`expected a value after '${label.text}:', as in ${label.text}:value or ${label.text}:"..."`, valTok.span);
+    }
+    return { kind: "LabelledArg", label: label.text, value, span: this.spanFrom(start) };
   }
 
   private parseParticipantArgument(): A.LabelledArg {
@@ -630,21 +660,7 @@ class Parser {
       return this.parseArgument() as A.LabelledArg;
     }
     if (start.kind === "Ident" && this.peek(1).kind === ":") {
-      const label = this.next();
-      this.next(); // ':'
-      const valTok = this.peek();
-      let value: A.Expression;
-      if (valTok.kind === "BareValue") {
-        this.next();
-        value = { kind: "StringLiteral", value: valTok.value, span: spanOf(valTok) };
-      } else if (valTok.kind === "String" || valTok.kind === "TemplateFull" || valTok.kind === "TemplateHead") {
-        value = this.parseAtom();
-      } else if (valTok.kind === "(") {
-        value = this.parseParenthesized();
-      } else {
-        this.fail(`expected a value after '${label.text}:', as in ${label.text}:value or ${label.text}:"..."`, valTok.span);
-      }
-      return { kind: "LabelledArg", label: label.text, value, span: this.spanFrom(start) };
+      return this.parseCompactParticipantArgument();
     }
     const arg = this.parseArgument();
     if (arg.kind !== "LabelledArg") {

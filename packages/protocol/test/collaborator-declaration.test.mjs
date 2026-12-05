@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   collaboratorFactsFromPresence,
-  describeCollaboratorAction,
   diffBirthplaceSummonDelta,
   diffCollaboratorDeclarations,
   diffInlineCollaboratorBlocks,
@@ -117,11 +116,6 @@ test("diffCollaboratorDeclarations produces atomic spawn, reconfigure, handoff, 
       spec: { agent: "claude", machine: "srv-box", goal: "写测试", sourceLine: 3 },
     },
   ]);
-
-  assert.equal(describeCollaboratorAction(diff.actions[0]), "× @codex:7");
-  assert.equal(describeCollaboratorAction(diff.actions[1]), "⇄ @antigravity:6 → machine:LinuxBox");
-  assert.equal(describeCollaboratorAction(diff.actions[2]), "↻ @antigravity:5 model→sonnet, effort→high, clear goal");
-  assert.equal(describeCollaboratorAction(diff.actions[3]), "+ @claude machine:srv-box");
 
   // 2) Unknown ordinal fails closed with zero actions.
   const unknown = diffCollaboratorDeclarations(prev, [
@@ -446,17 +440,17 @@ test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace su
     },
   );
 
-  // 5) Compact parenthesized birthplace supports in-place updates, clearing attributes to null, goal:, and restore.
+  // 5) Canonical unparenthesized birthplace supports in-place updates, clearing attributes to null, goal:, and restore.
   assert.equal(
-    rewriteBirthplaceSummonExpression('请 @antigravity(machine:Mac, model:opus, effort:high, goal:"旧目标") 检查', {
+    rewriteBirthplaceSummonExpression('请 @antigravity machine:Mac model:opus effort:high goal:"旧目标" 检查', {
       selectionIndex: 0,
       agentName: "antigravity",
       mode: { kind: "update", model: "sonnet", effort: null, goal: "新目标" },
     }),
-    "请 @antigravity(machine:Mac, model:sonnet, goal:新目标) 检查",
+    "请 @antigravity machine:Mac model:sonnet goal:新目标 检查",
   );
   assert.equal(
-    rewriteBirthplaceSummonExpression("请 @antigravity(effort:high) 检查", {
+    rewriteBirthplaceSummonExpression("请 @antigravity effort:high 检查", {
       selectionIndex: 0,
       agentName: "antigravity",
       mode: { kind: "update", effort: null },
@@ -472,16 +466,16 @@ test("diffBirthplaceSummonDelta reconciles Doc -> Runtime edits on birthplace su
     "@machine:Laptop effort:low harness:codex goal:查构建 检查",
   );
   assert.equal(
-    rewriteBirthplaceSummonExpression("`~~@antigravity(model:opus)~~`", {
+    rewriteBirthplaceSummonExpression("`~~@antigravity model:opus~~`", {
       selectionIndex: 0,
       agentName: "antigravity",
       mode: { kind: "restore" },
     }),
-    "@antigravity(model:opus)",
+    "@antigravity model:opus",
   );
   const cleared = diffBirthplaceSummonDelta(
-    '请 @antigravity(model:opus, effort:high, goal:"修 bug") 检查',
-    "请 @antigravity(model:opus) 检查",
+    '请 @antigravity model:opus effort:high goal:"修 bug" 检查',
+    "请 @antigravity model:opus 检查",
     [{ ...born[0], goal: "修 bug" }],
   );
   assert.deepEqual(cleared.actions, [
@@ -515,9 +509,32 @@ test("hasIncompleteAgentDeclaration and shouldBufferCollaborationDeclarationEdit
     "@codex:1:handoff:@",
     "```collaborators\n@antigravity:1 model:opus",
     "```collaborators\n@antigravity:1 model:\n```",
+    "```norn run\nask(@claude model:opus, \"hi\")",
   ]) {
     assert.equal(hasIncompleteAgentDeclaration(incomplete), true, `expected incomplete: ${JSON.stringify(incomplete)}`);
   }
+
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "```norn run\nask(@claude model:opus, \"a\")->wait\n```",
+      "```norn run\nask(@claude model:sonnet, \"a\")->wait\n```",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "",
+      "```norn run\nask(@claude model:opus, \"a\")->wait\n```",
+    ),
+    true,
+  );
+  assert.equal(
+    shouldBufferCollaborationDeclarationEdit(
+      "说明\n```norn run\nask(@claude model:opus, \"a\")->wait\n```",
+      "更新说明\n```norn run\nask(@claude model:opus, \"a\")->wait\n```",
+    ),
+    false,
+  );
 
   for (const complete of [
     "",

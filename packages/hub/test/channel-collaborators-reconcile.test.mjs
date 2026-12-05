@@ -284,6 +284,31 @@ test("applyResolvedLaunchConditionsToBody materializes inferred launch parameter
     "@codex machine:LinuxBox model:gpt-5.4 修一下",
   );
 
+  // Partial author conditions preserve author fields and backfill missing inferred parameters.
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@claude repo:LambdaLabsHQ/xmatrix 修一下", [
+      {
+        selectionIndex: 0,
+        agent: "claude",
+        machine: "srv2006562",
+        model: "opus",
+        effort: "high",
+      },
+    ]),
+    "@claude repo:LambdaLabsHQ/xmatrix machine:srv2006562 model:opus effort:high 修一下",
+  );
+
+  // @auto with all conditions written still materializes the chosen harness.
+  assert.equal(
+    applyResolvedLaunchConditionsToBody("@auto repo:LambdaLabsHQ/xmatrix 修一下", [
+      {
+        selectionIndex: 0,
+        agent: "codex",
+      },
+    ]),
+    "@codex repo:LambdaLabsHQ/xmatrix 修一下",
+  );
+
   // Already-materialized summon with no new inferred fields returns null (no-op).
   assert.equal(
     applyResolvedLaunchConditionsToBody("@antigravity machine:MacBook effort:high", [

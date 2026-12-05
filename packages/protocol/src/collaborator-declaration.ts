@@ -151,7 +151,6 @@ function tokenizeAttributes(
   rest: string,
   lineNumber: number,
   rawLine: string,
-  options: { readonly allowCommas?: boolean } = {},
 ): {
   attrs: Partial<Record<CollaboratorDeclarationField, string>>;
   parameters?: Record<string, string>;
@@ -161,18 +160,16 @@ function tokenizeAttributes(
   const parameters: Record<string, string> = {};
   let index = 0;
   const len = rest.length;
-  const isSep = (ch: string) => /\s/u.test(ch) || (options.allowCommas === true && ch === ",");
+  const isSep = (ch: string) => /\s/u.test(ch);
 
   while (index < len) {
     while (index < len && isSep(rest[index]!)) index += 1;
     if (index >= len) break;
 
-    const isTilde = rest[index] === "~";
-    if (isTilde) index += 1;
     const keyStart = index;
     while (index < len && /[A-Za-z0-9_.-]/u.test(rest[index]!)) index += 1;
     const sep = rest[index];
-    if (index === keyStart || (sep !== ":" && !(isTilde && sep === "="))) {
+    if (index === keyStart || sep !== ":") {
       return {
         attrs,
         error: {
@@ -363,26 +360,9 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
       continue;
     }
 
-    const parenIdx = trimmed.indexOf("(");
     const spaceIdx = trimmed.search(/\s/u);
-    const usesParen = parenIdx !== -1 && (spaceIdx === -1 || parenIdx < spaceIdx);
-    let headToken: string;
-    let attrSegment: string;
-    if (usesParen) {
-      if (!trimmed.endsWith(")")) {
-        errors.push({
-          line: lineNumber,
-          text: rawLine,
-          message: "Unclosed parenthesized collaborator declaration",
-        });
-        continue;
-      }
-      headToken = trimmed.slice(0, parenIdx);
-      attrSegment = trimmed.slice(parenIdx + 1, -1);
-    } else {
-      headToken = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-      attrSegment = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1);
-    }
+    const headToken = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
+    const attrSegment = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1);
     const withoutAt = headToken.slice(1);
     const colonIdx = withoutAt.indexOf(":");
     const agentRaw = colonIdx === -1 ? withoutAt : withoutAt.slice(0, colonIdx);
@@ -419,7 +399,7 @@ export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarat
       seenOrdinals.add(ordinal);
     }
 
-    const { attrs, parameters, error } = tokenizeAttributes(attrSegment, lineNumber, rawLine, { allowCommas: usesParen });
+    const { attrs, parameters, error } = tokenizeAttributes(attrSegment, lineNumber, rawLine);
     if (error) {
       errors.push(error);
       continue;
@@ -493,13 +473,14 @@ function sameExact(a?: string, b?: string): boolean {
 }
 
 const COLLABORATOR_FENCE_INFO_RE = /^(?:collaborators|norn(?:\s+1)?\s+facts\s+collaborators)$/iu;
+const NORN_FENCE_INFO_RE = /^norn(?:\s|$)/iu;
 
 interface CollaboratorFenceSpan {
   readonly startLine: number;
   readonly endLine: number;
 }
 
-function scanCollaboratorFencesWithState(lines: readonly string[]): {
+function scanFencesWithState(lines: readonly string[], infoPattern: RegExp): {
   readonly spans: readonly CollaboratorFenceSpan[];
   readonly hasUnclosed: boolean;
 } {
@@ -518,7 +499,7 @@ function scanCollaboratorFencesWithState(lines: readonly string[]): {
       lineKindCode: parsed.kindCode,
       lineMarkerLen: parsed.markerLen,
       lineIsCloseOnly: parsed.isCloseOnly,
-      lineIsCollabInfo: openKindCode === 0 && parsed.kindCode > 0 && COLLABORATOR_FENCE_INFO_RE.test(parsed.info),
+      lineIsCollabInfo: openKindCode === 0 && parsed.kindCode > 0 && infoPattern.test(parsed.info),
     });
     if (step.emittedSpan) {
       spans.push({ startLine: step.spanStart, endLine: step.spanEnd });
@@ -529,6 +510,13 @@ function scanCollaboratorFencesWithState(lines: readonly string[]): {
   }
 
   return { spans, hasUnclosed: activeStart !== -1 };
+}
+
+function scanCollaboratorFencesWithState(lines: readonly string[]): {
+  readonly spans: readonly CollaboratorFenceSpan[];
+  readonly hasUnclosed: boolean;
+} {
+  return scanFencesWithState(lines, COLLABORATOR_FENCE_INFO_RE);
 }
 
 function scanCollaboratorFences(lines: readonly string[]): readonly CollaboratorFenceSpan[] {
@@ -888,32 +876,6 @@ function factFromInstance(
   };
 }
 
-/** Concise one-phrase summary of one reconcile action for live diff previews. */
-export function describeCollaboratorAction(action: CollaboratorReconcileAction): string {
-  switch (action.kind) {
-    case "spawn": {
-      const attrs = [
-        action.spec.machine ? `machine:${action.spec.machine}` : "",
-        action.spec.model ? `model:${action.spec.model}` : "",
-      ].filter(Boolean);
-      return `+ @${action.spec.agent}${attrs.length ? ` ${attrs.join(" ")}` : ""}`;
-    }
-    case "stop":
-      return `× @${action.target}`;
-    case "handoff": {
-      const target = action.to.machine ? `machine:${action.to.machine}` : `@${action.to.agent}`;
-      return `⇄ @${action.target} → ${target}`;
-    }
-    case "reconfigure": {
-      const parts: string[] = [];
-      if (action.model !== undefined) parts.push(action.model === null ? "clear model" : `model→${action.model}`);
-      if (action.effort !== undefined) parts.push(action.effort === null ? "clear effort" : `effort→${action.effort}`);
-      if (action.goal !== undefined) parts.push(action.goal === null ? "clear goal" : `goal→"${action.goal}"`);
-      return `↻ @${action.target} ${parts.join(", ")}`;
-    }
-  }
-}
-
 export type BirthplaceRewriteMode =
   | {
       readonly kind: "update";
@@ -1145,64 +1107,14 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
   return nextBody === body ? null : nextBody;
 }
 
-function rewriteParenthesizedBirthplace(
-  body: string,
-  target: ParsedSummonSpan,
-  mode: Extract<BirthplaceRewriteMode, { kind: "update" }>,
-): string | null {
-  const openParen = body.indexOf("(", target.headEnd);
-  if (openParen !== target.headEnd || !target.text.endsWith(")")) return null;
-  const closeParen = target.end - 1;
-  const atChar = target.headText.startsWith("＠") ? "＠" : "@";
-  const nextHead = mode.agent?.trim() && (target.harness || target.isAuto) && !sameCaseInsensitive(target.harness, mode.agent)
-    ? `${atChar}${mode.agent.trim()}`
-    : target.headText;
-
-  const existingEntries: Array<{ field: string; text: string }> = [];
-  for (const cond of target.parsed.conditions) {
-    if (cond.start < openParen) continue;
-    existingEntries.push({ field: cond.field, text: body.slice(cond.start, cond.end) });
-  }
-  const updates = new Map<string, string | null>();
-  if (mode.agent?.trim() && target.isCondition) {
-    updates.set("harness", mode.agent.trim());
-  }
-  for (const field of BIRTHPLACE_CONDITION_FIELDS) {
-    const val = mode[field];
-    if (val === undefined) continue;
-    updates.set(field, val === null ? null : val.trim() || null);
-  }
-  const appliedFields = new Set<string>();
-  const nextEntries: string[] = [];
-  for (const entry of existingEntries) {
-    if (!updates.has(entry.field)) {
-      nextEntries.push(entry.text);
-      continue;
-    }
-    appliedFields.add(entry.field);
-    const nextVal = updates.get(entry.field);
-    if (nextVal !== null && nextVal !== undefined) {
-      nextEntries.push(`${entry.field}:${formatLaunchConditionValue(nextVal)}`);
-    }
-  }
-  for (const [field, nextVal] of updates.entries()) {
-    if (appliedFields.has(field) || nextVal === null) continue;
-    nextEntries.push(`${field}:${formatLaunchConditionValue(nextVal)}`);
-  }
-  const replacement = nextEntries.length > 0 ? `${nextHead}(${nextEntries.join(", ")})` : nextHead;
-  const nextBody = `${body.slice(0, target.start)}${replacement}${body.slice(closeParen + 1)}`;
-  return nextBody === body ? null : nextBody;
-}
-
 /**
  * Rewrites an Agent Instance's summon/declaration expression IN PLACE at its
  * birthplace block (`Runtime -> Doc` birthplace projection).
  *
- * Supports inline fenced ` ```collaborators ` blocks, compact parenthesized
- * expressions `@antigravity(model:opus, effort:high)`, and prose shorthand
- * summons (`@antigravity model:... effort:...`, `@auto ...`, `@machine:...`).
- * Returns `null` when the birthplace expression cannot be safely located or
- * already reflects the requested state.
+ * Supports inline fenced ` ```collaborators ` blocks and canonical
+ * unparenthesized summons (`@antigravity model:... effort:...`, `@auto ...`,
+ * `@machine:...`). Returns `null` when the birthplace expression cannot be
+ * safely located or already reflects the requested state.
  */
 export function rewriteBirthplaceSummonExpression(
   body: string,
@@ -1245,10 +1157,6 @@ export function rewriteBirthplaceSummonExpression(
   }
 
   const mode = input.mode;
-  if (body[target.headEnd] === "(" && target.text.endsWith(")")) {
-    return rewriteParenthesizedBirthplace(body, target, mode);
-  }
-
   const edits: Array<{ start: number; end: number; text: string }> = [];
   const appendParts: string[] = [];
 
@@ -1532,16 +1440,18 @@ function hasUnclosedOrMalformedCollaboratorFence(markdown: string): boolean {
   const lines = markdown.split(/\r?\n/u);
   const { spans, hasUnclosed } = scanCollaboratorFencesWithState(lines);
   if (hasUnclosed) return true;
-  return spans.some(
+  if (spans.some(
     (span) => parseCollaboratorDeclaration(lines.slice(span.startLine + 1, span.endLine).join("\n")).errors.length > 0,
-  );
+  )) return true;
+  return scanFencesWithState(lines, NORN_FENCE_INFO_RE).hasUnclosed;
 }
 
 /**
  * Pure predicate identifying half-typed or malformed agent collaboration
  * declarations (`@antigravity machine:srv model:`, `@antigravity machine:srv m`,
- * `@model:`, `@codex:1:handoff:@`, unclosed/invalid ` ```collaborators ` blocks)
- * that must never be auto-committed on pause or idle timers.
+ * `@model:`, `@codex:1:handoff:@`, unclosed/invalid ` ```collaborators ` or
+ * unclosed ` ```norn ` blocks) that must never be auto-committed on pause or
+ * idle timers.
  */
 export function hasIncompleteAgentDeclaration(markdown: string): boolean {
   if (!markdown || !markdown.trim()) return false;
@@ -1578,10 +1488,18 @@ function collaborationDeclarationSignature(markdown: string): {
     markdown.slice(item.start, item.end).trim().toLowerCase(),
   );
   const fenceBlocks = extractCollaboratorDeclarationBlocks(markdown).map((block) => block.trim());
-  const hasAny = autoTexts.length > 0 || handoffTexts.length > 0 || fenceBlocks.length > 0;
+  const nornBlocks = markdown.includes("```") || markdown.includes("~~~")
+    ? (() => {
+        const lines = markdown.split(/\r?\n/u);
+        return scanFencesWithState(lines, NORN_FENCE_INFO_RE).spans.map((span) =>
+          lines.slice(span.startLine, span.endLine + 1).join("\n").trim(),
+        );
+      })()
+    : [];
+  const hasAny = autoTexts.length > 0 || handoffTexts.length > 0 || fenceBlocks.length > 0 || nornBlocks.length > 0;
   return {
     hasAny,
-    key: JSON.stringify([autoTexts, handoffTexts, fenceBlocks]),
+    key: JSON.stringify([autoTexts, handoffTexts, fenceBlocks, nornBlocks]),
   };
 }
 

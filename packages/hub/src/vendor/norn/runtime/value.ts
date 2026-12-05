@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@8d817a3509d674c14a4ba11843ea898a40030aa7; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /** All language values have a lossless JSON representation. */
 export type Value =
   | { type: "unit" }

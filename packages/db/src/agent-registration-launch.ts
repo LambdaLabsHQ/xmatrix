@@ -1120,22 +1120,33 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           ...(Object.keys(options.tags).length ? { launchConditions: options.tags } : {}),
           ...(candidate.machineName ? { machineName: candidate.machineName } : {}),
           ...selectedParameters(selected, candidate.key.harness) });
-        if (options.conditions.length === 0) {
-          const catalog = candidate.modelCatalog ?? [];
-          const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
-          const observedModel = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
-          const writtenModel = rawModel
-            ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
-            : undefined;
-          const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
-            ? catalog.find(item => item.isDefault || (candidate.parameterModel && item.model === candidate.parameterModel))
-            : undefined;
-          const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : candidate.parameterModel;
-          const resolvedModel = writtenModel || (candidate.supportsNativeModel ? defaultModel : undefined);
-          const resolvedWorkspace = selected.workspaceReference
-            ? candidate.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
-            : undefined;
-          const resolvedMachine = candidate.machineName || candidate.key.machineId;
+        const catalog = candidate.modelCatalog ?? [];
+        const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
+        const observedModel = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
+        const writtenModel = rawModel
+          ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
+          : undefined;
+        const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
+          ? catalog.find(item => item.isDefault || (candidate.parameterModel && item.model === candidate.parameterModel))
+          : undefined;
+        const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : candidate.parameterModel;
+        const resolvedModel = !options.tags.model
+          ? (writtenModel || (candidate.supportsNativeModel ? defaultModel : undefined))
+          : undefined;
+        const resolvedWorkspace = selected.workspaceReference
+          ? candidate.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
+          : undefined;
+        const resolvedMachine = !options.tags.machine ? (candidate.machineName || candidate.key.machineId) : undefined;
+        const resolvedEffort = !options.tags.effort ? (selected.effort || undefined) : undefined;
+        const resolvedRepo = !options.tags.repo && !options.tags.pwd ? (resolvedWorkspace?.repo || undefined) : undefined;
+        const resolvedPwd = !options.tags.repo && !options.tags.pwd && !resolvedRepo
+          ? (resolvedWorkspace?.canonicalCwd || undefined)
+          : undefined;
+        const inferredHarness = !options.tags.harness && Boolean(candidate.key.harness);
+        const hasInferred = Boolean(
+          inferredHarness || resolvedMachine || resolvedModel || resolvedEffort || resolvedRepo || resolvedPwd,
+        );
+        if (hasInferred) {
           prepared.push({
             ...preparedLaunch,
             resolvedConditions: {
@@ -1143,11 +1154,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
               agent: candidate.key.harness,
               ...(resolvedMachine ? { machine: resolvedMachine } : {}),
               ...(resolvedModel ? { model: resolvedModel } : {}),
-              ...(selected.effort ? { effort: selected.effort } : {}),
-              ...(resolvedWorkspace?.repo ? { repo: resolvedWorkspace.repo } : {}),
-              ...(!resolvedWorkspace?.repo && resolvedWorkspace?.canonicalCwd
-                ? { pwd: resolvedWorkspace.canonicalCwd }
-                : {}),
+              ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+              ...(resolvedRepo ? { repo: resolvedRepo } : {}),
+              ...(resolvedPwd ? { pwd: resolvedPwd } : {}),
             },
           });
         } else {
