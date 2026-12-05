@@ -190,7 +190,6 @@ export function NewConversation({
         attachments,
         selections: meta.selections,
         launch: meta.launch,
-        pendingLaunch: meta.pendingLaunch,
       });
       const committedId = await onSend(
         ch,

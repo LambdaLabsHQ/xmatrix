@@ -2,7 +2,7 @@ import { connectorEditShouldReplay } from "@xmatrix/core-mbt";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
-import { isXDurableAction, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
+import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
   isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, preparationRejectionMessage,
   AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
@@ -35,13 +35,12 @@ import {
 import type { Env } from "./types";
 import { relayCrossChannelReply, type CrossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { recordAgentLaunchStage } from "./postgres-observability";
-import { declineFirstMessageLaunch, dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances, type MessageLaunchRejection } from "./registration-launch-dispatch";
-import { getChannel } from "./spaces";
+import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances, type MessageLaunchRejection } from "./registration-launch-dispatch";
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable, wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { extractCollaboratorDeclarationBlocks, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
-import { firstMessageSummonId, PostgresPageRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
+import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
 import { attachConversationToPage } from "./product-page-attachment";
@@ -192,40 +191,41 @@ export function unconfirmedLaunchNoticeBody(error: unknown, diagnosticId: string
 export async function startNewConversation(input: Pick<ProductMessagePostCommitInput,
   "env" | "channelId" | "messageId" | "body" | "actorUserId" | "senderKind">,
   guide: typeof guideAgentlessMessage = guideAgentlessMessage): Promise<void> {
-  const { harness, refused } = await dispatchProductNewConversationStart({ env: input.env, channelId: input.channelId,
+  const { harness, declaration, refused } = await dispatchProductNewConversationStart({ env: input.env, channelId: input.channelId,
     messageId: input.messageId, body: input.body, actorUserId: input.actorUserId,
     authorKind: input.senderKind === "agent" ? "agent" : "user" });
   if (harness) await summonFirstMessageHarness({ env: input.env, channelId: input.channelId,
-    messageId: input.messageId, actorUserId: input.actorUserId, harness });
+    messageId: input.messageId, actorUserId: input.actorUserId, harness, ...(declaration ? { declaration } : {}) });
   else if (refused === "registration_not_found" && input.senderKind === "user") await guide(input.env, input);
 }
 
 /**
- * The harness decided for a new conversation's first message, by its author
- * or by Jev, is summoned like any other: xMatrix replies `@<harness>` in the
- * Channel, and that message goes through this same post-commit pipeline. It
- * launches as the first message's author, whose decision the launch
- * authority checks. Its id derives from the first message, so a retry
- * appends and launches nothing new. Once dispatched it is marked summoned;
- * until then the Channel's coordinator retries it.
+ * Unified declarative auto-summon: inserts a normal collaborative summon block
+ * directly below the user's input (`afterMessageId: input.messageId`) using the
+ * canonical declaration syntax (`@<harness> machine:… model:… effort:… repo:…`),
+ * authored as the user so any collaborator can edit parameters or remove the
+ * line in place via `Runtime = f(Doc)`.
  */
 export async function summonFirstMessageHarness(input: { env: ProductMessagePostCommitEnv; channelId: string;
-  messageId: string; actorUserId: string; harness: string },
+  messageId: string; actorUserId: string; harness: string; declaration?: string },
   dependencies: { append: typeof dispatchProductMessageAppend; postCommit: typeof dispatchProductMessagePostCommit;
     summoned: typeof markFirstMessageSummoned } =
     { append: dispatchProductMessageAppend, postCommit: dispatchProductMessagePostCommit, summoned: markFirstMessageSummoned },
 ): Promise<void> {
-  // The decision already answered whether to start: the append asks to launch, as a person's send does.
-  const body = `@${input.harness}`;
+  const body = input.declaration?.trim() || `@${input.harness}`;
   const messageId = firstMessageSummonId(input.messageId);
   const response = await dependencies.append(input.env, input.channelId, {
-    commandId: `first-message-summon:${input.messageId}`.slice(0, 200), messageId, channelId: input.channelId, body,
-    principal: { kind: "user", id: input.actorUserId }, xmatrixAuthor: true, launch: true,
-    residual: { replyToMessageId: input.messageId },
+    commandId: `first-message-summon:${input.messageId}`.slice(0, 200),
+    messageId,
+    channelId: input.channelId,
+    body,
+    principal: { kind: "user", id: input.actorUserId },
+    launch: true,
+    afterMessageId: input.messageId,
   });
   if (!response.ok) throw new Error(`First message summon append failed (${response.status})`);
   await dependencies.postCommit({ env: input.env, channelId: input.channelId, messageId, body,
-    actorUserId: input.actorUserId, senderKind: "system", senderId: XMATRIX_SYSTEM_AUTHOR_ID,
+    actorUserId: input.actorUserId, senderKind: "user", senderId: input.actorUserId,
     committedAt: new Date().toISOString() });
   await dependencies.summoned(input.env, { channelId: input.channelId, messageId: input.messageId });
 }
@@ -365,36 +365,24 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     // xMatrix answers their summon with the step that brings one in instead.
     await publishLaunchRejectionNotices(input, rejected, dispatch.agentless ?? guideAgentlessMessage, notice);
     if (selectionCount > 0 || directMention) return selectionCount > 0;
-    // Nobody was summoned by the first message of a conversation: Jev reads
-    // whether its author wants an Agent to start (an unnamed one or a discussion),
-    // unless the author already declined auto-start in the composer (`launch: false`).
-    if (input.sequence === 1) {
-      if (input.skipFirstMessageAutoStart && input.senderKind === "user") {
-        const channel = await getChannel(input.env, {
-          channelId: input.channelId, principal: { kind: "user", id: input.actorUserId }, purpose: "first-message-decline",
-        }).then(result => result.channel as { archivedAt?: unknown; metadata?: Record<string, unknown> } | undefined).catch(() => undefined);
-        const metadata = channel?.metadata;
-        const discussion = Boolean(
-          (typeof metadata?.fromPageId === "string" && metadata.fromPageId.trim()) ||
-          (typeof metadata?.fromChannelId === "string" && metadata.fromChannelId.trim() &&
-            typeof metadata?.fromMessageId === "string" && metadata.fromMessageId.trim()),
-        );
-        if (channel && !channel.archivedAt && input.body.trim() && (metadata?.autoName === true || discussion)) {
-          await declineFirstMessageLaunch(input.env, {
-            actorUserId: input.actorUserId, channelId: input.channelId, messageId: input.messageId, body: input.body,
-          });
-        }
-      } else {
-        await (dispatch.newConversation ?? startNewConversation)(input);
-      }
-    }
     // The welcome conversation opens with xMatrix's own step, so a person's
     // first words there are never its first message. Nobody else reads it:
     // with no agent of theirs, they are answered with how to bring one in.
-    else if (input.senderKind === "user" && !connectorForCommand(input.body) &&
-        await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId)) {
+    const isWelcome = input.sequence !== 1 && input.senderKind === "user" && !connectorForCommand(input.body) &&
+      await (dispatch.welcome ?? isOwnWelcomeConversation)(input.channelId, input.actorUserId);
+    if (isWelcome) {
       await (dispatch.agentless ?? guideAgentlessMessage)(input.env, { channelId: input.channelId,
         messageId: input.messageId, body: input.body, actorUserId: input.actorUserId });
+    } else if (
+      !input.skipFirstMessageAutoStart &&
+      (!input.workTarget || input.workTarget.mode === "none") &&
+      isAutoSummonCandidateBody(input.body)
+    ) {
+      // Nobody was summoned yet in this Channel: if this block carries settled prose
+      // (not a half-finished draft or explicit `launch: false` mid-typing save) and
+      // no Agent is present (`workTarget.mode === "none"`), evaluate automatic
+      // declarative summon and insert the summon block directly below this block.
+      await (dispatch.newConversation ?? startNewConversation)(input);
     }
     // The append already certified recipient absence, in its commit transaction.
     // Successful interpretation only pushes its current projection; it never
@@ -657,6 +645,7 @@ export interface ProductMessageEditPostCommitInput {
   actorUserId: string;
   editedAt?: string;
   launchRejections?: readonly MessageLaunchRejection[];
+  wokenInstanceCount?: number;
 }
 
 /**
@@ -758,6 +747,25 @@ export async function dispatchProductMessageEditPostCommit(
         replyToMessageId: input.messageId,
       }).catch((error) => {
         logPostCommitFailure("edit_post_commit.retired_control_notice", baseInput, error);
+      }),
+    );
+  }
+  if (
+    !input.launchRejections?.length &&
+    (input.wokenInstanceCount ?? 0) === 0 &&
+    summonMentions(input.body).length === 0 &&
+    isAutoSummonCandidateBody(input.body)
+  ) {
+    tasks.push(
+      startNewConversation({
+        env: input.env,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        body: input.body,
+        actorUserId: input.actorUserId,
+        senderKind: "user",
+      }).catch((error) => {
+        logPostCommitFailure("edit_post_commit.auto_summon", baseInput, error);
       }),
     );
   }

@@ -13,7 +13,7 @@ export type { ProductRebornInstanceMention, ProductHandoffInstanceMention };
  */
 
 import type { HandoffSuccessor } from "./handoff-successor";
-import { agentPresetForLauncher, isAutoHandoffSuccessor, lifecycleRefusalText, sha256Hex,
+import { agentPresetForLauncher, isAutoHandoffSuccessor, isAutoSummonCandidateBody, lifecycleRefusalText, sha256Hex,
   type ChannelAttachment } from "@xmatrix/protocol";
 
 export interface ProductRebornTarget {
@@ -80,10 +80,10 @@ export interface ProductAgentMentionPort {
     agentName: string;
     channelInstanceId: number;
   }): Promise<ProductRebornTarget | null>;
-  /** Jev's decision on a new conversation's first message that summons
-   * nobody: the harness to summon, or none. `window`: its Human author may choose first. */
+  /** Jev's decision on a zero-Agent live document block that summons nobody:
+   * the harness and optional canonical declarative summon text, or none. */
   decideFirstMessageLaunch(input: { channelId: string; messageId: string; body: string; window: boolean }):
-    Promise<{ claimed: boolean; harness?: string }>;
+    Promise<{ claimed: boolean; harness?: string; declaration?: string }>;
   /** Why a reborn or handoff was refused, recorded on the address that asked
    * (`key` names it) rather than posted as a message. */
   recordResult?(channelId: string, text: string, key: string, code?: string): Promise<void>;
@@ -204,16 +204,16 @@ export async function orchestrateProductNewConversationStart(input: {
   port: ProductAgentMentionPort; channelId: string; messageId: string; body: string;
   /** A Human's message offers its author a short window to choose first. */
   authorKind?: "user" | "agent";
-}): Promise<{ harness?: string; refused?: string }> {
+}): Promise<{ harness?: string; declaration?: string; refused?: string }> {
   const channel = await input.port.getChannel(input.channelId);
-  if (!channel || channel.archivedAt || !input.body.trim()) return {};
+  if (!channel || channel.archivedAt || !isAutoSummonCandidateBody(input.body)) return {};
   const discussion = metadataString(channel.metadata, "fromPageId") ||
     (metadataString(channel.metadata, "fromChannelId") && metadataString(channel.metadata, "fromMessageId"));
   if (channel.metadata?.autoName !== true && !discussion) return {};
   try {
-    const { harness } = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
+    const { harness, declaration } = await input.port.decideFirstMessageLaunch({ channelId: channel.id, messageId: input.messageId,
       body: input.body, window: input.authorKind === "user" });
-    return harness ? { harness } : {};
+    return harness ? { harness, ...(declaration ? { declaration } : {}) } : {};
   } catch (error) {
     const refused = registrationRefusalCode(error);
     input.port.reportDiagnostic?.({ stage: "summon", channelId: channel.id, messageId: input.messageId, error: refused });

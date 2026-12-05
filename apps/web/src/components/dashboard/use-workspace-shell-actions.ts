@@ -7,7 +7,6 @@ import { commitMessageAttachmentRefs } from "@/lib/relay-v2/message-attachment-u
 import { messageAttachmentBindings } from "./workspace-shell-message-model";
 
 import { pageShellActions } from "./page-shell-actions";
-import { applyComposerLaunchToSend } from "./composer-launch-preview";
 import { invocationSelectionsEnvelope } from "./composer-invocation-bindings";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
@@ -1982,7 +1981,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       uploads: snapshot.uploads,
       invocationSelections: snapshot.invocationSelections,
       ...(snapshot.launch === false ? { launch: false } : {}),
-      ...(snapshot.pendingLaunch ? { pendingLaunch: snapshot.pendingLaunch } : {}),
       appMentions: parseAppMentions(snapshot.body, APP_CONNECTORS),
     }, undefined, {
       ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
@@ -2703,7 +2701,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ? (composerSnapshot?.attachments ?? [...currentDraft.attachments])
       : [];
     const uploads = fromComposer ? composerSnapshot?.uploads : undefined;
-    const pendingLaunch = fromComposer ? composerSnapshot?.pendingLaunch : undefined;
     const afterMessageId = fromComposer ? composerSnapshot?.afterMessageId : undefined;
     const replySnapshot = fromComposer && s.historyRenderAuthorized
       ? (composerSnapshot?.replyTarget !== undefined ? composerSnapshot.replyTarget : currentDraft.replyTarget)
@@ -2748,7 +2745,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     return await deliverOutgoingMessage(channel, {
       body, invocationSelections,
       ...(fromComposer && composerSnapshot?.launch === false ? { launch: false } : {}),
-      ...(pendingLaunch ? { pendingLaunch } : {}),
       ...(afterMessageId ? { afterMessageId } : {}),
       ...(underMessageId ? { underMessageId } : {}),
       attachments, uploads, replyToMessageId, replyTo, appMentions,
@@ -2758,8 +2754,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   /** Shows the message as pending in its channel at once, then appends it. */
   async function deliverOutgoingMessage(
     channel: ChannelSnapshot,
-    { body, invocationSelections, launch, pendingLaunch, attachments, uploads, replyToMessageId, replyTo, afterMessageId, underMessageId, appMentions }:
-      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "pendingLaunch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "afterMessageId" | "underMessageId" | "appMentions">,
+    { body, invocationSelections, launch, attachments, uploads, replyToMessageId, replyTo, afterMessageId, underMessageId, appMentions }:
+      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "afterMessageId" | "underMessageId" | "appMentions">,
     rawComposerBody?: string,
     options?: { clientMessageId?: string; silentPending?: boolean },
   ): Promise<string | null> {
@@ -2791,7 +2787,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       body,
       invocationSelections,
       ...(launch === false ? { launch: false } : {}),
-      ...(pendingLaunch ? { pendingLaunch } : {}),
       attachments,
       ...(uploads?.length ? { uploads } : {}),
       replyToMessageId,
@@ -2815,7 +2810,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         attachments,
       );
     }
-    if (isExtensionCompanion() && attachments.length === 0 && !uploads?.length && !pendingLaunch) {
+    if (isExtensionCompanion() && attachments.length === 0 && !uploads?.length) {
       const pendingCreate = pendingEmbedChannelCreateRef.current.get(channelId);
       announceEmbedOutboxRegister({
         clientMessageId,
@@ -2849,60 +2844,32 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     outgoing: OutgoingMessage,
     options?: { silentPending?: boolean },
   ): Promise<string | null> {
-    const { clientMessageId, replyToMessageId, afterMessageId, underMessageId, sentAt, uploads, pendingLaunch, metadata } = outgoing;
-    let { body, invocationSelections, launch, attachments, appMentions } = outgoing;
+    const { clientMessageId, replyToMessageId, afterMessageId, underMessageId, sentAt, uploads, metadata } = outgoing;
+    const { body, invocationSelections, launch, appMentions } = outgoing;
+    let { attachments } = outgoing;
     const channelId = channel.id;
     try {
-      // Channel creation, in-flight uploads, and a handed-over composer Jev
-      // decision all finish in parallel so Send never waits sequentially.
-      const [, settledAttachments, settledLaunch] = await Promise.all([
+      // Channel creation and in-flight uploads finish in parallel so Send never waits sequentially.
+      const [, settledAttachments] = await Promise.all([
         s.channelCreationsRef.current.get(channelId),
         uploads?.length ? settleSentUploads(attachments, uploads) : Promise.resolve(attachments),
-        pendingLaunch ? pendingLaunch.result() : Promise.resolve(null),
       ]);
-      // Gone while its files uploaded or its launch was decided: nothing is left to send. A message
-      // that waited on neither was added this turn, before the list the ref mirrors has rendered it.
-      if ((uploads?.length || pendingLaunch) &&
+      // Gone while its files uploaded: nothing is left to send. A message
+      // that waited on no uploads was added this turn, before the list the ref mirrors has rendered it.
+      if (uploads?.length &&
           !s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
-      let changedOutgoing = false;
       if (uploads?.length) {
         attachments = settledAttachments;
         // The row now holds the files as the message will, and a resend reuses them.
         for (const upload of uploads) upload.release();
         s.outboundPreviewByClientIdRef.current.set(clientMessageId, { sentAt, attachments });
-        changedOutgoing = true;
-      }
-      if (pendingLaunch && settledLaunch) {
-        const applied = applyComposerLaunchToSend({
-          body,
-          intent: pendingLaunch.intent,
-          preview: settledLaunch.preview,
-          overrides: settledLaunch.overrides,
-          registrations: pendingLaunch.registrations,
-        });
-        body = applied.body;
-        if (applied.launch === false) launch = false;
-        if (applied.rewritten) invocationSelections = undefined;
-        appMentions = parseAppMentions(body, APP_CONNECTORS);
-        changedOutgoing = true;
-      }
-      if (changedOutgoing) {
         const nextAttachments = attachments;
-        const nextBody = body;
-        const nextLaunch = launch;
-        const nextSelections = invocationSelections;
-        const nextAppMentions = appMentions;
         setOutgoingMessages((current) => current.map((item) =>
           item.clientMessageId === clientMessageId
             ? {
               ...item,
-              body: nextBody,
-              invocationSelections: nextSelections,
-              ...(nextLaunch === false ? { launch: false } : {}),
               attachments: nextAttachments,
-              appMentions: nextAppMentions,
               uploads: undefined,
-              pendingLaunch: undefined,
             }
             : item));
       }
@@ -3035,7 +3002,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const outgoing = s.outgoingMessagesRef.current.find((item) => item.clientMessageId === message.clientMessageId);
     if (!outgoing || outgoing.status === "pending") return;
     if (action === "discard") {
-      outgoing.pendingLaunch?.cancel();
       for (const upload of outgoing.uploads ?? []) {
         upload.cancel();
         upload.release();
