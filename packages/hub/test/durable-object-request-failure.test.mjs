@@ -9,6 +9,35 @@ import { captureErrorReports, exceptionEvents } from "./support/error-reports.mj
 import { routeDomainSocket } from "../src/runtime-transport/domain-socket-route.ts";
 import { RELAY_RUNTIME_CELL_HEADER } from "../src/runtime-transport/runtime-cell-locator.ts";
 
+// HUB-BT: a Hub deploy that resets a Durable Object mid-call is expected
+// (same fence as HUB-A0 for the minute cron). Clients still get retryable 503
+// service_restarting; Sentry must not open an issue for the deploy text alone.
+test("a Durable Object reset because its code was updated warns without opening Sentry (HUB-BT)", async t => {
+  const envelopes = captureErrorReports(t);
+  const warned = t.mock.method(console, "warn", () => {});
+  const app = new Hono();
+  app.onError((error, c) => requestErrorResponse(c, error));
+  app.get("/ws/machine-daemons", () => {
+    throw new Error("Durable Object reset because its code was updated.");
+  });
+  const response = await app.request("/ws/machine-daemons");
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "1");
+  assert.deepEqual(await response.json(), {
+    error: "xMatrix is restarting; try again",
+    code: "service_restarting",
+    retryable: true,
+  });
+  await sendErrorReports();
+  assert.equal(exceptionEvents(envelopes).length, 0);
+  assert.equal(warned.mock.calls[0]?.arguments[0], "Durable Object reset because its code was updated");
+  assert.deepEqual(warned.mock.calls[0]?.arguments[1], {
+    operation: "GET /ws/machine-daemons",
+    retryable: false,
+    overloaded: false,
+  });
+});
+
 // HUB-B5: a stackless platform exception reached the shared HTTP boundary,
 // whose console report discarded the route. Existing status-only coverage
 // cannot protect the evidence needed to locate the failed operation.
