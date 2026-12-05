@@ -179,31 +179,40 @@ try {
       // lanes with zero global advisory-lock serialization.
       const dbConcurrency = Math.min(
         dbSuite.parallel.length,
-        Math.min(8, Math.max(6, os.availableParallelism?.() || 4)),
+        Math.min(10, Math.max(8, os.availableParallelism?.() || 4)),
       );
-      // Place multi-DB and migration-heavy files across distinct lanes first so
-      // no single lane accumulates the heaviest files by alphabetical order.
-      const heavyDbFiles = new Set([
-        "client-postgres.test.mjs",
-        "postgres-fixture-lifecycle.test.mjs",
-        "release-migrations-postgres.test.mjs",
-        "drop-automations-migration-postgres.test.mjs",
-        "migration-index-drift-postgres.test.mjs",
-        "machine-harness-action-postgres.test.mjs",
-        "machine-rehost-postgres.test.mjs",
-        "machine-resource-history-postgres.test.mjs",
-        "machine-harness-inventory-postgres.test.mjs",
-        "account-deletion-postgres.test.mjs",
+      // LPT bin-pack the 119 PostgreSQL files across lanes using measured CI
+      // weights so multi-migration and lock-contention suites balance evenly
+      // instead of clumping on one slow lane.
+      const dbFileWeights = new Map([
+        ["machine-rehost-postgres.test.mjs", 21],
+        ["release-migrations-postgres.test.mjs", 20],
+        ["drop-automations-migration-postgres.test.mjs", 16],
+        ["migration-index-drift-postgres.test.mjs", 12],
+        ["machine-harness-inventory-postgres.test.mjs", 9],
+        ["machine-control-lock-postgres.test.mjs", 7],
+        ["postgres-fixture-lifecycle.test.mjs", 6],
+        ["legacy-hostname-retirement-postgres.test.mjs", 6],
+        ["content-lock-evidence-postgres.test.mjs", 6],
+        ["machine-harness-action-postgres.test.mjs", 5],
+        ["client-postgres.test.mjs", 5],
+        ["account-deletion-postgres.test.mjs", 5],
+        ["machine-resource-history-postgres.test.mjs", 4],
       ]);
-      const orderedParallel = [...dbSuite.parallel].sort((left, right) => {
-        const leftHeavy = heavyDbFiles.has(path.basename(left)) ? 0 : 1;
-        const rightHeavy = heavyDbFiles.has(path.basename(right)) ? 0 : 1;
-        return leftHeavy - rightHeavy || left.localeCompare(right);
-      });
-      const parallelBuckets = Array.from({ length: dbConcurrency }, () => []);
-      orderedParallel.forEach((file, index) => {
-        parallelBuckets[index % parallelBuckets.length].push(file);
-      });
+      const dbWeight = (file) => dbFileWeights.get(path.basename(file)) ?? 1;
+      const orderedParallel = [...dbSuite.parallel].sort(
+        (left, right) => dbWeight(right) - dbWeight(left) || left.localeCompare(right),
+      );
+      const parallelBins = Array.from({ length: dbConcurrency }, () => ({ files: [], weight: 0 }));
+      for (const file of orderedParallel) {
+        let lightest = parallelBins[0];
+        for (let index = 1; index < parallelBins.length; index += 1) {
+          if (parallelBins[index].weight < lightest.weight) lightest = parallelBins[index];
+        }
+        lightest.files.push(file);
+        lightest.weight += dbWeight(file);
+      }
+      const parallelBuckets = parallelBins.map((bin) => bin.files);
       const laneTemplates = parallelBuckets.map((_, index) => {
         const name = `${cleanTemplate}_${index}`;
         run("createdb", ["-h", directory, "-p", port, "-U", role, "-T", cleanTemplate, name]);

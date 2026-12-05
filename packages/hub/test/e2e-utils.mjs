@@ -854,6 +854,17 @@ export function waitForOpen(ws, timeoutMs = 15_000) {
  * @param {{ attempts?: number, timeoutMs?: number, WebSocketImpl?: typeof WebSocket, protocols?: string | string[] }} [options]
  */
 export async function openWebSocket(url, options = {}) {
+  if (!options.WebSocketImpl) {
+    const hosts = globalThis[Symbol.for("xmatrix.inProcessWsHosts")];
+    if (hosts instanceof Map) {
+      try {
+        const host = hosts.get(new URL(String(url)).host);
+        if (host) return await host.connectWebSocket(url, options);
+      } catch {
+        // Fall through to standard WebSocket open path on URL parse error.
+      }
+    }
+  }
   const attempts = options.attempts ?? 4;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const WebSocketImpl = options.WebSocketImpl ?? WebSocket;

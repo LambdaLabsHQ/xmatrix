@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { describe } from "node:test";
 import { applyMigration, loadMigrationManifest } from "../scripts/migrate.mjs";
 import { integration, isolatedPostgres } from "./postgres-database.fixture.mjs";
 
@@ -34,6 +35,7 @@ const relations = async (client) => (await client.query(`SELECT to_regclass('dat
   to_regclass('data.automation_occurrences') AS occurrences, to_regclass('data.automation_occurrence_runs') AS runs,
   to_regprocedure('data.automation_occurrence_conversation_id(text)') AS conversation`)).rows[0];
 
+describe("0253 drop automations migration", { concurrency: 2 }, () => {
 integration("0253 refuses while an Automation would still run, and changes nothing", async () => {
   await beforeDrop([["paused", false, false], ["running", true, false]], async ({ client, apply }) => {
     await assert.rejects(apply(), (error) => error.code === "55006" && /1 Automation\(s\) are still enabled/u.test(error.message));
@@ -52,4 +54,5 @@ integration("0253 drops the Automation storage when no Automation would run", as
     assert.equal((await client.query("SELECT count(*)::int AS n FROM control.schema_migrations WHERE migration_id=$1",
       [MIGRATION])).rows[0].n, 1);
   });
+});
 });

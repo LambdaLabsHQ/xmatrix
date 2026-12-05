@@ -154,8 +154,8 @@ function sharedWorkerPayloadFromVars(vars) {
  * Start the scoped test worker with PostgreSQL launch authorities and the
  * controlled local Jev decision model (candidate_0).
  */
-export async function startPgHubWorker({ vars = {}, _bypassShared = false } = {}) {
-  if (!_bypassShared && process.env.XMATRIX_HUB_IN_PROCESS_HTTP_E2E === "1") {
+export async function startPgHubWorker({ vars = {}, _bypassShared = false, _forceInProcess = false } = {}) {
+  if (_forceInProcess || (!_bypassShared && process.env.XMATRIX_HUB_IN_PROCESS_HTTP_E2E === "1")) {
     const database = await createTestWorkerDatabase();
     const worker = await startInProcessPgHubWorker({ vars, database });
     const url = database.url;
@@ -329,6 +329,7 @@ async function borrowSharedMockUserWorker({ body, userMap }) {
   if (!sharedMockUserWorkerPromise) {
     sharedMockUserWorkerPromise = startPgHubWorker({
       _bypassShared: true,
+      _forceInProcess: process.env.XMATRIX_HUB_IN_PROCESS_SHARED_E2E === "1",
       vars: {
         XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
         XMATRIX_MOCK_AUTH_USER_ID: "shared-e2e-bootstrap-user",
