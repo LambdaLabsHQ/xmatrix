@@ -1,8 +1,4 @@
 {
-  "schemaVersion": 1,
-  "suite": "hub",
-  "generatedAt": "2026-12-04T21:04:30.324Z",
-  "sourceRevision": "156f3b059e29a389b8a8a849efec678122321d83",
   "files": {
     "test/account-deletion-auth.test.mjs": {
       "durationMs": 3500,
@@ -4036,5 +4032,10 @@
       "failures": 0,
       "timeouts": 0
     }
-  }
+  },
+  "generatedAt": "2026-12-04T21:04:30.324Z",
+  "schemaVersion": 1,
+  "sourceRevision": "156f3b059e29a389b8a8a849efec678122321d83",
+  "suite": "hub",
+  "test/daemon-lifecycle-formal-contract.test.mjs": 200
 }
