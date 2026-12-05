@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
-const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, handoffSuccessorConditionCandidates, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
+const { SINGLE_HORIZONTAL_SPACE_END_RE, summonAtCompletion, findLaunchFieldCompletion, filterLaunchCandidates, autoLaunchCandidates, completeLaunchFragment, launchFieldCandidates, summonConditionCandidates, summonStartCandidates, trailingSummonFields } = require("./auto-launch-completion.ts");
 
 test("runtime picks are top-level addresses and their conditions continue at the caret", () => {
   assert.equal(completeLaunchFragment("@cod", { start: 0, tokenEnd: 4 }, { harness: "codex" }).value, "@codex ");
@@ -363,43 +363,11 @@ test("a native model whose id is an opaque selector is written by its catalog na
     "the written name still selects its own entry's efforts");
 });
 
-test("handoff completion continues launch conditions and preserves the handoff prefix", () => {
+test("retired imperative :handoff: mentions do not trigger launch-condition completion", () => {
   const afterNamed = "@claude:1:handoff:@codex ";
-  const summon = summonAtCompletion(afterNamed, afterNamed.length);
-  assert.equal(summon.handoffPrefix, "@claude:1:handoff:");
-  assert.deepEqual(summon.tags, { harness: "codex" });
-
-  const modelDraft = "@claude:1:handoff:@codex model:tes";
-  const field = findLaunchFieldCompletion(modelDraft, modelDraft.length);
-  assert.equal(field.query, "model:tes");
-  assert.equal(completeLaunchFragment(modelDraft, field, { model: "test-model" }).value,
-    "@claude:1:handoff:@codex model:test-model ");
-
-  // Condition-first handoff completion and harness refinement keep `:handoff:` intact.
-  const condCandidates = handoffSuccessorConditionCandidates("claude:1", registrations, "Mac");
-  assert.deepEqual(condCandidates.map(c => c.mention), ["claude:1:handoff:@machine:Mac"]);
+  assert.equal(summonAtCompletion(afterNamed, afterNamed.length), undefined);
   const afterCond = "@claude:1:handoff:@machine:Mac ";
-  assert.deepEqual(summonAtCompletion(afterCond, afterCond.length).tags, { machine: "Mac" });
-  assert.equal(completeLaunchFragment(afterCond, { start: afterCond.length, tokenEnd: afterCond.length }, { harness: "codex" }).value,
-    "@claude:1:handoff:@codex machine:Mac ");
-});
-
-test("handoff completion lists parameters on empty query", () => {
-  const catalog = [
-    { key: { ownerUserId: "o", machineId: "mac", harness: "claude" }, machineName: "Laptop",
-      models: ["claude-opus-4-6"], state: "enabled", routingReady: true,
-      modelCatalog: [{ model: "claude-opus-4-6", efforts: [{ value: "high" }] }],
-      parameters: [{ id: "fast", label: "Fast mode", options: ["on", "off"] }], parameterModel: "claude-opus-4-6" },
-  ];
-  const emptyQuery = handoffSuccessorConditionCandidates("codex:1", catalog, "");
-  assert.deepEqual(emptyQuery.map(c => c.name), ["@machine:Laptop", "@param.fast:on", "@model:claude-opus-4-6", "@effort:high", "@param.fast:off"]);
-  assert.deepEqual(emptyQuery.map(c => c.mention), [
-    "codex:1:handoff:@machine:Laptop",
-    "codex:1:handoff:@param.fast:on",
-    "codex:1:handoff:@model:claude-opus-4-6",
-    "codex:1:handoff:@effort:high",
-    "codex:1:handoff:@param.fast:off",
-  ]);
+  assert.equal(summonAtCompletion(afterCond, afterCond.length), undefined);
 });
 
 test("a later condition completes from its value alone, like the first", () => {

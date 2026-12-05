@@ -1,4 +1,5 @@
 import {
+  collaboratorAgentControlChannel,
   spaceAgentRunChannelCreateAllowed,
   spaceAgentRunChannelMoveAllowed,
 } from "@xmatrix/core-mbt";
@@ -127,15 +128,31 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       requestId,
     });
     if (body && typeof body.declaration === "string") {
+      if (authUser.agentRun && collaboratorAgentControlChannel({ surface: "marked_collaborators_declaration", canWrite: true }) !== "declarative_reconcile") {
+        return c.json({ ok: false, applied: [], error: "Agent collaborator reconciliation is forbidden" }, 403, NO_STORE);
+      }
       const result = await reconcileChannelCollaborators({ declaration: body.declaration, port });
       return c.json(result.body, result.status, NO_STORE);
     }
     if (body && body.action && typeof body.action === "object" && !Array.isArray(body.action)) {
+      if (authUser.agentRun && collaboratorAgentControlChannel({ surface: "marked_imperative_verb", canWrite: true }) !== "declarative_reconcile") {
+        return c.json(
+          {
+            ok: false,
+            applied: [],
+            error: "Agent runs must reconcile collaborators declaratively via `declaration`, never imperative action verbs.",
+            code: "retired_control_syntax",
+          },
+          403,
+          NO_STORE,
+        );
+      }
       const raw = body.action as Record<string, unknown>;
       const kind = raw.kind;
       if (
-        (kind === "stop" || kind === "interrupt" || kind === "reborn" || kind === "handoff" || kind === "reconfigure") &&
-        typeof raw.target === "string"
+        kind === "stop_all" ||
+        ((kind === "stop" || kind === "interrupt" || kind === "reborn" || kind === "handoff" || kind === "reconfigure") &&
+          typeof raw.target === "string")
       ) {
         const result = await reconcileChannelCollaboratorAction({
           action: raw as unknown as CollaboratorDirectAction,

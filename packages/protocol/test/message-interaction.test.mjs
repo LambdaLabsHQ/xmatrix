@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { isAutoSummonCandidateBody, matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
+import { evaluateMessageAdmission, isAutoSummonCandidateBody, matchInteractionGrammar, parseMessageInteraction, MessageInteractionRegistry,
   parseConnectorActionCommand, parseConnectorInvocation, parseAgentControlCommands, parseAgentControlInvocations, parseAgentStopCommand, parseAgentStopInvocation,
   summarizeStopReceipts, agentInteractionTarget, connectorInteractionTarget,
   humanInteractionTarget, interactionRegistry, formatHandoffMention, parseHandoffInstanceMentions, hasOperationalAgentInvocation } from "../dist/index.js";
@@ -285,6 +285,37 @@ test("handoff mentions parse trailing and condition-first launch parameters clea
   assert.equal(formatHandoffMention("claude:2", { machine: "My Laptop", model: "gpt-5.4" }, true),
     '@claude:2:handoff:@machine:"My Laptop" model:gpt-5.4');
   assert.equal(formatHandoffMention("claude:2", {}), "@claude:2:handoff:@auto");
+});
+
+test("evaluateMessageAdmission rejects all retired imperative controls before commit while allowing ordinary/declarative messages", () => {
+  for (const [body, expectedKind] of [
+    ["@grok:1:stop", "stop"],
+    ["@grok:1:kill wrong branch", "stop"],
+    ["/stop all", "stop"],
+    ["/kill all", "stop"],
+    ["@claude:1:reborn", "reborn"],
+    ["@claude:1:handoff:@auto", "handoff"],
+    ["@claude:1:interrupt", "interrupt"],
+    ["@claude:1 /model opus", "model"],
+    ["@claude:1 /effort high", "effort"],
+    ["@claude:1 /goal ship it", "goal"],
+  ]) {
+    const verdict = evaluateMessageAdmission(body);
+    assert.equal(verdict.allowCommit, false, `must reject before commit: ${body}`);
+    assert.equal(verdict.rejectRetiredControl, true, `must flag retired control: ${body}`);
+    assert.equal(verdict.retiredControl, expectedKind, `retiredControl for ${body}`);
+    assert.ok(verdict.notice);
+  }
+  for (const allowed of [
+    "@antigravity model:gemini-4-neon effort:high fix the bug",
+    "Ordinary text mentioning `@grok:1:stop` inside inline code",
+    "```collaborators\n@claude:1 model:opus effort:high\n```",
+  ]) {
+    const verdict = evaluateMessageAdmission(allowed);
+    assert.equal(verdict.allowCommit, true, `must allow commit: ${allowed}`);
+    assert.equal(verdict.rejectRetiredControl, false, `must not reject: ${allowed}`);
+  }
+  assert.equal(evaluateMessageAdmission("@grok:1:stop", { isSystemFactNotice: true }).allowCommit, true);
 });
 
 test("isAutoSummonCandidateBody guards against half-finished drafts and explicit controls", () => {

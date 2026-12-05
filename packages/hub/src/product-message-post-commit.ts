@@ -8,22 +8,12 @@ import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, p
   AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
 import { nameDiscussionByFirstMessage, startChannelAbout, startChannelAboutIfBehind } from "./channel-about";
 import {
-  dispatchProductAgentMentionsAfterAuthorityMessage,
   dispatchProductNewConversationStart,
   dispatchProductAgentSystemNotice,
   type ProductAgentMentionAuthorityEnv,
 } from "./product-agent-mention-authority-adapter";
 import { startNornProgram } from "./norn-programs";
 import { dispatchProductMessageAppend } from "./product-message-append";
-import {
-  dispatchProductAgentInterventionAfterAuthorityMessage,
-} from "./product-agent-intervention-authority-adapter";
-import {
-  dispatchProductAgentTurnInterruptAfterAuthorityMessage,
-} from "./product-agent-turn-interrupt";
-import {
-  dispatchProductAgentControlAfterAuthorityMessage,
-} from "./product-agent-model-effort-authority-adapter";
 import { backfillBirthplaceLaunchConditionsFromPrepared } from "./channel-messages";
 import { dispatchProductBlockRevisionCommand } from "./product-block-revision-command";
 import { connectorForCommand } from "./connectors/registry";
@@ -38,7 +28,7 @@ import { recordAgentLaunchStage } from "./postgres-observability";
 import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances, type MessageLaunchRejection } from "./registration-launch-dispatch";
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
-import { AgentLaunchHandoverUnavailable, wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
 import { extractCollaboratorDeclarationBlocks, pageReferencesIn, summonMentions } from "@xmatrix/protocol";
 import { firstMessageSummonId, PostgresPageRepository } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
@@ -84,8 +74,6 @@ export interface ProductMessagePostCommitInput {
   replyOrigin?: CrossChannelReplyOrigin;
   /** Authoritative single-Agent work target decided at append for unaddressed messages. */
   workTarget?: { mode: "all_live" | "live" | "resting" | "none"; targetInstanceId: string | null };
-  /** Trusted internal Hub flag for automatic usage-limit handoff notices. */
-  internalUsageLimitHandoff?: boolean;
 }
 
 /**
@@ -121,19 +109,6 @@ export async function dispatchRestingInstanceWake(
   await wake(input.env, { commandId: `resting-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
     sourceMessageId: input.messageId, prompt: input.body, actorUserId: input.actorUserId,
     ...(input.targetInstanceId ? { targetInstanceId: input.targetInstanceId } : {}) });
-}
-
-function postCommitTaskInput(input: ProductMessagePostCommitInput) {
-  return {
-    env: input.env,
-    channelId: input.channelId,
-    messageId: input.messageId,
-    body: input.body,
-    actorUserId: input.actorUserId,
-    ...(input.committedAt ? { triggerCommittedAt: input.committedAt } : {}),
-    interpretStartedAt: new Date().toISOString(),
-    ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-  };
 }
 
 function logPostCommitFailure(operation: string, input: ProductMessagePostCommitInput, error: unknown) {
@@ -441,14 +416,7 @@ export async function dispatchProductMessagePostCommit(
   // Interpretation nobody waits on (page links, the About) never
   // holds a launch's HTTP response: given a background scheduler, it runs there.
   const sideTasks: Promise<unknown>[] = [];
-  const internalUsageLimitHandoff = input.internalUsageLimitHandoff === true;
   const interaction = parseMessageInteraction(input.body);
-  const lifecycleMention = internalUsageLimitHandoff || interaction.reborn.length > 0 || interaction.handoff.length > 0;
-  if (lifecycleMention) {
-    const committedMs = Date.parse(input.committedAt || "");
-    recordAgentLaunchStage({ env: input.env, stage: "message_commit_to_interpret", outcome: "ok",
-      durationMs: Number.isFinite(committedMs) ? Math.max(0, Date.now() - committedMs) : 0 });
-  }
   if (input.senderKind === "agent" && input.senderRunId) {
     const started = performance.now();
     sideTasks.push(recordAgentLaunchFirstReply(input.env, { requestId: crypto.randomUUID(),
@@ -550,7 +518,7 @@ export async function dispatchProductMessagePostCommit(
       }),
     );
   }
-  if (interaction.refused === "retired_control_syntax" && !internalUsageLimitHandoff) {
+  if (interaction.refused === "retired_control_syntax") {
     refusals.push(RETIRED_AGENT_CONTROL_NOTICE);
     tasks.push(
       dispatchProductAgentSystemNotice({
@@ -562,29 +530,6 @@ export async function dispatchProductMessagePostCommit(
         logPostCommitFailure("post_commit.retired_control_notice", input, error);
       }),
     );
-  }
-  if (interaction.stop) {
-    tasks.push(dispatchProductAgentInterventionAfterAuthorityMessage(input).then(async (result) => {
-      refusals.push(...result?.refusals ?? []);
-      // Stopped/fenced Runs immediately abandon any open Norn requests they held; reconcile now.
-      await wakeAgentLaunchCoordinator(input.env, input.channelId, ["norn"]).catch((error) => {
-        logPostCommitFailure("post_commit.norn_stop_wake", input, error);
-      });
-    }).catch((error) => {
-      logPostCommitFailure("post_commit.agent_intervention", input, error);
-    }));
-  }
-  if (interaction.interrupt) {
-    tasks.push(dispatchProductAgentTurnInterruptAfterAuthorityMessage(input).then((result) => {
-      refusals.push(...result.refusals);
-    }).catch((error) => {
-      logPostCommitFailure("post_commit.agent_turn_interrupt", input, error);
-    }));
-  }
-  if (interaction.controls.length) {
-    tasks.push(dispatchProductAgentControlAfterAuthorityMessage(input).catch((error) => {
-      logPostCommitFailure("post_commit.agent_control", input, error);
-    }));
   }
   if (productMessageWakesRestingInstances(input.body)) {
     if (!input.workTarget) {
@@ -616,19 +561,7 @@ export async function dispatchProductMessagePostCommit(
       }),
     );
   }
-  const skipCreateInstanceMentions = await dispatchProductMessageLaunches(input);
-  if (lifecycleMention) {
-    tasks.push(
-      dispatchProductAgentMentionsAfterAuthorityMessage({
-        ...postCommitTaskInput(input),
-        skipCreateInstanceMentions,
-      }).then((result) => {
-        refusals.push(...result.notices);
-      }).catch((error) => {
-        logPostCommitFailure("post_commit.agent_mention", input, error);
-      }),
-    );
-  }
+  await dispatchProductMessageLaunches(input);
   if (input.scheduleBackground) {
     try { input.scheduleBackground(Promise.all(sideTasks)); }
     catch { tasks.push(...sideTasks); }

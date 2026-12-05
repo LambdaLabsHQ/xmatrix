@@ -342,7 +342,7 @@ test("busy in-conversation @ completion advertises that mentioning it interrupts
   assert.equal(inConversation.candidates.find((c) => c.mention === "claude:2")?.description, undefined);
 });
 
-test("handoff successor stage offers the Space's registered harnesses as a new instance", () => {
+test("retired imperative :handoff: suffix never opens a handoff-successor completion stage", () => {
   const channel = openChannel({
     memberPresence: {
       "channel-1:1": registeredMember("channel-1:1", "codex",
@@ -352,8 +352,8 @@ test("handoff successor stage offers the Space's registered harnesses as a new i
 
   for (const draft of ["@codex:1:handoff:", "@codex:1:handoff:@", "@codex:1:handoff:@gr"]) {
     const result = resolveEnd(draft, channel, null, [], null, {}, "channel", ["codex", "grok", "codex", "xmatrix"]);
-    assert.equal(result.stage, "handoff-successor");
-    assert.deepEqual(mentionsOf(result), draft.endsWith("@gr") ? ["codex:1:handoff:@grok"] : ["codex:1:handoff:@codex", "codex:1:handoff:@grok"]);
+    assert.notEqual(result.stage, "handoff-successor");
+    assert.deepEqual(mentionsOf(result), []);
   }
 });
 

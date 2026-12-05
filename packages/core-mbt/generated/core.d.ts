@@ -250,8 +250,16 @@ export function compat_compare_core(a_maj: MoonBit.Int64,
                                     b_min: MoonBit.Int64,
                                     b_pat: MoonBit.Int64): MoonBit.Int;
 
-export function collaborator_chat_control_policy(control_kind: MoonBit.Int,
-                                                 is_internal_system_auto_handoff: MoonBit.Bool): MoonBit.Int;
+export function collaborator_usage_limit_handoff_channel(has_addressable_instance: MoonBit.Bool,
+                                                         holds_norn_request: MoonBit.Bool): MoonBit.Int;
+
+export function collaborator_agent_control_channel(surface_kind: MoonBit.Int,
+                                                   can_write: MoonBit.Bool): MoonBit.Int;
+
+export function collaborator_message_admission_policy(control_kind: MoonBit.Int,
+                                                      is_system_fact_notice: MoonBit.Bool): any;
+
+export function collaborator_chat_control_policy(control_kind: MoonBit.Int): MoonBit.Int;
 
 export function collaborator_birthplace_edit_dispatch(is_human_author: MoonBit.Bool,
                                                       is_live_born_instance: MoonBit.Bool,

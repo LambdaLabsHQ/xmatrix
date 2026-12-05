@@ -595,15 +595,15 @@ test "page_and_github_policy: page section edit and embedded github file read ga
 
 ///|
 test "collaborator_reconcile: declarative UI channels, birthplace loop-freedom, zero double-launch, and retired chat refusal" {
-  // 1) Every valid UI surface (0..5) x control action (0..7) routes strictly to reconcile_api (1) when writable, denied (0) when read-only.
-  for surface in 0..<=5 {
-    for action in 0..<=7 {
+  // 1) Every valid UI surface (0..6) x control action (0..8) routes strictly to reconcile_api (1) when writable, denied (0) when read-only.
+  for surface in 0..<=6 {
+    for action in 0..<=8 {
       assert_eq(@core.collaborator_ui_control_channel(surface, action, true), 1)
       assert_eq(@core.collaborator_ui_control_channel(surface, action, false), 0)
     }
   }
-  assert_eq(@core.collaborator_ui_control_channel(6, 0, true), 0)
-  assert_eq(@core.collaborator_ui_control_channel(0, 8, true), 0)
+  assert_eq(@core.collaborator_ui_control_channel(7, 0, true), 0)
+  assert_eq(@core.collaborator_ui_control_channel(0, 9, true), 0)
 
   // 2) Birthplace sync plan: loop-freedom (doc_edit -> 0), non-recursion (!notify && !post_commit), transient purity (interrupt -> 0).
   let p_reconfig = @core.collaborator_birthplace_sync_plan(0, 2, true, true)
@@ -650,12 +650,39 @@ test "collaborator_reconcile: declarative UI channels, birthplace loop-freedom, 
   assert_eq(e_agent.reconcile_action, 0)
   assert_eq(e_agent.allow_new_launch, false)
 
-  // 4) Retired imperative chat control policy: ALL 9 retired controls refused for users; only internal auto-handoff permitted.
-  assert_eq(@core.collaborator_chat_control_policy(0, false), 0)
+  // 4) Retired imperative chat control policy: ALL 9 retired controls universally refused with ZERO backdoors.
+  assert_eq(@core.collaborator_chat_control_policy(0), 0)
   for kind in 1..<=9 {
-    assert_eq(@core.collaborator_chat_control_policy(kind, false), 1)
-    assert_eq(@core.collaborator_chat_control_policy(kind, true), if kind == 4 { 2 } else { 1 })
+    assert_eq(@core.collaborator_chat_control_policy(kind), 1)
   }
+
+  // 5) Fail-closed message admission: retired controls are rejected before commit (zero document pollution).
+  let admit_plain = @core.collaborator_message_admission_policy(0, false)
+  assert_eq(admit_plain.allow_commit, true)
+  assert_eq(admit_plain.reject_retired_control, false)
+  assert_eq(admit_plain.allow_imperative_exec, false)
+  for kind in 1..<=9 {
+    let blocked = @core.collaborator_message_admission_policy(kind, false)
+    assert_eq(blocked.allow_commit, false)
+    assert_eq(blocked.reject_retired_control, true)
+    assert_eq(blocked.allow_imperative_exec, false)
+    let fact = @core.collaborator_message_admission_policy(kind, true)
+    assert_eq(fact.allow_commit, true)
+    assert_eq(fact.reject_retired_control, false)
+    assert_eq(fact.allow_imperative_exec, false)
+  }
+
+  // 6) Agent runtime control channel: only declarative surfaces (0, 1) permitted; imperative verbs (2) and chat commands (3) forbidden.
+  assert_eq(@core.collaborator_agent_control_channel(0, true), 1)
+  assert_eq(@core.collaborator_agent_control_channel(1, true), 1)
+  assert_eq(@core.collaborator_agent_control_channel(0, false), 0)
+  assert_eq(@core.collaborator_agent_control_channel(2, true), 0)
+  assert_eq(@core.collaborator_agent_control_channel(3, true), 0)
+
+  // 7) Usage-limit auto-handoff channel: strictly declarative reconcile (1) or skip (0), never chat message (2).
+  assert_eq(@core.collaborator_usage_limit_handoff_channel(true, false), 1)
+  assert_eq(@core.collaborator_usage_limit_handoff_channel(true, true), 0)
+  assert_eq(@core.collaborator_usage_limit_handoff_channel(false, false), 0)
 }
 
 ///|

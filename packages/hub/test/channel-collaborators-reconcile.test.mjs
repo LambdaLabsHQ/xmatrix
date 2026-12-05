@@ -367,4 +367,21 @@ test("reconcileChannelCollaboratorAction executes stop, interrupt, reborn, hando
     port: ro.port,
   });
   assert.equal(forbidden.status, 403);
+
+  const stopAllPort = createFakePort({
+    facts: [
+      { agent: "claude", ordinal: 1, instanceId: "ch:1" },
+      { agent: "codex", ordinal: 2, instanceId: "ch:2" },
+    ],
+  });
+  const stoppedAll = await reconcileChannelCollaboratorAction({
+    action: { kind: "stop_all", reason: "Channel deleted" },
+    port: stopAllPort.port,
+  });
+  assert.equal(stoppedAll.status, 200);
+  assert.equal(stoppedAll.body.ok, true);
+  assert.deepEqual(
+    stopAllPort.calls.filter((c) => c.op === "stop").map((c) => c.target),
+    ["claude:1", "codex:2"],
+  );
 });

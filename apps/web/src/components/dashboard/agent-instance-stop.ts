@@ -1,25 +1,25 @@
 /**
- * Visible Channel stop command for a live Instance card.
+ * Declarative Channel target address (`name:ordinal`) for a live Instance card.
  *
  * Scoped control authorities do not host live `agent_list` inventory. The work-dock card
- * already carries the Channel address (`label` + `channelInstanceId`), so Stop
- * must not depend on a catalog lookup the way Reborn already does not.
- * The ordinal is unique within the Channel, so `name:ordinal` needs no Profile id.
+ * already carries the Channel address (`label` + `channelInstanceId`), so declarative
+ * collaborator controls resolve `name:ordinal` directly without constructing any
+ * retired imperative chat suffix.
  */
 
-export function agentInstanceStopBody(
+export function agentInstanceTargetAddress(
   agent: { name?: string } | undefined,
   instance: { label?: string; channelInstanceId?: string },
   fallbackName?: string,
 ): string | null {
   const ordinal = instance.channelInstanceId?.trim();
   if (!ordinal || !/^[1-9]\d*$/.test(ordinal)) return null;
-  const name = channelStopMentionName(agent?.name, fallbackName, instance.label, ordinal);
+  const name = channelTargetMentionName(agent?.name, fallbackName, instance.label, ordinal);
   if (!name) return null;
-  return `@${name}:${ordinal}:stop`;
+  return `${name}:${ordinal}`;
 }
 
-function channelStopMentionName(
+function channelTargetMentionName(
   agentName: string | undefined,
   fallbackName: string | undefined,
   instanceLabel: string | undefined,

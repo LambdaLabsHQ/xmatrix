@@ -226,10 +226,14 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
       : null;
     const stopInvocation = scope?.stopReceiptsLoaded !== undefined && scope.sourceBody
       ? parseAgentStopInvocation(scope.sourceBody) : undefined;
-    // Only the message that is the command carries the chip. A quote of it does not.
-    const stop = stopInvocation ? { invocation: stopInvocation, receipts: scope?.stops ?? [] } : undefined;
-    const turnInterrupt = scope?.sentAt && scope.sourceBody
+    // Imperative :stop / /stop commands are retired; only render historical stop chips
+    // when recorded receipts or a settled stop outcome notice exist for that message.
+    const hasStopEvidence = (scope?.stops?.length ?? 0) > 0 || Boolean(scope?.notices?.some(n => n.stopOutcome));
+    const stop = stopInvocation && hasStopEvidence ? { invocation: stopInvocation, receipts: scope?.stops ?? [] } : undefined;
+    const rawTurnInterrupt = scope?.sentAt && scope.sourceBody
       ? parseAgentInterruptInvocation(scope.sourceBody) : undefined;
+    const hasInterruptEvidence = Boolean(scope?.notices?.some(n => n.turnInterruptOutcomes?.length || n.body));
+    const turnInterrupt = rawTurnInterrupt && hasInterruptEvidence ? rawTurnInterrupt : undefined;
     return segmentMessageInteraction<MentionReadTarget>(text, {
       continuations: scope?.continuations, rejections: scope?.rejections, launches,
       ...(stop ? { stop } : {}),
