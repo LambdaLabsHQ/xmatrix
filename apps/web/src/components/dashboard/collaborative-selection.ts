@@ -145,28 +145,41 @@ function splitIndexedLines(text: string, baseOffset: number): IndexedLine[] {
   return lines;
 }
 
-function inlineInsertedSpan(prevLine: string, currLine: IndexedLine, fullBody: string): TextSpan | null {
-  const minLen = Math.min(prevLine.length, currLine.text.length);
+/**
+ * Computes UTF-16 surrogate-pair-safe common prefix and suffix lengths between
+ * `before` and `after` in O(n) time.
+ */
+export function commonAffixLengths(
+  before: string,
+  after: string,
+): { readonly prefix: number; readonly suffix: number } {
+  const minLen = Math.min(before.length, after.length);
   let prefix = 0;
-  while (prefix < minLen && prevLine.charCodeAt(prefix) === currLine.text.charCodeAt(prefix)) {
+  while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) {
     prefix += 1;
   }
-  if (prefix > 0 && prefix < currLine.text.length) {
-    const code = currLine.text.charCodeAt(prefix);
+  if (prefix > 0 && prefix < after.length) {
+    const code = after.charCodeAt(prefix);
     if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
   }
+
   let suffix = 0;
   const maxSuffix = minLen - prefix;
   while (
     suffix < maxSuffix &&
-    prevLine.charCodeAt(prevLine.length - 1 - suffix) === currLine.text.charCodeAt(currLine.text.length - 1 - suffix)
+    before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)
   ) {
     suffix += 1;
   }
-  if (suffix > 0 && currLine.text.length - suffix < currLine.text.length) {
-    const code = currLine.text.charCodeAt(currLine.text.length - suffix);
+  if (suffix > 0 && after.length - suffix < after.length) {
+    const code = after.charCodeAt(after.length - suffix);
     if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
   }
+  return { prefix, suffix };
+}
+
+function inlineInsertedSpan(prevLine: string, currLine: IndexedLine, fullBody: string): TextSpan | null {
+  const { prefix, suffix } = commonAffixLengths(prevLine, currLine.text);
   const endInLine = currLine.text.length - suffix;
   if (endInLine <= prefix) return null;
   return trimNonWhitespaceSpan(fullBody, currLine.start + prefix, currLine.start + endInLine);
@@ -184,28 +197,7 @@ export function extractCoEditInsertedRanges(
   if (!previousBody || !currentBody || previousBody === currentBody) return [];
   if (previousBody.trim().length === 0) return [];
 
-  const minLen = Math.min(previousBody.length, currentBody.length);
-  let prefix = 0;
-  while (prefix < minLen && previousBody.charCodeAt(prefix) === currentBody.charCodeAt(prefix)) {
-    prefix += 1;
-  }
-  if (prefix > 0 && prefix < currentBody.length) {
-    const code = currentBody.charCodeAt(prefix);
-    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
-  }
-
-  let suffix = 0;
-  const maxSuffix = minLen - prefix;
-  while (
-    suffix < maxSuffix &&
-    previousBody.charCodeAt(previousBody.length - 1 - suffix) === currentBody.charCodeAt(currentBody.length - 1 - suffix)
-  ) {
-    suffix += 1;
-  }
-  if (suffix > 0 && currentBody.length - suffix < currentBody.length) {
-    const code = currentBody.charCodeAt(currentBody.length - suffix);
-    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
-  }
+  const { prefix, suffix } = commonAffixLengths(previousBody, currentBody);
 
   const currMidEnd = currentBody.length - suffix;
   const prevMidEnd = previousBody.length - suffix;

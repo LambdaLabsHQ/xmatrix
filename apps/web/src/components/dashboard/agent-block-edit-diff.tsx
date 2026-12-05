@@ -62,6 +62,29 @@ export interface BlockUndoOptions {
  * - Returns `null` when the latest revision is a restore/redaction or has no
  *   restorable prior snapshot.
  */
+function walkRevisionBaseline(
+  sorted: readonly ChannelBlockRevisionEntry[],
+  latest: ChannelBlockRevisionEntry,
+  shouldStepPast: (prev: ChannelBlockRevisionEntry) => boolean,
+): ChannelBlockRevisionEntry | undefined {
+  const byRevision = new Map(sorted.map((entry) => [entry.revision, entry]));
+  let baseline: ChannelBlockRevisionEntry | undefined;
+  let cursor: ChannelBlockRevisionEntry | undefined = latest;
+  const visited = new Set<number>();
+
+  while (cursor && !visited.has(cursor.revision)) {
+    visited.add(cursor.revision);
+    const prev: ChannelBlockRevisionEntry | undefined = cursor.basedOnRevision !== null
+      ? byRevision.get(cursor.basedOnRevision)
+      : sorted.find((entry) => entry.revision < cursor!.revision);
+    if (!prev || prev.body === null) break;
+    baseline = prev;
+    if (!shouldStepPast(prev)) break;
+    cursor = prev;
+  }
+  return baseline;
+}
+
 export function resolveAgentEditDiffPair(
   payload: Pick<ChannelBlockRevisionsPayload, "currentVersion" | "revisions"> | null | undefined,
   currentBody: string,
@@ -72,24 +95,14 @@ export function resolveAgentEditDiffPair(
   if (!latest || latest.kind !== "edit") return null;
   const latestByAgent = latest.authors.some((author: ChannelBlockRevisionAuthor) => author.kind === "agent");
 
-  const byRevision = new Map(sorted.map((entry) => [entry.revision, entry]));
-  let baseline: ChannelBlockRevisionEntry | undefined;
-  let cursor: ChannelBlockRevisionEntry | undefined = latest;
-  const visited = new Set<number>();
-
-  // Walk back past coalesced/chained Agent edits; for Human edits, step once to the prior revision.
-  while (cursor && !visited.has(cursor.revision)) {
-    visited.add(cursor.revision);
-    const prev = cursor.basedOnRevision !== null
-      ? byRevision.get(cursor.basedOnRevision)
-      : sorted.find((entry) => entry.revision < cursor!.revision);
-    if (!prev || prev.body === null) break;
-    baseline = prev;
-    if (!latestByAgent) break;
-    const prevIsAgentEdit = prev.kind === "edit" && prev.authors.some((author: ChannelBlockRevisionAuthor) => author.kind === "agent");
-    if (!prevIsAgentEdit) break;
-    cursor = prev;
-  }
+  const baseline = walkRevisionBaseline(
+    sorted,
+    latest,
+    (prev) =>
+      latestByAgent
+      && prev.kind === "edit"
+      && prev.authors.some((author: ChannelBlockRevisionAuthor) => author.kind === "agent"),
+  );
 
   if (!baseline || baseline.body === null) return null;
   return {
@@ -131,21 +144,7 @@ export function resolveCoEditBaselineBody(
   const latest = sorted[0];
   if (!latest || !revisionAuthoredByHuman(latest, editedBy)) return null;
 
-  const byRevision = new Map(sorted.map((entry) => [entry.revision, entry]));
-  let cursor: ChannelBlockRevisionEntry | undefined = latest;
-  let baseline: ChannelBlockRevisionEntry | undefined;
-  const visited = new Set<number>();
-
-  while (cursor && !visited.has(cursor.revision)) {
-    visited.add(cursor.revision);
-    const prev = cursor.basedOnRevision !== null
-      ? byRevision.get(cursor.basedOnRevision)
-      : sorted.find((entry) => entry.revision < cursor!.revision);
-    if (!prev || prev.body === null) break;
-    baseline = prev;
-    if (!revisionAuthoredByHuman(prev, editedBy)) break;
-    cursor = prev;
-  }
+  const baseline = walkRevisionBaseline(sorted, latest, (prev) => revisionAuthoredByHuman(prev, editedBy));
 
   if (!baseline || baseline.body === null || baseline.body === currentBody) return null;
   return baseline.body;

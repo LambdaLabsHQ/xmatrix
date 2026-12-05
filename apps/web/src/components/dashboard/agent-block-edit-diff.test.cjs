@@ -160,38 +160,20 @@ test("resolveAgentEditDiffPair resolves Human edits identically to Agent edits",
   });
 });
 
+function makeRevision(revision, kind, basedOnRevision, authors, body, ts) {
+  return { revision, kind, basedOnRevision, authors, body, createdAt: ts, updatedAt: ts };
+}
+
 test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
   const daniel = { kind: "user", userId: "user-1", label: "Daniel" };
+  const humanAuthor = [{ kind: "user", id: "user-1", label: "Daniel" }];
+  const agentAuthor = [{ kind: "agent", id: "agent:antigravity", label: "antigravity:2" }];
   const baseline = mod.resolveCoEditBaselineBody(
     {
       revisions: [
-        {
-          revision: 3,
-          kind: "edit",
-          basedOnRevision: 2,
-          authors: [{ kind: "user", id: "user-1", label: "Daniel" }],
-          body: "Original sentence. Question one? Question two?",
-          createdAt: "2026-12-05T12:24:10.000Z",
-          updatedAt: "2026-12-05T12:24:10.000Z",
-        },
-        {
-          revision: 2,
-          kind: "edit",
-          basedOnRevision: 1,
-          authors: [{ kind: "user", id: "user-1", label: "Daniel" }],
-          body: "Original sentence. Question one?",
-          createdAt: "2026-12-05T12:24:00.000Z",
-          updatedAt: "2026-12-05T12:24:00.000Z",
-        },
-        {
-          revision: 1,
-          kind: "create",
-          basedOnRevision: null,
-          authors: [{ kind: "agent", id: "agent:antigravity", label: "antigravity:2" }],
-          body: "Original sentence.",
-          createdAt: "2026-12-05T12:22:00.000Z",
-          updatedAt: "2026-12-05T12:22:00.000Z",
-        },
+        makeRevision(3, "edit", 2, humanAuthor, "Original sentence. Question one? Question two?", "2026-12-05T12:24:10.000Z"),
+        makeRevision(2, "edit", 1, humanAuthor, "Original sentence. Question one?", "2026-12-05T12:24:00.000Z"),
+        makeRevision(1, "create", null, agentAuthor, "Original sentence.", "2026-12-05T12:22:00.000Z"),
       ],
     },
     "Original sentence. Question one? Question two?",
@@ -204,15 +186,7 @@ test("resolveCoEditBaselineBody walks back past consecutive edits by the same hu
     mod.resolveCoEditBaselineBody(
       {
         revisions: [
-          {
-            revision: 4,
-            kind: "edit",
-            basedOnRevision: 3,
-            authors: [{ kind: "agent", id: "agent:antigravity", label: "antigravity:2" }],
-            body: "Clarified original sentence.",
-            createdAt: "2026-12-05T12:25:00.000Z",
-            updatedAt: "2026-12-05T12:25:00.000Z",
-          },
+          makeRevision(4, "edit", 3, agentAuthor, "Clarified original sentence.", "2026-12-05T12:25:00.000Z"),
         ],
       },
       "Clarified original sentence.",

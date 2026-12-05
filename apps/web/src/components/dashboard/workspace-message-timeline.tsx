@@ -1646,9 +1646,13 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [space?.id, channel?.spaceId, token, onOpenPage]);
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
+  const coEditBaselineCache = useMemo(
+    () => (channel?.id || token ? new Map<string, string | null>() : new Map<string, string | null>()),
+    [channel?.id, token],
+  );
   const sharedRowProps = useMemo(() => ({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
-    currentUserIdentityId, token, mediaStore, isJoined,
+    currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
     onUndoBlock: onUndoBlock ? stableOnUndoBlock : undefined,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
@@ -1657,6 +1661,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
   }), [
     retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
+    coEditBaselineCache,
     stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
@@ -3095,10 +3100,9 @@ function useTransientReadingSelection(
   }, [dwellState, focus, span, triggerKey]);
 }
 
-const coEditBaselineCache = new Map<string, string | null>();
-
 function useCoEditBaselineBody(
   enabled: boolean,
+  cache: Map<string, string | null> | undefined,
   channelId: string | undefined,
   messageId: string | undefined,
   livePreviousBody: string | undefined,
@@ -3111,12 +3115,12 @@ function useCoEditBaselineBody(
   const cacheKey = enabled && channelId && messageId
     ? `${channelId}:${messageId}:${entityVersion ?? editedAt ?? ""}`
     : null;
-  const cached = cacheKey ? coEditBaselineCache.get(cacheKey) : undefined;
+  const cached = cacheKey && cache ? cache.get(cacheKey) : undefined;
   const [fetched, setFetched] = useState<{ readonly key: string; readonly body: string | null } | null>(null);
 
   useEffect(() => {
     if (!enabled || livePreviousBody || !cacheKey || !channelId || !messageId || !token) return;
-    if (coEditBaselineCache.has(cacheKey)) return;
+    if (cache?.has(cacheKey)) return;
     let cancelled = false;
     void xmatrixHubRead<ChannelBlockRevisionsPayload>({
       hubPath: `${HUB_ROUTES.channel_message_revisions(channelId, messageId)}?limit=10`,
@@ -3126,17 +3130,17 @@ function useCoEditBaselineBody(
       .then((payload) => {
         if (cancelled) return;
         const resolved = resolveCoEditBaselineBody(payload, currentBody, editedBy);
-        setBounded(coEditBaselineCache, cacheKey, resolved, 128);
+        if (cache) setBounded(cache, cacheKey, resolved, 128);
         setFetched({ key: cacheKey, body: resolved });
       })
       .catch(() => {
         if (cancelled) return;
-        setBounded(coEditBaselineCache, cacheKey, null, 128);
+        if (cache) setBounded(cache, cacheKey, null, 128);
       });
     return () => {
       cancelled = true;
     };
-  }, [cacheKey, channelId, currentBody, editedBy, enabled, livePreviousBody, messageId, token]);
+  }, [cache, cacheKey, channelId, currentBody, editedBy, enabled, livePreviousBody, messageId, token]);
 
   if (!enabled) return undefined;
   if (typeof livePreviousBody === "string" && livePreviousBody !== currentBody) return livePreviousBody;
@@ -3178,6 +3182,7 @@ const MessageRow = memo(function MessageRow({
   extraActiveCursors,
   collaborativeSelections,
   coEditEditorColor,
+  coEditBaselineCache,
   readingFocus,
   parkedCursors,
   onCursorFlagClick,
@@ -3245,6 +3250,7 @@ const MessageRow = memo(function MessageRow({
   extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
   coEditEditorColor?: string;
+  coEditBaselineCache?: Map<string, string | null>;
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
@@ -4147,6 +4153,7 @@ const MessageRow = memo(function MessageRow({
   );
   const coEditBaselineBody = useCoEditBaselineBody(
     coEditTraceEnabled,
+    coEditBaselineCache,
     channel?.id,
     message.messageId,
     message.previousBody,
