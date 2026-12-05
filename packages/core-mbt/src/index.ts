@@ -772,8 +772,8 @@ export const liveInsertCommitResolvedAction = (i: {
     i.isInsert, i.closeAfter, i.dismissed, i.queuedCloseAfter, i.hasBlockId, i.hasBindHandler,
   )] ?? "noop";
 
-export const liveInsertAcceptsBodyChange = (dismissed: boolean): boolean =>
-  mbt.live_insert_accepts_body_change(dismissed);
+export const liveInsertAcceptsDraftChange = (dismissed: boolean, bound: boolean): boolean =>
+  mbt.live_insert_accepts_draft_change(dismissed, bound);
 
 export const liveInsertWindowKeydownEligible = (
   tailOpen: boolean,
