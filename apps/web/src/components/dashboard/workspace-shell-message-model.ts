@@ -294,6 +294,16 @@ export type TimelineItem = {
    * single expandable row (conversation-activity-rows.ts).
    */
   connectorCalls?: TimelineItem[];
+  /**
+   * Execution traces (`kind: "work"`) attributed as block-level proof terms to this host block
+   * instead of taking standalone main-stream rows (conversation-activity-rows.ts).
+   */
+  attachedWorkTraces?: TimelineItem[];
+  /**
+   * Read-only connector calls (`xmatrixConnectorResultVisibility`) attributed as block-level
+   * proof terms to this host block instead of polluting the prose stream.
+   */
+  attachedConnectorTraces?: TimelineItem[];
   /** Hub receipts for the command this message wrote, drawn on that command (command-notices.ts). */
   commandNotices?: CommandNotice[];
   /**

@@ -395,6 +395,26 @@ export const prReviewBadgeKind = (
 
 export const prIsTerminalStatus = (status: string): boolean => mbt.pr_is_terminal_status(PR_STATUS_CODE[status] ?? 0);
 export const prStatusRank = (status: string): number => mbt.pr_status_rank(PR_STATUS_CODE[status] ?? 0);
+export const prSlipShouldCollapseSettled = (settledCount: number, liveCount: number): boolean =>
+  mbt.pr_slip_should_collapse_settled(nat(settledCount), nat(liveCount));
+export const prSlipVisibleRowCount = (settledCount: number, liveCount: number, settledExpanded: boolean): number =>
+  mbt.pr_slip_visible_row_count(Math.min(1_000_000, nat(settledCount)), Math.min(1_000_000, nat(liveCount)), settledExpanded);
+
+const WORK_TRACE_SLOTS = [
+  "standalone",
+  "attach_next_same_actor",
+  "attach_next_fact",
+  "attach_prev_host",
+  "attach_next_host",
+] as const;
+export type WorkTraceAttachmentSlot = (typeof WORK_TRACE_SLOTS)[number];
+export const workTraceAttachmentSlot = (
+  hasNextSameActor: boolean,
+  hasNextFact: boolean,
+  hasPrevHost: boolean,
+  hasNextHost: boolean,
+): WorkTraceAttachmentSlot =>
+  WORK_TRACE_SLOTS[mbt.work_trace_attachment_slot(hasNextSameActor, hasNextFact, hasPrevHost, hasNextHost)] ?? "standalone";
 
 // --- 12. Timeline scroll anchor & deviation stability algebra ---
 

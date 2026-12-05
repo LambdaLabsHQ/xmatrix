@@ -106,6 +106,8 @@ function registerRowAliases(row: TimelineItem, hostKey: string, aliasToHostBlock
   for (const child of row.folded ?? []) registerChild(child);
   for (const child of row.autoFold?.items ?? []) registerChild(child);
   for (const call of row.connectorCalls ?? []) registerChild(call);
+  for (const trace of row.attachedWorkTraces ?? []) registerChild(trace);
+  for (const trace of row.attachedConnectorTraces ?? []) registerChild(trace);
   for (const receipt of row.connectorResults ?? []) {
     if (receipt.messageId) aliasToHostBlock.set(receipt.messageId, hostKey);
     if (receipt.id) aliasToHostBlock.set(receipt.id, hostKey);
@@ -165,6 +167,16 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
       const key = rowBlockKey(row);
       hostBlockIds.add(key);
       registerRowAliases(row, key, aliasToHostBlock);
+      for (const trace of row.attachedWorkTraces ?? []) {
+        const traceActivity = trace.recalledAt ? undefined : timelineItemActivity(trace);
+        if (traceActivity?.kind === "work" && traceActivity.inProgress && trace.senderInstanceId) {
+          if (traceActivity.startedAt) persistedWorkStartedAtByInstance.set(trace.senderInstanceId, traceActivity.startedAt);
+          persistedWorkByInstance.set(trace.senderInstanceId, {
+            activity: traceActivity,
+            ...(trace.messageId ? { messageId: trace.messageId } : {}),
+          });
+        }
+      }
       lastHostBlockId = key;
       continue;
     }
@@ -334,13 +346,27 @@ export function projectChannelAttention(params: {
     },
   );
 
-  const visibleRows = foldedRows.filter((row) => {
-    const activity = row.recalledAt ? undefined : timelineItemActivity(row);
-    if (activity?.kind === "work" && activity.inProgress && row.senderInstanceId) {
-      return !(onlineById.size === 0 || onlineById.has(row.senderInstanceId));
-    }
-    return true;
-  });
+  const isHiddenOnlineLiveWork = (item: TimelineItem): boolean => {
+    const activity = item.recalledAt ? undefined : timelineItemActivity(item);
+    return Boolean(
+      activity?.kind === "work"
+      && activity.inProgress
+      && item.senderInstanceId
+      && (onlineById.size === 0 || onlineById.has(item.senderInstanceId)),
+    );
+  };
+
+  const visibleRows = foldedRows
+    .filter((row) => !isHiddenOnlineLiveWork(row))
+    .map((row) => {
+      if (!row.attachedWorkTraces?.length) return row;
+      const visibleTraces = row.attachedWorkTraces.filter((trace) => !isHiddenOnlineLiveWork(trace));
+      if (visibleTraces.length === row.attachedWorkTraces.length) return row;
+      return {
+        ...row,
+        attachedWorkTraces: visibleTraces.length > 0 ? visibleTraces : undefined,
+      };
+    });
 
   return {
     visibleRows,

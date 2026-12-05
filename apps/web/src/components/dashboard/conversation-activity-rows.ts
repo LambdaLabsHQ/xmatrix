@@ -1,4 +1,7 @@
 import {
+  workTraceAttachmentSlot,
+} from "@xmatrix/core-mbt";
+import {
   channelActivityOf, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
   isRetiredPlanActivity, messageExternalAppSource, parseConnectorInvocation, parseConnectorReceipt,
   parseLegacyGitHubWorkflowRunBody,
@@ -266,24 +269,64 @@ function connectorCallsStretch(items: TimelineItem[]): TimelineItem {
   };
 }
 
+/** Whether a connector call is a runtime-recorded read-only call (Proof Term, not prose). */
+function isReadOnlyConnectorTrace(item: TimelineItem, commandsWithFix: ReadonlySet<string>): boolean {
+  return item.metadata?.xmatrixConnectorResultVisibility !== undefined
+    && isFoldableConnectorCall(item, commandsWithFix);
+}
+
 function isWorkBlock(item: TimelineItem): boolean {
   return timelineItemActivity(item)?.kind === "work" && !item.recalledAt;
 }
 
+/** Whether a GitHub slip entry has reached a terminal/settled normal form vs a live Redex. */
+export function isGitHubSlipEntrySettled(entry: GitHubSlipEntry): boolean {
+  if (entry.kind === "workflow_run") {
+    const fact = timelineItemWorkflowRun(entry.item);
+    if (!fact) return false;
+    if (fact.kind === "group") return fact.state === "passed";
+    if (fact.kind === "handed_off") return false;
+    return !/fail|error|timeout|timed_out|cancel/iu.test(fact.verdict);
+  }
+  let ended = false;
+  for (const item of entry.items) {
+    const fact = timelineItemGitHubFact(item);
+    if (!fact) continue;
+    if (fact.event === "status") {
+      ended = fact.state === "merged" || fact.state === "closed" || fact.state === "released";
+    } else if (fact.event === "merged" || fact.event === "closed") {
+      ended = true;
+    }
+  }
+  return ended;
+}
+
+type PendingTrace = {
+  readonly kind: "work" | "connector";
+  readonly hostIndex: number;
+  readonly item: TimelineItem;
+};
+
 /**
  * Rows for the timeline, in order. `timeline` is ordered oldest first; the
  * rows keep that order, a fold standing where its first entry stood.
+ *
+ * Trace Non-Interference invariant: execution traces (`kind: "work"`) and
+ * recorded read-only connector calls NEVER interrupt a GitHub fact slip and
+ * attach as block-level proof terms to their causal host block whenever any
+ * host block exists (`workTraceAttachmentSlot`).
  */
 export function buildConversationRows(timeline: readonly TimelineItem[]): TimelineItem[] {
   const rows: TimelineItem[] = [];
+  const pendingTraces: PendingTrace[] = [];
+
   const pushMessage = (item: TimelineItem) => {
     const previous = rows[rows.length - 1];
-    // A stretch of work (in progress or finished) is a block, not a message: one line that names its Agent itself, under no header.
+    // A stretch of work (only when standalone in a host-less timeline) carries no header.
     if (isWorkBlock(item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
-    // What follows a stretch of work says who speaks: that line carried no header to continue.
     if (!(previous && isWorkBlock(previous)) && continuesPrevious(previous, item)) {
       rows.push({ ...item, continuation: true });
       return;
@@ -291,14 +334,10 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     const retagged = retaggedFrom(rows, item);
     rows.push(retagged ? { ...item, retagged } : item);
   };
-  // One stretch of bare GitHub facts (pull request openings, CI verdicts,
-  // merges/closes and followed workflow run verdicts) is one message whose
-  // slip lists every entry oldest-to-newest by its latest event
-  // (docs/design/conversation-activity.md §4.1).
+
   let slip = new Map<string, GitHubSlipEntry>();
   let stretchItems: TimelineItem[] = [];
   let connectorStretch: TimelineItem[] = [];
-  // A pull request is named by the latest title GitHub said, in any stretch so far.
   const titles = new Map<string, string>();
   const flushSlip = () => {
     if (slip.size > 0) {
@@ -327,6 +366,15 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;
     const item = results ? { ...listed, connectorResults: results } : listed;
     if (retiredActivity(item)) continue;
+    // Execution traces & recorded read-only connector calls NEVER flush an active GitHub slip.
+    if (isWorkBlock(item)) {
+      pendingTraces.push({ kind: "work", hostIndex: rows.length, item });
+      continue;
+    }
+    if (isReadOnlyConnectorTrace(item, commandsWithFix)) {
+      pendingTraces.push({ kind: "connector", hostIndex: rows.length, item });
+      continue;
+    }
     if (isFoldableConnectorCall(item, commandsWithFix)) {
       flushSlip();
       const prevCall = connectorStretch[connectorStretch.length - 1];
@@ -351,7 +399,6 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       const existing = slip.get(entryKey);
       if (existing && existing.kind === "pull_request") {
         existing.items.push(item);
-        // Move the entry to its latest event's position so timestamps down the slip never go backwards.
         slip.delete(entryKey);
         slip.set(entryKey, existing);
       } else {
@@ -365,7 +412,69 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   }
   flushSlip();
   flushConnectorCalls();
-  return rows;
+
+  if (pendingTraces.length === 0) return rows;
+
+  // Pass 2: Attach buffered execution traces to their causal host block via the Z3-verified slot rule.
+  const workByHost = new Map<number, TimelineItem[]>();
+  const connectorsByHost = new Map<number, TimelineItem[]>();
+  const standaloneTraces: PendingTrace[] = [];
+
+  for (const trace of pendingTraces) {
+    const nextRow = rows[trace.hostIndex];
+    const prevRow = trace.hostIndex > 0 ? rows[trace.hostIndex - 1] : undefined;
+    const traceActor = actorKey(trace.item);
+    const hasNextSameActor = Boolean(
+      nextRow && !nextRow.githubSlip && traceActor && actorKey(nextRow) === traceActor,
+    );
+    const hasNextFact = Boolean(nextRow?.githubSlip);
+    const hasPrevHost = Boolean(prevRow);
+    const hasNextHost = Boolean(nextRow);
+    const slot = workTraceAttachmentSlot(hasNextSameActor, hasNextFact, hasPrevHost, hasNextHost);
+    if (slot === "standalone") {
+      standaloneTraces.push(trace);
+      continue;
+    }
+    const targetIdx = slot === "attach_prev_host" ? trace.hostIndex - 1 : trace.hostIndex;
+    const bucket = trace.kind === "work" ? workByHost : connectorsByHost;
+    const list = bucket.get(targetIdx);
+    if (list) list.push(trace.item);
+    else bucket.set(targetIdx, [trace.item]);
+  }
+
+  if (rows.length === 0 && standaloneTraces.length > 0) {
+    // Host-less timeline: preserve traces cleanly without dropping data.
+    const standaloneRows: TimelineItem[] = [];
+    let standaloneConnectorBatch: TimelineItem[] = [];
+    const flushStandaloneConnectors = () => {
+      if (standaloneConnectorBatch.length === 1) standaloneRows.push(standaloneConnectorBatch[0]!);
+      else if (standaloneConnectorBatch.length > 1) standaloneRows.push(connectorCallsStretch(standaloneConnectorBatch));
+      standaloneConnectorBatch = [];
+    };
+    for (const trace of standaloneTraces) {
+      if (trace.kind === "connector") {
+        const prev = standaloneConnectorBatch[standaloneConnectorBatch.length - 1];
+        if (prev && !continuesPrevious(prev, trace.item)) flushStandaloneConnectors();
+        standaloneConnectorBatch.push(trace.item);
+      } else {
+        flushStandaloneConnectors();
+        standaloneRows.push({ ...trace.item, continuation: true });
+      }
+    }
+    flushStandaloneConnectors();
+    return standaloneRows;
+  }
+
+  return rows.map((row, idx) => {
+    const attachedWork = workByHost.get(idx);
+    const attachedConnectors = connectorsByHost.get(idx);
+    if (!attachedWork && !attachedConnectors) return row;
+    return {
+      ...row,
+      ...(attachedWork ? { attachedWorkTraces: attachedWork } : {}),
+      ...(attachedConnectors ? { attachedConnectorTraces: attachedConnectors } : {}),
+    };
+  });
 }
 
 /**
