@@ -18,6 +18,8 @@ export interface AgentAttentionDelivery {
   instanceId: string;
   actorName?: string;
   blockId: string;
+  charOffset?: number;
+  charEnd?: number;
   verb: AgentAttentionVerb;
   source: "explicit_read" | "explicit_write";
   object?: string;
@@ -47,11 +49,28 @@ export function parseAgentAttentionDelivery(value: unknown): AgentAttentionDeliv
     ? (boundedText(value.object, 160) ? value.object : undefined)
     : undefined;
   if (value.object !== undefined && !object) return undefined;
+  let charOffset: number | undefined;
+  if (value.charOffset !== undefined) {
+    if (typeof value.charOffset !== "number" || !Number.isSafeInteger(value.charOffset) || value.charOffset < 0 || value.charOffset > 10_000_000) {
+      return undefined;
+    }
+    charOffset = value.charOffset;
+  }
+  let charEnd: number | undefined;
+  if (value.charEnd !== undefined) {
+    if (typeof value.charEnd !== "number" || !Number.isSafeInteger(value.charEnd) || value.charEnd < 0 || value.charEnd > 10_000_000) {
+      return undefined;
+    }
+    if (charOffset !== undefined && value.charEnd < charOffset) return undefined;
+    charEnd = value.charEnd;
+  }
   return {
     containerKind: containerKind as AgentAttentionContainerKind,
     containerId,
     instanceId: value.instanceId,
     blockId: value.blockId,
+    ...(charOffset !== undefined ? { charOffset } : {}),
+    ...(charEnd !== undefined ? { charEnd } : {}),
     verb: value.verb as AgentAttentionVerb,
     source: value.source as "explicit_read" | "explicit_write",
     ...(actorName ? { actorName } : {}),
@@ -110,6 +129,8 @@ export function scheduleAgentRunAttention(
     containerId?: string;
     channelId?: string;
     blockId: string;
+    charOffset?: number;
+    charEnd?: number;
     verb: AgentAttentionVerb;
     source?: "explicit_read" | "explicit_write";
     object?: string;
@@ -126,6 +147,8 @@ export function scheduleAgentRunAttention(
       containerKind: input.containerKind ?? "channel",
       containerId,
       blockId: input.blockId,
+      ...(input.charOffset !== undefined ? { charOffset: input.charOffset } : {}),
+      ...(input.charEnd !== undefined ? { charEnd: input.charEnd } : {}),
       verb: input.verb,
       source: input.source ?? (input.verb === "reading" ? "explicit_read" : "explicit_write"),
       ...(input.object ? { object: input.object } : {}),

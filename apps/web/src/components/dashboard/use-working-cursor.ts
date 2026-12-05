@@ -251,7 +251,7 @@ function partitionSignature(part: WorkingCursorViewportPartition): string {
     .map((rec) => {
       const actorKey = workingPresenceActorKey(rec.actor);
       const x = Math.round(part.anchorXByActor?.get(actorKey) ?? 0);
-      return `${actorKey}|${rec.actor.name ?? ""}|${rec.blockId ?? ""}|${rec.verb}|${rec.object ?? ""}|${rec.waitingOn?.kind ?? ""}:${rec.waitingOn?.id ?? ""}|${x}`;
+      return `${actorKey}|${rec.actor.name ?? ""}|${rec.blockId ?? ""}|${rec.charOffset ?? ""}:${rec.charEnd ?? ""}|${rec.verb}|${rec.object ?? ""}|${rec.waitingOn?.kind ?? ""}:${rec.waitingOn?.id ?? ""}|${x}`;
     })
     .join(";");
   return [
