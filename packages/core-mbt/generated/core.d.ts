@@ -619,6 +619,20 @@ export function position_base62_rank(code: MoonBit.Int): MoonBit.Int;
 export function position_clamp_max_len(requested: MoonBit.Int,
                                        hard_max: MoonBit.Int): MoonBit.Int;
 
+export function norn_broke_handoff_gate(prior_handoffs: MoonBit.Int,
+                                        killed_by_user: MoonBit.Bool): MoonBit.Int;
+
+export function norn_multi_block_partition(total_runnable: MoonBit.Int,
+                                           failed_count: MoonBit.Int): any;
+
+export function norn_question_ask_gate(verb: MoonBit.Int,
+                                       distinct_options: MoonBit.Int): MoonBit.Bool;
+
+export function norn_answer_gate(holder_is_run: MoonBit.Bool,
+                                 caller_is_run: MoonBit.Bool,
+                                 caller_matches_holder: MoonBit.Bool,
+                                 state: MoonBit.Int): any;
+
 export function page_github_file_read_gate(has_valid_ref: MoonBit.Bool,
                                            is_referenced: MoonBit.Bool,
                                            has_configured_connection: MoonBit.Bool): MoonBit.Int;
@@ -742,6 +756,20 @@ export function quota_merge_used_percent(incoming_used: MoonBit.Int,
 export function quota_reset_matches(window_reset_ms: MoonBit.Int64,
                                     refusal_reset_ms: MoonBit.Int64): MoonBit.Bool;
 
+export function quota_recovery_route(is_model_scoped: MoonBit.Bool,
+                                     has_alt_model: MoonBit.Bool,
+                                     has_successor: MoonBit.Bool,
+                                     source_sleeping: MoonBit.Bool): any;
+
+export function quota_retry_evaluate_readiness(quota_open: MoonBit.Bool,
+                                               newer_than_fence: MoonBit.Bool,
+                                               model_used_up: MoonBit.Bool,
+                                               account_open: MoonBit.Bool,
+                                               hold_expired: MoonBit.Bool): any;
+
+export function quota_retry_decide_choice(state: MoonBit.Int,
+                                          action: MoonBit.Int): any;
+
 export function retry_response_should_retry(ok: MoonBit.Bool,
                                             defers_retry: MoonBit.Bool,
                                             attempt: MoonBit.Int,
@@ -827,6 +855,15 @@ export function space_agent_run_channel_create_allowed(has_requested_space: Moon
 export function space_governance_participation_decision(existing_role_code: MoonBit.Int,
                                                         open_participation: MoonBit.Bool,
                                                         has_github: MoonBit.Bool): MoonBit.Int;
+
+export function unanswered_start_verdict(attempts: MoonBit.Int,
+                                         agent_connected: MoonBit.Bool): any;
+
+export function startup_failure_wake_gate(is_wrapper_startup_failed: MoonBit.Bool,
+                                          prior_rest_state: MoonBit.Int): any;
+
+export function startup_notice_plan(has_source_message: MoonBit.Bool,
+                                    is_held_session: MoonBit.Bool): any;
 
 export function tail_is_contiguous(live: MoonBit.Bool,
                                    claimed_epoch: MoonBit.Int64,

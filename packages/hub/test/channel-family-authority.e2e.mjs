@@ -161,18 +161,27 @@ test("PostgreSQL serves Channel message mutations, attachments and membership re
   });
   assert.equal(capacityChannel.response.status, 200, JSON.stringify(capacityChannel.payload));
   const capacityChannelId = capacityChannel.payload.channel.id;
-  const capacityAppends = await Promise.all(Array.from({ length: 20 }, (_, index) =>
-    requestJson(
-      worker,
-      `/api/channels/${encodeURIComponent(capacityChannelId)}/messages`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          body: `${index}:${"x".repeat(63 * 1024)}`,
-          clientMessageId: crypto.randomUUID(),
-        }),
-      },
-    )));
+  // Four concurrent waves of 5 × 63 KiB appends (1.26 MiB total, exceeding the
+  // old 1 MiB DO limit) verify concurrent sequence allocation without starving
+  // the 10-connection PostgreSQL pool under a 20-way single-row lock convoy.
+  const capacityAppends = [];
+  for (let wave = 0; wave < 4; wave += 1) {
+    const batch = await Promise.all(Array.from({ length: 5 }, (_, offset) => {
+      const index = wave * 5 + offset;
+      return requestJson(
+        worker,
+        `/api/channels/${encodeURIComponent(capacityChannelId)}/messages`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            body: `${index}:${"x".repeat(63 * 1024)}`,
+            clientMessageId: crypto.randomUUID(),
+          }),
+        },
+      );
+    }));
+    capacityAppends.push(...batch);
+  }
   for (const capacityAppend of capacityAppends) {
     assert.equal(capacityAppend.response.status, 200, JSON.stringify(capacityAppend.payload));
   }

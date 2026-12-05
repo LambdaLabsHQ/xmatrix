@@ -250,6 +250,14 @@ pub fn member_read_cursor_advance(Bool, Int64, Int64) -> Int64
 
 pub fn mention_read_state(Bool, Int32, Bool, Bool, Bool, Int64, Int64) -> Int32
 
+pub fn norn_answer_gate(Bool, Bool, Bool, Int32) -> NornAnswerGateDecision
+
+pub fn norn_broke_handoff_gate(Int32, Bool) -> Int32
+
+pub fn norn_multi_block_partition(Int32, Int32) -> NornMultiBlockPartition
+
+pub fn norn_question_ask_gate(Int32, Int32) -> Bool
+
 pub fn norn_split_next_token(FixedArray[Int32], Int32, Bool, Bool) -> TokenScanStep
 
 pub fn norn_strip_trailing_recommended_end(FixedArray[Int32]) -> TrailingBadgeMatch
@@ -316,9 +324,15 @@ pub fn quota_future_skew_sec(Int64, Int64) -> Int64
 
 pub fn quota_merge_used_percent(Int32, Int32, Bool) -> Int32
 
+pub fn quota_recovery_route(Bool, Bool, Bool, Bool) -> QuotaRecoveryRoute
+
 pub fn quota_refusal_attribution_mode(Bool, Int32, Int32, Bool, Int32) -> Int32
 
 pub fn quota_reset_matches(Int64, Int64) -> Bool
+
+pub fn quota_retry_decide_choice(Int32, Int32) -> QuotaRetryChoiceDecision
+
+pub fn quota_retry_evaluate_readiness(Bool, Bool, Bool, Bool, Bool) -> QuotaRetryReadinessVerdict
 
 pub fn read_through_sequence_valid(Bool, Bool, Int64) -> Bool
 
@@ -368,6 +382,10 @@ pub fn space_governance_participation_decision(Int32, Bool, Bool) -> Int32
 
 pub fn space_member_creation_decision(Bool, Int32, Bool, Bool) -> Int32
 
+pub fn startup_failure_wake_gate(Bool, Int32) -> StartupFailureWakeDecision
+
+pub fn startup_notice_plan(Bool, Bool) -> StartupNoticePlan
+
 pub fn tail_begin_read_mark(Bool, Int64) -> Int64
 
 pub fn tail_claim_epoch(Int64, Int64) -> Int64
@@ -387,6 +405,8 @@ pub fn turn_retry_is_active(Int32) -> Bool
 pub fn turn_retry_next_attempt(Int32, Int32) -> Int32
 
 pub fn turn_retry_terminal_action_state(Int32, Bool, Int32) -> Int32
+
+pub fn unanswered_start_verdict(Int32, Bool) -> UnansweredStartVerdict
 
 pub fn warmup_dispatch_count(Int32, Int32, Int32, Int32) -> Int32
 
@@ -484,6 +504,17 @@ pub struct NormalizedSelectionSpan {
   span_end : Int32
 }
 
+pub(all) struct NornAnswerGateDecision {
+  admitted : Bool
+  http_status : Int32
+}
+
+pub(all) struct NornMultiBlockPartition {
+  started : Int32
+  failed : Int32
+  outcome : Int32
+}
+
 pub(all) struct OneLevelPlacementPlan {
   resolved_parent_kind : Int32
   subtree_parent_kind : Int32
@@ -492,6 +523,26 @@ pub(all) struct OneLevelPlacementPlan {
 pub(all) struct ProblemSurface {
   primary_kind : Int32
   details_hold_code : Bool
+}
+
+pub(all) struct QuotaRecoveryRoute {
+  route_code : Int32
+  emit_handoff : Bool
+  stop_source_first : Bool
+  allow_source_wake : Bool
+  auto_schedule : Bool
+}
+
+pub(all) struct QuotaRetryChoiceDecision {
+  next_state : Int32
+  http_status : Int32
+  schedule_check : Bool
+  reconcile_dispatch : Bool
+}
+
+pub(all) struct QuotaRetryReadinessVerdict {
+  ready : Bool
+  doorbell : Bool
 }
 
 pub(all) struct QuotaWindowExpiry {
@@ -522,6 +573,17 @@ pub struct SpanBounds {
   span_end : Int32
 }
 
+pub(all) struct StartupFailureWakeDecision {
+  next_rest_state : Int32
+  allow_auto_wake : Bool
+}
+
+pub(all) struct StartupNoticePlan {
+  target : Int32
+  dedupe_scope : Int32
+  post_channel_message : Bool
+}
+
 pub struct StoppedCommentParse {
   matched : Bool
   indent_end : Int32
@@ -539,6 +601,11 @@ pub struct TokenScanStep {
 pub struct TrailingBadgeMatch {
   matched : Bool
   trimmed_end : Int32
+}
+
+pub(all) struct UnansweredStartVerdict {
+  verdict : Int32
+  emit_notice : Bool
 }
 
 // Type aliases
