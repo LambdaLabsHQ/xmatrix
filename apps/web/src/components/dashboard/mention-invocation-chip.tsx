@@ -265,7 +265,7 @@ export function MentionOnlyChip({ rejection, labelContent, onStart }: {
     <Popover.Description className={INTENT_READING_CLASS}>
       This message names the Agent without asking it to start, so none was started.
     </Popover.Description>
-    {onStart && <button type="button" className="app-intent-launch inline-flex items-center gap-1.5 mb-[10px] px-3 py-[7px] border border-[color-mix(in_oklab,oklch(0.72_0.16_70)_45%,var(--border))] rounded-[10px] bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_12%,transparent)] text-foreground [font:inherit] font-semibold cursor-pointer transition-[background-color,transform] duration-160 hover:enabled:bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_22%,transparent)] active:enabled:scale-[.97] disabled:cursor-default disabled:opacity-80 [&_svg]:text-[oklch(0.68_0.16_70)] data-[state=launching]:[&_[data-slot=animated-icon]]:animate-[intent-zap_700ms_ease-in-out_infinite_alternate] motion-reduce:data-[state=launching]:[&_[data-slot=animated-icon]]:animate-none" data-state={starting}
+    {onStart && <button type="button" className="app-intent-launch inline-flex items-center gap-1.5 mb-[10px] px-3 py-[7px] border border-[color-mix(in_oklab,oklch(0.72_0.16_70)_45%,var(--border))] rounded-[10px] bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_12%,transparent)] text-foreground font-semibold cursor-pointer transition-[background-color,transform] duration-160 hover:enabled:bg-[color-mix(in_oklab,oklch(0.72_0.16_70)_22%,transparent)] active:enabled:scale-[.97] disabled:cursor-default disabled:opacity-80 [&_svg]:text-[oklch(0.68_0.16_70)] data-[state=launching]:[&_[data-slot=animated-icon]]:animate-[intent-zap_700ms_ease-in-out_infinite_alternate] motion-reduce:data-[state=launching]:[&_[data-slot=animated-icon]]:animate-none" data-state={starting}
       disabled={starting === "starting" || starting === "sent"} onClick={() => void start()}>
       <AnimatedIcon icon={Zap} aria-hidden="true" size={14} />
       {starting === "starting" ? "Starting…" : starting === "sent" ? "Start requested" : "Start"}
@@ -510,7 +510,7 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
  *  parameters that arrive afterwards highlight once inside the same mention. */
 export function MentionSummonPending({ labelContent, starting, fillKey }: { labelContent: ReactNode; starting: boolean; fillKey?: string }) {
   useEffect(() => { if (starting && fillKey) noteJevReading(fillKey); }, [starting, fillKey]);
-  return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]!`} data-reading={starting ? "true" : undefined}>
+  return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]!`} data-reading={starting ? "true" : undefined}>
     <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
     {starting && <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
       <span aria-hidden="true">·</span><span className="app-intent-reading-label font-semibold text-[var(--invocation-color)]">Starting</span>
