@@ -5,6 +5,8 @@
  * and draws it as an email. Anything that does not match that shape stays plain text.
  */
 
+import { trimTrailingNewlines } from "@xmatrix/core-mbt";
+
 export interface GmailLink { url: string; host: string; label: string }
 
 export type GmailSenderVerdict = "verified" | "failed" | "unverified" | "unknown";
@@ -87,7 +89,7 @@ export function parseGmailMessage(detail: string): GmailMessage | undefined {
   let body = text.slice(headerEnd + 2, linksStart).replace(/\n$/u, "");
   const incomplete = body.endsWith(`\n${INCOMPLETE}\n`) || body.endsWith(`\n${INCOMPLETE}`);
   if (incomplete) body = body.slice(0, body.lastIndexOf(`\n${INCOMPLETE}`));
-  body = body.replace(/\n+$/u, "");
+  body = trimTrailingNewlines(body);
   const bodyTruncated = body.endsWith(TRUNCATED);
   if (bodyTruncated) body = body.slice(0, -TRUNCATED.length);
   if (body === "(no text body)") body = "";
