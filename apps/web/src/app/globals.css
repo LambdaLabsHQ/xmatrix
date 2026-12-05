@@ -5,7 +5,6 @@
 @import "./liquid-glass.css";
 @import "prosemirror-view/style/prosemirror.css" layer(base);
 @import "prosemirror-gapcursor/style/gapcursor.css" layer(base);
-@import "prosemirror-tables/style/tables.css" layer(base);
 @import "./page-document.css";
 @import "./admin-paper.css";
 

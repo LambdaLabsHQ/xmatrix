@@ -1,5 +1,7 @@
+import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { markdownToPageDoc, pageDiffSchema, pageDocBlocks, pageSchema } from "@xmatrix/protocol/page-document";
 import { DOMSerializer, type Node as DocNode, type Schema } from "prosemirror-model";
+import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "@/components/dashboard/live-block-node-views";
 import { pageMediaElement, type PageMediaUrl } from "./page-media";
 import { drawPageReferences, type PageReferenceTargets } from "./page-reference-chips";
 import { markShortCells } from "./page-table-cells";
@@ -20,6 +22,17 @@ function serializerOf(schema: Schema): DOMSerializer {
         ? ["li", { class: "", "data-checked": "", ...change }, ["div", 0]]
         : ["li", { class: "page-task", "data-checked": String(node.attrs.checked), ...change },
           ["input", { type: "checkbox", tabindex: "-1", ...(node.attrs.checked ? { checked: "" } : {}) }], ["div", 0]];
+    },
+    table: () => {
+      const tabIndex = tableScrollWrapperTabIndex(false);
+      return [
+        "div",
+        {
+          class: MESSAGE_TABLE_SCROLL_CLASS_NAME,
+          ...(tabIndex !== undefined ? { tabindex: String(tabIndex) } : {}),
+        },
+        ["table", { class: MESSAGE_TABLE_CLASS_NAME }, ["tbody", 0]],
+      ];
     },
   }, DOMSerializer.marksFromSchema(schema));
 }
