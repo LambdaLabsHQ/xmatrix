@@ -891,6 +891,9 @@ test "text_scan: O(n) collaborator fence parser, state step, horizontal ws, and 
   assert_eq(@core.has_trailing_incomplete_trigger(trig_slash), true)
   let ws_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x09] // "a \n\t"
   assert_eq(@core.trim_js_ws_end_index(ws_tail), 1)
+  assert_eq(@core.trim_trailing_class_end_index(ws_tail, 1), 3) // stops at '\n'
+  let lf_tail : FixedArray[Int] = [0x61, 0x20, 0x0A, 0x0A] // "a \n\n"
+  assert_eq(@core.trim_trailing_class_end_index(lf_tail, 2), 2) // strips trailing '\n's
 }
 
 ///|

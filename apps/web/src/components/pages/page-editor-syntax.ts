@@ -317,11 +317,11 @@ export function markdownShortcuts(): Plugin {
       return state.tr.replaceWith($start.before(), $start.after(), [nodes.horizontal_rule.create(), nodes.paragraph.create()])
         .delete(end, end);
     }),
-    new InputRule(/!\[([^\]]*)\]\(([^)\s]+)\)/u, (state, match, start, end) => {
+    new InputRule(/!\[([^[\]]*)\]\(([^)\s]+)\)$/u, (state, match, start, end) => {
       if (state.doc.resolve(start).parent.type.spec.code) return null;
       return state.tr.replaceWith(start, end, nodes.image.create({ src: match[2], alt: match[1] ?? "" }));
     }),
-    new InputRule(/\[([^\]]+)\]\(([^)\s]+)\)/u, (state, match, start, end) => {
+    new InputRule(/\[([^[\]]+)\]\(([^)\s]+)\)$/u, (state, match, start, end) => {
       const label = match[1];
       const href = match[2];
       if (!label || !href) return null;

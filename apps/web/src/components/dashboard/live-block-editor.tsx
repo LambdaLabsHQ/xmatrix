@@ -8,6 +8,7 @@ import {
   liveInsertCommitResolvedAction,
   liveMediaCanRevokeLocalUrl,
   liveMediaShouldClearEditorBuffer,
+  trailingAsciiSpaces,
 } from "@xmatrix/core-mbt";
 import {
   channelPresenceInstances,
@@ -438,7 +439,7 @@ function buildInitialDoc(initialBody: string): DocNode {
     const state = EditorState.create({ schema: pageSchema, doc });
     return state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;
   }
-  const trailingSpaces = /[ \t]+$/u.exec(initialBody)?.[0] ?? "";
+  const trailingSpaces = trailingAsciiSpaces(initialBody);
   if (!trailingSpaces) return doc;
   const plain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
   if (plain.endsWith(trailingSpaces)) return doc;
