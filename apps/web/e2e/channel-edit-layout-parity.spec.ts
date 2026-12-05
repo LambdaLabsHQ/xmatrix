@@ -181,7 +181,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
         messageId: "p-picture-row",
         channelId: E2E_CHANNEL.id,
         sequence: 8,
-        body: "多图横排：\n\n![one](attachment:1)\n![two](attachment:2)\n\n图下正文。",
+        body: "![one](attachment:1)\n![two](attachment:2)\n\n图下正文。",
         attachments: [
           { id: "att-1", kind: "image", name: "one.svg", mimeType: "image/svg+xml", size: 120, dataUrl: SQUARE_SVG_DATA_URL },
           { id: "att-2", kind: "image", name: "two.svg", mimeType: "image/svg+xml", size: 120, dataUrl: SQUARE_SVG_DATA_URL },
@@ -190,9 +190,20 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
         from: E2E_USER_SENDER,
       },
       {
-        messageId: "p-agent-cursor",
+        messageId: "p-inline-att",
         channelId: E2E_CHANNEL.id,
         sequence: 9,
+        body: "前文 ![one](attachment:1) 后文。",
+        attachments: [
+          { id: "att-1", kind: "image", name: "one.svg", mimeType: "image/svg+xml", size: 120, dataUrl: SQUARE_SVG_DATA_URL },
+        ],
+        sentAt: E2E_NOW,
+        from: E2E_USER_SENDER,
+      },
+      {
+        messageId: "p-agent-cursor",
+        channelId: E2E_CHANNEL.id,
+        sequence: 10,
         body: "带 Agent 协作光标的正文块，点击编辑时下方不得额外插入 BlockAttachedCursors。",
         sentAt: E2E_NOW,
         from: E2E_USER_SENDER,
@@ -200,7 +211,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       {
         messageId: "p-tall-block",
         channelId: E2E_CHANNEL.id,
-        sequence: 10,
+        sequence: 11,
         body: Array.from({ length: 16 }, (_, i) => `第 ${i + 1} 段长块文本，验证局部可见时点击聚焦不触发视口滚动跳变。`).join("\n\n"),
         sentAt: E2E_NOW,
         from: E2E_USER_SENDER,
@@ -208,7 +219,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       {
         messageId: "p-edited-diff",
         channelId: E2E_CHANNEL.id,
-        sequence: 11,
+        sequence: 12,
         body: "这是一条已编辑的消息正文，带底部版本差异栏。",
         editedAt: E2E_NOW,
         previousBody: "原始消息正文。",
@@ -219,7 +230,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       {
         messageId: "p-sentinel",
         channelId: E2E_CHANNEL.id,
-        sequence: 12,
+        sequence: 13,
         body: "末尾哨兵块。",
         sentAt: E2E_NOW,
         from: E2E_USER_SENDER,
@@ -291,6 +302,7 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       "p-mentions-refs",
       "p-external-img",
       "p-picture-row",
+      "p-inline-att",
       "p-agent-cursor",
       "p-tall-block",
       "p-edited-diff",
@@ -321,6 +333,8 @@ test.describe("Channel read vs edit zero-shift layout parity", () => {
       const before = await snapBlockLayout(page, id, "read");
       if (id === "p-tall-block") {
         await row.locator(".rich-message p").nth(7).click({ position: { x: 40, y: 10 } });
+      } else if (id === "p-picture-row") {
+        await row.locator(".rich-message p").last().click({ position: { x: 24, y: 10 } });
       } else {
         await row.locator(".rich-message").click({ position: { x: 24, y: 12 } });
       }

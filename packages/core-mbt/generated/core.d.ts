@@ -153,6 +153,11 @@ export function decide_channel_switch_read(force_refresh: MoonBit.Bool,
                                            has_painted_window: MoonBit.Bool,
                                            socket_will_serve: MoonBit.Bool): MoonBit.Int;
 
+export function css_utilities_beat_base_prosemirror(pm_spec: MoonBit.Int,
+                                                    pm_order: MoonBit.Int,
+                                                    util_spec: MoonBit.Int,
+                                                    util_order: MoonBit.Int): MoonBit.Bool;
+
 export function css_edit_override_beats_prosemirror(pm_spec: MoonBit.Int,
                                                     pm_order: MoonBit.Int,
                                                     override_spec: MoonBit.Int,

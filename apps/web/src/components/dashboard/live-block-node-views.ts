@@ -109,7 +109,7 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       // and `MessagePicture` + `message-image-attachment` (12rem square) for `attachment:<n>` tiles.
       this.dom.className = isNatural
         ? "group/img message-markdown-image relative mt-2 inline-block max-w-full align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary"
-        : "group/img message-image-attachment relative mr-2 inline-block w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem] border border-border bg-muted/40 align-top [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
+        : "group/img message-image-attachment relative block w-[min(12rem,100%)] overflow-hidden rounded-[0.75rem] border border-border bg-muted/40 [&.ProseMirror-selectednode]:outline-2 [&.ProseMirror-selectednode]:outline-offset-2 [&.ProseMirror-selectednode]:outline-primary";
       this.lastLayoutMode = layoutMode;
       this.lastUrl = undefined;
     }

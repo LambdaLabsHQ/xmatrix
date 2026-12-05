@@ -154,6 +154,10 @@ function cascadeWeight(layer, spec, important, order) {
 function editSelectorPred(sel) {
   const table = {
     "&_p": "(= tag 0)",
+    "&_p.message-picture-row": "(= tag 20)",
+    "&_p.message-picture-row:first-child": "(and (= tag 20) is_first (not leading_widget))",
+    "&>.ProseMirror-gapcursor:first-child+p.message-picture-row": "(and (= tag 20) (= parent 0) is_first leading_widget)",
+    "&>.ProseMirror-widget:first-child+p.message-picture-row": "(and (= tag 20) (= parent 0) is_first leading_widget)",
     "&_li_p": "(and (= tag 0) (or (= parent 2) (= parent 3)))",
     "&_li_p+p": "(and (= tag 0) (or (= parent 2) (= parent 3)) prev_is_p)",
     "&_li>div>*:first-child": "(and (or (= parent 2) (= parent 3)) is_first (not leading_widget))",
@@ -191,6 +195,9 @@ function editSelectorPred(sel) {
 }
 
 function editSelectorSpec(sel) {
+  if (sel === "&>.ProseMirror-gapcursor:first-child+p.message-picture-row" || sel === "&>.ProseMirror-widget:first-child+p.message-picture-row") return 401;
+  if (sel === "&_p.message-picture-row:first-child") return 301;
+  if (sel === "&_p.message-picture-row") return 201;
   if (sel === "&>*:first-child") return 200;
   if (sel === "&>.ProseMirror-gapcursor:first-child+*" || sel === "&>.ProseMirror-widget:first-child+*") return 300;
   if (sel === "&_blockquote>p:first-child") return 202;
@@ -229,6 +236,12 @@ function extractCssModel() {
     ["true", "margin-top", "0px"],
     ["true", "margin-bottom", "0px"],
     ["true", "margin-left", "0px"],
+    ["true", "margin-right", "0px"],
+    ["true", "display", "block"],
+    ["(= tag 13)", "display", "inline"],
+    ["(= tag 14)", "display", "table"],
+    ["(or (= tag 15) (= tag 16))", "display", "table-cell"],
+    ["(or (= tag 10) (= tag 11))", "display", "list-item"],
     ["true", "padding-top", "0px"],
     ["true", "padding-bottom", "0px"],
     ["true", "padding-left", "0px"],
@@ -258,6 +271,10 @@ function extractCssModel() {
       editRules.push({ pred: "true", layer: "utilities", spec: 100, important: false, order: eSeq++, prop: "font-variant-ligatures", val: "normal" });
       continue;
     }
+    if (tok === "whitespace-normal") {
+      editRules.push({ pred: "true", layer: "utilities", spec: 100, important: false, order: eSeq++, prop: "white-space", val: "normal" });
+      continue;
+    }
     const m = /^\[([^\]]+)\]:(.+)$/.exec(tok);
     if (!m) continue;
     const pred = editSelectorPred(m[1]);
@@ -282,7 +299,7 @@ function extractCssModel() {
   addImageTokens("(= tag 19)", domClassTernary[2]);
   const imgClassTernary = /img\.className = isNatural\s*\?\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(nodeViewsSrc);
   assert.ok(imgClassTernary, "LiveBlockImageNodeView must distinguish natural vs attachment_tile img classes");
-  addImageTokens("(= tag 18)", imgClassTernary[1]);
+  addImageTokens("(= tag 18)", imgClassTernary[1], "display");
   addImageTokens("(= tag 19)", imgClassTernary[2], "width");
   // Extract shared table & table-scroll wrapper classes from LiveBlockTableNodeView (used by both Read & Edit)
   const tableScrollMatch = /export const MESSAGE_TABLE_SCROLL_CLASS_NAME =\s*"([^"]+)"/.exec(nodeViewsSrc);
@@ -307,6 +324,9 @@ function extractCssModel() {
     if (pmCss.includes("font-variant-ligatures: none")) {
       editRules.push({ pred: "true", layer: pmLayer, spec: 100, important: false, order: eSeq++, prop: "font-variant-ligatures", val: "none" });
     }
+    if (pmCss.includes("white-space: break-spaces")) {
+      editRules.push({ pred: "true", layer: pmLayer, spec: 100, important: false, order: eSeq++, prop: "white-space", val: "break-spaces" });
+    }
     if (/\.ProseMirror pre\s*\{[^}]*white-space:\s*pre-wrap/.test(pmCss)) {
       editRules.push({ pred: "(= tag 12)", layer: pmLayer, spec: 101, important: false, order: eSeq++, prop: "white-space", val: "pre-wrap" });
     }
@@ -322,6 +342,7 @@ function extractCssModel() {
   }
   // Unlayered page-document.css task rules
   if (/:is\(\.page-document, \.app-live-block-editor\) li\.page-task/.test(pageDocCss)) {
+    editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "display", val: "flex" });
     editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "list-style-type", val: "none" });
     editRules.push({ pred: "(= tag 11)", layer: "unlayered", spec: 201, important: false, order: eSeq++, prop: "margin-left", val: "-1.5em" });
   }
@@ -386,7 +407,8 @@ function extractCssModel() {
   addReadTokens("(= tag 12)", "mt-4 w-full max-w-full overflow-x-auto border-0! rounded-[10px]! px-3.5 pb-[11px] pt-2.5 text-xs leading-5 whitespace-pre first:mt-0");
   const mdImgClass = /LoadingImage[^>]*className="([^"]+)"/.exec(mdImgSrc)?.[1] ?? "";
   addReadTokens("(= tag 18)", `mt-2 inline-block max-w-full align-top ${mdImgClass}`);
-  addReadTokens("(= tag 19)", "w-[min(12rem,100%)] overflow-hidden aspect-square object-cover rounded-[0.75rem] border");
+  addReadTokens("(= tag 19)", "block w-[min(12rem,100%)] overflow-hidden aspect-square object-cover rounded-[0.75rem] border");
+  addReadTokens("(= tag 20)", "flex mt-2.5 first:mt-0 whitespace-normal");
   // globals.css @layer utilities rules for nested lists and task items
   if (/\.xmatrix-app \.rich-message li > p:first-of-type/.test(globalsSrc)) {
     readRules.push({ pred: "(and (= tag 0) (or (= parent 2) (= parent 3)) is_first)", layer: "utilities", spec: 202, important: false, order: rSeq++, prop: "margin-top", val: "0px" });
@@ -404,9 +426,10 @@ function extractCssModel() {
 
 function validContextSmt() {
   return `(and
-    (>= tag 0) (<= tag 19)
+    (>= tag 0) (<= tag 20)
     (>= parent 0) (<= parent 7)
     (=> (= tag 0) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
+    (=> (= tag 20) (= parent 0))
     (=> (and (>= tag 1) (<= tag 6)) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
     (=> (= tag 7) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
     (=> (or (= tag 8) (= tag 9)) (or (= parent 0) (= parent 1) (= parent 2) (= parent 3)))
@@ -441,7 +464,7 @@ function buildResolveExpr(rules, prop) {
 }
 
 const PROPS = [
-  "margin-top", "margin-bottom", "margin-left",
+  "display", "margin-top", "margin-bottom", "margin-left", "margin-right",
   "padding-top", "padding-bottom", "padding-left", "padding-right",
   "white-space", "table-layout", "overflow-x", "font-variant-ligatures",
   "border-bottom-width", "border-radius", "list-style-type",
@@ -463,10 +486,101 @@ function resolveZ3Bin() {
   return null;
 }
 
-test("Z3 CSS Cascade Level 5 formal proof: UNSAT (0 counterexamples) across all Read vs Edit Markdown DOM contexts", () => {
+function parseSmtExpr(src) {
+  const tokens = src.replace(/;;[^\n]*/g, "").match(/\(|\)|[^\s()]+/g) || [];
+  let pos = 0;
+  function read() {
+    const tok = tokens[pos++];
+    if (tok === "(") {
+      const list = [];
+      while (tokens[pos] !== ")") list.push(read());
+      pos += 1;
+      return list;
+    }
+    if (tok === "true") return true;
+    if (tok === "false") return false;
+    if (/^-?\d+$/.test(tok)) return Number(tok);
+    return tok;
+  }
+  return read();
+}
+
+function evalSmtAst(ast, env) {
+  if (typeof ast === "boolean" || typeof ast === "number") return ast;
+  if (typeof ast === "string") return env[ast];
+  const [op, ...args] = ast;
+  if (op === "and") return args.every((a) => Boolean(evalSmtAst(a, env)));
+  if (op === "or") return args.some((a) => Boolean(evalSmtAst(a, env)));
+  if (op === "not") return !evalSmtAst(args[0], env);
+  if (op === "=>") return !evalSmtAst(args[0], env) || Boolean(evalSmtAst(args[1], env));
+  if (op === "=") return evalSmtAst(args[0], env) === evalSmtAst(args[1], env);
+  if (op === ">=") return evalSmtAst(args[0], env) >= evalSmtAst(args[1], env);
+  if (op === "<=") return evalSmtAst(args[0], env) <= evalSmtAst(args[1], env);
+  throw new Error(`Unsupported SMT op: ${op}`);
+}
+
+function enumerateValidContexts() {
+  const validAst = parseSmtExpr(validContextSmt());
+  const out = [];
+  for (let tag = 0; tag <= 20; tag++) {
+    for (let parent = 0; parent <= 7; parent++) {
+      for (const is_first of [false, true]) {
+        for (const is_last of [false, true]) {
+          for (const is_last_row of [false, true]) {
+            for (const prev_is_p of [false, true]) {
+              for (const prev_is_li of [false, true]) {
+                for (const leading_widget of [false, true]) {
+                  const env = { tag, parent, is_first, is_last, is_last_row, prev_is_p, prev_is_li, leading_widget };
+                  if (evalSmtAst(validAst, env)) out.push(env);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function resolvePropExhaustive(rules, prop) {
+  return rules
+    .filter((r) => r.prop === prop)
+    .map((r) => ({ ast: parseSmtExpr(r.pred), val: r.val, w: cascadeWeight(r.layer, r.spec, r.important, r.order) }))
+    .sort((a, b) => b.w - a.w);
+}
+
+test("CSS Cascade Level 5 formal proof: exhaustive UNSAT + Z3 SMT-LIB2 cross-check across all Read vs Edit Markdown DOM contexts", () => {
   const { readRules, editRules } = extractCssModel();
+  const validContexts = enumerateValidContexts();
+  assert.ok(validContexts.length > 500, `Expected non-trivial valid DOM context space, got ${validContexts.length}`);
+
+  // 1. Exhaustive complete decision procedure over the exact finite SMT domain (runs on every CI runner).
+  const exhaustiveCounterexamples = [];
+  for (const prop of PROPS) {
+    const rSorted = resolvePropExhaustive(readRules, prop);
+    const eSorted = resolvePropExhaustive(editRules, prop);
+    for (const env of validContexts) {
+      const readVal = rSorted.find((r) => evalSmtAst(r.ast, env))?.val ?? "<unset>";
+      const editVal = eSorted.find((r) => evalSmtAst(r.ast, env))?.val ?? "<unset>";
+      if (readVal !== editVal) {
+        exhaustiveCounterexamples.push({ prop, env, readVal, editVal });
+        break;
+      }
+    }
+  }
+  assert.deepEqual(
+    exhaustiveCounterexamples,
+    [],
+    `Exhaustive CSS Cascade proof discovered Read/Edit counterexamples:\n${JSON.stringify(exhaustiveCounterexamples, null, 2)}`,
+  );
+
+  // 2. Independent Z3 SMT-LIB2 cross-verification whenever z3 is installed (or enforced via REQUIRE_Z3=1).
   const z3Bin = resolveZ3Bin();
-  assert.ok(z3Bin, "z3 must be available to run formal CSS cascade proof");
+  if (process.env.REQUIRE_Z3 === "1") {
+    assert.ok(z3Bin, "REQUIRE_Z3=1 set, but z3 binary was not found");
+  }
+  if (!z3Bin) return;
 
   const counterexamples = [];
   for (const prop of PROPS) {

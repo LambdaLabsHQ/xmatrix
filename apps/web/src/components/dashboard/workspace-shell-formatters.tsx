@@ -147,8 +147,20 @@ export function createMessageMarkdownComponents(
         </li>
       );
     }
+    const looseFirstChild = items[0];
+    const looseCheckbox = isValidElement<{ children?: React.ReactNode }>(looseFirstChild)
+      ? Children.toArray(looseFirstChild.props.children).find(isTaskCheckboxElement)
+      : undefined;
+    const looseChecked = isValidElement<{ checked?: unknown }>(looseCheckbox) && Boolean(looseCheckbox.props.checked);
     return (
-      <li className="task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top">
+      <li
+        className={
+          looseChecked
+            ? "task-list-item list-none -ml-[1.5em] pl-[1.55em] text-muted-foreground [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
+            : "task-list-item list-none -ml-[1.5em] pl-[1.55em] [&>p:first-child>[data-task-checkbox]]:-ml-[1.55em] [&>p:first-child>[data-task-checkbox]]:mr-[0.5em] [&>p:first-child>[data-task-checkbox]]:align-top"
+        }
+        data-checked={String(looseChecked)}
+      >
         {rendered}
       </li>
     );

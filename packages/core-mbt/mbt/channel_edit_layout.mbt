@@ -348,3 +348,30 @@ pub fn css_edit_override_beats_prosemirror(
   css_cascade_priority(4, false, override_spec, override_order) >
   css_cascade_priority(4, false, pm_spec, pm_order)
 }
+
+///|
+/// Proves that placing third-party ProseMirror/tables CSS into `@layer base`
+/// (`layer = 1`, via `@import "..." layer(base);` in `globals.css`) guarantees
+/// every Tailwind `@layer utilities` declaration (`layer = 3`) strictly beats
+/// every non-important ProseMirror rule regardless of selector specificity or
+/// source order.
+#export_name("css_utilities_beat_base_prosemirror")
+pub fn css_utilities_beat_base_prosemirror(
+  pm_spec : Int,
+  pm_order : Int,
+  util_spec : Int,
+  util_order : Int,
+) -> Bool where {
+  proof_require: pm_spec >= 0 &&
+    pm_spec <= 9999 &&
+    pm_order >= 0 &&
+    pm_order <= 9999 &&
+    util_spec >= 0 &&
+    util_spec <= 9999 &&
+    util_order >= 0 &&
+    util_order <= 9999,
+  proof_ensure: res => res == true,
+} {
+  css_cascade_priority(3, false, util_spec, util_order) >
+  css_cascade_priority(1, false, pm_spec, pm_order)
+}

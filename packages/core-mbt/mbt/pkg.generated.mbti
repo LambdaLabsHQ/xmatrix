@@ -92,6 +92,8 @@ pub fn css_cascade_priority(Int32, Bool, Int32, Int32) -> Int32
 
 pub fn css_edit_override_beats_prosemirror(Int32, Int32, Int32, Int32) -> Bool
 
+pub fn css_utilities_beat_base_prosemirror(Int32, Int32, Int32, Int32) -> Bool
+
 pub fn cursor_clamp_anchor_x(Int32, Int32, Int32) -> Int32
 
 pub fn cursor_ink_span_bounds(Int32, Int32, Int32) -> InkSpan
