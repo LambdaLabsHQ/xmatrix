@@ -42,6 +42,12 @@ export interface AnchorTextRange {
   readonly end: number;
 }
 
+export interface CommentDraftAnchor {
+  readonly targetMessageId: string;
+  readonly quote: string;
+  readonly range: AnchorTextRange;
+}
+
 export const MAX_REDUCTION_QUOTE_CHARS = 240;
 
 const LEADING_COMMENT_FENCE_RE = /^```comment[ \t]*\r?\n([\s\S]*?)\r?\n```(?:[ \t]*\r?\n|$)/u;
