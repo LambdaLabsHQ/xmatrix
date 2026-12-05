@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
+
+Improves in-flow Channel comments (`reduction-request-card.tsx`, `workspace-shell-rich-message.tsx`, `workspace-message-timeline.tsx`): (1) adapts card width to content and viewport (`w-fit` bounded by `18rem`–`40rem` on desktop, `32rem` cap for composers, 100% bounded on mobile/nested lists); (2) replaces the ambiguous bare `✓` icon with an explicit `解决` button; (3) prevents clicking beside a comment card or entering `LiveBlockEditor` on the target block from collapsing/unmounting open inline comment cards. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: commands are edited in place in their highlight and land on ↵
 
 Only commands are held, never the message block. A command is an `@agent k:v` summon or handoff, a connector command (`@github:create_issue …`, which had no hold and could post half-typed on a pause), or a ` ```norn ` / ` ```collaborators ` block. On a pause, the Web editor and the Hub idle flush both land the block with every unlanded command held back in place (`landedCommandProjection`). An edited command keeps its landed text, a new one is left out, and the prose around and after it, including a summon's task words, lands live. Deleting a landed command still waits for an explicit landing, because it stops an Agent. The "Buffered in document — click outside or press ⌘↵ to apply" bar with Cancel / Apply is gone. An unlanded command is drawn hollow (dashed ink outline, no fill) in its own highlight and fills to the normal chip once it lands. A faint `↵` stands at the end of its line, and Enter there lands it. Shift+Enter still breaks the line, Enter inside a code block still writes a new line, and Esc reverts. Protocol, Hub, Web. Recovery is a CI-validated beta reverting this change.
