@@ -102,10 +102,10 @@ export function unexpectedRequestFailureContext(
   };
 }
 
-/** Deploy eviction text; keep local so this module does not import durable-object-failure. */
 const DURABLE_OBJECT_CODE_UPDATE_RESET = /Durable Object reset because its code was updated/u;
 
-function durableObjectResetForCodeUpdate(error: unknown): boolean {
+/** True only when a deploy evicted the Durable Object mid-call, never overload or storage failure. */
+export function durableObjectResetForCodeUpdate(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const message = (error as { message?: unknown }).message;
   return typeof message === "string" && DURABLE_OBJECT_CODE_UPDATE_RESET.test(message);
