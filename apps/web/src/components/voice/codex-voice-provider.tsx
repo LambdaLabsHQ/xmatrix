@@ -48,7 +48,16 @@ import {
   type VoiceSpaceChannelSummary,
   type VoiceSpacePageSummary,
 } from "./space-voice-context";
-import { executeSpaceVoiceDirectives, type PendingVoiceSend } from "./space-voice-directives";
+import {
+  executeSpaceVoiceDirectives,
+  type PendingVoiceSend,
+  type SpaceVoiceDirectiveEnv,
+} from "./space-voice-directives";
+import {
+  buildSpaceBrainInstructions,
+  executeSpaceVoiceToolCall,
+  SPACE_VOICE_DYNAMIC_TOOLS,
+} from "./space-voice-tools";
 import {
   buildVoiceSystemInstructions,
   captureViewportSnapshot,
@@ -244,12 +253,10 @@ export function CodexVoiceProvider({
     setTranscripts((prev) => [...prev.slice(-19), entry]);
   }, []);
 
-  const runDirectives = useCallback(async (directives: readonly VoiceDirective[]) => {
+  const buildDirectiveEnv = useCallback((): SpaceVoiceDirectiveEnv | null => {
     const current = liveRef.current;
-    if (!current.token || directives.length === 0) {
-      return { executed: false, viewportMoved: false, replyParts: [] as string[] };
-    }
-    const result = await executeSpaceVoiceDirectives(directives, {
+    if (!current.token) return null;
+    return {
       spaceId: current.spaceId,
       spaceName: current.spaceName,
       token: current.token,
@@ -269,12 +276,20 @@ export function CodexVoiceProvider({
       onPagesLoaded: (loaded) => {
         fetchedPagesRef.current = loaded;
       },
-    });
+    };
+  }, []);
+
+  const runDirectives = useCallback(async (directives: readonly VoiceDirective[]) => {
+    const env = buildDirectiveEnv();
+    if (!env || directives.length === 0) {
+      return { executed: false, viewportMoved: false, replyParts: [] as string[] };
+    }
+    const result = await executeSpaceVoiceDirectives(directives, env);
     if (result.viewportMoved) {
       lastViewportActionAtRef.current = Date.now();
     }
     return result;
-  }, []);
+  }, [buildDirectiveEnv]);
 
   // Keep viewport controller, view-switch context, and live Page DOM diff synced while active.
   const isLive = uiState === "live" || uiState === "muted";
@@ -480,6 +495,10 @@ export function CodexVoiceProvider({
         ? captureViewportSnapshot(vpKind, current.activeSurface.id, current.activeSurface.title)
         : null;
       const instructions = buildVoiceSystemInstructions(snapshot, { spaceName: current.spaceName });
+      const brainInstructions = buildSpaceBrainInstructions({
+        spaceName: current.spaceName,
+        activeSurface: current.activeSurface,
+      });
       const initialItems = buildSpaceVoiceInitialItems({
         spaceName: current.spaceName,
         activeSurface: current.activeSurface,
@@ -559,6 +578,19 @@ export function CodexVoiceProvider({
               appendTranscript({ id: crypto.randomUUID(), role: "assistant", text: clean, at: Date.now() });
             }
           },
+          onToolCall(callId, tool, argumentsJson) {
+            const env = buildDirectiveEnv();
+            if (!env) {
+              void session.sendToolResult(callId, false, "Voice session is no longer authenticated.");
+              return;
+            }
+            void executeSpaceVoiceToolCall(tool, argumentsJson, env).then(({ success, text }) => {
+              void session.sendToolResult(callId, success, text);
+            });
+          },
+          onReasoning() {
+            setLastAction("Thinking across Space…");
+          },
           onDelegation(itemId, text) {
             const directives = parseDelegatedVoiceDirectives(text);
             const hasSpaceAction = directives.some(
@@ -600,11 +632,13 @@ export function CodexVoiceProvider({
       sessionRef.current = session;
       await session.start({
         instructions,
+        brainInstructions,
+        dynamicTools: SPACE_VOICE_DYNAMIC_TOOLS,
         ...(initialItems.length > 0 ? { initialItems } : {}),
         ...(selectedVoice ? { voice: selectedVoice } : {}),
       });
     },
-    [appendTranscript, runDirectives, stopVoice],
+    [appendTranscript, buildDirectiveEnv, runDirectives, stopVoice],
   );
 
   const startVoice = useCallback(async () => {

@@ -732,8 +732,12 @@ export interface MachineDaemonCodexVoiceCommand {
   sdpOffer?: string;
   voice?: string;
   instructions?: string;
+  brainInstructions?: string;
+  dynamicTools?: import("../codex-voice.js").CodexVoiceDynamicTool[];
   initialItems?: import("../codex-voice.js").CodexVoiceInitialItem[];
   role?: import("../codex-voice.js").CodexVoiceRole;
+  callId?: string;
+  success?: boolean;
   text?: string;
   afterSeq?: number;
   waitMs?: number;
