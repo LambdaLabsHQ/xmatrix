@@ -299,9 +299,25 @@ function extractCssModel() {
   const mediaFrameSrc = readFile("apps/web/src/components/dashboard/message-media-frame.ts");
   const imageSizeClass = /MESSAGE_IMAGE_SIZE_CLASS = "([^"]+)"/.exec(mediaFrameSrc);
   assert.ok(imageSizeClass, "Expected MESSAGE_IMAGE_SIZE_CLASS in message-media-frame.ts");
+  const readImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
+  assert.ok(readImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_CLASS in message-media-frame.ts");
+  const readImageClass = readImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(readImageClass.includes("shadow-none"), "Read image frame must force shadow-none");
+  assert.ok(readImageClass.includes("bg-transparent"), "Read image frame must stay transparent (no muted mat)");
   const editImageClassTpl = /MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS =\s*`([^`]+)`/.exec(mediaFrameSrc);
   assert.ok(editImageClassTpl, "Expected MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS in message-media-frame.ts");
-  const editImageClass = editImageClassTpl[1].replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(
+    editImageClassTpl[1].includes("${MESSAGE_IMAGE_ATTACHMENT_CLASS}"),
+    "Edit image frame must extend MESSAGE_IMAGE_ATTACHMENT_CLASS (same pattern as video) — do not restate the box",
+  );
+  assert.ok(
+    !editImageClassTpl[1].includes("bg-muted"),
+    "Edit image frame must not add a muted fill that diverges from read",
+  );
+  const editImageClass = editImageClassTpl[1]
+    .replaceAll("${MESSAGE_IMAGE_ATTACHMENT_CLASS}", readImageClass)
+    .replaceAll("${MESSAGE_IMAGE_SIZE_CLASS}", imageSizeClass[1]);
+  assert.ok(editImageClass.includes("shadow-none"), "Edit image frame must inherit shadow-none from read");
   assert.ok(
     /layoutMode === "natural"[\s\S]*NATURAL_IMAGE_CLASS[\s\S]*MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS/.test(nodeViewsSrc),
     "LiveBlockImageNodeView must distinguish natural vs attachment_tile wrapper classes",
