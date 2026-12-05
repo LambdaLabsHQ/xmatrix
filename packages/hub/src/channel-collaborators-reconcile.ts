@@ -330,6 +330,7 @@ export async function reconcileBirthplaceSummonEditDelta(input: {
         ...(fact.effort ? { effort: fact.effort } : {}),
         ...(fact.repo ? { repo: fact.repo } : {}),
         ...(fact.pwd ? { pwd: fact.pwd } : {}),
+        ...(fact.goal ? { goal: fact.goal } : {}),
       });
     }
     return {
@@ -749,11 +750,19 @@ export function createChannelCollaboratorReconcilePort(input: {
             : undefined;
         const repository = to.repo ?? metaStr("remoteRepo") ?? metaStr("checkoutRepo");
         const directory = to.pwd ?? (!repository && !metaStr("managedWorkspaceKey") ? source.workspace?.canonicalCwd : undefined);
+        const birthplace = await runtimeRepository(env).findInstanceBirthplace({
+          requestId: `collab-handoff-birthplace:${requestId}:${ordinal}`.slice(0, 200),
+          channelId,
+          instanceId: source.instanceId,
+          ordinal,
+        }).catch(() => null);
+        const handoffSourceMessageId = birthplace?.sourceMessageId
+          ?? `${sourceMessageId}:handoff:${ordinal}`.slice(0, 200);
         const result = await launchHandoffSuccessor(env, {
           commandId: `collab-handoff:${requestId}:${ordinal}`.slice(0, 200),
           actorUserId,
           channelId,
-          sourceMessageId: `${sourceMessageId}:handoff:${ordinal}`.slice(0, 200),
+          sourceMessageId: handoffSourceMessageId,
           sourceRunId: source.runId,
           sourceInstanceId: source.instanceId,
           sourceAddress: `@${target}`,

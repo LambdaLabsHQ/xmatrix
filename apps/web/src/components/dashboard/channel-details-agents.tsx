@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, Pencil, Plus, RefreshCw, Square, Users } from "lucide-react";
+import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, MoreHorizontal, Pause, RefreshCw, Square, Users } from "lucide-react";
 import {
   AGENT_RUNTIME_TURN_INTERRUPT,
   detailsErrorCodeText,
@@ -47,7 +47,6 @@ import {
   WAITING_STALE_MS,
 } from "./agent-work-intent";
 import { agentWorkCanReborn, agentWorkDisplayStatus, NO_BUSY_INSTANCES } from "./agent-work-view";
-import { ChannelCollaboratorDeclaration } from "./channel-collaborator-declaration";
 import { Face } from "./face";
 import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
@@ -102,8 +101,6 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   space,
   workspaces,
   registrations,
-  machines,
-  canEditCollaborators = false,
   token,
   currentUserId,
   timeline = NO_TIMELINE,
@@ -171,70 +168,18 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
     [agentItems, channel, currentUserId],
   );
   const ownerDaemons = useOwnerMachineDaemons(hasOwnAgent, token, currentUserId);
-  const [editingDeclaration, setEditingDeclaration] = useState<{ appendNewLine: boolean } | null>(null);
-  const canDeclare = Boolean(canEditCollaborators && token);
-
-  useEffect(() => {
-    setEditingDeclaration(null);
-  }, [channel.id]);
 
   if (
     humanCollaborators.length === 0
     && agentItems.length === 0
     && pendingLaunches.length === 0
-    && !canDeclare
-    && !editingDeclaration
   ) return null;
-
-  const headerAction = canDeclare && !editingDeclaration ? (
-    <div className="flex items-center gap-1.5">
-      {agentItems.length > 0 && (
-        <button
-          type="button"
-          onClick={() => setEditingDeclaration({ appendNewLine: false })}
-          title="Edit collaborators"
-          aria-label="Edit collaborators"
-          data-testid="channel-collaborators-edit-trigger"
-          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-        >
-          <Pencil className="size-3" aria-hidden="true" />
-          <span>Edit</span>
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={() => setEditingDeclaration({ appendNewLine: agentItems.length > 0 })}
-        title="Add collaborator"
-        aria-label="Add collaborator"
-        data-testid="channel-collaborators-add-trigger"
-        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
-      >
-        <Plus className="size-3.5" aria-hidden="true" />
-      </button>
-    </div>
-  ) : undefined;
 
   return (
     <DetailBlock
       title="Collaborators"
       icon={<Users className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
-      action={headerAction}
     >
-      {editingDeclaration ? (
-        <ChannelCollaboratorDeclaration
-          key={`${channel.id}:${editingDeclaration.appendNewLine ? "add" : "edit"}`}
-          channel={channel}
-          spaceId={space?.id ?? channel.spaceId}
-          token={token ?? null}
-          canEdit={canDeclare}
-          machines={machines}
-          registrations={registrations}
-          variant="rail"
-          startEditing
-          initialAppendNewLine={editingDeclaration.appendNewLine}
-          onEditingDone={() => setEditingDeclaration(null)}
-        />
-      ) : (
       <div className="space-y-0.5">
         {activeHumans.map((human) => (
           <RailHumanRow
@@ -372,19 +317,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
             onJumpToMessage={onJumpToMessage}
           />
         ))}
-        {agentItems.length === 0 && pendingLaunches.length === 0 && canDeclare && (
-          <button
-            type="button"
-            onClick={() => setEditingDeclaration({ appendNewLine: false })}
-            data-testid="channel-collaborators-edit-trigger"
-            className="inline-flex items-center gap-1.5 px-1.5 py-1 text-xs text-muted-foreground/80 transition-colors hover:text-foreground"
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            <span>Add collaborator</span>
-          </button>
-        )}
       </div>
-      )}
     </DetailBlock>
   );
 });

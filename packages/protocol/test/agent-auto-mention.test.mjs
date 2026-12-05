@@ -166,11 +166,11 @@ test("a condition can be a summon's first word: Auto narrowed by it", () => {
   assert.deepEqual(both.map(item => item.text), ["@codex repo:a/b", "@model:m"]);
 });
 
-test("compact unified @agent(k:v, ...) syntax parses identically to space shorthand and supports goal + Norn ~k=\"v\"", () => {
-  const [compact] = parseAutoLaunchMentions('请 @claude(repo:LambdaLabsHQ/xmatrix, model:opus, effort:high, goal:"修 bug", param.fast:on) 看一下');
-  assert.equal(compact.error, undefined);
-  assert.equal(compact.text, '@claude(repo:LambdaLabsHQ/xmatrix, model:opus, effort:high, goal:"修 bug", param.fast:on)');
-  assert.deepEqual(compact.tags, {
+test("canonical unparenthesized @agent k:v syntax supports repo, model, effort, goal, and param.*", () => {
+  const [summon] = parseAutoLaunchMentions('请 @claude repo:LambdaLabsHQ/xmatrix model:opus effort:high goal:"修 bug" param.fast:on 看一下');
+  assert.equal(summon.error, undefined);
+  assert.equal(summon.text, '@claude repo:LambdaLabsHQ/xmatrix model:opus effort:high goal:"修 bug" param.fast:on');
+  assert.deepEqual(summon.tags, {
     harness: "claude",
     repo: "LambdaLabsHQ/xmatrix",
     model: "opus",
@@ -179,20 +179,7 @@ test("compact unified @agent(k:v, ...) syntax parses identically to space shorth
     parameters: '{"fast":"on"}',
   });
 
-  const [shorthand] = parseAutoLaunchMentions('请 @claude repo:LambdaLabsHQ/xmatrix model:opus effort:high goal:"修 bug" param.fast:on 看一下');
-  assert.equal(shorthand.error, undefined);
-  assert.deepEqual(shorthand.tags, compact.tags);
-
-  const [nornLegacy] = parseAutoLaunchMentions('@auto(~repo="LambdaLabsHQ/xmatrix", ~model="opus", ~goal="修 bug")');
-  assert.equal(nornLegacy.error, undefined);
-  assert.deepEqual(nornLegacy.tags, { repo: "LambdaLabsHQ/xmatrix", model: "opus", goal: "修 bug" });
-
-  const [condParen] = parseAutoLaunchMentions("@machine:Mac(model:opus, effort:high) review");
-  assert.equal(condParen.error, undefined);
-  assert.deepEqual(condParen.tags, { machine: "Mac", model: "opus", effort: "high" });
-  assert.equal(condParen.text, "@machine:Mac(model:opus, effort:high)");
-
-  // Natural parenthetical prose is not misread as an attribute list.
+  // Natural parenthetical prose after @agent stays ordinary prose.
   const [proseParen] = parseAutoLaunchMentions("@claude(看这里) 请检查");
   assert.equal(proseParen.error, undefined);
   assert.equal(proseParen.text, "@claude");

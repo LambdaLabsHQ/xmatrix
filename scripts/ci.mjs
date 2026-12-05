@@ -22,6 +22,7 @@ import { discoverScriptTests } from "./ci-script-tests.mjs";
 import { rustCompileCacheEnv } from "./kache-env.mjs";
 import { playwrightLinuxLibraryPath } from "./playwright-linux-deps.mjs";
 import { rustTestThreadCount } from "./rust-test-threads.mjs";
+import { partitionCachedTests } from "./test-content-cache.mjs";
 import { turboCacheArgs } from "./turbo-cache.mjs";
 import { WEB_E2E_FIXTURE_ENV } from "../apps/web/e2e/fixture-env.mjs";
 
@@ -83,6 +84,32 @@ const playwrightPortLease = await leasePort({
 const playwrightPortBase = playwrightPortLease.port;
 process.on("exit", playwrightPortLease.release);
 const scriptTests = discoverScriptTests(rootDir);
+const scriptCachePlan = selected.includes("node-checks")
+  ? partitionCachedTests({
+      rootDir,
+      scope: "node-scripts",
+      files: scriptTests,
+      extraFiles: ["scripts/ci.mjs", "scripts/ci-node-tests.mjs"],
+    })
+  : null;
+if (scriptCachePlan?.enabled) {
+  console.log(
+    `[ci] script test content cache: ${scriptCachePlan.cachedFiles.length}/${scriptTests.length} unchanged, `
+    + `${scriptCachePlan.uncachedFiles.length} to run`,
+  );
+}
+const uncachedScriptSet = scriptCachePlan?.enabled
+  ? new Set(scriptCachePlan.uncachedFiles)
+  : null;
+const activeScriptTestStages = nodeTestStages({ allFiles: scriptTests })
+  .map((stage) => {
+    if (!uncachedScriptSet) return stage;
+    const filteredArgs = stage.args.filter(
+      (arg) => !(arg.endsWith(".test.mjs") || arg.endsWith(".e2e.mjs")) || uncachedScriptSet.has(arg),
+    );
+    return { ...stage, args: filteredArgs };
+  })
+  .filter((stage) => stage.args.some((arg) => arg.endsWith(".test.mjs") || arg.endsWith(".e2e.mjs")));
 
 function turboArgs(tasks, filter) {
   const args = [
@@ -411,7 +438,7 @@ const nodeTestLanes = [
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "chrome-extension-test",
   },
-  ...nodeTestStages({ allFiles: scriptTests }),
+  ...activeScriptTestStages,
 ];
 const nodeStaticParallelGroup = nodeTestParallelGroup;
 const nodeStaticStages = [
@@ -504,32 +531,9 @@ const partitions = {
   // checkout, stale route types can still fail it; CI checkouts are clean.
   "web-check": [
     {
-      label: "Build web dependencies",
+      label: "Typecheck and lint web",
       command: pnpm,
-      args: turboArgs(["build"], "@xmatrix/web^..."),
-    },
-    {
-      label: "Generate web route types",
-      command: pnpm,
-      args: ["--filter", "@xmatrix/web", "exec", "next", "typegen"],
-      parallelGroup: "web-checks",
-      parallelLane: "typecheck",
-    },
-    {
-      // `Build web dependencies` just built `@xmatrix/protocol` via Turbo, so
-      // invoke `tsc --noEmit` directly instead of re-running `pretypecheck`.
-      label: "Typecheck web",
-      command: pnpm,
-      args: ["--filter", "@xmatrix/web", "exec", "tsc", "--noEmit"],
-      parallelGroup: "web-checks",
-      parallelLane: "typecheck",
-    },
-    {
-      label: "Lint web",
-      command: pnpm,
-      args: ["--filter", "@xmatrix/web", "exec", "next", "lint"],
-      parallelGroup: "web-checks",
-      parallelLane: "lint",
+      args: turboArgs(["check:ci"], "@xmatrix/web"),
     },
   ],
   "web-browser": [
@@ -737,6 +741,7 @@ const partitionStages = selected.flatMap((partition) =>
 );
 try {
   await runAdmittedCiStages(partitionStages);
+  scriptCachePlan?.recordPassed();
 } catch (error) {
   if (error instanceof ProgressStageError) process.exit(1);
   throw error;
