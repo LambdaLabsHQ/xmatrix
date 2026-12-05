@@ -1,12 +1,21 @@
 # Release Updates
 
-## Unreleased: remove glass-card shadow/fill leak on media attachments and unify read/edit/composer frames
+## Unreleased: unify inline video/upload media frames and lock Z3 + e2e computed-style parity
 
-Removes `.message-image-attachment` and `.composer-image-attachment` from the unlayered glass-card `!important` rule in `apps/web/src/app/globals.css` (which forced `box-shadow: var(--app-glass-edge) !important`, glass fill, transparent border, and backdrop-filter onto newly pasted/edited images while read mode hid only the shadow via a one-off `shadow-none!` override). Makes `MESSAGE_IMAGE_ATTACHMENT_EDIT_CLASS` and `MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS` extend their read classes verbatim, adds `block` to `MESSAGE_VIDEO_ATTACHMENT_CLASS` for inline `<span>` NodeViews, removes per-callsite `shadow-none!` and upload opacity dimming drift across `LiveBlockImageNodeView`, `PendingAttachmentCard`, and `workspace-message-timeline.tsx`, and extends the Z3 CSS cascade parity verifier + Playwright e2e to lock `box-shadow`, `background-color`, `border-color`, and `backdrop-filter` parity. Web only. Recovery is a CI-validated beta reverting this change.
+Adds `block` to `MESSAGE_VIDEO_ATTACHMENT_CLASS` so inline `<span>` video NodeViews preserve width and aspect ratio when mixed with text (matching `<div>` read frames), unifies `MESSAGE_VIDEO_ATTACHMENT_EDIT_CLASS` and `.message-picture-row` video margin resets, consolidates upload progress overlay/bar/remove button tokens in `message-media-frame.ts` across `LiveBlockImageNodeView`, `PendingAttachmentCard`, and `renderDraftAttachment` (removing mismatched image/video upload opacity fade and `inline-flex` placeholder descender gap), cleans the leftover `.message-image-attachment` timeline shadow-kill exclusion in `globals.css`, and extends both the Z3 CSS Cascade Level 5 verifier (`box-shadow`, `background-color`, `border-color`, `backdrop-filter`, real read-button extraction) and Playwright e2e (`getComputedStyle` parity between uploaded read tiles and newly pasted edit tiles). Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: kill glass on message image tiles; edit inherits the flat read frame
+
+Unlayered `globals.css` painted `.message-image-attachment` with `--app-glass-edge` / glass fill. Read mode papered over that with a one-off `shadow-none!`; paste/edit tiles did not, so new images looked shaded. Media classes are removed from that glass applicator, `MESSAGE_IMAGE_ATTACHMENT_CLASS` now carries `shadow-none!` / `bg-transparent!` itself, edit extends the read class (no muted mat), and the timeline one-off patch is gone. Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: allow image paste when co-editing blocks and inside inline comments
+
+Consolidates message mutation access policy into a single exhaustive `MESSAGE_MUTATION_ACCESS` table in `@xmatrix/db` (`packages/db/src/message-control.ts`) keyed by mutation family with no fallback defaults, used directly by DB mutation/preflight/undo methods while Hub (`packages/hub/src/postgres-message-authority.ts`) passes only the mutation family. Aligns all block-content mutations (`edit-message`, `message-attachment`, and `block-undo`) to `coedit` access so Humans and Agents with Channel write access can paste/attach images and undo edits while co-editing Human/Agent prose blocks (keeping system/app/non-prose blocks fail-closed and recalled blocks author-only to un-recall). Also wires clipboard image paste upload, thumbnail previews, and attachment rendering into `InlineCommentComposerCard` and `InlineCommentThreadCard`. Hub and Web. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: count only viewer-actionable unsettled items in the Channel "待处理" pill
 
 Restricts `collectOpenRedexes` (`apps/web/src/components/dashboard/live-redex-index.ts`, `workspace-message-timeline.tsx`, `workspace-shell-view.tsx`) to items the signed-in viewer can actually act on and settle (open embedded comments, unsettled human-held Norn decision cards assigned to this viewer, unanswered questionnaires, and Hub-confirmed pending cross-space read grants). Excludes live external GitHub PR/CI/workflow fact blocks (such as running release trains), agent-held or other-user Norn cards, and static historical cards/runtime alerts whose recovery state is not stored on the row, so the top "N 项待处理" pill and initial document opening anchor never point to non-actionable or already-settled blocks. Web only. Recovery is a CI-validated beta reverting this change.
+
 
 ## Unreleased: the first ↵ lands a command, the next ↵ writes a new line
 
