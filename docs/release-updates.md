@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: the first ↵ lands a command, the next ↵ writes a new line
+
+Enter on a line holding an unlanded command landed it but also closed the editor, so there was no way to write a real new line after a command. The first ↵ now lands the command and leaves the caret where it is. With nothing left to land, the next ↵ splits the line as usual. A fresh message that is not yet bound to a block is still sent by ↵, as ⌘↵ sends it. Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: a reload after a deploy opens the live Web build, not the cached one
+
+The app-shell Service Worker served `/app` stale-while-revalidate even when the person reloaded. The first ⌘R after a beta deploy still ran the previous build: on the day it shipped, the in-place command editing showed the old "Buffered in document… Apply" bar. The Web build monitor first checked only after 5 minutes and reloaded only from a hidden tab, so a visible tab stayed on the old build. A reload the person asks for (`no-cache` / `reload`) now goes to the network and keeps the cached shell as the offline fallback. The monitor also checks once as the page starts: if a newer build is live and nothing unsafe is in flight, drafts flush and the page reloads onto it at once, guarded by the existing per-build cooldown. Ordinary opens keep their 0-RTT cached shell. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
 
 Improves in-flow Channel comments (`reduction-request-card.tsx`, `workspace-shell-rich-message.tsx`, `workspace-message-timeline.tsx`): (1) adapts card width to content and viewport (`w-fit` bounded by `18rem`–`40rem` on desktop, `32rem` cap for composers, 100% bounded on mobile/nested lists); (2) replaces the ambiguous bare `✓` icon with an explicit `解决` button; (3) prevents clicking beside a comment card or entering `LiveBlockEditor` on the target block from collapsing/unmounting open inline comment cards. Web only. Recovery is a CI-validated beta reverting this change.
