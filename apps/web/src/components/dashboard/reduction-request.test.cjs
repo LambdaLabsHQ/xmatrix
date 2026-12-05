@@ -4,15 +4,14 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   MAX_REDUCTION_QUOTE_CHARS,
-  collectOpenReductionAnchorsByTarget,
+  collectInlineCommentThreads,
+  computeAnchoredPopoverPosition,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
   formatReductionRequestBlock,
   markReductionRequestResolved,
   parseReductionRequestBlock,
   placementForReductionRequest,
-  reopenReductionRequest,
-  resolveReductionRequestToProse,
 } = require("./reduction-request.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
@@ -30,19 +29,12 @@ test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open
     content: "这里改成暖琥珀底 + 左侧色条的批注卡？",
   });
 
-  // Resolving to prose strips the comment fence cleanly.
-  assert.equal(resolveReductionRequestToProse(openBody), "这里改成暖琥珀底 + 左侧色条的批注卡？");
-
   // Marking resolved keeps target, quote, and content while flipping status.
   const resolvedBody = markReductionRequestResolved(openBody);
   const parsedResolved = parseReductionRequestBlock(resolvedBody);
   assert.equal(parsedResolved.status, "resolved");
   assert.equal(parsedResolved.targetMessageId, "msg-99");
   assert.equal(parsedResolved.content, "这里改成暖琥珀底 + 左侧色条的批注卡？");
-
-  // Reopening restores status to open.
-  const reopened = parseReductionRequestBlock(reopenReductionRequest(resolvedBody));
-  assert.equal(reopened.status, "open");
 });
 
 test("parseReductionRequestBlock ignores ordinary prose and malformed fences", () => {
@@ -90,20 +82,6 @@ test("placementForReductionRequest places under top-level targets and after chil
   assert.equal(placementForReductionRequest({}), null);
 });
 
-test("collectOpenReductionAnchorsByTarget indexes only open non-recalled annotations", () => {
-  const open1 = formatReductionRequestBlock({ targetMessageId: "m1", quote: "第一句", content: "问 1" });
-  const resolved1 = markReductionRequestResolved(
-    formatReductionRequestBlock({ targetMessageId: "m1", quote: "第二句", content: "问 2" }),
-  );
-  const byTarget = collectOpenReductionAnchorsByTarget([
-    { messageId: "c1", body: open1, author: "Daniel" },
-    { messageId: "c2", body: resolved1, author: "Daniel" },
-    { messageId: "c3", body: open1, author: "Daniel", recalledAt: "2026-12-05T18:00:00Z" },
-  ]);
-  assert.equal(byTarget.size, 1);
-  assert.deepEqual(byTarget.get("m1"), [{ commentMessageId: "c1", quote: "第一句", author: "Daniel" }]);
-});
-
 test("computeSelectionPopoverPlacement docks at bottom on touch/narrow viewports and floats on desktop", () => {
   const mobileBase = {
     rect: { left: 24, top: 180, bottom: 204, width: 120 },
@@ -141,4 +119,56 @@ test("computeSelectionPopoverPlacement docks at bottom on touch/narrow viewports
     }),
     { mode: "floating", left: 56, top: 64, placeBelow: true },
   );
+});
+
+test("collectInlineCommentThreads hosts anchored comments with replies and hides resolved threads", () => {
+  const target = { messageId: "m1", body: "第一段正文。\n\n第二段里有一句需要讨论的话。" };
+  const openComment = {
+    messageId: "c1",
+    parentMessageId: "m1",
+    author: "Daniel",
+    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "需要讨论的话", content: "这里怎么改？" }),
+  };
+  const reply1 = { messageId: "r1", parentMessageId: "c1", author: "agent", body: "建议精简。" };
+  const reply2 = { messageId: "r2", afterMessageId: "r1", author: "Daniel", body: "好的。" };
+  const resolvedComment = {
+    messageId: "c2",
+    parentMessageId: "m1",
+    author: "Daniel",
+    body: markReductionRequestResolved(
+      formatReductionRequestBlock({ targetMessageId: "m1", quote: "第一段正文", content: "旧问题" }),
+    ),
+  };
+  const orphanComment = {
+    messageId: "c3",
+    parentMessageId: "m1",
+    author: "Daniel",
+    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "已删除的句子", content: "找不到了" }),
+  };
+
+  const result = collectInlineCommentThreads([target, openComment, reply1, reply2, resolvedComment, orphanComment]);
+  assert.equal(result.threadsByTarget.get("m1")?.length, 1);
+  assert.deepEqual(result.threadsByTarget.get("m1")?.[0].replies.map((r) => r.messageId), ["r1", "r2"]);
+  assert.equal(result.hostedMessageIds.has("c1"), true);
+  assert.equal(result.hostedMessageIds.has("r1"), true);
+  assert.equal(result.hostedMessageIds.has("r2"), true);
+  assert.equal(result.hostedMessageIds.has("c2"), true);
+  assert.equal(result.hostedMessageIds.has("c3"), false);
+});
+
+test("computeAnchoredPopoverPosition pins beneath selection and flips above near bottom", () => {
+  const below = computeAnchoredPopoverPosition({
+    anchorRect: { left: 120, top: 200, bottom: 222, width: 160 },
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  });
+  assert.deepEqual(below, { left: 120, top: 230, placeAbove: false, width: 352 });
+
+  const above = computeAnchoredPopoverPosition({
+    anchorRect: { left: 1000, top: 680, bottom: 702, width: 180 },
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    estimatedHeight: 200,
+  });
+  assert.deepEqual(above, { left: 916, top: 672, placeAbove: true, width: 352 });
 });
