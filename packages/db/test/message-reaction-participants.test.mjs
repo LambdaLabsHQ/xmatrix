@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  MESSAGE_MUTATION_ACCESS,
   MessageAuthorityError,
   PostgresMessageRepository,
 } from "../dist/message-control.js";
@@ -9,12 +10,12 @@ import { openMessageChannel, recordingDatabase, storedMessageRow } from "./recor
 
 const at = "2026-09-25T00:00:00.000Z";
 
-function database(respond = () => []) {
+function database(respond = () => [], rowOverride = {}) {
   return recordingDatabase((query) => openMessageChannel(query)
-    ?? (query.name?.startsWith("message_mutation_candidate_") ? [messageRow()] : respond(query)));
+    ?? (query.name?.startsWith("message_mutation_candidate_") ? [{ ...messageRow(), ...rowOverride }] : respond(query)));
 }
 
-/** A message someone else wrote: the reactor is never its author. */
+/** A message someone else wrote: the non-author principal is never its author. */
 function messageRow() {
   return storedMessageRow(at);
 }
@@ -51,43 +52,86 @@ test("an Agent reacts under the identity its messages carry", async () => {
   assert.equal(upsert.values[7], "agent");
 });
 
-test("a non-author can update attachments on a co-editable prose block, but not on a system block", async () => {
-  const db = database((query) =>
+test("MESSAGE_MUTATION_ACCESS enforces every family by block-part policy with no fallback drift", async () => {
+  const nonAuthor = { kind: "user", id: "member-1" };
+  const baseInput = {
+    requestId: "policy-sweep", spaceId: "space-1", channelId: "channel-1",
+    messageId: "message-1", principal: nonAuthor,
+  };
+
+  // All block-content mutations share identical `coedit` access.
+  assert.equal(MESSAGE_MUTATION_ACCESS["edit-message"], "coedit");
+  assert.equal(MESSAGE_MUTATION_ACCESS["message-attachment"], "coedit");
+  assert.equal(MESSAGE_MUTATION_ACCESS["block-undo"], "coedit");
+
+  for (const [family, expectedAccess] of Object.entries(MESSAGE_MUTATION_ACCESS)) {
+    const proseRepo = new PostgresMessageRepository(database());
+    const systemRepo = new PostgresMessageRepository(
+      database(() => [], { author_kind: "system", author_id: "system" }),
+    );
+    if (expectedAccess === "author") {
+      await assert.rejects(
+        proseRepo.mutationCandidate({ ...baseInput, family }),
+        (error) => error instanceof MessageAuthorityError && error.code === "forbidden",
+        `${family} must reject non-author with forbidden`,
+      );
+    } else if (expectedAccess === "coedit" || expectedAccess === "coedit_or_admin") {
+      const candidate = await proseRepo.mutationCandidate({ ...baseInput, family });
+      assert.equal(candidate.messageId ?? candidate.message_id, "message-1", `${family} allows non-author on prose`);
+      await assert.rejects(
+        systemRepo.mutationCandidate({ ...baseInput, family }),
+        (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable",
+        `${family} fails closed on non-prose system block`,
+      );
+    } else if (expectedAccess === "participant") {
+      const candidate = await proseRepo.mutationCandidate({ ...baseInput, family });
+      assert.equal(candidate.messageId ?? candidate.message_id, "message-1", `${family} allows participant`);
+    } else {
+      assert.fail(`Unhandled access class ${expectedAccess} for ${family}`);
+    }
+  }
+});
+
+test("block-content mutations (attachments and block-undo) match edit-message coedit policy", async () => {
+  const nonAuthor = { kind: "user", id: "member-1" };
+
+  // Non-author can attach images on a co-editable prose block.
+  const attachDb = database((query) =>
     query.name === "message_attachment_collection_update_v1" ? [{ message_id: "message-1" }] : []);
-  const result = await new PostgresMessageRepository(db).mutateCollection({
-    ...reaction({ kind: "user", id: "member-1" }), kind: "attachment", action: "add",
+  const attached = await new PostgresMessageRepository(attachDb).mutateCollection({
+    ...reaction(nonAuthor), kind: "attachment", action: "add",
     sealedAttachments: [{
       id: "attachment-1", name: "paste.png", mimeType: "image/png", size: 123,
       contentHash: "a".repeat(64), objectKey: "private-r2/test/attachment-1",
     }],
   });
-  assert.equal(result.attachments.length, 1);
+  assert.equal(attached.attachments.length, 1);
 
-  const systemDb = recordingDatabase((query) => openMessageChannel(query)
-    ?? (query.name?.startsWith("message_mutation_candidate_")
-      ? [{ ...messageRow(), author_kind: "system", author_id: "system" }]
-      : []));
-  await assert.rejects(new PostgresMessageRepository(systemDb).mutateCollection({
-    ...reaction({ kind: "user", id: "member-1" }), kind: "attachment", action: "remove",
+  // Non-author cannot attach to a non-prose system block.
+  const systemAttachDb = database(() => [], { author_kind: "system", author_id: "system" });
+  await assert.rejects(new PostgresMessageRepository(systemAttachDb).mutateCollection({
+    ...reaction(nonAuthor), kind: "attachment", action: "remove",
     attachmentId: "attachment-1",
   }), (error) => error instanceof MessageAuthorityError && error.code === "message_not_editable");
-});
 
-test("a non-author still cannot edit a message's annotations", async () => {
-  const db = database();
-  await assert.rejects(new PostgresMessageRepository(db).mutateCollection({
-    ...reaction({ kind: "user", id: "member-1" }), kind: "annotation", action: "upsert",
+  // Non-author can preflight block-undo on an active co-editable prose block.
+  const undoDb = database();
+  const undoTarget = await new PostgresMessageRepository(undoDb).readBlockUndoTarget({
+    requestId: "undo-coedit", spaceId: "space-1", channelId: "channel-1",
+    blockId: "message-1", principal: nonAuthor,
+  });
+  assert.equal(undoTarget.currentVersion, 1);
+
+  // Non-author still cannot un-recall someone else's recalled block.
+  const recalledUndoDb = database(() => [], { recalled_at: at });
+  await assert.rejects(new PostgresMessageRepository(recalledUndoDb).readBlockUndoTarget({
+    requestId: "undo-recalled-denied", spaceId: "space-1", channelId: "channel-1",
+    blockId: "message-1", principal: nonAuthor,
+  }), (error) => error instanceof MessageAuthorityError && error.code === "forbidden");
+
+  // Non-author still cannot edit a message's author-only annotations.
+  await assert.rejects(new PostgresMessageRepository(database()).mutateCollection({
+    ...reaction(nonAuthor), kind: "annotation", action: "upsert",
     namespace: "notes", payload: { text: "nope" },
   }), (error) => error instanceof MessageAuthorityError && error.code === "forbidden");
-});
-
-test("the mutation preflight keeps author access unless asked for participant access", async () => {
-  const input = { requestId: "p", spaceId: "space-1", channelId: "channel-1", messageId: "message-1",
-    principal: { kind: "user", id: "member-1" } };
-  await assert.rejects(new PostgresMessageRepository(database()).mutationCandidate(input),
-    (error) => error.code === "forbidden");
-  const candidate = await new PostgresMessageRepository(database()).mutationCandidate({
-    ...input, access: "participant",
-  });
-  assert.equal(candidate.messageId ?? candidate.message_id, "message-1");
 });

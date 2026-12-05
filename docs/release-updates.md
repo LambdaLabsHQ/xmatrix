@@ -2,7 +2,11 @@
 
 ## Unreleased: allow image paste when co-editing blocks and inside inline comments
 
-Aligns `message-attachment` mutation authorization with `edit-message`'s `coedit` access in Hub (`packages/hub/src/postgres-message-authority.ts`) and DB (`packages/db/src/message-control.ts`) so Humans and Agents with Channel write access can paste/attach images while co-editing Human/Agent prose blocks (keeping system/app/non-prose blocks fail-closed). Also wires clipboard image paste upload, thumbnail previews, and attachment rendering into `InlineCommentComposerCard` and `InlineCommentThreadCard`. Hub and Web. Recovery is a CI-validated beta reverting this change.
+Consolidates message mutation access policy into a single exhaustive `MESSAGE_MUTATION_ACCESS` table in `@xmatrix/db` (`packages/db/src/message-control.ts`) keyed by mutation family with no fallback defaults, used directly by DB mutation/preflight/undo methods while Hub (`packages/hub/src/postgres-message-authority.ts`) passes only the mutation family. Aligns all block-content mutations (`edit-message`, `message-attachment`, and `block-undo`) to `coedit` access so Humans and Agents with Channel write access can paste/attach images and undo edits while co-editing Human/Agent prose blocks (keeping system/app/non-prose blocks fail-closed and recalled blocks author-only to un-recall). Also wires clipboard image paste upload, thumbnail previews, and attachment rendering into `InlineCommentComposerCard` and `InlineCommentThreadCard`. Hub and Web. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: unify paste/upload/read media frames and keep typing under placeholders
+
+Channel (and leftover Composer draft) image/video attachments now share one document media frame (`message-media-frame.ts`) from the moment of paste through upload progress and read mode: videos are inlined as ProseMirror media nodes like images (no below-editor strip preview), tiles are a single `12rem` size, and paste always inserts an empty paragraph below the placeholder so a new channel stays typable while uploads finish. Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: adaptive width, explicit Resolve label, and persistent inline comments on edit/outside click
 
