@@ -358,11 +358,11 @@ const nodeTestLanes = [
     parallelLane: "moonbit-prove",
   },
   {
-    // `nodeBuildStage` already built `@xmatrix/protocol` and `@xmatrix/core-mbt`,
-    // so run the protocol suite directly without re-entering Turbo.
+    // Content-addressed Turbo cache replays unchanged protocol test passes in
+    // <0.5s while invalidating automatically on any protocol/core-mbt change.
     label: "Test protocol",
-    command: process.execPath,
-    args: ["packages/protocol/scripts/run-tests.mjs"],
+    command: pnpm,
+    args: turboArgs(["test"], "@xmatrix/protocol"),
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "protocol-test",
   },
@@ -393,9 +393,11 @@ const nodeTestLanes = [
     parallelLane: "db-check",
   },
   {
+    // Content-addressed Turbo cache replays unchanged Chrome extension package
+    // tests in <0.5s while tracking apps/web/src and apps/web/public inputs.
     label: "Test the Chrome extension",
     command: pnpm,
-    args: ["--filter", "@xmatrix/chrome-extension", "test"],
+    args: turboArgs(["test"], "@xmatrix/chrome-extension"),
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "chrome-extension-test",
   },

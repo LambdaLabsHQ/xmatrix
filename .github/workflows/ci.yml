@@ -270,7 +270,7 @@ jobs:
         if: steps.ledger.outputs.hit != 'true' && contains(matrix.partitions, 'node-checks')
       - name: Restore the Turbo cache
         id: turbo-cache
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/xmatrix/turbo
@@ -307,7 +307,7 @@ jobs:
           key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
       - name: Trim the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
-        run: node scripts/turbo-cache.mjs prune --max-mb 32
+        run: node scripts/turbo-cache.mjs prune --max-mb 64
       - name: Save the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
         uses: actions/cache/save@v6
@@ -474,6 +474,13 @@ jobs:
         with:
           path: ~/.cache/xmatrix-test-postgres
           key: test-postgres-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf') }}
+      - name: Restore pre-migrated PostgreSQL 17 template cluster
+        id: pg-seed-cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.postgres
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix-test-postgres-seeded
+          key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
       - name: Build isolated PostgreSQL 17 test tools
         if: steps.ledger.outputs.hit != 'true' && matrix.postgres
         timeout-minutes: 15
@@ -484,7 +491,15 @@ jobs:
           XMATRIX_HUB_TEST_SHARD: ${{ matrix.shard }}
           XMATRIX_HUB_TEST_CONCURRENCY: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && '6' || '' }}
           XMATRIX_HUB_TEST_HOST_SLOTS: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && 'off' || '' }}
+          XMATRIX_TEST_POSTGRES_SEEDED_DIR: ${{ runner.environment == 'github-hosted' && matrix.postgres && '~/.cache/xmatrix-test-postgres-seeded' || '' }}
+          XMATRIX_TEST_POSTGRES_SAVE_SEED: ${{ runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && steps.pg-seed-cache.outputs.cache-hit != 'true' && '1' || '' }}
         run: node scripts/ci.mjs ${{ matrix.partition }}
+      - name: Save pre-migrated PostgreSQL 17 template cluster
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-files' && success() && steps.pg-seed-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix-test-postgres-seeded
+          key: pg17-seeded-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-test-postgres.sh', 'scripts/test-postgres-apt.conf', 'packages/db/migrations/**', 'packages/db/scripts/migrate.mjs') }}
       - name: Trim the Turbo cache
         if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && matrix.partition == 'hub-typecheck' && success() && (github.ref == 'refs/heads/main' || steps.turbo-cache.outputs.cache-matched-key == '')
         run: node scripts/turbo-cache.mjs prune --max-mb 32

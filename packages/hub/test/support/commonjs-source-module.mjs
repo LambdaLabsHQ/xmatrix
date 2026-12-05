@@ -12,16 +12,27 @@ function loadEsbuild() {
   return cachedEsbuild;
 }
 
-/** Compile once; each evaluation gets its own exports and explicit import boundary. */
+const compiledCache = new Map();
+
+/** Compile once per source file per process; each evaluation gets its own exports and explicit import boundary. */
 export async function compileCommonJsSourceModule(path) {
-  const source = await readFile(path, "utf8");
   const sourcefile = typeof path === "string" ? path : path instanceof URL ? fileURLToPath(path) : String(path);
-  const { code: outputText } = await loadEsbuild().transform(source, {
-    format: "cjs",
-    loader: "ts",
-    target: "es2022",
-    sourcefile,
-  });
+  let compiledPromise = compiledCache.get(sourcefile);
+  if (!compiledPromise) {
+    compiledPromise = (async () => {
+      const source = await readFile(sourcefile, "utf8");
+      const { code: outputText } = await loadEsbuild().transform(source, {
+        format: "cjs",
+        loader: "ts",
+        target: "es2022",
+        sourcefile,
+      });
+      const compiledFn = new Function("require", "exports", "module", outputText);
+      return { outputText, compiledFn };
+    })();
+    compiledCache.set(sourcefile, compiledPromise);
+  }
+  const { outputText, compiledFn } = await compiledPromise;
   return (resolveImport, context) => {
     const cjsModule = { exports: {} };
     if (context) {
@@ -32,7 +43,7 @@ export async function compileCommonJsSourceModule(path) {
         require: resolveImport,
       });
     } else {
-      new Function("require", "exports", "module", outputText)(resolveImport, cjsModule.exports, cjsModule);
+      compiledFn(resolveImport, cjsModule.exports, cjsModule);
     }
     return cjsModule.exports;
   };
