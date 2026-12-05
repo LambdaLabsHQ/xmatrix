@@ -46,7 +46,9 @@ export interface SpaceVoiceDirectiveResult {
 
 const TOOL_TOKEN_BUDGET = 2_400;
 
-async function ensurePages(env: SpaceVoiceDirectiveEnv): Promise<readonly VoiceSpacePageSummary[]> {
+export async function ensureSpaceVoicePages(
+  env: SpaceVoiceDirectiveEnv,
+): Promise<readonly VoiceSpacePageSummary[]> {
   if (env.pages.length > 0) return env.pages;
   try {
     const res = await pageApi.tree(env.spaceId, env.token);
@@ -63,10 +65,11 @@ async function ensurePages(env: SpaceVoiceDirectiveEnv): Promise<readonly VoiceS
   }
 }
 
-async function readPageForVoice(
+export async function readPageForVoice(
   env: SpaceVoiceDirectiveEnv,
   page: VoiceSpacePageSummary,
   actionPrefix: string,
+  tokenBudget = TOOL_TOKEN_BUDGET,
 ): Promise<string> {
   try {
     const { page: doc } = await pageApi.read(env.spaceId, page.pageId, env.token);
@@ -74,7 +77,7 @@ async function readPageForVoice(
       pageId: page.pageId,
       pageTitle: doc.title || page.title,
       markdown: doc.body ?? "",
-      tokenBudget: TOOL_TOKEN_BUDGET,
+      tokenBudget,
       maxItemChars: 5_600,
     });
     return formatToolReadResult(`${actionPrefix} "${doc.title || page.title}" (page:${page.pageId}):`, blocks);
@@ -83,18 +86,20 @@ async function readPageForVoice(
   }
 }
 
-async function readChannelForVoice(
+export async function readChannelForVoice(
   env: SpaceVoiceDirectiveEnv,
   channel: VoiceSpaceChannelSummary,
   actionPrefix: string,
+  limit = 80,
+  tokenBudget = TOOL_TOKEN_BUDGET,
 ): Promise<string> {
   try {
-    const messages = await fetchVoiceChannelHistory(channel.id, env.token, 80);
+    const messages = await fetchVoiceChannelHistory(channel.id, env.token, limit);
     const blocks = formatChannelContentForVoice({
       channelId: channel.id,
       channelTitle: channel.name,
       messages,
-      tokenBudget: TOOL_TOKEN_BUDGET,
+      tokenBudget,
       maxItemChars: 5_600,
     });
     return formatToolReadResult(`${actionPrefix} #${channel.name} (channel:${channel.id}):`, blocks);
@@ -146,7 +151,7 @@ export async function executeSpaceVoiceDirectives(
     }
 
     if (directive.kind === "read_page" || directive.kind === "open_page") {
-      const pages = await ensurePages(env);
+      const pages = await ensureSpaceVoicePages(env);
       const matched = resolveVoicePageTarget(directive.target, pages);
       if (!matched) {
         const msg = `Could not find a Page matching "${directive.target}" in this Space.`;

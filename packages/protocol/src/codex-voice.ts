@@ -17,7 +17,14 @@ export const CODEX_VOICE_CLAIM_TTL_MS = 45_000;
 export const CODEX_VOICE_TIMEOUT_MS = 25_000;
 export const CODEX_VOICE_SETTLE_MS = CODEX_VOICE_CLAIM_TTL_MS + CODEX_VOICE_TIMEOUT_MS + 30_000;
 
-export const CODEX_VOICE_ACTIONS = ["start", "append_context", "poll_events", "list_voices", "stop"] as const;
+export const CODEX_VOICE_ACTIONS = [
+  "start",
+  "append_context",
+  "tool_result",
+  "poll_events",
+  "list_voices",
+  "stop",
+] as const;
 export type CodexVoiceAction = (typeof CODEX_VOICE_ACTIONS)[number];
 
 export const CODEX_VOICE_ROLES = ["user", "developer", "assistant"] as const;
@@ -30,6 +37,8 @@ export const CODEX_VOICE_EVENT_KINDS = [
   "user_done",
   "assistant_done",
   "delegation",
+  "tool_call",
+  "reasoning",
   "error",
   "closed",
 ] as const;
@@ -46,11 +55,16 @@ export type CodexVoiceUnavailableReason = (typeof CODEX_VOICE_UNAVAILABLE_REASON
 const VOICE_REQUEST_ID = /^voice:[0-9a-f-]{36}$/u;
 const VOICE_SESSION_ID = /^[0-9a-f-]{36}$/u;
 const VOICE_NAME = /^[a-z][a-z0-9_-]{0,31}$/u;
+const TOOL_NAME = /^[a-z][a-z0-9_-]{0,63}$/u;
 const MAX_SDP_CHARS = 65_536;
 const MAX_INSTRUCTIONS_CHARS = 12_288;
 const MAX_INITIAL_ITEMS = 32;
 const MAX_INITIAL_ITEM_TEXT_CHARS = 4_096;
 const MAX_CONTEXT_TEXT_CHARS = 8_192;
+const MAX_TOOL_RESULT_CHARS = 16_384;
+const MAX_DYNAMIC_TOOLS = 24;
+const MAX_TOOL_DESCRIPTION_CHARS = 1_024;
+const MAX_TOOL_SCHEMA_CHARS = 4_096;
 const MAX_ID_CHARS = 128;
 const MAX_ERROR_CHARS = 1_024;
 const MAX_POLL_WAIT_MS = 12_000;
@@ -66,11 +80,18 @@ export interface CodexVoiceEvent {
   kind: CodexVoiceEventKind;
   text: string;
   itemId?: string;
+  tool?: string;
 }
 
 export interface CodexVoiceInitialItem {
   role: CodexVoiceRole;
   text: string;
+}
+
+export interface CodexVoiceDynamicTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
 }
 
 export interface CodexVoiceStartRequest {
@@ -80,7 +101,9 @@ export interface CodexVoiceStartRequest {
   sdpOffer: string;
   voice?: string;
   instructions?: string;
+  brainInstructions?: string;
   initialItems?: CodexVoiceInitialItem[];
+  dynamicTools?: CodexVoiceDynamicTool[];
 }
 
 export interface CodexVoiceAppendContextRequest {
@@ -88,6 +111,15 @@ export interface CodexVoiceAppendContextRequest {
   sessionId: string;
   action: "append_context";
   role: CodexVoiceRole;
+  text: string;
+}
+
+export interface CodexVoiceToolResultRequest {
+  requestId: string;
+  sessionId: string;
+  action: "tool_result";
+  callId: string;
+  success: boolean;
   text: string;
 }
 
@@ -114,6 +146,7 @@ export interface CodexVoiceStopRequest {
 export type CodexVoiceRequest =
   | CodexVoiceStartRequest
   | CodexVoiceAppendContextRequest
+  | CodexVoiceToolResultRequest
   | CodexVoicePollEventsRequest
   | CodexVoiceListVoicesRequest
   | CodexVoiceStopRequest;
@@ -187,6 +220,33 @@ function parseInitialItems(value: unknown): CodexVoiceInitialItem[] | undefined 
   });
 }
 
+function parseDynamicTools(value: unknown): CodexVoiceDynamicTool[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_DYNAMIC_TOOLS) {
+    throw new Error("Invalid Codex voice dynamicTools");
+  }
+  const seen = new Set<string>();
+  return value.map((entry) => {
+    const item = record(entry);
+    if (!item) throw new Error("Invalid Codex voice dynamic tool");
+    const name = typeof item.name === "string" && TOOL_NAME.test(item.name) ? item.name : null;
+    if (!name || seen.has(name)) {
+      throw new Error("Invalid Codex voice dynamic tool name");
+    }
+    seen.add(name);
+    const description = boundedNonEmptyString(
+      item.description,
+      MAX_TOOL_DESCRIPTION_CHARS,
+      "dynamic tool description",
+    );
+    const inputSchema = record(item.inputSchema);
+    if (!inputSchema || JSON.stringify(inputSchema).length > MAX_TOOL_SCHEMA_CHARS) {
+      throw new Error("Invalid Codex voice dynamic tool schema");
+    }
+    return { name, description, inputSchema };
+  });
+}
+
 function parseNonNegativeInt(value: unknown, max: number, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
     throw new Error(`Invalid Codex voice ${label}`);
@@ -210,11 +270,17 @@ function parseVoiceEvents(value: unknown): CodexVoiceEvent[] {
     const itemId = item.itemId === undefined
       ? undefined
       : boundedNonEmptyString(item.itemId, MAX_ID_CHARS, "event itemId");
+    const tool = item.tool === undefined
+      ? undefined
+      : typeof item.tool === "string" && TOOL_NAME.test(item.tool)
+        ? item.tool
+        : (() => { throw new Error("Invalid Codex voice event tool"); })();
     return {
       seq,
       kind: kind as CodexVoiceEventKind,
       text,
       ...(itemId !== undefined ? { itemId } : {}),
+      ...(tool !== undefined ? { tool } : {}),
     };
   });
 }
@@ -281,7 +347,11 @@ export function parseCodexVoiceRequest(value: unknown): CodexVoiceRequest {
     const instructions = input.instructions === undefined
       ? undefined
       : boundedNonEmptyString(input.instructions, MAX_INSTRUCTIONS_CHARS, "instructions");
+    const brainInstructions = input.brainInstructions === undefined
+      ? undefined
+      : boundedNonEmptyString(input.brainInstructions, MAX_INSTRUCTIONS_CHARS, "brainInstructions");
     const initialItems = parseInitialItems(input.initialItems);
+    const dynamicTools = parseDynamicTools(input.dynamicTools);
     return {
       requestId: input.requestId,
       sessionId: input.sessionId,
@@ -289,7 +359,9 @@ export function parseCodexVoiceRequest(value: unknown): CodexVoiceRequest {
       sdpOffer,
       ...(voice !== undefined ? { voice } : {}),
       ...(instructions !== undefined ? { instructions } : {}),
+      ...(brainInstructions !== undefined ? { brainInstructions } : {}),
       ...(initialItems !== undefined && initialItems.length > 0 ? { initialItems } : {}),
+      ...(dynamicTools !== undefined && dynamicTools.length > 0 ? { dynamicTools } : {}),
     };
   }
   if (action === "append_context") {
@@ -299,6 +371,19 @@ export function parseCodexVoiceRequest(value: unknown): CodexVoiceRequest {
       action: "append_context",
       role: parseRole(input.role),
       text: boundedNonEmptyString(input.text, MAX_CONTEXT_TEXT_CHARS, "text"),
+    };
+  }
+  if (action === "tool_result") {
+    if (typeof input.success !== "boolean") {
+      throw new Error("Invalid Codex voice tool_result success");
+    }
+    return {
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      action: "tool_result",
+      callId: boundedNonEmptyString(input.callId, MAX_ID_CHARS, "callId"),
+      success: input.success,
+      text: boundedNonEmptyString(input.text, MAX_TOOL_RESULT_CHARS, "tool_result text"),
     };
   }
   if (action === "poll_events") {
@@ -373,8 +458,8 @@ export function parseCodexVoiceResult(
   if (status === "ready" && (action !== "start" || !sdpAnswer)) {
     throw new Error("Ready Codex voice result requires start action and sdpAnswer");
   }
-  if (status === "sent" && action !== "append_context") {
-    throw new Error("Sent Codex voice result requires append_context action");
+  if (status === "sent" && action !== "append_context" && action !== "tool_result") {
+    throw new Error("Sent Codex voice result requires append_context or tool_result action");
   }
   if (status === "events" && (action !== "poll_events" || events === undefined || nextSeq === undefined)) {
     throw new Error("Events Codex voice result requires poll_events action, events, and nextSeq");

@@ -25,14 +25,23 @@ test("codex voice request parser validates start, append_context, and stop paylo
     sdpOffer: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n",
     voice: "marin",
     instructions: "Help navigate the document.",
+    brainInstructions: "Think autonomously across the Space using dynamic tools.",
     initialItems: [
       { role: "developer", text: "Outline" },
       { role: "developer", text: "a".repeat(3_500) },
+    ],
+    dynamicTools: [
+      {
+        name: "space_overview",
+        description: "Inspect Space overview.",
+        inputSchema: { type: "object", properties: {} },
+      },
     ],
   });
   assert.equal(start.action, "start");
   assert.equal(start.voice, "marin");
   assert.equal(start.initialItems?.length, 2);
+  assert.equal(start.dynamicTools?.length, 1);
 
   const append = parseCodexVoiceRequest({
     requestId,
@@ -42,6 +51,23 @@ test("codex voice request parser validates start, append_context, and stop paylo
     text: "User scrolled to section 2. " + "x".repeat(6_000),
   });
   assert.equal(append.action, "append_context");
+
+  const toolResult = parseCodexVoiceRequest({
+    requestId,
+    sessionId,
+    action: "tool_result",
+    callId: "call-1",
+    success: true,
+    text: "Space overview payload",
+  });
+  assert.deepEqual(toolResult, {
+    requestId,
+    sessionId,
+    action: "tool_result",
+    callId: "call-1",
+    success: true,
+    text: "Space overview payload",
+  });
 
   const poll = parseCodexVoiceRequest({
     requestId,
@@ -78,6 +104,15 @@ test("codex voice request parser validates start, append_context, and stop paylo
     { requestId, sessionId, action: "start", sdpOffer: "   " },
     { requestId, sessionId, action: "start", sdpOffer: "x".repeat(70_000) },
     { requestId, sessionId, action: "append_context", role: "system", text: "hi" },
+    { requestId, sessionId, action: "tool_result", callId: "", success: true, text: "ok" },
+    { requestId, sessionId, action: "tool_result", callId: "c1", success: "yes", text: "ok" },
+    {
+      requestId,
+      sessionId,
+      action: "start",
+      sdpOffer: "v=0",
+      dynamicTools: [{ name: "BadTool", description: "x", inputSchema: {} }],
+    },
     { requestId, sessionId, action: "poll_events", afterSeq: -1 },
     { requestId, sessionId, action: "poll_events", afterSeq: 0, waitMs: 30_000 },
     { requestId, sessionId, action: "unknown" },
@@ -105,17 +140,27 @@ test("codex voice result parser enforces action, status, and session binding", (
       sessionId,
       action: "poll_events",
       status: "events",
-      nextSeq: 2,
+      nextSeq: 3,
       events: [
         { seq: 1, kind: "user_done", text: "往下滑" },
         { seq: 2, kind: "delegation", text: "[[scroll:down]]", itemId: "del-1" },
+        { seq: 3, kind: "tool_call", text: "{\"query\":\"RFC\"}", itemId: "call-7", tool: "space_page_search" },
       ],
     },
     { sessionId, action: "poll_events" },
   );
   assert.equal(polled.status, "events");
-  assert.equal(polled.nextSeq, 2);
-  assert.equal(polled.events?.length, 2);
+  assert.equal(polled.nextSeq, 3);
+  assert.equal(polled.events?.length, 3);
+  assert.equal(polled.events?.[2]?.tool, "space_page_search");
+
+  assert.equal(
+    parseCodexVoiceResult(
+      { sessionId, action: "tool_result", status: "sent" },
+      { sessionId, action: "tool_result" },
+    ).status,
+    "sent",
+  );
 
   const catalog = parseCodexVoiceResult(
     {
