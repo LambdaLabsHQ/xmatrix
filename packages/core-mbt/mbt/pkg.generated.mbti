@@ -308,6 +308,10 @@ pub fn pr_review_badge_kind(Int32, Int32) -> Int32
 
 pub fn pr_review_next_state(Int32, Int32) -> Int32
 
+pub fn pr_slip_should_collapse_settled(Int32, Int32) -> Bool
+
+pub fn pr_slip_visible_row_count(Int32, Int32, Bool) -> Int32
+
 pub fn pr_status_rank(Int32) -> Int32
 
 pub fn presence_keep_earlier_ts(Bool, Int64, Bool, Int64) -> Bool
@@ -439,6 +443,8 @@ pub fn turn_retry_terminal_action_state(Int32, Bool, Int32) -> Int32
 pub fn unanswered_start_verdict(Int32, Bool) -> UnansweredStartVerdict
 
 pub fn warmup_dispatch_count(Int32, Int32, Int32, Int32) -> Int32
+
+pub fn work_trace_attachment_slot(Bool, Bool, Bool, Bool) -> Int32
 
 pub fn working_presence_block_anchor_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 

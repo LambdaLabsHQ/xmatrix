@@ -101,7 +101,7 @@ import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
-import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
+import { BlockProofTermBar, GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
   buildBoundEditOptions,
@@ -905,28 +905,6 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   // Capture the viewer's arrival read watermark once per channel open so live exposure
   // advancing `channel.readSequence` does not collapse unread PR lifecycle rows under the reader.
-  // For brand-new channels (`readSequence === 0`), seed `foldReadSequence` from the
-  // arrival head (`0` when empty, or the existing head on first visit to an old channel)
-  // so replies arriving during the current session never auto-fold out from under the reader.
-  const arrivalWatermarkRef = useRef<{
-    channelId?: string;
-    foldReadSequence?: number;
-  }>({});
-  if (arrivalWatermarkRef.current.channelId !== channel?.id) {
-    const initialRead = typeof channel?.readSequence === "number" && channel.readSequence > 0 ? channel.readSequence : 0;
-    const initialHead =
-      typeof channel?.historyHeadSequence === "number" && Number.isFinite(channel.historyHeadSequence) && channel.historyHeadSequence >= 0
-        ? channel.historyHeadSequence
-        : typeof channel?.messageCount === "number" && Number.isFinite(channel.messageCount) && channel.messageCount >= 0
-          ? channel.messageCount
-          : undefined;
-    arrivalWatermarkRef.current = {
-      channelId: channel?.id,
-      foldReadSequence: initialRead > 0 ? initialRead : initialHead,
-    };
-  }
-  const arrivalFoldReadSequence = arrivalWatermarkRef.current.foldReadSequence;
-
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
   const [openCursorPopover, setOpenCursorPopover] = useState<{
     point: { x: number; y: number };
@@ -1071,7 +1049,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     const foldedRows = inPageMargin
       ? baseRows
       : applyAutoFoldToTimelineRows(baseRows, {
-        ...(arrivalFoldReadSequence !== undefined ? { lastReadSequence: arrivalFoldReadSequence } : {}),
         expandedGroupIds: expandedAutoFoldIds,
         prCollapseMode: "multi_event",
       });
@@ -1107,7 +1084,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     inPageMargin,
     workingCursors,
     channel,
-    arrivalFoldReadSequence,
     expandedAutoFoldIds,
     cursorDirectory,
     workingCursorColors,
@@ -4767,6 +4743,9 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
+        {!recalled && (message.attachedWorkTraces?.length || message.attachedConnectorTraces?.length) ? (
+          <BlockProofTermBar workTraces={message.attachedWorkTraces} connectorTraces={message.attachedConnectorTraces} />
+        ) : null}
         {!recalled && receiptCollapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">

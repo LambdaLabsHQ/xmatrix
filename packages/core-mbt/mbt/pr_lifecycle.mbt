@@ -110,3 +110,106 @@ pub fn pr_status_rank(status_code : Int) -> Int where {
     4
   }
 }
+
+///|
+/// Declarative Redex vs Normal Form stratification for a GitHub fact slip.
+///
+/// Settled (terminal: merged, closed, released, passed workflow) entries collapse
+/// into a single quiet disclosure row whenever:
+///   - at least 2 settled entries exist (eliminates multi-row history pileup), OR
+///   - at least 1 settled entry sits alongside 1+ live Redexes (spotlights live items).
+/// A lone settled entry with 0 live Redexes renders directly as 1 row (no extra click).
+#export_name("pr_slip_should_collapse_settled")
+pub fn pr_slip_should_collapse_settled(
+  settled_count : Int,
+  live_count : Int,
+) -> Bool where {
+  proof_require: settled_count >= 0 && live_count >= 0,
+  proof_ensure: res => if settled_count == 0 {
+    !res
+  } else if live_count == 0 {
+    res == (settled_count >= 2)
+  } else {
+    res == true
+  },
+} {
+  settled_count >= 2 || (settled_count >= 1 && live_count >= 1)
+}
+
+///|
+/// Terminal monotonicity & live-Redex conservation for visible rows in a GitHub slip.
+///
+/// Always preserves every live Redex (`res >= live_count`) and never exceeds the
+/// raw entry total (`res <= settled_count + live_count`). When settled entries
+/// collapse, all settled entries compress to exactly 1 summary row (`live_count + 1`).
+#export_name("pr_slip_visible_row_count")
+pub fn pr_slip_visible_row_count(
+  settled_count : Int,
+  live_count : Int,
+  settled_expanded : Bool,
+) -> Int where {
+  proof_require: settled_count >= 0 && settled_count <= 1000000 && live_count >= 0 && live_count <= 1000000,
+  proof_ensure: res => res >= live_count && res <= settled_count + live_count,
+  proof_ensure: res => if settled_expanded {
+    res == settled_count + live_count
+  } else if settled_count >= 2 || (settled_count >= 1 && live_count >= 1) {
+    res == live_count + 1
+  } else {
+    res == settled_count + live_count
+  },
+} {
+  if settled_expanded {
+    settled_count + live_count
+  } else if settled_count >= 2 || (settled_count >= 1 && live_count >= 1) {
+    live_count + 1
+  } else {
+    settled_count + live_count
+  }
+}
+
+///|
+/// Causal host attachment slot for execution traces (`kind: "work"` and read-only
+/// connector traces). Proves Total Trace Conservation & Non-Interference: whenever
+/// ANY host block exists in the document, the trace attaches as a block-level proof
+/// term (`1..4`) and NEVER takes a standalone main-stream row (`0`) nor is dropped.
+///
+/// Slot codes:
+///   0 = standalone (iff the document has zero host blocks)
+///   1 = attach_next_same_actor (attaches to the output block this work produced)
+///   2 = attach_next_fact (attaches to the external fact slip this work produced)
+///   3 = attach_prev_host (attaches to the preceding trigger/spec host block)
+///   4 = attach_next_host (leading trace before a different-actor first host block)
+#export_name("work_trace_attachment_slot")
+pub fn work_trace_attachment_slot(
+  has_next_same_actor : Bool,
+  has_next_fact : Bool,
+  has_prev_host : Bool,
+  has_next_host : Bool,
+) -> Int where {
+  proof_ensure: res => res >= 0 && res <= 4,
+  proof_ensure: res => (res == 0) ==
+    (!has_next_same_actor && !has_next_fact && !has_prev_host && !has_next_host),
+  proof_ensure: res => if has_next_same_actor {
+    res == 1
+  } else if has_next_fact {
+    res == 2
+  } else if has_prev_host {
+    res == 3
+  } else if has_next_host {
+    res == 4
+  } else {
+    res == 0
+  },
+} {
+  if has_next_same_actor {
+    1
+  } else if has_next_fact {
+    2
+  } else if has_prev_host {
+    3
+  } else if has_next_host {
+    4
+  } else {
+    0
+  }
+}
