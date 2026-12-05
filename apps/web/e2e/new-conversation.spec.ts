@@ -1,5 +1,5 @@
 import { expectDraft } from "./composer-draft";
-import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startNewConversation } from "./workspace-fixtures";
+import { channelHistoryFixture, E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, releaseFixture } from "./in-page-api-fixtures";
 
@@ -95,6 +95,7 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   const composer = await startNewConversation(page);
   const draftEditor = composer.getByLabel("What should happen");
   await expect(draftEditor).toBeFocused();
+  const originalEditor = await draftEditor.elementHandle();
   const draftBox = (await draftEditor.boundingBox())!;
 
   await page.keyboard.type("first part");
@@ -109,6 +110,7 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
   const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-seam"]');
   await expect(liveEdit).toBeVisible({ timeout: 5_000 });
   await expect(liveEdit).toBeFocused();
+  expect(await liveEdit.evaluate((node, original) => node === original, originalEditor)).toBe(true);
   const promotedBox = (await liveEdit.boundingBox())!;
   expect(Math.abs(draftBox.x - promotedBox.x)).toBeLessThanOrEqual(2);
   expect(Math.abs(draftBox.width - promotedBox.width)).toBeLessThanOrEqual(2);
@@ -213,10 +215,7 @@ test.describe("on a phone", () => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await fixtureConversationCreate(page, { ...E2E_CHANNEL, name: "check the release" });
 
-    await page.goto("/app", { waitUntil: "domcontentloaded" });
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Channels" }).tap();
-    await page.getByRole("button", { name: "New conversation" }).tap();
-    const composer = page.getByTestId("new-conversation");
+    const composer = await startMobileNewConversation(page);
     await expect(composer).toBeVisible();
     await expect(page.getByText("New conversation", { exact: true }).first()).toBeVisible();
     await page.getByRole("button", { name: "Back to channels" }).tap();
@@ -246,11 +245,7 @@ test.describe("on a phone", () => {
       models: [],
     }));
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL], registrations });
-    await page.goto("/app", { waitUntil: "domcontentloaded" });
-    await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Channels" }).tap();
-    await page.getByRole("button", { name: "New conversation" }).tap();
-
-    const composer = page.getByTestId("new-conversation");
+    const composer = await startMobileNewConversation(page);
     await expect(composer).toBeVisible();
     await expect(composer.getByTestId("new-conversation-starters")).toHaveCount(0);
     await expect(composer.getByText(/to paste images/u)).toHaveCount(0);

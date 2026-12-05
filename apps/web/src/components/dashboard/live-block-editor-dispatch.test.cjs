@@ -278,7 +278,7 @@ test("IME input/keydown/commit guards block uncommitted pinyin flushes across co
 
 test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rendering and keydown hijack", () => {
   const {
-    liveInsertAcceptsBodyChange,
+    liveInsertAcceptsDraftChange,
     liveInsertCommitResolvedAction,
     liveInsertCommitStart,
     liveInsertWindowKeydownEligible,
@@ -325,8 +325,9 @@ test("single-owner live-insert MoonBit algebra prevents dual tail/timeline rende
   }), "noop");
 
   // Dismissed editors reject trailing onBodyChange; window keydown capture is blocked during handoff.
-  assert.equal(liveInsertAcceptsBodyChange(false), true);
-  assert.equal(liveInsertAcceptsBodyChange(true), false);
+  assert.equal(liveInsertAcceptsDraftChange(false, false), true);
+  assert.equal(liveInsertAcceptsDraftChange(true, false), false);
+  assert.equal(liveInsertAcceptsDraftChange(false, true), false);
   assert.equal(liveInsertWindowKeydownEligible(false, false, false), true);
   assert.equal(liveInsertWindowKeydownEligible(true, false, false), false);
   assert.equal(liveInsertWindowKeydownEligible(false, true, false), false);

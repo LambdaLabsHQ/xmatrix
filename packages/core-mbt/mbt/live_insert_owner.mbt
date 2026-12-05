@@ -26,9 +26,9 @@
 ///      eliminating dual render during the HTTP round-trip.
 ///   3. Seamless commits (`seamless_bind`) transition to `Persisting`
 ///      (`dismiss_editor_now == false`, `suppress_timeline_row == true`),
-///      and resolve to `bind_in_place` with ZERO editor remounts — completely
-///      independent of IME state (no quiet-window patch needed).
-///   4. Dismissed editors never accept trailing `onBodyChange` mutations, and
+///      and resolve to `bind_in_place` when a confirmed block can be adopted.
+///      The browser regression checks that the integration retains the DOM node.
+///   4. Only an unbound, open editor can update the unsent draft, and
 ///      `window` global keydown capture is strictly forbidden while any tail draft
 ///      or inline edit is active.
 
@@ -147,29 +147,16 @@ pub fn live_insert_commit_resolved_action(
 }
 
 ///|
-/// Proves that binding a persisted blockId in place performs strictly 0 editor
-/// remounts regardless of IME state or timing (no materialization phase).
-pub fn live_insert_remounts_on_bind(
-  resolved_action : Int,
-) -> Int where {
-  proof_require: resolved_action >= 0 && resolved_action <= 2,
-  proof_ensure: res => res == 0,
+/// A bound editor saves changes to its existing block. Publishing those changes
+/// as an unsent draft would restore a second copy of the block on the next visit.
+#export_name("live_insert_accepts_draft_change")
+pub fn live_insert_accepts_draft_change(
+  dismissed : Bool,
+  bound : Bool,
+) -> Bool where {
+  proof_ensure: res => if dismissed || bound { !res } else { res },
 } {
-  if resolved_action == 1 {
-    0
-  } else {
-    0
-  }
-}
-
-///|
-/// Trailing DOM/IME transactions on an already-dismissed insert editor must
-/// never write back into `composerDraftAtom` and resurrect the tail draft.
-#export_name("live_insert_accepts_body_change")
-pub fn live_insert_accepts_body_change(dismissed : Bool) -> Bool where {
-  proof_ensure: res => res == !dismissed,
-} {
-  !dismissed
+  !dismissed && !bound
 }
 
 ///|

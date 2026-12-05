@@ -543,7 +543,8 @@ export function live_insert_window_keydown_eligible(tail_open: MoonBit.Bool,
                                                     inline_active: MoonBit.Bool,
                                                     promoting_handoff: MoonBit.Bool): MoonBit.Bool;
 
-export function live_insert_accepts_body_change(dismissed: MoonBit.Bool): MoonBit.Bool;
+export function live_insert_accepts_draft_change(dismissed: MoonBit.Bool,
+                                                 bound: MoonBit.Bool): MoonBit.Bool;
 
 export function live_insert_commit_resolved_action(is_insert: MoonBit.Bool,
                                                    close_after: MoonBit.Bool,

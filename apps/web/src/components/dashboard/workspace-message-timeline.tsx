@@ -1226,7 +1226,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     flushSync(() => setListProgress({ listKey: timelineListKey, step: "settling" }));
   }, [timelineListKey]);
   const handleOpeningSettled = useCallback(() => {
-    if (tailDraftHostRef.current && virtuosoTailSlotRef.current) {
+    if (rows.length > 0 && tailDraftHostRef.current && virtuosoTailSlotRef.current) {
       adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHostRef.current);
     }
     flushSync(() => { setListProgress({ listKey: timelineListKey, step: "open" }); setTailHandedOver(true); });
@@ -1234,7 +1234,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (!jumpAwaitsOpeningRef.current) return;
     jumpAwaitsOpeningRef.current = false;
     stableOnJumpCanLand();
-  }, [stableOnJumpCanLand, timelineListKey]);
+  }, [rows.length, stableOnJumpCanLand, timelineListKey]);
 
   useLayoutEffect(() => {
     if (hasTimelineContent) return;
@@ -2337,7 +2337,9 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingFallbackRowHeight = measuredRowHeights.length > 0
     ? measuredRowHeights.reduce((sum, h) => sum + h, 0) / measuredRowHeights.length : 64;
 
-  const tailInList = Boolean(tailDraftHost && hasTimelineContent && timelineScrollRoot);
+  // A first message still owned by its editor may already be in history.
+  // Keep the focused host in place until there is a separate visible row.
+  const tailInList = Boolean(tailDraftHost && rows.length > 0 && timelineScrollRoot);
   const [parkedInEmpty, setParkedInEmpty] = useState(true);
   if (tailInList && parkedInEmpty) {
     setParkedInEmpty(false);
@@ -2551,10 +2553,10 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [tailDraftHost]);
   const attachVirtuosoTailSlot = useCallback((slot: HTMLDivElement | null) => {
     virtuosoTailSlotRef.current = slot;
-    if (slot && tailDraftHost && !openingRef.current) {
+    if (slot && tailDraftHost && tailInList && !openingRef.current) {
       adoptTimelineRowHost(slot, tailDraftHost);
     }
-  }, [tailDraftHost]);
+  }, [tailDraftHost, tailInList]);
 
   useEffect(() => {
     if (!timelineEditBridgeRef) return;
@@ -2920,7 +2922,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                     data-tail-empty-slot=""
                     className={cn(
                       (draftChannelMode || hasSuppressedTailBlock)
-                        && !hasTimelineContent
+                        && !tailInList
                         && !compactLayout
                         && !inPageMargin
                         && TIMELINE_TOP_PADDING_CLASS_NAME,
