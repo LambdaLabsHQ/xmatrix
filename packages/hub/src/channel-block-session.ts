@@ -11,10 +11,10 @@ import {
   CHANNEL_BLOCK_YJS_MSG_NOTICE,
   CHANNEL_BLOCK_YJS_MSG_SYNC,
   hasIncompleteAgentDeclaration,
+  landedCommandProjection,
   mergePagePreservingConflicts,
   mergePageWords,
   parseChannelBlockYjsFlushPayload,
-  shouldBufferCollaborationDeclarationEdit,
   type ChannelBlockYjsFlushReason,
   type ChannelBlockYjsNotice,
 } from "@xmatrix/protocol";
@@ -172,13 +172,27 @@ export class ChannelBlockSession {
   }
 
   /**
-   * True when the live Y.Doc holds an uncommitted agent collaboration
-   * declaration edit or incomplete launch trigger that must be buffered
-   * against automatic idle-alarm flushes until explicit commit (`blur` / `⌘↵`).
+   * True when an idle-alarm flush has nothing to land: the only uncommitted
+   * edits are commands being edited in place (a summon, handoff, connector
+   * command, ` ```norn ` / ` ```collaborators ` block), which wait for an
+   * explicit landing (`↵` / `⌘↵` / `blur`) while prose lands live.
    */
   shouldDeferIdleFlush(): boolean {
     if (!this.dirty || !this.fragment) return false;
-    return shouldBufferCollaborationDeclarationEdit(this.committedBody, this.currentMarkdown());
+    const landing = this.pauseLanding();
+    return landing === null || landing === this.committedBody;
+  }
+
+  /**
+   * What a pause may land: the live body with every command that has not
+   * landed held back in place (`landedCommandProjection`), or `null` when the
+   * block must wait as a whole.
+   */
+  private pauseLanding(): string | null {
+    const live = this.currentMarkdown();
+    const landing = landedCommandProjection(this.committedBody, live);
+    if (landing === null || hasIncompleteAgentDeclaration(landing)) return null;
+    return landing === live ? live : normalizeBlockBody(landing);
   }
 
   /** True when the live Y.Doc currently holds a half-typed or malformed agent declaration. */
@@ -352,6 +366,7 @@ export class ChannelBlockSession {
         principal: client.principal,
         notifyAgents: payload.notifyAgents,
         reason: payload.reason,
+        holdCommands: payload.reason === "pause",
         ...(payload.invocationSelections !== undefined
           ? { invocationSelections: payload.invocationSelections }
           : {}),
@@ -434,6 +449,8 @@ export class ChannelBlockSession {
     principal?: ChannelBlockSessionPrincipal;
     notifyAgents?: boolean;
     reason?: ChannelBlockYjsFlushReason;
+    /** Land the prose and hold commands being edited in place (a pause). */
+    holdCommands?: boolean;
     invocationSelections?: unknown;
   } = {}): Promise<ChannelBlockCommitResult | null> {
     if (this.flushing) {
@@ -457,13 +474,18 @@ export class ChannelBlockSession {
     principal?: ChannelBlockSessionPrincipal;
     notifyAgents?: boolean;
     reason?: ChannelBlockYjsFlushReason;
+    holdCommands?: boolean;
     invocationSelections?: unknown;
   }): Promise<ChannelBlockCommitResult | null> {
     if (!this.doc || !this.fragment) return null;
     const editor = options.principal ?? this.lastEditor;
     const notifyAgents = options.notifyAgents === true;
     const epochBefore = this.editEpoch;
-    const body = readShardFragment(this.fragment);
+    const live = readShardFragment(this.fragment);
+    const landing = options.holdCommands ? this.pauseLanding() : live;
+    // Holding commands back may leave nothing to land yet (a block that is only a new command).
+    if (landing === null || (landing !== live && landing.trim().length === 0)) return null;
+    const body = landing;
 
     const action = blockSessionFlushAction({
       bodyEqCommitted: body === this.committedBody,
@@ -475,7 +497,7 @@ export class ChannelBlockSession {
       epochUnchanged: this.editEpoch === epochBefore,
     });
     if (action === "skip_clear_dirty") {
-      this.dirty = false;
+      this.dirty = body !== live;
       return null;
     }
     if (action === "skip_keep_dirty") return null;
@@ -529,7 +551,7 @@ export class ChannelBlockSession {
       }
       this.dirty = blockSessionPostCommitDirty(
         persistedEqBody, reconciled === persistedBody, this.editEpoch === epochBefore, this.dirty,
-      );
+      ) || body !== live;
       this.committedBody = persistedBody;
       if (notifyAgents) this.lastNotifiedBody = persistedBody;
       this.entityVersion = committed.entityVersion;
