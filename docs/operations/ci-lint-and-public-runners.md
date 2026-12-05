@@ -169,16 +169,19 @@ same content hash verified under a policy at least as strict; any other
 lockfile or policy is checked in full.
 Only a job that runs `next build` restores the Next.js build cache. The unit
 tests and the lint/typecheck job do not, so they do not compete with the
-compile for that egress. Both `ci.yml` (`next-cache-`) and
-`ui-visual-review.yml` fall back across `pnpm-lock.yaml` updates to the newest
-`next-cache-` entry so unrelated lockfile edits do not force cold compiles,
-while `ci.yml` seeds the new lockfile prefix when a PR falls back. Production
+compile for that egress. Both `ci.yml` and `ui-visual-review.yml` restore only
+`next-cache-<lockfile>-*` (and production keeps an isolated
+`next-cache-prod-<lockfile>-*` family): a bare `next-cache-` / `next-cache-prod-`
+fallback was removed after CI Budget showed cross-lockfile restores still cold
+compiled (~115s webpack vs ~24s same-lockfile warm) while burning restore
+egress. After a lockfile change the first job seeds the new prefix; later jobs
+reuse it. `scripts/next-build-cache.mjs` also stamps a lockfile fingerprint into
+the carried cache and drops a stamped mismatch before the compile. Production
 Web builds (`server-release.yml`) enable `XMATRIX_WEB_SOURCE_MAPS=1`, which
-alters Next.js's webpack cache version, so they keep a separate
-`next-cache-prod-` family wrapped by `scripts/next-build-cache.mjs`, restored
-by both `web-prebuild` and fallback `web-build` and saved only by trusted
-`refs/heads/main` `web-prebuild` runs (pruned to the newest entry per ref by
-`actions-cache-prune.yml`).
+alters Next.js's webpack cache version, so they keep that separate
+`next-cache-prod-` family, restored by both `web-prebuild` and fallback
+`web-build` and saved only by trusted `refs/heads/main` `web-prebuild` runs
+(pruned to the newest entry per ref by `actions-cache-prune.yml`).
 Reusable callers can set `linux_runner`, `offload_runner`, and `windows_runner`
 to a JSON runner label or array, for example `'"ubuntu-24.04"'`. These inputs
 select compute only; they do not change the tests or release authorization.
