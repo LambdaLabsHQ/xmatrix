@@ -102,12 +102,29 @@ export function unexpectedRequestFailureContext(
   };
 }
 
-/** One original exception report; console capture alone loses the HTTP caller. */
+/** Deploy eviction text; keep local so this module does not import durable-object-failure. */
+const DURABLE_OBJECT_CODE_UPDATE_RESET = /Durable Object reset because its code was updated/u;
+
+function durableObjectResetForCodeUpdate(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && DURABLE_OBJECT_CODE_UPDATE_RESET.test(message);
+}
+
+/**
+ * One original exception report; console capture alone loses the HTTP caller.
+ * A mid-call deploy reset (XMATRIX-HUB-BT) is expected like the scheduled-minute
+ * path (HUB-A0): still answer retryable 503, but warn only — do not open Sentry.
+ */
 export function reportDurableObjectUnavailable(error: unknown, context?: () => ErrorReportContext): void {
   const flags = error as { retryable?: unknown; overloaded?: unknown };
   const socket = error && typeof error === "object" ? socketFailures.get(error) : undefined;
   const evidence = { operation: safeOperation(context?.().operation) ?? "unavailable",
     retryable: flags.retryable === true, overloaded: flags.overloaded === true, ...(socket ? { socket } : {}) };
+  if (durableObjectResetForCodeUpdate(error)) {
+    console.warn("Durable Object reset because its code was updated", evidence);
+    return;
+  }
   reportError(error, { operation: "durable-object.unavailable",
     fingerprint: ["{{ default }}", "durable-object.unavailable", evidence.operation],
     ids: { durable_object_failure: JSON.stringify(evidence) } });

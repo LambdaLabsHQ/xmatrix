@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: Durable Object deploy resets stay out of Sentry
+
+A mid-call Durable Object eviction with Cloudflare's "code was updated" text (XMATRIX-HUB-BT) still answers retryable `503 service_restarting`, matching the scheduled-minute deferral (HUB-A0). The shared HTTP outage reporter now warns with the route and platform flags instead of opening a Sentry issue for that expected deploy fence. Other Durable Object outages keep their single original report. Hub only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Machine command idempotency fences and catalog attention stalls stay out of Sentry
 
 Stops two expected Hub answers from opening production issues:
