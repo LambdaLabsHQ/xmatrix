@@ -318,3 +318,38 @@ test("Attached in-progress work trace on a host block feeds live cursor metadata
   assert.equal(projected.agentCursorsByBlock.get("host-1")?.some((p) => p.instanceId === "inst-1"), true);
   assert.deepEqual(projected.visibleRows[0].attachedWorkTraces.map((t) => t.messageId), ["work-done-1"]);
 });
+
+test("Loaded filtered/hosted blocks (inline comments, recalled rows) map to visible host blocks even when hasOlderMessages is true", () => {
+  const rows = [makeRow("msg-target"), makeRow("msg-latest")];
+  const projected = projectChannelAttention({
+    foldedRows: rows,
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-comment", name: "antigravity:2" }, blockId: "comment-1", verb: "thinking", since: 1_000 },
+      { actor: { kind: "agent", id: "inst-recalled", name: "codex:1" }, blockId: "recalled-loaded", verb: "thinking", since: 2_000 },
+      { actor: { kind: "agent", id: "inst-unloaded", name: "claude:1" }, blockId: "unloaded-older", verb: "thinking", since: 3_000 },
+    ],
+    onlineInstances: [
+      makeOnlineInstance("inst-comment", "antigravity:2"),
+      makeOnlineInstance("inst-recalled", "codex:1"),
+      makeOnlineInstance("inst-unloaded", "claude:1"),
+    ],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+    hasOlderMessages: true,
+    blockAliases: new Map([["comment-1", "msg-target"]]),
+    loadedMessageIds: new Set(["msg-target", "msg-latest", "comment-1", "recalled-loaded"]),
+  });
+
+  // Hosted inline comment maps cleanly to its target host block.
+  assert.equal(projected.agentCursorsByBlock.get("msg-target")?.some((p) => p.instanceId === "inst-comment"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-comment")?.blockId, "msg-target");
+
+  // Loaded-but-filtered block (e.g. recalled/recovered failure) anchors to a visible host block rather than ghosting as unloaded history.
+  assert.equal(projected.agentCursorsByBlock.get("msg-latest")?.some((p) => p.instanceId === "inst-recalled"), true);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-recalled")?.blockId, "msg-latest");
+
+  // Truly unloaded older history block stays raw so offscreen jump can page older history.
+  assert.equal(countAgentPlacements(projected, "inst-unloaded"), 0);
+  assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-unloaded")?.blockId, "unloaded-older");
+});

@@ -135,14 +135,14 @@ function escapeCssAttr(value: string): string {
     : value.replaceAll('"', '\\"');
 }
 
-function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
+export function findBlockElement(scrollRoot: HTMLElement, blockId: string): HTMLElement | null {
   const escaped = escapeCssAttr(blockId);
   const el = document.getElementById(`message:${blockId}`)
     ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`);
   return el && scrollRoot.contains(el) ? el : null;
 }
 
-function findCursorElement(
+export function findCursorElement(
   scrollRoot: HTMLElement,
   blockId: string,
   actorKey: string,

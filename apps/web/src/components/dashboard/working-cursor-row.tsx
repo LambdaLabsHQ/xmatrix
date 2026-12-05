@@ -98,7 +98,7 @@ export function WorkingCursorRow({
   now: number;
   currentUserId?: string | null;
   away?: "above" | "below" | null;
-  onJump?: (blockId: string) => void;
+  onJump?: (blockId: string, sequence?: number, actorKey?: string) => void;
   onFallbackClick?: () => void;
   trailing?: ReactNode;
   className?: string;
@@ -131,7 +131,7 @@ export function WorkingCursorRow({
         disabled={!clickable}
         onClick={() => {
           if (record.blockId && onJump) {
-            onJump(record.blockId);
+            onJump(record.blockId, undefined, `${record.actor.kind}:${record.actor.id}`);
             return;
           }
           onFallbackClick?.();
@@ -194,7 +194,7 @@ function OffscreenEdgeActorPill({
   buttonRef?: (node: HTMLButtonElement | null) => void;
   style?: CSSProperties;
   anchorX?: number;
-  onJump: (blockId: string, sequence?: number) => void;
+  onJump: (blockId: string, sequence?: number, actorKey?: string) => void;
 }) {
   const mousePressHandled = useRef(false);
   const Icon = direction === "above" ? ChevronUp : ChevronDown;
@@ -226,12 +226,12 @@ function OffscreenEdgeActorPill({
         // Touch keeps click semantics so a scroll gesture never triggers a jump.
         mousePressHandled.current = event.pointerType === "mouse" && event.button === 0
           && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
-        if (mousePressHandled.current) onJump(item.blockId, item.sequence);
+        if (mousePressHandled.current) onJump(item.blockId, item.sequence, item.actorKey);
       }}
       onClick={(event) => {
         const handledMousePress = mousePressHandled.current && event.detail !== 0;
         mousePressHandled.current = false;
-        if (!handledMousePress) onJump(item.blockId, item.sequence);
+        if (!handledMousePress) onJump(item.blockId, item.sequence, item.actorKey);
       }}
       aria-label={item.ariaLabel ?? `${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
       title={`${fullLabel}（点击跳转）`}
@@ -321,7 +321,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
   direction: "above" | "below";
   blockIds: readonly string[];
   items?: readonly OffscreenActivityItem[];
-  onJump: (blockId: string, sequence?: number) => void;
+  onJump: (blockId: string, sequence?: number, actorKey?: string) => void;
   className?: string;
   /** `"track"` spans the viewport edge aligned to each cursor's in-document X; `"compact"` fits narrow margins. */
   layout?: "track" | "compact";
@@ -493,7 +493,7 @@ export const WorkingCursorEdgeCounter = memo(function WorkingCursorEdgeCounter({
               transform: `translate3d(${overflowOffsetPx}px, -50%, 0)`,
             }
             : undefined}
-          onClick={() => onJump(overflowItems[0]!.blockId, overflowItems[0]!.sequence)}
+          onClick={() => onJump(overflowItems[0]!.blockId, overflowItems[0]!.sequence, overflowItems[0]!.actorKey)}
           title={overflowItems.map((item) => (item.action ? `${item.name} · ${item.action}` : item.name)).join(" / ")}
           aria-label={`${overflowItems.length} more updating ${direction}`}
           className="inline-flex shrink-0 cursor-pointer items-center py-0.5 focus-visible:outline-none"

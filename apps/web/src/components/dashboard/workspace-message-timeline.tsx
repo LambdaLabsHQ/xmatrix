@@ -201,10 +201,16 @@ import { useChannelForComposer } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
 import {
+  filterTimelineForAttention,
   projectChannelAttention,
   resolveBlockCursorAssignment,
   type InlineRowCursorDescriptor,
 } from "./channel-attention-projection";
+import {
+  findTimelineJumpRowIndex,
+  isTimelineJumpTargetLanded,
+  resolveTimelineJumpTarget,
+} from "./use-message-jump";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
   useLiveBlockDrafts,
@@ -345,11 +351,9 @@ import {
   presentationAttachmentKind,
   productMessageAttachmentMediaClient,
   relayV2AttachmentMediaIdentity,
-  resolveTimelineAnchor,
+  scrollElementIntoContainerCenter,
   scrollTimelineToBottom,
   timelineRowIsInFullView,
-  timelineRowIsOnScreen,
-  timelineRowIsSettled,
   useStableCallback,
   type MessageRowChannel,
   type MessageRowProps,
@@ -377,7 +381,13 @@ export type { TimelineItem } from "./workspace-shell-message-model";
 export { timelineBelongsToChannel } from "./timeline-view-model";
 
 export type TimelineJumpOutcome = "landed" | "settling" | "opening" | "unavailable";
-export type TimelineJumpHandle = { scrollToMessage: (messageId: string) => TimelineJumpOutcome };
+export type TimelineJumpOptions = {
+  readonly actorKey?: string;
+  readonly requestId?: number;
+};
+export type TimelineJumpHandle = {
+  scrollToMessage: (messageId: string, options?: TimelineJumpOptions) => TimelineJumpOutcome;
+};
 
 interface TimelineVirtuosoContext {
   header: ReactNode;
@@ -519,7 +529,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   writeTargetMessageId?: string | null;
   reborningSenderKeys: ReadonlySet<string>;
   onOpenPage: PageReferenceScope["onOpenPage"];
-  onJumpToMessage: (messageId: string, sequence?: number) => void;
+  onJumpToMessage: (messageId: string, sequence?: number, actorKey?: string) => void;
   onMessageExposed: (channelId: string, sequence: number) => void;
   highlightMessageId?: string;
   threadRootMessage?: TimelineItem;
@@ -1113,27 +1123,25 @@ export const MessageTimeline = memo(function MessageTimeline({
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
     rows,
+    filteredBlockAliases,
     persistedWorkStartedAtByInstance,
     persistedWorkByInstance,
     agentCursorsByBlock,
     tailAgentCursors,
     effectiveWorkingCursors,
   } = useMemo(() => {
-    const baseRows = buildConversationRows(
-      timeline.filter((m) => {
-        // A recalled message or an already-recovered transient turn failure leaves
-        // no permanent tombstone in the live document.
-        if (m.recalledAt) return false;
-        if (continuedTurnFailures.has(m.id)) return false;
-        if (isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)) {
-          return false;
-        }
-        if (m.messageId && inlineComments.hostedMessageIds.has(m.messageId)) {
-          return false;
-        }
-        return true;
-      }),
-    );
+    const { visibleTimeline, loadedMessageIds, blockAliases } = filterTimelineForAttention({
+      timeline,
+      hostedThreads: inlineComments.threadById.values(),
+      hostedMessageIds: inlineComments.hostedMessageIds,
+      isFilteredOut: (m) => Boolean(
+        m.recalledAt
+        || continuedTurnFailures.has(m.id)
+        || isTimelineItemSuppressedByLiveInsert(m, suppressedClientMessageIds, inlineInsertOwner.suppressedIds)
+        || (m.messageId && inlineComments.hostedMessageIds.has(m.messageId)),
+      ),
+    });
+    const baseRows = buildConversationRows(visibleTimeline);
     const foldedRows = inPageMargin
       ? baseRows
       : applyAutoFoldToTimelineRows(baseRows, {
@@ -1150,6 +1158,8 @@ export const MessageTimeline = memo(function MessageTimeline({
       workingCursorColors,
       viewerUserId,
       hasOlderMessages,
+      blockAliases,
+      loadedMessageIds,
     });
 
     const sharedRows = (heldRowsRef.current = shareByKey(
@@ -1159,6 +1169,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     ));
     return {
       rows: sharedRows,
+      filteredBlockAliases: blockAliases,
       persistedWorkStartedAtByInstance: projection.persistedWorkStartedAtByInstance,
       persistedWorkByInstance: projection.persistedWorkByInstance,
       agentCursorsByBlock: projection.agentCursorsByBlock,
@@ -1170,7 +1181,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     continuedTurnFailures,
     suppressedClientMessageIds,
     inlineInsertOwner.suppressedIds,
-    inlineComments.hostedMessageIds,
+    inlineComments,
     inPageMargin,
     workingCursors,
     channel,
@@ -1363,7 +1374,7 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const wasNearBottomRef = useRef(true);
   const jumpScrollTargetRef = useRef<string | null>(null);
-  const jumpStartRef = useRef<{ messageId: string; wasInView: boolean } | null>(null);
+  const jumpStartRef = useRef<{ key: string; wasInView: boolean } | null>(null);
   useLayoutEffect(() => {
     wasNearBottomRef.current = true;
     timelineUserGestureRef.current = false;
@@ -1407,55 +1418,73 @@ export const MessageTimeline = memo(function MessageTimeline({
     return () => resize.disconnect();
   }, [messagesEndRef, opening, rows.length, settling, stableOnScrollPositionChange, timelineScrollRoot]);
 
-  const scrollToMessage = useStableCallback((messageId: string): TimelineJumpOutcome => {
+  const scrollToMessage = useStableCallback((
+    messageId: string,
+    options?: TimelineJumpOptions,
+  ): TimelineJumpOutcome => {
     const container = timelineScrollRef.current;
-    const anchorHash = `#message:${messageId}`;
-    if (jumpStartRef.current?.messageId !== messageId) {
-      jumpStartRef.current = { messageId, wasInView: timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container) };
-    }
-    const index = rows.findIndex((i) => i.messageId === messageId
-      || i.folded?.some((e) => e.messageId === messageId || e.connectorResults?.some((r) => r.messageId === messageId))
-      || i.connectorResults?.some((e) => e.messageId === messageId));
+    const actorKey = options?.actorKey?.trim() || undefined;
+    const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
     if (index < 0) return "unavailable";
-    const matchedRow = rows[index];
-    if (matchedRow?.autoFold?.collapsed) {
-      expandAutoFoldGroup(matchedRow.autoFold.id);
+    const matchedRow = rows[index]!;
+    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, actorKey);
+    const jumpKey = `${options?.requestId ?? 0}:${messageId}:${actorKey ?? ""}`;
+    if (jumpStartRef.current?.key !== jumpKey) {
+      jumpScrollTargetRef.current = null;
+      const initial = resolveTarget();
+      jumpStartRef.current = {
+        key: jumpKey,
+        wasInView: (!actorKey || initial.hasCursorEl) && timelineRowIsInFullView(initial.focusEl, container),
+      };
     }
-    if (matchedRow?.connectorCalls?.length) {
-      expandAutoFoldGroup(matchedRow.id);
-    }
+    if (matchedRow.autoFold?.collapsed) expandAutoFoldGroup(matchedRow.autoFold.id);
+    if (matchedRow.connectorCalls?.length) expandAutoFoldGroup(matchedRow.id);
+    readingAnchor.setReadingMode(false);
     readingAnchor.release();
     if (opening) {
-      if (jumpStartRef.current.wasInView && timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container)) {
+      const current = resolveTarget();
+      if (jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
         jumpStartRef.current = null;
         return "landed";
       }
       jumpAwaitsOpeningRef.current = true;
       return "opening";
     }
-    const list = timelineVirtuosoRef.current;
-    if (!list) {
-      const element = resolveTimelineAnchor(anchorHash, container);
-      if (!element) return "unavailable";
-      element.scrollIntoView({ block: "center" });
-      return timelineRowIsOnScreen(element, container) ? "landed" : "settling";
-    }
-    const row = resolveTimelineAnchor(anchorHash, container);
-    if (jumpScrollTargetRef.current === messageId
-      ? timelineRowIsOnScreen(row, container) && timelineRowIsSettled(row, container)
-      : jumpStartRef.current.wasInView && timelineRowIsInFullView(row, container)) {
+    const holdLanded = (rowEl: HTMLElement | null) => {
       jumpScrollTargetRef.current = null;
       jumpStartRef.current = null;
-      if (row) readingAnchor.hold(row.id);
+      if (rowEl?.id) readingAnchor.hold(rowEl.id);
+    };
+    const list = timelineVirtuosoRef.current;
+    const current = resolveTarget();
+    if (!list) {
+      if (!current.focusEl || !container) return "unavailable";
+      scrollElementIntoContainerCenter(current.focusEl, container);
+      if (isTimelineJumpTargetLanded(current, container)) {
+        holdLanded(current.rowEl);
+        return "landed";
+      }
+      return "settling";
+    }
+    if (jumpScrollTargetRef.current === jumpKey
+      ? isTimelineJumpTargetLanded(current, container)
+      : jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
+      holdLanded(current.rowEl);
       return "landed";
     }
-    list.scrollToIndex({ index, align: "center" });
-    jumpScrollTargetRef.current = messageId;
-    const placed = resolveTimelineAnchor(anchorHash, container);
-    if (timelineRowIsOnScreen(placed, container) && timelineRowIsSettled(placed, container)) {
-      jumpScrollTargetRef.current = null;
-      jumpStartRef.current = null;
-      if (placed) readingAnchor.hold(placed.id);
+    if (current.hasCursorEl && current.focusEl && container) {
+      scrollElementIntoContainerCenter(current.focusEl, container);
+    } else {
+      list.scrollToIndex({ index, align: "center" });
+      const mounted = resolveTarget();
+      if (mounted.hasCursorEl && mounted.focusEl && container) {
+        scrollElementIntoContainerCenter(mounted.focusEl, container);
+      }
+    }
+    jumpScrollTargetRef.current = jumpKey;
+    const placed = resolveTarget();
+    if (isTimelineJumpTargetLanded(placed, container)) {
+      holdLanded(placed.rowEl);
       return "landed";
     }
     return "settling";
