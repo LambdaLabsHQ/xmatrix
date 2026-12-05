@@ -1,8 +1,12 @@
 # Release Updates
 
-## Unreleased: In-place Channel evaluation — cross-author inline co-edit trace & anchored reply placement
+## Unreleased: Web inline co-edit trace for unreduced cross-author human edits
 
-Web renders newly inserted spans from cross-author human edits on existing blocks (e.g., a human inserting an inline question into an Agent's block) with a subtle author-colored ink tint and underline (`kind: "coedit"` via `collaborative-selection.ts`), preserving the pre-streak baseline across consecutive saves and page reloads until an Agent or the original author reduces the block back to settled prose. Self-edits and Agent crystallization edits keep zero highlighting. On the CLI runtime side, edits and anchored inserts stay in deliveries sharing a reply location instead of being cleared by a new topic in the same burst, and edit prompts point the Agent to answer under or patch the edited block in place. Web + CLI. Recovery is a CI-validated beta reverting this change.
+Web renders newly inserted spans from cross-author human edits on existing blocks (e.g., a human inserting an inline question into an Agent's block) with a subtle author-colored ink tint and underline (`kind: "coedit"` via `collaborative-selection.ts`), preserving the pre-streak baseline across consecutive saves and page reloads until an Agent or the original author reduces the block back to settled prose. Self-edits and Agent crystallization edits keep zero highlighting. Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: Channel replies stay with the passage that prompted them
+
+The Agent runtime keeps edits and anchored inserts in deliveries that share a reply location. A new topic arriving in the same burst has its own delivery. The prompt tells the Agent where to answer a passage's question or apply a requested edit. CLI only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: Collaborators rail hover quick action uses Stop instead of Pause/Interrupt
 
