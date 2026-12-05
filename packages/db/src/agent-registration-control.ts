@@ -366,11 +366,14 @@ export class PostgresAgentRegistrationRepository {
       // distinguishes a member's empty page from a nonmember without a lock.
       // The catalog lists model choices, not the workspace and capability
       // grants or the instructions used to launch a Run.
-      const result = await tx.query({ name: "registration_catalog_page_v10", text: `WITH recent AS MATERIALIZED (
+      const result = await tx.query({ name: "registration_catalog_page_v11", text: `WITH recent AS MATERIALIZED (
         SELECT binding.owner_user_id,binding.machine_id,binding.harness,i.instance_id,
           CASE WHEN jsonb_typeof(p.models)='array' AND pg_input_is_valid(p."modelsObservedAt",'timestamp with time zone')
             THEN CASE WHEN p."modelsObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
               THEN p."modelsObservedAt"::timestamptz END END AS models_ts,
+          CASE WHEN jsonb_typeof(p.models)='array'
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.models) AS m WHERE m->'isDefault'='true'::jsonb)
+            THEN TRUE ELSE FALSE END AS models_has_default,
           p."modelsObservedAt" AS models_observed_at,
           CASE WHEN jsonb_typeof(p.parameters)='array' AND pg_input_is_valid(p."parametersObservedAt",'timestamp with time zone')
             THEN CASE WHEN p."parametersObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
@@ -389,7 +392,7 @@ export class PostgresAgentRegistrationRepository {
         SELECT DISTINCT ON (owner_user_id,machine_id,harness)
           owner_user_id,machine_id,harness,instance_id,models_observed_at
         FROM recent WHERE models_ts IS NOT NULL
-        ORDER BY owner_user_id,machine_id,harness,models_ts DESC,instance_id
+        ORDER BY owner_user_id,machine_id,harness,models_has_default DESC,models_ts DESC,instance_id
       ),
       latest_params AS (
         SELECT DISTINCT ON (owner_user_id,machine_id,harness)

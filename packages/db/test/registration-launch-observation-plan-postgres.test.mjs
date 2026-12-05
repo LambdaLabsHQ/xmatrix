@@ -241,7 +241,7 @@ integration("launch candidate observations stay bounded by partial indexes as hi
       async transaction(context, callback) {
         return db.transaction(context, (tx) => callback({
           async query(q) {
-            if (q.name === "registration_launch_model_catalog_v9" || q.name === "registration_launch_startup_latency_v1") {
+            if (q.name === "registration_launch_model_catalog_v10" || q.name === "registration_launch_startup_latency_v1") {
               captured.set(q.name, { text: q.text, values: q.values });
             }
             return tx.query(q);
@@ -270,9 +270,9 @@ integration("launch candidate observations stay bounded by partial indexes as hi
     const cursorB = offered.find((c) => c.key.machineId === "machine-b" && c.key.harness === "cursor");
     assert.ok(cursorB?.unansweredAt, "3 recent completed silent summons mark unansweredAt");
 
-    const catalogQ = captured.get("registration_launch_model_catalog_v9");
+    const catalogQ = captured.get("registration_launch_model_catalog_v10");
     const latencyQ = captured.get("registration_launch_startup_latency_v1");
-    assert.ok(catalogQ, "captured registration_launch_model_catalog_v9");
+    assert.ok(catalogQ, "captured registration_launch_model_catalog_v10");
     assert.ok(latencyQ, "captured registration_launch_startup_latency_v1");
 
     for (const generic of [false, true]) {

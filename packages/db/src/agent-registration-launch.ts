@@ -1127,7 +1127,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           ? (selected.useRuntimeDefaultModel && observedModel ? routingModelWrittenName(observedModel, catalog) : rawModel)
           : undefined;
         const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
-          ? catalog.find(item => item.isDefault || (candidate.parameterModel && item.model === candidate.parameterModel))
+          ? (catalog.find(item => item.isDefault)
+            ?? (candidate.parameterModel
+              ? catalog.find(item => routingModelOptionNamed(item, candidate.parameterModel!))
+              : undefined))
           : undefined;
         const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : candidate.parameterModel;
         const resolvedModel = !options.tags.model
@@ -1487,7 +1490,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       ? (selected.useRuntimeDefaultModel && observed ? routingModelWrittenName(observed, catalog) : rawModel)
       : undefined;
     const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
-      ? catalog.find(item => item.isDefault || (matched?.parameterModel && item.model === matched.parameterModel))
+      ? (catalog.find(item => item.isDefault)
+        ?? (matched?.parameterModel
+          ? catalog.find(item => routingModelOptionNamed(item, matched.parameterModel!))
+          : undefined))
       : undefined;
     const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : matched?.parameterModel;
     const workspace = selected.workspaceReference
@@ -1606,7 +1612,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       .map(({ owner, machine, refs }) => ({ owner, machine, refs: [...refs] }));
     const [observed, latencies, allWorkspaces, allDaemons, allFacts] = await Promise.all([
       modelReads.query({
-        name: "registration_launch_model_catalog_v9", text: `WITH requested AS MATERIALIZED (
+        name: "registration_launch_model_catalog_v10", text: `WITH requested AS MATERIALIZED (
             SELECT owner,machine,harness
             FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
           ),
@@ -1615,6 +1621,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
               CASE WHEN jsonb_typeof(p.models)='array' AND pg_input_is_valid(p."modelsObservedAt",'timestamp with time zone')
                 THEN CASE WHEN p."modelsObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
                   THEN p."modelsObservedAt"::timestamptz END END AS models_ts,
+              CASE WHEN jsonb_typeof(p.models)='array'
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.models) AS m WHERE m->'isDefault'='true'::jsonb)
+                THEN TRUE ELSE FALSE END AS models_has_default,
               p."modelsObservedAt" AS observed_at,
               CASE WHEN jsonb_typeof(p.parameters)='array' AND pg_input_is_valid(p."parametersObservedAt",'timestamp with time zone')
                 THEN CASE WHEN p."parametersObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
@@ -1633,7 +1642,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
             SELECT DISTINCT ON (owner_user_id,machine_id,harness)
               owner_user_id,machine_id,harness,instance_id,observed_at
             FROM recent_instances WHERE models_ts IS NOT NULL
-            ORDER BY owner_user_id,machine_id,harness,models_ts DESC,instance_id
+            ORDER BY owner_user_id,machine_id,harness,models_has_default DESC,models_ts DESC,instance_id
           ),
           latest_params AS (
             SELECT DISTINCT ON (owner_user_id,machine_id,harness)

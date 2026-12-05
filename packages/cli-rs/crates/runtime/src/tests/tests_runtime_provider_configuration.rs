@@ -180,6 +180,88 @@ fn antigravity_marks_tiered_current_model_default_when_config_options_precede_av
 }
 
 #[test]
+fn antigravity_config_option_model_switch_never_promotes_switched_model_to_default() {
+    let adapter = agent_presentation_adapter_for_acp_runtime("antigravity");
+    let mut facts = AgentPresentationFacts::default();
+    // Initial `session/new` reports base ids in `configOptions` and tiered ids in `models`.
+    adapter.observe_acp(
+        &serde_json::json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                    { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                    { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
+                ]
+            }],
+            "models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+                    { "modelId": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)" }
+                ]
+            }
+        }),
+        &mut facts,
+    );
+    // Later `session/set_config_option` returns only `configOptions` with base ids and the
+    // newly selected model (`claude-opus-5-5`). The runtime default must stay `gemini-4-neon`
+    // and never flip to `claude-opus-5-5`.
+    adapter.observe_acp(
+        &serde_json::json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "claude-opus-5-5",
+                "options": [
+                    { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                    { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
+                ]
+            }]
+        }),
+        &mut facts,
+    );
+    let presentation = adapter.present(&facts, &[]);
+    assert_eq!(presentation.model.as_deref(), Some("claude-opus-5-5"));
+    let rows = presentation.models.expect("models");
+    let pool = |name: &str| Some(vec![name.to_string()]);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.id.as_str(), row.is_default, row.quota_scopes.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("gemini-4-neon", Some(true), pool("Gemini")),
+            ("claude-opus-5-5", None, pool("Claude & GPT")),
+        ]
+    );
+
+    // Even when a session opens without reporting a model, locking before a switch
+    // guarantees the switched model is never stamped as default.
+    let mut locked_facts = AgentPresentationFacts::default();
+    locked_facts.lock_starting_models();
+    adapter.observe_acp(
+        &serde_json::json!({
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "claude-opus-5-5",
+                "options": [
+                    { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                    { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
+                ]
+            }]
+        }),
+        &mut locked_facts,
+    );
+    let locked_rows = adapter.present(&locked_facts, &[]).models.expect("models");
+    assert!(locked_rows.iter().all(|row| row.is_default.is_none()));
+}
+
+#[test]
 fn cursor_marks_the_model_its_session_started_on_as_the_default() {
     let adapter = agent_presentation_adapter_for_acp_runtime("cursor");
     let mut facts = AgentPresentationFacts::default();

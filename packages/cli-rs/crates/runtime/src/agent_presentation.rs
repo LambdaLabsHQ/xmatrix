@@ -11,9 +11,19 @@ use crate::protocol;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AgentPresentationFacts {
     pub(crate) model: Option<String>,
-    /// The model the session reported first, before any switch: the one the
-    /// runtime runs when it is given none (Cursor's catalog marks no default).
-    pub(crate) starting_model: Option<String>,
+    /// The model id(s) the session reported on initial open (`session/new`),
+    /// before any switch (Cursor and Antigravity omit `isDefault` in their ACP
+    /// catalogs). A harness whose initial open reports both a base
+    /// `configOptions[id=model]` id (`gemini-4-neon`) and a tiered
+    /// `models.availableModels` id (`gemini-4-neon-high`) records both here so
+    /// a later `session/set_config_option` snapshot (carrying only base ids)
+    /// keeps the original default marked instead of promoting the switched
+    /// model to default.
+    pub(crate) starting_models: Vec<String>,
+    /// Locked once the initial session open has recorded its starting model(s)
+    /// or before any model/parameter switch so later switches never overwrite
+    /// the runtime's default model.
+    pub(crate) starting_model_locked: bool,
     /// The session was loaded, not created: the model it reports first is the
     /// one it last ran, not the runtime's default, so it is no starting model.
     pub(crate) session_resumed: bool,
@@ -50,30 +60,45 @@ pub(crate) struct AgentPresentationSnapshot {
 /// reaches Hub/Web. Vendor events are observed here and normalized into the
 /// same model/effort/command/chip/usage snapshot.
 impl AgentPresentationFacts {
-    /// Keep the first model a created session reports as the one it started on.
-    /// When a session response carries both a base `configOptions[id=model]`
-    /// (e.g. `gemini-4-neon`) and a richer `models.availableModels` catalog
-    /// whose `currentModelId` carries the tier suffix (`gemini-4-neon-high`),
-    /// the earlier base id does not match any row in the active catalog; update
-    /// `starting_model` to the catalog's own starting id so `is_default` marks
-    /// the row the session actually opened on.
+    /// Prevent any subsequent ACP observation (such as a `session/set_model` or
+    /// `session/set_config_option` response) from modifying the starting default
+    /// model(s) recorded when the session opened.
+    pub(crate) fn lock_starting_models(&mut self) {
+        self.starting_model_locked = true;
+    }
+
+    /// Record the starting model id(s) reported when a created session first
+    /// opens. Ignored for resumed sessions and once locked after the initial
+    /// observation or any switch, so switching to another model can never mark
+    /// the switched model as `is_default`.
     fn note_starting_model(&mut self, model: &str) {
-        if self.session_resumed {
+        if self.session_resumed || self.starting_model_locked {
             return;
         }
-        let matches_catalog = |candidate: &str| {
-            self.models.iter().any(|row| {
-                row.id.eq_ignore_ascii_case(candidate) || row.model.eq_ignore_ascii_case(candidate)
-            })
-        };
-        let stale_for_catalog = self
-            .starting_model
-            .as_deref()
-            .is_some_and(|existing| !matches_catalog(existing))
-            && matches_catalog(model);
-        if self.starting_model.is_none() || stale_for_catalog {
-            self.starting_model = Some(model.to_string());
+        if !self
+            .starting_models
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(model))
+        {
+            self.starting_models.push(model.to_string());
         }
+    }
+
+    /// The recorded starting model id that matches the active `models` catalog.
+    /// Prefers the most specific id captured during initial open (e.g.
+    /// `gemini-4-neon-high` for `availableModels`), falling back to the base id
+    /// (`gemini-4-neon`) when a later `configOptions` snapshot carries base ids.
+    fn starting_model_for_catalog<'a>(&'a self, models: &[protocol::AgentModelInfo]) -> Option<&'a str> {
+        self.starting_models
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .find(|candidate| {
+                models.iter().any(|row| {
+                    row.id.eq_ignore_ascii_case(candidate)
+                        || row.model.eq_ignore_ascii_case(candidate)
+                })
+            })
     }
 }
 
@@ -116,6 +141,11 @@ pub(crate) trait AgentPresentationAdapter {
         // tag each row's pool and mark the model the session started on as the
         // default that an unpinned launch runs.
         if matches!(self.runtime(), "cursor" | "antigravity") {
+            let default_model = snapshot
+                .models
+                .as_deref()
+                .and_then(|models| facts.starting_model_for_catalog(models))
+                .map(str::to_string);
             for row in snapshot.models.iter_mut().flatten() {
                 let scope = match self.runtime() {
                     "cursor" => Some(xmatrix_harness::quota::cursor::cursor_quota_scope_for_model(
@@ -131,7 +161,7 @@ pub(crate) trait AgentPresentationAdapter {
                 if let Some(scope) = scope {
                     row.quota_scopes = Some(vec![scope.to_string()]);
                 }
-                if facts.starting_model.as_deref().is_some_and(|model| {
+                if default_model.as_deref().is_some_and(|model| {
                     row.id.eq_ignore_ascii_case(model) || row.model.eq_ignore_ascii_case(model)
                 }) {
                     row.is_default = Some(true);
@@ -1103,6 +1133,9 @@ fn observe_acp_presentation(value: &Value, facts: &mut AgentPresentationFacts, s
     let revision = facts.parameter_revision;
     facts.usage = super::merge_llm_usage(facts.usage.clone(), super::extract_llm_usage(value));
     observe_acp_node(value, facts, source, 0);
+    if !facts.starting_models.is_empty() {
+        facts.lock_starting_models();
+    }
     if revision != facts.parameter_revision {
         // session/new and session/load can also carry a model inventory.
         // Attach config-derived levels after that inventory has been read.

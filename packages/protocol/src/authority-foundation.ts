@@ -908,7 +908,8 @@ export function agentUsageLimitFromError(error: string | undefined | null): { re
     // Gemini CLI on a personal account: "You have exhausted your daily quota on this model."
     "exhausted your daily quota",
     ...ACCOUNT_BILLING_REFUSAL_PHRASES]
-    .some((phrase) => lower.includes(phrase)) || (lower.includes("limit reached") && lower.includes("reset"));
+    .some((phrase) => lower.includes(phrase))
+    || ((lower.includes("limit reached") || lower.includes("quota reached")) && lower.includes("reset"));
   if (!limited) return undefined;
   // Claude Code's legacy result text `Claude AI usage limit reached|<unix seconds>`.
   const seconds = /usage limit reached\|(\d{1,12})/u.exec(error ?? "")?.[1];
