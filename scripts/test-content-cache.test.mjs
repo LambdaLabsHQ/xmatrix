@@ -75,3 +75,20 @@ test("fails closed when a test uses dynamic imports or PostgreSQL migrations cha
   assert.deepEqual(afterMig.uncachedFiles, ["packages/hub/test/pg.test.mjs"]);
   assert.deepEqual(afterMig.cachedFiles, ["packages/hub/test/dyn.test.mjs"]);
 });
+
+test("invalidates dependents when an imported @xmatrix/* workspace package changes", async (t) => {
+  const { root, env } = await setupFixture(t, {
+    "packages/protocol/package.json": JSON.stringify({ name: "@xmatrix/protocol" }),
+    "packages/protocol/dist/index.js": "export const proto = 1;\n",
+    "packages/hub/package.json": JSON.stringify({ name: "@xmatrix/hub" }),
+    "packages/hub/test/uses-proto.test.mjs": "import { proto } from '@xmatrix/protocol'; console.log(proto);\n",
+    "packages/hub/test/pure-local.test.mjs": "export const ok = 1;\n",
+  });
+  const files = ["packages/hub/test/uses-proto.test.mjs", "packages/hub/test/pure-local.test.mjs"];
+  partitionCachedTests({ rootDir: root, scope: "hub", files, env }).recordPassed();
+
+  await writeFile(path.join(root, "packages/protocol/dist/index.js"), "export const proto = 2;\n");
+  const next = partitionCachedTests({ rootDir: root, scope: "hub", files, env });
+  assert.deepEqual(next.uncachedFiles, ["packages/hub/test/uses-proto.test.mjs"]);
+  assert.deepEqual(next.cachedFiles, ["packages/hub/test/pure-local.test.mjs"]);
+});
