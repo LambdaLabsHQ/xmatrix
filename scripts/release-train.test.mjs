@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import test from "node:test";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   api,
@@ -267,13 +267,19 @@ test("the rest of a request whose Hub is in flight stays open under the same id"
   assert.deepEqual(result.eligible.map((intent) => intent.ref), ["refs/release-intents/5/web+cli"]);
 });
 
-test("a train that ships the Hub ships it alone and leaves the rest of each request open", () => {
+test("a train that ships the Hub ships fast server components ahead of slow clients", () => {
   const intent = (id, ...scope) => ({ id, scope, sha: MAIN, ref: intentRef(id, scope) });
   const mixed = shipHubAlone([intent("10", "hub", "web", "cli"), intent("20", "cli", "desktop"), intent("30", "hub")]);
   assert.deepEqual(mixed.eligible.map(({ id, scope, rest }) => [id, scope, rest]),
-    [["10", ["hub"], ["web", "cli"]], ["30", ["hub"], undefined]], "a request without the Hub is not shipped by this train");
+    [["10", ["hub", "web"], ["cli"]], ["30", ["hub"], undefined]], "slow clients stay open for the next train while hub and web ride together");
   assert.equal(mixed.waiting, true);
-  for (const unchanged of [[intent("30", "hub")], [intent("20", "cli", "desktop"), intent("40", "web")], []]) {
+  for (const unchanged of [
+    [intent("30", "hub")],
+    [intent("10", "hub", "web")],
+    [intent("30", "hub"), intent("40", "web")],
+    [intent("20", "cli", "desktop"), intent("40", "web")],
+    [],
+  ]) {
     assert.deepEqual(shipHubAlone(unchanged), { eligible: unchanged, waiting: false });
   }
 });
@@ -375,7 +381,7 @@ function releaseRepository() {
     const file = path.join(directory, "github.mjs");
     writeFileSync(file, preload);
     return spawnSync(process.execPath,
-      ["--import", file, fileURLToPath(new URL("./release-train.mjs", import.meta.url)), "plan"], {
+      ["--import", pathToFileURL(file).href, fileURLToPath(new URL("./release-train.mjs", import.meta.url)), "plan"], {
         cwd: root, encoding: "utf8", timeout: 15_000,
         env: { ...process.env, GITHUB_REPOSITORY: "test/repo", GITHUB_TOKEN: "test-token",
           GITHUB_SHA: source, GITHUB_RUN_ID: "1234", GITHUB_OUTPUT: "" },
@@ -431,7 +437,7 @@ test("a train planned while a client release runs ships the service and leaves c
   });
 });
 
-test("a planned train ships the Hub alone, keeps the rest open and wakes the train for it", async (t) => {
+test("a planned train ships Hub and Web together, keeps slow clients open and wakes the train for them", async (t) => {
   await eachInRepository(t, [{ name: "a Hub, Web and CLI request beside a CLI one" }], (_scenario, repo) => {
     const source = repo.commitMain("service and client changes");
     repo.push();
@@ -440,11 +446,11 @@ test("a planned train ships the Hub alone, keeps the rest open and wakes the tra
       globalThis.fetch = async () => new Response(JSON.stringify({ workflow_runs: [] }));
     `);
     assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(result.stdout, /^scope=hub$/mu);
+    assert.match(result.stdout, /^scope=hub,web$/mu);
     assert.match(result.stdout, /^betas_waiting=true$/mu);
     const tag = /^tag=(.+)$/mu.exec(result.stdout)[1];
     const refs = repo.remoteIntents().trim().split("\n").map((line) => line.split("\t")[1]).toSorted();
-    assert.deepEqual(refs, [intentRef("50", ["web", "cli"]), intentRef("60", ["cli"]), `refs/release-inflight/${tag}/50/hub`].toSorted());
+    assert.deepEqual(refs, [intentRef("50", ["cli"]), intentRef("60", ["cli"]), `refs/release-inflight/${tag}/50/hub+web`].toSorted());
   });
 });
 

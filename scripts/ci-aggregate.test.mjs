@@ -105,6 +105,11 @@ test("a selected partition the ledger reused may be skipped", () => {
   assert.match(reused.stdout, /web: reused the passing result/u);
   // The Hub partition is ledgered as the whole suite.
   assert.equal(run({ HUB_CHANGED: "true", HUB_RESULT: "skipped", REUSED: " hub-suite " }).status, 0);
+  assert.equal(run({
+    NODE_CHANGED: "true", NODE_CHECKS_RESULT: "skipped",
+    DUPLICATES_CHANGED: "true", DUPLICATES_RESULT: "skipped",
+    REUSED: " node-checks ",
+  }).status, 0);
   const retiredName = run({ HUB_CHANGED: "true", HUB_RESULT: "skipped", REUSED: " hub " });
   assert.notEqual(retiredName.status, 0);
   // Reuse never hides a failure, and only names whole ledger jobs.

@@ -17,6 +17,7 @@ import {
   ledgerRef,
   passedLedgerJobs,
   remoteCommits,
+  requiredReleaseLedgerJobs,
   sourceContainedInHead,
   subjectMatchesRun,
   unzipSingleFile,
@@ -244,8 +245,6 @@ test("a selector-gated ledgered job is never scheduled for content that already 
   const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   const changes = ci.slice(ci.indexOf("\n  changes:\n"), ci.indexOf("\n  node-checks:\n"));
   for (const job of LEDGER_JOBS) {
-    // The shared Node gate starts before the selector and looks itself up.
-    if (job === "node-checks") continue;
     const name = job === HUB_SUITE_LEDGER_JOB ? "hub" : job;
     const start = ci.indexOf(`\n  ${name}:\n`);
     const next = ci.slice(start + 1).search(/\n  [a-z][a-z0-9-]*:\n/u);
@@ -255,6 +254,13 @@ test("a selector-gated ledgered job is never scheduled for content that already 
     assert.ok(changes.includes(`jobs+=(`) && new RegExp(`jobs\\+=\\([^)]*\\b${job}\\b`, "u").test(changes), `selector looks up ${job}`);
   }
   assert.ok(changes.includes("node scripts/ci-ledger.mjs reused"));
+});
+
+test("release train ledger lookup requires the exact partition set for each scope and channel", () => {
+  assert.deepEqual(requiredReleaseLedgerJobs("hub", "beta"), ["node-checks", HUB_SUITE_LEDGER_JOB]);
+  assert.deepEqual(requiredReleaseLedgerJobs("hub,web", "beta"), ["node-checks", HUB_SUITE_LEDGER_JOB]);
+  assert.deepEqual(requiredReleaseLedgerJobs("web", "beta"), ["node-checks"]);
+  assert.deepEqual(requiredReleaseLedgerJobs("web,cli", "stable"), ["node-checks", "web", "rust-cli", "rust-cli-windows"]);
 });
 
 test("CI selects a release ref only after verifying its stamp with triggering-revision code", () => {

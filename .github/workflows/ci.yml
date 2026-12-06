@@ -187,6 +187,8 @@ jobs:
         name: Leave jobs that already passed this content unscheduled
         env:
           FORCE_FULL_MATRIX: ${{ inputs.force_full_matrix }}
+          NODE: ${{ steps.filter.outputs.node }}
+          DUPLICATES: ${{ steps.filter.outputs.duplicates }}
           WEB: ${{ steps.filter.outputs.web }}
           HUB: ${{ steps.filter.outputs.hub }}
           DESKTOP: ${{ steps.filter.outputs.desktop }}
@@ -198,6 +200,7 @@ jobs:
           set -euo pipefail
           jobs=()
           selected() { [ "$FORCE_FULL_MATRIX" = true ] || [ "$1" = true ]; }
+          if selected "$NODE" || selected "$DUPLICATES"; then jobs+=(node-checks); fi
           if selected "$WEB"; then jobs+=(web); fi
           if selected "$HUB"; then jobs+=(hub-suite); fi
           if selected "$DESKTOP"; then jobs+=(desktop); fi
@@ -233,6 +236,7 @@ jobs:
     # A pull request names the job `node-tests`, which scripts/ci-ledger.mjs
     # maps to `node-checks` so a release train of the tested tree reuses it.
     needs: changes
+    if: needs.changes.result == 'success' && !contains(needs.changes.outputs.reused, ' node-checks ')
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false

@@ -56,8 +56,6 @@
     "lint:clippy": "cargo clippy --manifest-path packages/cli-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings"
   },
   "devDependencies": {
-    "@aws-sdk/client-s3": "3.984.0",
-    "@aws-sdk/lib-storage": "3.984.0",
     "concurrently": "9.2.1",
     "electron-builder": "26.8.1",
     "embedded-postgres": "17.10.0-beta.17",

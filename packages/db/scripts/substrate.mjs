@@ -172,8 +172,8 @@ async function connect() {
   return client;
 }
 
-export async function readOperationalSnapshot(client, options) {
-  const manifest = await loadMigrationManifest();
+export async function readOperationalSnapshot(client, options, preloaded = {}) {
+  const manifest = preloaded.manifest ?? await loadMigrationManifest();
   const ledger = await client.query(`SELECT migration_id, checksum_sha256, phase,
     app_revision, execution_ms, applied_at
     FROM control.schema_migrations ORDER BY migration_id`);
@@ -224,7 +224,7 @@ export async function readOperationalSnapshot(client, options) {
     factCounts: facts.rows[0],
     authCounts: counts.rows[0],
   };
-  assertOperationalSnapshot(snapshot, options, await checkedInMigrationRelations());
+  assertOperationalSnapshot(snapshot, options, preloaded.expectedRelations ?? await checkedInMigrationRelations());
   return snapshot;
 }
 
