@@ -305,6 +305,9 @@ const ORDINARY_CLIENT_FAILURES = new Set<keyof typeof CLIENT_FAILURES>([
   "human_auth_invalid", "human_rate_limited", "agent_run_credential_invalid",
   "agent_run_not_live", "agent_instance_not_live", "channel_activity_retired",
   "machine_quota_probe_stale",
+  // Live delivery or signal fanout after the socket was replaced/closed
+  // (XMATRIX-HUB-7P): the caller must reconnect; the Hub has not failed.
+  "agent_delivery_binding_stale",
 ]);
 
 /** Only an owning boundary may choose this finite code; no exception text is public copy. */
