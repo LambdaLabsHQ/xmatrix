@@ -29,6 +29,11 @@ import { PageLiveSession } from "@/lib/pages/page-live-session";
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
 import { PAGE_COLUMN_CLASS_NAME, PAGE_COLUMN_ROOMY_CLASS_NAME } from "@/components/dashboard/row-frames";
+import { DocumentHeadingOutline } from "@/components/dashboard/document-heading-outline";
+import {
+  projectPageOutlineEntries,
+  type DocumentOutlineEntry,
+} from "@/components/dashboard/document-heading-outline-model";
 import { PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Face } from "@/components/dashboard/face";
@@ -592,6 +597,23 @@ function PagesView({
     });
   }, [page?.headRevision, pageId, queryClient, spaceId, userId]);
   const document = useQuery({ ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token), enabled: Boolean(spaceId && pageId && token) });
+  const pageOutlineEntries = useMemo(
+    () => (phone || mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
+    [phone, mode, blocks, document.data?.body],
+  );
+  const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
+    if (drawn && entry.blockId) {
+      followBlock(entry.blockId);
+    }
+    const root = docColumn.current;
+    if (root && typeof entry.headingIndexInDocument === "number") {
+      const selector = drawn
+        ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
+        : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
+      const target = root.querySelectorAll<HTMLElement>(selector)[entry.headingIndexInDocument];
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [drawn]);
   const [hasProgram, setHasProgram] = useState(false);
   const programs = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-programs", [spaceId, pageId]),
@@ -1142,6 +1164,13 @@ function PagesView({
               ) : (
                 <div className="flex gap-6">
                   <div ref={docColumn} className="page-byline-room relative min-w-0 flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
+                    {!phone && pageOutlineEntries.length > 0 && (
+                      <DocumentHeadingOutline
+                        entries={pageOutlineEntries}
+                        onSelect={handleSelectPageOutlineEntry}
+                        className="float-right ml-6 mb-3 mt-1"
+                      />
+                    )}
                     <PagePens pens={edgePens} room={penRoom} onJump={jumpTo} onOpen={(p) => setDialog({ kind: "agent", key: p.key })} />
                     {suggestionMark && suggestedBy && (
                       <PageChangeMark top={suggestionMark.top} away={suggestionMark.away} testId="page-suggestions"
