@@ -383,6 +383,29 @@ export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
     },
   },
   {
+    ...actionConnector({
+      id: "mail", name: "Mail", kind: "docs",
+      defaultPermission: "ask",
+      description: "Connect any IMAP/SMTP mailbox with an app password (NetEase / Tencent / Ali enterprise mail, iCloud, Fastmail, self-hosted, and similar). Search and read through xmatrix call; use --private to mask Channel/history results. Sending and replying ask for approval by default. Gmail users should keep using Gmail (OAuth); this connector covers the rest. Hub holds credentials and calls the Cloud Run mail relay for IMAP/SMTP.",
+      credentials: [
+        { id: "email", label: "Email address", required: true, description: "The full mailbox address." },
+        { id: "password", label: "App password", required: true, description: "A revocable application password from the mail provider—not the account login password when the provider offers both." },
+        { id: "imapHost", label: "IMAP host", required: true, description: "IMAP hostname over implicit TLS on port 993 (for example imap.qiye.163.com)." },
+        { id: "smtpHost", label: "SMTP host", description: "Optional. Defaults to the IMAP host with a leading imap. replaced by smtp." },
+        { id: "smtpPort", label: "SMTP port", description: "Optional. 465 (default, implicit TLS) or 587 (STARTTLS)." },
+      ],
+      actions: [
+        readAction("list_folders", "List folders", "List folder paths visible on the mailbox.", "*"),
+        readAction("status", "Folder status", "Message, unseen and uidNext counters for one folder (default INBOX).", "*|INBOX|<folder>"),
+        readAction("search", "Search mail", "The 10 newest messages in a folder, optionally matching a text query; uid, date, from and subject.", "*|INBOX|<folder> [query]"),
+        readAction("read", "Read message", "Headers and text body of one message by IMAP uid. Optional folder after the uid (default INBOX).", "<uid> [folder]"),
+        writeAction("send", "Send email", "Send a plain-text email from the connected mailbox; the first line is the subject. Asks a Space admin to approve each request by default.", "<to address> <subject>\n<body>"),
+        writeAction("reply", "Reply", "Reply to the sender of one INBOX message by IMAP uid. Asks a Space admin to approve each request by default.", "<uid> <body>"),
+      ],
+    }),
+    resultRetentionDays: 29,
+  },
+  {
     ...eventConnector({
       id: "gcp", name: "Google Cloud", kind: "observability",
       description: "Analyze project costs and billing exports, and investigate Google Cloud resources, Cloud Run status, logs, metrics and alert policies; route Monitoring incidents to channels and Automations.",

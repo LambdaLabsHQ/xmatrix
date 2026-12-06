@@ -120,6 +120,11 @@ const AGENT_USE_CASES: Record<AppConnectorProviderManifest["id"], string[]> = {
     "Read receipts, alerts and replies from the connected mailbox as task context.",
     "Send an email or reply in a thread, once a Space admin allows it in the channel.",
   ],
+  mail: [
+    "Connect NetEase, Tencent, Ali enterprise mail, iCloud, Fastmail or other IMAP/SMTP mailboxes with an app password.",
+    "Search and read folders as task context; keep Gmail on the Gmail app for OAuth and thread search.",
+    "Send or reply from that mailbox once a Space admin allows it in the channel.",
+  ],
   appstoreconnect: [
     "Let an agent take an uploaded build to App Review: create the version, write the listing, attach the build and submit.",
     "Hear in the channel when App Review starts, rejects or approves, or when a build finishes processing.",
