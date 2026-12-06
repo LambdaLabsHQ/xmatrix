@@ -1014,7 +1014,7 @@ export function* slicesContinuation(
         for (const source of heldSets) recordHeldKind(h.holdKindKey(source.args[0]!));
         const carryover = cont.carryoverLoops?.shift();
         const streams: Record<string, number> = {
-          ...(carryover?.streams ?? {}),
+          ...carryover?.streams,
           ...Object.fromEntries(heldSets.map(source => [eventKey(source as unknown as Value), carryover?.streams[eventKey(source as unknown as Value)] ?? 0])),
         };
         const state: LoopState = {
@@ -1160,7 +1160,7 @@ export function* slicesContinuation(
       if (scanStates.size) w.scanStates = Object.fromEntries(scanStates);
       else delete w.scanStates;
       if (rejectedStreamProgress.size > 0) {
-        const nextStreams: Record<string, number> = { ...(w.streams ?? {}) };
+        const nextStreams: Record<string, number> = { ...w.streams };
         for (const [streamKey, next] of rejectedStreamProgress) {
           nextStreams[streamKey] = Math.max(nextStreams[streamKey] ?? w.fromOccurrence, next);
         }
