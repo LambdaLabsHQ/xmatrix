@@ -1,4 +1,10 @@
-import { commentAstRunMapRange, readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
+import {
+  commentAstRunMapRange,
+  commentBlockSlotDecision,
+  commentInlineCodeRawSpan,
+  readingSelectionPhase,
+  selectionNormalizeSpan,
+} from "@xmatrix/core-mbt";
 import type { BlockRevisionKind } from "@xmatrix/protocol";
 
 /**
@@ -353,7 +359,9 @@ export function sliceHastTextNode<T extends SelectionHastNode>(
   return { type: "text", value } as T;
 }
 
-const SELECTION_SKIP_TAGS = new Set(["pre", "code", "svg", "math"]);
+// No tag-skipping blacklist: inline `<code>`, fenced `<pre>`, and all rich
+// text runs stay visible to collaborative selection & comment anchoring so
+// selections anywhere highlight and bind to their exact owning block.
 
 /**
  * Converts a collaborator's solid cursor color into a ~22% translucent selection
@@ -585,7 +593,6 @@ export function extractWorkingPresenceSelection(raw: unknown): NormalizedSelecti
 
 function collectVisibleText(node: SelectionHastNode, out: string[] = []): string {
   if (!Array.isArray(node.children)) return "";
-  if (node.type === "element" && node.tagName && SELECTION_SKIP_TAGS.has(node.tagName)) return "";
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
       out.push(child.value);
@@ -603,21 +610,39 @@ interface VisibleHastRun {
   readonly rawEnd?: number;
 }
 
+function countLeadingBackticks(rawSource: string | undefined, start: number, end: number): number {
+  if (!rawSource || start < 0 || end <= start || end > rawSource.length) return 1;
+  let ticks = 0;
+  while (start + ticks < end && rawSource[start + ticks] === "`") ticks += 1;
+  return ticks;
+}
+
 function collectVisibleRuns(
   node: SelectionHastNode,
   runs: VisibleHastRun[],
   cursor: { offset: number },
+  rawSource?: string,
+  inheritedRaw?: { readonly start: number; readonly end: number },
 ): void {
   if (!Array.isArray(node.children)) return;
-  if (node.type === "element" && node.tagName && SELECTION_SKIP_TAGS.has(node.tagName)) return;
+  let nextInherited = inheritedRaw;
+  if (node.type === "element" && node.tagName === "code") {
+    const elStart = node.position?.start?.offset;
+    const elEnd = node.position?.end?.offset;
+    if (typeof elStart === "number" && typeof elEnd === "number" && elEnd > elStart) {
+      const delimiterLen = countLeadingBackticks(rawSource, elStart, elEnd);
+      const inner = commentInlineCodeRawSpan(elStart, elEnd, delimiterLen);
+      if (inner.valid) nextInherited = { start: inner.innerStart, end: inner.innerEnd };
+    }
+  }
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
       const len = child.value.length;
       const renderedStart = cursor.offset;
       const renderedEnd = renderedStart + len;
       cursor.offset = renderedEnd;
-      const rawStart = child.position?.start?.offset;
-      const rawEnd = child.position?.end?.offset;
+      const rawStart = child.position?.start?.offset ?? nextInherited?.start;
+      const rawEnd = child.position?.end?.offset ?? nextInherited?.end;
       const hasRaw = typeof rawStart === "number" && typeof rawEnd === "number" && rawEnd >= rawStart;
       runs.push({
         renderedStart,
@@ -625,7 +650,7 @@ function collectVisibleRuns(
         ...(hasRaw ? { rawStart, rawEnd } : {}),
       });
     } else {
-      collectVisibleRuns(child, runs, cursor);
+      collectVisibleRuns(child, runs, cursor, rawSource, nextInherited);
     }
   }
 }
@@ -674,12 +699,31 @@ export function applyCollaborativeSelectionsToHast(
   },
 ): boolean {
   if (selections.length === 0) return false;
+  const expectedAnchors: ExpectedCommentAnchor[] = [];
+  const seenAnchorIds = new Set<string>();
+  for (const selection of selections) {
+    if (selection.kind === "anchor" && selection.commentId && !seenAnchorIds.has(selection.commentId)) {
+      seenAnchorIds.add(selection.commentId);
+      const validRaw = normalizeSelectionRange(selection.start, selection.end);
+      expectedAnchors.push({
+        id: selection.commentId,
+        rawStart: validRaw ? validRaw.start : 0,
+        rawEnd: validRaw ? validRaw.end : 0,
+      });
+    }
+  }
   const renderedText = collectVisibleText(tree);
   const totalRendered = renderedText.length;
-  if (totalRendered === 0) return false;
+  if (totalRendered === 0) {
+    if (expectedAnchors.length > 0) {
+      insertInlineCommentSlots(tree, expectedAnchors);
+      return true;
+    }
+    return false;
+  }
 
   const visibleRuns: VisibleHastRun[] = [];
-  collectVisibleRuns(tree, visibleRuns, { offset: 0 });
+  collectVisibleRuns(tree, visibleRuns, { offset: 0 }, options?.rawSource);
   const hasAstPositions = visibleRuns.some((run) => run.rawStart !== undefined && run.rawEnd !== undefined);
 
   const mappedRanges: CollaborativeSelectionRange[] = [];
@@ -700,15 +744,9 @@ export function applyCollaborativeSelectionsToHast(
       end: clamped.end,
     });
   }
-  const expectedAnchorIds: string[] = [];
-  for (const selection of selections) {
-    if (selection.kind === "anchor" && selection.commentId && !expectedAnchorIds.includes(selection.commentId)) {
-      expectedAnchorIds.push(selection.commentId);
-    }
-  }
   if (mappedRanges.length === 0) {
-    if (expectedAnchorIds.length > 0 && Array.isArray(tree.children)) {
-      tree.children = [...tree.children, makeCommentSlotNode(expectedAnchorIds)];
+    if (expectedAnchors.length > 0) {
+      insertInlineCommentSlots(tree, expectedAnchors);
       return true;
     }
     return false;
@@ -719,7 +757,6 @@ export function applyCollaborativeSelectionsToHast(
 
   const visit = (node: SelectionHastNode) => {
     if (!Array.isArray(node.children)) return;
-    if (node.type === "element" && node.tagName && SELECTION_SKIP_TAGS.has(node.tagName)) return;
 
     const nextChildren: SelectionHastNode[] = [];
     for (const child of node.children) {
@@ -810,10 +847,16 @@ export function applyCollaborativeSelectionsToHast(
   };
 
   visit(tree);
-  if (expectedAnchorIds.length > 0) {
-    insertInlineCommentSlots(tree, expectedAnchorIds);
+  if (expectedAnchors.length > 0) {
+    insertInlineCommentSlots(tree, expectedAnchors);
   }
-  return highlighted || expectedAnchorIds.length > 0;
+  return highlighted || expectedAnchors.length > 0;
+}
+
+interface ExpectedCommentAnchor {
+  readonly id: string;
+  readonly rawStart: number;
+  readonly rawEnd: number;
 }
 
 const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
@@ -840,19 +883,51 @@ function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
   };
 }
 
+function nodeRawBounds(node: SelectionHastNode): { readonly hasPos: boolean; readonly start: number; readonly end: number } {
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  if (typeof start === "number" && typeof end === "number" && end > start) {
+    return { hasPos: true, start, end };
+  }
+  return { hasPos: false, start: 0, end: 0 };
+}
+
 /**
  * Injects `<xmatrix-comment-slot>` in-flow directly after the exact paragraph,
- * heading, table, code block, or list item containing each highlighted comment
- * passage so comments occupy real document space right where the user selected.
- * Any expected anchor ID that could not be placed inside a leaf block is appended
- * at the end of `root` so a hosted comment can never silently vanish in read mode.
+ * heading, table, code block, or list item containing each comment passage so
+ * comments occupy real document space right where the user selected.
+ * Uses Z3-proved `commentBlockSlotDecision` (highlighted spans first, then exact
+ * AST block position overlap for `<pre>` / reference chips) so comments never
+ * spuriously fall to the bottom of the message.
  */
-function insertInlineCommentSlots(root: SelectionHastNode, expectedAnchorIds: readonly string[] = []): void {
+function insertInlineCommentSlots(
+  root: SelectionHastNode,
+  expectedAnchors: readonly ExpectedCommentAnchor[] = [],
+): void {
   const emitted = new Set<string>();
 
-  const takeUnemitted = (ids: ReadonlySet<string>): string[] => {
+  const claimMatchingAnchors = (
+    highlightedIds: ReadonlySet<string>,
+    blockNode: SelectionHastNode,
+  ): string[] => {
+    const bounds = nodeRawBounds(blockNode);
     const fresh: string[] = [];
-    for (const id of ids) {
+    for (const anchor of expectedAnchors) {
+      if (emitted.has(anchor.id)) continue;
+      const decision = commentBlockSlotDecision({
+        anchorRawStart: anchor.rawStart,
+        anchorRawEnd: anchor.rawEnd,
+        blockHasHighlightedSpan: highlightedIds.has(anchor.id),
+        blockHasPos: bounds.hasPos,
+        blockRawStart: bounds.start,
+        blockRawEnd: bounds.end,
+      });
+      if (!decision.shouldEmit) continue;
+      emitted.add(anchor.id);
+      fresh.push(anchor.id);
+    }
+    // Also claim any highlighted comment id not present in expectedAnchors (defensive).
+    for (const id of highlightedIds) {
       if (emitted.has(id)) continue;
       emitted.add(id);
       fresh.push(id);
@@ -873,13 +948,13 @@ function insertInlineCommentSlots(root: SelectionHastNode, expectedAnchorIds: re
           const childIds = new Set<string>();
           collectCommentIds(child, childIds, false);
           nextChildren.push(child);
-          const fresh = takeUnemitted(childIds);
+          const fresh = claimMatchingAnchors(childIds, child);
           if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
           continue;
         }
         if (child.type === "element" && child.tagName && LIST_CONTAINERS.has(child.tagName)) {
           if (!insertedOwnSlot) {
-            const fresh = takeUnemitted(ownIds);
+            const fresh = claimMatchingAnchors(ownIds, node);
             if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
             insertedOwnSlot = true;
           }
@@ -892,7 +967,7 @@ function insertInlineCommentSlots(root: SelectionHastNode, expectedAnchorIds: re
         nextChildren.push(child);
       }
       if (!insertedOwnSlot) {
-        const fresh = takeUnemitted(ownIds);
+        const fresh = claimMatchingAnchors(ownIds, node);
         if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
       }
       node.children = nextChildren;
@@ -905,7 +980,7 @@ function insertInlineCommentSlots(root: SelectionHastNode, expectedAnchorIds: re
         const childIds = new Set<string>();
         collectCommentIds(child, childIds, false);
         nextChildren.push(child);
-        const fresh = takeUnemitted(childIds);
+        const fresh = claimMatchingAnchors(childIds, child);
         if (fresh.length > 0) nextChildren.push(makeCommentSlotNode(fresh));
         continue;
       }
@@ -916,7 +991,7 @@ function insertInlineCommentSlots(root: SelectionHastNode, expectedAnchorIds: re
   };
 
   walk(root);
-  const missing = expectedAnchorIds.filter((id) => !emitted.has(id));
+  const missing = expectedAnchors.filter((anchor) => !emitted.has(anchor.id)).map((anchor) => anchor.id);
   if (missing.length > 0 && Array.isArray(root.children)) {
     root.children = [...root.children, makeCommentSlotNode(missing)];
   }

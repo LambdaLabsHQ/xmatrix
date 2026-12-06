@@ -284,6 +284,46 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function comment_block_slot_decision(anchor_raw_start: MoonBit.Int,
+                                            anchor_raw_end: MoonBit.Int,
+                                            block_has_highlighted_span: MoonBit.Bool,
+                                            block_has_pos: MoonBit.Bool,
+                                            block_raw_start: MoonBit.Int,
+                                            block_raw_end: MoonBit.Int): any;
+
+export function comment_inline_code_raw_span(elem_raw_start: MoonBit.Int,
+                                             elem_raw_end: MoonBit.Int,
+                                             delimiter_len: MoonBit.Int): any;
+
+export function resolve_comment_anchor_span(passage_match_count: MoonBit.Int,
+                                            fallback_match_count: MoonBit.Int,
+                                            raw_occurrence: MoonBit.Int): any;
+
+export function selection_bar_vertical_placement(selection_top_viewport: MoonBit.Int,
+                                                 selection_top_local: MoonBit.Int,
+                                                 selection_bottom_local: MoonBit.Int,
+                                                 clearance_px: MoonBit.Int,
+                                                 gap_px: MoonBit.Int): any;
+
+export function read_selection_trigger_decision(enabled: MoonBit.Bool,
+                                                in_excluded_node: MoonBit.Bool,
+                                                same_host: MoonBit.Bool,
+                                                quote_len: MoonBit.Int,
+                                                has_rect: MoonBit.Bool,
+                                                has_passage_attrs: MoonBit.Bool,
+                                                raw_passage_start: MoonBit.Int,
+                                                raw_passage_end: MoonBit.Int): any;
+
+export function selection_toolbar_capabilities(has_non_empty_selection: MoonBit.Bool,
+                                               has_focus: MoonBit.Bool,
+                                               is_composing: MoonBit.Bool,
+                                               has_active_draft: MoonBit.Bool,
+                                               code_context: MoonBit.Int,
+                                               can_edit: MoonBit.Bool,
+                                               can_comment: MoonBit.Bool,
+                                               quote_len: MoonBit.Int,
+                                               min_comment_quote_len: MoonBit.Int): any;
+
 export function margin_comment_visibility_plan(total_open_comments: MoonBit.Int,
                                                placed_by_layout: MoonBit.Int): any;
 
