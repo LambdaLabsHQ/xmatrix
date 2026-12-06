@@ -65,7 +65,7 @@ every(1d)->map(t => t)->forEach(_ => ask(@alice, "Daily check")->wait)`;
 
 test("P1 #5: Hub excludes internal @spawn handle from external deliveries while delivering real child requests", () => {
   const source = `
-    let bg = spawn(~key="worker", () => ask(@alice, "Approve deploy")->wait)
+    let bg = spawn(() => ask(@alice, "Approve deploy")->wait)
     bg->wait
   `;
   const state = {
@@ -112,7 +112,7 @@ test("P1 #5 + contract gaps: within(2h) stays anchored, manifest form records ev
   // 2. Malformed CloudEvent payload fails runtime manifest form validation and records visible eventErrors.
   const ghState = {
     spaceId: "space", channelId: "channel", programId: "prog-gh",
-    source: `GitHub.issueOpened("acme/app")->forEach(~key="i", ~each=Queue, issue => ask(@alice, issue.title)->wait)`,
+    source: `GitHub.issueOpened("acme/app")->forEach(~each=Queue, issue => ask(@alice, issue.title)->wait)`,
     nowMs: 1_000, stopReason: null, ledger: nornStartLedger(1_000), requests: [],
   };
   const ghInit = nornStep()(structuredClone(ghState));
