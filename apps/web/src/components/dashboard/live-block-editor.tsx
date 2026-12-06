@@ -118,6 +118,7 @@ import {
   markdownCursorOffsetsOf,
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
+  reconcileCrdtAttachBody,
   liveBlockPauseLanding,
   shouldBufferLiveBlockAutoCommit,
   shouldDeferLiveBlockCommit,
@@ -905,9 +906,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const history = new BlockHistory();
     const initialDoc = buildInitialDoc(propsRef.current.initialBody);
+    const initialOpenBody = editableMarkdownOf(initialDoc);
     let baselineMarkdown = propsRef.current.initialBaselineBody !== undefined
       ? editableMarkdownOf(buildInitialDoc(propsRef.current.initialBaselineBody))
-      : editableMarkdownOf(initialDoc);
+      : initialOpenBody;
     // The landed body: commands it holds keep their landed look; any other is drawn editing.
     let commandRefreshQueued = false;
     const landBaseline = (next: string) => {
@@ -1356,6 +1358,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 emitDraft(false, true);
               }
               const httpBaseBody = lastConfirmedServerBody;
+              if (propsRef.current.mode === "edit") {
+                hasReceivedPostCommitSync = false;
+              }
               return Promise.resolve(propsRef.current.onCommit(body, { ...meta, baseBody: httpBaseBody })).then(() => {
                 preHttpCommitServerBody = httpBaseBody;
                 lastConfirmedServerBody = body;
@@ -1382,6 +1387,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const prevDirty = hasUserDocChange;
       const prevPicks = picksRef.current;
       const httpBaseBody = lastConfirmedServerBody;
+      if (propsRef.current.mode === "edit") {
+        hasReceivedPostCommitSync = false;
+      }
       landBaseline(md);
       hasUserDocChange = holdsCommands;
       committing = true;
@@ -2141,8 +2149,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const attachCrdt = () => {
       if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
       const preSyncMd = editableMarkdownOf(view.state.doc);
-      const preSyncDirty = hasUserDocChange && preSyncMd !== baselineMarkdown;
       const preSyncBaseline = baselineMarkdown;
+      const preSyncHasUserChange = hasUserDocChange;
+      const preSyncHasLocalHttpCommit = hasLocalHttpCommit;
+      const preSyncPreHttpServerBody = preHttpCommitServerBody;
       const { from, to, head } = view.state.selection;
       const preSyncOffsets = markdownCursorOffsetsOf(view.state.doc, from, to, head);
       const hadFocus = view.hasFocus();
@@ -2197,21 +2207,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
       setIsEmptyDoc(syncedMd.trim().length === 0);
 
-      if (preSyncDirty) {
-        if (syncedMd === preSyncBaseline && preSyncMd.includes("\n")) {
-          const preSyncDoc = buildInitialDoc(preSyncMd);
-          view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, preSyncDoc.content));
-        } else {
-          const patch = minimalTextPatch(preSyncBaseline, preSyncMd);
-          const startOffset = syncedMd === preSyncBaseline
-            ? patch.start
-            : Math.min(patch.start, syncedMd.length);
-          const endOffset = syncedMd === preSyncBaseline
-            ? patch.oldEnd
-            : Math.min(patch.oldEnd, syncedMd.length);
-          const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, startOffset, syncedMd);
-          const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, endOffset, syncedMd);
-          view.dispatch(view.state.tr.insertText(patch.insert, pmFrom, pmTo));
+      const reconciled = reconcileCrdtAttachBody({
+        initialOpenBody,
+        preSyncBaseline,
+        preHttpCommitServerBody: preSyncPreHttpServerBody,
+        preSyncMd,
+        syncedMd,
+        hasUserDocChange: preSyncHasUserChange,
+        hasLocalHttpCommit: preSyncHasLocalHttpCommit,
+      });
+      if (reconciled.action === "restore_local" || reconciled.action === "merge") {
+        if (reconciled.body !== syncedMd) {
+          const reconciledDoc = buildInitialDoc(reconciled.body);
+          view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, reconciledDoc.content));
         }
       } else {
         setDraftText(syncedMd);
@@ -2675,15 +2683,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             return;
           }
           if (event.type === "committed") {
-            lastConfirmedServerBody = event.body;
-            if (!hasUserDocChange) {
-              const currentMd = currentMarkdown();
-              const alreadyLandedAll = pendingBlockCommands(baselineMarkdown, currentMd).length === 0;
-              const stalePauseAck = alreadyLandedAll && pendingBlockCommands(event.body, currentMd).length > 0;
-              if (!stalePauseAck) landBaseline(event.body);
+            const currentMd = currentMarkdown();
+            const isStaleCommitNotice =
+              !hasUserDocChange
+              && event.body.trim() !== currentMd.trim()
+              && baselineMarkdown.trim() === currentMd.trim();
+            if (!isStaleCommitNotice) {
+              lastConfirmedServerBody = event.body;
+              if (!hasUserDocChange) {
+                const alreadyLandedAll = pendingBlockCommands(baselineMarkdown, currentMd).length === 0;
+                const stalePauseAck = alreadyLandedAll && pendingBlockCommands(event.body, currentMd).length > 0;
+                if (!stalePauseAck) landBaseline(event.body);
+              }
             }
             if (!crdtAttached && pendingCrdtAttach) {
-              hasReceivedPostCommitSync = true;
+              if (!hasLocalHttpCommit || event.body.trim() === lastConfirmedServerBody.trim()) {
+                hasReceivedPostCommitSync = true;
+              }
               scheduleCrdtAttach();
             }
             propsRef.current.crdtSession?.onCommitted?.(event.body, event.entityVersion);
@@ -2697,7 +2713,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                 lastConfirmedServerBody = syncedNow;
               }
             } else {
-              hasReceivedPostCommitSync = true;
+              const syncedFragmentMd = crdtSession && crdtSession.fragment.length > 0
+                ? editableMarkdownOf(yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema))
+                : "";
+              if (!hasLocalHttpCommit || syncedFragmentMd.trim() === lastConfirmedServerBody.trim()) {
+                hasReceivedPostCommitSync = true;
+              }
               if (pendingCrdtAttach) {
                 scheduleCrdtAttach();
               }

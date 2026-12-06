@@ -73,21 +73,27 @@ export class ChannelBlockDoHost {
     }
   }
 
+  private async loadAuthoritativeHead(
+    channelId: string,
+    blockId: string,
+    principal: ChannelBlockSessionPrincipal,
+  ): Promise<{ readonly body: string; readonly entityVersion: number }> {
+    const snapshot = await postgresReadCollaborativeChannelBlock(this.env, {
+      channelId,
+      blockId,
+      principal: { kind: "user", id: principal.id },
+    });
+    return {
+      body: snapshot.body,
+      entityVersion: snapshot.entityVersion,
+    };
+  }
+
   private createSession(channelId: string, blockId: string): ChannelBlockSession {
     return new ChannelBlockSession({
       channelId,
       blockId,
-      loadBlock: async (principal) => {
-        const snapshot = await postgresReadCollaborativeChannelBlock(this.env, {
-          channelId,
-          blockId,
-          principal: { kind: "user", id: principal.id },
-        });
-        return {
-          body: snapshot.body,
-          entityVersion: snapshot.entityVersion,
-        };
-      },
+      loadBlock: (principal) => this.loadAuthoritativeHead(channelId, blockId, principal),
       commitBlock: async ({ principal, body, baseBody, diffPreviousBody, notifyAgents, invocationSelections }) => {
         const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
           commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`,
@@ -171,7 +177,7 @@ export class ChannelBlockDoHost {
         if (firstAtt) this.bind(firstAtt.channelId, firstAtt.blockId);
         const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
         const loader = firstAtt?.principal ?? principal;
-        if (this.session && loader && (persisted || sockets.length > 0)) {
+        if (this.session && (persisted || (loader && sockets.length > 0))) {
           if (!persisted && sockets.length > 0) {
             // Pre-upgrade DO hibernated without persisted Y.Doc state: close stale sockets
             // so clients cleanly re-verify CRDT epoch instead of merging disjoint Y.Docs.
@@ -186,7 +192,38 @@ export class ChannelBlockDoHost {
             this.rehydrated = null;
             return;
           }
-          await this.session.ensureLoaded(loader, persisted ?? null);
+          let effectivePersisted = persisted ?? null;
+          let newerExternalHead: { readonly body: string; readonly entityVersion: number } | null = null;
+          // If a fresh client connects while no sockets are attached and a dormant
+          // persisted snapshot still sits in DO storage, verify against Postgres so
+          // a stale snapshot never revives an older body over a newer HTTP edit.
+          if (effectivePersisted && sockets.length === 0 && loader && this.identity) {
+            try {
+              const head = await this.loadAuthoritativeHead(this.identity.channelId, this.identity.blockId, loader);
+              const isStaleVersion = head.entityVersion > effectivePersisted.entityVersion;
+              const isCleanBodyDrift =
+                !effectivePersisted.dirty
+                && head.body.replace(/\r\n?/gu, "\n").trim() !== effectivePersisted.committedBody.replace(/\r\n?/gu, "\n").trim();
+              if (isStaleVersion || isCleanBodyDrift) {
+                if (!effectivePersisted.dirty) {
+                  await this.ctx.storage.delete(STORAGE_STATE_KEY);
+                  effectivePersisted = null;
+                } else {
+                  newerExternalHead = head;
+                }
+              }
+            } catch {
+              /* fall back to persisted snapshot when Postgres lookup fails transiently */
+            }
+          }
+          await this.session.ensureLoaded(loader, effectivePersisted);
+          if (newerExternalHead) {
+            await this.session.applyExternalEdit({
+              entityVersion: newerExternalHead.entityVersion,
+              body: newerExternalHead.body,
+              authorLabel: "external",
+            });
+          }
           for (const socket of sockets) {
             const att = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
             if (att) {
@@ -301,6 +338,9 @@ export class ChannelBlockDoHost {
         await this.scheduleIdleCommit({ reset: true });
       } else {
         await this.clearIdleCommit();
+        if (activeSockets.length === 0) {
+          await session.destroy();
+        }
       }
       return Response.json(outcome);
     }

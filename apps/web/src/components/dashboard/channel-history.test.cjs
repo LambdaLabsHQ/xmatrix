@@ -300,3 +300,57 @@ test("editedHistoryMessage keeps pre-streak previousBody across consecutive same
   });
   assert.equal(v4.previousBody, v3.body);
 });
+
+test("mergeChannelHistory never rolls a newer confirmed edit back to a stale history read or older version", () => {
+  const heldNew = {
+    messageId: "m-edit",
+    channelId: "c",
+    sequence: 9,
+    sentAt: "2026-12-06T12:00:00.000Z",
+    body: "我已经打的新消息",
+    entityVersion: 3,
+    editedAt: "2026-12-06T12:00:05.000Z",
+  };
+  const staleV1 = {
+    messageId: "m-edit",
+    channelId: "c",
+    sequence: 9,
+    sentAt: "2026-12-06T12:00:00.000Z",
+    body: "旧消息",
+    entityVersion: 1,
+  };
+  const staleV2 = {
+    messageId: "m-edit",
+    channelId: "c",
+    sequence: 9,
+    sentAt: "2026-12-06T12:00:00.000Z",
+    body: "旧消息（中间版本）",
+    entityVersion: 2,
+    editedAt: "2026-12-06T12:00:02.000Z",
+  };
+  const [afterV1] = mergeChannelHistory("c", [heldNew], [staleV1]);
+  assert.equal(afterV1.body, "我已经打的新消息");
+  assert.equal(afterV1.entityVersion, 3);
+
+  const [afterV2] = mergeChannelHistory("c", [afterV1], [staleV2]);
+  assert.equal(afterV2.body, "我已经打的新消息");
+  assert.equal(afterV2.entityVersion, 3);
+
+  // Even without entityVersion, an unedited or older-editedAt snapshot cannot revert an edited message.
+  const heldNoVer = {
+    messageId: "m-edit-ts",
+    channelId: "c",
+    sequence: 10,
+    sentAt: "2026-12-06T12:00:00.000Z",
+    body: "更新后的消息",
+    editedAt: "2026-12-06T12:00:08.000Z",
+  };
+  const [afterStaleRead] = mergeChannelHistory("c", [heldNoVer], [{
+    messageId: "m-edit-ts",
+    channelId: "c",
+    sequence: 10,
+    sentAt: "2026-12-06T12:00:00.000Z",
+    body: "旧消息",
+  }]);
+  assert.equal(afterStaleRead.body, "更新后的消息");
+});

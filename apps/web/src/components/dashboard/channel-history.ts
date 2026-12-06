@@ -244,6 +244,29 @@ function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): 
   if (recallWinner === "incoming_recalled") return incoming;
   // A recall is final: a page read before it reached the Hub does not bring the message back.
   if (recallWinner === "held_recalled") return held;
+  // An older edit or stale history read must never roll a newer confirmed edit
+  // back to an earlier body/version.
+  const heldMeta = held as { entityVersion?: unknown; editedAt?: unknown };
+  const incomingMeta = incoming as { entityVersion?: unknown; editedAt?: unknown };
+  const heldVersion = typeof heldMeta.entityVersion === "number" ? heldMeta.entityVersion : undefined;
+  const incomingVersion = typeof incomingMeta.entityVersion === "number" ? incomingMeta.entityVersion : undefined;
+  const heldEditedMs = typeof heldMeta.editedAt === "string" ? Date.parse(heldMeta.editedAt) : Number.NaN;
+  const incomingEditedMs = typeof incomingMeta.editedAt === "string" ? Date.parse(incomingMeta.editedAt) : Number.NaN;
+  const incomingIsOlderEdit =
+    (heldVersion !== undefined && incomingVersion !== undefined && incomingVersion < heldVersion)
+    || (
+      (heldVersion === undefined || incomingVersion === undefined)
+      && Number.isFinite(heldEditedMs)
+      && (!Number.isFinite(incomingEditedMs) || incomingEditedMs < heldEditedMs)
+    );
+  if (incomingIsOlderEdit) {
+    const heldRecord = held as Record<string, unknown>;
+    const newerContent: Record<string, unknown> = {};
+    for (const key of ["body", "editedAt", "editedBy", "previousBody", "entityVersion"] as const) {
+      if (heldRecord[key] !== undefined) newerContent[key] = heldRecord[key];
+    }
+    incoming = { ...incoming, ...newerContent };
+  }
   if (held.commandResult && incoming.commandResult) incoming = {
     ...incoming, commandResult: mergeCommandResults(held.commandResult, incoming.commandResult),
   };

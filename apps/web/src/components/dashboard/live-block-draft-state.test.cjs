@@ -8,6 +8,7 @@ const {
   createLiveBlockDraftStore,
   remoteEditDraftForBlock,
   remoteInsertDraftsByAnchor,
+  resolveOptimisticBlockBody,
   TAIL_INSERT_ANCHOR_KEY,
 } = require("./live-block-draft-state.ts");
 const {
@@ -104,6 +105,42 @@ test("createLiveBlockDraftStore ingests edit/insert drafts, removes inactive one
   store.prune();
   assert.equal(store.records().length, 0);
   store.clear();
+});
+
+test("resolveOptimisticBlockBody keeps latest committed body across intermediate WS updates until server catches up", () => {
+  const optimistic = {
+    body: "新消息 v2",
+    entityVersion: 3,
+    baseEditedAt: "2026-12-06T12:00:00.000Z",
+    setAt: 10_000,
+  };
+  // Intermediate WS frame for edit v1 arrives while v2 is already committed: must NOT pop v1 back.
+  assert.equal(
+    resolveOptimisticBlockBody(
+      optimistic,
+      { body: "旧消息 v1", editedAt: "2026-12-06T12:00:01.000Z", entityVersion: 2 },
+      10_200,
+    ),
+    "新消息 v2",
+  );
+  // Authoritative v2 arrives: clears cleanly so message.body owns rendering.
+  assert.equal(
+    resolveOptimisticBlockBody(
+      optimistic,
+      { body: "新消息 v2 ", editedAt: "2026-12-06T12:00:02.000Z", entityVersion: 3 },
+      10_300,
+    ),
+    undefined,
+  );
+  // Strictly newer remote edit (entityVersion 4) supersedes immediately.
+  assert.equal(
+    resolveOptimisticBlockBody(
+      optimistic,
+      { body: "协作者更新 v4", editedAt: "2026-12-06T12:00:03.000Z", entityVersion: 4 },
+      10_400,
+    ),
+    undefined,
+  );
 });
 
 test("markdownCursorOffsetsOf maps ProseMirror positions onto valid Markdown UTF-16 offsets", () => {
