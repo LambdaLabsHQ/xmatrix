@@ -56,7 +56,7 @@ export function passedLedgerJobs(jobs) {
     // No job can claim the suite by its ledger name.
     if (job.name === HUB_SUITE_LEDGER_JOB) continue;
     const name = ledgerJobOf(job.name);
-    if (!LEDGER_JOBS.has(name)) continue;
+    if (!LEDGER_JOBS.has(name) && !AUXILIARY_LEDGER_JOBS.has(name)) continue;
     results.set(name, (results.get(name) ?? true) && job.conclusion === "success");
   }
   return [...results].filter(([, passed]) => passed).map(([name]) => name);
@@ -75,6 +75,13 @@ export function passedLedgerJobs(jobs) {
 export const LEDGER_JOBS = new Set([
   "node-checks", "web", HUB_SUITE_LEDGER_JOB, "desktop", "android", "rust-cli", "rust-cli-windows",
 ]);
+/**
+ * Auxiliary single-concern checks recorded separately from full-tier release
+ * gates. `web-check` (`next typegen && tsc --noEmit && next lint`) never
+ * vouches for the full `web` E2E gate; it only lets production Web builds skip
+ * repeating the identical lint/typecheck phase on the exact same content tree.
+ */
+export const AUXILIARY_LEDGER_JOBS = new Set(["web-check"]);
 const JOB_NAME = /^[a-z0-9][a-z0-9-]*$/u;
 
 function git(args, { cwd } = {}) {
@@ -147,15 +154,16 @@ function reused(jobs) {
   writeOutput("reused", ` ${hits.join(" ")} `);
 }
 
-/** A hit only when every named job already passed this exact content. */
-function lookup(jobs) {
+/** A hit only when every (or, with `any: true`, at least one) named job already passed this exact content. */
+function lookup(jobs, { any = false } = {}) {
   if (process.env.XMATRIX_CI_LEDGER === "off") {
     console.error("CI ledger disabled for this run; running the full job.");
     writeOutput("hit", "false");
     return;
   }
   for (const job of jobs) {
-    if (!LEDGER_JOBS.has(job)) throw new Error(`${job} is not a ledgered CI job`);
+    const allowed = any ? (LEDGER_JOBS.has(job) || AUXILIARY_LEDGER_JOBS.has(job)) : LEDGER_JOBS.has(job);
+    if (!allowed) throw new Error(`${job} is not a ledgered CI job`);
   }
   const key = currentLedgerKey();
   let proofs;
@@ -170,7 +178,7 @@ function lookup(jobs) {
     writeOutput("hit", "false");
     return;
   }
-  const hit = proofs.every(([, commit]) => commit);
+  const hit = any ? proofs.some(([, commit]) => commit) : proofs.every(([, commit]) => commit);
   for (const [job, commit] of proofs) {
     console.error(commit
       ? `${job}: content ${key} already passed at ${commit}`
@@ -380,6 +388,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.stdout.write(`${currentLedgerKey(args[0])}\n`);
   } else if (command === "lookup" && args.length > 0) {
     lookup(args);
+  } else if (command === "lookup-any" && args.length > 0) {
+    lookup(args, { any: true });
   } else if (command === "lookup-release" && args[0]) {
     lookupRelease(args[0]);
   } else if (command === "reused" && args.length > 0) {
@@ -387,7 +397,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   } else if (command === "record-run" && /^\d+$/u.test(args[0] ?? "")) {
     await recordRun(args[0]);
   } else {
-    console.error("Usage: node scripts/ci-ledger.mjs key [rev] | lookup <job>... | lookup-release <scope> | reused <job>... | record-run <ci-run-id>");
+    console.error("Usage: node scripts/ci-ledger.mjs key [rev] | lookup <job>... | lookup-any <job>... | lookup-release <scope> | reused <job>... | record-run <ci-run-id>");
     process.exit(2);
   }
 }

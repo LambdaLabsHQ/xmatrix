@@ -36,6 +36,7 @@ import { CompanionHeader } from "./companion-header";
 import { useExtensionCompanion } from "./use-extension-companion";
 import { absoluteChannelUrl } from "./channel-links";
 import { appAddressHref } from "@/lib/app-address";
+import { currentWebBuildId } from "@/lib/web-release-meta";
 import { announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExtensionInlinePopover, openEmbedAddress, openEmbedInTab, openEmbedSidePanel } from "@/lib/extension-embed";
 import type { AgentTraceTarget } from "./workspace-composer-dialogs";
 import { channelRecentActivityMs } from "./workspace-shell-helpers-extra";
@@ -946,7 +947,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }
     const client = desktopBridge
       ? `${desktopBridge.client || "desktop"} ${desktopContext?.platform || desktopBridge.platform || ""} ${desktopContext?.version || ""}`
-      : `web ${process.env.NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID?.trim() || ""}`;
+      : `web ${currentWebBuildId()}`;
     const url = issueReportUrl(client.replace(/\s+/g, " ").trim());
     if (desktopBridge?.openExternal) void desktopBridge.openExternal(url);
     else window.open(url, "_blank", "noopener");

@@ -1,4 +1,7 @@
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { currentWebBuildId } from "@/lib/web-release-meta";
+
+export { currentWebBuildId };
 
 export const STALE_BUILD_RELOAD_STORAGE_KEY = "xmatrix:stale-build-reload:v1";
 export const STALE_BUILD_RELOAD_COOLDOWN_MS = 60_000;
@@ -9,10 +12,6 @@ const WEB_BUILD_CHECK_TIMEOUT_MS = 5_000;
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 interface ReloadAttemptRecord { buildId: string; at: number }
-
-export function currentWebBuildId(): string {
-  return process.env.NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID?.trim() || "";
-}
 
 function browserSessionStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
