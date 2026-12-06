@@ -10,7 +10,7 @@ export const CHANNEL_DOCUMENT_SEPARATOR = "\n\n";
  */
 export const CHANNEL_DOCUMENT_COMMENT_NAMESPACE = "xmatrix.doc_comment.v1";
 
-export type ChannelDocumentCommentStatus = "open" | "resolved";
+export type ChannelDocumentCommentStatus = "open" | "resolving" | "resolved";
 
 export interface ChannelDocumentCommentReply {
   readonly id: string;
@@ -54,6 +54,7 @@ export interface ChannelDocumentCommentCreateRequest {
 
 export type ChannelDocumentCommentUpdateRequest =
   | { readonly action: "reply"; readonly body: string }
+  | { readonly action: "resolving" }
   | { readonly action: "resolve" }
   | { readonly action: "reopen" };
 
@@ -259,7 +260,13 @@ export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumen
   const body = parseBoundedText(raw.body, MAX_DOC_COMMENT_BODY_CHARS);
   const authorLabel = parseBoundedText(raw.authorLabel, 160);
   const createdAt = parseBoundedText(raw.createdAt, 64);
-  const status = raw.status === "resolved" ? "resolved" : raw.status === "open" ? "open" : undefined;
+  const status = raw.status === "resolved"
+    ? "resolved"
+    : raw.status === "resolving"
+      ? "resolving"
+      : raw.status === "open"
+        ? "open"
+        : undefined;
   if (quote === undefined || !body || !authorLabel || !createdAt || !status) return undefined;
   const resolvedAt = raw.resolvedAt === undefined ? undefined : parseBoundedText(raw.resolvedAt, 64);
   const resolvedBy = raw.resolvedBy === undefined ? undefined : parseBoundedText(raw.resolvedBy, 160);
@@ -317,7 +324,7 @@ export function parseChannelDocumentCommentUpdateRequest(
   value: unknown,
 ): ChannelDocumentCommentUpdateRequest | undefined {
   if (!isPlainRecord(value) || typeof value.action !== "string") return undefined;
-  if (value.action === "resolve" || value.action === "reopen") {
+  if (value.action === "resolve" || value.action === "resolving" || value.action === "reopen") {
     return { action: value.action };
   }
   if (value.action === "reply") {

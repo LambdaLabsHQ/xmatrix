@@ -106,9 +106,22 @@ test("Phase 2 character-range document comment payloads and requests validate fa
     { quote: "hello", body: "clarify" },
   );
   assert.equal(parseChannelDocumentCommentCreateRequest({ body: "missing anchor" }), undefined);
+  assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "resolving" }), { action: "resolving" });
   assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "resolve" }), { action: "resolve" });
   assert.deepEqual(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: " ok " }), { action: "reply", body: "ok" });
   assert.equal(parseChannelDocumentCommentUpdateRequest({ action: "reply", body: "   " }), undefined);
+  const resolvingPayload = parseChannelDocumentCommentPayload({
+    charStart: 0,
+    charEnd: 4,
+    quote: "word",
+    body: "Clarify",
+    status: "resolving",
+    authorLabel: "Daniel",
+    authorKind: "user",
+    createdAt: "2026-12-06T21:00:00.000Z",
+    replies: [],
+  });
+  assert.equal(resolvingPayload?.status, "resolving");
 });
 
 test("extractChannelDocumentOutline projects Markdown heading tree and skips fenced code blocks", () => {

@@ -7,7 +7,7 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type ReactNode,
 } from "react";
-import { ArrowUp, Check, Loader2, Paperclip, X } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Check, Loader2, Paperclip, X } from "lucide-react";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { UserFacingProblem } from "@/lib/user-facing-error";
@@ -17,17 +17,18 @@ import {
   formatReductionRequestBlock,
   markReductionRequestResolved,
   markReductionRequestResolving,
+  type CommentDraftAnchor,
   type InlineCommentThread,
   type ParsedReductionRequest,
 } from "./reduction-request";
-import { CommentBubbleIcon, type SelectedPassageAnchor } from "./reduction-request-selection";
+import { CommentBubbleIcon } from "./reduction-request-selection";
 
 const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
 
 const INLINE_PAPER_CARD_CLASS =
-  "my-2 rounded-xl bg-card text-foreground shadow-[0_1px_3px_oklch(0.25_0.01_60/0.12),0_1px_2px_oklch(0.25_0.01_60/0.06)] ring-1 ring-border/70";
-const INLINE_COMPOSER_WIDTH_CLASS = "w-full max-w-[min(100%,32rem)]";
-const INLINE_THREAD_WIDTH_CLASS = "w-full max-w-[min(100%,40rem)] sm:w-fit sm:min-w-[min(100%,18rem)]";
+  "my-1.5 min-w-0 border-s-2 border-border ps-3 text-foreground";
+const INLINE_COMPOSER_WIDTH_CLASS = "w-full max-w-[32rem]";
+const INLINE_THREAD_WIDTH_CLASS = "w-fit max-w-full";
 const RESOLVE_BUTTON_CLASS =
   "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-[11.5px] font-medium text-muted-foreground transition hover:bg-foreground/8 hover:text-foreground disabled:opacity-45";
 
@@ -259,12 +260,14 @@ function ResolveCommentActions({
 function InlineCommentComposerCard({
   targetMessageId,
   quote,
+  range,
   onUploadImage,
   onSubmit,
   onCancel,
 }: {
   readonly targetMessageId: string;
   readonly quote: string;
+  readonly range: CommentDraftAnchor["range"];
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
   readonly onSubmit: (formattedBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCancel: () => void;
@@ -291,6 +294,7 @@ function InlineCommentComposerCard({
       const formatted = formatReductionRequestBlock({
         targetMessageId,
         quote,
+        range,
         content: text.trim() || (paste.attachments[0]?.name ? `[${paste.attachments[0].name}]` : " "),
       });
       await onSubmit(formatted, paste.attachments.length > 0 ? paste.attachments : undefined);
@@ -307,7 +311,7 @@ function InlineCommentComposerCard({
       data-reduction-request-card="composer"
       data-testid="reduction-request-composer"
       onClick={(event) => event.stopPropagation()}
-      className={`p-3 ${INLINE_COMPOSER_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
+      className={`py-1 ${INLINE_COMPOSER_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
       <div className="flex items-start gap-2">
         <span className="mt-1 text-foreground/70">
@@ -399,6 +403,7 @@ function InlineCommentThreadCard({
   resolveAttachmentUrl,
   onInitiateResolve,
   onDismiss,
+  onPromoteToChannel,
   onReply,
 }: {
   readonly commentId: string;
@@ -409,17 +414,32 @@ function InlineCommentThreadCard({
   readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
   readonly onInitiateResolve?: () => Promise<void>;
   readonly onDismiss?: () => Promise<void>;
+  readonly onPromoteToChannel?: () => Promise<void>;
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
   const [replyText, setReplyText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [promoting, setPromoting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const paste = useCommentPasteAttachments(onUploadImage);
 
   const canReply = Boolean(
     onReply && (replyText.trim() || paste.attachments.length > 0) && !submitting && paste.uploadingCount === 0,
   );
+
+  const handlePromoteToChannel = async () => {
+    if (!onPromoteToChannel || promoting) return;
+    setPromoting(true);
+    setError(null);
+    try {
+      await onPromoteToChannel();
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "拆出频道失败，请重试。");
+    } finally {
+      setPromoting(false);
+    }
+  };
 
   const handleInitiateResolve = async () => {
     if (!onInitiateResolve || resolving) return;
@@ -467,13 +487,10 @@ function InlineCommentThreadCard({
       data-comment-card-id={commentId}
       data-testid="inline-comment-thread"
       onClick={(event) => event.stopPropagation()}
-      className={`overflow-hidden ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
+      className={`max-w-full ${INLINE_THREAD_WIDTH_CLASS} ${INLINE_PAPER_CARD_CLASS}`}
     >
-      <div className="flex items-start gap-2.5 px-3.5 py-2.5">
-        <span className="mt-1 shrink-0 text-foreground/75">
-          <CommentBubbleIcon className="size-3.5" />
-        </span>
-        <div className="min-w-0 flex-1 space-y-2.5 break-words [overflow-wrap:anywhere]">
+      <div className="flex items-start gap-2.5 py-1">
+        <div className="min-w-0 flex-1 space-y-2 break-words [overflow-wrap:anywhere]">
           {entries.map((entry) => (
             <div key={entry.id} className="min-w-0">
               <div className="flex items-baseline gap-1.5">
@@ -501,12 +518,30 @@ function InlineCommentThreadCard({
           ))}
         </div>
         {canEdit && (
-          <ResolveCommentActions
-            status={status}
-            busy={resolving}
-            onInitiateResolve={onInitiateResolve ? () => void handleInitiateResolve() : undefined}
-            onDismiss={onDismiss ? () => void handleDismiss() : undefined}
-          />
+          <div className="flex shrink-0 items-center gap-1">
+            {onPromoteToChannel && (
+              <button
+                type="button"
+                data-action="promote-comment-to-channel"
+                disabled={promoting || resolving}
+                onClick={() => void handlePromoteToChannel()}
+                title="拆出为独立频道继续讨论（保留原出处链接）"
+                aria-label="拆出独立频道"
+                className={RESOLVE_BUTTON_CLASS}
+              >
+                {promoting
+                  ? <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+                  : <ArrowUpRight aria-hidden="true" className="size-3" />}
+                <span>{promoting ? "拆出中…" : "拆出频道"}</span>
+              </button>
+            )}
+            <ResolveCommentActions
+              status={status}
+              busy={resolving}
+              onInitiateResolve={onInitiateResolve ? () => void handleInitiateResolve() : undefined}
+              onDismiss={onDismiss ? () => void handleDismiss() : undefined}
+            />
+          </div>
         )}
       </div>
 
@@ -672,7 +707,7 @@ export interface CommentSlotMessageLike {
 
 export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(options: {
   readonly commentIds: readonly string[];
-  readonly activeComposer: SelectedPassageAnchor | null;
+  readonly activeComposer: CommentDraftAnchor | null;
   readonly getMessageById: (id: string) => T | undefined;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
   readonly canEdit: boolean;
@@ -683,6 +718,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   readonly onCommitComment: (anchor: T, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onInitiateResolveThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly onDismissThread: (root: T, nextBody: string) => void | Promise<void>;
+  readonly onPromoteThreadToChannel?: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly canReply: boolean;
 }): ReactNode {
   const nodes: ReactNode[] = [];
@@ -694,6 +730,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
           key="__draft__"
           targetMessageId={options.activeComposer.targetMessageId}
           quote={options.activeComposer.quote}
+          range={options.activeComposer.range}
           onUploadImage={options.onUploadImage}
           onCancel={options.onCancelComposer}
           onSubmit={async (formattedBody, attachments) => {
@@ -740,6 +777,13 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         onDismiss={async () => {
           await options.onDismissThread(thread.root, markReductionRequestResolved(thread.root.body));
         }}
+        onPromoteToChannel={
+          options.onPromoteThreadToChannel
+            ? async () => {
+                await options.onPromoteThreadToChannel!(thread);
+              }
+            : undefined
+        }
         onReply={
           options.canReply
             ? async (replyBody, attachments) => {
