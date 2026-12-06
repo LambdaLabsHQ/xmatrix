@@ -101,17 +101,19 @@ test("a peer whose socket refuses the frame does not fail the sender", async (t)
     [["Agent Instance live signal was not delivered", "instance-a"]]);
 });
 
-test("a binding its transport gave up is reported once, then dropped", async (t) => {
+test("a binding its transport gave up warns once as an ordinary stale fence, then is dropped", async (t) => {
   const { transport, sockets: [gone, sender] } = fixture();
   // The transport lost the socket without its close running: its binding stays.
   transport.sockets.remove(gone);
-  const reported = t.mock.method(console, "error", () => {});
+  const errored = t.mock.method(console, "error", () => {});
+  const warned = t.mock.method(console, "warn", () => {});
   for (const status of ["busy", "online"]) {
     await transport.handleFrame(sender, JSON.stringify({ type: "presence_update", status, requestId: status }));
   }
   assert.deepEqual(errors(sender), []);
   assert.equal(gone.sent.length, 0);
-  assert.deepEqual(reported.mock.calls.map(call => call.arguments[1]?.code), ["agent_delivery_binding_stale"]);
+  assert.equal(errored.mock.calls.length, 0, "stale peer delivery is not a Hub error");
+  assert.deepEqual(warned.mock.calls.map(call => call.arguments[1]?.code), ["agent_delivery_binding_stale"]);
 });
 
 test("a switch addressed to an Instance that has not reported yet is answered on its first report", async () => {
