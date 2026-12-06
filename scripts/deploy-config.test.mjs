@@ -143,6 +143,18 @@ test("a site origin is the stable Web's second domain, outside the cookie domain
   assert.equal("vars" in betaWeb, false);
   assert.equal("vars" in renderWebConfig(base, resolveProfile(profile(), env)), false);
 
+  const sha = "a".repeat(40);
+  const withRelease = renderWebConfig(base, resolved, "web-beta", {
+    buildId: sha,
+    sentryRelease: "xmatrix-v4.16.1-beta.386",
+  });
+  assert.deepEqual(withRelease.vars, {
+    XMATRIX_WEB_BUILD_ID: sha,
+    XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.386",
+  });
+  assert.throws(() => renderWebConfig(base, resolved, "web-beta", { buildId: "not-a-sha" }), /40-character/u);
+  assert.throws(() => renderWebConfig(base, resolved, "web-beta", { sentryRelease: "bad release!" }), /invalid characters/u);
+
   assert.equal(profileEnvironment(resolved).NEXT_PUBLIC_SITE_URL, "https://acme-site.example");
   assert.equal(profileEnvironment(resolved).NEXT_PUBLIC_APP_URL, "https://acme.example", "sign-in stays at the app");
   assert.equal(profileEnvironment(resolved, "web-beta").NEXT_PUBLIC_SITE_URL, "https://beta.acme.example");

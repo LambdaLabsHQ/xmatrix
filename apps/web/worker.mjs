@@ -40,6 +40,46 @@ function buildAppShellResponse(entry, request) {
   });
 }
 
+function escapeHtmlAttr(value) {
+  return value.replace(/[&"'<>]/gu, (ch) => (
+    { "&": "&amp;", "\"": "&quot;", "'": "&#39;", "<": "&lt;", ">": "&gt;" }[ch]
+  ));
+}
+
+function withReleaseTagSuffix(etag, suffix) {
+  if (!etag || !suffix) return etag;
+  const trimmed = etag.trim();
+  if (trimmed.endsWith("\"")) return `${trimmed.slice(0, -1)}-${suffix}"`;
+  return `${trimmed}-${suffix}`;
+}
+
+async function withRuntimeReleaseMeta(response, env, method) {
+  const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
+  const release = typeof env?.XMATRIX_SENTRY_RELEASE === "string" ? env.XMATRIX_SENTRY_RELEASE.trim() : "";
+  if ((!buildId && !release) || response.status !== 200) return response;
+  if (!(response.headers.get("content-type") || "").includes("text/html")) return response;
+  const tags = [
+    buildId ? `<meta name="xmatrix-build-id" content="${escapeHtmlAttr(buildId)}"/>` : "",
+    release ? `<meta name="xmatrix-release" content="${escapeHtmlAttr(release)}"/>` : "",
+  ].join("");
+  const headers = new Headers(response.headers);
+  if (buildId && headers.has("etag")) {
+    headers.set("etag", withReleaseTagSuffix(headers.get("etag"), buildId.slice(0, 12)));
+  }
+  if (method === "HEAD") {
+    headers.delete("content-length");
+    return new Response(null, { status: response.status, statusText: response.statusText, headers });
+  }
+  const html = await response.text();
+  const injected = html.replace(/<head(?:\s[^>]*)?>/iu, (match) => `${match}${tags}`);
+  if (injected === html) {
+    return new Response(html, { status: response.status, statusText: response.statusText, headers });
+  }
+  const bytes = new TextEncoder().encode(injected);
+  if (headers.has("content-length")) headers.set("content-length", String(bytes.byteLength));
+  return new Response(bytes, { status: response.status, statusText: response.statusText, headers });
+}
+
 export default {
   ...handler,
   async fetch(request, env, ctx) {
@@ -52,6 +92,20 @@ export default {
     }
     const toApp = siteOriginRedirect(url, env);
     if (toApp) return toApp;
+    if (url.pathname === "/api/web-build" && (request.method === "GET" || request.method === "HEAD")) {
+      const buildId = typeof env?.XMATRIX_WEB_BUILD_ID === "string" ? env.XMATRIX_WEB_BUILD_ID.trim() : "";
+      if (buildId) {
+        const body = request.method === "HEAD" ? null : JSON.stringify({ buildId });
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
+            pragma: "no-cache",
+          },
+        });
+      }
+    }
     const releaseAsset = await serveReleaseAssetFromWorker(request, url, env, ctx);
     if (releaseAsset) return releaseAsset;
     const isShellNav = isPlainHtmlShellNavigation(request, url.pathname);
@@ -98,6 +152,7 @@ export default {
       revalidated.headers.set("cache-control", "public, max-age=0, must-revalidate");
       response = revalidated;
     }
+    response = await withRuntimeReleaseMeta(response, env, request.method);
     if (
       isShellNav &&
       request.method === "GET" &&

@@ -104,6 +104,51 @@ test("Web sends anything but the site at the site origin to the app origin, afte
   }
 });
 
+test("Web serves /api/web-build and injects runtime release meta tags from Worker env vars", async () => {
+  const dir = await webWorkerFixture("xmatrix-release-meta-", `
+    let calls = 0;
+    export default {
+      fetch: () => {
+        calls += 1;
+        return new Response("<!doctype html><html><head><title>x</title></head><body>ok-" + calls + "</body></html>", {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "s-maxage=31536000",
+            etag: '"shell-v1"',
+            "x-nextjs-prerender": "1",
+          },
+        });
+      },
+    };
+  `);
+  try {
+    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    const env = {
+      ASSETS: { fetch: async () => new Response("missing", { status: 404 }) },
+      XMATRIX_WEB_BUILD_ID: sha,
+      XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.386",
+    };
+    const apiRes = await worker.fetch(new Request("https://beta.xmatrix.sh/api/web-build"), env, {});
+    assert.equal(apiRes.status, 200);
+    assert.deepEqual(await apiRes.json(), { buildId: sha });
+    assert.match(apiRes.headers.get("cache-control") ?? "", /no-store/u);
+
+    const htmlRes = await worker.fetch(new Request("https://beta.xmatrix.sh/app"), env, {});
+    const html = await htmlRes.text();
+    assert.match(html, new RegExp(`<meta name="xmatrix-build-id" content="${sha}"/>`, "u"));
+    assert.match(html, /<meta name="xmatrix-release" content="xmatrix-v4\.16\.1-beta\.386"\/>/u);
+    assert.equal(htmlRes.headers.get("etag"), `"shell-v1-${sha.slice(0, 12)}"`);
+
+    const cached = await worker.fetch(new Request("https://beta.xmatrix.sh/app", {
+      headers: { "if-none-match": `"shell-v1-${sha.slice(0, 12)}"` },
+    }), env, {});
+    assert.equal(cached.status, 304);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("Web caches settled prerendered /app shell HTML in isolate memory and answers matching ETag with 304", async () => {
   const dir = await webWorkerFixture("xmatrix-shell-fastpath-", `
     let calls = 0;

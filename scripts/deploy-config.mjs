@@ -296,7 +296,7 @@ export function webTarget(resolved, component = "web") {
 }
 
 /** Merges a resolved profile into the committed Web config, for the stable or the beta Web. */
-export function renderWebConfig(base, resolved, component = "web") {
+export function renderWebConfig(base, resolved, component = "web", options = {}) {
   const web = webTarget(resolved, component);
   // Each Web serves the site at its own site origin, never at the other's.
   const { site } = web;
@@ -304,6 +304,16 @@ export function renderWebConfig(base, resolved, component = "web") {
   delete config.$schema;
   assertNoDeploymentIdentity(config, resolved.web.config);
   omitBindings(config, resolved.web.omitBindings, "web");
+  const buildId = typeof options.buildId === "string" ? options.buildId.trim() : "";
+  const sentryRelease = typeof options.sentryRelease === "string" ? options.sentryRelease.trim() : "";
+  if (buildId && !/^[0-9a-f]{40}$/u.test(buildId)) fail("web buildId must be a 40-character lowercase git SHA");
+  if (sentryRelease && !/^[A-Za-z0-9._-]{1,128}$/u.test(sentryRelease)) fail("web sentryRelease has invalid characters");
+  const runtimeVars = {
+    ...(site ? { XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } : {}),
+    ...(buildId ? { XMATRIX_WEB_BUILD_ID: buildId } : {}),
+    ...(sentryRelease ? { XMATRIX_SENTRY_RELEASE: sentryRelease } : {}),
+  };
+  const vars = Object.keys(runtimeVars).length > 0 ? { ...config.vars, ...runtimeVars } : undefined;
   return {
     name: web.workerName,
     account_id: resolved.accountId,
@@ -311,8 +321,9 @@ export function renderWebConfig(base, resolved, component = "web") {
     ...(web.workersDev === undefined ? {} : { workers_dev: web.workersDev }),
     ...(web.previewUrls === undefined ? {} : { preview_urls: web.previewUrls }),
     routes: [{ pattern: web.host, custom_domain: true }, ...(site ? [{ pattern: site.host, custom_domain: true }] : [])],
-    // worker.mjs sends anything but the site's own pages at the site origin to the app origin.
-    ...(site ? { vars: { ...config.vars, XMATRIX_APP_ORIGIN: web.origin, XMATRIX_SITE_ORIGIN: site.origin } } : {}),
+    // worker.mjs sends anything but the site's own pages at the site origin to the app origin,
+    // and injects runtime build/release identity without invalidating Next.js Webpack caches.
+    ...(vars ? { vars } : {}),
   };
 }
 
@@ -330,7 +341,7 @@ export function renderedConfigPath(component, resolved) {
   return resolve(REPO_ROOT, dirname(resolved.web.config), `wrangler.generated.${resolved.name}${suffix}.json`);
 }
 
-export async function renderComponent(component, resolved) {
+export async function renderComponent(component, resolved, env = process.env) {
   const basePath = resolve(REPO_ROOT, (component === "hub" ? resolved.hub : resolved.web).config);
   const source = await readFile(basePath, "utf8");
   if (component === "hub") {
@@ -339,7 +350,11 @@ export async function renderComponent(component, resolved) {
     const releaseChannel = releaseChannelForVersion(versionJson?.version);
     return `${stringify(renderHubConfig(parse(source), resolved, { releaseChannel }))}\n`;
   }
-  return `${JSON.stringify(renderWebConfig(parseJsonc(source), resolved, component), null, 2)}\n`;
+  const webOptions = {
+    buildId: env.XMATRIX_DEPLOY_SHA,
+    sentryRelease: env.XMATRIX_SENTRY_RELEASE,
+  };
+  return `${JSON.stringify(renderWebConfig(parseJsonc(source), resolved, component, webOptions), null, 2)}\n`;
 }
 
 /**

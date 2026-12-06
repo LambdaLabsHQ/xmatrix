@@ -3,6 +3,7 @@ import { clientErrorReport } from "@xmatrix/protocol";
 import { diagnosticsMaySendNow, isDiagnosticsEnabled, subscribeDiagnosticsPreference } from "./lib/diagnostics-preference";
 import { isBrowserNoticeReport, isStaleBuild, onErrorEventFacts } from "./lib/error-noise";
 import { carrySignupSourceAcrossOwnLinks } from "./lib/signup-source";
+import { currentWebRelease } from "./lib/web-release-meta";
 
 // Read where this visit came from before any client-side navigation moves the URL.
 carrySignupSourceAcrossOwnLinks();
@@ -56,7 +57,7 @@ async function startErrorReporting(dsn: string) {
   const { captureException, init } = await import("@sentry/browser");
   init({
     dsn,
-    release: process.env.NEXT_PUBLIC_SENTRY_RELEASE || undefined,
+    release: currentWebRelease() || undefined,
     environment: "production",
     dataCollection: { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false },
     tracesSampleRate: 0,
