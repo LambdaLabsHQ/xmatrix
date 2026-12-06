@@ -231,9 +231,22 @@ test("Page renders a flat-paper float-right TOC projected from live headings wit
   const outline = page.getByTestId("document-heading-outline");
   await expectFlatRightOutline(outline, ["Release Guide", "1. Rollout Order", "2. Canary Ratio", "3. Verification"]);
 
+  // Outer right-hand Summary & Collaborators drawer renders alongside the float-right TOC
+  const pageDetails = page.getByTestId("page-details-drawer");
+  await expect(pageDetails).toBeVisible();
+  await expect(pageDetails.getByText("Deploy Hub first when authority changes are included")).toBeVisible();
+  await expect(pageDetails.getByText("E2E Tester")).toBeVisible();
+
   await outline.getByTestId("outline-heading-item").nth(3).click();
   await page.getByTestId("outline-collapse-btn").click();
   await expect(page.getByTestId("document-heading-outline-collapsed")).toBeVisible();
   await page.getByTestId("outline-expand-btn").click();
   await expect(outline).toBeVisible();
+
+  // Toggling Page details hides and restores the outer drawer cleanly
+  const detailsBtn = page.getByRole("button", { name: "Page details" });
+  await detailsBtn.click();
+  await expect(pageDetails).toHaveCount(0);
+  await detailsBtn.click();
+  await expect(pageDetails).toBeVisible();
 });
