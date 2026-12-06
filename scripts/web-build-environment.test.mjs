@@ -52,13 +52,25 @@ test("a failed or interrupted Next build cannot become a passing gate", () => {
 
 test("production Web and Android builds use native SWC and a single authoritative Next typecheck", () => {
   const server = parse(readRepoFile(".github/workflows/server-release.yml"));
+  assert.equal(
+    server.jobs.build.env?.NEXT_PUBLIC_XMATRIX_WEB_BUILD_ID,
+    undefined,
+    "per-commit build ID must stay out of NEXT_PUBLIC_* so Webpack cache stays warm across releases",
+  );
+  assert.equal(
+    server.jobs.build.env?.NEXT_PUBLIC_SENTRY_RELEASE,
+    undefined,
+    "per-tag Sentry release must stay out of NEXT_PUBLIC_* so Webpack cache stays warm across releases",
+  );
+  const ledgerStep = server.jobs.build.steps.find((step) => step.id === "web-check-ledger");
+  assert.equal(ledgerStep?.run?.trim(), "node scripts/ci-ledger.mjs lookup-any web-check web");
   const buildStep = server.jobs.build.steps.find((step) => step.name === "Typecheck and build production Web");
   assert.ok(buildStep, "server-release.yml keeps the production Web build step");
   assert.equal(buildStep.env?.NEXT_TEST_WASM, undefined, "production Web must compile with native SWC");
   assert.equal(
     buildStep.env?.XMATRIX_NEXT_BUILD_SKIP_CHECKS,
-    undefined,
-    "production Web must keep Next.js lint and typecheck active",
+    "${{ steps.web-check-ledger.outputs.hit == 'true' && '1' || '' }}",
+    "production Web may skip Next.js lint/typecheck only when web-check or web passed this exact tree",
   );
   assert.equal(
     buildStep.run.trim(),
@@ -100,10 +112,13 @@ test("CI, visual review, and production Web builds restore Next.js caches only f
   const prodRestore = server.jobs.build.steps.find((step) => step.id === "next-cache");
   assert.ok(prodRestore, "server-release.yml restores the isolated production Next.js build cache");
   assert.equal(prodRestore.with.path, "~/.cache/xmatrix/next-cache/prod");
-  assert.equal(prodRestore.with.key, "next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}");
+  assert.equal(
+    prodRestore.with.key,
+    "next-cache-prod-${{ steps.profile.outputs.channel }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}",
+  );
   assert.deepEqual(
     prodRestore.with["restore-keys"].trim().split("\n").map((line) => line.trim()),
-    ["next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-"],
+    ["next-cache-prod-${{ steps.profile.outputs.channel }}-${{ hashFiles('pnpm-lock.yaml') }}-"],
   );
   const prodSave = server.jobs.build.steps.find((step) => step.name === "Save the production Next.js build cache");
   assert.ok(prodSave, "server-release.yml saves the production Next.js build cache on main prebuilds");
