@@ -69,6 +69,7 @@ export { MessageAuthorityError } from "./message-authority-error.js";
 
 const MAX_HISTORY_PAGE = 200;
 const MAX_SEARCH_CANDIDATE_PAGE = 1_000;
+const MAX_OUTLINE_CANDIDATE_SCAN = 2_000;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 
 export type MessagePrincipal = { kind: "user" | "agent"; id: string };
@@ -1323,6 +1324,25 @@ function attachmentNamesOf(value: unknown): string[] {
     if (typeof name === "string" && name.trim()) names.push(name);
   }
   return names;
+}
+
+export interface MessageOutlineCandidatesInput {
+  requestId: string;
+  spaceId: string;
+  channelId: string;
+  principal: MessagePrincipal;
+  resolvedPlacement?: SpacePlacement;
+  limit?: number;
+}
+
+export interface MessageOutlineCandidate {
+  messageId: string;
+  timelineSequence: number;
+  position: string | null;
+  authorKind: string;
+  messageKind: string;
+  payloadBundleBase64: string | null;
+  legacyBody: string | null;
 }
 
 export interface MessageHistoryInput {
@@ -4587,6 +4607,83 @@ export class PostgresMessageRepository {
       contentRevision: Number(head?.content_revision ?? 0),
       historyHeadSequence: Number(head?.history_head_sequence ?? 0),
     };
+  }
+
+  /**
+   * One fenced read of every live non-system message in document order for
+   * Channel Table of Contents projection. Authorization matches `history()`,
+   * while skipping attachment/thread/tombstone hydration for low latency.
+   */
+  async outlineCandidates(input: MessageOutlineCandidatesInput): Promise<MessageOutlineCandidate[]> {
+    if (this.ownsRequestSession) return this.outlineCandidatesInSession(input);
+    const session = this.database.openSession();
+    try {
+      return await new PostgresMessageRepository(session, true).outlineCandidatesInSession(input);
+    } finally {
+      await session.close();
+    }
+  }
+
+  private async outlineCandidatesInSession(input: MessageOutlineCandidatesInput): Promise<MessageOutlineCandidate[]> {
+    const { requestId, spaceId, channelId, principal } = messageScope(input);
+    const limit = Math.min(input.limit ?? MAX_OUTLINE_CANDIDATE_SCAN, MAX_OUTLINE_CANDIDATE_SCAN);
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new MessageAuthorityError("invalid_request", 400, "Outline limit is invalid");
+    }
+    const placement = input.resolvedPlacement
+      ? activeMessagePlacement(spaceId, input.resolvedPlacement)
+      : await this.placement(requestId, "message.outline", spaceId);
+    const effectivePositionSql = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
+    const rows = await this.database.transaction({
+      requestId, operation: "message.outline", statement: "single_read",
+      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    }, (transaction) => transaction.query<QueryResultRow>({
+      name: "message_outline_candidates_v1",
+      text: `WITH outline_input AS (
+          SELECT $1::text AS space_id, $2::text AS channel_id,
+            $3::text AS principal_kind, $4::text AS principal_id
+        ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "outline_input" })},
+        outline_meta AS MATERIALIZED (
+          SELECT COALESCE(granted.authorized, FALSE) AS outline_authorized
+          FROM (SELECT 1) one LEFT JOIN authorized_channel granted ON TRUE
+        ),
+        outline_rows AS MATERIALIZED (
+          SELECT message_id, timeline_sequence, position, author_kind, message_kind,
+            payload_bundle_base64, legacy_body
+          FROM data.messages
+          WHERE EXISTS (SELECT 1 FROM authorized_channel)
+            AND space_id = $1 AND channel_id = $2
+            AND deleted_at IS NULL AND recalled_at IS NULL
+            AND author_kind <> 'system'
+          ORDER BY ${effectivePositionSql} ASC, (message_id COLLATE "C") ASC
+          LIMIT $5
+        )
+        SELECT meta.outline_authorized,
+          r.message_id, r.timeline_sequence, r.position, r.author_kind, r.message_kind,
+          r.payload_bundle_base64, r.legacy_body
+        FROM outline_meta meta
+        LEFT JOIN outline_rows r ON meta.outline_authorized
+        ORDER BY (COALESCE(r.position, lpad(r.timeline_sequence::text, 19, '0')) COLLATE "C") ASC,
+          (r.message_id COLLATE "C") ASC`,
+      values: [spaceId, channelId, principal.kind, principal.id, limit],
+      maxRows: limit + 1,
+    }));
+    const head = rows[0];
+    requireAuthorizedChannel(head?.outline_authorized, messageCapabilityError);
+    const candidates: MessageOutlineCandidate[] = [];
+    for (const row of rows) {
+      if (row.message_id === null || row.message_id === undefined) continue;
+      candidates.push({
+        messageId: String(row.message_id),
+        timelineSequence: Number(row.timeline_sequence),
+        position: typeof row.position === "string" && row.position.length > 0 ? row.position : null,
+        authorKind: String(row.author_kind),
+        messageKind: String(row.message_kind),
+        payloadBundleBase64: typeof row.payload_bundle_base64 === "string" ? row.payload_bundle_base64 : null,
+        legacyBody: typeof row.legacy_body === "string" ? row.legacy_body : null,
+      });
+    }
+    return candidates;
   }
 }
 

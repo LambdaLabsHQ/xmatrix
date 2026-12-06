@@ -21,6 +21,7 @@ import {
   appendChannelMessage,
   channelMessageCommand,
   channelMessageHistory,
+  channelMessageOutline,
   channelMessageResponse,
   channelMessageResult,
   committedEditPostCommit,
@@ -209,6 +210,29 @@ function documentActorSnapshot(actor: Exclude<Awaited<ReturnType<typeof messageM
  * character-level coordinates and unique text anchors with zero DB/DO migration.
  */
 export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): void {
+  app.get("/api/channels/:channelId/outline", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const principal = documentReadPrincipal(authUser);
+    const readOutline = (reader: DocumentReadPrincipal) =>
+      channelMessageResponse(async () => ({
+        ...(await channelMessageOutline(c.env, { channelId, principal: reader })),
+      }));
+
+    let response = await readOutline(principal);
+    if (authUser.agentRun) {
+      response = await retryDeniedAgentReadAcrossSpaces(
+        c.env,
+        authUser.agentRun,
+        { channelId },
+        response,
+        (owner) => readOutline(owner),
+      );
+    }
+    if (!response.ok) return response;
+    return c.json(await response.json(), 200, NO_STORE);
+  }));
+
   app.get("/api/channels/:channelId/document", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");

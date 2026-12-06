@@ -94,6 +94,8 @@ export {
   type ChannelLiveAudience,
   type MessageLiveRouting,
   type MessagePrincipal,
+  type MessageOutlineCandidate,
+  type MessageOutlineCandidatesInput,
   type MessageSearchCandidate,
   type PostgresMessagePlacement,
   type PostgresMessageAgentRunIdentity,
