@@ -91,8 +91,20 @@ export interface ChannelDocumentView {
   readonly totalChars: number;
   /** True when older content exists before the current window. */
   readonly hasOlder: boolean;
-  /** Opaque cursor token for paging earlier text without exposing message IDs. */
+  /** Legacy sequence cursor kept for rolling compatibility with older CLI builds. */
   readonly beforeCursor?: number;
+  /** Canonical Base-62 position key for paging strictly before the earliest row in this window. */
+  readonly beforePosition?: string;
+  /** Tie-breaker block ID paired with `beforePosition` for `(position, messageId)` paging. */
+  readonly beforeMessageId?: string;
+  /** Earliest effective Base-62 position covered by this contiguous window. */
+  readonly windowStartPosition?: string;
+  /** Latest effective Base-62 position covered by this contiguous window. */
+  readonly windowEndPosition?: string;
+  /** Authoritative channel commit sequence head at the same PostgreSQL read snapshot. */
+  readonly historyHeadSequence?: number;
+  /** Authoritative channel content revision at the same PostgreSQL read snapshot. */
+  readonly contentRevision?: number;
   /** Pure heading-tree outline projected directly from Markdown headings (zero separate storage). */
   readonly outline?: readonly ChannelDocumentHeading[];
 }

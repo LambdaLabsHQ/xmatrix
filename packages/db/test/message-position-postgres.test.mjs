@@ -5,90 +5,14 @@ import { randomUUID } from "node:crypto";
 import { createAuthorityDatabase } from "../dist/client.js";
 import { PostgresMessageRepository } from "../dist/message-control.js";
 import { defaultMessagePosition, MAX_MESSAGE_POSITION_LENGTH } from "@xmatrix/protocol";
+import {
+  appendTestBlock as appendBlock,
+  seedTestMessageChannel,
+  TEST_MESSAGE_HASH as HASH,
+} from "./message-postgres-channel.fixture.mjs";
 
-const HASH = "a".repeat(64);
-
-function preparedMessage(body = "hello") {
-  const bundle = Buffer.from(JSON.stringify({ body, senderSnapshot: { kind: "user", label: "Ada" } })).toString("base64url");
-  return {
-    codecId: "relay-v2-cbor-v1",
-    payloadSchemaVersion: 1,
-    fieldPresenceBase64: "AQ==",
-    payloadBundleBase64: bundle,
-    bodyHash: HASH,
-    senderSnapshotDigest: HASH,
-    recordDigest: HASH,
-    recordEncodedBytes: 64,
-    preview: { bodyPreview: body, senderSnapshot: { kind: "user", label: "Ada" } },
-  };
-}
-
-async function seedChannel(client, id) {
-  const space = `space-pos-${id}`;
-  const channel = `channel-pos-${id}`;
-  const otherChannel = `channel-other-${id}`;
-  const user = `user-pos-${id}`;
-  await client.query(`INSERT INTO control.postgres_shards VALUES ('shard-0','active','shard-0',now(),now()) ON CONFLICT DO NOTHING`);
-  await client.query(
-    `INSERT INTO control.space_placement (space_id,shard_id,placement_epoch,state,plan_class,created_at,updated_at)
-     VALUES ($1,'shard-0',1,'active','standard',now(),now())`,
-    [space],
-  );
-  await client.query(
-    `INSERT INTO data.spaces (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
-     VALUES ($1,$2,'Positions',$1,1,'{}',now(),now())`,
-    [space, user],
-  );
-  await client.query(
-    `INSERT INTO data.space_members (space_id,user_id,role,display_name,email,version,created_at,updated_at)
-     VALUES ($1,$2,'owner','Ada','ada@example.com',1,now(),now())`,
-    [space, user],
-  );
-  for (const ch of [channel, otherChannel]) {
-    await client.query(
-      `INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
-       VALUES ($1,$2,$1,$1,'open',$1,1,'{}',now(),now())`,
-      [ch, space],
-    );
-  }
-  return { space, channel, otherChannel, user };
-}
-
-async function appendBlock(repo, { space, channel, user, messageId, body = "text", afterMessageId, underMessageId }) {
-  const commandId = `cmd:${messageId}`;
-  const prepared = await repo.prepareAppend({
-    requestId: `prep:${messageId}`,
-    spaceId: space,
-    channelId: channel,
-    principal: { kind: "user", id: user },
-    senderPrincipal: { kind: "user", id: user },
-  });
-  const reservation = await repo.reserveAppendSequence({
-    requestId: `res:${messageId}`,
-    commandId,
-    spaceId: space,
-    channelId: channel,
-    observedPostgresHead: prepared.sequence,
-  });
-  return repo.append({
-    requestId: `app:${messageId}`,
-    commandId,
-    spaceId: space,
-    channelId: channel,
-    messageId,
-    sequence: reservation.sequence,
-    principal: { kind: "user", id: user },
-    senderKind: "user",
-    senderId: user,
-    messageKind: "xmatrix.message.text",
-    sentAt: new Date(Date.UTC(2026, 11, 1, 0, 0, reservation.sequence)).toISOString(),
-    requestDigest: HASH,
-    prepared: preparedMessage(body),
-    senderSnapshot: { kind: "user", userId: user, label: "Ada" },
-    ...(afterMessageId ? { afterMessageId } : {}),
-    ...(underMessageId ? { underMessageId } : {}),
-  });
-}
+const seedChannel = (client, id) =>
+  seedTestMessageChannel(client, { prefix: "pos", id, spaceName: "Positions", includeOtherChannel: true });
 
 integration("message block positions: NULL tail invariant, after/under 1-level hierarchy, document order, concurrency, and 512 saturation", async () => {
   const isolated = await isolatedPostgres("message_position");
