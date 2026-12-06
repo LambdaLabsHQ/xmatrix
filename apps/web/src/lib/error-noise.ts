@@ -1,3 +1,7 @@
+import { redactAppShellLocation } from "@xmatrix/protocol";
+
+export { redactAppShellLocation };
+
 /**
  * A deploy replaced the scripts this page was built against; only a reload fetches the new ones.
  * Besides a failed chunk fetch, webpack's own runtime can find a module id the loaded chunks no
@@ -28,9 +32,20 @@ export function isBrowserNoticeReport(originalException: unknown,
 }
 
 /**
+ * Whether a script location is the soft-nav app shell route (not a real JS
+ * chunk). Sentry often synthesizes a single frame from the document URL when
+ * the thrown Error has no stack (XMATRIX-WEB-17).
+ */
+export function isAppShellRouteLocation(location: string): boolean {
+  const path = location.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/iu, "");
+  return /^\/app(?:\/|$)/u.test(path) && !/\.m?js$/iu.test(path);
+}
+
+/**
  * Where an error fired before reporting had loaded. The browser puts the
  * script on the event, not on a SyntaxError's stack (XMATRIX-WEB-10, XMATRIX-WEB-11).
- * A query or fragment can carry a one-time code, so neither is kept.
+ * A query or fragment can carry a one-time code, so neither is kept. App-shell
+ * Space/Channel segments are redacted (XMATRIX-WEB-17).
  */
 export function earlyScriptLocation(source: { filename?: string; lineno?: number; colno?: number }): {
   script?: string;
@@ -41,10 +56,46 @@ export function earlyScriptLocation(source: { filename?: string; lineno?: number
   const line = Number.isInteger(source.lineno) && (source.lineno ?? 0) > 0 ? source.lineno : undefined;
   const column = Number.isInteger(source.colno) && (source.colno ?? 0) > 0 ? source.colno : undefined;
   return {
-    ...(raw ? { script: raw } : {}),
+    ...(raw ? { script: redactAppShellLocation(raw) } : {}),
     ...(line !== undefined ? { line } : {}),
     ...(column !== undefined ? { column } : {}),
   };
+}
+
+const RESOURCE_TAG = /^[A-Za-z][A-Za-z0-9]{0,15}$/u;
+const ERROR_NAME = /^[A-Za-z_$][\w$.]{0,79}$/u;
+
+/**
+ * Bounded facts from a browser `error` event for Sentry extras (no message
+ * text). Used for early holds and for GlobalHandlers captures after reporting
+ * has loaded (XMATRIX-WEB-17): script/line/column, whether an Error object was
+ * present, empty message, message length, error class name, resource tagName,
+ * and whether the location is an app-shell route frame.
+ */
+export function onErrorEventFacts(
+  event: { filename?: string; lineno?: number; colno?: number; error?: unknown; message?: string; target?: EventTarget | null },
+  originalException: unknown = event.error,
+): Record<string, string | number | boolean> {
+  const where = earlyScriptLocation(event);
+  const error = originalException !== undefined ? originalException : event.error;
+  const hasError = error instanceof Error;
+  const message = hasError ? error.message : typeof error === "string" ? error : typeof event.message === "string" ? event.message : "";
+  const facts: Record<string, string | number | boolean> = {
+    ...where,
+    hasError,
+    emptyMessage: message.length === 0,
+    messageLen: Math.min(message.length, 500),
+  };
+  if (hasError && ERROR_NAME.test(error.name)) facts.errorName = error.name;
+  else if (typeof error === "string") facts.errorName = "string";
+  else if (error == null) facts.errorName = "null";
+  if (where.script && isAppShellRouteLocation(where.script)) facts.routeFrame = true;
+  const target = event.target;
+  if (target && typeof target === "object" && "tagName" in target) {
+    const tag = String((target as { tagName?: unknown }).tagName ?? "");
+    if (RESOURCE_TAG.test(tag)) facts.resourceTag = tag.toUpperCase();
+  }
+  return facts;
 }
 
 /** The visitor went away while the Web was still streaming the page: nothing on our side failed. */

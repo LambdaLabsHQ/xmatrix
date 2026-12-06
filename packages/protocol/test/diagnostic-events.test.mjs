@@ -4,7 +4,7 @@ import {
   clientErrorReport, diagnosticStackFrame, parseClientDefectReport, parseDesktopDaemonFailureReport,
   parseOnboardingFunnelEvent, parseStartupTimingReport,
 } from "../dist/index.js";
-import { scrubDiagnosticText, serverErrorReport } from "../dist/error-report-contract.js";
+import { redactAppShellLocation, scrubDiagnosticText, serverErrorReport } from "../dist/error-report-contract.js";
 
 // Privacy contract (docs/guide/privacy.md): a diagnostic event is its declared
 // fields, each an enum, number, boolean, opaque id, code or version. Text a
@@ -67,6 +67,42 @@ test("a browser error report is the error's class, code and code locations; noth
     stacktrace: { frames: [{ filename: "https://xmatrix.sh/app.js", function: "load", lineno: 10, colno: 20 }] } }]);
   assert.deepEqual(report.extra, { line: 3, script: "https://xmatrix.sh/a.js" });
   assert.equal(clientErrorReport({ type: undefined, message: SENTINEL }, undefined), null, "a captured message is not sent");
+});
+
+test("XMATRIX-WEB-17: browser stack frames and script extras redact app-shell Space and Channel ids", () => {
+  assert.equal(
+    redactAppShellLocation("/app/example-space/channels/example-channel-7cf7b84cf8e0"),
+    "/app/*/channels/*",
+  );
+  const report = clientErrorReport({
+    type: undefined,
+    exception: { values: [{ type: "Error",
+      stacktrace: { frames: [{
+        filename: "/app/example-space/channels/example-channel-7cf7b84cf8e0",
+        function: "app/example-space/channels/example-channel",
+        lineno: 1777,
+        colno: 34,
+      }] } }] },
+    extra: {
+      script: "/app/example-space/channels/example-channel-7cf7b84cf8e0",
+      line: 1777,
+      emptyMessage: true,
+      hasError: true,
+      routeFrame: true,
+    },
+  }, new Error(""));
+  assert.ok(report);
+  assert.equal(report.exception.values[0].stacktrace.frames[0].filename, "/app/*/channels/*");
+  assert.equal(report.exception.values[0].stacktrace.frames[0].function, "app/*/channels/*");
+  assert.deepEqual(report.extra, {
+    script: "/app/*/channels/*",
+    line: 1777,
+    emptyMessage: true,
+    hasError: true,
+    routeFrame: true,
+  });
+  assert.ok(!JSON.stringify(report).includes("example-space"));
+  assert.ok(!JSON.stringify(report).includes("example-channel"));
 });
 
 // The Hub's structured evidence (attempts, phases, codes, durations) leaves in

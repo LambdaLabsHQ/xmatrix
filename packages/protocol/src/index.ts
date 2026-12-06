@@ -256,7 +256,7 @@ export * from "./legacy-canonical-json.js";
 export * from "./field-validation.js";
 export * from "./desktop-bridge.js";
 export { diagnosticStackFrame, isDiagnosticCode, isDiagnosticId, parseDiagnosticEvent } from "./diagnostic-events.js";
-export { clientErrorReport } from "./error-report-contract.js";
+export { clientErrorReport, redactAppShellLocation } from "./error-report-contract.js";
 export type { DiagnosticEvent, DiagnosticEventSchema, DiagnosticField } from "./diagnostic-events.js";
 export * from "./read-bounded-stream.js";
 export * from "./settled-cache.js";

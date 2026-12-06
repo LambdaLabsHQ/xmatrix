@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, type ReactNode } from "react";
 import { channelPresenceInstances, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
+import { UserFacingProblem } from "@/lib/user-facing-error";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
 import {
@@ -67,7 +68,7 @@ export function useChannelInlineComments(options: {
   ) => {
     const placement = placementForReductionRequest(anchor);
     if (!placement || !composeContext?.commitInlineBlock) {
-      throw new Error("当前频道暂不支持发送评论。");
+      throw new UserFacingProblem("当前频道暂不支持发送评论。");
     }
     await composeContext.commitInlineBlock(
       buildInlineBlockCommitInput(
