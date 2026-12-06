@@ -759,7 +759,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveReductionComposer(null);
     setActiveLiveEdit(action === "adopt_pending" ? pending : null);
   }, [channel?.id, unifiedDocumentFlow, nextPendingLiveEdit]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const editOpen = Boolean(activeLiveEdit);
     const insertOpen = Boolean(activeLiveInsert);
     stableOnInlineDraftOpenChange(editOpen || insertOpen);

@@ -20,6 +20,7 @@ const {
   markdownCursorOffsetsOf,
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
+  remapMarkdownOffsetAcrossDiff,
 } = require("./live-block-editor-helpers.ts");
 
 test("createLiveBlockDraftStore ingests edit/insert drafts, removes inactive ones, and prunes expired TTLs", () => {
@@ -306,4 +307,55 @@ test("editableMarkdownOf preserves trailing spaces in lists, headings, blockquot
     ]),
   ]);
   assert.equal(editableMarkdownOf(tableDoc), "| Col |\n| --- |\n| ask @antigravity  |");
+});
+
+test("markdownCursorOffsetsOf and proseMirrorPosOfMarkdownOffset round-trip every cell in Markdown tables including empty cells and dashes", () => {
+  const samples = [
+    "| Col A | Col B | Col C |\n| --- | --- | --- |\n| one | | three |\n| | two | |",
+    "前言\n\n| 事项 | 负责人 | 备注 |\n| --- | --- | --- |\n| 任务1 | | |\n| 任务2 | Daniel | 待定 |\n\n结语",
+    "| A | B |\n| :--- | ---: |\n| - | -- |\n| foo | bar |",
+    "请确认下面表格：\n\n| 模块 | 负责人 | 结论 |\n| --- | --- | --- |\n| 表格编辑 | Daniel | |\n| 语音输入 | | 待定 |\n\n谢谢",
+  ];
+
+  for (const sample of samples) {
+    const doc = markdownToPageDoc(sample);
+    doc.descendants((node, pos) => {
+      if (!node.isTextblock) return true;
+      for (let off = 0; off <= node.content.size; off += 1) {
+        const pmPos = pos + 1 + off;
+        const offsets = markdownCursorOffsetsOf(doc, pmPos, pmPos, pmPos);
+        const restored = proseMirrorPosOfMarkdownOffset(doc, offsets.caretOffset, offsets.markdown);
+        assert.equal(
+          restored,
+          pmPos,
+          `table offset round-trip mismatch at pmPos=${pmPos} (${node.type.name} ${JSON.stringify(node.textContent)} off=${off}) -> mdOffset=${offsets.caretOffset}`,
+        );
+      }
+      return false;
+    });
+  }
+});
+
+test("remapMarkdownOffsetAcrossDiff keeps lower table-cell caret anchored when an upper cell grows during CRDT attach", () => {
+  const beforeMd = "| 模块 | 状态 | 备注 |\n| --- | --- | --- |\n| 表格编辑 | 待填 | 已确认 |\n| 语音输入 | | 待定 |";
+  const afterMd = "| 模块 | 状态 | 备注 |\n| --- | --- | --- |\n| 表格编辑 | 待填 | 已确认语音补充 |\n| 语音输入 | | 待定 |";
+  const findFirstEmptyCellPos = (doc) => {
+    let found = -1;
+    doc.descendants((node, pos) => {
+      if (node.type.name === "table_cell" && node.content.size === 0) {
+        found = pos + 1;
+        return false;
+      }
+      return true;
+    });
+    return found;
+  };
+  const beforeDoc = markdownToPageDoc(beforeMd);
+  const afterDoc = markdownToPageDoc(afterMd);
+  const emptyCellPosBefore = findFirstEmptyCellPos(beforeDoc);
+  const emptyCellPosAfter = findFirstEmptyCellPos(afterDoc);
+  const preOffsets = markdownCursorOffsetsOf(beforeDoc, emptyCellPosBefore, emptyCellPosBefore, emptyCellPosBefore);
+  const mappedOffset = remapMarkdownOffsetAcrossDiff(beforeMd, afterMd, preOffsets.caretOffset);
+  const restored = proseMirrorPosOfMarkdownOffset(afterDoc, mappedOffset, afterMd);
+  assert.equal(restored, emptyCellPosAfter);
 });
