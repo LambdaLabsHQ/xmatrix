@@ -7,6 +7,8 @@ import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   CHANNEL_DOCUMENT_SEPARATOR,
   channelActivityOf,
+  compareMessagePosition,
+  effectiveBlockPosition,
   extractChannelDocumentOutline,
   isRetiredPlanActivity,
   parseChannelDocumentCommentPayload,
@@ -19,11 +21,17 @@ import {
 export interface StorageChunkInput {
   readonly messageId: string;
   readonly sequence?: number;
+  readonly position?: string | null;
   readonly body: string;
   readonly recalledAt?: string | null;
   readonly deletedAt?: string | null;
   readonly metadata?: Record<string, unknown> | null;
   readonly annotations?: readonly Record<string, unknown>[] | null;
+}
+
+export interface ChannelDocumentProjectionMetadata {
+  readonly historyHeadSequence?: number;
+  readonly contentRevision?: number;
 }
 
 export interface ChannelDocumentChunk {
@@ -104,16 +112,29 @@ export function projectChannelDocumentWindow(
   channelId: string,
   messages: readonly StorageChunkInput[],
   hasOlder: boolean,
+  metadata?: ChannelDocumentProjectionMetadata,
 ): ChannelDocumentWindow {
   const chunks: ChannelDocumentChunk[] = [];
   const parts: string[] = [];
   let cursor = 0;
   let earliestSequence: number | undefined;
+  let earliestPosition: { readonly position: string; readonly messageId: string } | undefined;
+  let latestPosition: { readonly position: string; readonly messageId: string } | undefined;
 
   for (const msg of messages) {
     if (typeof msg.sequence === "number" && Number.isFinite(msg.sequence) && msg.sequence > 0) {
       if (earliestSequence === undefined || msg.sequence < earliestSequence) {
         earliestSequence = msg.sequence;
+      }
+    }
+    const pos = effectiveBlockPosition(msg);
+    if (pos !== undefined && msg.messageId) {
+      const candidate = { position: pos, messageId: msg.messageId };
+      if (!earliestPosition || compareMessagePosition(candidate, earliestPosition) < 0) {
+        earliestPosition = candidate;
+      }
+      if (!latestPosition || compareMessagePosition(candidate, latestPosition) > 0) {
+        latestPosition = candidate;
       }
     }
     if (!isVisibleDocumentChunk(msg)) continue;
@@ -137,6 +158,18 @@ export function projectChannelDocumentWindow(
 
   const text = parts.join("");
   const outline = extractChannelDocumentOutline(text);
+  const historyHeadSequence =
+    typeof metadata?.historyHeadSequence === "number" &&
+    Number.isSafeInteger(metadata.historyHeadSequence) &&
+    metadata.historyHeadSequence >= 0
+      ? metadata.historyHeadSequence
+      : undefined;
+  const contentRevision =
+    typeof metadata?.contentRevision === "number" &&
+    Number.isSafeInteger(metadata.contentRevision) &&
+    metadata.contentRevision >= 0
+      ? metadata.contentRevision
+      : undefined;
   return {
     view: {
       channelId,
@@ -144,6 +177,16 @@ export function projectChannelDocumentWindow(
       totalChars: text.length,
       hasOlder,
       ...(hasOlder && earliestSequence !== undefined ? { beforeCursor: earliestSequence } : {}),
+      ...(hasOlder && earliestPosition
+        ? {
+            beforePosition: earliestPosition.position,
+            beforeMessageId: earliestPosition.messageId,
+          }
+        : {}),
+      ...(earliestPosition ? { windowStartPosition: earliestPosition.position } : {}),
+      ...(latestPosition ? { windowEndPosition: latestPosition.position } : {}),
+      ...(historyHeadSequence !== undefined ? { historyHeadSequence } : {}),
+      ...(contentRevision !== undefined ? { contentRevision } : {}),
       ...(outline.length > 0 ? { outline } : {}),
     },
     chunks,

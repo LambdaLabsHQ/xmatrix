@@ -55,6 +55,18 @@ import {
   type MovedChildTransition,
 } from "./message-move.js";
 
+import {
+  runMessageEditRowUpdate,
+  runMessageTombstoneRowUpdate,
+  type PostgresDocumentPatchBatchInput,
+  type PostgresDocumentPatchBatchResult,
+} from "./message-document-patch.js";
+export type {
+  PostgresDocumentPatchBatchInput,
+  PostgresDocumentPatchBatchResult,
+  PostgresDocumentPatchOperation,
+} from "./message-document-patch.js";
+
 const messageCapabilityError = (failure: {
   code: "channel_not_found"; status: 404; message: string;
 }) => new MessageAuthorityError(failure.code, failure.status, failure.message);
@@ -851,6 +863,76 @@ export async function normalizeMessageCreateEvent(
   });
 }
 
+async function applyMessageEditRowUpdate(
+  transaction: DatabaseTransaction,
+  input: Omit<Parameters<typeof runMessageEditRowUpdate>[1], "previewJson">,
+): Promise<void> {
+  const ok = await runMessageEditRowUpdate(transaction, {
+    ...input,
+    previewJson: storedMessagePreview(input.prepared.preview),
+  });
+  if (!ok) requireMessageUpdate([]);
+}
+
+async function applyMessageTombstoneRowUpdate(
+  transaction: DatabaseTransaction,
+  input: Parameters<typeof runMessageTombstoneRowUpdate>[1],
+): Promise<void> {
+  if (!(await runMessageTombstoneRowUpdate(transaction, input))) requireMessageUpdate([]);
+}
+
+function optionalMutationLiveRouting(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+  principal: MessagePrincipal,
+  includeLiveRouting: boolean | undefined,
+): Promise<MessageLiveRouting | undefined> {
+  if (includeLiveRouting !== true) return Promise.resolve(undefined);
+  return messageLiveRouting(
+    transaction, spaceId, channelId, [],
+    principal.kind === "user" ? principal.id : undefined,
+    { optionalOnEmptyRow: true },
+  );
+}
+
+async function recordMessageMutationAndOutbox(
+  transaction: DatabaseTransaction,
+  input: {
+    spaceId: string;
+    channelId: string;
+    messageId: string;
+    entityVersion: number;
+    mutationKind: "edit" | "recall" | "delete" | "reaction" | "annotation" | "attachment";
+    mutation: Record<string, unknown>;
+    principal: MessagePrincipal | { kind: "system"; id: string };
+    result: Record<string, unknown>;
+    now: string;
+  },
+): Promise<void> {
+  await normalizeMessageCreateEvent(transaction, input);
+  await transaction.query({
+    name: "message_mutation_ledger_v1",
+    text: `INSERT INTO data.message_mutations
+      (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+       actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)`,
+    values: [input.spaceId, input.channelId, input.messageId, input.entityVersion,
+      input.mutationKind, JSON.stringify(input.mutation), input.principal.kind,
+      input.principal.id, input.now], maxRows: 0,
+  });
+  await writeOutbox(transaction, {
+    name: "message_mutation_outbox_v1",
+    outboxId: `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`,
+    spaceId: input.spaceId,
+    topic: "message",
+    aggregateKind: "message",
+    aggregateId: input.messageId,
+    aggregateSequence: input.entityVersion,
+    payload: input.result,
+    at: input.now,
+  });
+}
+
 async function finalizeMutation(
   transaction: DatabaseTransaction,
   input: {
@@ -871,16 +953,7 @@ async function finalizeMutation(
     bumpContentRevision?: boolean;
   },
 ): Promise<number | undefined> {
-  await normalizeMessageCreateEvent(transaction, input);
-  await transaction.query({
-    name: "message_mutation_ledger_v1",
-    text: `INSERT INTO data.message_mutations
-      (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
-       actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)`,
-    values: [input.spaceId, input.channelId, input.messageId, input.entityVersion,
-      input.mutationKind, JSON.stringify(input.mutation), input.principal.kind,
-      input.principal.id, input.now], maxRows: 0,
-  });
+  await recordMessageMutationAndOutbox(transaction, input);
   const contentRevision = input.bumpContentRevision === false
     ? undefined
     : await bumpChannelContentRevision(transaction, {
@@ -890,17 +963,6 @@ async function finalizeMutation(
         delta: 1,
         now: input.now,
       });
-  await writeOutbox(transaction, {
-    name: "message_mutation_outbox_v1",
-    outboxId: `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`,
-    spaceId: input.spaceId,
-    topic: "message",
-    aggregateKind: "message",
-    aggregateId: input.messageId,
-    aggregateSequence: input.entityVersion,
-    payload: input.result,
-    at: input.now,
-  });
   const storedResult = contentRevision !== undefined ? { ...input.result, contentRevision } : input.result;
   await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
     spaceId: input.spaceId,
@@ -2798,25 +2860,11 @@ export class PostgresMessageRepository {
             editorUserId: principal.id,
           })
         : undefined;
-      const editValues = [spaceId, channelId, messageId, entityVersion, bodyHash, now,
-        input.prepared.codecId, input.prepared.payloadSchemaVersion,
-        input.prepared.fieldPresenceBase64, input.prepared.payloadBundleBase64,
-        senderSnapshotDigest, recordDigest, input.prepared.recordEncodedBytes, expectedVersion,
-        storedMessagePreview(input.prepared.preview)];
-      const hasLaunchTargets = agentInvocationTargetsJson !== undefined;
-      const updated = await transaction.query({
-        name: hasLaunchTargets ? "message_edit_update_with_launch_v1" : "message_edit_update_v1",
-        text: `UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, content_hash = $5, edited_at = $6,
-          updated_at = $6, codec_id = $7, payload_schema_version = $8,
-          field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
-          sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
-          preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $16::jsonb" : ""}
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            AND entity_version = $14 RETURNING message_id`,
-        values: hasLaunchTargets ? [...editValues, agentInvocationTargetsJson] : editValues,
-        maxRows: 1,
+      await applyMessageEditRowUpdate(transaction, {
+        spaceId, channelId, messageId, expectedVersion, entityVersion,
+        bodyHash, senderSnapshotDigest, recordDigest, now, prepared: input.prepared,
+        ...(agentInvocationTargetsJson !== undefined ? { agentInvocationTargetsJson } : {}),
       });
-      requireMessageUpdate(updated);
       if (input.recordBlockRevision === true) {
         await recordMessageBlockRevision(transaction, mutation, candidate, {
           entityVersion, kind: "edit",
@@ -2838,13 +2886,9 @@ export class PostgresMessageRepository {
         entityVersion, mutationKind: "edit", mutation: { recordDigest }, principal, result, now,
         ...(input.bumpContentRevision === false ? { bumpContentRevision: false } : {}),
       });
-      const liveRouting = input.includeLiveRouting === true
-        ? await messageLiveRouting(
-            transaction, spaceId, channelId, [],
-            principal.kind === "user" ? principal.id : undefined,
-            { optionalOnEmptyRow: true },
-          )
-        : undefined;
+      const liveRouting = await optionalMutationLiveRouting(
+        transaction, spaceId, channelId, principal, input.includeLiveRouting,
+      );
       return {
         ...result,
         ...(contentRevision !== undefined ? { contentRevision } : {}),
@@ -3195,22 +3239,10 @@ export class PostgresMessageRepository {
     return this.mutateMessage(mutation, commandKind, commandKind, access, async (transaction, candidate) => {
       const now = input.occurredAt === undefined ? new Date().toISOString() : timestamp(input.occurredAt, "occurredAt");
       const entityVersion = expectedVersion + 1;
-      const field = input.kind === "recall" ? "recalled_at" : "deleted_at";
-      const updated = await transaction.query({
-        name: input.kind === "recall" ? "message_recall_update_v1" : "message_delete_update_v1",
-        text: `UPDATE data.messages SET ${field} = $4, entity_version = $5, invocation_input_version = $5, updated_at = $4,
-          content_hash = $6, payload_kind = 'redacted', payload_ref = $8,
-          archive_source_json = NULL, field_presence_base64 = NULL,
-          payload_bundle_base64 = NULL, legacy_body = NULL, body_hash = NULL,
-          sender_snapshot_digest = NULL, record_digest = NULL, record_encoded_bytes = NULL,
-          preview_json = NULL
-          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-            AND entity_version = $7 RETURNING message_id`,
-        values: [spaceId, channelId, messageId, now, entityVersion, redactedContentHash,
-          expectedVersion, `redacted:${redactedContentHash}`],
-        maxRows: 1,
+      await applyMessageTombstoneRowUpdate(transaction, {
+        spaceId, channelId, messageId, expectedVersion, entityVersion,
+        kind: input.kind, now, redactedContentHash,
       });
-      requireMessageUpdate(updated);
       if (input.recordBlockRevision === true) {
         await recordMessageBlockRevision(transaction, mutation, candidate, {
           entityVersion, kind: input.kind,
@@ -3232,6 +3264,178 @@ export class PostgresMessageRepository {
         mutationKind: input.kind, mutation: { redacted: true }, principal, result, now,
       });
       return contentRevision !== undefined ? { ...result, contentRevision } : result;
+    });
+  }
+
+  /**
+   * Executes a planned continuous-document patch (`edit` / `recall` across one
+   * or more underlying storage chunks) inside one atomic PostgreSQL transaction
+   * with deadlock-free sorted row locking, single-command idempotency, and zero
+   * partial commits on failure.
+   */
+  async applyDocumentPatchBatch(
+    input: PostgresDocumentPatchBatchInput,
+  ): Promise<PostgresDocumentPatchBatchResult> {
+    const scope = messageScope(input);
+    const { requestId, spaceId, channelId, principal } = scope;
+    const commandId = bounded(input.commandId, "commandId");
+    const requestDigest = digest(input.requestDigest, "requestDigest");
+    if (!Array.isArray(input.operations) || input.operations.length === 0) {
+      throw new MessageAuthorityError("invalid_command", 400, "Document patch requires at least one operation");
+    }
+    const normalizedOps = input.operations.map((op) => ({
+      ...op,
+      messageId: bounded(op.messageId, "messageId"),
+      expectedEntityVersion: positive(op.expectedEntityVersion, "expectedEntityVersion"),
+    }));
+    const seenIds = new Set<string>();
+    for (const op of normalizedOps) {
+      if (seenIds.has(op.messageId)) {
+        throw new MessageAuthorityError("invalid_command", 400, "Document patch operations must target distinct messages");
+      }
+      seenIds.add(op.messageId);
+    }
+    const lockOrder = normalizedOps.slice().sort((left, right) => left.messageId.localeCompare(right.messageId));
+    return this.retryInSpace(requestId, "message.document-patch", spaceId, async (transaction) => {
+      const replay = await mutationReplay(transaction, {
+        spaceId, commandId, commandKind: "message-document-patch", requestDigest,
+      });
+      if (replay) return replay as unknown as PostgresDocumentPatchBatchResult;
+
+      const lockedCandidates = new Map<string, MutableMessageRow>();
+      for (const op of lockOrder) {
+        const access: MessageMutationAccess = op.kind === "edit"
+          ? MESSAGE_MUTATION_ACCESS["edit-message"]
+          : op.escalatedAuthorOnly === true
+            ? "author"
+            : MESSAGE_MUTATION_ACCESS["recall-message"];
+        const candidate = await mutableMessage(
+          transaction,
+          { spaceId, channelId, messageId: op.messageId, principal },
+          true,
+          access,
+        );
+        if (Number(candidate.entity_version) !== op.expectedEntityVersion) {
+          throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
+        }
+        if (op.kind === "edit" && (candidate.recalled_at !== null || candidate.payload_bundle_base64 === null)) {
+          throw new MessageAuthorityError("message_not_editable", 409, "Message cannot be edited");
+        }
+        lockedCandidates.set(op.messageId, candidate);
+      }
+
+      const batchCommittedAt = new Date().toISOString();
+      const opResults: Record<string, unknown>[] = [];
+      for (const op of normalizedOps) {
+        const candidate = lockedCandidates.get(op.messageId)!;
+        const expectedVersion = op.expectedEntityVersion;
+        const entityVersion = expectedVersion + 1;
+        const now = op.kind === "edit"
+          ? timestamp(op.editedAt, "editedAt")
+          : op.occurredAt === undefined ? batchCommittedAt : timestamp(op.occurredAt, "occurredAt");
+        let result: Record<string, unknown>;
+        let mutationPayload: Record<string, unknown>;
+        let nextBody: string | null = null;
+        let nextPayloadBundleBase64: string | null = null;
+        let nextContentHash: string;
+
+        if (op.kind === "edit") {
+          const { bodyHash, recordDigest, senderSnapshotDigest } = preparedDigests(op.prepared);
+          await applyMessageEditRowUpdate(transaction, {
+            spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
+            bodyHash, senderSnapshotDigest, recordDigest, now, prepared: op.prepared,
+          });
+          nextBody = op.nextBody ?? null;
+          nextPayloadBundleBase64 = op.prepared.payloadBundleBase64;
+          nextContentHash = bodyHash;
+          mutationPayload = { recordDigest };
+          result = {
+            kind: "edit",
+            messageId: op.messageId,
+            channelId,
+            sequence: Number(candidate.timeline_sequence),
+            entityVersion,
+            editedAt: now,
+            committedAt: now,
+            bodyHash,
+            senderSnapshotDigest,
+            recordDigest,
+          };
+        } else {
+          const redactedContentHash = digest(op.redactedContentHash, "redactedContentHash");
+          await applyMessageTombstoneRowUpdate(transaction, {
+            spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
+            kind: "recall", now, redactedContentHash,
+          });
+          nextContentHash = redactedContentHash;
+          mutationPayload = { redacted: true };
+          result = {
+            kind: "recall",
+            messageId: op.messageId,
+            channelId,
+            spaceId,
+            visibilityScopeId: channelVisibilityScope({ mode: candidate.channel_mode, channelId, spaceId }),
+            sequence: Number(candidate.timeline_sequence),
+            entityVersion,
+            committedAt: now,
+            recalledAt: now,
+          };
+        }
+        if (op.recordBlockRevision === true) {
+          await recordMessageBlockRevision(
+            transaction,
+            { spaceId, channelId, messageId: op.messageId, expectedVersion, principal },
+            candidate,
+            {
+              entityVersion,
+              kind: op.kind,
+              previousBody: op.previousBody ?? null,
+              nextBody,
+              nextPayloadBundleBase64,
+              nextContentHash,
+              sourceExecutionId: op.sourceExecutionId ?? null,
+              now,
+            },
+          );
+        }
+        await recordMessageMutationAndOutbox(transaction, {
+          spaceId, channelId, messageId: op.messageId, entityVersion,
+          mutationKind: op.kind, mutation: mutationPayload, principal, result, now,
+        });
+        opResults.push(result);
+      }
+
+      const contentRevision = await bumpChannelContentRevision(transaction, {
+        name: "message_mutation_content_revision_v2",
+        spaceId,
+        channelId,
+        delta: 1,
+        now: batchCommittedAt,
+      });
+      const storedReceipt: PostgresDocumentPatchBatchResult = {
+        channelId,
+        spaceId,
+        committedAt: batchCommittedAt,
+        ...(contentRevision !== undefined ? { contentRevision } : {}),
+        operations: opResults,
+      };
+      await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
+        spaceId,
+        commandId,
+        commandKind: "message-document-patch",
+        requestDigest,
+        result: storedReceipt as unknown as Record<string, unknown>,
+        commitSequence: null,
+        at: batchCommittedAt,
+        ttlMs: IDEMPOTENCY_TTL_MS,
+      });
+      const liveRouting = await optionalMutationLiveRouting(
+        transaction, spaceId, channelId, principal, input.includeLiveRouting,
+      );
+      return {
+        ...storedReceipt,
+        ...(liveRouting !== undefined ? { liveRouting } : {}),
+      };
     });
   }
 
