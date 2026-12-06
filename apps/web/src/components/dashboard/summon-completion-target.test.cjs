@@ -469,3 +469,27 @@ test("typing a field prefix like m after machine: ranks model: first instead of 
   assert.deepEqual([...trailingSummonFields(midEdit, active.tokenEnd)], ["model", "effort"]);
   assert.deepEqual([...trailingSummonFields("@antigravity m\nmodel:gemini-4-neon", "@antigravity m".length)], []);
 });
+
+test("completeLaunchFragment appends a space before newlines and advances past existing horizontal spaces", () => {
+  const eolHarness = completeLaunchFragment("第一行 @antigravity\n\n第二行", {
+    start: 4,
+    tokenEnd: 16,
+  }, { harness: "antigravity" });
+  assert.deepEqual(eolHarness, { value: "第一行 @antigravity \n\n第二行", cursor: 17 });
+  assert.equal(findLaunchFieldCompletion(eolHarness.value, eolHarness.cursor), null);
+  assert.equal(summonAtCompletion(eolHarness.value.slice(0, eolHarness.cursor), eolHarness.cursor)?.text, "@antigravity");
+
+  const eolField = completeLaunchFragment("第一行 @antigravity model:opus\n\n第二行", {
+    start: 17,
+    tokenEnd: 27,
+  }, { model: "opus" });
+  assert.deepEqual(eolField, { value: "第一行 @antigravity model:opus \n\n第二行", cursor: 28 });
+  assert.equal(findLaunchFieldCompletion(eolField.value, eolField.cursor), null);
+
+  const beforeSpace = completeLaunchFragment("第一行 @antigravity model:op 第二行", {
+    start: 17,
+    tokenEnd: 25,
+  }, { model: "opus" });
+  assert.deepEqual(beforeSpace, { value: "第一行 @antigravity model:opus 第二行", cursor: 28 });
+  assert.equal(findLaunchFieldCompletion(beforeSpace.value, beforeSpace.cursor), null);
+});

@@ -492,34 +492,47 @@ export function editableMarkdownOf(doc: DocNode): string {
   if (canonical.length === 0) {
     result = trailingAsciiSpaces(fullPlain);
   } else {
-    // Restore trailing horizontal spaces on paragraph textblocks that CommonMark
-    // trims during serialization so typing `@agent ` on any paragraph (not only
-    // the last one) keeps completion and caret offsets aligned.
+    // Restore trailing horizontal spaces on every non-code textblock (paragraphs,
+    // list items, headings, blockquotes, table cells) that CommonMark trims during
+    // serialization so typing `@agent ` or `model:opus ` at the end of any line
+    // keeps completion and caret offsets aligned instead of trapping Enter.
     const insertions: Array<{ at: number; text: string }> = [];
-    let plainCursor = 0;
-    for (let index = 0; index < doc.childCount; index += 1) {
-      const child = doc.child(index);
-      if (index > 0) plainCursor += 2;
-      const childPlain = child.textBetween(0, child.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
-      if (child.type.name === "paragraph" && childPlain.trim().length > 0) {
-        const trailing = trailingAsciiSpaces(childPlain);
-        if (trailing) {
-          const nonSpacePlainEnd = plainCursor + childPlain.length - trailing.length;
-          let lineEnd = mapPlainOffsetToMarkdown(canonical, fullPlain, nonSpacePlainEnd);
-          while (lineEnd < canonical.length && canonical[lineEnd] !== "\n") {
-            lineEnd += 1;
-          }
-          let existing = 0;
-          while (existing < lineEnd && (canonical[lineEnd - 1 - existing] === " " || canonical[lineEnd - 1 - existing] === "\t")) {
-            existing += 1;
-          }
-          if (trailing.length > existing) {
-            insertions.push({ at: lineEnd, text: trailing.slice(existing) });
-          }
-        }
+    doc.descendants((node, pos) => {
+      if (node.type.spec.code) return false;
+      if (!node.isTextblock) return true;
+      const blockPlain = node.textBetween(0, node.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
+      if (blockPlain.trim().length === 0) return false;
+      const trailing = trailingAsciiSpaces(blockPlain);
+      if (!trailing) return false;
+      const plainEnd = doc.textBetween(0, pos + 1 + node.content.size, "\n\n", "\n").length;
+      const nonSpacePlainEnd = plainEnd - trailing.length;
+      let lineEnd = mapPlainOffsetToMarkdown(canonical, fullPlain, nonSpacePlainEnd);
+      const parentName = doc.resolve(pos).parent.type.name;
+      const inTableCell = node.type.name === "table_cell"
+        || node.type.name === "table_header"
+        || parentName === "table_cell"
+        || parentName === "table_header";
+      while (
+        lineEnd < canonical.length
+        && canonical[lineEnd] !== "\n"
+        && (!inTableCell || canonical[lineEnd] !== "|")
+      ) {
+        lineEnd += 1;
       }
-      plainCursor += childPlain.length;
-    }
+      if (inTableCell) {
+        while (lineEnd > 0 && canonical[lineEnd - 1] === " ") lineEnd -= 1;
+        insertions.push({ at: lineEnd, text: trailing });
+        return false;
+      }
+      let existing = 0;
+      while (existing < lineEnd && (canonical[lineEnd - 1 - existing] === " " || canonical[lineEnd - 1 - existing] === "\t")) {
+        existing += 1;
+      }
+      if (trailing.length > existing) {
+        insertions.push({ at: lineEnd, text: trailing.slice(existing) });
+      }
+      return false;
+    });
     for (let index = insertions.length - 1; index >= 0; index -= 1) {
       const insertion = insertions[index]!;
       result = `${result.slice(0, insertion.at)}${insertion.text}${result.slice(insertion.at)}`;

@@ -964,3 +964,14 @@ test("findActiveMention matches full-width ＠ and opening brackets, stops befor
   assert.equal(findActiveMention("@codex:1\n/model", 15), null);
   assert.equal(findActiveMention("@codex:1 /model", 15)?.query, "codex:1 /model");
 });
+
+test("completeMention appends a space before newlines and advances past an existing space so completion closes", () => {
+  const agent = { id: "a1", name: "antigravity", kind: "agent", status: "online", mention: "antigravity" };
+  const eol = completeMention("第一行 @antigravity\n\n第二行", "第一行 @antigravity".length, agent);
+  assert.deepEqual(eol, { value: "第一行 @antigravity \n\n第二行", cursor: "第一行 @antigravity ".length });
+  assert.equal(findActiveMention(eol.value, eol.cursor), null);
+
+  const beforeSpace = completeMention("第一行 @ant 第二行", "第一行 @ant".length, agent);
+  assert.deepEqual(beforeSpace, { value: "第一行 @antigravity 第二行", cursor: "第一行 @antigravity ".length });
+  assert.equal(findActiveMention(beforeSpace.value, beforeSpace.cursor), null);
+});
