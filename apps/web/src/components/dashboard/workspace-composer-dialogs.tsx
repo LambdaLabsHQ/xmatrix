@@ -203,14 +203,23 @@ import {
 } from "@/lib/desktop/bridge";
 
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { DocumentHeadingOutline } from "./document-heading-outline";
+import {
+  mergeChannelOutlineEntries,
+  type DocumentOutlineEntry,
+} from "./document-heading-outline-model";
+import { messageAnchorId } from "./timeline-view-model";
+import type { TimelineItem } from "./workspace-shell-message-model";
 
 import { cn } from "@/lib/utils";
 
-import { attachmentKind, spaceVisibilityScope, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
+import { attachmentKind, HUB_ROUTES, spaceVisibilityScope, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
 import type {
   ChannelAttachment,
+  ChannelOutlineResponse,
   ChannelSummarySource,
   ObservabilityEvent,
   SerializedAgentInstance,
@@ -2203,6 +2212,30 @@ export const ChannelDetails = memo(function ChannelDetails({
     enabled: Boolean(token && channelId && channelSpaceId),
   });
   const connectorConnections = connectorsQuery.data ?? [];
+  const runsOnlyOverlay = Boolean(
+    mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
+  );
+  const channelOutlineQuery = useQuery({
+    queryKey: ["channel-outline", channelId],
+    enabled: Boolean(channelId && !runsOnlyOverlay),
+    staleTime: 60_000,
+    retry: false,
+    queryFn: ({ signal }) =>
+      xmatrixHubRead<ChannelOutlineResponse>({
+        hubPath: HUB_ROUTES.channel_outline(channelId!),
+        webUrl: WEB_PROXY_ROUTES.channel_outline(channelId!),
+        token: token ?? "",
+        signal,
+      }).then((result) => (Array.isArray(result?.entries) ? result.entries : [])),
+  });
+  const channelOutlineEntries = useMemo(
+    () => mergeChannelOutlineEntries(
+      channelOutlineQuery.data,
+      timeline ?? [],
+      (row) => messageAnchorId(row as TimelineItem),
+    ),
+    [channelOutlineQuery.data, timeline],
+  );
 
   const requestAboutSummary = useCallback(async () => {
     if (!token || !channel || aboutSummaryBusy) return;
@@ -2236,15 +2269,29 @@ export const ChannelDetails = memo(function ChannelDetails({
     ? channel.summary.trim().split(/\n{2,}/u)
     : [];
   const summaryBehind = summaryBehindCount(channel.summarySource, channel.historyHeadSequence);
-  const runsOnlyOverlay = Boolean(
-    mobileOverlayOpen && (mobileOverlayMode === "runs" || mobileOverlayMode === "collaborators"),
-  );
   const handleJumpInDetails = mobileOverlayOpen && onCloseMobileOverlay && onJumpToMessage
     ? (messageId: string, sequence?: number, actorKey?: string) => {
         onCloseMobileOverlay();
         onJumpToMessage(messageId, sequence, actorKey);
       }
     : onJumpToMessage;
+  const handleSelectChannelOutlineEntry = (entry: DocumentOutlineEntry) => {
+    closeOverlayOnPhoneOnly();
+    if (entry.anchorId) {
+      const host = document.getElementById(entry.anchorId);
+      if (host && host.closest(".app-message-timeline")) {
+        const headings = host.querySelectorAll<HTMLElement>("h1, h2, h3");
+        const target = typeof entry.headingIndexInMessage === "number"
+          ? headings[entry.headingIndexInMessage] ?? host
+          : host;
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+    }
+    if (entry.messageId) {
+      handleJumpInDetails?.(entry.messageId, entry.sequence);
+    }
+  };
   const handleOpenTraceInDetails = mobileOverlayOpen && onCloseMobileOverlay
     ? (target: AgentTraceTarget) => {
         closeOverlayOnPhoneOnly();
@@ -2360,6 +2407,13 @@ export const ChannelDetails = memo(function ChannelDetails({
               <p role="alert" className="mt-2.5 text-xs leading-relaxed text-destructive">{aboutSummaryError}</p>
             )}
           </DetailBlock>
+          )}
+
+          {!runsOnlyOverlay && channelOutlineEntries.length > 0 && (
+            <DocumentHeadingOutline
+              entries={channelOutlineEntries}
+              onSelect={handleSelectChannelOutlineEntry}
+            />
           )}
 
           {!runsOnlyOverlay && webPages.length > 0 && (

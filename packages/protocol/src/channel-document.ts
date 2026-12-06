@@ -57,6 +57,22 @@ export type ChannelDocumentCommentUpdateRequest =
   | { readonly action: "resolve" }
   | { readonly action: "reopen" };
 
+export type ChannelOutlineHeadingLevel = 1 | 2 | 3;
+
+export interface ChannelOutlineEntry {
+  readonly level: ChannelOutlineHeadingLevel;
+  readonly title: string;
+  readonly messageId: string;
+  readonly sequence: number;
+  readonly position?: string;
+  readonly headingIndexInMessage: number;
+}
+
+export interface ChannelOutlineResponse {
+  readonly channelId: string;
+  readonly entries: readonly ChannelOutlineEntry[];
+}
+
 export interface ChannelDocumentHeading {
   readonly level: 1 | 2 | 3 | 4 | 5 | 6;
   readonly title: string;
@@ -353,4 +369,42 @@ export function extractChannelDocumentOutline(text: string): ChannelDocumentHead
     offset = newlineIdx + 1;
   }
   return headings;
+}
+
+const INLINE_COMMENT_OR_NORN_FENCE_RE = /^[ \t]*```(?:comment|norn)\b/u;
+
+/**
+ * Strips common inline Markdown formatting from an ATX heading title so the
+ * projected Table of Contents reads like rendered prose while preserving code
+ * identifiers (including underscores inside snake_case names).
+ */
+export function plainOutlineHeadingText(raw: string): string {
+  return raw
+    .replace(/!\[([^[\]]*)\]\([^()]*\)/gu, "$1")
+    .replace(/\[([^[\]]+)\]\([^()]*\)/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/\*\*([^*]+)\*\*/gu, "$1")
+    .replace(/__([^_]+)__/gu, "$1")
+    .replace(/~~([^~]+)~~/gu, "$1")
+    .replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/gu, "$1$2")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+/**
+ * True when a raw Channel message body + metadata may contribute headings to
+ * the projected Table of Contents (skipping empty bodies, inline comment/norn
+ * fences, system facts, events, and channel activity rows).
+ */
+export function isOutlineEligibleChannelBody(
+  body: string,
+  metadata?: Record<string, unknown> | null,
+): boolean {
+  if (!body || !body.includes("#")) return false;
+  if (INLINE_COMMENT_OR_NORN_FENCE_RE.test(body)) return false;
+  if (metadata && isPlainRecord(metadata)) {
+    if (metadata.provenance === "system_fact" || metadata.isEvent === true) return false;
+    if (isPlainRecord(metadata.channelActivity)) return false;
+  }
+  return true;
 }

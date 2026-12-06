@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   MIN_OUTLINE_HEADINGS,
+  mergeChannelOutlineEntries,
   plainOutlineHeadingText,
   projectChannelOutlineEntries,
   projectPageOutlineEntries,
@@ -95,6 +96,38 @@ test("projectPageOutlineEntries prefers live PageDocBlock headings and falls bac
       { level: 1, text: "Preview Title", headingIndexInDocument: 0 },
       { level: 2, text: "Section A", headingIndexInDocument: 1 },
       { level: 3, text: "Detail B", headingIndexInDocument: 2 },
+    ],
+  );
+});
+
+test("mergeChannelOutlineEntries preserves off-window server headings and lets live rows override edited or recalled blocks", () => {
+  const serverEntries = [
+    { level: 2, title: "频道与页面的交互讨论", messageId: "m-100", sequence: 100, headingIndexInMessage: 0 },
+    { level: 3, title: "文档目录", messageId: "m-100", sequence: 100, headingIndexInMessage: 1 },
+    { level: 2, title: "Stale Server Heading", messageId: "m-350", sequence: 350, headingIndexInMessage: 0 },
+    { level: 2, title: "Recalled In Live Window", messageId: "m-360", sequence: 360, headingIndexInMessage: 0 },
+  ];
+  const liveRows = [
+    channelRow("m-350", "## Updated Live Heading", { sequence: 350 }),
+    channelRow("m-360", "", { sequence: 360, recalledAt: "2026-12-06T11:00:00Z" }),
+    channelRow("m-398", "Just a short follow-up with no headings.", { sequence: 398 }),
+    channelRow("m-399", "### Brand New Heading", { sequence: 399 }),
+  ];
+
+  const merged = mergeChannelOutlineEntries(serverEntries, liveRows, (row) => `anchor-${row.messageId}`);
+  assert.deepEqual(
+    merged.map((entry) => ({
+      level: entry.level,
+      text: entry.text,
+      messageId: entry.messageId,
+      anchorId: entry.anchorId,
+      sequence: entry.sequence,
+    })),
+    [
+      { level: 2, text: "频道与页面的交互讨论", messageId: "m-100", anchorId: "m-100", sequence: 100 },
+      { level: 3, text: "文档目录", messageId: "m-100", anchorId: "m-100", sequence: 100 },
+      { level: 2, text: "Updated Live Heading", messageId: "m-350", anchorId: "anchor-m-350", sequence: 350 },
+      { level: 3, text: "Brand New Heading", messageId: "m-399", anchorId: "anchor-m-399", sequence: 399 },
     ],
   );
 });

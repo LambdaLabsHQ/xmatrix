@@ -4,6 +4,8 @@ import { FileText, MessageSquare, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DESKTOP_DETAILS_DRAWER_CLASS_NAME } from "@/components/dashboard/row-frames";
 import { DetailBlock } from "@/components/dashboard/workspace-admin-views";
+import { DocumentHeadingOutline } from "@/components/dashboard/document-heading-outline";
+import type { DocumentOutlineEntry } from "@/components/dashboard/document-heading-outline-model";
 import { Face } from "@/components/dashboard/face";
 import type { PageCollaboratorRow } from "./page-details-model";
 
@@ -16,6 +18,8 @@ export function PageDetailsDrawer({
   summaryExcerpt,
   lastEdit,
   conversationCount,
+  outlineEntries = [],
+  onSelectOutlineEntry,
   collaborators,
   onOpenConversations,
 }: {
@@ -23,6 +27,8 @@ export function PageDetailsDrawer({
   readonly summaryExcerpt: string | null;
   readonly lastEdit: string | null;
   readonly conversationCount: number;
+  readonly outlineEntries?: readonly DocumentOutlineEntry[];
+  readonly onSelectOutlineEntry?: (entry: DocumentOutlineEntry) => void;
   readonly collaborators: readonly PageCollaboratorRow[];
   readonly onOpenConversations?: () => void;
 }) {
@@ -59,6 +65,13 @@ export function PageDetailsDrawer({
               )}
             </div>
           </DetailBlock>
+
+          {onSelectOutlineEntry && outlineEntries.length > 0 && (
+            <DocumentHeadingOutline
+              entries={outlineEntries}
+              onSelect={onSelectOutlineEntry}
+            />
+          )}
 
           {collaborators.length > 0 && (
             <DetailBlock

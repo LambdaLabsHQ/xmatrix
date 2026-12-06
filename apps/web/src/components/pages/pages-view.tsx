@@ -29,7 +29,6 @@ import { PageLiveSession } from "@/lib/pages/page-live-session";
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
 import { PAGE_COLUMN_CLASS_NAME, PAGE_COLUMN_ROOMY_CLASS_NAME } from "@/components/dashboard/row-frames";
-import { DocumentHeadingOutline } from "@/components/dashboard/document-heading-outline";
 import {
   projectPageOutlineEntries,
   type DocumentOutlineEntry,
@@ -1201,13 +1200,6 @@ function PagesView({
               ) : (
                 <div className="flex gap-6">
                   <div ref={docColumn} className="page-byline-room relative min-w-0 flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
-                    {!phone && pageOutlineEntries.length > 0 && (
-                      <DocumentHeadingOutline
-                        entries={pageOutlineEntries}
-                        onSelect={handleSelectPageOutlineEntry}
-                        className="float-right ml-6 mb-3 mt-1"
-                      />
-                    )}
                     <PagePens pens={edgePens} room={penRoom} onJump={jumpTo} onOpen={(p) => setDialog({ kind: "agent", key: p.key })} />
                     {suggestionMark && suggestedBy && (
                       <PageChangeMark top={suggestionMark.top} away={suggestionMark.away} testId="page-suggestions"
@@ -1324,6 +1316,8 @@ function PagesView({
           summaryExcerpt={pageSummaryExcerpt}
           lastEdit={lastEdit}
           conversationCount={conversations.length}
+          outlineEntries={pageOutlineEntries}
+          onSelectOutlineEntry={handleSelectPageOutlineEntry}
           collaborators={pageCollaborators}
           onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
         />

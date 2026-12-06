@@ -276,11 +276,6 @@ import {
   MESSAGE_ROW_HEADED_CLASS_NAME,
   TIMELINE_TOP_PADDING_CLASS_NAME,
 } from "./row-frames";
-import { DocumentHeadingOutline } from "./document-heading-outline";
-import {
-  projectChannelOutlineEntries,
-  type DocumentOutlineEntry,
-} from "./document-heading-outline-model";
 import {
   SecretAccessRequestCardView,
   SecretRequestCardView,
@@ -1750,29 +1745,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink,
   ]);
-  const channelOutlineEntries = useMemo(
-    () => (compactLayout || inPageMargin || draftChannelMode
-      ? []
-      : projectChannelOutlineEntries(rows, (row) => messageAnchorId(row as TimelineItem))),
-    [compactLayout, inPageMargin, draftChannelMode, rows],
-  );
-  const handleSelectChannelOutlineEntry = useStableCallback((entry: DocumentOutlineEntry) => {
-    const scrollRoot = timelineScrollRef.current;
-    if (scrollRoot && entry.anchorId) {
-      const host = document.getElementById(entry.anchorId);
-      if (host && scrollRoot.contains(host)) {
-        const headings = host.querySelectorAll<HTMLElement>("h1, h2, h3");
-        const target = typeof entry.headingIndexInMessage === "number"
-          ? headings[entry.headingIndexInMessage] ?? host
-          : host;
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
-        return;
-      }
-    }
-    if (entry.messageId) {
-      stableOnJumpToMessage(entry.messageId, entry.sequence);
-    }
-  });
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
@@ -1819,16 +1791,9 @@ export const MessageTimeline = memo(function MessageTimeline({
           />
         </div>
       )}
-      {channelOutlineEntries.length > 0 && (
-        <DocumentHeadingOutline
-          entries={channelOutlineEntries}
-          onSelect={handleSelectChannelOutlineEntry}
-          className="float-right mr-[var(--app-doc-inset,1.25rem)] ml-6 mb-3 mt-1"
-        />
-      )}
       </div>
     </div>
-  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps, channelOutlineEntries, handleSelectChannelOutlineEntry]);
+  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, stableOnNearTop, threadRootMessage, threadRootChannel, sharedRowProps]);
 
   const handleCursorFlagClick = useStableCallback(
     (
