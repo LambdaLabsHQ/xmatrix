@@ -904,6 +904,8 @@ export type ObservabilityEventType =
   | "channel_message_interactions_updated"
   /** A launch, stop, continuation, execution or launch choice of the Channel's messages changed. */
   | "channel_invocations_changed"
+  /** A block-level evaluation trace (Proof Term) was created or folded in `data.block_evaluation_traces`. */
+  | "channel_evaluation_trace_updated"
   | "channel_history_loaded"
   | "channel_history_replayed"
   | "client_network_sample"

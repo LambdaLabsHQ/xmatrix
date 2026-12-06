@@ -112,6 +112,7 @@ import {
 } from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import { buildProofTermActorGroups, summarizeProofTermGroups } from "./proof-term-model";
+import { useChannelEvaluationTraces } from "./use-channel-evaluation-traces";
 import {
   buildBoundEditOptions,
   buildInlineBlockCommitInput,
@@ -1064,6 +1065,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     [channel?.id, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
+  const evaluationTraces = useChannelEvaluationTraces(channel?.id, token);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
@@ -1105,6 +1107,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       hasOlderMessages,
       blockAliases,
       loadedMessageIds,
+      evaluationTraces,
     });
 
     const sharedRows = (heldRowsRef.current = shareByKey(
@@ -1133,8 +1136,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     expandedAutoFoldIds,
     cursorDirectory,
     workingCursorColors,
-    viewerUserId,
-    hasOlderMessages,
+    viewerUserId, hasOlderMessages, evaluationTraces,
   ]);
 
   const remoteInsertDraftsMap = useMemo(
@@ -3430,8 +3432,8 @@ const MessageRow = memo(function MessageRow({
   const [proofOpen, setProofOpen] = useState(false);
   const toggleProof = useCallback(() => setProofOpen((open) => !open), []);
   const proofGroups = useMemo(
-    () => buildProofTermActorGroups(message.attachedWorkTraces, message.attachedConnectorTraces),
-    [message.attachedWorkTraces, message.attachedConnectorTraces],
+    () => buildProofTermActorGroups(message.attachedWorkTraces, message.attachedConnectorTraces, message.ledgerEvaluationTraces),
+    [message.attachedWorkTraces, message.attachedConnectorTraces, message.ledgerEvaluationTraces],
   );
   const proofSummary = useMemo(() => summarizeProofTermGroups(proofGroups), [proofGroups]);
   const [copied, setCopied] = useState(false);

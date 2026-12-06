@@ -353,3 +353,72 @@ test("Loaded filtered/hosted blocks (inline comments, recalled rows) map to visi
   assert.equal(countAgentPlacements(projected, "inst-unloaded"), 0);
   assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-unloaded")?.blockId, "unloaded-older");
 });
+
+test("Ledger evaluation traces enforce cursor-only exclusivity while running, bind deterministically by subjectBlockId when settled, and isolate no-op traces", () => {
+  const hostA = makeRow("block-13");
+  const hostB = makeRow("block-32");
+
+  const runningTrace = {
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    evaluationId: "eval-running",
+    subjectBlockId: "block-13",
+    actorInstanceId: "inst-1",
+    actorName: "antigravity:1",
+    status: "running",
+    turns: [{
+      turnId: "turn-live",
+      startedAt: "2026-12-06T10:00:00Z",
+      endedAt: "2026-12-06T10:00:12Z",
+      durationMs: 12_000,
+      steps: [{ tool: "Bash", detail: "pnpm test", at: "2026-12-06T10:00:05Z" }],
+      inProgress: true,
+    }],
+    totalDurationMs: 12_000,
+    actionCount: 1,
+    addedLines: 0,
+    removedLines: 0,
+    createdAt: "2026-12-06T10:00:00Z",
+    updatedAt: "2026-12-06T10:00:12Z",
+  };
+  const settledTrace = {
+    ...runningTrace,
+    evaluationId: "eval-settled",
+    status: "settled",
+    turns: [{
+      ...runningTrace.turns[0],
+      turnId: "turn-done",
+      inProgress: undefined,
+    }],
+  };
+  const noopTrace = {
+    ...settledTrace,
+    evaluationId: "eval-noop",
+    subjectBlockId: null,
+  };
+
+  const projected = projectChannelAttention({
+    foldedRows: [hostA, hostB],
+    workingCursors: [{
+      actor: { kind: "agent", id: "inst-1", name: "antigravity:1" },
+      verb: "tool",
+      blockId: "block-13",
+      since: "2026-12-06T10:00:00Z",
+    }],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:1")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    evaluationTraces: [runningTrace, settledTrace, noopTrace],
+  });
+
+  // Running ledger trace feeds live cursor popover metadata and stays cursor_only (not duplicated onto block badge).
+  assert.equal(projected.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-06T10:00:00Z");
+  assert.equal(projected.persistedWorkByInstance.get("inst-1")?.activity.steps.length, 1);
+
+  // Only settled trace anchored to block-13 attaches to block-13; running & no-op traces never pollute blocks.
+  assert.deepEqual(
+    projected.visibleRows[0].ledgerEvaluationTraces?.map((t) => t.evaluationId),
+    ["eval-settled"],
+  );
+  assert.equal(projected.visibleRows[1].ledgerEvaluationTraces, undefined);
+});

@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   buildProofTermActorGroups,
   formatActorProofLine,
+  mergeEvaluationTraceRecord,
   summarizeProofTermGroups,
 } = require("./proof-term-model.ts");
 
@@ -66,4 +67,69 @@ test("per-actor Monoid bucketing keeps concurrent Agents isolated and folds turn
   assert.equal(summary.compactLabel, "1m 37s · 4");
   assert.match(summary.fullLabel, /antigravity:1 \(2 turns · 1m 19s · 3 actions\)/);
   assert.match(summary.fullLabel, /codex:2 \(18s · 1 action\)/);
+});
+
+test("mergeEvaluationTraceRecord upserts live ledger records and deduplicates against legacy work rows by turnId", () => {
+  const ledgerV1 = {
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    evaluationId: "eval-13",
+    subjectBlockId: "block-13",
+    actorInstanceId: "inst-1",
+    actorName: "antigravity:1",
+    status: "running",
+    turns: [
+      {
+        turnId: "turn-1",
+        startedAt: "2026-12-06T10:00:00Z",
+        endedAt: "2026-12-06T10:00:30Z",
+        durationMs: 30_000,
+        steps: [{ tool: "Read", detail: "a.ts", at: "2026-12-06T10:00:10Z" }],
+        inProgress: true,
+      },
+    ],
+    totalDurationMs: 30_000,
+    actionCount: 1,
+    addedLines: 0,
+    removedLines: 0,
+    createdAt: "2026-12-06T10:00:00Z",
+    updatedAt: "2026-12-06T10:00:30Z",
+  };
+  const ledgerV2 = {
+    ...ledgerV1,
+    status: "settled",
+    turns: [
+      { ...ledgerV1.turns[0], endedAt: "2026-12-06T10:01:00Z", durationMs: 60_000, inProgress: undefined },
+      {
+        turnId: "turn-2",
+        startedAt: "2026-12-06T10:02:00Z",
+        endedAt: "2026-12-06T10:02:15Z",
+        durationMs: 15_000,
+        steps: [{ tool: "Bash", detail: "test", at: "2026-12-06T10:02:05Z" }],
+      },
+    ],
+    totalDurationMs: 75_000,
+    actionCount: 2,
+    updatedAt: "2026-12-06T10:02:15Z",
+  };
+
+  let list = mergeEvaluationTraceRecord(undefined, ledgerV1);
+  assert.equal(list.length, 1);
+  list = mergeEvaluationTraceRecord(list, ledgerV2);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].status, "settled");
+  assert.equal(list[0].turns.length, 2);
+
+  // Deduplicates when a legacy message row carries the same turnId.
+  const duplicateLegacy = {
+    ...workTrace("antigravity:1", "inst-1", "2026-12-06T10:00:00Z", "2026-12-06T10:01:00Z", [
+      { tool: "Read", detail: "a.ts", at: "2026-12-06T10:00:10Z" },
+    ]),
+    id: "turn-1",
+    messageId: "turn-1",
+  };
+  const groups = buildProofTermActorGroups([duplicateLegacy], undefined, list);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].metrics.turnCount, 2, "turn-1 is not double-counted");
+  assert.equal(groups[0].metrics.durationMs, 75_000);
 });

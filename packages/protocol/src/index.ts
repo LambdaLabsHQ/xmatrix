@@ -22,6 +22,7 @@ export * from "./channel-message.js";
 export * from "./channel-document.js";
 export * from "./collaborator-declaration.js";
 export * from "./channel-activity.js";
+export * from "./block-evaluation-trace.js";
 export * from "./norn-request-card.js";
 export * from "./github-pull-request-fact.js";
 export * from "./github-workflow-run-fact.js";
