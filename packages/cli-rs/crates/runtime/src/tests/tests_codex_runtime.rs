@@ -2651,6 +2651,51 @@ async fn acp_grok_queues_mid_turn_prompt_without_vendor_whitelist() {
     .expect("Grok ACP queued mid-turn prompt test should not hang");
 }
 
+fn begin_acp_test_primary_turn(
+    runtime_state: &AgentRuntimeStateTracker,
+    channel_id: &str,
+    message_id: &str,
+) -> crate::AgentRuntimeTurnGuard {
+    let primary_source = protocol::AgentRuntimeMessageSource {
+        channel_id: channel_id.to_string(),
+        message_id: message_id.to_string(),
+        sequence: 1,
+        entity_version: 1,
+        body_hash: "a".repeat(64),
+    };
+    runtime_state.begin_message_turn(
+        Some(channel_id),
+        Some(message_id),
+        1,
+        vec![primary_source],
+    )
+}
+
+fn active_execution_source_ids(runtime_state: &AgentRuntimeStateTracker) -> Vec<String> {
+    runtime_state
+        .snapshot()
+        .execution
+        .expect("active execution")
+        .sources
+        .into_iter()
+        .map(|source| source.message_id)
+        .collect()
+}
+
+fn pending_channel_message_ids(
+    pending_events: &VecDeque<AgentInstanceConnectionEvent>,
+) -> Vec<String> {
+    pending_events
+        .iter()
+        .filter_map(|event| match event {
+            AgentInstanceConnectionEvent::Server(
+                AgentInstanceServerMessage::ChannelMessageReceived { message, .. },
+            ) => Some(message.message_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// When an ACP agent rejects a concurrent mid-turn `session/prompt` with a
 /// JSON-RPC error, the active turn completes undisturbed, mid-turn steering
 /// disables itself for the rest of the session, the joined execution source is
@@ -2673,15 +2718,7 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
         );
         let agent = test_serialized_agent("kimi-fixture");
         let runtime_state = AgentRuntimeStateTracker::new("kimi_acp");
-        let primary_source = protocol::AgentRuntimeMessageSource {
-            channel_id: "channel-1".to_string(),
-            message_id: "m1".to_string(),
-            sequence: 1,
-            entity_version: 1,
-            body_hash: "a".repeat(64),
-        };
-        let _turn_guard =
-            runtime_state.begin_message_turn(Some("channel-1"), Some("m1"), 1, vec![primary_source]);
+        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
         let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
             &mut session,
             &agent,
@@ -2702,25 +2739,13 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
                 .expect("declined steer"),
             "subsequent steers decline immediately without re-probing"
         );
-        assert!(
-            matches!(
-                pending_events.front(),
-                Some(AgentInstanceConnectionEvent::Server(
-                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-                )) if message.message_id == "m2"
-            ),
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m2"],
             "rejected mid-turn event must be deferred to pending_events, got {pending_events:?}"
         );
-        let execution = runtime_state
-            .snapshot()
-            .execution
-            .expect("active execution");
         assert_eq!(
-            execution
-                .sources
-                .iter()
-                .map(|s| s.message_id.as_str())
-                .collect::<Vec<_>>(),
+            active_execution_source_ids(&runtime_state),
             vec!["m1"],
             "rejected steer message must be unjoined from the primary execution"
         );
@@ -2749,15 +2774,7 @@ async fn acp_second_steer_rejected_while_cancelling_preserves_turn_and_keeps_ste
         let interrupter = session.interrupter().expect("ACP interrupter");
         let agent = test_serialized_agent("antigravity-fixture");
         let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
-        let primary_source = protocol::AgentRuntimeMessageSource {
-            channel_id: "channel-1".to_string(),
-            message_id: "m1".to_string(),
-            sequence: 1,
-            entity_version: 1,
-            body_hash: "a".repeat(64),
-        };
-        let _turn_guard =
-            runtime_state.begin_message_turn(Some("channel-1"), Some("m1"), 1, vec![primary_source]);
+        let _turn_guard = begin_acp_test_primary_turn(&runtime_state, "channel-1", "m1");
         let versioned_steer = |id: &str, body: &str| {
             let mut msg = test_channel_message(id, "channel-1", body);
             msg.entity_version = Some(1);
@@ -2789,22 +2806,13 @@ async fn acp_second_steer_rejected_while_cancelling_preserves_turn_and_keeps_ste
             interrupter.can_steer(),
             "transient cancelling rejection must not permanently disable session mid-turn steering"
         );
-        assert!(
-            matches!(
-                pending_events.front(),
-                Some(AgentInstanceConnectionEvent::Server(
-                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-                )) if message.message_id == "m3"
-            ),
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m3"],
             "rejected steer during cancel must be deferred to pending_events, got {pending_events:?}"
         );
-        let execution = runtime_state.snapshot().execution.expect("active execution");
         assert_eq!(
-            execution
-                .sources
-                .iter()
-                .map(|s| s.message_id.as_str())
-                .collect::<Vec<_>>(),
+            active_execution_source_ids(&runtime_state),
             vec!["m1", "m2"],
             "m3 must be unjoined while accepted m2 remains joined"
         );
@@ -2857,13 +2865,9 @@ async fn acp_interrupt_blocks_subsequent_mid_turn_steers_until_turn_ends() {
             "interrupted turn must settle as cancelled, got {:?}",
             turn.failure_detail
         );
-        assert!(
-            pending_events.iter().any(|event| matches!(
-                event,
-                AgentInstanceConnectionEvent::Server(
-                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-                ) if message.message_id == "m2"
-            )),
+        assert_eq!(
+            pending_channel_message_ids(&pending_events),
+            vec!["m2"],
             "message arriving during cancel window must queue in pending_events, got {pending_events:?}"
         );
         assert!(
