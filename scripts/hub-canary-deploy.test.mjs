@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   DEFAULT_CANARY_PERCENT,
+  DEFAULT_HOLD_SECONDS,
   deployWithCanary,
   isDurableObjectLifecycleRefusal,
   previousDeploymentVersion,
@@ -77,6 +78,7 @@ test("a release serves a canary split, verifies the new version, then takes 100%
   assert.equal(result.previousVersionId, PREVIOUS);
   assert.equal(result.versionId, NEXT);
   assert.equal(DEFAULT_CANARY_PERCENT, 10);
+  assert.equal(DEFAULT_HOLD_SECONDS, 15);
   assert.match(parts.calls[0], /^deployments status --config wrangler\.generated\.production\.toml --name xmatrix-hub --json$/u);
   assert.ok(parts.calls[1].startsWith("versions upload"));
   assert.match(parts.calls[1], /--tag a{40}/u);

@@ -70,8 +70,9 @@ test("only desktop CI downloads the Electron binary during workspace install", (
   assert.equal(desktopSetup?.with?.["electron-binary"], "true");
 
   const server = parse(readRepoFile(".github/workflows/server-release.yml"));
-  const hubInstall = server.jobs.hub.steps.find((item) => item.name === "Install dependencies");
-  assert.equal(hubInstall?.env?.ELECTRON_SKIP_BINARY_DOWNLOAD, "1");
+  const hubSetup = server.jobs.hub.steps.find((item) => item.uses === "./.github/actions/setup-pnpm-node");
+  assert.ok(hubSetup, "hub deploy uses setup-pnpm-node");
+  assert.notEqual(hubSetup?.with?.["electron-binary"], "true");
 });
 
 test("a bootstrap ECONNRESET retries the pinned install and publishes PNPM only after success", posix, (t) => {

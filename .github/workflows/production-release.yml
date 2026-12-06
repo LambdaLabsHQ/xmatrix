@@ -58,6 +58,7 @@ jobs:
         with:
           ref: ${{ github.ref }}
           fetch-depth: 0
+          filter: blob:none
       - &restore_release_checkout
         name: Restore full checkout after stale sparse state
         shell: bash
@@ -73,6 +74,7 @@ jobs:
           test -f .github/actions/setup-pnpm-node/action.yml
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
         with:
           install-deps: "false"
 
@@ -120,24 +122,45 @@ jobs:
           # A runner-side "fetch failed" is retried rather than failing the job.
           retries: 3
           script: |
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              per_page: 100,
-            });
-            if (releases.some((release) => !release.draft && release.tag_name === process.env.CURRENT_TAG)) {
-              core.setFailed(`Production receipt ${process.env.CURRENT_TAG} already exists; use its authoritative run`);
-              return;
+            // Direct tag lookup avoids paginating 1000+ historical releases (~11s).
+            try {
+              const { data: existing } = await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag: process.env.CURRENT_TAG,
+              });
+              if (existing && !existing.draft) {
+                core.setFailed(`Production receipt ${process.env.CURRENT_TAG} already exists; use its authoritative run`);
+                return;
+              }
+            } catch (error) {
+              if (error?.status !== 404) throw error;
             }
             // Betas and stables share one ascending line: X.Y.Z-beta.N < X.Y.Z.
             const order = (tag) => {
               const match = /^xmatrix-v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/.exec(tag);
               return match && [match[1], match[2], match[3], match[4] ?? Infinity].map(Number);
             };
-            const latest = releases
+            const pickLatest = (releases) => releases
               .filter((release) => !release.draft && order(release.tag_name))
               .map((release) => ({ version: release.tag_name.slice("xmatrix-v".length), key: order(release.tag_name) }))
               .sort((a, b) => b.key[0] - a.key[0] || b.key[1] - a.key[1] || b.key[2] - a.key[2] || b.key[3] - a.key[3])[0];
+            // Releases are strictly monotonic; page 1 (newest 100) carries the current floor.
+            const { data: recent } = await github.rest.repos.listReleases({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 100,
+              page: 1,
+            });
+            let latest = pickLatest(recent);
+            if (!latest && recent.length === 100) {
+              const all = await github.paginate(github.rest.repos.listReleases, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100,
+              });
+              latest = pickLatest(all);
+            }
             core.setOutput("latest_version", latest?.version || "0.16.2");
 
       - name: Validate tag, versions, ancestry, cleanliness, and monotonicity
@@ -331,10 +354,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.deploy_sha }}
-          fetch-depth: 0
+          fetch-depth: 1
       - *restore_release_checkout
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/db"
 
       - name: Require isolated production PostgreSQL credentials
         shell: bash
@@ -354,60 +379,20 @@ jobs:
             exit 1
           fi
 
-      - name: Plan and apply exact-tag expand migrations
+      - name: Plan, apply exact-tag expand migrations, and verify shards in parallel
         shell: bash
         working-directory: packages/db
         env:
           DEPLOY_SHA: ${{ needs.preflight.outputs.deploy_sha }}
           PRIMARY_DATABASE_URL: ${{ secrets.POSTGRES_MIGRATION_DATABASE_URL }}
           SHARD_1_DATABASE_URL: ${{ secrets.POSTGRES_SHARD_1_MIGRATION_DATABASE_URL }}
-        run: |
-          set -euo pipefail
-          DATABASE_URL="$PRIMARY_DATABASE_URL" POSTGRES_SHARD_ID=shard-0 \
-            node scripts/migrate.mjs plan --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-primary-plan.json"
-          DATABASE_URL="$SHARD_1_DATABASE_URL" POSTGRES_SHARD_ID=shard-1 \
-            node scripts/migrate.mjs plan --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-shard-1-plan.json"
-          DATABASE_URL="$PRIMARY_DATABASE_URL" POSTGRES_RUNTIME_ROLE=xmatrix_prod_runtime \
-            POSTGRES_SHARD_ID=shard-0 node scripts/migrate.mjs apply \
-            --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-primary-apply.json"
-          DATABASE_URL="$SHARD_1_DATABASE_URL" \
-            POSTGRES_RUNTIME_ROLE=xmatrix_prod_shard_1_runtime \
-            POSTGRES_SHARD_ID=shard-1 node scripts/migrate.mjs apply \
-            --existing-expand-only --revision="$DEPLOY_SHA" \
-            | tee "$RUNNER_TEMP/production-postgres-shard-1-apply.json"
-
-      - name: Verify production PostgreSQL primary substrate and runtime access
-        shell: bash
-        working-directory: packages/db
-        env:
-          DATABASE_URL: ${{ secrets.POSTGRES_MIGRATION_DATABASE_URL }}
-          POSTGRES_RUNTIME_ROLE: xmatrix_prod_runtime
-          POSTGRES_SHARD_ID: shard-0
           POSTGRES_FLEET_SHARD_IDS: shard-0,shard-1
           POSTGRES_CAPACITY_CLASS: shared-single-node-v1
         run: |
           set -euo pipefail
-          pnpm substrate:verify | tee "$RUNNER_TEMP/production-postgres-primary-substrate.json"
-          node scripts/substrate.mjs runtime-access \
-            | tee "$RUNNER_TEMP/production-postgres-primary-runtime-access.json"
-
-      - name: Verify production PostgreSQL shard-1 substrate and runtime access
-        shell: bash
-        working-directory: packages/db
-        env:
-          DATABASE_URL: ${{ secrets.POSTGRES_SHARD_1_MIGRATION_DATABASE_URL }}
-          POSTGRES_RUNTIME_ROLE: xmatrix_prod_shard_1_runtime
-          POSTGRES_SHARD_ID: shard-1
-          POSTGRES_FLEET_SHARD_IDS: shard-0,shard-1
-          POSTGRES_CAPACITY_CLASS: shared-single-node-v1
-        run: |
-          set -euo pipefail
-          pnpm substrate:verify | tee "$RUNNER_TEMP/production-postgres-shard-1-substrate.json"
-          node scripts/substrate.mjs runtime-access \
-            | tee "$RUNNER_TEMP/production-postgres-shard-1-runtime-access.json"
+          node scripts/production-readiness.mjs \
+            --revision="$DEPLOY_SHA" \
+            --out-dir="$RUNNER_TEMP"
 
       - name: Verify pinned production Hyperdrive bindings and policy
         shell: bash
@@ -456,16 +441,16 @@ jobs:
       release_scope: ${{ needs.preflight.outputs.scope }}
     secrets: inherit
 
-  # Building the Web bundle mutates nothing users can reach, so it starts
-  # alongside the Hub deploy; only the deploy waits for Hub. It waits for
-  # PostgreSQL readiness like the Hub deploy, so a train blocked there keeps the
-  # exact preflight/PG-readiness shape production-release-recovery.yml proves.
+  # When Hub also ships in this train, build Web in parallel with PostgreSQL
+  # readiness and Hub deploy so both finish together. When Web ships without
+  # Hub, `web` consumes the train's `web-prebuilt` handoff directly (or falls
+  # back to building inline), avoiding a 45s redundant R2-to-R2 copy job.
   web-build:
-    needs: [preflight, verify-production-postgres]
+    needs: [preflight]
     if: >-
-      always() && needs.preflight.result == 'success' &&
-      (needs.verify-production-postgres.result == 'skipped' || needs.verify-production-postgres.result == 'success') &&
-      contains(format(',{0},', needs.preflight.outputs.scope), ',web,')
+      needs.preflight.result == 'success' &&
+      contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
+      contains(format(',{0},', needs.preflight.outputs.scope), ',hub,')
     uses: ./.github/workflows/server-release.yml
     permissions:
       actions: read
@@ -483,7 +468,7 @@ jobs:
       always() && needs.preflight.result == 'success' &&
       contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
       (needs.hub.result == 'skipped' || needs.hub.result == 'success') &&
-      needs.web-build.result == 'success'
+      (needs.web-build.result == 'success' || (!contains(format(',{0},', needs.preflight.outputs.scope), ',hub,') && needs.web-build.result == 'skipped'))
     uses: ./.github/workflows/server-release.yml
     permissions:
       actions: read
@@ -525,6 +510,7 @@ jobs:
           test -f .github/actions/setup-pnpm-node/action.yml
       - uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
         with:
           install-deps: "false"
       - name: Require live Hub admission for selected client version
@@ -561,6 +547,8 @@ jobs:
     permissions:
       actions: read
       contents: read
+    with:
+      version: ${{ needs.preflight.outputs.version }}
     secrets: inherit
 
   cli:
@@ -642,6 +630,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.deploy_sha }}
+          fetch-depth: 1
       - &restore_release_checkout9
         name: Restore full checkout after stale sparse state
         shell: bash
@@ -653,8 +642,11 @@ jobs:
           git config --local --unset-all core.sparseCheckout || true
           git config --local --unset-all core.sparseCheckoutCone || true
           git read-tree -mu HEAD
-          test -f .github/actions/setup-pnpm-node/action.yml
+          test -f scripts/r2-release-store.mjs
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
+        with:
+          install-deps: "false"
       - name: Record successful ${{ needs.preflight.outputs.scope }} component deployment
         id: receipt
         uses: actions/github-script@v7
@@ -748,8 +740,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.deploy_sha }}
+          fetch-depth: 1
       - *restore_release_checkout9
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
         with:
           install-deps: "false"
       - name: Publish immutable selected release receipt
@@ -774,14 +768,14 @@ jobs:
         run: node scripts/release-notes.mjs
 
   # Apple sends a sandbox TEST notification to the deployed Hub and reports its
-  # answer (docs/operations/ios-app-store-subscriptions.md). It runs after the
-  # receipts, which never wait on it: a failure here marks the run without
-  # withholding the receipt of a deployment that already happened.
+  # answer (docs/operations/ios-app-store-subscriptions.md). It runs in parallel
+  # with the receipts once Hub is live; receipts never wait on it, so a failure
+  # here marks the run without withholding the receipt or holding the train tail.
   app-store-notifications:
     name: App Store notifications reach the Hub
-    needs: [preflight, receipt]
+    needs: [preflight, hub]
     if: >-
-      always() && needs.receipt.result == 'success' &&
+      always() && needs.hub.result == 'success' &&
       contains(format(',{0},', needs.preflight.outputs.scope), ',hub,')
     environment: production
     runs-on: *release_runner
@@ -790,9 +784,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.preflight.outputs.deploy_sha }}
+          fetch-depth: 1
           persist-credentials: false
       - *restore_release_checkout9
       - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/hub..."
       - name: Build the packages the check imports
         run: pnpm --filter @xmatrix/protocol build
       - name: Send Apple's TEST notification and read the Hub's answer

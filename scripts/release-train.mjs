@@ -270,22 +270,28 @@ export function planTrain({ refs, trainSha, isAncestor, tagExists, productionSta
 
 /** Pure: `version` raised by a patch, minor or major bump. */
 /**
- * Pure: a beta train that ships the Hub ships it alone. A release holds the
- * Hub's place in line until its slowest component is published, and the Hub
- * deploys in minutes while a client builds for half an hour, so a Hub fix
- * merged meanwhile waited for builds it has nothing to do with. Everything
- * else depends on the Hub and ships from the train this one wakes: an intent
- * that names more than the Hub is shipped for its Hub, and its `rest` stays
- * open under the same id.
+ * Pure: a beta train that ships the Hub ships fast server surfaces (`hub`, `web`)
+ * ahead of slow client builds (`cli`, `desktop`, `android`, `ios`). A release
+ * holds the Hub's place in line until its slowest component is published: the
+ * Hub and Web build in parallel and finish in ~2 minutes, while native client
+ * builds take much longer. Slow clients stay open under the same id for the
+ * train this one wakes.
  */
+const FAST_HUB_RIDERS = new Set(["hub", "web"]);
+
 export function shipHubAlone(eligible) {
   const selected = new Set(eligible.flatMap((intent) => intent.scope));
-  if (!selected.has("hub") || selected.size === 1) return { eligible, waiting: false };
-  return {
-    eligible: eligible.filter((intent) => intent.scope.includes("hub")).map((intent) => intent.scope.length === 1 ? intent
-      : { ...intent, scope: ["hub"], rest: intent.scope.filter((component) => component !== "hub") }),
-    waiting: true,
-  };
+  if (!selected.has("hub") || [...selected].every((component) => FAST_HUB_RIDERS.has(component))) {
+    return { eligible, waiting: false };
+  }
+  const fast = [];
+  for (const intent of eligible) {
+    const ride = intent.scope.filter((component) => FAST_HUB_RIDERS.has(component));
+    if (!ride.length) continue;
+    const rest = intent.scope.filter((component) => !FAST_HUB_RIDERS.has(component));
+    fast.push(rest.length ? { ...intent, scope: ride, rest } : intent);
+  }
+  return { eligible: fast, waiting: true };
 }
 
 export function bumpVersion(version, bump) {
@@ -620,9 +626,11 @@ async function plan(root) {
   }
   const hubFirst = shipHubAlone(eligible);
   if (hubFirst.waiting) {
-    console.log(`The Hub ships alone; ${scope.filter((component) => component !== "hub").join(",")} ships from the next train.`);
+    const rideSet = new Set(hubFirst.eligible.flatMap((intent) => intent.scope));
+    const rideScope = COMPONENTS.filter((component) => rideSet.has(component));
+    console.log(`Fast server components (${rideScope.join(",")}) ship first; ${scope.filter((component) => !rideSet.has(component)).join(",")} ships from the next train.`);
     eligible = hubFirst.eligible;
-    scope = ["hub"];
+    scope = rideScope;
   }
   if (!eligible.length) {
     console.log("No open release intent this revision contains can ship now; nothing to release.");

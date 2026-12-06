@@ -20,6 +20,7 @@ import { inflateRawSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
+import { releaseOutputs } from "./ci-areas.mjs";
 import { releaseCommitProblemAt, verifyRelease, verifyReleaseCommit } from "./release-commit.mjs";
 import { releaseChannel } from "./release-version-order.mjs";
 import { githubRead } from "./github-read.mjs";
@@ -345,18 +346,48 @@ async function recordRun(runId) {
   }
 }
 
+/**
+ * Pure: the ledgered CI jobs required to authorize a release train for `scope`
+ * on `channel` (matching ci-areas.mjs `releaseOutputs`).
+ */
+export function requiredReleaseLedgerJobs(scope, channel) {
+  const outputs = releaseOutputs(scope, channel);
+  const jobs = [];
+  if (outputs.node || outputs.duplicates) jobs.push("node-checks");
+  if (outputs.hub) jobs.push(HUB_SUITE_LEDGER_JOB);
+  if (outputs.web) jobs.push("web");
+  if (outputs.desktop) jobs.push("desktop");
+  if (outputs.android) jobs.push("android");
+  if (outputs.cli) jobs.push("rust-cli");
+  if (outputs.cli_windows) jobs.push("rust-cli-windows");
+  return jobs;
+}
+
+function lookupRelease(scope) {
+  const { version } = JSON.parse(fs.readFileSync("version.json", "utf8"));
+  const channel = releaseChannel(version);
+  const jobs = requiredReleaseLedgerJobs(scope, channel);
+  if (jobs.length === 0) {
+    writeOutput("hit", "false");
+    return;
+  }
+  lookup(jobs);
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "key") {
     process.stdout.write(`${currentLedgerKey(args[0])}\n`);
   } else if (command === "lookup" && args.length > 0) {
     lookup(args);
+  } else if (command === "lookup-release" && args[0]) {
+    lookupRelease(args[0]);
   } else if (command === "reused" && args.length > 0) {
     reused(args);
   } else if (command === "record-run" && /^\d+$/u.test(args[0] ?? "")) {
     await recordRun(args[0]);
   } else {
-    console.error("Usage: node scripts/ci-ledger.mjs key [rev] | lookup <job>... | reused <job>... | record-run <ci-run-id>");
+    console.error("Usage: node scripts/ci-ledger.mjs key [rev] | lookup <job>... | lookup-release <scope> | reused <job>... | record-run <ci-run-id>");
     process.exit(2);
   }
 }
