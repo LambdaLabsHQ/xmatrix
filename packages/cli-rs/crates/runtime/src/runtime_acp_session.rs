@@ -883,6 +883,47 @@ impl AcpSession {
         Ok(AcpTurnServerRequest::NotHandled)
     }
 
+    async fn wait_for_cancelling_prompt_retry(
+        &mut self,
+        delay: Duration,
+    ) -> error::Result<AcpCancelRetryWait> {
+        let deadline = Instant::now() + delay;
+        loop {
+            if self.steered_prompts.is_interrupt_requested() {
+                return Ok(AcpCancelRetryWait::Interrupted);
+            }
+            if Instant::now() >= deadline {
+                return Ok(AcpCancelRetryWait::RetryNow);
+            }
+            match tokio::time::timeout_at(deadline.into(), self.next_message()).await {
+                Err(_) => {
+                    return Ok(if self.steered_prompts.is_interrupt_requested() {
+                        AcpCancelRetryWait::Interrupted
+                    } else {
+                        AcpCancelRetryWait::RetryNow
+                    });
+                }
+                Ok(None) => return Ok(AcpCancelRetryWait::InboxClosed),
+                Ok(Some(msg)) => {
+                    self.config
+                        .presentation_adapter
+                        .observe_acp(&msg, &mut self.presentation);
+                    self.sync_shared_goal_profile();
+                    if acp_handle_server_request(self, &msg).await?.is_some() {
+                        continue;
+                    }
+                    // A JSON-RPC response for a prior prompt means the
+                    // cancelling prompt finished winding down; retry now.
+                    if msg.get("id").is_some()
+                        && (msg.get("result").is_some() || msg.get("error").is_some())
+                    {
+                        return Ok(AcpCancelRetryWait::RetryNow);
+                    }
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn submit_turn(
         &mut self,
@@ -941,16 +982,19 @@ impl AcpSession {
             )
             .await;
 
+        let prompt_blocks = acp_prompt_blocks(content_blocks, self.prompt_images);
+        let mut prompt_id = id;
         let request = serde_json::json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": prompt_id,
             "method": "session/prompt",
             "params": {
                 "sessionId": session_id.clone(),
-                "prompt": acp_prompt_blocks(content_blocks, self.prompt_images),
+                "prompt": prompt_blocks.clone(),
             },
         });
         self.steered_prompts.clear_open();
+        let _steer_turn_guard = self.steered_prompts.turn_guard();
         let shared_goal = self.shared_goal.clone();
         shared_goal.set_profile(self.goal_profile());
         shared_goal.set_current_goal(self.current_goal.clone());
@@ -960,6 +1004,10 @@ impl AcpSession {
         // Whether this turn's own prompt has answered; a prompt joined to the
         // turn later makes the agent answer it early with `end_turn`.
         let mut prompt_answered = false;
+        let mut last_ok_result: Option<Value> = None;
+        let mut cancelling_retry_started: Option<Instant> = None;
+        let mut cancelling_retry_attempt: usize = 0;
+        let mut awaiting_retry_acceptance = false;
 
         let mut output = String::new();
         let mut latest_usage = self.presentation.usage.clone();
@@ -998,6 +1046,31 @@ impl AcpSession {
                 publish_bound_goal_state(wire_goal.as_ref());
                 if let Some(relay) = trace_relay {
                     send_presence(relay, None, PresencePatch::default().goal(wire_goal));
+                }
+            }
+        };
+        let rollback_steer = |rollback: &AcpSteerRollback,
+                              active_goal_command: &mut Option<GoalCommand>,
+                              latest_goal: &mut Option<protocol::AgentGoalStatus>,
+                              published_goal: &mut Option<protocol::AgentGoalStatus>| {
+            if let Some(msg_id) = rollback.joined_source_message_id.as_deref()
+                && let Some(runtime_state) = runtime_state
+            {
+                runtime_state.unjoin_message_turn_source(msg_id);
+            }
+            if let Some(previous_goal) = rollback.rollback_goal.clone() {
+                *active_goal_command = goal_command.cloned();
+                *latest_goal = previous_goal.clone();
+                *published_goal = previous_goal.clone();
+                shared_goal.clear_pending_steered();
+                shared_goal.set_current_goal(previous_goal.clone());
+                publish_bound_goal_state(previous_goal.as_ref());
+                if let Some(relay) = trace_relay {
+                    send_presence(
+                        relay,
+                        None,
+                        PresencePatch::default().goal(previous_goal),
+                    );
                 }
             }
         };
@@ -1194,102 +1267,176 @@ impl AcpSession {
                 AcpTurnServerRequest::NotHandled => {}
             }
 
-            let closed_steer = self.steered_prompts.close(message.get("id"));
+            let mut closed_steer = self.steered_prompts.close(message.get("id"));
             let answers_steer = closed_steer.is_some();
-            let answers_prompt = acp_message_id_matches(message.get("id"), id);
+            let answers_prompt = acp_message_id_matches(message.get("id"), prompt_id);
             prompt_answered |= answers_prompt;
+            let other_prompt_open = !prompt_answered || self.steered_prompts.any_open();
+            let mut synthetic_result: Option<Value> = None;
+
             // If an ACP agent rejects a concurrent mid-turn `session/prompt`
-            // while the primary prompt is still running, treat mid-turn steer
-            // as unsupported for this session instead of failing the active
-            // turn: undo optimistic join/goal state and defer the original
-            // event so it runs as the next turn.
-            if let Some(steer_entry) = closed_steer
-                && !prompt_answered
-                && let Some(error) = message.get("error")
+            // while another prompt of this turn is still open (either primary
+            // or a joined steer that took over the turn), preserve the active
+            // turn, undo optimistic join/goal state, and defer the rejected
+            // event to the next turn. A transient "running prompt is being
+            // cancelled" error backs off for this turn without permanently
+            // disabling session mid-turn steering.
+            if let Some(error) = message.get("error")
+                && closed_steer.is_some()
             {
                 let detail = acp_error_message(error);
-                eprintln!(
-                    "{} {display_name} ACP rejected mid-turn prompt ({detail}); disabling mid-turn steer for this session and queuing for next turn",
-                    "⚠".yellow().bold()
-                );
-                if let Some(msg_id) = steer_entry.joined_source_message_id.as_deref()
-                    && let Some(runtime_state) = runtime_state
-                {
-                    runtime_state.unjoin_message_turn_source(msg_id);
-                }
-                if let Some(previous_goal) = steer_entry.rollback_goal.clone() {
-                    active_goal_command = goal_command.cloned();
-                    latest_goal = previous_goal.clone();
-                    published_goal = previous_goal.clone();
-                    shared_goal.clear_pending_steered();
-                    shared_goal.set_current_goal(previous_goal.clone());
-                    publish_bound_goal_state(previous_goal.as_ref());
-                    if let Some(relay) = trace_relay {
-                        send_presence(
-                            relay,
-                            None,
-                            PresencePatch::default().goal(previous_goal),
+                let rejecting_while_cancelling = acp_prompt_rejected_while_cancelling(&detail);
+                if other_prompt_open || rejecting_while_cancelling {
+                    let steer_entry = closed_steer.take().expect("checked is_some");
+                    rollback_steer(
+                        &steer_entry.rollback(),
+                        &mut active_goal_command,
+                        &mut latest_goal,
+                        &mut published_goal,
+                    );
+                    if rejecting_while_cancelling {
+                        eprintln!(
+                            "{} {display_name} ACP rejected mid-turn prompt while cancelling ({detail}); deferring for next turn",
+                            "⚠".yellow().bold()
                         );
+                        self.steered_prompts.defer_while_cancelling(steer_entry);
+                    } else {
+                        eprintln!(
+                            "{} {display_name} ACP rejected mid-turn prompt ({detail}); disabling mid-turn steer for this session and queuing for next turn",
+                            "⚠".yellow().bold()
+                        );
+                        self.steered_prompts.reject_mid_turn(steer_entry);
                     }
+                    if other_prompt_open {
+                        continue;
+                    }
+                    // The earlier prompt already completed before this steer
+                    // was rejected during cancellation; close the turn cleanly
+                    // with the earlier result instead of failing it.
+                    synthetic_result = Some(last_ok_result.take().unwrap_or(Value::Null));
                 }
-                self.steered_prompts.reject_mid_turn(steer_entry);
-                continue;
             }
             // The turn goes on under the prompts joined to it: it ends when
-            // its own prompt and every joined one have answered. If the primary
+            // its own prompt and every joined one have answered. If the active
             // prompt was cancelled while queued steers remain open, defer those
             // steers back to the run loop instead of waiting forever.
-            if (answers_prompt || answers_steer)
+            if synthetic_result.is_none()
+                && (answers_prompt || answers_steer)
                 && message.get("error").is_none()
-                && (self.steered_prompts.any_open() || !prompt_answered)
+                && other_prompt_open
             {
-                let cancelled = answers_prompt
-                    && message
-                        .get("result")
-                        .and_then(|result| acp_turn_cancellation_detail(&display_name, result))
-                        .is_some();
-                if cancelled {
-                    for msg_id in self.steered_prompts.defer_open_on_cancel() {
-                        if let Some(runtime_state) = runtime_state {
-                            runtime_state.unjoin_message_turn_source(&msg_id);
-                        }
+                let cancelled = message
+                    .get("result")
+                    .and_then(|result| acp_turn_cancellation_detail(&display_name, result))
+                    .is_some();
+                if cancelled && prompt_answered {
+                    for rollback in self.steered_prompts.defer_open_on_cancel() {
+                        rollback_steer(
+                            &rollback,
+                            &mut active_goal_command,
+                            &mut latest_goal,
+                            &mut published_goal,
+                        );
                     }
+                } else if cancelled {
+                    if let Some(steer_entry) = closed_steer.take() {
+                        rollback_steer(
+                            &steer_entry.rollback(),
+                            &mut active_goal_command,
+                            &mut latest_goal,
+                            &mut published_goal,
+                        );
+                        self.steered_prompts.defer_while_cancelling(steer_entry);
+                    }
+                    continue;
                 } else {
                     if let Some(result) = message.get("result") {
                         latest_usage = merge_llm_usage(latest_usage, extract_llm_usage(result));
+                        last_ok_result = Some(result.clone());
                     }
                     continue;
                 }
             }
             if answers_prompt || answers_steer {
-                if let Some(error) = message.get("error") {
+                if synthetic_result.is_none()
+                    && let Some(error) = message.get("error")
+                {
                     let detail = acp_error_message(error);
-                    tool_waits.clear();
-                    report_runtime_waiting(
-                        trace_relay,
-                        runtime_state,
-                        self.background_tasks.waiting(),
-                    );
-                    trace
-                        .send(
-                            "turn_failed",
-                            latest_usage.clone(),
-                            latest_model.clone(),
-                            turn_ids.payload(serde_json::json!({ "error": detail })),
-                        )
-                        .await;
-                    return Ok(CodexTurnResult {
-                        failure_reported_by_hub: false,
-                        local_output: output,
-                        restart_after_turn: false,
-                        failed: true,
-                        failure_detail: Some(format!("{display_name} ACP turn failed: {detail}")),
-                        usage: latest_usage,
-                        goal: latest_goal,
-                        model: latest_model,
-                    });
+                    let rejecting_while_cancelling = acp_prompt_rejected_while_cancelling(&detail);
+                    if answers_prompt && rejecting_while_cancelling {
+                        let started = *cancelling_retry_started.get_or_insert_with(Instant::now);
+                        let elapsed = started.elapsed();
+                        if elapsed < ACP_CANCELLING_RETRY_BUDGET {
+                            let step_ms = ACP_CANCELLING_RETRY_DELAYS_MS[cancelling_retry_attempt
+                                .min(ACP_CANCELLING_RETRY_DELAYS_MS.len() - 1)];
+                            cancelling_retry_attempt = cancelling_retry_attempt.saturating_add(1);
+                            let delay = Duration::from_millis(step_ms)
+                                .min(ACP_CANCELLING_RETRY_BUDGET.saturating_sub(elapsed));
+                            self.steered_prompts.set_cancelling_busy(true);
+                            awaiting_retry_acceptance = true;
+                            eprintln!(
+                                "{} {display_name} ACP previous prompt is still cancelling ({detail}); waiting up to {}ms before retrying session/prompt (attempt {})",
+                                "⚠".yellow().bold(),
+                                delay.as_millis(),
+                                cancelling_retry_attempt
+                            );
+                            match self.wait_for_cancelling_prompt_retry(delay).await? {
+                                AcpCancelRetryWait::RetryNow => {
+                                    prompt_id = self.next_id;
+                                    self.next_id += 1;
+                                    prompt_answered = false;
+                                    let retry_request = serde_json::json!({
+                                        "jsonrpc": "2.0",
+                                        "id": prompt_id,
+                                        "method": "session/prompt",
+                                        "params": {
+                                            "sessionId": session_id.clone(),
+                                            "prompt": prompt_blocks.clone(),
+                                        },
+                                    });
+                                    self.write_message(&retry_request).await?;
+                                    last_event_at = Instant::now();
+                                    quiet_since = (last_event_at, unix_millis_now());
+                                    continue;
+                                }
+                                AcpCancelRetryWait::Interrupted => {
+                                    synthetic_result =
+                                        Some(serde_json::json!({ "stopReason": "cancelled" }));
+                                }
+                                AcpCancelRetryWait::InboxClosed => continue,
+                            }
+                        }
+                    }
+                    if synthetic_result.is_none() {
+                        tool_waits.clear();
+                        report_runtime_waiting(
+                            trace_relay,
+                            runtime_state,
+                            self.background_tasks.waiting(),
+                        );
+                        trace
+                            .send(
+                                "turn_failed",
+                                latest_usage.clone(),
+                                latest_model.clone(),
+                                turn_ids.payload(serde_json::json!({ "error": detail })),
+                            )
+                            .await;
+                        return Ok(CodexTurnResult {
+                            failure_reported_by_hub: false,
+                            local_output: output,
+                            restart_after_turn: rejecting_while_cancelling,
+                            failed: true,
+                            failure_detail: Some(format!("{display_name} ACP turn failed: {detail}")),
+                            usage: latest_usage,
+                            goal: latest_goal,
+                            model: latest_model,
+                        });
+                    }
                 }
-                let result = message.get("result").cloned().unwrap_or(Value::Null);
+                let result = synthetic_result
+                    .or_else(|| message.get("result").cloned())
+                    .unwrap_or(Value::Null);
                 latest_usage =
                     merge_llm_usage(latest_usage, extract_llm_usage(&result));
                 if let Some(meta) = result.get("_meta") {
@@ -1434,6 +1581,10 @@ impl AcpSession {
             let params = message.get("params").unwrap_or(&Value::Null);
             if params.get("sessionId").and_then(Value::as_str) != Some(session_id.as_str()) {
                 continue;
+            }
+            if awaiting_retry_acceptance {
+                awaiting_retry_acceptance = false;
+                self.steered_prompts.set_cancelling_busy(false);
             }
             let update = params.get("update").unwrap_or(&Value::Null);
             let session_update = update.get("sessionUpdate").and_then(Value::as_str);
@@ -1918,8 +2069,27 @@ fn acp_message_id_matches(value: Option<&Value>, expected: u64) -> bool {
     }
 }
 
+const ACP_CANCELLING_RETRY_BUDGET: Duration = Duration::from_secs(15);
+const ACP_CANCELLING_RETRY_DELAYS_MS: &[u64] = &[100, 200, 400, 800, 1000];
+
+enum AcpCancelRetryWait {
+    RetryNow,
+    Interrupted,
+    InboxClosed,
+}
+
 fn acp_error_message(error: &Value) -> String {
     crate::runtime_failure_detail::provider_error_detail(error)
+}
+
+/// Antigravity ACP rejects `session/prompt` with JSON-RPC `-32603` while the
+/// session's active prompt is still winding down from cancellation:
+/// `"Can't add this prompt to session <id>: the running prompt is being
+/// cancelled; wait for it to finish, then send this prompt again"`.
+fn acp_prompt_rejected_while_cancelling(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("running prompt is being cancelled")
+        || lower.contains("running prompt is being canceled")
 }
 
 fn acp_turn_cancellation_detail(display_name: &str, result: &Value) -> Option<String> {
