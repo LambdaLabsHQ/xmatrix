@@ -10,6 +10,7 @@ import {
 import { ArrowUp, Check, Loader2, Paperclip, X } from "lucide-react";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { statusInkClass } from "@/components/ui/status-tone";
+import { UserFacingProblem } from "@/lib/user-facing-error";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { formatRelativeAge } from "./time-display";
 import {
@@ -20,6 +21,8 @@ import {
   type ParsedReductionRequest,
 } from "./reduction-request";
 import { CommentBubbleIcon, type SelectedPassageAnchor } from "./reduction-request-selection";
+
+const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
 
 const INLINE_PAPER_CARD_CLASS =
   "my-2 rounded-xl bg-card text-foreground shadow-[0_1px_3px_oklch(0.25_0.01_60/0.12),0_1px_2px_oklch(0.25_0.01_60/0.06)] ring-1 ring-border/70";
@@ -591,6 +594,8 @@ export function ReductionRequestCard({
       } else if (onSaveEdit) {
         await onSaveEdit(markReductionRequestResolving(rawBody));
       }
+    } catch {
+      // Surface stays on the open card; InlineCommentThreadCard owns inline errors.
     } finally {
       setSaving(false);
     }
@@ -601,6 +606,8 @@ export function ReductionRequestCard({
     setSaving(true);
     try {
       await onSaveEdit(markReductionRequestResolved(rawBody));
+    } catch {
+      // Same as resolve: never leave an unhandled rejection on the click path.
     } finally {
       setSaving(false);
     }
@@ -690,7 +697,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
           onUploadImage={options.onUploadImage}
           onCancel={options.onCancelComposer}
           onSubmit={async (formattedBody, attachments) => {
-            if (!targetMessage) throw new Error("当前频道暂不支持发送评论。");
+            if (!targetMessage) throw new UserFacingProblem(COMMENT_UNSUPPORTED);
             await options.onCommitComment(targetMessage, formattedBody, attachments);
             options.onCancelComposer();
           }}
