@@ -1,7 +1,7 @@
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
 import { draftValue, expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -329,4 +329,140 @@ test("inline comment Resolve initiates AI crystallization and keeps the thread v
   const [, secondPatch] = await fixtureRequestBodies(page, "comment-patch");
   expect(String(secondPatch?.body)).toContain("status: resolved");
   await expect(card).toHaveCount(0);
+});
+
+test("unified Comment toolbar anchors repeated passages with links across read and edit mode and supports Turn into Channel", async ({ page }) => {
+  const body = [
+    "First [docs](https://example.com/same-line) has same line here.",
+    "",
+    "Second paragraph has same line and [more](https://example.com/end).",
+    "",
+    "Third trailing paragraph.",
+  ].join("\n");
+  const secondStart = body.lastIndexOf("same line");
+  const secondEnd = secondStart + "same line".length;
+  const savedComment = {
+    messageId: "c-second",
+    channelId: E2E_CHANNEL.id,
+    sequence: 2,
+    parentMessageId: "m-dup",
+    sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+    from: E2E_USER_SENDER,
+    body: `\`\`\`comment\ntarget: m-dup\nquote: same line\nrange: ${secondStart}:${secondEnd}\n\`\`\`\n锚定第二段`,
+  };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-dup",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body,
+    },
+  ]);
+
+  await fixtureJson(
+    page,
+    "comment-create",
+    `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    { message: savedComment },
+    { method: "POST" },
+  );
+
+  // Select "same line" inside the second paragraph (not the first).
+  const targetBody = page.locator("[data-message-body='m-dup']");
+  const secondPara = targetBody.locator("p").filter({ hasText: "Second paragraph" });
+  const thirdPara = targetBody.getByText("Third trailing paragraph.", { exact: true });
+  await expect(secondPara).toBeVisible();
+  await expect(page.locator(".app-message-timeline [data-testid='document-tail-trigger']")).toBeVisible();
+  await secondPara.evaluate((p) => {
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const idx = node.textContent?.indexOf("same line") ?? -1;
+      if (idx < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + "same line".length);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+      return;
+    }
+  });
+  await secondPara.dispatchEvent("mouseup");
+
+  // Unified PaperPopover selection toolbar shows Comment button.
+  const popover = page.getByTestId("reduction-selection-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover.locator("[data-action='start-reduction-request']")).toContainText("Comment");
+  await popover.locator("[data-action='start-reduction-request']").click();
+
+  const composer = page.getByTestId("reduction-request-composer");
+  await expect(composer).toBeVisible();
+  await composer.locator("textarea").fill("锚定第二段");
+  await composer.locator("[data-action='submit-reduction-request']").click();
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "comment-create")).length).toBe(1);
+  const [createdBody] = await fixtureRequestBodies(page, "comment-create");
+  expect(String(createdBody?.body)).toContain(`range: ${secondStart}:${secondEnd}`);
+
+  // In read mode, the comment card sits between paragraph 2 and paragraph 3 (never paragraph 1, never missing).
+  const card = page.locator("[data-comment-card-id='c-second']");
+  await expect(card).toBeVisible();
+  const [p2Box, cardBox, p3Box] = await Promise.all([
+    secondPara.boundingBox(),
+    card.boundingBox(),
+    thirdPara.boundingBox(),
+  ]);
+  expect(p2Box && cardBox && p3Box).toBeTruthy();
+  expect(cardBox!.y).toBeGreaterThan(p2Box!.y);
+  expect(cardBox!.y).toBeLessThan(p3Box!.y);
+
+  // Enter edit mode on the third paragraph: the comment stays anchored beside paragraph 2 (above paragraph 3).
+  await thirdPara.click();
+  const editor = page.locator('[data-live-block-editor="edit"]').first();
+  await expect(editor).toBeVisible();
+  await expect(card).toBeVisible();
+  const [editP2Box, editCardBox, editP3Box] = await Promise.all([
+    editor.locator("p").filter({ hasText: "Second paragraph" }).boundingBox(),
+    card.boundingBox(),
+    editor.getByText("Third trailing paragraph.", { exact: true }).boundingBox(),
+  ]);
+  expect(editCardBox!.y).toBeGreaterThan(editP2Box!.y);
+  expect(editCardBox!.y).toBeLessThan(editP3Box!.y);
+
+  // Exit edit mode by clicking outside: the comment card remains visible beside paragraph 2 (never disappears).
+  await page.locator(".app-message-timeline").click({ position: { x: 8, y: 8 } });
+  await expect(editor).toHaveCount(0);
+  await expect(card).toBeVisible();
+
+  // Explicit "拆出频道" creates a new Channel with quoted passage + source back-link.
+  const promoted = { ...E2E_CHANNEL, id: CREATED_CHANNEL_ID, name: "锚定第二段" };
+  await fixtureChannelCreate(page, "promote-channel-create", promoted);
+  await fixtureJson(
+    page,
+    "promote-opening-message",
+    new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
+    {
+      message: {
+        messageId: "m-promoted-1",
+        channelId: CREATED_CHANNEL_ID,
+        sequence: 1,
+        sentAt: new Date(Date.parse(E2E_NOW) + 2000).toISOString(),
+        from: E2E_USER_SENDER,
+        body: "> same line",
+      },
+    },
+    { method: "POST" },
+  );
+  await card.locator("[data-action='promote-comment-to-channel']").click();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "promote-channel-create")).length).toBe(1);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "promote-opening-message")).length).toBe(1);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "comment-create")).length).toBe(2);
+  const [, backlinkReply] = await fixtureRequestBodies(page, "comment-create");
+  expect(String(backlinkReply?.body)).toMatch(new RegExp(`channel:${CREATED_CHANNEL_ID}`, "u"));
+  const [opening] = await fixtureRequestBodies(page, "promote-opening-message");
+  expect(String(opening?.body)).toContain("> same line");
+  expect(String(opening?.body)).toContain(`channel:${E2E_CHANNEL.id}`);
+  expect(String(opening?.body)).toContain("锚定第二段");
+  expect(opening?.launch).toBe(false);
 });

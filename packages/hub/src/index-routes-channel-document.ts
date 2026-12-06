@@ -518,6 +518,9 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
           },
         ],
       };
+    } else if (updateReq.action === "resolving") {
+      const { resolvedAt: _ra, resolvedBy: _rb, ...rest } = existing.payload;
+      nextPayload = { ...rest, status: "resolving" };
     } else if (updateReq.action === "resolve") {
       nextPayload = {
         ...existing.payload,

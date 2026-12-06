@@ -414,8 +414,8 @@ test("applyCollaborativeSelectionsToHast renders kind='coedit' with subtle tint,
 });
 
 test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold comment highlight", () => {
-  assert.equal(REDUCTION_ANCHOR_ALPHA, 0.24);
-  assert.equal(REDUCTION_ANCHOR_UNDERLINE_ALPHA, 0.78);
+  assert.equal(REDUCTION_ANCHOR_ALPHA, 0.13);
+  assert.equal(REDUCTION_ANCHOR_UNDERLINE_ALPHA, 0.64);
   const raw = "必须长得和正文不一样，用户心智上还是要像是批注。";
   const tree = paragraphTree(raw);
   const applied = applyCollaborativeSelectionsToHast(
@@ -439,6 +439,72 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
   assert.equal(tree.children.length, 2);
   assert.equal(tree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
   assert.equal(tree.children[1].properties.dataCommentIds, "c-1");
+
+  // AST-position exact mapping stays accurate even when Markdown links/URLs sit before and after the target passage.
+  const rawWithLinks = "See [docs](https://example.com/very/long/path/target) first.\n\nSecond paragraph target phrase here with [more](https://example.com/target).";
+  const targetStart = rawWithLinks.indexOf("target phrase");
+  const targetEnd = targetStart + "target phrase".length;
+  const p2Text = "Second paragraph target phrase here with ";
+  const p2Start = rawWithLinks.indexOf(p2Text);
+  const linkTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        children: [
+          { type: "text", value: "See ", position: { start: { offset: 0 }, end: { offset: 4 } } },
+          {
+            type: "element",
+            tagName: "a",
+            properties: { href: "https://example.com/very/long/path/target" },
+            children: [{ type: "text", value: "docs", position: { start: { offset: 5 }, end: { offset: 9 } } }],
+          },
+          { type: "text", value: " first.", position: { start: { offset: 53 }, end: { offset: 60 } } },
+        ],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        children: [
+          { type: "text", value: p2Text, position: { start: { offset: p2Start }, end: { offset: p2Start + p2Text.length } } },
+          {
+            type: "element",
+            tagName: "a",
+            properties: { href: "https://example.com/target" },
+            children: [{ type: "text", value: "more", position: { start: { offset: rawWithLinks.indexOf("[more]") + 1 }, end: { offset: rawWithLinks.indexOf("[more]") + 5 } } }],
+          },
+          { type: "text", value: ".", position: { start: { offset: rawWithLinks.length - 1 }, end: { offset: rawWithLinks.length } } },
+        ],
+      },
+    ],
+  };
+  const linkApplied = applyCollaborativeSelectionsToHast(
+    linkTree,
+    [{ start: targetStart, end: targetEnd, color: REDUCTION_ANCHOR_COLOR, label: "Daniel", kind: "anchor", commentId: "c-link" }],
+    { rawSource: rawWithLinks, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(linkApplied, true);
+  const linkSpans = findSelectionSpans(linkTree);
+  assert.equal(linkSpans.length, 1);
+  assert.equal(textOf(linkSpans[0]), "target phrase");
+  // Slot is injected directly after paragraph 2 (index 2), never after paragraph 1.
+  assert.equal(linkTree.children.length, 3);
+  assert.equal(linkTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(linkTree.children[2].properties.dataCommentIds, "c-link");
+
+  // Completeness fallback: even if an anchor's raw span cannot be mapped onto visible text, its slot is still emitted.
+  const emptyMapTree = paragraphTree("Short text");
+  const fallbackApplied = applyCollaborativeSelectionsToHast(
+    emptyMapTree,
+    [{ start: 500, end: 510, color: REDUCTION_ANCHOR_COLOR, kind: "anchor", commentId: "c-fallback" }],
+    { rawSource: "Short text", mapRawRange: () => ({ start: 0, end: 0 }) },
+  );
+  assert.equal(fallbackApplied, true);
+  assert.equal(emptyMapTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(emptyMapTree.children[1].properties.dataCommentIds, "c-fallback");
 });
 
 test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
