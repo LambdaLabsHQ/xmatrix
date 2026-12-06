@@ -68,15 +68,14 @@ export function PageDetailsDrawer({
               <ul className="space-y-2.5 text-sm">
                 {collaborators.map((entry) => (
                   <li key={entry.key} className="flex items-center gap-2.5">
-                    <span className="relative shrink-0">
-                      <Face of={entry.face} size="sm" shape="circle" glass={false} />
-                      {entry.active && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-background"
-                        />
-                      )}
-                    </span>
+                    <Face
+                      of={entry.face}
+                      size="sm"
+                      shape="circle"
+                      glass={false}
+                      status={entry.active ? "online" : undefined}
+                      className="shrink-0"
+                    />
                     <div className="min-w-0 flex-1 truncate">
                       <span className="font-medium text-foreground">{entry.name}</span>
                       <span className="ml-1.5 text-xs text-muted-foreground">{entry.status}</span>
