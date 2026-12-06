@@ -40,6 +40,7 @@ import { verifyGooglePlay } from "./google-play-api";
 import { PAGESPEED_ACTIONS, verifyPageSpeed } from "./actions/pagespeed";
 import { GMAIL_ACTIONS, verifyGmail } from "./actions/gmail";
 import { GMAIL_SUBSCRIPTIONS } from "./gmail-mailboxes";
+import { MAIL_ACTIONS, verifyMail } from "./actions/mail";
 import { X_ACTIONS } from "./actions/x";
 import { STRIPE_ACTIONS } from "./actions/stripe";
 import { OPENCONNECTOR_ACTIONS, verifyOpenConnector } from "./actions/openconnector";
@@ -110,6 +111,7 @@ const PROVIDERS: Record<string, {
   googleplay: { actions: GOOGLE_PLAY_ACTIONS, verify: verifyGooglePlay },
   pagespeed: { actions: PAGESPEED_ACTIONS, verify: verifyPageSpeed },
   gmail: { actions: GMAIL_ACTIONS, verify: verifyGmail, subscriptions: GMAIL_SUBSCRIPTIONS },
+  mail: { actions: MAIL_ACTIONS, verify: verifyMail },
   x: { actions: X_ACTIONS },
   bitbucket: { receive: receiveBitbucketDelivery, actions: BITBUCKET_ACTIONS, verify: verifyBitbucket },
   circleci: { receive: receiveCircleCiDelivery },

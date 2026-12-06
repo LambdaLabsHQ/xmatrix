@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>Mail</title>
+  <rect x="6" y="12" width="52" height="40" rx="8" fill="#2563EB"/>
+  <path d="M12 19.5L32 34L52 19.5" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M13 45L25.5 32.5M51 45L38.5 32.5" stroke="#BFDBFE" stroke-width="3" stroke-linecap="round"/>
+</svg>

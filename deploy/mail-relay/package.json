@@ -1,0 +1,12 @@
+{
+  "name": "xmatrix-mail-relay",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": {
+    "imapflow": "^1.0.184",
+    "mailparser": "^3.7.2",
+    "nodemailer": "^6.10.1"
+  }
+}
