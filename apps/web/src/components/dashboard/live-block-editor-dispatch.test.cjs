@@ -17,6 +17,7 @@ const {
   mapMarkdownOffsetToPlain,
   mapPlainOffsetToMarkdown,
   proseMirrorPosOfMarkdownOffset,
+  reconcileCrdtAttachBody,
   shouldBufferLiveBlockAutoCommit,
   shouldDeferLiveBlockCommit,
 } = require("./live-block-editor-helpers.ts");
@@ -263,12 +264,84 @@ test("decideCrdtAttach defers during in-flight HTTP commits and stale pre-PATCH 
     decideCrdtAttach({
       ...base,
       hasLocalHttpCommit: true,
+      preHttpCommitServerBody: "当前 web",
+      lastConfirmedServerBody: "当前 web/hub",
+      syncedMd: "当前",
+      hasReceivedPostCommitSync: false,
+    }),
+    { action: "defer", reason: "awaiting_http_sync" },
+    "must keep waiting across multiple sequential HTTP commits while Y.Doc still holds an earlier snapshot",
+  );
+  assert.deepEqual(
+    decideCrdtAttach({
+      ...base,
+      hasLocalHttpCommit: true,
       lastConfirmedServerBody: "当前 web/hub",
       syncedMd: "当前 web/hub",
       hasReceivedPostCommitSync: true,
     }),
     { action: "attach" },
     "attaches cleanly once the Y.Doc reflects the committed HTTP PATCH body",
+  );
+});
+
+test("reconcileCrdtAttachBody never pops stale pre-edit or pre-PATCH text over newly typed or committed local content", () => {
+  // User opened "旧消息", typed "新消息", committed via HTTP PATCH (hasUserDocChange=false),
+  // and CRDT then attached a stale Y.Doc still holding "旧消息".
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "旧消息",
+      preSyncBaseline: "新消息",
+      preHttpCommitServerBody: "旧消息",
+      preSyncMd: "新消息",
+      syncedMd: "旧消息",
+      hasUserDocChange: false,
+      hasLocalHttpCommit: true,
+    }),
+    { action: "restore_local", body: "新消息" },
+  );
+
+  // User committed "新消息 1" via HTTP PATCH, kept typing "新消息 1 + 新消息 2",
+  // and CRDT attached with stale "新消息 1" or "旧消息".
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "旧消息",
+      preSyncBaseline: "新消息 1",
+      preHttpCommitServerBody: "旧消息",
+      preSyncMd: "新消息 1 + 新消息 2",
+      syncedMd: "新消息 1",
+      hasUserDocChange: true,
+      hasLocalHttpCommit: true,
+    }),
+    { action: "restore_local", body: "新消息 1 + 新消息 2" },
+  );
+
+  // Genuine concurrent remote edit while user edited locally -> 3-way merge preserves both.
+  const merged = reconcileCrdtAttachBody({
+    initialOpenBody: "第一段\n\n第二段",
+    preSyncBaseline: "第一段\n\n第二段",
+    preHttpCommitServerBody: "第一段\n\n第二段",
+    preSyncMd: "第一段\n\n第二段（本地新增）",
+    syncedMd: "第一段（远端补充）\n\n第二段",
+    hasUserDocChange: true,
+    hasLocalHttpCommit: false,
+  });
+  assert.equal(merged.action, "merge");
+  assert.ok(merged.body.includes("第一段（远端补充）"));
+  assert.ok(merged.body.includes("第二段（本地新增）"));
+
+  // No local edits -> keep synced remote document as-is.
+  assert.deepEqual(
+    reconcileCrdtAttachBody({
+      initialOpenBody: "旧消息",
+      preSyncBaseline: "旧消息",
+      preHttpCommitServerBody: "旧消息",
+      preSyncMd: "旧消息",
+      syncedMd: "远端更新后的消息",
+      hasUserDocChange: false,
+      hasLocalHttpCommit: false,
+    }),
+    { action: "keep_synced" },
   );
 });
 

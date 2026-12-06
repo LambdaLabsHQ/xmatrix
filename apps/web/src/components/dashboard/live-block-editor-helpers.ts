@@ -1,7 +1,12 @@
 import type { Node as DocNode } from "prosemirror-model";
 import { Selection, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { trailingAsciiSpaces, trimTrailingNewlines } from "@xmatrix/core-mbt";
-import { hasIncompleteAgentDeclaration, landedCommandProjection } from "@xmatrix/protocol";
+import {
+  hasIncompleteAgentDeclaration,
+  landedCommandProjection,
+  mergePagePreservingConflicts,
+  mergePageWords,
+} from "@xmatrix/protocol";
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { isImeKeyDown } from "../../lib/ime-keydown";
 import type { InlineMentionCandidate } from "./document-block-controls";
@@ -85,8 +90,7 @@ export function decideCrdtAttach(input: CrdtAttachCheckInput): CrdtAttachDecisio
   if (
     input.hasLocalHttpCommit
     && !input.hasReceivedPostCommitSync
-    && input.lastConfirmedServerBody !== input.preHttpCommitServerBody
-    && input.syncedMd === input.preHttpCommitServerBody
+    && input.syncedMd.trim() !== input.lastConfirmedServerBody.trim()
   ) {
     return { action: "defer", reason: "awaiting_http_sync" };
   }
@@ -95,6 +99,59 @@ export function decideCrdtAttach(input: CrdtAttachCheckInput): CrdtAttachDecisio
     return { action: "defer", reason: "quiet_window", waitMs: input.quietMs - sinceInput + 16 };
   }
   return { action: "attach" };
+}
+
+export interface CrdtAttachReconcileInput {
+  readonly initialOpenBody: string;
+  readonly preSyncBaseline: string;
+  readonly preHttpCommitServerBody: string;
+  readonly preSyncMd: string;
+  readonly syncedMd: string;
+  readonly hasUserDocChange: boolean;
+  readonly hasLocalHttpCommit: boolean;
+}
+
+export type CrdtAttachReconcileResult =
+  | { readonly action: "keep_synced" }
+  | { readonly action: "restore_local"; readonly body: string }
+  | { readonly action: "merge"; readonly body: string };
+
+/**
+ * Reconciles the local ProseMirror document with a newly synced `Y.Doc` on CRDT
+ * attach so stale pre-edit or pre-PATCH snapshots never pop back over newly
+ * typed or already-committed local text, while true concurrent remote edits are
+ * three-way merged cleanly.
+ */
+export function reconcileCrdtAttachBody(input: CrdtAttachReconcileInput): CrdtAttachReconcileResult {
+  const preSyncTrimmed = input.preSyncMd.trim();
+  const syncedTrimmed = input.syncedMd.trim();
+  const hasLocalEdits =
+    input.hasLocalHttpCommit
+    || (
+      input.hasUserDocChange
+      && (input.preSyncMd !== input.preSyncBaseline || input.preSyncMd !== input.initialOpenBody)
+    );
+  if (!hasLocalEdits || preSyncTrimmed === syncedTrimmed) {
+    return { action: "keep_synced" };
+  }
+  const isStaleSynced =
+    syncedTrimmed === input.initialOpenBody.trim()
+    || syncedTrimmed === input.preSyncBaseline.trim()
+    || syncedTrimmed === input.preHttpCommitServerBody.trim();
+  if (isStaleSynced) {
+    return { action: "restore_local", body: input.preSyncMd };
+  }
+  const wordMerge = mergePageWords(`${input.initialOpenBody}\n`, `${input.preSyncMd}\n`, `${input.syncedMd}\n`);
+  if (wordMerge.ok) {
+    return { action: "merge", body: wordMerge.text.replace(/\n$/u, "") };
+  }
+  const merged = mergePagePreservingConflicts(
+    `${input.initialOpenBody}\n`,
+    `${input.preSyncMd}\n`,
+    `${input.syncedMd}\n`,
+    "collaborator",
+  );
+  return { action: "merge", body: merged.text.replace(/\n$/u, "") };
 }
 
 /**

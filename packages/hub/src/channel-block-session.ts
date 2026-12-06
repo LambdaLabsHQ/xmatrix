@@ -203,10 +203,13 @@ export class ChannelBlockSession {
 
   /** Hydrates this block's isolated `Y.Doc` strictly on demand. */
   async ensureLoaded(
-    principal: ChannelBlockSessionPrincipal,
+    principal?: ChannelBlockSessionPrincipal,
     persisted: ChannelBlockPersistedState | null = null,
   ): Promise<void> {
     if (this.doc) return;
+    if (!persisted && !principal) {
+      throw new Error("ChannelBlockSession requires a principal when loading without persisted state");
+    }
     if (!this.loading) {
       this.loading = (async () => {
         const doc = new Y.Doc();
@@ -225,7 +228,7 @@ export class ChannelBlockSession {
           this.unnotifiedCommit = false;
           this.lastEditor = persisted.lastEditor;
         } else {
-          const head = await this.ports.loadBlock(principal);
+          const head = await this.ports.loadBlock(principal!);
           const normalized = normalizeBlockBody(head.body);
           this.crdtEpoch = crypto.randomUUID();
           writeShardFragment(fragment, normalized, ORIGIN_HYDRATE);
@@ -536,7 +539,11 @@ export class ChannelBlockSession {
       let reconciled = persistedBody;
       if (!persistedEqBody) {
         const latestLocal = readShardFragment(this.fragment);
-        if (this.editEpoch !== epochBefore && latestLocal !== body && latestLocal !== persistedBody) {
+        // Merge whenever the live Y.Doc diverges from the flushed projection (either
+        // because keystrokes arrived mid-flush OR because `holdCommands` intentionally
+        // held unlanded command edits out of `body`), so `persistedBody` never wipes
+        // live text in the browser.
+        if (latestLocal !== body && latestLocal !== persistedBody) {
           const merged = mergePagePreservingConflicts(
             `${body}\n`,
             `${persistedBody}\n`,
