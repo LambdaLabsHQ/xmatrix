@@ -1147,3 +1147,99 @@ test("ChannelBlockDoHost sync updates or clears dormant persisted snapshot with 
   );
   seedDoc.destroy();
 });
+
+test("ChannelBlockSession never flushes unresolved client attachment UUIDs and reconciles them cleanly on external HTTP commit", async () => {
+  const initialBody = "本频道此前规划的所有整改项至此已全部闭环。";
+  const uploadUuid = "869b08e2-87b2-408e-a70b-5396cfe21b0e";
+  const h = createHarness({ initialBody, initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel-img", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // 1) User pastes an image into an Agent's block -> Y.Doc receives temporary/uploaded UUID.
+    const withUuid = `${initialBody}\n\n![image.png](attachment:${uploadUuid})`;
+    const pasteUpdate = daniel.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(withUuid), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(daniel.id, pasteUpdate);
+    assert.equal(h.session.hasPendingEdits, true);
+    assert.equal(
+      h.session.shouldDeferIdleFlush(),
+      true,
+      "idle alarm must defer flushing while an unresolved client attachment UUID is in the Y.Doc",
+    );
+
+    // Explicit flush while unresolved UUID is present must also skip instead of writing raw UUID to Postgres.
+    const skippedFlush = await h.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    assert.equal(skippedFlush, null);
+    assert.equal(h.commits.length, 0);
+
+    // 2) User keeps typing while HTTP PATCH is in flight; HTTP PATCH lands canonical `attachment:1`.
+    const withTyping = `${withUuid}\n\n这个一直在文档末尾，其实还是违背了设计`;
+    const typeUpdate = daniel.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(withTyping), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h.session.receive(daniel.id, typeUpdate);
+
+    const synced = await h.session.applyExternalEdit({
+      entityVersion: 2,
+      body: `${initialBody}\n\n![image.png](attachment:1)`,
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+    });
+    assert.equal(synced.applied, true);
+    assert.equal(synced.hadConflict, false);
+    const expectedMerged = `${initialBody}\n\n![image.png](attachment:1)\n\n这个一直在文档末尾，其实还是违背了设计`;
+    assert.equal(synced.body, expectedMerged);
+    assert.equal(h.session.currentMarkdown(), expectedMerged);
+    assert.equal(readClientMarkdown(daniel.doc), expectedMerged);
+    assert.equal(h.session.currentMarkdown().includes("Concurrent edit"), false);
+    assert.equal(h.session.currentMarkdown().includes(uploadUuid), false);
+
+    // 3) Now that the UUID was reconciled to `attachment:1`, the trailing prose flushes cleanly.
+    assert.equal(h.session.shouldDeferIdleFlush(), false);
+    await h.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.commits[0].body, expectedMerged);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
+
+  // 4) Blur/close race: user pastes image and immediately closes editor while HTTP PATCH is in flight.
+  //    Socket disconnect must NOT flush raw `attachment:<uuid>` to PostgreSQL.
+  const h2 = createHarness({ initialBody, initialVersion: 1 });
+  const danielBlur = makeYjsPeer("c-daniel-blur", { id: "u-daniel", label: "Daniel" });
+  await h2.join(danielBlur);
+  const blurUpdate = danielBlur.mutate((doc, frag) => {
+    updateYFragment(doc, frag, markdownToPageDoc(`${initialBody}\n\n![image.png](attachment:${uploadUuid})`), {
+      mapping: new Map(),
+      isOMark: new Map(),
+    });
+  });
+  await h2.session.receive(danielBlur.id, blurUpdate);
+  await h2.session.disconnect(danielBlur.id);
+  h2.peers.delete(danielBlur.id);
+  danielBlur.destroy();
+  assert.equal(h2.commits.length, 0, "disconnect must never persist unresolved client attachment UUIDs");
+
+  // 5) Literal attachment examples inside code fences or inline code never block flushing.
+  const h3 = createHarness({ initialBody: "Docs", initialVersion: 1 });
+  const docsPeer = makeYjsPeer("c-docs", { id: "u-daniel", label: "Daniel" });
+  await h3.join(docsPeer);
+  try {
+    const withCodeExample = "Docs\n\nUse `![example.png](attachment:tmp-1)` in code.";
+    const codeUpdate = docsPeer.mutate((doc, frag) => {
+      updateYFragment(doc, frag, markdownToPageDoc(withCodeExample), { mapping: new Map(), isOMark: new Map() });
+    });
+    await h3.session.receive(docsPeer.id, codeUpdate);
+    assert.equal(h3.session.shouldDeferIdleFlush(), false);
+    await h3.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    assert.equal(h3.commits.length, 1);
+    assert.equal(h3.commits[0].body, withCodeExample);
+  } finally {
+    await h3.session.disconnect(docsPeer.id);
+    h3.peers.delete(docsPeer.id);
+    docsPeer.destroy();
+  }
+});

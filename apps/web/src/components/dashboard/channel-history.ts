@@ -385,6 +385,7 @@ export function mergeChannelHistory<T extends ChannelHistoryLike>(
 const HUB_JUDGMENTS = [
   "questionnaireState",
   "commandResult",
+  "attachments",
   "position",
   "parentMessageId",
   "afterMessageId",
