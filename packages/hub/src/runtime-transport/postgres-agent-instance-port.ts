@@ -130,7 +130,7 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
  * connect: a Hub closes the socket on an unknown type, so a newer runtime
  * sends one only when its Hub lists it.
  */
-export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "agent_turn_retry", "agent_turn_retry_channel_message",
+export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "block_evaluation_trace_v1", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
   AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
@@ -1179,6 +1179,40 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }
     const clientMessageId = validatedActivityMessageId(message.messageId, session.clientVersion);
     const messageId = clientMessageId ?? runtimeCommandId("activity", message.requestId);
+    if (activity.kind === "work" && this.dependencies.messages.upsertEvaluationTrace) {
+      const evaluationId = activity.evaluationId ?? clientMessageId ?? messageId;
+      const turnId = activity.turnId ?? clientMessageId ?? messageId;
+      const subjectBlockId = activity.subjectBlockId
+        ?? explicitUnderMessageId
+        ?? explicitAfterMessageId
+        ?? null;
+      const actorName = session.run.channelInstanceId
+        ? `${session.principal.agentName}:${session.run.channelInstanceId}`
+        : session.principal.agentName;
+      await this.dependencies.messages.upsertEvaluationTrace({
+        commandId: runtimeCommandId("agent-eval-trace", message.requestId),
+        channelId: message.channelId,
+        evaluationId,
+        subjectBlockId,
+        actorInstanceId: session.run.instanceId,
+        actorName,
+        principal: { kind: "agent", id: session.principal.agentId },
+        turn: {
+          turnId,
+          startedAt: activity.startedAt,
+          endedAt: activity.endedAt,
+          steps: activity.steps,
+          ...(activity.inProgress ? { inProgress: true as const } : {}),
+        },
+      });
+      return {
+        type: "channel_message_dispatched",
+        requestId: message.requestId,
+        messageId,
+        channelId: message.channelId,
+        recipients: [],
+      };
+    }
     if (activity.kind === "work" && clientMessageId && this.dependencies.messages.updateWorkActivity) {
       const updated = await this.dependencies.messages.updateWorkActivity({
         commandId: runtimeCommandId("agent-activity-update", message.requestId),

@@ -918,6 +918,12 @@ pub enum ChannelActivity {
         steps: Vec<WorkActivityStep>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         in_progress: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        evaluation_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        turn_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        subject_block_id: Option<String>,
     },
 }
 
@@ -2866,6 +2872,9 @@ mod tests {
                     at: "2026-12-01T18:00:05Z".into(),
                 }],
                 in_progress: None,
+                evaluation_id: None,
+                turn_id: None,
+                subject_block_id: None,
             },
         };
         assert_eq!(
@@ -2895,6 +2904,9 @@ mod tests {
                     at: "2026-12-01T18:00:05Z".into(),
                 }],
                 in_progress: Some(true),
+                evaluation_id: Some("eval-1".into()),
+                turn_id: Some("turn-1".into()),
+                subject_block_id: Some("block-13".into()),
             },
         };
         assert_eq!(

@@ -1,7 +1,7 @@
 import type { TailContiguity } from "./tail-contiguity";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import type { QueryClient } from "@tanstack/react-query";
-import type { ChannelAttachment, ChannelMessage, SerializedSpace } from "@xmatrix/protocol";
+import type { BlockEvaluationTraceRecord, ChannelAttachment, ChannelMessage, SerializedSpace } from "@xmatrix/protocol";
 import type { AuthUser } from "@/lib/auth-context";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import type { DesktopBridge } from "@/lib/desktop/bridge";
@@ -16,7 +16,7 @@ import type { AgentTraceHistoryPanelState } from "./workspace-composer-dialogs";
 import type { AgentTraceTarget } from "./workspace-channel-sidebar";
 import type { OutgoingMessage } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
-import { normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
+import { normalizeHubUrl, DEFAULT_HUB_URL, ChannelPresenceConflict, presenceInstanceId, HUMAN_AUTH_INVALID_FAILURE_CODE, decodeChannelAgentPresence, isAgentInstruction, isNornAskProgramMessage, isValidBlockEvaluationTraceRecord, channelActivityOf, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_WORKING_PRESENCE_CHAR_SPAN, parseHumanChannelCatalogChangedMessage, parseHumanWorkspaceResourceChangedMessage, HUMAN_AUTH_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import { admittedHumanSocketUrl, humanSocketCloseDecision } from "@/lib/app-client-compatibility";
 import { AUTH_TOKEN_REJECTED_EVENT } from "@/lib/auth-context";
 import type { LiveChannel, ChannelPresence, InstanceRecord, SerializedAgent, ObservabilityEvent, ChannelSnapshot, HumanServerMessage } from "@xmatrix/protocol";
@@ -33,6 +33,7 @@ import { applyMemberReadEvent } from "./mention-read-state";
 import { commandResultHistoryMessage, filterHistoryForChannel, editedHistoryMessage } from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import { patchChannelsRegistrationQuota } from "./registration-quota-patch";
+import { mergeEvaluationTraceRecord } from "./proof-term-model";
 import { channelAppPath, routeChannelTarget } from "@/components/dashboard/channel-links";
 import { maybePushRecipientScopedNativeMessageNotification } from "./recipient-scoped-native-message-notification";
 import { noteAgentAnswered } from "@/lib/star-prompt";
@@ -464,6 +465,15 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // chips of the messages shown re-read their records. Nothing polls.
           if (message.event.type === "channel_invocations_changed" && message.event.channelId) {
             void queryClient.invalidateQueries({ queryKey: ["agent-launches", message.event.channelId] });
+          }
+          if (message.event.type === "channel_evaluation_trace_updated" && message.event.channelId) {
+            const rawTrace = message.event.metadata?.trace;
+            if (isValidBlockEvaluationTraceRecord(rawTrace)) {
+              queryClient.setQueryData<readonly BlockEvaluationTraceRecord[]>(
+                ["channel-evaluation-traces", message.event.channelId],
+                (prev) => mergeEvaluationTraceRecord(prev, rawTrace),
+              );
+            }
           }
           // An Instance went to rest, woke, waits for its machine or was
           // stopped: the push carries how the Channel's Agents now stand, and

@@ -5,6 +5,7 @@ import {
   DatabaseCommitUnknownError,
   ContentControlError,
   MessageAuthorityError,
+  PostgresBlockEvaluationTraceRepository,
   PostgresMessageRepository,
   PostgresSpaceControlRepository,
   SpaceControlError,
@@ -26,8 +27,8 @@ import {
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, channelActivityLine, channelActivityOf, evaluateMessageAdmission, isNornAskProgramMessage, mergePagePreservingConflicts, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime,
-  questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type MessageSearchHit, type MessageSearchPage,
-  type QuestionnaireState } from "@xmatrix/protocol";
+  questionnaireStateOf, commandResultOf, extractChannelDocumentOutline, isOutlineEligibleChannelBody, isRetiredPlanActivity, plainOutlineHeadingText, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type MessageSearchHit, type MessageSearchPage,
+  type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 import {
@@ -1849,6 +1850,92 @@ export async function postgresMessageUpdateWorkActivity(
   if (!updated) return null;
   if (updated.unchanged) return updated.receipt;
   return { ...updated.receipt, editedMessage: updated.editedMessage };
+}
+
+export interface ChannelEvaluationTraceUpsertInput {
+  readonly commandId?: string;
+  readonly channelId: string;
+  readonly evaluationId: string;
+  readonly subjectBlockId?: string | null;
+  readonly actorInstanceId: string;
+  readonly actorName: string;
+  readonly principal: AuthorityPrincipal;
+  readonly turn: {
+    readonly turnId: string;
+    readonly startedAt: string;
+    readonly endedAt: string;
+    readonly steps: readonly WorkActivityStep[];
+    readonly inProgress?: true;
+  };
+}
+
+async function withEvaluationTraceContext<T>(
+  env: Env,
+  input: { readonly channelId: string; readonly principal: AuthorityPrincipal; readonly requestId: string },
+  dependencies: PostgresMessageDependencies,
+  work: (ctx: {
+    readonly requestId: string;
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly principal: MessagePrincipal;
+    readonly repo: PostgresBlockEvaluationTraceRepository;
+  }) => Promise<T>,
+): Promise<T> {
+  const actor = principal(input.principal);
+  const { authorityDatabase, channelId, spaceId } = await postgresMessageContext(
+    env,
+    input.channelId,
+    input.requestId,
+    dependencies.database ?? database(env),
+    dependencies.requestScoped === true,
+  );
+  return work({
+    requestId: input.requestId,
+    spaceId,
+    channelId,
+    principal: actor,
+    repo: new PostgresBlockEvaluationTraceRepository(authorityDatabase),
+  });
+}
+
+/**
+ * Atomically upsert and Monoid-fold an Agent execution work trace into
+ * `data.block_evaluation_traces` (outside `data.messages`, zero sequence usage).
+ */
+export async function postgresUpsertChannelEvaluationTrace(
+  env: Env,
+  input: ChannelEvaluationTraceUpsertInput,
+  dependencies: PostgresMessageDependencies = {},
+): Promise<BlockEvaluationTraceRecord> {
+  const requestId = `eval-trace-upsert:${input.commandId ?? crypto.randomUUID()}`.slice(0, 200);
+  return withEvaluationTraceContext(env, { ...input, requestId }, dependencies, ({ repo, ...base }) =>
+    repo.upsert({
+      ...base,
+      evaluationId: bounded(input.evaluationId, "evaluationId"),
+      subjectBlockId: input.subjectBlockId ?? null,
+      actorInstanceId: bounded(input.actorInstanceId, "actorInstanceId"),
+      actorName: bounded(input.actorName, "actorName", 200),
+      turn: input.turn,
+    }),
+  );
+}
+
+/**
+ * List block-level evaluation traces for a Channel under shared read capability.
+ */
+export async function postgresListChannelEvaluationTraces(
+  env: Env,
+  input: {
+    channelId: string;
+    principal: AuthorityPrincipal;
+    limit?: number;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<BlockEvaluationTraceRecord[]> {
+  const requestId = `eval-trace-list:${crypto.randomUUID()}`.slice(0, 200);
+  return withEvaluationTraceContext(env, { ...input, requestId }, dependencies, ({ repo, ...base }) =>
+    repo.list({ ...base, limit: input.limit }),
+  );
 }
 
 /**

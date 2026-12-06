@@ -107,6 +107,14 @@ export {
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
 export {
+  PostgresBlockEvaluationTraceRepository,
+  mergeEvaluationTraceTurns,
+  upsertBlockEvaluationTraceInTx,
+  listBlockEvaluationTracesInTx,
+  type UpsertBlockEvaluationTraceInput,
+  type ListBlockEvaluationTracesInput,
+} from "./block-evaluation-trace-control.js";
+export {
   resolveMessageWorkTarget,
   type MessageWorkTargetInput,
   type ResolvedMessageWorkTarget,

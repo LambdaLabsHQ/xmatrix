@@ -300,6 +300,11 @@ export type TimelineItem = {
    */
   attachedWorkTraces?: TimelineItem[];
   /**
+   * Authoritative block-level evaluation traces from `data.block_evaluation_traces`
+   * explicitly bound to this host block via `subjectBlockId` (outside `channel_messages`).
+   */
+  ledgerEvaluationTraces?: readonly import("@xmatrix/protocol").BlockEvaluationTraceRecord[];
+  /**
    * Unanchored legacy execution traces folded by actor into a single collapsed row when
    * no causal host block exists (prevents multi-row `worked for` stacks).
    */

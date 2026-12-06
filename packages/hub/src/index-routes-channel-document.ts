@@ -19,6 +19,7 @@ import {
 } from "./channel-document-adapter";
 import {
   appendChannelMessage,
+  channelEvaluationTraces,
   channelMessageCommand,
   channelMessageHistory,
   channelMessageOutline,
@@ -209,28 +210,44 @@ function documentActorSnapshot(actor: Exclude<Awaited<ReturnType<typeof messageM
  * `/document/cursor`) that hide internal storage chunks (`channel_messages`) behind
  * character-level coordinates and unique text anchors with zero DB/DO migration.
  */
+async function serveChannelReadWithCrossSpaceRetry(
+  c: Context<{ Bindings: Env }>,
+  channelId: string,
+  readWithPrincipal: (reader: DocumentReadPrincipal) => Promise<Response>,
+): Promise<Response> {
+  const authUser = await requireAuth(c.req.raw, c.env);
+  let response = await readWithPrincipal(documentReadPrincipal(authUser));
+  if (authUser.agentRun) {
+    response = await retryDeniedAgentReadAcrossSpaces(
+      c.env,
+      authUser.agentRun,
+      { channelId },
+      response,
+      readWithPrincipal,
+    );
+  }
+  if (!response.ok) return response;
+  return c.json(await response.json(), 200, NO_STORE);
+}
+
 export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.get("/api/channels/:channelId/outline", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  app.get("/api/channels/:channelId/outline", (c) => jsonErrors(c, () => {
     const channelId = c.req.param("channelId");
-    const principal = documentReadPrincipal(authUser);
-    const readOutline = (reader: DocumentReadPrincipal) =>
+    return serveChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
       channelMessageResponse(async () => ({
         ...(await channelMessageOutline(c.env, { channelId, principal: reader })),
-      }));
+      })));
+  }));
 
-    let response = await readOutline(principal);
-    if (authUser.agentRun) {
-      response = await retryDeniedAgentReadAcrossSpaces(
-        c.env,
-        authUser.agentRun,
-        { channelId },
-        response,
-        (owner) => readOutline(owner),
-      );
-    }
-    if (!response.ok) return response;
-    return c.json(await response.json(), 200, NO_STORE);
+  app.get("/api/channels/:channelId/evaluation-traces", (c) => jsonErrors(c, () => {
+    const channelId = c.req.param("channelId");
+    const limitParam = c.req.query("limit");
+    const parsedLimit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
+    const limit = parsedLimit !== undefined && Number.isFinite(parsedLimit) ? parsedLimit : undefined;
+    return serveChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
+      channelMessageResponse(async () => ({
+        traces: await channelEvaluationTraces(c.env, { channelId, principal: reader, ...(limit !== undefined ? { limit } : {}) }),
+      })));
   }));
 
   app.get("/api/channels/:channelId/document", (c) => jsonErrors(c, async () => {
