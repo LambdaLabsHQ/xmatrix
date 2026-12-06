@@ -305,10 +305,14 @@ export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
 export {
+  commentAstRunMapRange,
+  commentPickNearestOccurrence,
+  commentSlotPlacementDecision,
   crossSpaceGrantDecide,
   crossSpaceGrantEffectiveStatus,
   daemonSpawnOutcome,
   instanceDeletionFence,
+  pageCommentTransition,
   pagePublishGateStatus,
   quotaRetryDecideChoice,
   rebornReuseSessionKey,

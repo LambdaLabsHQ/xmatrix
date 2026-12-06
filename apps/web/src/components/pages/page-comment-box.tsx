@@ -1,19 +1,13 @@
 "use client";
 
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
+import { ArrowUp } from "lucide-react";
 import type { AgentInvocationSelection, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
-import type { ComposerField } from "@/components/dashboard/composer-editor";
-import { ComposerInputAuthority } from "@/components/dashboard/composer-input";
-import {
-  composerSendDraft, selectComposerInvocation, selectComposerReference, updateComposerInvocationDraft,
-  isAgentBinding, type ComposerInvocationDraft,
-} from "@/components/dashboard/composer-invocation-bindings";
 import type { MentionLocalContext } from "@/components/dashboard/mention-complete";
 import { PaperPopover } from "@/components/ui/material-surfaces";
-import { WorkingLine } from "./page-margin";
-import type { MarginAgent } from "./page-margin-model";
+import { actionClass } from "@/components/ui/action-tone";
 
-/** What a conversation's composer completes from, so `@`, `#` and `/` here offer what they offer there. */
+/** What a conversation's composer completes from, used by the Page editor's inline `@` co-writer completion. */
 export interface PageCommentComposerContext {
   space: SerializedSpace | null;
   token: string | null;
@@ -23,70 +17,83 @@ export interface PageCommentComposerContext {
   onEditHarnessProfile?: (harness: string) => void;
 }
 
-/** A comment as sent: its text, with the Agents picked from its `@` list measured against that text. */
+/** A comment as sent from the Page in-place comment box. */
 export interface PageCommentText { body: string; selections: AgentInvocationSelection[] }
 
 /**
- * What *Comment* on a selected passage opens (pages-live-document.md §4.2): the product's own message box on a card
- * of paper, beside the passage in the margin (under it where the page has no margin), the caret already in it, so
- * it reads at once as somewhere to write. Typing is the comment; Enter or Send sends it with the selected
- * passage. The Agent at work on the page takes it, its Instance card under the box as under a conversation's
- * composer, unless the comment mentions whom it is for. It completes as a new conversation's composer does: `@`
- * lists every Agent the Space can start and the launch conditions, and a picked one starts in a new discussion.
- * It continues that Agent's conversation, or the passage's editing conversation; with neither there, xMatrix gives
- * it to one in a new discussion. Leaving it, by a click anywhere else, closes it as Escape does; what was typed
- * comes back if the same passage is commented on again.
+ * Pure in-place lightweight comment box opened by *Comment* on a selected Page passage.
+ * Comments stay anchored directly on the Page without launching Agents or secretly creating
+ * a Channel; promoting a comment into a Channel is always an explicit action on the card.
  */
-export function PageCommentBox({ text, taker, context, onText, onSend, onClose }: {
+export function PageCommentBox({ text, onText, onSend, onClose }: {
   /** What is typed so far; it stays with the passage's draft, not with the box. */
   text: string;
-  /** The Agent at work on the page that takes the comment, when there is one. */
-  taker?: MarginAgent;
-  /** The Space the page is in; without it the box completes nothing. */
-  context?: PageCommentComposerContext;
   onText: (text: string) => void;
   onSend: (comment: PageCommentText) => void;
   /** `away`: the reader left it for somewhere else, which keeps the focus it went to. */
   onClose: (away?: boolean) => void;
 }) {
-  const field = useRef<ComposerField | null>(null);
-  // Picks live with the box: a draft that comes back holds its text, resolved as typed.
-  const picks = useRef<ComposerInvocationDraft | undefined>(undefined);
-  const change = (next: string) => {
-    picks.current = updateComposerInvocationDraft(picks.current, next);
-    onText(next);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const canSend = text.trim().length > 0;
+
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${Math.min(180, Math.max(36, el.scrollHeight))}px`;
+  }, [text]);
+
+  const submit = () => {
+    const typed = text.trim();
+    if (!typed) return onClose();
+    onSend({ body: typed, selections: [] });
   };
-  const space = context?.space ?? null;
+
   return (
-    <PaperPopover className="page-comment-box py-1" data-testid="page-comment-box" onMouseDown={(event) => {
-      event.stopPropagation();
-      // Its buttons act without taking the focus from the text, which would close it first.
-      if (!(event.target instanceof Node && field.current?.element.contains(event.target))) event.preventDefault();
-    }}>
-      <ComposerInputAuthority draft={text} onDraftChange={change} channel={null} instanceTargetScope="none"
-        space={space} token={context?.token ?? null} workspaces={context?.workspaces ?? []}
-        localContext={context?.localContext ?? null}
-        onInvocationSelect={(value, selected, label) => {
-          picks.current = selectComposerInvocation(picks.current, value, selected, label);
-          onText(value);
-        }}
-        onReferenceSelect={(value, selected) => {
-          picks.current = selectComposerReference(picks.current, value, selected);
-          onText(value);
-        }}
-        referenceRanges={picks.current?.body === text
-          ? picks.current.bindings.filter((binding) => !isAgentBinding(binding)) : undefined}
-        onConfigureAppConnector={() => { if (space) context?.onOpenAppsForSpace?.(space.id); }}
-        onEditHarnessProfile={context?.onEditHarnessProfile}
-        enabled autoFocus fieldRef={field} canSend={Boolean(text.trim())}
-        placeholder="Comment, or ask for a change" ariaLabel="Comment" sendTitle="Comment"
-        onSend={() => {
-          const typed = text.trim();
-          if (!typed) return onClose();
-          onSend(composerSendDraft(picks.current, typed));
-        }} onEscape={() => onClose()}
-        onFieldBlur={() => onClose(true)} />
-      {taker && <WorkingLine agents={[taker]} className="pb-1.5 pl-3" />}
+    <PaperPopover
+      className="page-comment-box p-2"
+      data-testid="page-comment-box"
+      onMouseDown={(event) => {
+        event.stopPropagation();
+        // Keep focus in the textarea when pressing the send button so blur does not close the box first.
+        if (!(event.target instanceof Node && inputRef.current?.contains(event.target))) event.preventDefault();
+      }}
+    >
+      <div className="flex items-end gap-1.5">
+        <textarea
+          ref={inputRef}
+          rows={1}
+          autoFocus
+          value={text}
+          aria-label="Comment"
+          placeholder="写下评论…（Enter 发送，Shift+Enter 换行）"
+          className="min-h-9 max-h-44 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[13px] leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none"
+          onChange={(event) => onText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onClose();
+              return;
+            }
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              submit();
+            }
+          }}
+          onBlur={() => onClose(true)}
+        />
+        <button
+          type="button"
+          disabled={!canSend}
+          title="Comment"
+          aria-label="Send comment"
+          onClick={submit}
+          className={actionClass({ variant: "primary", size: "icon-sm" }, "mb-0.5 rounded-full")}
+        >
+          <ArrowUp className="size-4" aria-hidden="true" />
+        </button>
+      </div>
     </PaperPopover>
   );
 }

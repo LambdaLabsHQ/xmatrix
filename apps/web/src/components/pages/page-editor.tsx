@@ -1473,8 +1473,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       {commentDraft && (
         <div ref={commentBox} className={commentInMargin ? "absolute z-30 w-80" : "absolute z-30 w-[28rem] max-w-full"}
           style={{ left: commentInMargin ? "calc(100% + 1.5rem)" : commentDraft.left, top: commentDraft.top }}>
-          <PageCommentBox text={commentDraft.text} taker={actions?.commentTaker?.(commentDraft.blockId)}
-            context={actions?.commentComposer}
+          <PageCommentBox text={commentDraft.text}
             onText={(text) => setCommentDraft({ ...commentDraft, text })}
             onClose={(away) => closeComment({ away })}
             onSend={(comment) => {
