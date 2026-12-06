@@ -55,9 +55,12 @@ jobs:
           git config --local --unset-all core.sparseCheckout || true
           git config --local --unset-all core.sparseCheckoutCone || true
           git read-tree -mu HEAD
-          test -f .github/actions/setup-pnpm-node/action.yml
+          test -f scripts/r2-release-store.mjs
 
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
+        with:
+          install-deps: "false"
 
       - name: Require an explicit supported client release
         env:

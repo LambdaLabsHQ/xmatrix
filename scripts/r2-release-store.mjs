@@ -9,8 +9,11 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { isReleaseObjectKey } from "../apps/web/release-download.mjs";
 
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { Upload } from "@aws-sdk/lib-storage";
+import {
+  NativeGetObjectCommand as GetObjectCommand,
+  NativeR2S3Client as S3Client,
+  NativeR2Upload as Upload,
+} from "./r2-sigv4.mjs";
 
 import { digestFile } from "./file-digests.mjs";
 import { compareSemver, releaseChannel } from "./release-version-order.mjs";
