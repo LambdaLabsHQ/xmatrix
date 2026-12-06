@@ -3350,13 +3350,13 @@ mod tests {
 
         // Emit unclosed `⟦status⟧` right before tools (exact `493a18b7` / `cf5d8e99` failure mode).
         assert!(reporter.text("⟦status⟧PR #2673 opened; checking CI").is_empty());
-        for i in 0..4 {
+        for i in 0..8 {
             reporter.tool(Some("Bash"), Some(&format!("step {i}")), None);
         }
-        // `⟦status⟧` alone must NOT satisfy `LiveSyncWatchdog` — after 4 tools and 61s,
+        // `⟦status⟧` alone must NOT satisfy `LiveSyncWatchdog` — after 8 tools and 181s,
         // the watchdog must still nudge to post a real document block.
         let nudge = reporter.live_sync.take_nudge(
-            std::time::Instant::now() + std::time::Duration::from_secs(61),
+            std::time::Instant::now() + std::time::Duration::from_secs(181),
             false,
             true,
         );
