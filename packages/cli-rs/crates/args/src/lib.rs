@@ -1552,7 +1552,13 @@ pub enum ChannelDocCommand {
         /// Maximum number of recent storage chunks in the window (default 80)
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
         limit: Option<u32>,
-        /// Page backward before a previously returned `beforeCursor`
+        /// Page backward strictly before a previously returned `beforePosition` (document order)
+        #[arg(long)]
+        before_position: Option<String>,
+        /// Tie-breaker block ID paired with `--before-position` (`beforeMessageId`)
+        #[arg(long)]
+        before_message_id: Option<String>,
+        /// Legacy sequence cursor (`beforeCursor`); prefer `--before-position` + `--before-message-id`
         #[arg(long, alias = "before-seq")]
         before_cursor: Option<u64>,
         /// Print the raw JSON document payload instead of Markdown text

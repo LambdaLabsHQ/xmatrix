@@ -22,8 +22,20 @@ pub struct ChannelDocumentView {
     pub text: String,
     pub total_chars: usize,
     pub has_older: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_cursor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_start_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_end_position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_head_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_revision: Option<u64>,
     #[serde(default)]
     pub outline: Vec<ChannelDocumentHeading>,
 }
@@ -100,13 +112,20 @@ struct ChannelDocumentCommentEnvelope {
 fn document_read_route(
     channel_id: &str,
     limit: Option<u32>,
+    before_position: Option<&str>,
+    before_message_id: Option<&str>,
     before_cursor: Option<u64>,
 ) -> String {
     let mut query = Vec::new();
     if let Some(limit) = limit {
         query.push(format!("limit={limit}"));
     }
-    if let Some(before) = before_cursor {
+    if let Some(pos) = before_position {
+        query.push(format!("beforePosition={}", urlencoding::encode(pos)));
+        if let Some(msg_id) = before_message_id {
+            query.push(format!("beforeMessageId={}", urlencoding::encode(msg_id)));
+        }
+    } else if let Some(before) = before_cursor {
         query.push(format!("beforeCursor={before}"));
     }
     let encoded = urlencoding::encode(channel_id);
@@ -291,13 +310,34 @@ pub async fn cmd_channel_doc(
         ChannelDocCommand::Read {
             channel_id,
             limit,
+            before_position,
+            before_message_id,
             before_cursor,
             json,
         } => {
+            let trimmed_position = before_position
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let trimmed_message_id = before_message_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            if trimmed_message_id.is_some() && trimmed_position.is_none() {
+                return Err(CliError::Http(
+                    "--before-message-id requires --before-position".into(),
+                ));
+            }
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             let url = with_route(
                 hub_url,
-                &document_read_route(&channel_id, limit, before_cursor),
+                &document_read_route(
+                    &channel_id,
+                    limit,
+                    trimmed_position,
+                    trimmed_message_id,
+                    before_cursor,
+                ),
             );
             let envelope: ChannelDocumentReadEnvelope =
                 http::request_json(&url, "GET", Some(token), None).await?;
@@ -392,7 +432,10 @@ pub async fn cmd_channel_doc(
             json,
         } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            let url = with_route(hub_url, &document_read_route(&channel_id, limit, None));
+            let url = with_route(
+                hub_url,
+                &document_read_route(&channel_id, limit, None, None, None),
+            );
             let envelope: ChannelDocumentReadEnvelope =
                 http::request_json(&url, "GET", Some(token), None).await?;
             let outline = envelope.document.outline;
@@ -419,12 +462,22 @@ mod tests {
     #[test]
     fn document_read_route_builds_clean_query() {
         assert_eq!(
-            document_read_route("ch-1", None, None),
+            document_read_route("ch-1", None, None, None, None),
             "/api/channels/ch-1/document"
         );
         assert_eq!(
-            document_read_route("ch-1", Some(40), Some(120)),
+            document_read_route("ch-1", Some(40), None, None, Some(120)),
             "/api/channels/ch-1/document?limit=40&beforeCursor=120"
+        );
+        assert_eq!(
+            document_read_route(
+                "ch-1",
+                Some(25),
+                Some("0000000000000000044V"),
+                Some("msg-44"),
+                Some(120),
+            ),
+            "/api/channels/ch-1/document?limit=25&beforePosition=0000000000000000044V&beforeMessageId=msg-44"
         );
     }
 
@@ -433,14 +486,23 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let (hub_url, server) =
             crate::http_fixture::spawn_barrier_server(5, "application/json", |headers, body| {
-                if headers.starts_with("GET /api/channels/ch-1/document?limit=25 ") {
+                if headers.starts_with(
+                    "GET /api/channels/ch-1/document?limit=25&beforePosition=0000000000000000050&beforeMessageId=msg-50 ",
+                ) {
                     return serde_json::to_vec(&json!({
                         "ok": true,
                         "document": {
                             "channelId": "ch-1",
                             "text": "Hello blockless world",
                             "totalChars": 21,
-                            "hasOlder": false
+                            "hasOlder": true,
+                            "beforeCursor": 44,
+                            "beforePosition": "0000000000000000044",
+                            "beforeMessageId": "msg-44",
+                            "windowStartPosition": "0000000000000000044",
+                            "windowEndPosition": "0000000000000000049",
+                            "historyHeadSequence": 99,
+                            "contentRevision": 12
                         }
                     }))
                     .unwrap();
@@ -523,6 +585,8 @@ mod tests {
                 ChannelDocCommand::Read {
                     channel_id: "ch-1".into(),
                     limit: Some(25),
+                    before_position: Some("0000000000000000050".into()),
+                    before_message_id: Some("msg-50".into()),
                     before_cursor: None,
                     json: true,
                 },
