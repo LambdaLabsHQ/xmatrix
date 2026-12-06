@@ -2,6 +2,7 @@ import {
   commentPickNearestOccurrence,
   findMarkdownLinkSpans,
   replaceMarkdownBracketTargets,
+  resolveCommentAnchorSpan,
 } from "@xmatrix/core-mbt";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
@@ -434,9 +435,20 @@ export function selectedAnchorQuoteRange(
   textBeforeSelection: string,
 ): AnchorTextRange | null {
   const savedQuote = sanitizeQuoteLine(quote);
+  const start = Math.max(0, Math.min(body.length, passageStart));
+  const end = passageEnd < 0 ? body.length : Math.max(start, Math.min(body.length, passageEnd));
   const occurrence = matchQuoteRanges(textBeforeSelection, savedQuote).length;
-  const match = matchQuoteRanges(body.slice(passageStart, passageEnd), savedQuote)[occurrence];
-  return match ? { start: passageStart + match.start, end: passageStart + match.end } : null;
+  const passageMatches = matchQuoteRanges(body.slice(start, end), savedQuote);
+  const fullMatches = passageMatches.length === 0 ? matchQuoteRanges(body, savedQuote) : [];
+  const choice = resolveCommentAnchorSpan(passageMatches.length, fullMatches.length, occurrence);
+  if (choice.sourceKind === "passage") {
+    const match = passageMatches[choice.matchIndex]!;
+    return { start: start + match.start, end: start + match.end };
+  }
+  if (choice.sourceKind === "full_body") {
+    return fullMatches[choice.matchIndex]!;
+  }
+  return null;
 }
 
 export interface SelectionPopoverPlacement {

@@ -2449,3 +2449,211 @@ export function marginCommentVisibilityPlan(
     totalVisible: raw.total_visible,
   };
 }
+
+export interface SelectionToolbarCapabilitiesResult {
+  readonly showToolbar: boolean;
+  readonly showFormatting: boolean;
+  readonly showComment: boolean;
+  readonly hideLocalCursorFlag: boolean;
+}
+
+export function selectionToolbarCapabilities(i: {
+  readonly hasNonEmptySelection: boolean;
+  readonly hasFocus: boolean;
+  readonly isComposing: boolean;
+  readonly hasActiveDraft: boolean;
+  readonly whollyInCodeBlock: boolean;
+  readonly hasInlineCodeMark: boolean;
+  readonly canEdit: boolean;
+  readonly canComment: boolean;
+  readonly quoteLen: number;
+  readonly minCommentQuoteLen: number;
+}): SelectionToolbarCapabilitiesResult {
+  const quoteLen = Math.min(100_000, Math.max(0, Math.trunc(i.quoteLen)));
+  const minCommentQuoteLen = Math.min(16, Math.max(1, Math.trunc(i.minCommentQuoteLen)));
+  const codeContext = i.whollyInCodeBlock ? 2 : i.hasInlineCodeMark ? 1 : 0;
+  const raw = mbt.selection_toolbar_capabilities(
+    i.hasNonEmptySelection,
+    i.hasFocus,
+    i.isComposing,
+    i.hasActiveDraft,
+    codeContext,
+    i.canEdit,
+    i.canComment,
+    quoteLen,
+    minCommentQuoteLen,
+  ) as {
+    show_toolbar: boolean;
+    show_formatting: boolean;
+    show_comment: boolean;
+    hide_local_cursor_flag: boolean;
+  };
+  return {
+    showToolbar: raw.show_toolbar,
+    showFormatting: raw.show_formatting,
+    showComment: raw.show_comment,
+    hideLocalCursorFlag: raw.hide_local_cursor_flag,
+  };
+}
+
+export interface ReadSelectionTriggerDecisionResult {
+  readonly shouldShow: boolean;
+  readonly usePassageScope: boolean;
+  readonly passageStart: number;
+  readonly passageEnd: number;
+}
+
+export function readSelectionTriggerDecision(i: {
+  readonly enabled: boolean;
+  readonly inExcludedNode: boolean;
+  readonly sameHost: boolean;
+  readonly quoteLen: number;
+  readonly hasRect: boolean;
+  readonly hasPassageAttrs: boolean;
+  readonly rawPassageStart: number;
+  readonly rawPassageEnd: number;
+}): ReadSelectionTriggerDecisionResult {
+  const clampPassage = (v: number) =>
+    Number.isSafeInteger(v) ? Math.min(1_000_000, Math.max(-1, v)) : -1;
+  const raw = mbt.read_selection_trigger_decision(
+    i.enabled,
+    i.inExcludedNode,
+    i.sameHost,
+    Math.min(100_000, Math.max(0, Math.trunc(i.quoteLen))),
+    i.hasRect,
+    i.hasPassageAttrs,
+    clampPassage(i.rawPassageStart),
+    clampPassage(i.rawPassageEnd),
+  ) as {
+    should_show: boolean;
+    use_passage_scope: boolean;
+    passage_start: number;
+    passage_end: number;
+  };
+  return {
+    shouldShow: raw.should_show,
+    usePassageScope: raw.use_passage_scope,
+    passageStart: raw.passage_start,
+    passageEnd: raw.passage_end,
+  };
+}
+
+export interface SelectionBarVerticalPlacementResult {
+  readonly placeBelow: boolean;
+  readonly topPx: number;
+}
+
+export function selectionBarVerticalPlacement(i: {
+  readonly selectionTopViewport: number;
+  readonly selectionTopLocal: number;
+  readonly selectionBottomLocal: number;
+  readonly clearancePx: number;
+  readonly gapPx: number;
+}): SelectionBarVerticalPlacementResult {
+  const clampCoord = (v: number) =>
+    Number.isFinite(v) ? Math.min(100_000, Math.max(-100_000, Math.round(v))) : 0;
+  const topLocal = clampCoord(i.selectionTopLocal);
+  const bottomLocal = Math.max(topLocal, clampCoord(i.selectionBottomLocal));
+  const raw = mbt.selection_bar_vertical_placement(
+    clampCoord(i.selectionTopViewport),
+    topLocal,
+    bottomLocal,
+    Math.min(200, Math.max(1, Math.round(i.clearancePx))),
+    Math.min(64, Math.max(0, Math.round(i.gapPx))),
+  ) as {
+    place_below: boolean;
+    top_px: number;
+  };
+  return {
+    placeBelow: raw.place_below,
+    topPx: raw.top_px,
+  };
+}
+
+export interface CommentAnchorSpanChoiceResult {
+  readonly sourceKind: "none" | "passage" | "full_body";
+  readonly matchIndex: number;
+}
+
+const COMMENT_ANCHOR_SPAN_SOURCES = ["none", "passage", "full_body"] as const;
+
+export function resolveCommentAnchorSpan(
+  passageMatchCount: number,
+  fallbackMatchCount: number,
+  rawOccurrence: number,
+): CommentAnchorSpanChoiceResult {
+  const clamp = (v: number) => Math.min(100_000, Math.max(0, Math.trunc(v)));
+  const raw = mbt.resolve_comment_anchor_span(
+    clamp(passageMatchCount),
+    clamp(fallbackMatchCount),
+    clamp(rawOccurrence),
+  ) as {
+    source_kind: number;
+    match_index: number;
+  };
+  return {
+    sourceKind: COMMENT_ANCHOR_SPAN_SOURCES[raw.source_kind] ?? "none",
+    matchIndex: raw.match_index,
+  };
+}
+
+export interface InlineCodeRawSpanResult {
+  readonly valid: boolean;
+  readonly innerStart: number;
+  readonly innerEnd: number;
+}
+
+export function commentInlineCodeRawSpan(
+  elemRawStart: number,
+  elemRawEnd: number,
+  delimiterLen: number,
+): InlineCodeRawSpanResult {
+  const clampOffset = (v: number) => Math.min(1_000_000, Math.max(0, Math.trunc(v)));
+  const raw = mbt.comment_inline_code_raw_span(
+    clampOffset(elemRawStart),
+    clampOffset(elemRawEnd),
+    Math.min(16, Math.max(0, Math.trunc(delimiterLen))),
+  ) as {
+    valid: boolean;
+    inner_start: number;
+    inner_end: number;
+  };
+  return {
+    valid: raw.valid,
+    innerStart: raw.inner_start,
+    innerEnd: raw.inner_end,
+  };
+}
+
+export interface CommentBlockSlotDecisionResult {
+  readonly shouldEmit: boolean;
+  readonly reason: "none" | "highlight" | "ast_block_overlap";
+}
+
+const COMMENT_BLOCK_SLOT_REASONS = ["none", "highlight", "ast_block_overlap"] as const;
+
+export function commentBlockSlotDecision(i: {
+  readonly anchorRawStart: number;
+  readonly anchorRawEnd: number;
+  readonly blockHasHighlightedSpan: boolean;
+  readonly blockHasPos: boolean;
+  readonly blockRawStart: number;
+  readonly blockRawEnd: number;
+}): CommentBlockSlotDecisionResult {
+  const clampOffset = (v: number) => Math.min(1_000_000, Math.max(0, Math.trunc(v)));
+  const raw = mbt.comment_block_slot_decision(
+    clampOffset(i.anchorRawStart),
+    clampOffset(i.anchorRawEnd),
+    i.blockHasHighlightedSpan,
+    i.blockHasPos,
+    clampOffset(i.blockRawStart),
+    clampOffset(i.blockRawEnd),
+  ) as {
+    should_emit: boolean;
+    reason: number;
+  };
+  return {
+    shouldEmit: raw.should_emit,
+    reason: COMMENT_BLOCK_SLOT_REASONS[raw.reason] ?? "none",
+  };
+}

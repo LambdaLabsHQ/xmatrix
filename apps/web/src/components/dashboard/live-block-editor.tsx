@@ -8,6 +8,8 @@ import {
   liveInsertCommitResolvedAction,
   liveMediaCanRevokeLocalUrl,
   liveMediaShouldClearEditorBuffer,
+  selectionBarVerticalPlacement,
+  selectionToolbarCapabilities,
   trailingAsciiSpaces,
 } from "@xmatrix/core-mbt";
 import {
@@ -62,9 +64,18 @@ import {
 } from "../pages/page-cursor-dom";
 import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
-import { linkAt, ListItemView, pasteLink, setBlockKind, setLink, taskShortcut } from "../pages/page-editor-setup";
+import {
+  linkAt,
+  ListItemView,
+  pasteLink,
+  readEditorSelectionContext,
+  readEditorSelectionViewportCoords,
+  setBlockKind,
+  setLink,
+  taskShortcut,
+} from "../pages/page-editor-setup";
 import { useLiveBlockComments } from "./live-block-comments";
-import type { AnchorTextRange, ReductionAnchorReference } from "./reduction-request";
+import { findAnchorQuoteRange, type AnchorTextRange, type ReductionAnchorReference } from "./reduction-request";
 import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import { tableCells } from "../pages/page-table-cells-plugin";
 import {
@@ -556,34 +567,62 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const [selectionBar, setSelectionBar] = useState<{
     readonly left: number;
     readonly top: number;
+    readonly placeBelow: boolean;
+    readonly showFormatting: boolean;
+    readonly showComment: boolean;
+    readonly hideLocalCursorFlag: boolean;
     readonly marks: Record<SelectionFormatMark, boolean>;
     readonly link: string | null;
   } | null>(null);
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const linkDraftRef = useRef<string | null>(null);
+  linkDraftRef.current = linkDraft;
   const syncSelectionBarRef = useRef<(view: EditorView) => void>(() => {});
   syncSelectionBarRef.current = (current: EditorView) => {
-    if (current.isDestroyed || composingRef.current || !current.hasFocus()) {
+    if (current.isDestroyed || !editorHostWrapRef.current) {
       setSelectionBar(null);
       return;
     }
     const { state } = current;
     const { from, to, empty } = state.selection;
-    if (empty || isLiveBlockCodeSelection(state) || !editorHostWrapRef.current) {
+    const selCtx = readEditorSelectionContext(state);
+    const caps = selectionToolbarCapabilities({
+      hasNonEmptySelection: !empty,
+      hasFocus: current.hasFocus(),
+      isComposing: composingRef.current || current.composing,
+      hasActiveDraft: linkDraftRef.current !== null,
+      whollyInCodeBlock: selCtx.whollyInCodeBlock,
+      hasInlineCodeMark: selCtx.hasInlineCodeMark,
+      canEdit: current.editable,
+      canComment: Boolean(propsRef.current.onStartComment),
+      quoteLen: selCtx.quoteLen,
+      minCommentQuoteLen: 2,
+    });
+    if (!caps.showToolbar) {
       setSelectionBar(null);
       return;
     }
     const box = editorHostWrapRef.current.getBoundingClientRect();
-    let coords: { left: number; top: number };
-    try {
-      coords = current.coordsAtPos(from);
-    } catch {
+    const coords = readEditorSelectionViewportCoords(current, from);
+    if (!coords) {
       setSelectionBar(null);
       return;
     }
+    const vertical = selectionBarVerticalPlacement({
+      selectionTopViewport: coords.top,
+      selectionTopLocal: coords.top - box.top,
+      selectionBottomLocal: coords.bottom - box.top,
+      clearancePx: 56,
+      gapPx: 6,
+    });
     const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
     setSelectionBar({
       left: Math.max(0, coords.left - box.left - 8),
-      top: coords.top - box.top - 6,
+      top: vertical.topPx,
+      placeBelow: vertical.placeBelow,
+      showFormatting: caps.showFormatting,
+      showComment: caps.showComment,
+      hideLocalCursorFlag: caps.hideLocalCursorFlag,
       marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
       link: linkAt(state),
     });
@@ -2013,6 +2052,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           view.setProps({});
         }
         updateMentionMenu();
+        syncSelectionBarRef.current(view);
         emitDraft(true);
         scheduleAutoCommit();
       }, LIVE_BLOCK_IME_SETTLE_MS);
@@ -2613,6 +2653,32 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           scheduleCompositionSettle();
           return false;
         },
+        focus: (focusedView) => {
+          syncSelectionBarRef.current(focusedView);
+          return false;
+        },
+        mouseup: (mouseView) => {
+          syncSelectionBarRef.current(mouseView);
+          if (!mouseView.hasFocus()) {
+            window.requestAnimationFrame(() => {
+              if (!mouseView.isDestroyed) syncSelectionBarRef.current(mouseView);
+            });
+          }
+          return false;
+        },
+        pointerup: (pointerView) => {
+          syncSelectionBarRef.current(pointerView);
+          if (!pointerView.hasFocus()) {
+            window.requestAnimationFrame(() => {
+              if (!pointerView.isDestroyed) syncSelectionBarRef.current(pointerView);
+            });
+          }
+          return false;
+        },
+        keyup: (keyView) => {
+          syncSelectionBarRef.current(keyView);
+          return false;
+        },
         blur: (_view, event) => {
           const nextFocus = (event as FocusEvent).relatedTarget;
           if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) {
@@ -3166,12 +3232,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         )}
         {selectionBar && linkDraft === null && (
           <div
-            className="absolute z-20 -translate-y-full"
+            className={selectionBar.placeBelow ? "absolute z-20" : "absolute z-20 -translate-y-full"}
             style={{ left: selectionBar.left, top: selectionBar.top }}
           >
             <SelectionToolbarPopover
               testId="live-block-selection-menu"
-              formatting={{
+              formatting={selectionBar.showFormatting ? {
                 marks: selectionBar.marks,
                 link: selectionBar.link,
                 onToggleMark: (mark) => {
@@ -3182,8 +3248,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   syncSelectionBarRef.current(current);
                 },
                 onOpenLink: () => setLinkDraft(selectionBar.link ?? ""),
-              }}
-              primaryAction={props.onStartComment ? {
+              } : null}
+              primaryAction={selectionBar.showComment && props.onStartComment ? {
                 label: "Comment",
                 ariaLabel: "评论",
                 title: "评论",
@@ -3195,12 +3261,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
                   const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
                   if (quote.length < 2) return;
                   const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
-                  if (offsets.selectionEnd <= offsets.selectionStart) return;
+                  const range = offsets.selectionEnd > offsets.selectionStart
+                    ? { start: offsets.selectionStart, end: offsets.selectionEnd }
+                    : findAnchorQuoteRange(offsets.markdown, quote);
+                  if (!range) return;
                   setSelectionBar(null);
-                  props.onStartComment?.({
-                    quote,
-                    range: { start: offsets.selectionStart, end: offsets.selectionEnd },
-                  });
+                  props.onStartComment?.({ quote, range });
                 },
               } : null}
             />
@@ -3215,7 +3281,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           face={localCursorIdentity.face}
           hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
           editable
-          hideFlag={Boolean(selectionBar)}
+          hideFlag={Boolean(selectionBar?.hideLocalCursorFlag)}
         />
       </div>
       {/* Images/videos render only as inline document nodes (same as read). Non-media files stay as chips. */}
