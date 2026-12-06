@@ -54,7 +54,7 @@ test("feedback-pro end-to-end: Gmail.receivedAt filters inside authorized scope,
   const source = `
     open Std
     Gmail.receivedAt("feedback@xmatrix.sh", ~subjectContains="Pro invitation")
-      ->forEach(~key="feedback-pro", ~each=Queue, ref =>
+      ->forEach(~each=Queue, ref =>
         run(@claude, "Triage this Pro feedback reply using @gmail:read:" ++ ref.messageId, ~about=ref, ~by=4h)->wait)
   `;
   const checked = checkNornProgram(source);
@@ -139,7 +139,7 @@ test("feedback-pro end-to-end: Gmail.receivedAt filters inside authorized scope,
 test("GitHub built-in library (issueOpened, ciFailed, prMerged) runs through Events CloudEvents 1.0.2", () => {
   const source = `
     GitHub.ciFailed("acme/app")
-      ->forEach(~key="ci", ~each=Queue, failure =>
+      ->forEach(~each=Queue, failure =>
         run(@codex, "Investigate " ++ failure.workflow ++ " on " ++ failure.branch, ~by=2h)->wait)
   `;
   const prog = makeProgram(source);
@@ -243,8 +243,8 @@ ask(@alice, "Handle " ++ Review.idOf(t), ~by=4h)->wait
 });
 
 test("read-only previewNornEdit and verifyNornLedgerMigration preserve legacy request IDs and epochs", () => {
-  const before = `open Std\nevery(1d)->forEach(~key="daily", _ => run(@auto, "Check", ~by=1h)->wait)`;
-  const after = `open Std\nevery(12h)->forEach(~key="daily", _ => run(@auto, "Check", ~by=1h)->wait)`;
+  const before = `open Std\nevery(1d)->forEach(_ => run(@auto, "Check", ~by=1h)->wait)`;
+  const after = `open Std\nevery(12h)->forEach(_ => run(@auto, "Check", ~by=1h)->wait)`;
 
   const ledger = emptyLedger(0);
   const checkedBefore = checkNornProgram(before);
@@ -362,7 +362,7 @@ function workflowRunEvent(streams, id, { workflow, branch = "main", conclusion =
   };
 }
 
-test("v2 forEach compacts filter-rejected and consumed CloudEvents while preserving buffered arrivals during active rounds", () => {
+test("v3 continuation forEach compacts filter-rejected and consumed CloudEvents while preserving buffered arrivals during active rounds", () => {
   const source = `
     open Std
     type workflowRun = { workflow: string, conclusion: string, branch: string, defaultBranch: string, url: string }
@@ -374,10 +374,10 @@ test("v2 forEach compacts filter-rejected and consumed CloudEvents while preserv
       } else {
         None
       })
-    every(1d)->or(stable)->forEach(~key="usage", ~each=Latest, each =>
+    every(1d)->or(stable)->forEach(~each=Latest, each =>
       switch each {
-      | First(_) => run(@auto, "daily", ~key="daily")->wait
-      | Second(tag) => run(@auto, "release " ++ tag, ~key="release")->wait
+      | First(_) => run(@auto, "daily")->wait
+      | Second(tag) => run(@auto, "release " ++ tag)->wait
       })
   `;
   const prog = makeProgram(source);
@@ -518,7 +518,7 @@ test("compactConsumedOccurrences preserves Holds.members, legacy outsideEventId,
     type workflowRun = { workflow: string, conclusion: string, branch: string, defaultBranch: string, url: string }
     let runs: Events.kind<workflowRun> = Events.kind("github", "workflow_run.completed")
     Events.events(runs, ~source="LambdaLabsHQ/xmatrix")->filterMap(_ => None)
-      ->forEach(~key="noop", _ => ask(@alice, "hi")->wait)
+      ->forEach(_ => ask(@alice, "hi")->wait)
   `;
   const checked = checkNornProgram(source);
   assert.ok(!("refusal" in checked));

@@ -27,10 +27,10 @@ Compact reference for authoring and reviewing Norn programs on xMatrix Pages and
 - `X`:
   - `X.preparePost(account, text)`, `X.prepareVideo(account, "<message id>/<attachment id>", text)` -> `request<Actions.prepared<X.posted>>`: nothing is posted yet. The video is an MP4 attachment in the program's conversation. Inside `spawn`, the prepare, the approval and the receipt stay in that conversation; only a request of an Agent or a person moves to the branch.
   - `X.publish(prepared)` -> `request<X.posted>` (`{ summary: string, url: option<string> }`): posts once; the video is uploaded now.
-  - One post each at its own time, approved together: `spawn(~key=video, () => { let ready = X.prepareVideo(…)->wait?; after(at)->wait; X.publish(ready)->wait })`. End a list that keeps growing with `never()->wait`: the program then never ends, so its ledger remembers what was posted and an edit never posts it again.
+  - One post each at its own time, approved together: `spawn(() => { let ready = X.prepareVideo(…)->wait?; after(at)->wait; X.publish(ready)->wait })`.
 
 ## Combinators, Collaboration & Safety
-- Streams: `merge`, `or`, `map`, `filter`, `filterMap`, `scan`, `timed`, `gather`, `never`, `every`, `after`, `forEach(~key, ~each=Queue|Latest|Restart|Together|Batch, ~per=?)`.
-- Requests: `ask`, `confirm`, `choose`, `run`, `judge`, `wait`, `waitUntil`, `first`, `handOver`, `cancel`, `status`, `accepting`, `mapRequest`, `spawn(~key=?)`, `within(deadline, f)`.
+- Streams: `merge`, `or`, `map`, `filter`, `filterMap`, `scan`, `timed`, `gather`, `never`, `every`, `after`, `forEach(~each=Queue|Latest|Restart|Together|Batch, ~per=?)`.
+- Requests: `ask`, `confirm`, `choose`, `run`, `judge`, `wait`, `waitUntil`, `first`, `handOver`, `cancel`, `status`, `accepting`, `mapRequest`, `spawn`, `within(deadline, f)`.
 - Ownership & notes: `anyOf(group, ~except=participant|request)`, `sameAs(request)`, `taken(request)`, `say(request, text)`, `request->notes`.
-- Editing & upgrades: always pass `~key="..."` on `forEach` loops; preview edits with `previewNornEdit` and library upgrades with `diffNornProgramUpgrade` before applying.
+- Execution & edits: new programs run on serializable continuation snapshots (`identityScheme: 3`) with monotonic request IDs and no `~key`; edits take effect immediately between rounds (preserving loop cursors) or at the end of an in-flight round. Legacy v1/v2 replay ledgers stay supported and upgrade seamlessly to v3 when revised while idle.

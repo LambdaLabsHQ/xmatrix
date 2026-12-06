@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@50cb9857f5c1582deafa52b5a38f749e7f0861ef; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Names the first draft of the language had and the language no longer does
  * (spec §15). Using one is an ordinary unknown-name, unknown-constructor,
@@ -30,5 +30,8 @@ export function removedLabel(callee: string, label: string): string | null {
     return `~until was removed: a request's own deadline is ~by, as in ${callee}(…, ~by=1h); to stop waiting without ending the request, use ->waitUntil(t)`;
   }
   if (label === "until" && callee === "wait") return "wait(x, ~until=t) was removed: use x->waitUntil(t), which gives None if t passes first";
+  if (label === "key" && ["ask", "confirm", "choose", "run", "judge", "spawn", "forEach"].includes(callee)) {
+    return "~key was removed: Norn suspends continuations directly, so every request, spawn, and loop has its own execution identity without ~key";
+  }
   return null;
 }

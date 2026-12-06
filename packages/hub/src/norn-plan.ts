@@ -112,6 +112,14 @@ function streamText(stream: Extract<Value, { type: "source" }>): string {
 /** The program's waits that have begun and not ended, each by its place in the text and its count there. */
 function waitsBegun(ledger: Ledger): Map<string, number> {
   const waits = new Map<string, number>();
+  if (ledger.continuation) {
+    for (const fiber of Object.values(ledger.continuation.fibers)) {
+      if (fiber.wait?.kind === "forEach") {
+        waits.set(`cont:${fiber.id}:${fiber.wait.loopId}`, fiber.wait.state.sealedRounds);
+      }
+    }
+    return waits;
+  }
   for (const [key, entry] of Object.entries(ledger.entries)) {
     if (key.startsWith("loop:")) {
       const state = entry.value as unknown as { sealedRounds?: number; active?: unknown } | null;
@@ -127,8 +135,20 @@ function waitsBegun(ledger: Ledger): Map<string, number> {
   return waits;
 }
 /** How far each loop of the program has come: it changes when a round is over. */
-const roundsHandled = (ledger: Ledger): string =>
-  JSON.stringify(
+const roundsHandled = (ledger: Ledger): string => {
+  if (ledger.continuation) {
+    const entries: [string, number][] = [];
+    for (const fiber of Object.values(ledger.continuation.fibers)) {
+      if (fiber.wait?.kind === "forEach" || fiber.wait?.kind === "together") {
+        entries.push([`${fiber.id}:${fiber.wait.loopId}`, fiber.wait.state.sealedRounds]);
+      }
+      for (const loopFrame of fiber.loops) {
+        entries.push([`${fiber.id}:${loopFrame.loopId}`, loopFrame.state.sealedRounds]);
+      }
+    }
+    return JSON.stringify(entries.sort());
+  }
+  return JSON.stringify(
     Object.entries(ledger.entries)
       .filter(([key]) => key.endsWith("/handled") || key.startsWith("loop:"))
       .map(([key, entry]) => {
@@ -140,6 +160,7 @@ const roundsHandled = (ledger: Ledger): string =>
       })
       .sort(),
   );
+};
 
 /** Two flows that read the same, whenever they happen and whatever their answers say. */
 const sameFlow = (steps: PageProgramStep[]): string =>
