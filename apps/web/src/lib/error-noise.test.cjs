@@ -1,7 +1,16 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
-const { earlyScriptLocation, isBrowserNotice, isBrowserNoticeReport, isClientDisconnect, isStaleBuild } = require("./error-noise.ts");
+const {
+  earlyScriptLocation,
+  isAppShellRouteLocation,
+  isBrowserNotice,
+  isBrowserNoticeReport,
+  isClientDisconnect,
+  isStaleBuild,
+  onErrorEventFacts,
+  redactAppShellLocation,
+} = require("./error-noise.ts");
 const { webErrorReporting } = require("./server-error-reporting.ts");
 
 test("a stale build is recognised from a failed chunk fetch or a module webpack no longer has", () => {
@@ -40,6 +49,54 @@ test("XMATRIX-WEB-10/11: an early script error keeps its path, line and column, 
   }), { script: "https://xmatrix.page/_next/static/chunks/app/page.js", line: 12, column: 4 });
   assert.deepEqual(earlyScriptLocation({ filename: "", lineno: 0, colno: 0 }), {});
   assert.deepEqual(earlyScriptLocation({}), {});
+});
+
+test("XMATRIX-WEB-17: app-shell locations drop Space and Channel ids; chunk URLs stay", () => {
+  assert.equal(
+    redactAppShellLocation("/app/lambda-labs-s5xjaltgngp/channels/xmatrix--ae61ae71-a7f5-495b-8555-7cf7b84cf8e0"),
+    "/app/*/channels/*",
+  );
+  assert.equal(
+    redactAppShellLocation("https://xmatrix.sh/app/space-1/channels/chan-2"),
+    "https://xmatrix.sh/app/*/channels/*",
+  );
+  assert.equal(
+    redactAppShellLocation("https://xmatrix.sh/_next/static/chunks/app/page.js"),
+    "https://xmatrix.sh/_next/static/chunks/app/page.js",
+  );
+  assert.equal(isAppShellRouteLocation("/app/*/channels/*"), true);
+  assert.equal(isAppShellRouteLocation("https://xmatrix.sh/_next/static/chunks/app/page.js"), false);
+});
+
+test("XMATRIX-WEB-17: onerror facts keep location flags without the error text", () => {
+  const empty = onErrorEventFacts({
+    filename: "/app/space/channels/chan-id",
+    lineno: 1777,
+    colno: 34,
+    error: new Error(""),
+  });
+  assert.equal(empty.script, "/app/*/channels/*");
+  assert.equal(empty.line, 1777);
+  assert.equal(empty.column, 34);
+  assert.equal(empty.hasError, true);
+  assert.equal(empty.emptyMessage, true);
+  assert.equal(empty.messageLen, 0);
+  assert.equal(empty.errorName, "Error");
+  assert.equal(empty.routeFrame, true);
+  assert.ok(!JSON.stringify(empty).includes("chan-id"));
+
+  const resource = onErrorEventFacts({
+    filename: "https://xmatrix.sh/_next/static/chunks/x.js",
+    lineno: 1,
+    colno: 1,
+    error: null,
+    message: "",
+    target: { tagName: "img" },
+  });
+  assert.equal(resource.hasError, false);
+  assert.equal(resource.errorName, "null");
+  assert.equal(resource.resourceTag, "IMG");
+  assert.equal(resource.routeFrame, undefined);
 });
 
 test("only a response the visitor stopped reading counts as a disconnect", () => {

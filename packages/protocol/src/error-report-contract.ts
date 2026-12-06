@@ -31,9 +31,20 @@ const SERVER_TEXT_MAX = 400;
 
 const TAGS = new Set(["component", "operation"]);
 
+/**
+ * Drop Space and Channel ids from an app-shell URL, path, or route-shaped
+ * function name so a browser report never names which conversation was open
+ * (XMATRIX-WEB-17). `/_next/` chunk URLs are unchanged.
+ */
+export function redactAppShellLocation(location: string): string {
+  return location
+    .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/?#]+)?)(\/?)app\/[^/?#]+/iu, "$1$2app/*")
+    .replace(/(\/channels\/)[^/?#]+/iu, "$1*");
+}
+
 const locationOf = (value: unknown) => {
   if (typeof value !== "string") return undefined;
-  const location = value.replace(/[?#].*$/su, "");
+  const location = redactAppShellLocation(value.replace(/[?#].*$/su, ""));
   return CODE_LOCATION.test(location) ? location : undefined;
 };
 
@@ -44,11 +55,17 @@ function defined<T extends object>(value: T): T {
   return value;
 }
 
+function frameFunction(value: unknown): string | undefined {
+  if (typeof value !== "string" || !FRAME_FUNCTION.test(value)) return undefined;
+  const redacted = redactAppShellLocation(value);
+  return FRAME_FUNCTION.test(redacted) ? redacted : undefined;
+}
+
 function frame(input: StackFrame): StackFrame {
   return defined({
     filename: locationOf(input.filename),
     abs_path: locationOf(input.abs_path),
-    function: typeof input.function === "string" && FRAME_FUNCTION.test(input.function) ? input.function : undefined,
+    function: frameFunction(input.function),
     lineno: Number.isSafeInteger(input.lineno) ? input.lineno : undefined,
     colno: Number.isSafeInteger(input.colno) ? input.colno : undefined,
     in_app: typeof input.in_app === "boolean" ? input.in_app : undefined,
