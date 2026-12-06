@@ -1,4 +1,4 @@
-import { readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
+import { commentAstRunMapRange, readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
 import type { BlockRevisionKind } from "@xmatrix/protocol";
 
 /**
@@ -639,25 +639,17 @@ function mapRawRangeFromAstRuns(
   let mappedEnd = -1;
   for (const run of runs) {
     if (run.rawStart === undefined || run.rawEnd === undefined) continue;
-    if (run.rawEnd <= rawStart || run.rawStart >= rawEnd) continue;
-    const textLen = run.renderedEnd - run.renderedStart;
-    if (textLen <= 0) continue;
-    const rawLen = run.rawEnd - run.rawStart;
-    const overlapStart = Math.max(rawStart, run.rawStart);
-    const overlapEnd = Math.min(rawEnd, run.rawEnd);
-    if (overlapEnd <= overlapStart) continue;
-    const localStart = overlapStart <= run.rawStart
-      ? 0
-      : rawLen === textLen
-        ? overlapStart - run.rawStart
-        : Math.min(textLen, Math.floor(((overlapStart - run.rawStart) / Math.max(1, rawLen)) * textLen));
-    const localEnd = overlapEnd >= run.rawEnd
-      ? textLen
-      : rawLen === textLen
-        ? overlapEnd - run.rawStart
-        : Math.max(localStart + 1, Math.min(textLen, Math.ceil(((overlapEnd - run.rawStart) / Math.max(1, rawLen)) * textLen)));
-    mappedStart = Math.min(mappedStart, run.renderedStart + localStart);
-    mappedEnd = Math.max(mappedEnd, run.renderedStart + localEnd);
+    const mapped = commentAstRunMapRange({
+      rawStart,
+      rawEnd,
+      runRawStart: run.rawStart,
+      runRawEnd: run.rawEnd,
+      runRenderedStart: run.renderedStart,
+      runRenderedEnd: run.renderedEnd,
+    });
+    if (!mapped.hit) continue;
+    mappedStart = Math.min(mappedStart, mapped.start);
+    mappedEnd = Math.max(mappedEnd, mapped.end);
   }
   if (!Number.isFinite(mappedStart) || mappedEnd <= mappedStart) return null;
   return { start: mappedStart, end: mappedEnd };
