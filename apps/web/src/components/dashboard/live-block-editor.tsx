@@ -15,6 +15,7 @@ import {
   hasIncompleteAgentDeclaration,
   isAutoSummonCandidateBody,
   landedCommandProjection,
+  pendingBlockCommands,
   shouldBufferCollaborationDeclarationEdit,
   type AgentInvocationSelection,
   type ChannelAttachment,
@@ -1203,9 +1204,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         && isAutoSummonCandidateBody(rawMd);
       const allowUnchangedShortcut = reason === "shortcut"
         && (propsRef.current.allowUnchangedShortcutCommit ?? (propsRef.current.mode === "insert" && !isBoundInsert));
+      const hasPendingShortcutCommands = reason === "shortcut"
+        && pendingBlockCommands(landedMarkdown(), rawMd).length > 0;
       const changed = (hasUserDocChange && rawMd.trim() !== baselineMarkdown.trim())
         || (Boolean(propsRef.current.initialDirty) && hasUserDocChange)
         || allowUnchangedShortcut
+        || hasPendingShortcutCommands
         || settleFlush
         || attachments.length > 0;
 
@@ -1291,7 +1295,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const hasReferenceBindings = Boolean(picksRef.current?.bindings.some((binding) => !isAgentBinding(binding)));
       const selectionSpaceId = propsRef.current.completion?.space?.id ?? propsRef.current.completion?.channel?.spaceId;
       if (isCrdtActive() && attachments.length === 0 && !hasReferenceBindings && !settleFlush && (!hasExplicitSelections || Boolean(selectionSpaceId))) {
-        if (!hasUserDocChange) {
+        if (!hasUserDocChange && !hasPendingShortcutCommands) {
           if (closeAfter) {
             dismissAndClose();
           }
@@ -1461,6 +1465,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           } else if (resolvedAction === "dismiss") {
             queuedCommit = null;
             dismissAndClose();
+          } else if (propsRef.current.mode === "insert" && !hasBlockId && !closeAfter) {
+            // A non-closing insert commit that did not bind a block must not lock
+            // out later shortcut/Enter commits via stale `committedOnce`.
+            committedOnce = false;
           }
         })
         .catch((error: unknown) => rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks))
@@ -1890,10 +1898,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (!holds) return false;
       const sendsMessage = propsRef.current.mode === "insert" && boundBlockId === null
         && propsRef.current.onEditBoundBlock === undefined;
-      if (commitIfDirty("shortcut", sendsMessage) && propsRef.current.completion?.enabled) {
-        completionRef.current.dismissCompletion();
+      if (commitIfDirty("shortcut", sendsMessage)) {
+        if (propsRef.current.completion?.enabled) {
+          completionRef.current.dismissCompletion();
+        }
+        return true;
       }
-      return true;
+      // Hold Enter only while an incomplete command displays its error or an
+      // in-flight commit queued this landing; never swallow Enter when nothing landed.
+      return hasIncompleteAgentDeclaration(text) || committing;
     };
 
     const handleSplitEnter = (): boolean => {
@@ -2663,7 +2676,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           }
           if (event.type === "committed") {
             lastConfirmedServerBody = event.body;
-            if (!hasUserDocChange) landBaseline(event.body);
+            if (!hasUserDocChange) {
+              const currentMd = currentMarkdown();
+              const alreadyLandedAll = pendingBlockCommands(baselineMarkdown, currentMd).length === 0;
+              const stalePauseAck = alreadyLandedAll && pendingBlockCommands(event.body, currentMd).length > 0;
+              if (!stalePauseAck) landBaseline(event.body);
+            }
             if (!crdtAttached && pendingCrdtAttach) {
               hasReceivedPostCommitSync = true;
               scheduleCrdtAttach();
