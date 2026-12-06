@@ -404,3 +404,33 @@ test("collectInlineCommentThreads never silently drops an open annotation commen
   assert.equal(threads[0].id, "ann-1");
   assert.equal(threads[0].root.body, "Keep this comment visible even after the original paragraph was shortened.");
 });
+
+test("selectedAnchorQuoteRange falls back cleanly when passage bounds are omitted or repeated", () => {
+  const body = "Alpha `check:formal-hygiene` 等 9 项检查 + `comment_ast_run_map_range`。\n\n第二段也有 `check:formal-hygiene`。";
+  // Missing passage bounds (`passageStart = 0, passageEnd = -1`) still resolves the exact span across inline code.
+  const crossCode = selectedAnchorQuoteRange(
+    body,
+    "ygiene 等 9 项检查 + comment_ast_run_map_range",
+    0,
+    -1,
+    "Alpha check:formal-h",
+  );
+  assert.ok(crossCode);
+  assert.equal(body.slice(crossCode.start, crossCode.end), "ygiene` 等 9 项检查 + `comment_ast_run_map_range");
+
+  // Second occurrence disambiguation without passage bounds still lands on paragraph 2.
+  const secondOcc = selectedAnchorQuoteRange(
+    body,
+    "check:formal-hygiene",
+    0,
+    -1,
+    "Alpha check:formal-hygiene 等 9 项检查 + comment_ast_run_map_range。第二段也有 ",
+  );
+  assert.ok(secondOcc);
+  assert.equal(secondOcc.start, body.lastIndexOf("check:formal-hygiene"));
+
+  // Out-of-range passage bounds cleanly fall back to full body instead of returning null.
+  const stalePassage = selectedAnchorQuoteRange(body, "comment_ast_run_map_range", 0, 10, "");
+  assert.ok(stalePassage);
+  assert.equal(body.slice(stalePassage.start, stalePassage.end), "comment_ast_run_map_range");
+});

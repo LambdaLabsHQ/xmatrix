@@ -215,8 +215,8 @@ export function createMessageMarkdownComponents(
     return <code className="rounded-[4px] border-0! bg-muted px-[0.3em] py-0 font-mono text-[0.9em] [overflow-wrap:anywhere]">{children}</code>;
   },
   pre: MarkdownPre,
-  table: ({ children }) => (
-    <div className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={tableScrollWrapperTabIndex(false)}>
+  table: ({ children, node }) => (
+    <div {...commentPassageProps(node)} className={MESSAGE_TABLE_SCROLL_CLASS_NAME} tabIndex={tableScrollWrapperTabIndex(false)}>
       <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
     </div>
   ),
@@ -319,7 +319,13 @@ function MarkdownCodeLanguage({ language }: { language: string }) {
   );
 }
 
-export function MarkdownPre({ children }: { children?: React.ReactNode }) {
+export function MarkdownPre({
+  children,
+  node,
+}: {
+  children?: React.ReactNode;
+  node?: { position?: { start?: { offset?: number }; end?: { offset?: number } } };
+}) {
   const [codeCopied, setCodeCopied] = useState(false);
 
   useEffect(() => {
@@ -343,7 +349,7 @@ export function MarkdownPre({ children }: { children?: React.ReactNode }) {
   // inline span's chip and gets a rim on every line.
   return (<>
     {programFlow}
-    <div className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
+    <div {...commentPassageProps(node)} className="message-code-block group/code relative mt-2 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
       {language ? <MarkdownCodeLanguage language={language} /> : null}
       <button
         type="button"

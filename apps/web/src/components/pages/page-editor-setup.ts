@@ -1282,3 +1282,44 @@ export function nodeViews(media: () => PageMediaSource | undefined) {
     table: liveBlockTableView(),
   };
 }
+
+/** Shared ProseMirror selection context fed into Z3-proved `selectionToolbarCapabilities`. */
+export function readEditorSelectionContext(state: EditorState): {
+  readonly whollyInCodeBlock: boolean;
+  readonly hasInlineCodeMark: boolean;
+  readonly quoteLen: number;
+} {
+  const { from, to, $from, $to, empty } = state.selection;
+  const quote = empty
+    ? ""
+    : state.doc.textBetween(from, to, " ", " ").replace(/\s+/gu, " ").trim();
+  const codeMark = pageSchema.marks.code;
+  const hasInlineCodeMark = Boolean(
+    codeMark && (
+      state.doc.rangeHasMark(from, to, codeMark)
+      || state.storedMarks?.some((mark) => mark.type === codeMark)
+    ),
+  );
+  return {
+    whollyInCodeBlock: Boolean($from.parent.type.spec.code && $to.parent.type.spec.code),
+    hasInlineCodeMark,
+    quoteLen: quote.length,
+  };
+}
+
+/** Viewport coordinates for an active ProseMirror selection with DOM `Range` fallback. */
+export function readEditorSelectionViewportCoords(
+  view: EditorView,
+  pos: number,
+): { readonly left: number; readonly top: number; readonly bottom: number } | null {
+  try {
+    return view.coordsAtPos(pos);
+  } catch {
+    const domSel = view.dom.ownerDocument.getSelection();
+    if (domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) {
+      const rect = domSel.getRangeAt(0).getBoundingClientRect();
+      if (rect.width > 0 || rect.height > 0) return rect;
+    }
+    return null;
+  }
+}

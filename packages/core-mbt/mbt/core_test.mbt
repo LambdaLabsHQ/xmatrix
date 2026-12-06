@@ -1230,4 +1230,107 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   let fit_plan = @core.margin_comment_visibility_plan(2, 2)
   assert_eq(fit_plan.overflow_visible, 0)
   assert_eq(fit_plan.total_visible, 2)
+
+  // 6. Selection toolbar capabilities: exhaustive editor matrix.
+  let inline_code_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 1, true, true, 12, 2,
+  )
+  assert_eq(inline_code_sel.show_toolbar, true)
+  assert_eq(inline_code_sel.show_formatting, true)
+  assert_eq(inline_code_sel.show_comment, true)
+  assert_eq(inline_code_sel.hide_local_cursor_flag, true)
+
+  let fenced_code_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 2, true, true, 12, 2,
+  )
+  assert_eq(fenced_code_sel.show_toolbar, true)
+  assert_eq(fenced_code_sel.show_formatting, false)
+  assert_eq(fenced_code_sel.show_comment, true)
+  assert_eq(fenced_code_sel.hide_local_cursor_flag, true)
+
+  // Single-char selection in Channel (min=2): formatting stays on, Comment never renders a dead button.
+  let short_channel_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 1, true, true, 1, 2,
+  )
+  assert_eq(short_channel_sel.show_toolbar, true)
+  assert_eq(short_channel_sel.show_formatting, true)
+  assert_eq(short_channel_sel.show_comment, false)
+
+  // Single-char selection in Page (min=1): both formatting and Comment stay on.
+  let short_page_sel = @core.selection_toolbar_capabilities(
+    true, true, false, false, 1, true, true, 1, 1,
+  )
+  assert_eq(short_page_sel.show_comment, true)
+
+  let unfocused_sel = @core.selection_toolbar_capabilities(
+    true, false, false, false, 0, true, true, 12, 2,
+  )
+  assert_eq(unfocused_sel.show_toolbar, false)
+  assert_eq(unfocused_sel.hide_local_cursor_flag, false)
+
+  // 7. Read-only selection trigger & passage-bounds fallback.
+  let read_with_passage = @core.read_selection_trigger_decision(
+    true, false, true, 10, true, true, 5, 40,
+  )
+  assert_eq(read_with_passage.should_show, true)
+  assert_eq(read_with_passage.use_passage_scope, true)
+  assert_eq(read_with_passage.passage_start, 5)
+  assert_eq(read_with_passage.passage_end, 40)
+
+  let read_missing_passage = @core.read_selection_trigger_decision(
+    true, false, true, 10, true, false, -1, -1,
+  )
+  assert_eq(read_missing_passage.should_show, true)
+  assert_eq(read_missing_passage.use_passage_scope, false)
+  assert_eq(read_missing_passage.passage_start, 0)
+  assert_eq(read_missing_passage.passage_end, -1)
+
+  let read_in_prosemirror = @core.read_selection_trigger_decision(
+    true, true, true, 10, true, true, 0, 20,
+  )
+  assert_eq(read_in_prosemirror.should_show, false)
+
+  // 8. Vertical toolbar placement: flip below near top edge, stay above otherwise.
+  let near_top = @core.selection_bar_vertical_placement(24, 4, 26, 56, 6)
+  assert_eq(near_top.place_below, true)
+  assert_eq(near_top.top_px, 32)
+
+  let mid_page = @core.selection_bar_vertical_placement(200, 120, 142, 56, 6)
+  assert_eq(mid_page.place_below, false)
+  assert_eq(mid_page.top_px, 114)
+
+  // 9. Comment anchor span choice: passage priority, clamped occurrence, full-body fallback.
+  let from_passage = @core.resolve_comment_anchor_span(2, 0, 5)
+  assert_eq(from_passage.source_kind, 1)
+  assert_eq(from_passage.match_index, 1)
+
+  let from_fallback = @core.resolve_comment_anchor_span(0, 3, 1)
+  assert_eq(from_fallback.source_kind, 2)
+  assert_eq(from_fallback.match_index, 1)
+
+  let no_match = @core.resolve_comment_anchor_span(0, 0, 0)
+  assert_eq(no_match.source_kind, 0)
+
+  // 10. Inline code raw span & exact AST leaf-block slot placement.
+  let single_tick = @core.comment_inline_code_raw_span(10, 24, 1)
+  assert_eq(single_tick.valid, true)
+  assert_eq(single_tick.inner_start, 11)
+  assert_eq(single_tick.inner_end, 23)
+
+  let double_tick = @core.comment_inline_code_raw_span(10, 20, 2)
+  assert_eq(double_tick.valid, true)
+  assert_eq(double_tick.inner_start, 12)
+  assert_eq(double_tick.inner_end, 18)
+
+  let by_highlight = @core.comment_block_slot_decision(50, 60, true, false, 0, 0)
+  assert_eq(by_highlight.should_emit, true)
+  assert_eq(by_highlight.reason, 1)
+
+  let by_overlap = @core.comment_block_slot_decision(50, 60, false, true, 40, 90)
+  assert_eq(by_overlap.should_emit, true)
+  assert_eq(by_overlap.reason, 2)
+
+  let disjoint = @core.comment_block_slot_decision(50, 60, false, true, 90, 140)
+  assert_eq(disjoint.should_emit, false)
+  assert_eq(disjoint.reason, 0)
 }

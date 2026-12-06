@@ -505,6 +505,155 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
   assert.equal(fallbackApplied, true);
   assert.equal(emptyMapTree.children[1].tagName, INLINE_COMMENT_SLOT_TAG);
   assert.equal(emptyMapTree.children[1].properties.dataCommentIds, "c-fallback");
+
+  // Exact in-place positioning on inline `<code>`: highlights the code span inside paragraph 2
+  // and injects the comment slot directly after paragraph 2 (NEVER at the bottom of the message).
+  const rawInlineCode = [
+    "第一段概览。",
+    "",
+    "初扫已暴露一批明显远离目标的仓库：`alpha-service`（PR 4.4m）、`beta-worker`（CI 3.1m）。",
+    "",
+    "下一步：精读 `xmatrix` 形式化验证实践。",
+  ].join("\n");
+  const icP1Start = 0;
+  const icP1End = rawInlineCode.indexOf("\n\n");
+  const icP2Start = icP1End + 2;
+  const icP2End = rawInlineCode.indexOf("\n\n", icP2Start);
+  const icP3Start = icP2End + 2;
+  const codeStart = rawInlineCode.indexOf("`alpha-service`");
+  const codeEnd = codeStart + "`alpha-service`".length;
+  const codeTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: icP1Start }, end: { offset: icP1End } },
+        children: [{ type: "text", value: "第一段概览。", position: { start: { offset: icP1Start }, end: { offset: icP1End } } }],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: icP2Start }, end: { offset: icP2End } },
+        children: [
+          {
+            type: "text",
+            value: "初扫已暴露一批明显远离目标的仓库：",
+            position: { start: { offset: icP2Start }, end: { offset: codeStart } },
+          },
+          {
+            type: "element",
+            tagName: "code",
+            properties: {},
+            // Matches mdast-util-to-hast: `<code>` carries position including backticks; child text has no position.
+            position: { start: { offset: codeStart }, end: { offset: codeEnd } },
+            children: [{ type: "text", value: "alpha-service" }],
+          },
+          {
+            type: "text",
+            value: "（PR 4.4m）、",
+            position: { start: { offset: codeEnd }, end: { offset: rawInlineCode.indexOf("`beta-worker`") } },
+          },
+          {
+            type: "element",
+            tagName: "code",
+            properties: {},
+            position: {
+              start: { offset: rawInlineCode.indexOf("`beta-worker`") },
+              end: { offset: rawInlineCode.indexOf("`beta-worker`") + "`beta-worker`".length },
+            },
+            children: [{ type: "text", value: "beta-worker" }],
+          },
+          {
+            type: "text",
+            value: "（CI 3.1m）。",
+            position: {
+              start: { offset: rawInlineCode.indexOf("（CI 3.1m）。") },
+              end: { offset: icP2End },
+            },
+          },
+        ],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: icP3Start }, end: { offset: rawInlineCode.length } },
+        children: [{ type: "text", value: "下一步：精读 xmatrix 形式化验证实践。" }],
+      },
+    ],
+  };
+  const inlineCodeApplied = applyCollaborativeSelectionsToHast(
+    codeTree,
+    [{
+      start: codeStart + 1,
+      end: codeEnd - 1,
+      color: REDUCTION_ANCHOR_COLOR,
+      label: "Daniel",
+      kind: "anchor",
+      commentId: "__draft__",
+      active: true,
+    }],
+    { rawSource: rawInlineCode, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(inlineCodeApplied, true);
+  const inlineCodeSpans = findSelectionSpans(codeTree);
+  assert.equal(inlineCodeSpans.length, 1);
+  assert.equal(textOf(inlineCodeSpans[0]), "alpha-service");
+  // Slot MUST sit at index 2 (immediately after paragraph 2, BEFORE paragraph 3), NEVER at index 3!
+  assert.equal(codeTree.children.length, 4);
+  assert.equal(codeTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(codeTree.children[2].properties.dataCommentIds, "__draft__");
+  assert.equal(codeTree.children[3].tagName, "p");
+
+  // Fenced `<pre>` code block comment also attaches directly after the `<pre>` block (never message bottom).
+  const rawFenced = "Intro.\n\n```ts\nconst x = 1;\n```\n\nTrailing paragraph.";
+  const fenceStart = rawFenced.indexOf("```ts");
+  const fenceEnd = rawFenced.indexOf("\n\nTrailing");
+  const fencedTree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: 0 }, end: { offset: 6 } },
+        children: [{ type: "text", value: "Intro.", position: { start: { offset: 0 }, end: { offset: 6 } } }],
+      },
+      {
+        type: "element",
+        tagName: "pre",
+        properties: {},
+        position: { start: { offset: fenceStart }, end: { offset: fenceEnd } },
+        children: [{ type: "element", tagName: "code", properties: {}, children: [{ type: "text", value: "const x = 1;\n" }] }],
+      },
+      {
+        type: "element",
+        tagName: "p",
+        properties: {},
+        position: { start: { offset: fenceEnd + 2 }, end: { offset: rawFenced.length } },
+        children: [{ type: "text", value: "Trailing paragraph.", position: { start: { offset: fenceEnd + 2 }, end: { offset: rawFenced.length } } }],
+      },
+    ],
+  };
+  const fencedApplied = applyCollaborativeSelectionsToHast(
+    fencedTree,
+    [{
+      start: rawFenced.indexOf("const x = 1;"),
+      end: rawFenced.indexOf("const x = 1;") + "const x = 1;".length,
+      color: REDUCTION_ANCHOR_COLOR,
+      kind: "anchor",
+      commentId: "c-fence",
+    }],
+    { rawSource: rawFenced, mapRawRange: mapRawRangeToRendered },
+  );
+  assert.equal(fencedApplied, true);
+  assert.equal(fencedTree.children.length, 4);
+  assert.equal(fencedTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
+  assert.equal(fencedTree.children[2].properties.dataCommentIds, "c-fence");
+  assert.equal(fencedTree.children[3].tagName, "p");
 });
 
 test("resolveCoEditBaselineBody walks back past consecutive edits by the same human editor", () => {
