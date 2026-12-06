@@ -49,7 +49,7 @@ check_partition "desktop-selector" "${DESKTOP_CHANGED:-}" "desktop" "${DESKTOP_R
 check_partition "android-selector" "${ANDROID_CHANGED:-}" "android" "${ANDROID_RESULT:-}"
 check_partition "cli-selector" "${CLI_CHANGED:-}" "rust-cli" "${RUST_CLI_RESULT:-}"
 check_partition "cli-windows-selector" "${CLI_WINDOWS_CHANGED:-}" "rust-cli-windows" "${RUST_CLI_WINDOWS_RESULT:-}"
-check_partition "duplicates-selector" "${DUPLICATES_CHANGED:-}" "duplicates" "${DUPLICATES_RESULT:-}"
+check_partition "duplicates-selector" "${DUPLICATES_CHANGED:-}" "duplicates" "${DUPLICATES_RESULT:-}" "node-checks"
 
 if [ "${#failed[@]}" -gt 0 ]; then
   printf 'Failed CI partitions: %s\n' "${failed[*]}" >&2

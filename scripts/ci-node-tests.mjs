@@ -52,6 +52,7 @@ const pureContractFiles = Object.freeze([
   "scripts/prune-actions-caches.test.mjs",
   "scripts/prune-r2-release-assets.test.mjs",
   "scripts/r2-release-download.test.mjs",
+  "scripts/r2-sigv4.test.mjs",
   "scripts/release-asset-handoff.test.mjs",
   "scripts/release-commit.test.mjs",
   "scripts/release-dependencies.test.mjs",
