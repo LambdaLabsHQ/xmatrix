@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * The form of a `run`'s report (docs/types.md §5a): the type the program uses
  * the report as, written as plain data so that a host can show it to whoever

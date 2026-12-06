@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // Fact blocks: what a Page states about its thing, as a value of a declared
 // type (`norn 1 facts <Type>`). A fact block holds a value and nothing else:
 // no names, no functions, no participants and no effects, so reading one can

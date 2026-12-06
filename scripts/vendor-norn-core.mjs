@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-const revision = "1976fc0837f22feb4f2688e31617e551e91e3c0c";
+const revision = "76be4b6e838ed6022f52300197425c79965d6bee";
+const legacyV2StdRevision = "1976fc0837f22feb4f2688e31617e551e91e3c0c";
 const legacyV1StdRevision = "38245c85e0afacad4ce937b6b84fa1d72442af9a";
 const checkout = process.argv[2];
 if (!checkout) throw new Error("Usage: node scripts/vendor-norn-core.mjs <norn-checkout>");
@@ -21,7 +22,7 @@ const excludedFrontend = new Set([
 const frontend = git("ls-tree", "-r", "--name-only", revision, "src/frontend").trim().split("\n")
   .map(path => path.slice("src/".length)).filter(file => !excludedFrontend.has(file));
 // The evaluator and the ledger; not the simulated team or the browser entry.
-const runtime = ["code", "machine", "pattern", "value", "std", "sha256", "form", "ledger", "facts"].map(name => `runtime/${name}.ts`);
+const runtime = ["code", "continuation", "machine", "pattern", "value", "std", "sha256", "form", "ledger", "facts"].map(name => `runtime/${name}.ts`);
 const files = [...frontend, ...runtime].sort();
 // Each patch must find its text, so a refresh cannot silently drop one.
 const patches = {
@@ -54,19 +55,22 @@ for (const file of [...files, "LICENSE"]) {
       portable);
 }
 // The standard library is Norn text; a host reads it as a module of its own.
-// Retain the pre-#1961 v1 snapshot (`NORN_STD_LEGACY_V1`) so existing unmigrated v1 ledgers
-// keep exact AST node numbering for `open Std` + `map` loops across Hub upgrades.
+// Retain v2 (`NORN_STD_LEGACY_V2`) and pre-#1961 v1 (`NORN_STD_LEGACY_V1`) snapshots
+// so existing unmigrated v1/v2 ledgers keep checking cleanly across Hub upgrades.
 writeFileSync(resolve(root, "std.ts"),
   `// Vendored from norn-lang/norn@${revision} (std/std.norn); Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.\n` +
     `/** The standard library, opened with \`open Std\`. */\nexport const NORN_STD = ${JSON.stringify(git("show", `${revision}:std/std.norn`))};\n` +
+    `/** Legacy v2 standard library snapshot pinned for unmigrated v2 replay ledgers (norn-lang/norn@${legacyV2StdRevision}). */\nexport const NORN_STD_LEGACY_V2 = ${JSON.stringify(git("show", `${legacyV2StdRevision}:std/std.norn`))};\n` +
     `/** Pre-edition-1 standard library snapshot pinned for legacy v1 ledgers (norn-lang/norn@${legacyV1StdRevision}). */\nexport const NORN_STD_LEGACY_V1 = ${JSON.stringify(git("show", `${legacyV1StdRevision}:std/std.norn`))};\n`);
 writeFileSync(resolve(root, "README.md"), `# Norn snapshot
 
 Source: https://github.com/norn-lang/norn/tree/${revision}
 
-Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator and
-the request ledger are included. A program stores no state of its own: each pass
-evaluates it from the top against a ledger the host keeps.
+Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator,
+the serializable continuation runtime and the request ledger are included.
+New programs suspend delimited continuations in the ledger without top-down
+replay or \`~key\`; legacy v1/v2 replay ledgers remain supported for backward
+compatibility.
 The standard library's text is \`std.ts\`. The file reader
 (\`frontend/check/node.ts\`), the simulated team, the browser entry and the
 CLI are not included.

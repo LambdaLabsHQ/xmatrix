@@ -54,7 +54,7 @@ test("feedback-pro end-to-end: Gmail.receivedAt filters inside authorized scope,
   const source = `
     open Std
     Gmail.receivedAt("feedback@xmatrix.sh", ~subjectContains="Pro invitation")
-      ->forEach(~key="feedback-pro", ~each=Queue, ref =>
+      ->forEach(~each=Queue, ref =>
         run(@claude, "Triage this Pro feedback reply using @gmail:read:" ++ ref.messageId, ~about=ref, ~by=4h)->wait)
   `;
   const checked = checkNornProgram(source);
@@ -139,7 +139,7 @@ test("feedback-pro end-to-end: Gmail.receivedAt filters inside authorized scope,
 test("GitHub built-in library (issueOpened, ciFailed, prMerged) runs through Events CloudEvents 1.0.2", () => {
   const source = `
     GitHub.ciFailed("acme/app")
-      ->forEach(~key="ci", ~each=Queue, failure =>
+      ->forEach(~each=Queue, failure =>
         run(@codex, "Investigate " ++ failure.workflow ++ " on " ++ failure.branch, ~by=2h)->wait)
   `;
   const prog = makeProgram(source);
@@ -243,8 +243,8 @@ ask(@alice, "Handle " ++ Review.idOf(t), ~by=4h)->wait
 });
 
 test("read-only previewNornEdit and verifyNornLedgerMigration preserve legacy request IDs and epochs", () => {
-  const before = `open Std\nevery(1d)->forEach(~key="daily", _ => run(@auto, "Check", ~by=1h)->wait)`;
-  const after = `open Std\nevery(12h)->forEach(~key="daily", _ => run(@auto, "Check", ~by=1h)->wait)`;
+  const before = `open Std\nevery(1d)->forEach(_ => run(@auto, "Check", ~by=1h)->wait)`;
+  const after = `open Std\nevery(12h)->forEach(_ => run(@auto, "Check", ~by=1h)->wait)`;
 
   const ledger = emptyLedger(0);
   const checkedBefore = checkNornProgram(before);

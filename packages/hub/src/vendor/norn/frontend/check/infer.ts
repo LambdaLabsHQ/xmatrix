@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Type inference for Norn programs (docs/types.md §1–§6a).
  *
@@ -59,6 +59,8 @@ export interface LoadLibraryOptions {
   strictVisibility?: boolean;
   /** Connector manifests the library's `Events.kind` and `Actions.action` calls are checked against. */
   manifests?: readonly ConnectorManifest[];
+  /** Accept legacy v1/v2 `~key` labels when loading pinned pre-continuation libraries. */
+  legacyKey?: boolean;
 }
 
 export interface CheckOptions {
@@ -73,6 +75,8 @@ export interface CheckOptions {
   warnDefaultReport?: boolean;
   /** When true (edition 1 strict mode), require explicit `~by` on `ask`/`confirm`/`choose`/`run`. */
   requireDeadline?: boolean;
+  /** Accept legacy v1/v2 `~key` labels when checking existing unmigrated replay programs. */
+  legacyKey?: boolean;
 }
 
 export interface CheckResult {
@@ -92,7 +96,7 @@ export interface CheckResult {
 /** Checks a program against a host interface, `Std`, and any named libraries. */
 export function checkProgram(program: A.Program, options: CheckOptions): CheckResult {
   const libs = options.libraries ?? {};
-  const checker = new Checker(options.host, options.std, libs, null, false, options.manifests ?? [], options.warnDefaultReport ?? false, options.requireDeadline ?? false);
+  const checker = new Checker(options.host, options.std, libs, null, false, options.manifests ?? [], options.warnDefaultReport ?? false, options.requireDeadline ?? false, options.legacyKey ?? false);
   checker.run(program);
   const diagnostics = sortDiagnostics(checker.diagnostics);
   const ok = !diagnostics.some((diagnostic) => diagnostic.severity === "error");
@@ -121,7 +125,7 @@ export function checkProgram(program: A.Program, options: CheckOptions): CheckRe
 export function loadLibrary(program: A.Program, file: string, host: HostInterface, options: LoadLibraryOptions = {}): Library {
   const name = options.name;
   const libs = options.libraries ?? {};
-  const checker = new Checker(host, options.std ?? null, libs, name ?? "<library>", options.strictVisibility ?? false, options.manifests ?? []);
+  const checker = new Checker(host, options.std ?? null, libs, name ?? "<library>", options.strictVisibility ?? false, options.manifests ?? [], false, false, options.legacyKey ?? false);
   checker.run(program);
   const diagnostics = sortDiagnostics(checker.diagnostics);
   const ok = !diagnostics.some((diagnostic) => diagnostic.severity === "error");
@@ -245,6 +249,7 @@ export class Checker {
   private readonly manifests: readonly ConnectorManifest[];
   private readonly warnDefaultReport: boolean;
   private readonly requireDeadline: boolean;
+  private readonly legacyKey: boolean;
   private readonly libraryName: string | null;
   private readonly strictVisibility: boolean;
   private hasExplicitPub = false;
@@ -279,8 +284,6 @@ export class Checker {
   readonly formEvidence: { lambdas: A.Lambda[]; forwardedRuns: (A.Call | A.Pipe)[]; callSites: { node: A.Call | A.Pipe; form: ReportForm }[] } = {
     lambdas: [], forwardedRuns: [], callSites: [],
   };
-  /** Each direct request to a participant whose arguments are all literals, by what it asks of whom (spec §11.2). */
-  private readonly literalRequests = new Map<string, A.Call | A.Pipe>();
   /** The program's last expression, if it has one: it must not be a request (§6a). */
   private programValue: { node: A.Expression; type: Type } | null = null;
   /** Errors in patterns so far, to skip the analysis of a match whose patterns are wrong. */
@@ -300,6 +303,7 @@ export class Checker {
     manifests: readonly ConnectorManifest[] = [],
     warnDefaultReport = false,
     requireDeadline = false,
+    legacyKey = false,
   ) {
     this.host = host;
     this.std = std;
@@ -307,6 +311,7 @@ export class Checker {
     this.manifests = manifests;
     this.warnDefaultReport = warnDefaultReport;
     this.requireDeadline = requireDeadline;
+    this.legacyKey = legacyKey;
     this.libraryName = libraryName;
     this.strictVisibility = strictVisibility;
     this.table = new TypeTable(host.table, libraryName);
@@ -1006,32 +1011,6 @@ export class Checker {
     return instantiate(found.type, this.level);
   }
 
-  /**
-   * Two requests that ask the same participant for the same thing are told
-   * apart only by their order of evaluation. An edit that moved one would
-   * give it the other's answer, so the program must tell them apart itself.
-   * Only calls written entirely with literals can be compared here.
-   */
-  private sameRequest(node: A.Call | A.Pipe, name: string, first: A.Expression | null, args: readonly A.Argument[]): void {
-    const asked = [...(first === null ? [] : [first]), ...args.filter((arg) => !(arg.kind === "LabelledArg" && arg.label === "by"))];
-    const pending: unknown[] = [...asked];
-    for (let part = pending.pop(); part !== undefined; part = pending.pop()) {
-      if (Array.isArray(part)) pending.push(...part);
-      else if (typeof part === "object" && part !== null) {
-        if ("kind" in part && !LITERAL_KINDS.has(part.kind as string)) return;
-        for (const [key, child] of Object.entries(part)) if (key !== "span") pending.push(child);
-      }
-    }
-    const key = JSON.stringify([name, asked], (field, value: unknown) => (field === "span" ? undefined : value));
-    const earlier = this.literalRequests.get(key);
-    if (earlier === undefined) { this.literalRequests.set(key, node); return; }
-    this.error(
-      "same-request",
-      `this ${name} asks the same participant for the same thing as the one at ${position(earlier.span)}; identical requests are told apart only by their order, so an edit that moved one would give it the other's answer: say what each is about with ~about, or word them differently`,
-      node.span,
-    );
-  }
-
   /** The report type of `run`, given the type of one use of it. */
   private reportOf(run: Type): Type {
     const request = resolve((resolve(run) as TFun).result) as TCon;
@@ -1081,7 +1060,6 @@ export class Checker {
       return newVar(this.level);
     }
     if (name !== null && callee.binding?.origin === "builtin" && ["ask", "confirm", "choose", "run"].includes(name)) {
-      this.sameRequest(node, name, first?.expression ?? null, args);
       if (this.requireDeadline && !args.some((a) => a.kind === "LabelledArg" && a.label === "by")) {
         this.error("missing-deadline", `${name} requires an explicit ~by deadline in edition 1 (for example ~by=8h)`, node.span);
       }
@@ -1151,6 +1129,10 @@ export class Checker {
       labels.add(arg.label);
       const param = shape.labels.find((label) => label.label === arg.label);
       if (param === undefined) {
+        if (this.legacyKey && arg.label === "key" && callee.binding?.origin === "builtin" && name !== null && ["ask", "confirm", "choose", "run", "judge", "spawn", "forEach"].includes(name)) {
+          this.argument(arg.value, t.string, { where: `for ~key of ${name}` });
+          continue;
+        }
         const removed = callee.binding?.origin === "builtin" && name !== null ? removedLabel(name, arg.label) : null;
         this.error("unknown-label", removed ?? unknownLabel(name, arg.label, shape), arg.span);
         unknown.push(arg.label);
@@ -1671,7 +1653,9 @@ export class Checker {
       this.branch(branch.thenBranch, result, last === null, first);
       first = false;
     }
-    if (last !== null) this.branch(last, result, false, false);
+    if (last !== null) {
+      this.branch(last, result, false, false);
+    }
     return result;
   }
 
@@ -2122,12 +2106,6 @@ const CLASSES: { readonly [C in ClassName]: { code: Code; name: string; members:
 };
 
 /** Calls, pipes, field accesses, `?`, prefix and binary operators: the inner link of each, or null. */
-/** The node kinds of an expression that is the same value wherever it is written. */
-const LITERAL_KINDS = new Set([
-  "StringLiteral", "IntLiteral", "FloatLiteral", "BoolLiteral", "UnitLiteral", "TimeLiteral", "DurationLiteral", "RefLiteral",
-  "ParticipantLiteral", "Constructor", "TupleLiteral", "ListLiteral", "RecordLiteral", "RecordField", "LabelledArg",
-]);
-
 function spineChild(node: A.Expression): A.Expression | null {
   switch (node.kind) {
     case "Pipe":

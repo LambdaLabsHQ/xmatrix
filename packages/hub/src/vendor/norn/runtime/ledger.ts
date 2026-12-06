@@ -1,13 +1,16 @@
-// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // The ledger is the only durable state (spec §9, §11). A program keeps no
 // snapshot: every pass evaluates it from the top against the ledger and
 // reports which requests should exist now. Nothing here dispatches anything.
 import type { ReportForm } from "../frontend/check/forms.js";
 import type { Code } from "./code.js";
+import { slicesContinuation, type ContinuationHelpers, type ContinuationState } from "./continuation.js";
 import { mismatch, mismatchAll, type FormPathError } from "./form.js";
 import { advance, resume, resumeThrough, runPure, runPureArgs, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
 import { sha256 } from "./sha256.js";
 import { equal, eventKey, show, text, unit, variant, type Json, type Value } from "./value.js";
+
+export type { ContinuationState } from "./continuation.js";
 
 export type Reply =
   | { tag: "Answered"; value: Value }
@@ -106,9 +109,12 @@ export interface Ledger {
   /**
    * Identity scheme version:
    * - absent or `1`: legacy positional/stream-hash scheme (kept readable for unmigrated ledgers)
-   * - `2`: three-layer scoped identity (`~key` + occurrence-keyed rounds + sealed rounds + `form` out of identity)
+   * - `2`: legacy replay scheme with scoped addresses & `~key` (kept readable for unmigrated ledgers)
+   * - `3`: serializable continuation snapshot (`continuation`), no replay, no `~key`
    */
-  identityScheme?: 1 | 2;
+  identityScheme?: 1 | 2 | 3;
+  /** Serializable continuation snapshot for `identityScheme: 3` programs. */
+  continuation?: ContinuationState;
   /**
    * Set on ledgers started since request addresses became unique within a
    * scope: two requests at one address are then a program error. A ledger
@@ -238,11 +244,14 @@ export interface Delegation {
   /** For a request given back: the delegate's refusal or report that they could not do it. */
   reply?: Extract<Reply, { tag: "Refused" | "Broke" }>;
 }
-export const emptyLedger = (startedAt = 0, options: { identityScheme?: 1 | 2 } = {}): Ledger => ({
-  identityScheme: options.identityScheme ?? 2,
-  ...((options.identityScheme ?? 2) === 2 ? { uniqueAddresses: true as const } : {}),
-  startedAt, requests: {}, entries: {}, facts: {}, occurrences: [], evidence: [], delegations: [], ended: null,
-});
+export const emptyLedger = (startedAt = 0, options: { identityScheme?: 1 | 2 | 3 } = {}): Ledger => {
+  const scheme = options.identityScheme ?? 3;
+  return {
+    identityScheme: scheme,
+    ...(scheme === 2 ? { uniqueAddresses: true as const } : {}),
+    startedAt, requests: {}, entries: {}, facts: {}, occurrences: [], evidence: [], delegations: [], ended: null,
+  };
+};
 
 /** Records an explicit address move so a renamed loop or request continues its existing ledger entry. */
 export function recordMove(ledger: Ledger, from: string, to: string, at: number): void {
@@ -250,7 +259,7 @@ export function recordMove(ledger: Ledger, from: string, to: string, at: number)
   (ledger.moves ??= []).push({ from, to, at });
 }
 
-type Source = Extract<Value, { type: "source" }>;
+export type Source = Extract<Value, { type: "source" }>;
 /** The `First`/`Second` constructors an `or` puts around a value, outermost first. */
 type Path = ("First" | "Second")[];
 /** One pure transformation or predicate step on a stream occurrence, innermost first. */
@@ -264,7 +273,7 @@ export type Target =
   | { kind: "request"; id: string }
   | { kind: "fact" | "stream"; source: Source; path: Path; /** A stream taken with all that has arrived: `gather`. */ gathered?: true }
   | { kind: "timer"; at: number; path: Path };
-interface DetailedTarget {
+export interface DetailedTarget {
   target: Target;
   ops: StreamOp[];
   /** Present on `every` timers so filtered ticks can step forward cleanly. */
@@ -679,6 +688,7 @@ export function stop(ledger: Ledger, now: number, reason: string): LedgerRequest
   settleDue(ledger, now);
   const closed = Object.values(ledger.requests).filter(request => request.reply === null);
   for (const request of closed) { request.reply = { tag: "Cancelled" }; request.settledAt = now; }
+  if (ledger.continuation) ledger.continuation.fibers = {};
   ledger.ended = { at: now, status: "failed", result: null, error: reason };
   return closed;
 }
@@ -922,7 +932,7 @@ function through(waited: Value, given: Value, name: string): { value: Value; ste
 }
 
 /** At one instant a request's own deadline comes first, then the wait's, then any other reply or occurrence. */
-interface Candidate {
+export interface Candidate {
   at: number; value: Value; rank: 0 | 1 | 2;
   /** The stream it came from, and how far that stream is then taken. */
   taken?: { stream: string; next: number };
@@ -935,8 +945,8 @@ interface Candidate {
 }
 /** Legacy v1 loop cursor. */
 interface Taken { from: number; streams: Record<string, number> }
-/** Scoped v2 loop checkpoint persisted under `loop:<key>`. */
-interface LoopState {
+/** Scoped loop checkpoint persisted under `loop:<key>` (v2) or `FiberWait` (v3). */
+export interface LoopState {
   startedAt: number;
   from: number;
   streams: Record<string, number>;
@@ -991,7 +1001,18 @@ function resolveAddress(address: string, moves: readonly MovedAddress[] | undefi
  * when it finishes, so it must not change in between; a pass that throws or is
  * abandoned leaves it as it was.
  */
+const continuationHelpers: ContinuationHelpers = {
+  VERBS, ACTION_VERBS, LABELS, appHolder, settleDue, replyValue, instant, participant,
+  conditionsOf, excludedOf, candidatesOf, addNote, holdKindKey, hostStreams,
+  detailedTargetsOf, timerSpecOf, hasFilterOp, applyOps, through,
+  isProgramError: (error: unknown): boolean => error instanceof ProgramError,
+  programError: (message: string): Error => new ProgramError(message),
+};
+
 export function* slices(code: Code, source: Ledger, now: number, options: PassOptions = {}): Generator<undefined, Pass> {
+  if ((source.identityScheme ?? 1) === 3) {
+    return yield* slicesContinuation(code, source, now, options, continuationHelpers);
+  }
   const pass: Pass = {
     status: "waiting", result: null, error: null, log: [], opened: [], unreached: [], cancelled: [],
     rescheduled: [], formChanged: [], incompatibleAnswers: [], superseded: [], duplicateAddresses: [], branches: [], holding: [], reached: [], loops: [], said: [],

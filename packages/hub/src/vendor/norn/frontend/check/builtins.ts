@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * What every program sees without declaring it: the base types, `list`,
  * `option`, `result`, `reply`, `yesno`, `either`, the three source types, and
@@ -198,18 +198,16 @@ export function builtinValues(): Builtin[] {
   const by = () => optional("by", g("deadline"));
   // What a request is about: the thing, and through its value the version.
   const about = () => optional("about", g());
-  // A request's own name in its scope: an answer holds for this slot only while its terms stay the same.
-  const key = () => optional("key", t.string);
   const values: [string, Family | null, () => Type][] = [
-    ["ask", "ask", () => fun([t.participant, t.string], [key(), by(), about()], t.request(t.string))],
-    ["confirm", "confirm", () => fun([t.participant, t.string], [key(), by(), about()], t.request(t.yesno))],
+    ["ask", "ask", () => fun([t.participant, t.string], [by(), about()], t.request(t.string))],
+    ["confirm", "confirm", () => fun([t.participant, t.string], [by(), about()], t.request(t.yesno))],
     ["choose", "choose", () => {
       const a = g();
-      return fun([t.participant, t.string, t.list(a)], [key(), by(), about()], t.request(a));
+      return fun([t.participant, t.string, t.list(a)], [by(), about()], t.request(a));
     }],
     // A run reports what the program uses its report as (§5a); `report` when nothing decides it.
-    ["run", "run", () => fun([t.participant, t.string], [key(), optional("context", g()), by(), about()], t.request(g()))],
-    ["judge", "judge", () => fun([t.string], [key(), optional("about", g())], t.request(t.bool))],
+    ["run", "run", () => fun([t.participant, t.string], [optional("context", g()), by(), about()], t.request(g()))],
+    ["judge", "judge", () => fun([t.string], [optional("about", g())], t.request(t.bool))],
     // Waiting on a source gives what it holds: a reply for a request, the value for a fact or a stream.
     ["wait", "wait", () => {
       const w = g();
@@ -298,7 +296,7 @@ export function builtinValues(): Builtin[] {
     // Structured concurrency: scoped child task whose open requests cancel automatically when it ends.
     ["spawn", "spawn", () => {
       const a = g();
-      return fun([fun([], [], a)], [optional("key", t.string)], t.request(a));
+      return fun([fun([], [], a)], [], t.request(a));
     }],
     // Policy scope: clamps every request's `~by` opened inside `f()` to `min(req.~by, scopeDeadline)`.
     ["within", null, () => {
@@ -316,7 +314,7 @@ export function builtinValues(): Builtin[] {
       const a = g();
       return fun(
         [t.stream(a), fun([a], [], g("handled"))],
-        [optional("key", t.string), optional("each", t.eachStrategy), optional("per", fun([a], [], t.string))],
+        [optional("each", t.eachStrategy), optional("per", fun([a], [], t.string))],
         g(),
       );
     }],
