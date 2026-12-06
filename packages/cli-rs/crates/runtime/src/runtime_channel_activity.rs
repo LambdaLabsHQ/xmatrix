@@ -154,6 +154,18 @@ pub(crate) fn publish_work_activity(
             step.diff = None;
         }
     }
+    if !relay.hub_accepts("block_evaluation_trace_v1")
+        && let ChannelActivity::Work {
+            ref mut evaluation_id,
+            ref mut turn_id,
+            ref mut subject_block_id,
+            ..
+        } = activity
+    {
+        *evaluation_id = None;
+        *turn_id = None;
+        *subject_block_id = None;
+    }
     let request_id = if supports_progress {
         uuid::Uuid::new_v4().to_string()
     } else {

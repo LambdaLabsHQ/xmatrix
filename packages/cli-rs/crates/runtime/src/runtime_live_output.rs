@@ -150,6 +150,8 @@ struct WorkSpan {
     dirty: bool,
     dirty_since: Option<std::time::Instant>,
     last_checkpoint: Option<std::time::Instant>,
+    subject_block_id: Option<String>,
+    evaluation_id: Option<String>,
 }
 
 impl WorkSpan {
@@ -224,6 +226,9 @@ pub(crate) struct Reporter {
     /// Epoch ms when the current continuous active work stretch began (preserved across tool switches).
     stretch_since_ms: Option<u64>,
     work: Option<WorkSpan>,
+    /// Stable logical `evaluationId` per `subjectBlockId` so multi-turn edits to
+    /// the same block fold via Monoid upsert into ONE block-level proof record.
+    evaluation_ids_by_subject: HashMap<String, String>,
     committed_work: Vec<CommittedWork>,
     draft: Option<Draft>,
     segment_id: String,
@@ -260,6 +265,7 @@ impl Reporter {
             pending_own_block_id: None,
             stretch_since_ms: None,
             work: None,
+            evaluation_ids_by_subject: HashMap::new(),
             committed_work: Vec::new(),
             draft: None,
             segment_id: new_id(),
@@ -549,7 +555,29 @@ impl Reporter {
                 dirty: false,
                 dirty_since: None,
                 last_checkpoint: None,
+                subject_block_id: None,
+                evaluation_id: None,
             });
+        }
+    }
+
+    fn bind_work_subject(&mut self, subject_block_id: Option<&str>) {
+        let Some(subject) = subject_block_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let eval_id = self
+            .evaluation_ids_by_subject
+            .entry(subject.to_string())
+            .or_insert_with(|| {
+                self.work
+                    .as_ref()
+                    .map(|w| w.message_id.clone())
+                    .unwrap_or_else(new_id)
+            })
+            .clone();
+        if let Some(work) = self.work.as_mut() {
+            work.subject_block_id = Some(subject.to_string());
+            work.evaluation_id = Some(eval_id);
         }
     }
 
@@ -577,6 +605,10 @@ impl Reporter {
             &work.started_at,
             now_rfc3339(),
         );
+        let eval_id = work
+            .evaluation_id
+            .clone()
+            .unwrap_or_else(|| work.message_id.clone());
         Some(CommittedWork {
             message_id: work.message_id.clone(),
             activity: ChannelActivity::Work {
@@ -584,6 +616,9 @@ impl Reporter {
                 ended_at,
                 steps: work.steps.clone(),
                 in_progress: Some(true),
+                evaluation_id: Some(eval_id),
+                turn_id: Some(work.message_id.clone()),
+                subject_block_id: work.subject_block_id.clone(),
             },
         })
     }
@@ -602,13 +637,19 @@ impl Reporter {
             &work.started_at,
             now_rfc3339(),
         );
+        let eval_id = work
+            .evaluation_id
+            .unwrap_or_else(|| work.message_id.clone());
         self.committed_work.push(CommittedWork {
-            message_id: work.message_id,
+            message_id: work.message_id.clone(),
             activity: ChannelActivity::Work {
                 started_at: work.started_at,
                 ended_at,
                 steps: work.steps,
                 in_progress: None,
+                evaluation_id: Some(eval_id),
+                turn_id: Some(work.message_id),
+                subject_block_id: work.subject_block_id,
             },
         });
     }
@@ -802,23 +843,43 @@ impl Reporter {
                         DraftPlacement::Append
                     };
                     let is_patch = attrs.patch.is_some();
+                    let draft_message_id = new_id();
+                    let causal_subject_block_id: Option<String> = if !targets_local {
+                        None
+                    } else if let DraftPlacement::Edit { ref block_id, .. } = placement {
+                        Some(block_id.clone())
+                    } else if let Some(patch_ref) = attrs.patch.as_deref() {
+                        if patch_ref == crate::runtime_marked_reply::SELF_BLOCK_REF {
+                            crate::runtime_marked_reply::resolve_known_block_id(
+                                &self.channel_id,
+                                patch_ref,
+                            )
+                            .or_else(|| self.pending_own_block_id.clone())
+                        } else {
+                            Some(resolve_local(patch_ref))
+                        }
+                    } else {
+                        Some(draft_message_id.clone())
+                    };
                     let streamed =
                         targets_local && !is_patch && !matches!(placement, DraftPlacement::Edit { .. });
                     let streamed_edit =
                         targets_local && !is_patch && matches!(placement, DraftPlacement::Edit { .. });
                     if streamed {
-                        // Commit any accumulated tool work before the reply so the
-                        // work entry lands in sequence order ahead of the reply it produced.
+                        // Bind this work span to the reply block it produced before committing.
+                        self.bind_work_subject(causal_subject_block_id.as_deref());
                         self.finish_work_span();
                         self.open_segment();
                     } else if streamed_edit {
                         self.ensure_work_span();
+                        self.bind_work_subject(causal_subject_block_id.as_deref());
                         self.open_segment();
                     } else {
                         self.ensure_work_span();
+                        self.bind_work_subject(causal_subject_block_id.as_deref());
                     }
                     self.draft = Some(Draft {
-                        message_id: new_id(),
+                        message_id: draft_message_id,
                         attrs,
                         text: String::new(),
                         placement,
@@ -2492,6 +2553,54 @@ mod tests {
         let committed_after = reporter.take_committed_work();
         assert_eq!(committed_after.len(), 1);
         assert_eq!(committed_after[0].message_id, span2);
+    }
+
+    #[test]
+    fn multi_turn_edit_reuses_evaluation_id_and_binds_subject_block_while_noop_stays_unanchored() {
+        let extract_work_ids = |committed: &[CommittedWork]| {
+            assert_eq!(committed.len(), 1);
+            match &committed[0].activity {
+                ChannelActivity::Work {
+                    evaluation_id,
+                    turn_id,
+                    subject_block_id,
+                    ..
+                } => (
+                    evaluation_id.clone(),
+                    turn_id.clone(),
+                    subject_block_id.clone(),
+                ),
+                other => panic!("expected work activity, got {other:?}"),
+            }
+        };
+
+        let mut reporter = reporter();
+
+        // Turn 1: edits block-13 in place.
+        reporter.turn_started();
+        reporter.tool(Some("Read"), Some("a.ts"), None);
+        let _ = reporter.text("⟦doc edit:block-13⟧Progress v1⟦/doc⟧");
+        reporter.turn_ended();
+        let (eval_id_1, turn_id_1, subject_1) = extract_work_ids(&reporter.take_committed_work());
+        assert_eq!(subject_1.as_deref(), Some("block-13"));
+        assert!(eval_id_1.is_some());
+
+        // Turn 2: edits the same block-13 again -> reuses the SAME evaluation_id with a distinct turn_id.
+        reporter.turn_started();
+        reporter.tool(Some("Bash"), Some("pnpm test"), None);
+        let _ = reporter.text("⟦doc edit:block-13 final⟧Progress v2⟦/doc⟧");
+        reporter.turn_ended();
+        let (eval_id_2, turn_id_2, subject_2) = extract_work_ids(&reporter.take_committed_work());
+        assert_eq!(subject_2.as_deref(), Some("block-13"));
+        assert_eq!(eval_id_2, eval_id_1, "multi-turn edits on one block fold under one evaluationId");
+        assert_ne!(turn_id_2, turn_id_1, "each turn keeps its own idempotent turnId");
+
+        // Turn 3: read-only identity check with no doc edit -> subject_block_id stays None.
+        reporter.turn_started();
+        reporter.tool(Some("Bash"), Some("gh pr checks"), None);
+        reporter.turn_ended();
+        let (_eval_id_3, _turn_id_3, subject_3) = extract_work_ids(&reporter.take_committed_work());
+        assert_eq!(subject_3.as_deref(), None);
     }
 
     #[test]
