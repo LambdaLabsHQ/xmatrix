@@ -752,7 +752,7 @@ test("applyExternalEdit serializes behind in-flight flush and cleanly merges mon
   }
 });
 
-function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", persistedState = null }) {
+function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", persistedState = null, connected = true }) {
   const storageMap = new Map([["channelBlockIdentity", { channelId, blockId }]]);
   if (persistedState) storageMap.set("channelBlockState", persistedState);
   let scheduledAlarm = null;
@@ -775,6 +775,7 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
     storage: {
       get: async (key) => storageMap.get(key),
       put: async (key, value) => { storageMap.set(key, value); },
+      delete: async (key) => { storageMap.delete(key); },
       getAlarm: async () => scheduledAlarm,
       setAlarm: async (at) => { scheduledAlarm = at; },
       deleteAlarm: async () => {
@@ -783,12 +784,13 @@ function createDoHostFixture({ channelId, blockId, connectionId = "conn-1", pers
       },
       deleteAll: async () => { storageMap.clear(); },
     },
-    getWebSockets: () => [fakeSocket],
+    getWebSockets: () => (connected ? [fakeSocket] : []),
   };
   return {
     host: new ChannelBlockDoHost(fakeCtx, {}),
     attachment,
     fakeSocket,
+    storageMap,
     get scheduledAlarm() { return scheduledAlarm; },
     get deleteAlarmCalls() { return deleteAlarmCalls; },
     get closedCode() { return closedCode; },
@@ -1073,4 +1075,75 @@ test("ChannelBlockSession defers idle auto-flush while editing an agent collabor
   assert.equal(h.commits.length, 2);
   assert.equal(h.commits[1].body, "@antigravity machine:srv-demo model:");
   assert.equal(h.commits[1].notifyAgents, false);
+});
+
+test("ChannelBlockSession holdCommands flush preserves unlanded live edits even when commitBlock returns a normalized persistedBody", async () => {
+  const h = createHarness({
+    initialBody: "@antigravity machine:srv-demo model:opus old text",
+    initialVersion: 2,
+    onCommit: async (input) => ({
+      entityVersion: 3,
+      editedAt: "2026-12-06T12:00:00.000Z",
+      body: `${input.body} (server note)`,
+    }),
+  });
+  const peer = makeYjsPeer("c-hold", { id: "u-hold", label: "Daniel" });
+  await h.join(peer);
+  try {
+    const update = peer.mutate((_doc, frag) => {
+      const node = frag.get(0).get(0);
+      const next = node.toString().replace("model:opus", "model:sonnet") + " + new prose";
+      node.delete(0, node.length);
+      node.insert(0, next);
+    });
+    await h.session.receive(peer.id, update);
+    await h.session.flush({ notifyAgents: true, reason: "pause", holdCommands: true });
+    assert.match(h.session.currentMarkdown(), /model:sonnet/);
+    assert.match(h.session.currentMarkdown(), /\+ new prose/);
+    assert.match(h.session.currentMarkdown(), /\(server note\)/);
+  } finally {
+    await h.session.disconnect(peer.id);
+    peer.destroy();
+  }
+});
+
+test("ChannelBlockDoHost sync updates or clears dormant persisted snapshot with zero sockets so stale text cannot revive", async () => {
+  const seedDoc = new Y.Doc();
+  updateYFragment(seedDoc, seedDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT), markdownToPageDoc("旧消息"), {
+    mapping: new Map(),
+    isOMark: new Map(),
+  });
+  const fixture = createDoHostFixture({
+    channelId: "chan-dormant",
+    blockId: "blk-dormant",
+    connected: false,
+    persistedState: {
+      update: Y.encodeStateAsUpdate(seedDoc),
+      committedBody: "旧消息",
+      entityVersion: 1,
+      dirty: false,
+    },
+  });
+  const response = await fixture.host.onRequest(new Request("https://do.internal/internal/channel-block/sync", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      channelId: "chan-dormant",
+      blockId: "blk-dormant",
+      entityVersion: 2,
+      body: "新消息",
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+    }),
+  }));
+  assert.equal(response.status, 200);
+  const json = await response.json();
+  assert.equal(json.applied, true);
+  assert.equal(json.body, "新消息");
+  assert.equal(
+    fixture.storageMap.has("channelBlockState"),
+    false,
+    "clean dormant DO with zero active sockets must reclaim stale persisted state after external sync",
+  );
+  seedDoc.destroy();
 });

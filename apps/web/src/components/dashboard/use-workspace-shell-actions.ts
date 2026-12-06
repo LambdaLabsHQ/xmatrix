@@ -3136,16 +3136,23 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   async function changeMessageInSelectedChannel(
     message: TimelineItem,
     change: (accessToken: string, channelId: string, messageId: string) => Promise<ChannelMessage>,
+    options?: { readonly rethrow?: boolean },
   ) {
-    const channel = s.selectedChannel;
-    if (!s.token || !channel || !message.messageId || message.isEvent) return;
+    const targetChannelId = message.channelId || s.selectedChannel?.id;
+    if (!s.token || !targetChannelId || !message.messageId || message.isEvent) {
+      if (options?.rethrow) {
+        throw new Error("Couldn't update the message because its conversation isn't ready yet");
+      }
+      return;
+    }
 
     try {
-      const updatedMessage = await change(s.token, channel.id, message.messageId);
-      mergeAndRememberChannelHistory(channel.id, [updatedMessage]);
+      const updatedMessage = await change(s.token, targetChannelId, message.messageId);
+      mergeAndRememberChannelHistory(targetChannelId, [updatedMessage]);
       setHistoryError(null);
     } catch (err) {
       setHistoryError(userErrorMessage(err, "Couldn't update the message"));
+      if (options?.rethrow) throw err;
     }
   }
 
@@ -3161,7 +3168,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     body: string,
     options?: EditMessageOptions,
   ) {
-    const channel = s.selectedChannel;
+    const targetChannelId = message.channelId || s.selectedChannel?.id;
+    const channel =
+      (targetChannelId ? s.channelsRef.current.find((candidate) => candidate.id === targetChannelId) : undefined)
+      ?? (s.selectedChannel?.id === targetChannelId ? s.selectedChannel : null);
+    const spaceId = channel?.spaceId ?? s.currentSpace?.id;
     await changeMessageInSelectedChannel(
       message,
       async (accessToken, channelId, messageId) => {
@@ -3195,23 +3206,48 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           });
           await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
         }
-        const invocationSelections = normalized.selections.length && channel
-          ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, channel.spaceId)
+        const invocationSelections = normalized.selections.length && spaceId
+          ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, spaceId)
           : undefined;
-        const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
-          notifyAgents: options?.notifyAgents,
-          ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
-          ...(invocationSelections ? { invocationSelections } : {}),
-        });
-        if (newAttachments.length > 0 && s.user?.id) {
-          seedChannelAttachmentMedia(
-            { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
-            newAttachments,
-            updated.attachments,
-          );
+        // Optimistically reflect the edited body in the local history entry so closing
+        // a bound tail editor or clicking back into the block never flashes the old body
+        // while the PATCH round-trip is still in flight; roll back if the PATCH fails.
+        const heldMessages = s.historyBook.get(channelId)?.messages;
+        const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
+        if (previousHeld && !previousHeld.recalledAt && previousHeld.body !== normalized.body) {
+          mergeAndRememberChannelHistory(channelId, [{
+            ...previousHeld,
+            body: normalized.body,
+          }], undefined, false);
         }
-        return updated;
+        try {
+          const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
+            notifyAgents: options?.notifyAgents,
+            ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
+            ...(invocationSelections ? { invocationSelections } : {}),
+          });
+          if (newAttachments.length > 0 && s.user?.id) {
+            seedChannelAttachmentMedia(
+              { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
+              newAttachments,
+              updated.attachments,
+            );
+          }
+          return updated;
+        } catch (err) {
+          if (previousHeld && !previousHeld.recalledAt && previousHeld.body !== normalized.body) {
+            const currentHeld = s.historyBook.get(channelId)?.messages;
+            if (currentHeld) {
+              const restored = currentHeld.map((entry) => (
+                entry.messageId === messageId && entry.body === normalized.body ? previousHeld : entry
+              ));
+              s.historyBook.set(channelId, restored, s.historyBook.get(channelId)?.hasOlderMessages);
+            }
+          }
+          throw err;
+        }
       },
+      { rethrow: true },
     );
   }
 

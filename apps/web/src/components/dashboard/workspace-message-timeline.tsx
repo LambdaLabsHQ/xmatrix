@@ -136,7 +136,9 @@ import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/
 import {
   remoteEditDraftForBlock,
   remoteInsertDraftsByAnchor,
+  resolveOptimisticBlockBody,
   TAIL_INSERT_ANCHOR_KEY,
+  type OptimisticBlockBodyState,
 } from "./live-block-draft-state";
 import { RemoteLiveInsertBlock } from "./live-block-slots";
 import {
@@ -3426,7 +3428,23 @@ const MessageRow = memo(function MessageRow({
   const [rebornControlVisible, setRebornControlVisible] = useState(false);
   const [rebornSenderArmed, setRebornSenderArmed] = useState(false);
   const [rebornToolbarPosition, setRebornToolbarPosition] = useState<CSSProperties>({ left: 0, top: 0 });
-  const [crdtCommittedBody, setCrdtCommittedBody] = useState<{ base: string; body: string } | null>(null);
+  const [crdtCommittedBody, setCrdtCommittedBody] = useState<OptimisticBlockBodyState | null>(null);
+  useEffect(() => {
+    setCrdtCommittedBody(null);
+  }, [message.messageId]);
+  useEffect(() => {
+    if (!crdtCommittedBody) return;
+    if (
+      message.body.trim() === crdtCommittedBody.body.trim()
+      || (
+        crdtCommittedBody.entityVersion !== undefined
+        && message.entityVersion !== undefined
+        && message.entityVersion > crdtCommittedBody.entityVersion
+      )
+    ) {
+      setCrdtCommittedBody(null);
+    }
+  }, [crdtCommittedBody, message.body, message.entityVersion]);
 
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
@@ -3476,9 +3494,7 @@ const MessageRow = memo(function MessageRow({
         ? `${message.body}\n\n${liveEditStream.text}`
         : liveEditStream.text)
     : undefined;
-  const optimisticCrdtBody = crdtCommittedBody && crdtCommittedBody.base === message.body
-    ? crdtCommittedBody.body
-    : undefined;
+  const optimisticCrdtBody = resolveOptimisticBlockBody(crdtCommittedBody, message, Date.now());
   const messageBody = writing
     ? writingBody ?? ""
     : (!liveEditActive && remoteEditDraft
@@ -4752,9 +4768,14 @@ const MessageRow = memo(function MessageRow({
               crdtSession={liveEditCrdtConfig
                 ? {
                     ...liveEditCrdtConfig,
-                    onCommitted: (committedBody) => {
+                    onCommitted: (committedBody, entityVersion) => {
                       if (committedBody.trim()) {
-                        setCrdtCommittedBody({ base: message.body, body: committedBody });
+                        setCrdtCommittedBody({
+                          body: committedBody,
+                          entityVersion,
+                          baseEditedAt: message.editedAt,
+                          setAt: Date.now(),
+                        });
                       }
                     },
                   }
@@ -4769,7 +4790,13 @@ const MessageRow = memo(function MessageRow({
                 const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 let pending: void | Promise<void> = undefined;
                 if (meta.crdtFlushed) {
-                  if (trimmed) setCrdtCommittedBody({ base: message.body, body: trimmed });
+                  if (trimmed) {
+                    setCrdtCommittedBody({
+                      body: trimmed,
+                      baseEditedAt: message.editedAt,
+                      setAt: Date.now(),
+                    });
+                  }
                 } else if (
                   (trimmed || hasEditAttachments) && (
                     trimmed !== (optimisticCrdtBody ?? displayBody)
@@ -4777,12 +4804,27 @@ const MessageRow = memo(function MessageRow({
                     || hasEditSelections
                   )
                 ) {
-                  pending = onEdit(message, effectiveBody, {
+                  if (effectiveBody.trim()) {
+                    setCrdtCommittedBody({
+                      body: effectiveBody,
+                      baseEditedAt: message.editedAt,
+                      setAt: Date.now(),
+                    });
+                  }
+                  const editResult = onEdit(message, effectiveBody, {
                     notifyAgents: meta.notifyAgents,
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
                     ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
                     ...(hasEditSelections ? { selections: meta.selections } : {}),
                   });
+                  if (editResult && typeof (editResult as Promise<void>).then === "function") {
+                    pending = (editResult as Promise<void>).catch((err) => {
+                      setCrdtCommittedBody((current) => (current?.body === effectiveBody ? null : current));
+                      throw err;
+                    });
+                  } else {
+                    pending = editResult;
+                  }
                 }
                 if (meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen) {
                   onCancelLiveEdit?.(message.messageId);

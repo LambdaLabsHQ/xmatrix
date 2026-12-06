@@ -12,6 +12,45 @@ import { createChannelFrameStream } from "./channel-frame-stream";
 
 export const TAIL_INSERT_ANCHOR_KEY = "__tail__";
 
+export interface OptimisticBlockBodyState {
+  readonly body: string;
+  readonly entityVersion?: number;
+  readonly baseEditedAt?: string;
+  readonly setAt: number;
+}
+
+const OPTIMISTIC_BLOCK_BODY_TTL_MS = 8_000;
+
+/**
+ * Keeps the user's latest committed body visible on the timeline row until the
+ * authoritative server snapshot catches up or a strictly newer edit supersedes
+ * it, preventing intermediate WS `channel_message_updated` frames from flashing
+ * an older edit back onto the screen.
+ */
+export function resolveOptimisticBlockBody(
+  optimistic: OptimisticBlockBodyState | null,
+  message: { readonly body: string; readonly editedAt?: string; readonly entityVersion?: number },
+  now: number,
+): string | undefined {
+  if (!optimistic) return undefined;
+  if (message.body.trim() === optimistic.body.trim()) return undefined;
+  if (
+    optimistic.entityVersion !== undefined
+    && message.entityVersion !== undefined
+    && message.entityVersion > optimistic.entityVersion
+  ) {
+    return undefined;
+  }
+  if (
+    now - optimistic.setAt > OPTIMISTIC_BLOCK_BODY_TTL_MS
+    && message.editedAt !== undefined
+    && message.editedAt !== optimistic.baseEditedAt
+  ) {
+    return undefined;
+  }
+  return optimistic.body;
+}
+
 function parseLiveBlockDraftFrame(value: unknown, channelId: string): LiveBlockDraftRecord | undefined {
   if (!value || typeof value !== "object") return undefined;
   const frame = value as Partial<HumanLiveBlockDraftMessage>;
