@@ -43,4 +43,5 @@ as `deploy/bing-relay`).
 3. Store the printed URL as `CONNECTOR_MAIL_RELAY_URL`; the next Hub release
    injects both values.
 
+Default region: `asia-east1` (Taiwan, Cloud Run Tier 1; override via `REGION=…`).
 Cost: scale-to-zero; light poll/search traffic stays inside Cloud Run free tier.

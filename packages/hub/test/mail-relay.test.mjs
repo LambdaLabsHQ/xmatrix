@@ -77,9 +77,12 @@ test("blocked addresses cover RFC1918, loopback, CGNAT, link-local and IPv6-mapp
   assert.equal(isBlockedIp("2606:2800:220:1:248:1893:25c8:1946"), false);
 });
 
-test("deriveSmtpHost maps regional NetEase and standard IMAP hosts", () => {
+test("deriveSmtpHost maps regional NetEase, overseas hwimap, and standard IMAP hosts", () => {
   assert.equal(deriveSmtpHost("imap.qiye.163.com"), "smtp.qiye.163.com");
   assert.equal(deriveSmtpHost("imaphz.qiye.163.com"), "smtphz.qiye.163.com");
+  assert.equal(deriveSmtpHost("hwimap.qiye.163.com"), "hwsmtp.qiye.163.com");
+  assert.equal(deriveSmtpHost("hwhzimap.qiye.163.com"), "hwhzsmtp.qiye.163.com");
+  assert.equal(deriveSmtpHost("hwimap.exmail.qq.com"), "hwsmtp.exmail.qq.com");
 });
 
 test("authorized list_folders returns folder paths", async () => {
