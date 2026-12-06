@@ -702,7 +702,12 @@ class LiveAgentInstanceFanout implements AgentInstanceRuntimeFanout {
 
   async publish(session: Readonly<AgentInstanceRuntimeSession>, message: AgentInstanceRuntimeSignal): Promise<void> {
     const sender = this.targets.get(session.run.instanceId);
-    if (sender?.session !== session) throw new Error("Agent Instance signal sender has no live Runtime binding");
+    // A reconnect or disconnect already replaced this session in the live map
+    // while an in-flight signal still held the old session (XMATRIX-HUB-7P).
+    // That is the caller's stale binding, not a Hub session failure.
+    if (sender?.session !== session) {
+      throw new RuntimeClientOperationError("agent_delivery_binding_stale");
+    }
     const outbound = liveAgentSignalMessage(session, message);
     if (!outbound) return;
     const recipients = [...this.targets.values()].filter(({ session: candidate }) =>

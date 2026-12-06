@@ -392,6 +392,13 @@ test("XMATRIX-HUB-AA: terminal Run or Instance reconnect rejections are ordinary
   }
 });
 
+test("XMATRIX-HUB-7P: stale Agent live delivery binding is an ordinary client refusal", async () => {
+  const { frame, logged } = await answered(() => { throw new RuntimeClientOperationError("agent_delivery_binding_stale"); });
+  assert.deepEqual([frame.failure.code, frame.failure.retryable], ["agent_delivery_binding_stale", false]);
+  assert.equal(logged.error.length, 0, "a replaced or closed live binding is not a Hub session failure");
+  assert.deepEqual(logged.warn.map(([message]) => message), ["xMatrix runtime product rejection"]);
+});
+
 test("XMATRIX-HUB-F0: ended Agent Run append rejections warn with their fence reason; mismatches stay errors", async () => {
   const cases = [
     ...["run_not_live", "instance_deleted", "instance_handed_off", "execution_cancelled"].map(reason => [reason, "warn"]),
