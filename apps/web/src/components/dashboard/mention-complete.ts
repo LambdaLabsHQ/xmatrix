@@ -1269,16 +1269,19 @@ export function completeMention(
   // From the token end, not the caret: the picked candidate replaces the whole
   // mention the human is pointing at.
   const suffix = draft.slice(active.tokenEnd);
-  // The trailing space only separates the mention from what follows it, so text
-  // that already starts with whitespace needs no second one.
+  // The trailing space only separates the mention from text on the same line,
+  // so only existing horizontal whitespace avoids adding a second one (and the
+  // caret still advances past it so completion leaves the token instead of
+  // trapping Enter). A newline after the mention still gets a trailing space.
   const separator = candidate.completionSuffix ?? " ";
+  const hasHorizontalSpace = separator === " " && /^[\t\p{Zs}]/u.test(suffix);
   const insert = `@${candidate.mention || candidate.name}${
-    separator === " " && /^\s/u.test(suffix) ? "" : separator
+    hasHorizontalSpace ? "" : separator
   }`;
   const value = `${draft.slice(0, active.start)}${insert}${suffix}`;
   return {
     value,
-    cursor: active.start + insert.length,
+    cursor: active.start + insert.length + (hasHorizontalSpace ? 1 : 0),
   };
 }
 

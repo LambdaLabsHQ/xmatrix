@@ -216,3 +216,57 @@ test("editableMarkdownOf preserves trailing spaces on earlier paragraphs and isL
   });
   assert.equal(isLiveBlockCodeSelection(plainState), false);
 });
+
+test("editableMarkdownOf preserves trailing spaces in lists, headings, blockquotes, and table cells", () => {
+  const orderedListDoc = pageSchema.node("doc", null, [
+    pageSchema.node("ordered_list", null, [
+      pageSchema.node("list_item", null, [
+        pageSchema.node("paragraph", null, [pageSchema.text("第一项 @claude ")]),
+      ]),
+      pageSchema.node("list_item", null, [
+        pageSchema.node("paragraph", null, [pageSchema.text("第二项 @antigravity model:opus ")]),
+      ]),
+    ]),
+  ]);
+  const orderedMd = editableMarkdownOf(orderedListDoc);
+  assert.equal(orderedMd, "1. 第一项 @claude \n2. 第二项 @antigravity model:opus ");
+  let lastEnd = 1;
+  orderedListDoc.descendants((node, pos) => {
+    if (node.isTextblock) lastEnd = pos + 1 + node.content.size;
+  });
+  const orderedOffsets = markdownCursorOffsetsOf(orderedListDoc, lastEnd, lastEnd, lastEnd);
+  assert.equal(orderedOffsets.caretOffset, orderedMd.length);
+  assert.equal(proseMirrorPosOfMarkdownOffset(orderedListDoc, orderedOffsets.caretOffset, orderedMd), lastEnd);
+
+  const bulletAndTaskDoc = pageSchema.node("doc", null, [
+    pageSchema.node("bullet_list", null, [
+      pageSchema.node("list_item", null, [
+        pageSchema.node("paragraph", null, [pageSchema.text("bullet @antigravity ")]),
+      ]),
+      pageSchema.node("list_item", { checked: false }, [
+        pageSchema.node("paragraph", null, [pageSchema.text("task @antigravity ")]),
+      ]),
+    ]),
+  ]);
+  assert.equal(editableMarkdownOf(bulletAndTaskDoc), "- bullet @antigravity \n- [ ] task @antigravity ");
+
+  const headingAndQuoteDoc = pageSchema.node("doc", null, [
+    pageSchema.node("heading", { level: 2 }, [pageSchema.text("标题 @antigravity ")]),
+    pageSchema.node("blockquote", null, [
+      pageSchema.node("paragraph", null, [pageSchema.text("引用 @antigravity ")]),
+    ]),
+  ]);
+  assert.equal(editableMarkdownOf(headingAndQuoteDoc), "## 标题 @antigravity \n\n> 引用 @antigravity ");
+
+  const tableDoc = pageSchema.node("doc", null, [
+    pageSchema.node("table", null, [
+      pageSchema.node("table_row", null, [
+        pageSchema.node("table_header", null, [pageSchema.text("Col")]),
+      ]),
+      pageSchema.node("table_row", null, [
+        pageSchema.node("table_cell", null, [pageSchema.text("ask @antigravity ")]),
+      ]),
+    ]),
+  ]);
+  assert.equal(editableMarkdownOf(tableDoc), "| Col |\n| --- |\n| ask @antigravity  |");
+});

@@ -304,26 +304,34 @@ export function summonConditionCandidates(candidates: MentionCandidate[], query:
   return matched.map(candidate => ({ ...candidate, name: `@${candidate.name}` }));
 }
 
+const HORIZONTAL_SPACE_START_RE = /^[\t\p{Zs}]/u;
+
 /** Only an explicit completion replaces the active fragment; surrounding text is immutable. */
 export function completeLaunchFragment(body: string, active: ActiveMention, picked: AutoLaunchTags) {
   const prefix = body.slice(0, active.start);
   const hasConditions = Object.keys(picked).length > 0;
   const summon = summonAtCompletion(prefix, active.start);
+  const suffix = body.slice(active.tokenEnd);
+  const hasHorizontalSpace = HORIZONTAL_SPACE_START_RE.test(suffix);
   if (picked.harness) {
     const start = summon?.start ?? active.start;
     const fragment = formatAutoLaunchMention({ ...summon?.tags, ...picked }, true);
-    const suffix = body.slice(active.tokenEnd);
-    const inserted = fragment + (/^\s/u.test(suffix) ? "" : " ");
-    return { value: body.slice(0, start) + inserted + suffix, cursor: start + inserted.length };
+    const inserted = fragment + (hasHorizontalSpace ? "" : " ");
+    return {
+      value: body.slice(0, start) + inserted + suffix,
+      cursor: start + inserted.length + (hasHorizontalSpace ? 1 : 0),
+    };
   }
   const canonical = formatAutoLaunchMention(picked);
   // A condition after a summon is just a field. A fresh condition is itself the
   // summon's first word (`@machine:Laptop`); a fresh Auto inserts `@auto`.
   const fragment = !hasConditions ? canonical
     : `${summon ? "" : "@"}${canonical.slice("@auto ".length)}`;
-  const suffix = body.slice(active.tokenEnd);
-  const inserted = fragment + (/^\s/u.test(suffix) ? "" : " ");
-  return { value: prefix + inserted + suffix, cursor: prefix.length + inserted.length };
+  const inserted = fragment + (hasHorizontalSpace ? "" : " ");
+  return {
+    value: prefix + inserted + suffix,
+    cursor: prefix.length + inserted.length + (hasHorizontalSpace ? 1 : 0),
+  };
 }
 
 export type CompletionSummon = AutoLaunchMention;

@@ -339,3 +339,68 @@ test("pressing Space after picking a summon dismisses optional parameters cleanl
   await expect(overlay).toHaveCount(0);
   await expectDraft(input, "@codex model check");
 });
+
+test("end-of-line @ declarations in lists and headings preserve trailing space so Enter lands and inserts a new line", async ({ page }) => {
+  const validMessage = (body: string) => ({
+    message: {
+      messageId: "list-msg-1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      from: { kind: "user", userId: "e2e-user", email: "e2e@example.com", label: "E2E Tester" },
+      body,
+      sentAt: "2026-07-01T00:00:00.000Z",
+    },
+  });
+  await fixtureJson(page, "list-post", "**/api/xmatrix/channels/channel-general/messages",
+    validMessage("1. check @codex"), { method: "POST" });
+  await fixtureJson(page, "list-patch", "**/api/xmatrix/channels/channel-general/messages/**",
+    validMessage("1. check @codex\n2. second @codex model:test-model"), { method: "PATCH" });
+  const input = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+  await input.click();
+  await input.pressSequentially("1. check @cod");
+  await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, "1. check @codex ");
+  // First Enter lands the command and dismisses passive parameter completion; second Enter creates item 2.
+  await input.press("Enter");
+  await expect(overlay).toHaveCount(0);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "list-post")).length).toBe(1);
+  await input.press("Enter");
+  await input.pressSequentially("second @codex model:tes");
+  await expect(overlay.getByRole("option").filter({ hasText: "model:test-model" })).toBeVisible();
+  await input.press("Enter");
+  await expectDraft(input, "1. check @codex \n2. second @codex model:test-model ");
+  await input.press("Enter");
+  await expect(overlay).toHaveCount(0);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "list-patch")).length).toBe(1);
+  await input.press("Enter");
+  await input.pressSequentially("third item");
+  await expectDraft(input, "1. check @codex \n2. second @codex model:test-model \n3. third item");
+});
+
+test("end-of-line @ declaration before another paragraph inserts a space and lets Enter split the line", async ({ page }) => {
+  const input = page.locator('[data-live-block-editor="insert"]').first();
+  const overlay = page.locator(".app-mention-suggestions");
+  await input.click();
+  await input.pressSequentially("line one @codex");
+  await input.press("Escape");
+  await expect(overlay).toHaveCount(0);
+  await input.press("Enter");
+  await input.press("Enter");
+  await input.pressSequentially("line two");
+
+  // Place caret right at the end of `@codex` on line 1 (directly before the second paragraph).
+  const eolOffset = "line one @codex".length;
+  await setDraftSelection(input, eolOffset, eolOffset);
+  await expect(overlay.getByRole("option").filter({ hasText: /^codex$/u })).toBeVisible();
+
+  // First Enter accepts `@codex` and appends a horizontal space before `\n\n` instead of looping.
+  await input.press("Enter");
+  await expectDraft(input, "line one @codex \n\nline two");
+
+  // Next Enter splits line 1 onto a new paragraph (since `@codex` was already landed above).
+  await input.press("Enter");
+  await input.pressSequentially("middle line");
+  await expectDraft(input, "line one @codex \n\nmiddle line\n\nline two");
+});

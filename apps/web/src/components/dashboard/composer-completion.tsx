@@ -897,6 +897,15 @@ export function useComposerCompletion({
       }
     }
     if (event.key === "Tab" || event.key === "Enter") {
+      if (!showSlashSuggestions && !showReferenceSuggestions) {
+        const item = visibleMentionItems[activeIndex];
+        if (item?.type === "candidate" && item.candidate.unavailable) {
+          // If every matching row is unavailable, never trap Enter in the popup.
+          if (event.key === "Enter") return false;
+          event.preventDefault();
+          return true;
+        }
+      }
       event.preventDefault();
       if (showSlashSuggestions) {
         applySlashItem(activeIndex);
@@ -904,8 +913,6 @@ export function useComposerCompletion({
         const candidate = referenceItems[activeIndex] ?? referenceItems[0];
         if (candidate) applyReference(candidate);
       } else {
-        const item = visibleMentionItems[activeIndex];
-        if (item?.type === "candidate" && item.candidate.unavailable) return true;
         applyMentionItem(activeIndex);
       }
       return true;
