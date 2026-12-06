@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatMessageDateTime } from "./channel-history";
 import { Face } from "./face";
@@ -10,6 +11,7 @@ import {
   sliceGutterAuthors,
   type BlockAuthorEntry,
 } from "./block-author-gutter-model";
+import type { ProofTermSummary } from "./proof-term-model";
 
 const POPOVER_MAX_WIDTH = 216;
 const VIEWPORT_MARGIN = 8;
@@ -61,6 +63,12 @@ export interface BlockAuthorGutterProps {
   readonly className?: string;
   /** Inline style override (e.g. `top` pixel coordinate inside PageEditor's overlay frame). */
   readonly style?: React.CSSProperties;
+  /** Optional block-level Proof Term provenance summary (zero extra row in prose flow). */
+  readonly proofSummary?: ProofTermSummary;
+  /** Whether the block's Proof Term panel is currently expanded. */
+  readonly proofOpen?: boolean;
+  /** Toggle handler for expanding/collapsing the block's Proof Term panel. */
+  readonly onToggleProof?: () => void;
 }
 
 /**
@@ -80,6 +88,9 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
   layout = "responsive",
   className,
   style,
+  proofSummary,
+  proofOpen = false,
+  onToggleProof,
 }: BlockAuthorGutterProps) {
   const triggerRef = useRef<HTMLDivElement | null>(null);
   const [popoverAnchor, setPopoverAnchor] = useState<PopoverAnchor | null>(null);
@@ -124,49 +135,73 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
       aria-label={fullTimeText ? `${allNames}, ${fullTimeText}` : allNames}
       className={cn(
         "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
-        layoutClass,
-        revealed
+        proofSummary ? "flex-col items-end justify-start gap-0.5" : layoutClass,
+        revealed || proofOpen
           ? "pointer-events-auto opacity-100"
           : "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
         className,
       )}
     >
-      {showTime && timeText && (
-        <time
-          dateTime={timestamp ?? undefined}
-          data-testid="block-author-time"
+      <div className={cn("inline-flex", layoutClass)}>
+        {showTime && timeText && (
+          <time
+            dateTime={timestamp ?? undefined}
+            data-testid="block-author-time"
+            className={cn(
+              "app-block-author-time shrink-0 whitespace-nowrap text-right leading-none tabular-nums text-muted-foreground/75",
+              layout === "stacked"
+                ? "text-[8.5px] tracking-[-0.03em]"
+                : layout === "inline"
+                  ? "text-[10.5px]"
+                  : "max-w-[36px] truncate text-[8.5px] tracking-[-0.03em] @[850px]/doc-surface:max-w-none @[850px]/doc-surface:text-[9.5px] @[850px]/doc-surface:tracking-normal @[960px]/doc-surface:text-[10.5px]",
+            )}
+          >
+            {timeText}
+          </time>
+        )}
+        <span className="inline-flex shrink-0 items-center justify-end -space-x-1.5">
+          {shownAuthors.map((author) => (
+            <Face
+              key={author.key}
+              of={author.face}
+              size="xs"
+              shape="circle"
+              glass={false}
+              className="rounded-full ring-[1.75px] ring-[var(--m-island-bg,var(--card))]"
+            />
+          ))}
+          {overflowCount > 0 && (
+            <span
+              data-testid="block-author-overflow"
+              className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[9.5px] font-bold leading-none text-muted-foreground ring-[1.75px] ring-[var(--m-island-bg,var(--card))]"
+            >
+              +{overflowCount}
+            </span>
+          )}
+        </span>
+      </div>
+      {proofSummary && onToggleProof && (
+        <button
+          type="button"
+          data-testid="block-proof-term-trigger"
+          aria-expanded={proofOpen}
+          title={proofSummary.fullLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleProof();
+          }}
           className={cn(
-            "app-block-author-time shrink-0 whitespace-nowrap text-right leading-none tabular-nums text-muted-foreground/75",
-            layout === "stacked"
-              ? "text-[8.5px] tracking-[-0.03em]"
-              : layout === "inline"
-                ? "text-[10.5px]"
-                : "max-w-[36px] truncate text-[8.5px] tracking-[-0.03em] @[850px]/doc-surface:max-w-none @[850px]/doc-surface:text-[9.5px] @[850px]/doc-surface:tracking-normal @[960px]/doc-surface:text-[10.5px]",
+            "inline-flex max-w-full cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] leading-none tabular-nums text-muted-foreground/80 transition-colors hover:bg-foreground/[0.06] hover:text-foreground",
+            proofOpen && "bg-foreground/[0.06] text-foreground",
           )}
         >
-          {timeText}
-        </time>
-      )}
-      <span className="inline-flex shrink-0 items-center justify-end -space-x-1.5">
-        {shownAuthors.map((author) => (
-          <Face
-            key={author.key}
-            of={author.face}
-            size="xs"
-            shape="circle"
-            glass={false}
-            className="rounded-full ring-[1.75px] ring-[var(--m-island-bg,var(--card))]"
+          <span className="truncate">{proofSummary.compactLabel}</span>
+          <ChevronRight
+            aria-hidden="true"
+            className={cn("size-2.5 shrink-0 opacity-75 transition-transform", proofOpen && "rotate-90")}
           />
-        ))}
-        {overflowCount > 0 && (
-          <span
-            data-testid="block-author-overflow"
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[9.5px] font-bold leading-none text-muted-foreground ring-[1.75px] ring-[var(--m-island-bg,var(--card))]"
-          >
-            +{overflowCount}
-          </span>
-        )}
-      </span>
+        </button>
+      )}
       {popoverAnchor && typeof document !== "undefined" && createPortal(
         <div
           role="tooltip"
@@ -187,6 +222,11 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
               {fullTimeText}
               {fullTimeText && meta ? " · " : ""}
               {meta}
+            </div>
+          )}
+          {proofSummary && (
+            <div className="mt-1 border-t border-border/50 pt-1 text-[10.5px] text-muted-foreground tabular-nums">
+              {proofSummary.fullLabel}
             </div>
           )}
         </div>,

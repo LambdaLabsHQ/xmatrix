@@ -128,6 +128,12 @@ pub fn draft_plan_send_split(Int32, Int32, Bool, Int32, Bool) -> DraftSendSplitP
 
 pub fn draft_should_clear_reply_on_recall(Bool, Bool) -> Bool
 
+pub fn eval_trace_attach_slot(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn eval_trace_monoid_fold(Int64, Int32, Int32, Int32, Int32, Int64, Int32, Int32, Int32, Int32) -> EvalTraceMetrics
+
+pub fn eval_trace_surface_mode(Bool, Bool, Bool) -> Int32
+
 pub fn find_trailing_condition_summon_field(FixedArray[Int32]) -> SpanBounds
 
 pub fn gh_pr_ci_is_terminal(Bool, Bool) -> Bool
@@ -456,8 +462,6 @@ pub fn unanswered_start_verdict(Int32, Bool) -> UnansweredStartVerdict
 
 pub fn warmup_dispatch_count(Int32, Int32, Int32, Int32) -> Int32
 
-pub fn work_trace_attachment_slot(Bool, Bool, Bool, Bool) -> Int32
-
 pub fn working_presence_block_anchor_slot(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn working_presence_derived_verb(Int32, Bool, Bool, Bool) -> Int32
@@ -519,6 +523,14 @@ pub(all) struct DraftSendSplitPlan {
   remaining_offset : Int32
   remaining_len : Int32
   remaining_cursor : Int32
+}
+
+pub(all) struct EvalTraceMetrics {
+  duration_ms : Int64
+  action_count : Int32
+  turn_count : Int32
+  added_lines : Int32
+  removed_lines : Int32
 }
 
 pub struct FenceLineParse {

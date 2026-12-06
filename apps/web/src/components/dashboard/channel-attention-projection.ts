@@ -10,6 +10,7 @@
  * zero client-side history parking guesses, zero synthetic `liveWork` rows.
  */
 
+import { evalTraceSurfaceMode } from "@xmatrix/core-mbt";
 import {
   isActiveWorkingPresenceVerb,
   pipeValue,
@@ -20,6 +21,7 @@ import {
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import { timelineItemActivity } from "./conversation-activity-rows";
+import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
 import { extractWorkingPresenceSelection } from "./collaborative-selection";
 import {
   formatWorkingCursorAction,
@@ -165,33 +167,35 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
   let lastHostBlockId: string | undefined;
 
   for (const row of rows) {
+    const recordLiveWork = (trace: TimelineItem) => {
+      const traceActivity = trace.recalledAt ? undefined : timelineItemActivity(trace);
+      if (traceActivity?.kind === "work" && traceActivity.inProgress && trace.senderInstanceId) {
+        if (traceActivity.startedAt) persistedWorkStartedAtByInstance.set(trace.senderInstanceId, traceActivity.startedAt);
+        persistedWorkByInstance.set(trace.senderInstanceId, {
+          activity: traceActivity,
+          ...(trace.messageId ? { messageId: trace.messageId } : {}),
+        });
+      }
+    };
     if (isRenderableHostBlock(row)) {
       const key = rowBlockKey(row);
       hostBlockIds.add(key);
       registerRowAliases(row, key, aliasToHostBlock);
-      for (const trace of row.attachedWorkTraces ?? []) {
-        const traceActivity = trace.recalledAt ? undefined : timelineItemActivity(trace);
-        if (traceActivity?.kind === "work" && traceActivity.inProgress && trace.senderInstanceId) {
-          if (traceActivity.startedAt) persistedWorkStartedAtByInstance.set(trace.senderInstanceId, traceActivity.startedAt);
-          persistedWorkByInstance.set(trace.senderInstanceId, {
-            activity: traceActivity,
-            ...(trace.messageId ? { messageId: trace.messageId } : {}),
-          });
-        }
-      }
+      for (const trace of row.attachedWorkTraces ?? []) recordLiveWork(trace);
       lastHostBlockId = key;
       continue;
     }
     const key = rowBlockKey(row);
     knownNonHostIds.add(key);
     if (row.id !== key) knownNonHostIds.add(row.id);
-    const activity = row.recalledAt ? undefined : timelineItemActivity(row);
-    if (activity?.kind === "work" && activity.inProgress && row.senderInstanceId) {
-      if (activity.startedAt) persistedWorkStartedAtByInstance.set(row.senderInstanceId, activity.startedAt);
-      persistedWorkByInstance.set(row.senderInstanceId, {
-        activity,
-        ...(row.messageId ? { messageId: row.messageId } : {}),
-      });
+    if (row.foldedWorkTraces?.length) {
+      for (const trace of row.foldedWorkTraces) {
+        if (trace.messageId) knownNonHostIds.add(trace.messageId);
+        if (trace.id) knownNonHostIds.add(trace.id);
+        recordLiveWork(trace);
+      }
+    } else {
+      recordLiveWork(row);
     }
     if (lastHostBlockId) {
       aliasToHostBlock.set(key, lastHostBlockId);
@@ -421,27 +425,51 @@ export function projectChannelAttention(params: {
     },
   );
 
-  const isHiddenOnlineLiveWork = (item: TimelineItem): boolean => {
+  const isHiddenOnlineLiveWork = (item: TimelineItem, hasSubjectBlock: boolean): boolean => {
     const activity = item.recalledAt ? undefined : timelineItemActivity(item);
-    return Boolean(
-      activity?.kind === "work"
-      && activity.inProgress
-      && item.senderInstanceId
-      && (onlineById.size === 0 || onlineById.has(item.senderInstanceId)),
+    if (activity?.kind !== "work") return false;
+    const hasActiveCursorForActor = Boolean(
+      item.senderInstanceId && (onlineById.size === 0 || onlineById.has(item.senderInstanceId)),
     );
+    return evalTraceSurfaceMode({
+      isRunning: Boolean(activity.inProgress),
+      hasActiveCursorForActor,
+      hasSubjectBlock,
+    }) === "cursor_only";
   };
 
-  const visibleRows = foldedRows
-    .filter((row) => !isHiddenOnlineLiveWork(row))
-    .map((row) => {
-      if (!row.attachedWorkTraces?.length) return row;
-      const visibleTraces = row.attachedWorkTraces.filter((trace) => !isHiddenOnlineLiveWork(trace));
-      if (visibleTraces.length === row.attachedWorkTraces.length) return row;
-      return {
+  const visibleRows: TimelineItem[] = [];
+  for (const row of foldedRows) {
+    if (row.foldedWorkTraces?.length) {
+      const visibleFolded = row.foldedWorkTraces.filter(
+        (trace) => !isHiddenOnlineLiveWork(trace, Boolean(resolveExplicitTraceSubjectBlockId(trace))),
+      );
+      if (visibleFolded.length === 0) continue;
+      if (visibleFolded.length === row.foldedWorkTraces.length) {
+        visibleRows.push(row);
+      } else if (visibleFolded.length === 1) {
+        visibleRows.push({ ...visibleFolded[0]!, continuation: true });
+      } else {
+        visibleRows.push({ ...row, folded: visibleFolded, foldedWorkTraces: visibleFolded });
+      }
+      continue;
+    }
+    if (isHiddenOnlineLiveWork(row, Boolean(resolveExplicitTraceSubjectBlockId(row)))) continue;
+    if (!row.attachedWorkTraces?.length) {
+      visibleRows.push(row);
+      continue;
+    }
+    const rowHasSubject = Boolean(row.messageId || row.id);
+    const visibleTraces = row.attachedWorkTraces.filter((trace) => !isHiddenOnlineLiveWork(trace, rowHasSubject));
+    if (visibleTraces.length === row.attachedWorkTraces.length) {
+      visibleRows.push(row);
+    } else {
+      visibleRows.push({
         ...row,
         attachedWorkTraces: visibleTraces.length > 0 ? visibleTraces : undefined,
-      };
-    });
+      });
+    }
+  }
 
   return {
     visibleRows,

@@ -2,7 +2,7 @@
 
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, Copy, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Copy, History, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -33,6 +33,9 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onReact,
   onEdit,
   onRecall,
+  proofLabel,
+  proofOpen,
+  onToggleProof,
 }: {
   point: BlockContextMenuPoint;
   provenance: ReactNode;
@@ -44,6 +47,9 @@ export const BlockContextMenu = memo(function BlockContextMenu({
   onReact: (emoji: string) => void;
   onEdit?: () => void;
   onRecall?: () => void;
+  proofLabel?: string;
+  proofOpen?: boolean;
+  onToggleProof?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
@@ -113,6 +119,12 @@ export const BlockContextMenu = memo(function BlockContextMenu({
         {onRerunCommand && (
           <button type="button" role="menuitem" data-action="rerun-command" className={ITEM_CLASS_NAME} onClick={run(onRerunCommand)}>
             <RotateCcw /> Modify and re-run
+          </button>
+        )}
+        {onToggleProof && proofLabel && (
+          <button type="button" role="menuitem" data-action="toggle-proof" className={ITEM_CLASS_NAME} onClick={run(onToggleProof)}>
+            <History />
+            <span className="truncate">{proofOpen ? "Hide derivation" : `Derivation (${proofLabel})`}</span>
           </button>
         )}
         <button type="button" role="menuitem" className={ITEM_CLASS_NAME} onClick={run(onCopy)}>
