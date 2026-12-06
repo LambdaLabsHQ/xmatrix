@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE } from "@xmatrix/protocol";
+import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE, defaultMessagePosition } from "@xmatrix/protocol";
 import {
   findDocumentCommentById,
   locateDocumentAnchor,
@@ -32,10 +32,19 @@ const SAMPLE_CHUNKS = [
 ];
 
 test("projectChannelDocumentWindow hides internal chunk IDs, work traces, and recalled rows behind continuous text", () => {
-  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, true);
+  const win = projectChannelDocumentWindow("ch-1", SAMPLE_CHUNKS, true, {
+    historyHeadSequence: 42,
+    contentRevision: 7,
+  });
   assert.equal(win.view.channelId, "ch-1");
   assert.equal(win.view.hasOlder, true);
   assert.equal(win.view.beforeCursor, 10);
+  assert.equal(win.view.beforePosition, defaultMessagePosition(10));
+  assert.equal(win.view.beforeMessageId, "m1");
+  assert.equal(win.view.windowStartPosition, defaultMessagePosition(10));
+  assert.equal(win.view.windowEndPosition, defaultMessagePosition(14));
+  assert.equal(win.view.historyHeadSequence, 42);
+  assert.equal(win.view.contentRevision, 7);
   assert.equal(
     win.view.text,
     "Intro paragraph with alpha token.\n\nMiddle section covering beta details.\n\nClosing section with gamma summary.",
@@ -43,6 +52,35 @@ test("projectChannelDocumentWindow hides internal chunk IDs, work traces, and re
   assert.equal(win.chunks.length, 3);
   assert.equal(win.view.text.includes("m1"), false);
   assert.equal(win.view.text.includes("internal trace"), false);
+});
+
+test("projectChannelDocumentWindow computes position cursors across mid-document under: replies and hidden edge rows", () => {
+  const insertedReplyPosition = `${defaultMessagePosition(10)}V`;
+  const rows = [
+    { messageId: "m-hidden-edge", sequence: 8, position: `${defaultMessagePosition(8)}`, body: "", recalledAt: "2026-12-06T00:00:00Z" },
+    { messageId: "m-reply", sequence: 99, position: insertedReplyPosition, body: "Mid-document under: reply." },
+    { messageId: "m-tail", sequence: 12, body: "Tail block." },
+  ];
+  const win = projectChannelDocumentWindow("ch-1", rows, true, {
+    historyHeadSequence: 99,
+    contentRevision: 15,
+  });
+  // Cursor anchors on the earliest raw position row (including hidden/recalled edge rows)
+  // so paging strictly before it matches PostgreSQL `order=position` with zero gap.
+  assert.equal(win.view.beforePosition, defaultMessagePosition(8));
+  assert.equal(win.view.beforeMessageId, "m-hidden-edge");
+  assert.equal(win.view.windowStartPosition, defaultMessagePosition(8));
+  assert.equal(win.view.windowEndPosition, defaultMessagePosition(12));
+  assert.equal(win.view.historyHeadSequence, 99);
+  assert.equal(win.view.contentRevision, 15);
+  assert.equal(win.view.text, "Mid-document under: reply.\n\nTail block.");
+
+  const terminal = projectChannelDocumentWindow("ch-1", rows, false);
+  assert.equal(terminal.view.beforePosition, undefined);
+  assert.equal(terminal.view.beforeMessageId, undefined);
+  assert.equal(terminal.view.beforeCursor, undefined);
+  assert.equal(terminal.view.windowStartPosition, defaultMessagePosition(8));
+  assert.equal(terminal.view.windowEndPosition, defaultMessagePosition(12));
 });
 
 test("planChannelDocumentPatch plans single-chunk edits, cross-chunk 3-chunk merges, insert_after, and fail-closed errors", () => {
