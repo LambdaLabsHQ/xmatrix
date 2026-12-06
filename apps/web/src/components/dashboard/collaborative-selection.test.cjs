@@ -511,7 +511,7 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
   const rawInlineCode = [
     "第一段概览。",
     "",
-    "初扫已暴露一批明显远离目标的仓库：`agent-router`（PR 4.4m）、`pixelate-run`（CI 3.1m）。",
+    "初扫已暴露一批明显远离目标的仓库：`alpha-service`（PR 4.4m）、`beta-worker`（CI 3.1m）。",
     "",
     "下一步：精读 `xmatrix` 形式化验证实践。",
   ].join("\n");
@@ -520,8 +520,8 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
   const icP2Start = icP1End + 2;
   const icP2End = rawInlineCode.indexOf("\n\n", icP2Start);
   const icP3Start = icP2End + 2;
-  const codeStart = rawInlineCode.indexOf("`agent-router`");
-  const codeEnd = codeStart + "`agent-router`".length;
+  const codeStart = rawInlineCode.indexOf("`alpha-service`");
+  const codeEnd = codeStart + "`alpha-service`".length;
   const codeTree = {
     type: "root",
     children: [
@@ -549,22 +549,22 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
             properties: {},
             // Matches mdast-util-to-hast: `<code>` carries position including backticks; child text has no position.
             position: { start: { offset: codeStart }, end: { offset: codeEnd } },
-            children: [{ type: "text", value: "agent-router" }],
+            children: [{ type: "text", value: "alpha-service" }],
           },
           {
             type: "text",
             value: "（PR 4.4m）、",
-            position: { start: { offset: codeEnd }, end: { offset: rawInlineCode.indexOf("`pixelate-run`") } },
+            position: { start: { offset: codeEnd }, end: { offset: rawInlineCode.indexOf("`beta-worker`") } },
           },
           {
             type: "element",
             tagName: "code",
             properties: {},
             position: {
-              start: { offset: rawInlineCode.indexOf("`pixelate-run`") },
-              end: { offset: rawInlineCode.indexOf("`pixelate-run`") + "`pixelate-run`".length },
+              start: { offset: rawInlineCode.indexOf("`beta-worker`") },
+              end: { offset: rawInlineCode.indexOf("`beta-worker`") + "`beta-worker`".length },
             },
-            children: [{ type: "text", value: "pixelate-run" }],
+            children: [{ type: "text", value: "beta-worker" }],
           },
           {
             type: "text",
@@ -601,7 +601,7 @@ test("applyCollaborativeSelectionsToHast renders kind='anchor' with warm gold co
   assert.equal(inlineCodeApplied, true);
   const inlineCodeSpans = findSelectionSpans(codeTree);
   assert.equal(inlineCodeSpans.length, 1);
-  assert.equal(textOf(inlineCodeSpans[0]), "agent-router");
+  assert.equal(textOf(inlineCodeSpans[0]), "alpha-service");
   // Slot MUST sit at index 2 (immediately after paragraph 2, BEFORE paragraph 3), NEVER at index 3!
   assert.equal(codeTree.children.length, 4);
   assert.equal(codeTree.children[2].tagName, INLINE_COMMENT_SLOT_TAG);
