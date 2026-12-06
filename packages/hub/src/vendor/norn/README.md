@@ -1,10 +1,12 @@
 # Norn snapshot
 
-Source: https://github.com/norn-lang/norn/tree/50cb9857f5c1582deafa52b5a38f749e7f0861ef
+Source: https://github.com/norn-lang/norn/tree/addf8163a3662424b46b9be2303700ca37c54248
 
-Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator and
-the request ledger are included. A program stores no state of its own: each pass
-evaluates it from the top against a ledger the host keeps.
+Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator,
+the serializable continuation runtime and the request ledger are included.
+New programs suspend delimited continuations in the ledger without top-down
+replay or `~key`; legacy v1/v2 replay ledgers remain supported for backward
+compatibility.
 The standard library's text is `std.ts`. The file reader
 (`frontend/check/node.ts`), the simulated team, the browser entry and the
 CLI are not included.
@@ -33,6 +35,7 @@ Refresh with `node scripts/vendor-norn-core.mjs <local-norn-checkout>`.
 - `frontend/lexer.ts`
 - `frontend/parser.ts`
 - `runtime/code.ts`
+- `runtime/continuation.ts`
 - `runtime/facts.ts`
 - `runtime/form.ts`
 - `runtime/ledger.ts`

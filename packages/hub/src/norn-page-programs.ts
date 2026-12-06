@@ -368,8 +368,19 @@ function programStatus(name: string, source: string, problem: string | undefined
     ? ledger.pinnedLibraries : undefined;
   const activeLibraries = pinned ?? (catalog && Object.keys(catalog.libraries).length ? catalog.libraries : undefined);
   const libraryProblems = pinned ? undefined : (catalog && Object.keys(catalog.problems).length ? catalog.problems : undefined);
+  const isLegacy = Boolean(program && ledger && (ledger.identityScheme ?? 1) <= 2);
+  const pinnedStd = program?.state === "running" && ledger && "pinnedStd" in ledger && typeof ledger.pinnedStd === "string"
+    ? ledger.pinnedStd : undefined;
+  const checkOpts = activeLibraries || libraryProblems || isLegacy || pinnedStd
+    ? {
+      ...(activeLibraries ? { libraries: activeLibraries } : {}),
+      ...(libraryProblems ? { libraryProblems } : {}),
+      ...(isLegacy ? { legacyKey: true } : {}),
+      ...(pinnedStd ? { stdSource: pinnedStd } : isLegacy ? { legacyStd: (ledger!.identityScheme ?? 1) === 1 ? "v1" as const : "v2" as const } : {}),
+    }
+    : undefined;
   const checked = problem === undefined
-    ? checkNornProgram(source, activeLibraries || libraryProblems ? { libraries: activeLibraries, libraryProblems } : undefined)
+    ? checkNornProgram(source, checkOpts)
     : { refusal: problem };
   const now = Date.now();
   const branches = buildBranchStatuses(ledger, pageTitles);

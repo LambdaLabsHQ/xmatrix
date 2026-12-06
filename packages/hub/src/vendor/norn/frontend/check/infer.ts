@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@50cb9857f5c1582deafa52b5a38f749e7f0861ef; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Type inference for Norn programs (docs/types.md §1–§6a).
  *
@@ -59,6 +59,8 @@ export interface LoadLibraryOptions {
   strictVisibility?: boolean;
   /** Connector manifests the library's `Events.kind` and `Actions.action` calls are checked against. */
   manifests?: readonly ConnectorManifest[];
+  /** Accept legacy v1/v2 `~key` labels when loading pinned pre-continuation libraries. */
+  legacyKey?: boolean;
 }
 
 export interface CheckOptions {
@@ -73,6 +75,8 @@ export interface CheckOptions {
   warnDefaultReport?: boolean;
   /** When true (edition 1 strict mode), require explicit `~by` on `ask`/`confirm`/`choose`/`run`. */
   requireDeadline?: boolean;
+  /** Accept legacy v1/v2 `~key` labels when checking existing unmigrated replay programs. */
+  legacyKey?: boolean;
 }
 
 export interface CheckResult {
@@ -92,7 +96,7 @@ export interface CheckResult {
 /** Checks a program against a host interface, `Std`, and any named libraries. */
 export function checkProgram(program: A.Program, options: CheckOptions): CheckResult {
   const libs = options.libraries ?? {};
-  const checker = new Checker(options.host, options.std, libs, null, false, options.manifests ?? [], options.warnDefaultReport ?? false, options.requireDeadline ?? false);
+  const checker = new Checker(options.host, options.std, libs, null, false, options.manifests ?? [], options.warnDefaultReport ?? false, options.requireDeadline ?? false, options.legacyKey ?? false);
   checker.run(program);
   const diagnostics = sortDiagnostics(checker.diagnostics);
   const ok = !diagnostics.some((diagnostic) => diagnostic.severity === "error");
@@ -121,7 +125,7 @@ export function checkProgram(program: A.Program, options: CheckOptions): CheckRe
 export function loadLibrary(program: A.Program, file: string, host: HostInterface, options: LoadLibraryOptions = {}): Library {
   const name = options.name;
   const libs = options.libraries ?? {};
-  const checker = new Checker(host, options.std ?? null, libs, name ?? "<library>", options.strictVisibility ?? false, options.manifests ?? []);
+  const checker = new Checker(host, options.std ?? null, libs, name ?? "<library>", options.strictVisibility ?? false, options.manifests ?? [], false, false, options.legacyKey ?? false);
   checker.run(program);
   const diagnostics = sortDiagnostics(checker.diagnostics);
   const ok = !diagnostics.some((diagnostic) => diagnostic.severity === "error");
@@ -245,6 +249,7 @@ export class Checker {
   private readonly manifests: readonly ConnectorManifest[];
   private readonly warnDefaultReport: boolean;
   private readonly requireDeadline: boolean;
+  private readonly legacyKey: boolean;
   private readonly libraryName: string | null;
   private readonly strictVisibility: boolean;
   private hasExplicitPub = false;
@@ -279,11 +284,6 @@ export class Checker {
   readonly formEvidence: { lambdas: A.Lambda[]; forwardedRuns: (A.Call | A.Pipe)[]; callSites: { node: A.Call | A.Pipe; form: ReportForm }[] } = {
     lambdas: [], forwardedRuns: [], callSites: [],
   };
-  /** Each direct request to a participant whose arguments are all literals, by what it asks of whom (spec §11.2). */
-  private requestScope = new Map<string, A.Call | A.Pipe>();
-  private readonly bindingExprs = new Map<ValueBinding, A.Expression>();
-  private readonly bindingIds = new Map<ValueBinding, number>();
-  private nextBindingId = 1;
   /** The program's last expression, if it has one: it must not be a request (§6a). */
   private programValue: { node: A.Expression; type: Type } | null = null;
   /** Errors in patterns so far, to skip the analysis of a match whose patterns are wrong. */
@@ -303,6 +303,7 @@ export class Checker {
     manifests: readonly ConnectorManifest[] = [],
     warnDefaultReport = false,
     requireDeadline = false,
+    legacyKey = false,
   ) {
     this.host = host;
     this.std = std;
@@ -310,6 +311,7 @@ export class Checker {
     this.manifests = manifests;
     this.warnDefaultReport = warnDefaultReport;
     this.requireDeadline = requireDeadline;
+    this.legacyKey = legacyKey;
     this.libraryName = libraryName;
     this.strictVisibility = strictVisibility;
     this.table = new TypeTable(host.table, libraryName);
@@ -667,9 +669,6 @@ export class Checker {
         ? { ...value, library: this.libraryName, visibility: node.visibility === "pub" ? "pub" : "private" }
         : value;
       this.scope.bind(boundValue.name, boundValue);
-      if (node.pattern.kind === "VarPattern" && bindings.length === 1) {
-        this.bindingExprs.set(boundValue, node.value);
-      }
       if (topLevel) {
         this.localTopLevel.add(boundValue.name);
         this.topLevel.set(boundValue.name, boundValue);
@@ -1012,188 +1011,6 @@ export class Checker {
     return instantiate(found.type, this.level);
   }
 
-  /**
-   * Two requests that ask the same participant for the same thing (or reuse
-   * the same ~key) in one scope fail at runtime because evaluation order is
-   * never part of a request's address (spec §11.2). Immutable `let` bindings
-   * are expanded and pure expressions compared structurally so aliases like
-   * `let a = @auto; let b = @auto` and shared expressions like `task ++ why`
-   * are caught statically before the program runs.
-   */
-  private sameRequest(node: A.Call | A.Pipe, name: string, first: A.Expression | null, args: readonly A.Argument[]): void {
-    const keyArg = args.find((arg): arg is A.LabelledArg => arg.kind === "LabelledArg" && arg.label === "key");
-    if (keyArg !== undefined) {
-      const keyVal = this.canonicalExpr(keyArg.value);
-      if (keyVal === null) return;
-      const scopeKey = JSON.stringify(["key", keyVal]);
-      const earlier = this.requestScope.get(scopeKey);
-      if (earlier === undefined) { this.requestScope.set(scopeKey, node); return; }
-      this.error(
-        "same-request",
-        `this ${name} uses the same ~key as the one at ${position(earlier.span)}; two requests in one scope cannot share a ~key`,
-        node.span,
-      );
-      return;
-    }
-    const positional = [...(first === null ? [] : [first]), ...args.filter((arg): arg is A.Expression => arg.kind !== "LabelledArg")];
-    const posCanonical: unknown[] = [];
-    for (const expr of positional) {
-      const value = this.canonicalExpr(expr);
-      if (value === null) return;
-      posCanonical.push(value);
-    }
-    const labelled = args
-      .filter((arg): arg is A.LabelledArg => arg.kind === "LabelledArg" && arg.label !== "by" && arg.label !== "form" && arg.label !== "key")
-      .sort((a, b) => a.label.localeCompare(b.label));
-    const labelledCanonical: [string, unknown][] = [];
-    for (const arg of labelled) {
-      const value = this.canonicalExpr(arg.value);
-      if (value === null) return;
-      labelledCanonical.push([arg.label, value]);
-    }
-    const scopeKey = JSON.stringify(["content", name, posCanonical, labelledCanonical]);
-    const earlier = this.requestScope.get(scopeKey);
-    if (earlier === undefined) { this.requestScope.set(scopeKey, node); return; }
-    const what = name === "judge" ? "asks the same thing" : "asks the same participant for the same thing";
-    this.error(
-      "same-request",
-      `this ${name} ${what} as the one at ${position(earlier.span)}; give each its own ~key, say what each is about with ~about, or word them differently`,
-      node.span,
-    );
-  }
-
-  private bindingId(value: ValueBinding): number {
-    let id = this.bindingIds.get(value);
-    if (id === undefined) {
-      id = this.nextBindingId++;
-      this.bindingIds.set(value, id);
-    }
-    return id;
-  }
-
-  /**
-   * Canonical structural form for a pure, deterministic expression within the
-   * current scope. Returns null for calls, pipes, or control flow whose result
-   * cannot be equated statically without false positives.
-   */
-  private canonicalExpr(node: A.Expression, seen: Set<ValueBinding> = new Set()): unknown | null {
-    switch (node.kind) {
-      case "IntLiteral": return ["int", node.value];
-      case "FloatLiteral": return ["float", Object.is(node.value, -0) ? "-0" : node.value];
-      case "StringLiteral": return ["str", node.value];
-      case "BoolLiteral": return ["bool", node.value];
-      case "UnitLiteral": return ["unit"];
-      case "TimeLiteral": return ["time", node.epochMs];
-      case "DurationLiteral": return ["dur", node.amount, node.unit];
-      case "RefLiteral": return ["ref", node.refKind, node.value];
-      case "ParticipantLiteral": {
-        const sortedArgs = [...node.args].sort((a, b) => a.label.localeCompare(b.label));
-        const args: [string, unknown][] = [];
-        for (const arg of sortedArgs) {
-          const value = this.canonicalExpr(arg.value, seen);
-          if (value === null) return null;
-          args.push([arg.label, value]);
-        }
-        return ["who", node.name, node.instance, args];
-      }
-      case "TemplateLiteral": {
-        const exprs: unknown[] = [];
-        let allStr = true;
-        for (const expr of node.expressions) {
-          const value = this.canonicalExpr(expr, seen);
-          if (value === null) return null;
-          if (!Array.isArray(value) || value[0] !== "str") allStr = false;
-          exprs.push(value);
-        }
-        if (allStr) {
-          let folded = node.strings[0] ?? "";
-          for (let i = 0; i < exprs.length; i++) folded += String((exprs[i] as [string, string])[1]) + (node.strings[i + 1] ?? "");
-          return ["str", folded];
-        }
-        return ["tpl", node.strings, exprs];
-      }
-      case "Constructor": {
-        const args: unknown[] = [];
-        for (const arg of node.args) {
-          const value = this.canonicalExpr(arg, seen);
-          if (value === null) return null;
-          args.push(value);
-        }
-        return ["ctor", node.name, args];
-      }
-      case "TupleLiteral": {
-        const elements: unknown[] = [];
-        for (const el of node.elements) {
-          const value = this.canonicalExpr(el, seen);
-          if (value === null) return null;
-          elements.push(value);
-        }
-        return ["tuple", elements];
-      }
-      case "ListLiteral": {
-        const elements: unknown[] = [];
-        for (const el of node.elements) {
-          const value = this.canonicalExpr(el, seen);
-          if (value === null) return null;
-          elements.push(value);
-        }
-        const rest = node.rest === null ? null : this.canonicalExpr(node.rest, seen);
-        if (node.rest !== null && rest === null) return null;
-        return ["list", elements, rest];
-      }
-      case "RecordLiteral": {
-        const spread = node.spread === null ? null : this.canonicalExpr(node.spread, seen);
-        if (node.spread !== null && spread === null) return null;
-        const sortedFields = [...node.fields].sort((a, b) => a.name.localeCompare(b.name));
-        const fields: [string, unknown][] = [];
-        for (const field of sortedFields) {
-          const value = this.canonicalExpr(field.value, seen);
-          if (value === null) return null;
-          fields.push([field.name, value]);
-        }
-        return ["rec", spread, fields];
-      }
-      case "FieldAccess": {
-        const record = this.canonicalExpr(node.record, seen);
-        return record === null ? null : ["field", record, node.field];
-      }
-      case "Unary": {
-        const operand = this.canonicalExpr(node.operand, seen);
-        return operand === null ? null : ["unary", node.op, operand];
-      }
-      case "Binary": {
-        const left = this.canonicalExpr(node.left, seen);
-        if (left === null) return null;
-        const right = this.canonicalExpr(node.right, seen);
-        if (right === null) return null;
-        if (node.op === "++" && Array.isArray(left) && left[0] === "str" && Array.isArray(right) && right[0] === "str") {
-          return ["str", String(left[1]) + String(right[1])];
-        }
-        return ["bin", node.op, left, right];
-      }
-      case "Identifier": {
-        const bound = this.resolutions.get(node);
-        if (bound === undefined) return null;
-        if (!seen.has(bound)) {
-          const rhs = this.bindingExprs.get(bound);
-          if (rhs !== undefined) {
-            seen.add(bound);
-            const expanded = this.canonicalExpr(rhs, seen);
-            seen.delete(bound);
-            if (expanded !== null) return expanded;
-          }
-        }
-        return ["bind", this.bindingId(bound)];
-      }
-      case "QualifiedIdentifier": {
-        const bound = this.resolutions.get(node);
-        return bound === undefined ? null : ["bind", this.bindingId(bound)];
-      }
-      default:
-        return null;
-    }
-  }
-
   /** The report type of `run`, given the type of one use of it. */
   private reportOf(run: Type): Type {
     const request = resolve((resolve(run) as TFun).result) as TCon;
@@ -1312,6 +1129,10 @@ export class Checker {
       labels.add(arg.label);
       const param = shape.labels.find((label) => label.label === arg.label);
       if (param === undefined) {
+        if (this.legacyKey && arg.label === "key" && callee.binding?.origin === "builtin" && name !== null && ["ask", "confirm", "choose", "run", "judge", "spawn", "forEach"].includes(name)) {
+          this.argument(arg.value, t.string, { where: `for ~key of ${name}` });
+          continue;
+        }
         const removed = callee.binding?.origin === "builtin" && name !== null ? removedLabel(name, arg.label) : null;
         this.error("unknown-label", removed ?? unknownLabel(name, arg.label, shape), arg.span);
         unknown.push(arg.label);
@@ -1329,9 +1150,6 @@ export class Checker {
           );
         }
       }
-    }
-    if (name !== null && callee.binding?.origin === "builtin" && ["ask", "confirm", "choose", "run", "judge"].includes(name)) {
-      this.sameRequest(node, name, first?.expression ?? null, args);
     }
     // A required label that an unknown one nearly spells is reported with the unknown one.
     const misspelt = new Set(unknown.map((label) => closest(label, shape.labels.map((l) => l.label))));
@@ -1769,8 +1587,6 @@ export class Checker {
       for (const value of this.parameter(param.pattern, type, names, { lambda: node, label: param.label })) this.scope.bind(value.name, value);
       labels.push({ label: param.label, type, optional: param.defaultValue !== null });
     });
-    const savedRequests = this.requestScope;
-    this.requestScope = new Map();
     this.functions.push(context);
     this.lambdaStack.push(node);
     const body = node.body.kind === "RecordLiteral"
@@ -1778,7 +1594,6 @@ export class Checker {
       : this.infer(node.body);
     this.lambdaStack.pop();
     this.functions.pop();
-    this.requestScope = savedRequests;
     this.expect(body, context.returnType, valueSpan(node.body), {
       where: "as the result of this function",
       hint: (expected, found) => {
@@ -1829,31 +1644,18 @@ export class Checker {
       if (next !== null && next.kind === "Block") last = next;
       at = next !== null && next.kind === "If" ? next : null;
     }
-    const condScope = this.requestScope;
-    const branchScopes: Map<string, A.Call | A.Pipe>[] = [];
     const result = last === null ? t.unit : newVar(this.level);
     let first = true;
     for (const branch of branches) {
       this.cursor = branch;
-      this.requestScope = condScope;
       const condition = this.infer(branch.condition);
       this.expect(condition, t.bool, valueSpan(branch.condition), { where: "for the condition of if" });
-      const branchScope = new Map(condScope);
-      this.requestScope = branchScope;
       this.branch(branch.thenBranch, result, last === null, first);
-      branchScopes.push(branchScope);
       first = false;
     }
     if (last !== null) {
-      const elseScope = new Map(condScope);
-      this.requestScope = elseScope;
       this.branch(last, result, false, false);
-      branchScopes.push(elseScope);
     }
-    for (const scope of branchScopes) {
-      for (const [k, v] of scope) if (!condScope.has(k)) condScope.set(k, v);
-    }
-    this.requestScope = condScope;
     return result;
   }
 
@@ -1871,16 +1673,12 @@ export class Checker {
 
   private switchExpression(node: A.Switch): Type {
     const scrutinee = this.infer(node.scrutinee);
-    const baseScope = this.requestScope;
-    const caseScopes: Map<string, A.Call | A.Pipe>[] = [];
     const result = newVar(this.level);
     const rows: Row[] = [];
     const before = this.patternErrors;
     node.cases.forEach((kase, index) => {
       this.cursor = kase;
       const mark = this.scope.mark();
-      const caseScope = new Map(baseScope);
-      this.requestScope = caseScope;
       const binder: Binder = { names: new Map(), parameter: null, within: "pattern" };
       this.pattern(kase.pattern, scrutinee, binder);
       for (const value of binder.names.values()) this.scope.bind(value.name, value);
@@ -1889,13 +1687,8 @@ export class Checker {
       if (index === 0) unify(result, type, this.table);
       else this.expect(type, result, valueSpan(kase.body), { where: ", like the cases before it", hint: () => ": every case of a switch returns one type" });
       this.scope.reset(mark);
-      caseScopes.push(caseScope);
       rows.push({ pattern: kase.pattern, guarded: kase.guard !== null });
     });
-    for (const scope of caseScopes) {
-      for (const [k, v] of scope) if (!baseScope.has(k)) baseScope.set(k, v);
-    }
-    this.requestScope = baseScope;
     this.matches.push({ kind: "switch", node, type: scrutinee, rows, broken: this.patternErrors !== before });
     return result;
   }

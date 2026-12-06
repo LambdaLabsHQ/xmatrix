@@ -248,16 +248,20 @@ test("a program that repeats asks anew each time, of whoever fits the conditions
   const [reworded] = step(undefined, { nowMs: 4 * DAY }).open;
   assert.deepEqual([state.ledger.requests[reworded.requestId].text, Object.keys(state.ledger.requests).length],
     ["Audit the day's merges and the changelog", 4]);
-  // Reworded while that round is out: the round is asked in the new words, and the request in the old words is called off.
+  // Reworded while that round is out: continuation finishes the in-flight round on its pinned code,
+  // and applies the new wording on the next beat without cancelling work in progress.
   state.source = state.source.replace("and the changelog", "and the release notes");
   const again = step(undefined, { nowMs: 4 * DAY + 60_000 });
-  assert.deepEqual(again.open.map(request => state.ledger.requests[request.requestId].text), ["Audit the day's merges and the release notes"]);
-  assert.deepEqual(state.ledger.requests[reworded.requestId].reply, { tag: "Cancelled" });
+  assert.deepEqual(again.open.map(request => state.ledger.requests[request.requestId].text), ["Audit the day's merges and the changelog"]);
+  assert.equal(state.ledger.requests[reworded.requestId].reply, null);
   // A round that ends in anything but an answer is told in the program's conversation, once, and the loop goes on.
   const [failing] = step(undefined, { nowMs: 4 * DAY + 120_000 }).open;
   const told = step({ requestId: failing.requestId, epoch: failing.epoch, reply: { tag: "Refused", reason: "no quota today" } }, { nowMs: 5 * DAY + 60_000 });
   assert.deepEqual(told.write.notices.map(notice => [notice.recipient, notice.body]), [["", "A round of this program did not succeed: Refused(no quota today)"]]);
   assert.deepEqual([step(undefined, { nowMs: 5 * DAY + 120_000 }).write.notices, state.ledger.ended], [[], null]);
+  // The beat after the in-flight round finished now uses the revised wording!
+  const [nextAfterUpgrade] = step(undefined, { nowMs: 6 * DAY }).open;
+  assert.equal(state.ledger.requests[nextAfterUpgrade.requestId].text, "Audit the day's merges and the release notes");
   // A beat counted from a time: the first round is at that time, not a period after the program started.
   const weekly = program(`every(7d, ~from=1970-01-03T00:00Z)->forEach(_ => run(@auto, "Weekly round")->wait)`);
   assert.equal(weekly.step().write.nextDueMs, 2 * DAY);
@@ -907,12 +911,12 @@ test("guardRunningNornBlocks refuses silently removing or breaking running progr
   );
 });
 
-test("page program branches (Std.each and keyed spawn) route requests to isolated deterministic branch conversations", async () => {
+test("page program branches (Std.each and legacy keyed spawn) route requests to isolated deterministic branch conversations", async () => {
   const { nornBranchConversationId } = await import("../src/norn-branches.ts");
-  const { hold, holdKind } = await import("../src/vendor/norn/runtime/ledger.ts");
+  const { emptyLedger, hold, holdKind } = await import("../src/vendor/norn/runtime/ledger.ts");
   const { text } = await import("../src/vendor/norn/runtime/value.ts");
 
-  // 1. Keyed spawn branches on a Page program get distinct branch conversations.
+  // 1. Legacy v2 keyed spawn branches on a Page program keep their deterministic branch conversations.
   const spawnSource = `let a = spawn(~key="alpha", () => ask(@codex, "Task A")->wait)
 let b = spawn(~key="beta", () => ask(@codex, "Task B")->wait)
 ignore(a->wait)
@@ -921,7 +925,7 @@ b->wait`;
     spaceId: "space", channelId: "ch-prog", programId: "prog-spawn",
     pageId: "page-1", pageName: "ops",
     source: spawnSource, nowMs: 1_000, stopReason: null,
-    ledger: nornStartLedger(1_000), requests: [],
+    ledger: emptyLedger(1_000, { identityScheme: 2 }), requests: [],
   };
   const s1 = nornStep()(structuredClone(spawnState));
   assert.equal(s1.result.status, "running");
@@ -964,8 +968,8 @@ each(sites, site => {
   assert.equal(e1.write.requests.length, 2);
   const alphaReq = e1.write.requests.find(r => e1.write.ledger.requests[r.requestId].text === "Check Alpha");
   const betaReq = e1.write.requests.find(r => e1.write.ledger.requests[r.requestId].text === "Check Beta");
-  assert.equal(alphaReq.channelId, nornBranchConversationId("page-ops", "users", "each:page-a"));
-  assert.equal(betaReq.channelId, nornBranchConversationId("page-ops", "users", "each:page-b"));
+  assert.equal(alphaReq.channelId, nornBranchConversationId("page-ops", "users", "1:page-a"));
+  assert.equal(betaReq.channelId, nornBranchConversationId("page-ops", "users", "1:page-b"));
   assert.notEqual(alphaReq.channelId, betaReq.channelId);
 
   // Retract page-b: page-b's open request is Cancelled and its branch channel is woken; page-a stays untouched.
@@ -987,6 +991,7 @@ each(sites, site => {
 
 test("a connected app asked inside spawn stays in the program conversation", async () => {
   const { nornBranchConversationId } = await import("../src/norn-branches.ts");
+  const { emptyLedger } = await import("../src/vendor/norn/runtime/ledger.ts");
   const { nornPreparedReply } = await import("../src/norn-host.ts");
   const source = `open Std
 let posted = spawn(~key="clip-1", () => {
@@ -1000,7 +1005,7 @@ work->wait`;
     spaceId: "space", channelId: "ch-prog", programId: "prog-queue",
     pageId: "page-1", pageName: "x-queue",
     source, nowMs: 1_000, stopReason: null,
-    ledger: nornStartLedger(1_000), requests: [],
+    ledger: emptyLedger(1_000, { identityScheme: 2 }), requests: [],
   };
   const delivered = (requests) => requests.map(request => ({
     ...request, deliveryMessageId: `norn:${request.requestRef}:0`, delivered: true, abandoned: false, brokeOff: false,
@@ -1072,7 +1077,7 @@ test("norn 1 facts blocks validate against Space libraries, ignore prose edits, 
 needs Products
 let sites = Holds.kind("page", "Products.site")
 let alpha = Holds.held(sites, "page-a")
-Holds.changes(alpha)->forEach(~key="watch", v =>
+Holds.changes(alpha)->forEach(v =>
   switch v {
   | Some(s) => ignore(ask(@codex, "Changed " ++ s.name)->wait)
   | None => ()
@@ -1112,7 +1117,7 @@ Holds.changes(alpha)->forEach(~key="watch", v =>
 
 test("nornStep routes requests inside spawn -> Std.each -> nested forEach to the innermost per-item branch", async () => {
   const { text } = await import("../src/vendor/norn/runtime/value.ts");
-  const { hold, holdKind } = await import("../src/vendor/norn/runtime/ledger.ts");
+  const { emptyLedger, hold, holdKind } = await import("../src/vendor/norn/runtime/ledger.ts");
 
   const lib = `pub type product = { name: string }`;
   const source = `open Std
@@ -1135,7 +1140,7 @@ let reports = spawn(~key="reports", () =>
 ignore(all([overview, reports]))`;
 
   const t0 = Date.parse("2026-11-26T13:00:00Z");
-  const ledger = nornStartLedger(t0);
+  const ledger = emptyLedger(t0, { identityScheme: 2 });
   hold(ledger, holdKind("page", "Users.product"), "page-alpha", { type: "record", fields: { name: text("Alpha") } }, t0);
   hold(ledger, holdKind("page", "Users.product"), "page-beta", { type: "record", fields: { name: text("Beta") } }, t0);
 
@@ -1195,14 +1200,14 @@ pub type issue = { summary: string }`;
   const source = `open Std
 needs Health
 let issues: Events.kind<Health.issue> = Events.kind("sentry", "issue.created")
-each(~key="services", Holds.kind("page", "Health.service"), h => switch Holds.sample(h) {
+each(Holds.kind("page", "Health.service"), h => switch Holds.sample(h) {
 | Some(start) =>
   let sentry = spawn(() =>
-    Events.events(issues, ~source=\`sentry:\${start.sentry}\`)->forEach(~key="pushed", ~each=Queue, e => switch Holds.sample(h) {
+    Events.events(issues, ~source=\`sentry:\${start.sentry}\`)->forEach(~each=Queue, e => switch Holds.sample(h) {
     | Some(s) => ignore(run(@claude(~repo=s.repo), "Fix " ++ s.sentry ++ ": " ++ e.data.summary, ~about=e.id)->wait)
     | None => ()
     }))
-  every(start.every)->forEach(~key="pulled", _ => ())
+  every(start.every)->forEach(_ => ())
   ignore(sentry->wait)
 | None => ()
 })`;
@@ -1245,15 +1250,15 @@ test("revising a program with an expanded library fact type retracts stale held 
   const libV2 = `pub type service = { repo: string, every: duration, sentry: string }`;
   const srcV1 = `open Std
 needs Health
-each(~key="services", Holds.kind("page", "Health.service"), h => switch Holds.sample(h) {
+each(Holds.kind("page", "Health.service"), h => switch Holds.sample(h) {
 | Some(start) => ignore(run(@claude, "watch " ++ start.sentry)->wait)
 | None => ()
 })`;
   const srcV2 = `open Std
 needs Health
-each(~key="services", Holds.kind("page", "Health.service"), h => switch Holds.sample(h) {
+each(Holds.kind("page", "Health.service"), h => switch Holds.sample(h) {
 | Some(start) =>
-  every(start.every)->forEach(~key="pulled", _ => ignore(run(@claude, "check " ++ start.sentry)->wait))
+  every(start.every)->forEach(_ => ignore(run(@claude, "check " ++ start.sentry)->wait))
 | None => ()
 })`;
 
@@ -1363,28 +1368,66 @@ test("nornHarnessQuestionSource and nornRequestCard bridge harness questionnaire
   assert.deepEqual(resolved.formAnswers, { rollout: ["canary"], checks: ["e2e", "perf"] });
 });
 
-test("vendored Norn checker statically catches duplicate requests across let aliases, expressions, and ~key", () => {
-  const brokenStability = `let task = "Run production stability check"
-let anyone = @auto(~repo="LambdaLabsHQ/xmatrix")
-let fallback = @auto(~repo="LambdaLabsHQ/xmatrix")
-every(1d)->forEach(~key="stability", each => {
-  let why = switch each { | _ => "daily" }
-  switch run(anyone, task ++ why, ~by=8h)->wait {
-  | Answered(report) => Answered(report)
-  | _ => run(fallback, task ++ why, ~by=8h)->wait
-  }
-})`;
-  const broken = checkNornProgram(brokenStability);
-  assert.ok("refusal" in broken, "missing ~key across let aliases must be rejected statically");
-  assert.match(broken.refusal, /give each its own ~key/u);
+test("continuation runtime: Std.routine with identical ~who and ~otherwise falls back cleanly without ~key", () => {
+  const DAY = 86_400_000;
+  const { state, step } = program(`open Std
+routine(~every=1d, ~from=1970-01-02T00:00Z, ~who=@auto(~repo="acme/app"), ~otherwise=@auto(~repo="acme/app"), "Stability round")`);
+  assert.equal(state.ledger.identityScheme, 3);
+  assert.equal(step().write.nextDueMs, DAY);
 
-  const fixedStability = brokenStability
-    .replace("run(anyone, task ++ why, ~by=8h)", 'run(anyone, task ++ why, ~key="primary", ~by=8h)')
-    .replace("run(fallback, task ++ why, ~by=8h)", 'run(fallback, task ++ why, ~key="fallback", ~by=8h)');
-  assert.ok(!("refusal" in checkNornProgram(fixedStability)), "distinct ~key values pass static check");
+  const [primary] = step(undefined, { nowMs: DAY }).open;
+  assert.ok(primary);
+  // Primary fails (turn ended without reply) -> fallback asks @auto again cleanly with a fresh ID!
+  const afterFail = step({ requestId: primary.requestId, epoch: primary.epoch, reply: { tag: "Broke", reason: "turn ended without answer" } }, { nowMs: DAY + 10_000 });
+  assert.equal(afterFail.result.status, "running");
+  assert.equal(afterFail.open.length, 1);
+  assert.notEqual(afterFail.open[0].requestId, primary.requestId);
+  assert.equal(state.ledger.requests[afterFail.open[0].requestId].holder, "@auto");
 
-  const dupKey = checkNornProgram(`ignore(run(@auto, "A", ~key="same", ~by=1h)->wait)\nignore(run(@codex, "B", ~key="same", ~by=1h)->wait)`);
-  assert.ok("refusal" in dupKey, "duplicate ~key in one scope must be rejected statically");
-  assert.match(dupKey.refusal, /uses the same ~key/u);
+  // Fallback succeeds -> round seals and schedules Day 2.
+  const done = step({ requestId: afterFail.open[0].requestId, epoch: afterFail.open[0].epoch, reply: { typed: "fixed" } }, { nowMs: DAY + 20_000 });
+  assert.equal(done.result.status, "running");
+  assert.equal(done.write.nextDueMs, 2 * DAY);
+});
+
+test("idle v2 replay ledger seamlessly upgrades to v3 continuation snapshot on revise without backfilling ticks", async () => {
+  const { emptyLedger } = await import("../src/vendor/norn/runtime/ledger.ts");
+  const DAY = 86_400_000;
+  const source = `open Std
+routine(~every=1d, ~from=1970-01-02T00:00Z, ~who=@auto(~repo="acme/app"), ~otherwise=@auto(~repo="acme/app"), "Daily check")`;
+  const baseState = {
+    spaceId: "space", channelId: "ch", programId: "prog-v2-upgrade",
+    source, nowMs: 0, stopReason: null,
+    ledger: emptyLedger(0, { identityScheme: 2 }), requests: [],
+  };
+  const s0 = nornStep()(structuredClone(baseState));
+  assert.equal(s0.write.ledger.identityScheme, 2);
+  // Complete Day 1 on legacy v2.
+  const s1 = nornStep()({ ...baseState, nowMs: DAY, ledger: structuredClone(s0.write.ledger) });
+  const r1 = s1.write.requests[0];
+  const s2 = nornStep({ requestId: r1.requestId, epoch: r1.epoch, reply: { typed: "ok" } })({
+    ...baseState, nowMs: DAY + 1_000, ledger: structuredClone(s1.write.ledger),
+    requests: [{ ...r1, deliveryMessageId: "m1", delivered: true, abandoned: false, brokeOff: false }],
+  });
+  assert.equal(s2.write.nextDueMs, 2 * DAY);
+
+  // Revise while idle -> automatically upgrades to identityScheme 3, carries over cursor, no backfill!
+  const sUpgraded = nornStep(undefined, undefined, { replacePinnedLibraries: true })({
+    ...baseState, nowMs: DAY + 2_000, ledger: structuredClone(s2.write.ledger),
+  });
+  assert.equal(sUpgraded.write.ledger.identityScheme, 3);
+  assert.equal(sUpgraded.write.requests.length, 0);
+  assert.equal(sUpgraded.write.nextDueMs, 2 * DAY);
+
+  // On Day 2, primary fails -> fallback on identical @auto now succeeds instead of crashing with ~key error!
+  const sDay2 = nornStep()({ ...baseState, nowMs: 2 * DAY, ledger: structuredClone(sUpgraded.write.ledger) });
+  assert.equal(sDay2.write.requests.length, 1);
+  const r2 = sDay2.write.requests[0];
+  const sFallback = nornStep({ requestId: r2.requestId, epoch: r2.epoch, reply: { tag: "Broke", reason: "no answer" } })({
+    ...baseState, nowMs: 2 * DAY + 1_000, ledger: structuredClone(sDay2.write.ledger),
+    requests: [{ ...r2, deliveryMessageId: "m2", delivered: true, abandoned: false, brokeOff: false }],
+  });
+  assert.equal(sFallback.result.status, "running");
+  assert.equal(sFallback.write.requests.filter(r => sFallback.write.ledger.requests[r.requestId].reply === null).length, 1);
 });
 
