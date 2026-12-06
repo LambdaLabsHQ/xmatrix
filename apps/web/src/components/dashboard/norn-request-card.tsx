@@ -645,7 +645,13 @@ export function NornRequestCard({
                   ))}
 
                   {allowOther && (
-                    <div className="app-ask-answer mt-0.5 flex min-w-0 items-start gap-2.5 rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3">
+                    <div
+                      className="app-ask-answer mt-0.5 flex min-w-0 cursor-text items-start gap-2.5 rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3"
+                      onClick={(event) => {
+                        if (event.target instanceof Element && event.target.closest("button, input")) return;
+                        event.currentTarget.querySelector<HTMLInputElement>("input")?.focus();
+                      }}
+                    >
                       <Pencil className="mt-[3px] size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <input
                         type="text"
@@ -713,7 +719,13 @@ export function NornRequestCard({
               ) : null}
 
               {writing && (
-                <div className="app-ask-answer rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3 cursor-text [&_button]:cursor-pointer [&_textarea::placeholder]:text-[var(--app-ask-ink)] [&_textarea::placeholder]:font-bold [&_textarea::placeholder]:opacity-100 flex min-w-0 items-start gap-3">
+                <div
+                  className="app-ask-answer rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3 cursor-text [&_button]:cursor-pointer [&_textarea::placeholder]:text-[var(--app-ask-ink)] [&_textarea::placeholder]:font-bold [&_textarea::placeholder]:opacity-100 flex min-w-0 items-start gap-3"
+                  onClick={(event) => {
+                    if (event.target instanceof Element && event.target.closest("button, textarea")) return;
+                    field.current?.focus();
+                  }}
+                >
                   <span className="app-tool-state-icon mt-[3px]" data-state={words.trim() ? "running" : "attention"} aria-hidden="true">
                     <Pencil className="size-4" />
                   </span>

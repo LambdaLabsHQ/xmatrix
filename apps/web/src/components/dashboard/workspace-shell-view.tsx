@@ -74,6 +74,7 @@ import {
   type LiveBlockCaretTarget,
   type LiveBlockCompletionContext,
 } from "./lazy-live-block-editor";
+import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
 import { preloadComposerEditor } from "./lazy-composer-editor";
 import { automaticConversationName, channelPresenceInstances, channelVisibilityScope, presenceInstanceId, spaceVisibilityScope, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
@@ -1487,15 +1488,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (!liveInsertWindowKeydownEligible(false, false, promotingTailHandoffRef.current)) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (
-        target?.closest(
-          "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='combobox']",
-        )
-      ) {
-        return;
-      }
-      if (document.querySelector("[role='dialog'], [role='alertdialog']")) return;
+      if (shouldIgnoreChannelTailKeydown(event.target)) return;
       const isImeStart = event.isComposing || event.key === "Process";
       const isPrintable = event.key.length === 1 && event.key !== " ";
       if (!isImeStart && !isPrintable) return;

@@ -119,9 +119,11 @@ import {
   minimalTextPatch,
   proseMirrorPosOfMarkdownOffset,
   reconcileCrdtAttachBody,
+  remapMarkdownOffsetAcrossDiff,
   liveBlockPauseLanding,
   shouldBufferLiveBlockAutoCommit,
   shouldDeferLiveBlockCommit,
+  shouldKeepLiveBlockOpenOnBlur,
   type ActiveMentionQuery,
 } from "./live-block-editor-helpers";
 import {
@@ -399,6 +401,31 @@ function resolveInitialSelection(view: EditorView, target?: LiveBlockCaretTarget
   }
   if (target.kind === "coords") {
     const found = view.posAtCoords({ left: target.left, top: target.top });
+    const hitEl = view.dom.ownerDocument?.elementFromPoint?.(target.left, target.top);
+    const cellEl = hitEl instanceof Element ? hitEl.closest<HTMLElement>("td, th") : null;
+    if (cellEl && view.dom.contains(cellEl)) {
+      try {
+        const cellStart = view.posAtDOM(cellEl, 0);
+        const $cell = doc.resolve(Math.max(0, Math.min(cellStart, doc.content.size)));
+        for (let depth = $cell.depth; depth >= 1; depth -= 1) {
+          const role = $cell.node(depth).type.spec.tableRole;
+          if (role === "cell" || role === "header_cell") {
+            const cellFrom = $cell.start(depth);
+            const cellTo = $cell.end(depth);
+            if (found && found.pos >= cellFrom && found.pos <= cellTo) {
+              return TextSelection.near(doc.resolve(found.pos));
+            }
+            if (cellFrom === cellTo) {
+              return TextSelection.create(doc, cellFrom);
+            }
+            const firstCharLeft = view.coordsAtPos(cellFrom).left;
+            return TextSelection.create(doc, target.left <= firstCharLeft ? cellFrom : cellTo);
+          }
+        }
+      } catch {
+        // Fall through to standard posAtCoords resolution below.
+      }
+    }
     if (found) return TextSelection.near(doc.resolve(found.pos));
     return Selection.atEnd(doc);
   }
@@ -953,6 +980,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let blurCommitTimer: number | null = null;
     let pointerDownOutside = false;
     let pendingBlurCommit = false;
+    let restoreFocusOnWindowReturn = false;
     let lastBroadcastAt = 0;
     let lastUserInputAt = 0;
     let crdtSession: ChannelBlockYjsSession | null = null;
@@ -1021,6 +1049,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         pendingBlurCommit = false;
         if (dismissed || view.isDestroyed) return;
         if (isInsideEditorSurface(document.activeElement)) return;
+        if (
+          shouldKeepLiveBlockOpenOnBlur({
+            hasDocumentFocus: typeof document !== "undefined" ? document.hasFocus() : true,
+            hasRelatedTarget: false,
+            pointerDownOutside,
+          })
+        ) {
+          restoreFocusOnWindowReturn = true;
+          if (uploadingCountRef.current === 0) {
+            commitIfDirty("pause", false);
+          }
+          return;
+        }
         if (propsRef.current.completion?.enabled) {
           completionRef.current.setCursor(-1);
         }
@@ -1033,6 +1074,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     const onWindowPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Node ? event.target : null;
       if (isInsideEditorSurface(target)) return;
+      restoreFocusOnWindowReturn = false;
       pointerDownOutside = true;
     };
     const onWindowPointerEnd = () => {
@@ -1042,10 +1084,20 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         scheduleBlurCommit();
       }
     };
+    const onWindowFocus = () => {
+      if (!restoreFocusOnWindowReturn || dismissed || view.isDestroyed) return;
+      restoreFocusOnWindowReturn = false;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement || host.contains(active)) {
+        view.dom.focus({ preventScroll: true });
+        view.focus();
+      }
+    };
     window.addEventListener("pointerdown", onWindowPointerDown, true);
     window.addEventListener("pointerup", onWindowPointerEnd, true);
     window.addEventListener("pointercancel", onWindowPointerEnd, true);
     window.addEventListener("blur", onWindowPointerEnd);
+    window.addEventListener("focus", onWindowFocus);
 
     const currentMarkdown = () => editableMarkdownOf(view.state.doc);
     const isImeBusy = (): boolean =>
@@ -1232,8 +1284,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const holdsCommands = pauseLanding !== rawMd;
       if (holdsCommands && attachments.length === 0 && pauseLanding.trim() === baselineMarkdown.trim()) return false;
       const md = pauseLanding;
-      // `↵` on a command line lands it and keeps editing (see `landCommandOnEnter`).
-      const landsInPlace = reason === "shortcut" && !closeAfter;
+      // `↵` on a command line (or a non-closing blur flush) lands in place and keeps editing.
+      const landsInPlace = (reason === "shortcut" || reason === "blur") && !closeAfter;
       const incompleteDeclaration = hasIncompleteAgentDeclaration(md);
       if (incompleteDeclaration && reason === "shortcut") {
         setCommitError("Finish the command before it lands (↵), or press Esc to cancel.");
@@ -2148,18 +2200,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     const attachCrdt = () => {
       if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
-      const preSyncMd = editableMarkdownOf(view.state.doc);
+      const preSyncDoc = view.state.doc;
+      const preSyncMd = editableMarkdownOf(preSyncDoc);
       const preSyncBaseline = baselineMarkdown;
       const preSyncHasUserChange = hasUserDocChange;
       const preSyncHasLocalHttpCommit = hasLocalHttpCommit;
       const preSyncPreHttpServerBody = preHttpCommitServerBody;
       const { from, to, head } = view.state.selection;
-      const preSyncOffsets = markdownCursorOffsetsOf(view.state.doc, from, to, head);
+      const preSyncOffsets = markdownCursorOffsetsOf(preSyncDoc, from, to, head);
       const hadFocus = view.hasFocus();
 
       const syncedDoc = crdtSession.fragment.length > 0
         ? yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema)
-        : view.state.doc;
+        : preSyncDoc;
       const undoManager = createChannelBlockLocalUndoManager(crdtSession.fragment);
       const session = crdtSession;
 
@@ -2190,9 +2243,17 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
       crdtAttached = true;
       pendingCrdtAttach = false;
+      const initialCrdtSelection = syncedDoc.eq(preSyncDoc)
+        ? TextSelection.create(
+            syncedDoc,
+            Math.max(0, Math.min(from, syncedDoc.content.size)),
+            Math.max(0, Math.min(to, syncedDoc.content.size)),
+          )
+        : undefined;
       const nextState = EditorState.create({
         schema: pageSchema,
         doc: syncedDoc,
+        ...(initialCrdtSelection ? { selection: initialCrdtSelection } : {}),
         plugins: [...crdtPlugins, ...buildBasePlugins()],
       });
       view.updateState(nextState);
@@ -2228,11 +2289,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
       }
 
-      const activeMd = editableMarkdownOf(view.state.doc);
-      const pmStart = proseMirrorPosOfMarkdownOffset(view.state.doc, preSyncOffsets.selectionStart, activeMd);
-      const pmEnd = preSyncOffsets.selectionStart === preSyncOffsets.selectionEnd
-        ? pmStart
-        : proseMirrorPosOfMarkdownOffset(view.state.doc, preSyncOffsets.selectionEnd, activeMd);
+      let pmStart: number;
+      let pmEnd: number;
+      if (view.state.doc.eq(preSyncDoc)) {
+        pmStart = Math.max(0, Math.min(from, view.state.doc.content.size));
+        pmEnd = Math.max(pmStart, Math.min(to, view.state.doc.content.size));
+      } else {
+        const activeMd = editableMarkdownOf(view.state.doc);
+        const mappedStart = remapMarkdownOffsetAcrossDiff(preSyncMd, activeMd, preSyncOffsets.selectionStart);
+        const mappedEnd = preSyncOffsets.selectionStart === preSyncOffsets.selectionEnd
+          ? mappedStart
+          : remapMarkdownOffsetAcrossDiff(preSyncMd, activeMd, preSyncOffsets.selectionEnd);
+        pmStart = proseMirrorPosOfMarkdownOffset(view.state.doc, mappedStart, activeMd);
+        pmEnd = mappedStart === mappedEnd
+          ? pmStart
+          : proseMirrorPosOfMarkdownOffset(view.state.doc, mappedEnd, activeMd);
+      }
       if (view.state.selection.from !== pmStart || view.state.selection.to !== pmEnd) {
         view.dispatch(
           view.state.tr
@@ -2240,11 +2312,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             .setMeta("liveBlockSync", true),
         );
       }
-      if (hadFocus && !view.hasFocus()) {
+      if (hadFocus) {
         if (channelEditFocusPreventScroll(propsRef.current.mode === "edit", propsRef.current.initialCaret?.kind === "coords")) {
           view.dom.focus({ preventScroll: true });
         }
-        if (!view.hasFocus()) view.focus();
+        view.focus();
       }
     };
 
@@ -2413,6 +2485,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         blur: (_view, event) => {
           const nextFocus = (event as FocusEvent).relatedTarget;
           if (isInsideEditorSurface(nextFocus instanceof Node ? nextFocus : null)) {
+            return false;
+          }
+          if (
+            shouldKeepLiveBlockOpenOnBlur({
+              hasDocumentFocus: typeof document !== "undefined" ? document.hasFocus() : true,
+              hasRelatedTarget: nextFocus instanceof Node,
+              pointerDownOutside,
+            })
+          ) {
+            restoreFocusOnWindowReturn = true;
+            if (uploadingCountRef.current === 0) {
+              commitIfDirty("pause", false);
+            }
             return false;
           }
           if (propsRef.current.completion?.enabled) {
@@ -2612,9 +2697,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (preventScroll) {
         view.dom.focus({ preventScroll: true });
       }
-      if (!view.hasFocus()) {
-        view.focus();
-      }
+      view.focus();
     };
     let focusRaf = 0;
     if (propsRef.current.autoFocus !== false) {
@@ -2760,6 +2843,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       window.removeEventListener("pointerup", onWindowPointerEnd, true);
       window.removeEventListener("pointercancel", onWindowPointerEnd, true);
       window.removeEventListener("blur", onWindowPointerEnd);
+      window.removeEventListener("focus", onWindowFocus);
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
       if (
         pendingBlurCommit

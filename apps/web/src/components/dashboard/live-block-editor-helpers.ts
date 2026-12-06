@@ -60,6 +60,23 @@ export function shouldDeferLiveBlockCommit(input: {
   return input.composing || input.viewComposing || input.settling;
 }
 
+export interface LiveBlockBlurPolicyInput {
+  readonly hasDocumentFocus: boolean;
+  readonly hasRelatedTarget: boolean;
+  readonly pointerDownOutside: boolean;
+}
+
+/**
+ * Keeps an active `LiveBlockEditor` mounted in place when blur originates from
+ * an OS-level window focus loss (e.g. macOS Dictation, voice-input floating HUD,
+ * IME panel, or switching apps) rather than an in-app click or Tab transfer.
+ * Dirty edits still flush in place while the caret stays anchored so returning
+ * focus or voice-injected text never falls through to the channel tail.
+ */
+export function shouldKeepLiveBlockOpenOnBlur(input: LiveBlockBlurPolicyInput): boolean {
+  return !input.hasDocumentFocus && !input.hasRelatedTarget && !input.pointerDownOutside;
+}
+
 export type CrdtAttachDecision =
   | { readonly action: "defer"; readonly reason: "composing" | "committing" | "awaiting_http_sync" }
   | { readonly action: "defer"; readonly reason: "quiet_window"; readonly waitMs: number }
@@ -334,18 +351,19 @@ function walkMarkdownPlainAlignment(
   plainText: string,
   target: number,
   mode: "plainToMarkdown" | "markdownToPlain",
+  inlineOnly = false,
 ): number {
   const sourceLen = mode === "plainToMarkdown" ? plainText.length : markdown.length;
   const destLen = mode === "plainToMarkdown" ? markdown.length : plainText.length;
   const clamped = Math.max(0, Math.min(target, sourceLen));
   if (clamped === 0) {
-    return mode === "plainToMarkdown" ? Math.min(skipLeadingBlockSyntax(markdown), destLen) : 0;
+    return mode === "plainToMarkdown" ? (inlineOnly ? 0 : Math.min(skipLeadingBlockSyntax(markdown), destLen)) : 0;
   }
   if (clamped >= sourceLen) return destLen;
 
   let r = 0;
   let v = 0;
-  let lineStart = true;
+  let lineStart = !inlineOnly;
   let fenceChar = "";
   let fenceLen = 0;
   let inlineCodeTicks = 0;
@@ -353,7 +371,7 @@ function walkMarkdownPlainAlignment(
 
   while ((mode === "plainToMarkdown" ? v : r) < clamped && r < markdown.length && v < plainText.length) {
     if (fenceLen > 0) {
-      if (lineStart) {
+      if (!inlineOnly && lineStart) {
         const rest = markdown.slice(r);
         const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(?:\n|$)/u.exec(rest);
         if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
@@ -379,7 +397,7 @@ function walkMarkdownPlainAlignment(
         }
       }
     } else {
-      if (lineStart) {
+      if (!inlineOnly && lineStart) {
         const rest = markdown.slice(r);
         const fenceMatch = CODE_FENCE_OPEN_RE.exec(rest);
         if (fenceMatch) {
@@ -503,6 +521,375 @@ export function mapMarkdownOffsetToPlain(
   return walkMarkdownPlainAlignment(markdown, plainText, mdOffset, "markdownToPlain");
 }
 
+interface MarkdownTableCellSpan {
+  readonly pipeStart: number;
+  readonly pipeEnd: number;
+  readonly contentStart: number;
+  readonly contentEnd: number;
+}
+
+interface MarkdownTableRowSpan {
+  readonly lineStart: number;
+  readonly lineEnd: number;
+  readonly cells: readonly MarkdownTableCellSpan[];
+}
+
+interface MarkdownTableSpan {
+  readonly mdStart: number;
+  readonly mdEnd: number;
+  readonly delimiterStart: number;
+  readonly delimiterEnd: number;
+  readonly rows: readonly MarkdownTableRowSpan[];
+}
+
+interface DocTableCellSpan {
+  readonly node: DocNode;
+  readonly contentStart: number;
+  readonly contentEnd: number;
+}
+
+interface DocTableSpan {
+  readonly pmStart: number;
+  readonly pmEnd: number;
+  readonly rows: readonly (readonly DocTableCellSpan[])[];
+}
+
+const TABLE_DELIMITER_LINE_RE = /^[ \t]*(?:>[ \t]*)*\|(?:[ \t]*:?-+?:?[ \t]*\|)+[ \t]*$/u;
+const TABLE_ROW_PREFIX_RE = /^[ \t]*(?:>[ \t]*)*\|/u;
+
+function parseMarkdownTableRow(
+  markdown: string,
+  lineStart: number,
+  lineEnd: number,
+): MarkdownTableRowSpan | null {
+  const line = markdown.slice(lineStart, lineEnd);
+  const prefix = TABLE_ROW_PREFIX_RE.exec(line);
+  if (!prefix) return null;
+  const pipes: number[] = [];
+  let inlineTicks = 0;
+  for (let i = prefix[0].length - 1; i < line.length; i += 1) {
+    const ch = line.charAt(i);
+    if (inlineTicks > 0) {
+      if (ch === "`") {
+        const run = countBackticks(line, i);
+        if (run === inlineTicks) {
+          inlineTicks = 0;
+          i += run - 1;
+        }
+      }
+      continue;
+    }
+    if (ch === "\\" && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      const run = countBackticks(line, i);
+      if (hasClosingBackticks(line, i + run, run)) {
+        inlineTicks = run;
+        i += run - 1;
+        continue;
+      }
+    }
+    if (ch === "|") {
+      pipes.push(lineStart + i);
+    }
+  }
+  if (pipes.length < 2) return null;
+  const cells: MarkdownTableCellSpan[] = [];
+  for (let c = 0; c < pipes.length - 1; c += 1) {
+    const pipeStart = pipes[c]!;
+    const pipeEnd = pipes[c + 1]!;
+    const raw = markdown.slice(pipeStart + 1, pipeEnd);
+    if (raw.trim().length === 0) {
+      cells.push({
+        pipeStart,
+        pipeEnd,
+        contentStart: pipeStart + 1,
+        contentEnd: pipeStart + 1,
+      });
+      continue;
+    }
+    let contentStart = pipeStart + 1;
+    let contentEnd = pipeEnd;
+    if (markdown.charAt(contentStart) === " ") contentStart += 1;
+    if (contentEnd > contentStart && markdown.charAt(contentEnd - 1) === " ") contentEnd -= 1;
+    cells.push({ pipeStart, pipeEnd, contentStart, contentEnd });
+  }
+  return { lineStart, lineEnd, cells };
+}
+
+function findMarkdownTableSpans(markdown: string): MarkdownTableSpan[] {
+  if (!markdown.includes("|")) return [];
+  const lines: Array<{ start: number; end: number }> = [];
+  let lineStart = 0;
+  for (let i = 0; i <= markdown.length; i += 1) {
+    if (i === markdown.length || markdown.charCodeAt(i) === 10) {
+      lines.push({ start: lineStart, end: i });
+      lineStart = i + 1;
+    }
+  }
+  const tables: MarkdownTableSpan[] = [];
+  let activeFence: string | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const cur = lines[i]!;
+    const trimmed = markdown.slice(cur.start, cur.end).trimStart();
+    if (activeFence !== null) {
+      if (
+        trimmed.startsWith(activeFence)
+        && new RegExp(`^${activeFence[0]}{${activeFence.length},}[ \\t]*$`, "u").test(trimmed)
+      ) {
+        activeFence = null;
+      }
+      continue;
+    }
+    const fenceOpen = /^(`{3,}|~{3,})/u.exec(trimmed);
+    if (fenceOpen) {
+      activeFence = fenceOpen[1]!;
+      continue;
+    }
+    const next = lines[i + 1];
+    if (!next) continue;
+    const nextText = markdown.slice(next.start, next.end);
+    if (!TABLE_DELIMITER_LINE_RE.test(nextText)) continue;
+    const headerRow = parseMarkdownTableRow(markdown, cur.start, cur.end);
+    if (!headerRow) continue;
+    const rows: MarkdownTableRowSpan[] = [headerRow];
+    let lastLineEnd = next.end;
+    let rowIdx = i + 2;
+    while (rowIdx < lines.length) {
+      const candidate = lines[rowIdx]!;
+      const parsed = parseMarkdownTableRow(markdown, candidate.start, candidate.end);
+      if (!parsed) break;
+      rows.push(parsed);
+      lastLineEnd = candidate.end;
+      rowIdx += 1;
+    }
+    tables.push({
+      mdStart: cur.start,
+      mdEnd: lastLineEnd,
+      delimiterStart: next.start,
+      delimiterEnd: next.end,
+      rows,
+    });
+    i = rowIdx - 1;
+  }
+  return tables;
+}
+
+function findDocTableSpans(doc: DocNode): DocTableSpan[] {
+  const tables: DocTableSpan[] = [];
+  doc.descendants((node, pos) => {
+    if (node.type.name !== "table") return true;
+    const rows: DocTableCellSpan[][] = [];
+    let rowPos = pos + 1;
+    for (let r = 0; r < node.childCount; r += 1) {
+      const rowNode = node.child(r);
+      const cells: DocTableCellSpan[] = [];
+      let cellPos = rowPos + 1;
+      for (let c = 0; c < rowNode.childCount; c += 1) {
+        const cellNode = rowNode.child(c);
+        cells.push({
+          node: cellNode,
+          contentStart: cellPos + 1,
+          contentEnd: cellPos + 1 + cellNode.content.size,
+        });
+        cellPos += cellNode.nodeSize;
+      }
+      rows.push(cells);
+      rowPos += rowNode.nodeSize;
+    }
+    tables.push({ pmStart: pos, pmEnd: pos + node.nodeSize, rows });
+    return false;
+  });
+  return tables;
+}
+
+function trimSegmentNewlines(markdown: string, start: number, end: number): { start: number; end: number } {
+  let s = start;
+  let e = end;
+  while (s < e && markdown.charCodeAt(s) === 10) s += 1;
+  while (e > s && markdown.charCodeAt(e - 1) === 10) e -= 1;
+  return { start: s, end: e };
+}
+
+function binarySearchPosInRange(
+  doc: DocNode,
+  rangeStart: number,
+  rangeEnd: number,
+  plainTarget: number,
+  blockSep: string,
+): number {
+  let lo = rangeStart;
+  let hi = rangeEnd;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const len = doc.textBetween(rangeStart, mid, blockSep, "\n").length;
+    if (len < plainTarget) lo = mid + 1;
+    else hi = mid;
+  }
+  return Math.max(rangeStart, Math.min(lo, rangeEnd));
+}
+
+interface TableSpanPair {
+  docTable: DocTableSpan;
+  mdTable: MarkdownTableSpan;
+  prevPmEnd: number;
+  prevMdEnd: number;
+}
+
+function pairTableSpans(
+  docTables: readonly DocTableSpan[],
+  mdTables: readonly MarkdownTableSpan[],
+): TableSpanPair[] {
+  const pairs: TableSpanPair[] = [];
+  let prevPmEnd = 0;
+  let prevMdEnd = 0;
+  for (let i = 0; i < docTables.length; i += 1) {
+    const docTable = docTables[i]!;
+    const mdTable = mdTables[i]!;
+    pairs.push({ docTable, mdTable, prevPmEnd, prevMdEnd });
+    prevPmEnd = docTable.pmEnd;
+    prevMdEnd = mdTable.mdEnd;
+  }
+  return pairs;
+}
+
+function tailSegmentAfterTables(
+  docTables: readonly DocTableSpan[],
+  mdTables: readonly MarkdownTableSpan[],
+  markdown: string,
+): { pmStart: number; mdStart: number; seg: { start: number; end: number } } {
+  const pmStart = docTables[docTables.length - 1]?.pmEnd ?? 0;
+  const mdStart = mdTables[mdTables.length - 1]?.mdEnd ?? 0;
+  return { pmStart, mdStart, seg: trimSegmentNewlines(markdown, mdStart, markdown.length) };
+}
+
+function mapDocPosWithTablesToMarkdown(
+  doc: DocNode,
+  markdown: string,
+  docTables: readonly DocTableSpan[],
+  mdTables: readonly MarkdownTableSpan[],
+  pos: number,
+): number {
+  const pairs = pairTableSpans(docTables, mdTables);
+  for (const { docTable: dt, mdTable: mt, prevPmEnd, prevMdEnd } of pairs) {
+    if (pos < dt.pmStart) {
+      const seg = trimSegmentNewlines(markdown, prevMdEnd, mt.mdStart);
+      if (seg.start >= seg.end) return seg.start;
+      const segPlain = doc.textBetween(prevPmEnd, dt.pmStart, "\n\n", "\n");
+      const segPlainPos = doc.textBetween(prevPmEnd, pos, "\n\n", "\n").length;
+      const segMd = markdown.slice(seg.start, seg.end);
+      return seg.start + mapPlainOffsetToMarkdown(segMd, segPlain, segPlainPos);
+    }
+
+    if (pos <= dt.pmEnd) {
+      for (let r = 0; r < dt.rows.length; r += 1) {
+        const dRow = dt.rows[r]!;
+        const mRow = mt.rows[r];
+        if (!mRow) continue;
+        for (let c = 0; c < dRow.length; c += 1) {
+          const dCell = dRow[c]!;
+          const mCell = mRow.cells[c];
+          if (!mCell) continue;
+          if (pos <= dCell.contentEnd) {
+            const clampedPos = Math.max(dCell.contentStart, Math.min(pos, dCell.contentEnd));
+            const cellPlain = dCell.node.textBetween(0, dCell.node.content.size, "\n", "\n");
+            const localPlainOffset = dCell.node.textBetween(0, clampedPos - dCell.contentStart, "\n", "\n").length;
+            const cellMd = markdown.slice(mCell.contentStart, mCell.contentEnd);
+            return mCell.contentStart + walkMarkdownPlainAlignment(cellMd, cellPlain, localPlainOffset, "plainToMarkdown", true);
+          }
+        }
+      }
+      return mt.mdEnd;
+    }
+  }
+
+  const tail = tailSegmentAfterTables(docTables, mdTables, markdown);
+  if (tail.seg.start >= tail.seg.end) return Math.min(tail.mdStart, markdown.length);
+  const segPlain = doc.textBetween(tail.pmStart, doc.content.size, "\n\n", "\n");
+  const segPlainPos = doc.textBetween(tail.pmStart, pos, "\n\n", "\n").length;
+  const segMd = markdown.slice(tail.seg.start, tail.seg.end);
+  return tail.seg.start + mapPlainOffsetToMarkdown(segMd, segPlain, segPlainPos);
+}
+
+function mapMarkdownOffsetWithTablesToDocPos(
+  doc: DocNode,
+  markdown: string,
+  docTables: readonly DocTableSpan[],
+  mdTables: readonly MarkdownTableSpan[],
+  mdOffset: number,
+): number {
+  const clampedMd = Math.max(0, Math.min(mdOffset, markdown.length));
+  const pairs = pairTableSpans(docTables, mdTables);
+  for (const { docTable: dt, mdTable: mt, prevPmEnd, prevMdEnd } of pairs) {
+    if (clampedMd < mt.mdStart) {
+      const seg = trimSegmentNewlines(markdown, prevMdEnd, mt.mdStart);
+      if (seg.start >= seg.end || clampedMd <= seg.start) {
+        return TextSelection.near(doc.resolve(Math.min(prevPmEnd, doc.content.size))).from;
+      }
+      const segPlain = doc.textBetween(prevPmEnd, dt.pmStart, "\n\n", "\n");
+      const segMd = markdown.slice(seg.start, seg.end);
+      const localTarget = mapMarkdownOffsetToPlain(segMd, segPlain, clampedMd - seg.start);
+      const found = binarySearchPosInRange(doc, prevPmEnd, dt.pmStart, localTarget, "\n\n");
+      return TextSelection.near(doc.resolve(found)).from;
+    }
+
+    if (clampedMd <= mt.mdEnd) {
+      if (clampedMd >= mt.delimiterStart && clampedMd <= mt.delimiterEnd) {
+        const firstBodyCell = dt.rows[1]?.[0];
+        if (firstBodyCell) return firstBodyCell.contentStart;
+        const lastHeaderCell = dt.rows[0]?.[dt.rows[0].length - 1];
+        if (lastHeaderCell) return lastHeaderCell.contentEnd;
+      }
+      for (let r = 0; r < mt.rows.length; r += 1) {
+        const mRow = mt.rows[r]!;
+        const dRow = dt.rows[r];
+        if (!dRow || clampedMd > mRow.lineEnd) continue;
+        for (let c = 0; c < mRow.cells.length; c += 1) {
+          const mCell = mRow.cells[c]!;
+          const dCell = dRow[c];
+          if (!dCell) continue;
+          if (clampedMd <= mCell.pipeEnd) {
+            if (dCell.contentStart === dCell.contentEnd || clampedMd <= mCell.contentStart) {
+              return dCell.contentStart;
+            }
+            if (clampedMd >= mCell.contentEnd) {
+              return dCell.contentEnd;
+            }
+            const cellPlain = dCell.node.textBetween(0, dCell.node.content.size, "\n", "\n");
+            const cellMd = markdown.slice(mCell.contentStart, mCell.contentEnd);
+            const localPlain = walkMarkdownPlainAlignment(cellMd, cellPlain, clampedMd - mCell.contentStart, "markdownToPlain", true);
+            return binarySearchPosInRange(doc, dCell.contentStart, dCell.contentEnd, localPlain, "\n");
+          }
+        }
+        const lastCell = dRow[dRow.length - 1];
+        if (lastCell) return lastCell.contentEnd;
+      }
+      const lastRow = dt.rows[dt.rows.length - 1];
+      const lastCell = lastRow?.[lastRow.length - 1];
+      return lastCell ? lastCell.contentEnd : TextSelection.near(doc.resolve(dt.pmEnd), -1).from;
+    }
+
+  }
+
+  const tail = tailSegmentAfterTables(docTables, mdTables, markdown);
+  if (tail.seg.start >= tail.seg.end) {
+    return Selection.atEnd(doc).to;
+  }
+  if (clampedMd <= tail.seg.start) {
+    return TextSelection.near(doc.resolve(Math.min(tail.pmStart, doc.content.size))).from;
+  }
+  if (clampedMd >= tail.seg.end) {
+    return Selection.atEnd(doc).to;
+  }
+  const segPlain = doc.textBetween(tail.pmStart, doc.content.size, "\n\n", "\n");
+  const segMd = markdown.slice(tail.seg.start, tail.seg.end);
+  const localTarget = mapMarkdownOffsetToPlain(segMd, segPlain, clampedMd - tail.seg.start);
+  const found = binarySearchPosInRange(doc, tail.pmStart, doc.content.size, localTarget, "\n\n");
+  return TextSelection.near(doc.resolve(found)).from;
+}
+
 /**
  * Maps a UTF-16 offset in canonical Markdown back to the nearest valid
  * ProseMirror text cursor position inside `doc`.
@@ -513,6 +900,13 @@ export function proseMirrorPosOfMarkdownOffset(
   markdownOverride?: string,
 ): number {
   const markdown = markdownOverride ?? editableMarkdownOf(doc);
+  const docTables = findDocTableSpans(doc);
+  if (docTables.length > 0) {
+    const mdTables = findMarkdownTableSpans(markdown);
+    if (mdTables.length === docTables.length) {
+      return mapMarkdownOffsetWithTablesToDocPos(doc, markdown, docTables, mdTables, mdOffset);
+    }
+  }
   const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
   const plainTarget = mapMarkdownOffsetToPlain(markdown, fullPlain, mdOffset);
   if (plainTarget <= 0) return Selection.atStart(doc).from;
@@ -553,6 +947,9 @@ export function editableMarkdownOf(doc: DocNode): string {
     // list items, headings, blockquotes, table cells) that CommonMark trims during
     // serialization so typing `@agent ` or `model:opus ` at the end of any line
     // keeps completion and caret offsets aligned instead of trapping Enter.
+    const docTables = findDocTableSpans(doc);
+    const mdTables = docTables.length > 0 ? findMarkdownTableSpans(canonical) : [];
+    const useTableMap = docTables.length > 0 && mdTables.length === docTables.length;
     const insertions: Array<{ at: number; text: string }> = [];
     doc.descendants((node, pos) => {
       if (node.type.spec.code) return false;
@@ -561,14 +958,25 @@ export function editableMarkdownOf(doc: DocNode): string {
       if (blockPlain.trim().length === 0) return false;
       const trailing = trailingAsciiSpaces(blockPlain);
       if (!trailing) return false;
-      const plainEnd = doc.textBetween(0, pos + 1 + node.content.size, "\n\n", "\n").length;
-      const nonSpacePlainEnd = plainEnd - trailing.length;
-      let lineEnd = mapPlainOffsetToMarkdown(canonical, fullPlain, nonSpacePlainEnd);
       const parentName = doc.resolve(pos).parent.type.name;
       const inTableCell = node.type.name === "table_cell"
         || node.type.name === "table_header"
         || parentName === "table_cell"
         || parentName === "table_header";
+      let lineEnd: number;
+      if (useTableMap) {
+        lineEnd = mapDocPosWithTablesToMarkdown(
+          doc,
+          canonical,
+          docTables,
+          mdTables,
+          pos + 1 + node.content.size - trailing.length,
+        );
+      } else {
+        const plainEnd = doc.textBetween(0, pos + 1 + node.content.size, "\n\n", "\n").length;
+        const nonSpacePlainEnd = plainEnd - trailing.length;
+        lineEnd = mapPlainOffsetToMarkdown(canonical, fullPlain, nonSpacePlainEnd);
+      }
       while (
         lineEnd < canonical.length
         && canonical[lineEnd] !== "\n"
@@ -629,6 +1037,26 @@ export function minimalTextPatch(
 }
 
 /**
+ * Projects a UTF-16 caret offset from `previous` into `next` across the minimal
+ * diff span so edits earlier in the document (e.g. remote CRDT updates in an
+ * upper table row during attach) keep the caret anchored in the same cell/span.
+ */
+export function remapMarkdownOffsetAcrossDiff(
+  previous: string,
+  next: string,
+  offset: number,
+): number {
+  const clamped = Math.max(0, Math.min(offset, previous.length));
+  if (previous === next) return clamped;
+  const patch = minimalTextPatch(previous, next);
+  if (clamped <= patch.start) return clamped;
+  if (clamped >= patch.oldEnd) {
+    return Math.max(0, Math.min(next.length, clamped + (patch.insert.length - (patch.oldEnd - patch.start))));
+  }
+  return Math.max(0, Math.min(next.length, patch.start + patch.insert.length));
+}
+
+/**
  * Serializes a ProseMirror `pageSchema` document to canonical Markdown and maps
  * ProseMirror `{ from, to, head }` selection positions to strictly valid UTF-16
  * offsets obeying `0 <= caretOffset <= markdown.length` and
@@ -641,11 +1069,27 @@ export function markdownCursorOffsetsOf(
   head: number,
 ): MarkdownCursorOffsets {
   const markdown = editableMarkdownOf(doc);
-  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
   const safeFrom = Math.max(0, Math.min(from, doc.content.size));
   const safeTo = Math.max(safeFrom, Math.min(to, doc.content.size));
   const safeHead = Math.max(0, Math.min(head, doc.content.size));
 
+  const docTables = findDocTableSpans(doc);
+  if (docTables.length > 0) {
+    const mdTables = findMarkdownTableSpans(markdown);
+    if (mdTables.length === docTables.length) {
+      const mappedStart = mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeFrom);
+      const mappedEnd = Math.max(mappedStart, mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeTo));
+      const mappedHead = mapDocPosWithTablesToMarkdown(doc, markdown, docTables, mdTables, safeHead);
+      return {
+        markdown,
+        caretOffset: Math.max(0, Math.min(mappedHead, markdown.length)),
+        selectionStart: Math.max(0, Math.min(mappedStart, markdown.length)),
+        selectionEnd: Math.max(Math.min(mappedStart, markdown.length), Math.min(mappedEnd, markdown.length)),
+      };
+    }
+  }
+
+  const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n");
   const plainStart = doc.textBetween(0, safeFrom, "\n\n", "\n").length;
   const plainEnd = doc.textBetween(0, safeTo, "\n\n", "\n").length;
   const plainHead = doc.textBetween(0, safeHead, "\n\n", "\n").length;
@@ -705,4 +1149,5 @@ export function filterMentionCandidates(
 export {
   hasNonEmptyDocumentSelection,
   isInlineEditBypassTarget,
+  shouldIgnoreChannelTailKeydown,
 } from "./live-block-dom-helpers";

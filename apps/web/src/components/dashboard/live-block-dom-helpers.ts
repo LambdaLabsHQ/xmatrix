@@ -12,6 +12,28 @@ export function isInlineEditBypassTarget(target: EventTarget | null): boolean {
   );
 }
 
+const TAIL_KEYDOWN_BYPASS_SELECTOR =
+  "input, textarea, select, [contenteditable='true'], [contenteditable=''], [role='textbox'], [data-live-block-editor], [data-live-block-editor-wrap], [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [role='combobox']";
+
+/**
+ * True when the global channel-level "type anywhere to open tail draft" keydown
+ * handler must NOT intercept the keystroke or IME/voice input because focus,
+ * the event target, or an already-mounted inline editor owns the input.
+ */
+export function shouldIgnoreChannelTailKeydown(
+  target: EventTarget | null,
+  doc: Document | null | undefined = typeof document !== "undefined" ? document : null,
+): boolean {
+  const targetEl = target instanceof Element ? target : null;
+  if (targetEl?.closest(TAIL_KEYDOWN_BYPASS_SELECTOR)) return true;
+  const activeEl = doc?.activeElement instanceof Element ? doc.activeElement : null;
+  if (activeEl?.closest(TAIL_KEYDOWN_BYPASS_SELECTOR)) return true;
+  if (doc?.querySelector("[role='dialog'], [role='alertdialog'], [data-live-block-editor='edit'], [data-live-block-editor='insert']")) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * True when the browser currently has a non-collapsed text selection inside the
  * document (the user dragged to select text, so clicking must NOT hijack into edit mode).
