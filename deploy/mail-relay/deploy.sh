@@ -4,5 +4,6 @@
 # TOKEN_SHA256 is the SHA-256 of the Hub's CONNECTOR_MAIL_RELAY_TOKEN; it is
 # not a secret. Prints the service URL to store as CONNECTOR_MAIL_RELAY_URL.
 set -euo pipefail
+export REGION="${REGION:-asia-east1}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 exec bash "$HERE/../cloud-run-relay.sh" "$HERE" "mail-relay" "MAIL_RELAY_TOKEN_SHA256" "30"

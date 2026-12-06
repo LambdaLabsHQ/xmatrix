@@ -187,7 +187,7 @@ export async function assertPublicHost(hostname, resolve = lookup) {
 }
 
 export function deriveSmtpHost(imapHost) {
-  return imapHost.replace(/^imap([a-z0-9-]*)\./u, "smtp$1.");
+  return imapHost.replace(/^(hw(?:hz)?)?imap([a-z0-9-]*)\./u, "$1smtp$2.");
 }
 
 function readMailbox(raw) {
