@@ -101,8 +101,17 @@ import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
-import { BlockProofTermBar, GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
+import {
+  BlockProofTermInlineTrigger,
+  BlockProofTermMobileTrigger,
+  BlockProofTermPanel,
+  FoldedWorkActivityRow,
+  GitHubWordsSlip,
+  PullRequestSlip,
+  WorkActivityFold,
+} from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
+import { buildProofTermActorGroups, summarizeProofTermGroups } from "./proof-term-model";
 import {
   buildBoundEditOptions,
   buildInlineBlockCommitInput,
@@ -3418,6 +3427,13 @@ const MessageRow = memo(function MessageRow({
 
   // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
   const [expanded, setExpanded] = useState(initiallyExpanded || Boolean(message.writing));
+  const [proofOpen, setProofOpen] = useState(false);
+  const toggleProof = useCallback(() => setProofOpen((open) => !open), []);
+  const proofGroups = useMemo(
+    () => buildProofTermActorGroups(message.attachedWorkTraces, message.attachedConnectorTraces),
+    [message.attachedWorkTraces, message.attachedConnectorTraces],
+  );
+  const proofSummary = useMemo(() => summarizeProofTermGroups(proofGroups), [proofGroups]);
   const [copied, setCopied] = useState(false);
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
@@ -4093,7 +4109,9 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
     const who = { name: message.author, face: message.face };
-    baseCardBody = <WorkActivityFold activity={workActivity} who={who} />;
+    baseCardBody = message.foldedWorkTraces?.length
+      ? <FoldedWorkActivityRow traces={message.foldedWorkTraces} />
+      : <WorkActivityFold activity={workActivity} who={who} />;
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
@@ -4676,6 +4694,7 @@ const MessageRow = memo(function MessageRow({
         {!writing && !recalled && message.editedAt && (
           <BlockEditedTimestamp value={message.editedAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
         )}
+        {!recalled && proofSummary && <BlockProofTermInlineTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} />}
         <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
           {message.senderKind === "agent" && !message.reservedSystemAgent && (
             <NamedAgentIdentityLabels message={message} spaceId={channel?.spaceId} token={token} />
@@ -4718,13 +4737,19 @@ const MessageRow = memo(function MessageRow({
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
-          onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
+          onRecall={canRecallMessage ? () => onRecall(message) : undefined}
+          proofLabel={proofSummary?.compactLabel}
+          proofOpen={proofOpen}
+          onToggleProof={proofSummary ? toggleProof : undefined} />
       )}
       {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
         <BlockAuthorGutter
           authors={gutterAuthors}
           timestamp={message.sentAt}
           meta={gutterMeta}
+          proofSummary={proofSummary}
+          proofOpen={proofOpen}
+          onToggleProof={proofSummary ? toggleProof : undefined}
           className={cn(
             "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.25rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
             message.continuation ? "top-[6px]" : "top-[16px]",
@@ -4908,9 +4933,10 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {!recalled && (message.attachedWorkTraces?.length || message.attachedConnectorTraces?.length) ? (
-          <BlockProofTermBar workTraces={message.attachedWorkTraces} connectorTraces={message.attachedConnectorTraces} />
-        ) : null}
+        {!recalled && proofSummary && !foldsDiscussionHead && (
+          <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
+        )}
+        {!recalled && proofOpen && proofGroups.length > 0 ? <BlockProofTermPanel groups={proofGroups} /> : null}
         {!recalled && receiptCollapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">

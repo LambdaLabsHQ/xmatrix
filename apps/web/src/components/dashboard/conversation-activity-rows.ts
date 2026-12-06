@@ -1,5 +1,5 @@
 import {
-  workTraceAttachmentSlot,
+  evalTraceAttachSlot,
 } from "@xmatrix/core-mbt";
 import {
   channelActivityOf, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
@@ -7,6 +7,7 @@ import {
   parseLegacyGitHubWorkflowRunBody,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
+import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 
 function exhaustive(value: never): never {
@@ -261,8 +262,7 @@ type PendingTrace = {
  *
  * Trace Non-Interference invariant: execution traces (`kind: "work"`) and
  * recorded read-only connector calls NEVER interrupt a GitHub fact slip and
- * attach as block-level proof terms to their causal host block whenever any
- * host block exists (`workTraceAttachmentSlot`).
+ * attach as block-level proof terms to their causal host block via `evalTraceAttachSlot`.
  */
 export function buildConversationRows(timeline: readonly TimelineItem[]): TimelineItem[] {
   const rows: TimelineItem[] = [];
@@ -363,65 +363,153 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   if (pendingTraces.length === 0) return rows;
 
   // Pass 2: Attach buffered execution traces to their causal host block via the Z3-verified slot rule.
+  // Explicit subjectBlockId (or same-actor/fact legacy anchor) wins over adjacency, and unanchored
+  // traces NEVER attach onto an unrelated human's message block.
+  const hostIndexByMessageId = new Map<string, number>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (row.messageId) hostIndexByMessageId.set(row.messageId, i);
+    for (const child of row.folded ?? []) {
+      if (child.messageId) hostIndexByMessageId.set(child.messageId, i);
+    }
+  }
+
   const workByHost = new Map<number, TimelineItem[]>();
   const connectorsByHost = new Map<number, TimelineItem[]>();
-  const standaloneTraces: PendingTrace[] = [];
+  const unanchoredByHostIndex = new Map<number, PendingTrace[]>();
+
+  const explicitTargetIndexFor = (trace: PendingTrace, traceActor: string | undefined): number | undefined => {
+    const meta = trace.item.metadata as Record<string, unknown> | undefined;
+    const rawActivity = meta?.xmatrixActivity as Record<string, unknown> | undefined;
+    const hasHardSubject = Boolean(
+      (typeof rawActivity?.subjectBlockId === "string" && rawActivity.subjectBlockId.trim().length > 0)
+      || (typeof meta?.subjectBlockId === "string" && meta.subjectBlockId.trim().length > 0),
+    );
+    const subjectId = resolveExplicitTraceSubjectBlockId(trace.item);
+    if (!subjectId) return undefined;
+    const idx = hostIndexByMessageId.get(subjectId);
+    if (idx === undefined) return undefined;
+    if (hasHardSubject) return idx;
+    // Legacy `afterMessageId`/`parentMessageId`: only treat as explicit causal host when
+    // targeting the same actor's block or an external fact slip (not an unrelated human prompt).
+    const candidate = rows[idx];
+    if (!candidate) return undefined;
+    if (candidate.githubSlip) return idx;
+    if (traceActor && actorKey(candidate) === traceActor) return idx;
+    return undefined;
+  };
 
   for (const trace of pendingTraces) {
     const nextRow = rows[trace.hostIndex];
     const prevRow = trace.hostIndex > 0 ? rows[trace.hostIndex - 1] : undefined;
     const traceActor = actorKey(trace.item);
+    const explicitHostIdx = explicitTargetIndexFor(trace, traceActor);
     const hasNextSameActor = Boolean(
       nextRow && !nextRow.githubSlip && traceActor && actorKey(nextRow) === traceActor,
     );
     const hasNextFact = Boolean(nextRow?.githubSlip);
-    const hasPrevHost = Boolean(prevRow);
-    const hasNextHost = Boolean(nextRow);
-    const slot = workTraceAttachmentSlot(hasNextSameActor, hasNextFact, hasPrevHost, hasNextHost);
-    if (slot === "standalone") {
-      standaloneTraces.push(trace);
+    const hasPrevSameActor = Boolean(
+      prevRow && !prevRow.githubSlip && traceActor && actorKey(prevRow) === traceActor,
+    );
+    const hasPrevFact = Boolean(prevRow?.githubSlip);
+
+    const slot = evalTraceAttachSlot({
+      hasExplicitSubject: explicitHostIdx !== undefined,
+      hasNextSameActor,
+      hasNextFact,
+      hasPrevSameActor,
+      hasPrevFact,
+    });
+    if (slot === "unanchored") {
+      const bucket = unanchoredByHostIndex.get(trace.hostIndex);
+      if (bucket) bucket.push(trace);
+      else unanchoredByHostIndex.set(trace.hostIndex, [trace]);
       continue;
     }
-    const targetIdx = slot === "attach_prev_host" ? trace.hostIndex - 1 : trace.hostIndex;
+    const targetIdx = slot === "attach_explicit_subject"
+      ? explicitHostIdx!
+      : slot === "attach_prev_same_actor" || slot === "attach_prev_fact"
+        ? trace.hostIndex - 1
+        : trace.hostIndex;
     const bucket = trace.kind === "work" ? workByHost : connectorsByHost;
     const list = bucket.get(targetIdx);
     if (list) list.push(trace.item);
     else bucket.set(targetIdx, [trace.item]);
   }
 
-  if (rows.length === 0 && standaloneTraces.length > 0) {
-    // Host-less timeline: preserve traces cleanly without dropping data.
-    const standaloneRows: TimelineItem[] = [];
-    let standaloneConnectorBatch: TimelineItem[] = [];
-    const flushStandaloneConnectors = () => {
-      if (standaloneConnectorBatch.length === 1) standaloneRows.push(standaloneConnectorBatch[0]!);
-      else if (standaloneConnectorBatch.length > 1) standaloneRows.push(connectorCallsStretch(standaloneConnectorBatch));
-      standaloneConnectorBatch = [];
+  const foldUnanchoredTraces = (traces: readonly PendingTrace[]): TimelineItem[] => {
+    const out: TimelineItem[] = [];
+    let connectorBatch: TimelineItem[] = [];
+    let workBatch: TimelineItem[] = [];
+    const flushConnectors = () => {
+      if (connectorBatch.length === 1) out.push(connectorBatch[0]!);
+      else if (connectorBatch.length > 1) out.push(connectorCallsStretch(connectorBatch));
+      connectorBatch = [];
     };
-    for (const trace of standaloneTraces) {
+    const flushWork = () => {
+      if (workBatch.length === 1) {
+        out.push({ ...workBatch[0]!, continuation: true });
+      } else if (workBatch.length > 1) {
+        const first = workBatch[0]!;
+        const last = workBatch[workBatch.length - 1]!;
+        const sequences = workBatch
+          .map((item) => item.sequence)
+          .filter((seq): seq is number => typeof seq === "number" && Number.isFinite(seq));
+        out.push({
+          ...last,
+          id: `work-fold:${first.id}`,
+          sentAt: first.sentAt,
+          ...(sequences.length > 0 ? { sequence: Math.max(...sequences) } : {}),
+          continuation: true,
+          folded: workBatch,
+          foldedWorkTraces: workBatch,
+        });
+      }
+      workBatch = [];
+    };
+    for (const trace of traces) {
       if (trace.kind === "connector") {
-        const prev = standaloneConnectorBatch[standaloneConnectorBatch.length - 1];
-        if (prev && !continuesPrevious(prev, trace.item)) flushStandaloneConnectors();
-        standaloneConnectorBatch.push(trace.item);
+        flushWork();
+        const prev = connectorBatch[connectorBatch.length - 1];
+        if (prev && !continuesPrevious(prev, trace.item)) flushConnectors();
+        connectorBatch.push(trace.item);
       } else {
-        flushStandaloneConnectors();
-        standaloneRows.push({ ...trace.item, continuation: true });
+        flushConnectors();
+        const prev = workBatch[workBatch.length - 1];
+        if (prev && actorKey(prev) !== actorKey(trace.item)) flushWork();
+        workBatch.push(trace.item);
       }
     }
-    flushStandaloneConnectors();
-    return standaloneRows;
+    flushConnectors();
+    flushWork();
+    return out;
+  };
+
+  if (rows.length === 0) {
+    return foldUnanchoredTraces(unanchoredByHostIndex.get(0) ?? []);
   }
 
-  return rows.map((row, idx) => {
+  const finalRows: TimelineItem[] = [];
+  for (let idx = 0; idx <= rows.length; idx += 1) {
+    const unanchored = unanchoredByHostIndex.get(idx);
+    if (unanchored?.length) {
+      finalRows.push(...foldUnanchoredTraces(unanchored));
+    }
+    if (idx === rows.length) break;
+    const row = rows[idx]!;
     const attachedWork = workByHost.get(idx);
     const attachedConnectors = connectorsByHost.get(idx);
-    if (!attachedWork && !attachedConnectors) return row;
-    return {
-      ...row,
-      ...(attachedWork ? { attachedWorkTraces: attachedWork } : {}),
-      ...(attachedConnectors ? { attachedConnectorTraces: attachedConnectors } : {}),
-    };
-  });
+    if (!attachedWork && !attachedConnectors) {
+      finalRows.push(row);
+    } else {
+      finalRows.push({
+        ...row,
+        ...(attachedWork ? { attachedWorkTraces: attachedWork } : {}),
+        ...(attachedConnectors ? { attachedConnectorTraces: attachedConnectors } : {}),
+      });
+    }
+  }
+  return finalRows;
 }
 
 /**

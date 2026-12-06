@@ -375,6 +375,27 @@ export function draft_plan_send_split(draft_len: MoonBit.Int,
 export function draft_clamp_cursor(cursor: MoonBit.Int,
                                    text_len: MoonBit.Int): MoonBit.Int;
 
+export function eval_trace_surface_mode(is_running: MoonBit.Bool,
+                                        has_active_cursor_for_actor: MoonBit.Bool,
+                                        has_subject_block: MoonBit.Bool): MoonBit.Int;
+
+export function eval_trace_attach_slot(has_explicit_subject: MoonBit.Bool,
+                                       has_next_same_actor: MoonBit.Bool,
+                                       has_next_fact: MoonBit.Bool,
+                                       has_prev_same_actor: MoonBit.Bool,
+                                       has_prev_fact: MoonBit.Bool): MoonBit.Int;
+
+export function eval_trace_monoid_fold(a_duration_ms: MoonBit.Int64,
+                                       a_actions: MoonBit.Int,
+                                       a_turns: MoonBit.Int,
+                                       a_added: MoonBit.Int,
+                                       a_removed: MoonBit.Int,
+                                       b_duration_ms: MoonBit.Int64,
+                                       b_actions: MoonBit.Int,
+                                       b_turns: MoonBit.Int,
+                                       b_added: MoonBit.Int,
+                                       b_removed: MoonBit.Int): any;
+
 export function gh_workflow_is_terminal(status: MoonBit.Int,
                                         same_key: MoonBit.Bool): MoonBit.Bool;
 
@@ -694,11 +715,6 @@ export function page_diff_block_words_ok(a_len: MoonBit.Int,
 
 export function page_diff_align_budget_ok(removed_len: MoonBit.Int,
                                           added_len: MoonBit.Int): MoonBit.Bool;
-
-export function work_trace_attachment_slot(has_next_same_actor: MoonBit.Bool,
-                                           has_next_fact: MoonBit.Bool,
-                                           has_prev_host: MoonBit.Bool,
-                                           has_next_host: MoonBit.Bool): MoonBit.Int;
 
 export function pr_slip_visible_row_count(settled_count: MoonBit.Int,
                                           live_count: MoonBit.Int,

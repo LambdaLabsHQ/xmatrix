@@ -317,12 +317,51 @@ test("in-progress work traces attach to the same-actor reply or trigger host wit
   assert.equal(rows[2].attachedWorkTraces.length, 1, "in-progress work attaches to its same-actor output block");
   assert.equal(rows[2].attachedWorkTraces[0].messageId, working.messageId);
 
-  // When nothing follows yet, work attaches to the preceding trigger host block.
+  // When nothing follows an unrelated human prompt yet, an Agent's unanchored work does NOT
+  // falsely attach as provenance onto the human's block; consecutive same-actor unanchored
+  // traces fold into a single compact work row instead of stacking vertically.
   const trigger = said(yiming, "Investigate CI", 1);
   const pendingRows = buildConversationRows([trigger, working]);
-  assert.equal(pendingRows.length, 1);
+  assert.equal(pendingRows.length, 2);
   assert.equal(pendingRows[0].messageId, trigger.messageId);
-  assert.equal(pendingRows[0].attachedWorkTraces.length, 1);
+  assert.equal(pendingRows[0].attachedWorkTraces, undefined);
+  assert.equal(pendingRows[1].messageId, working.messageId);
+});
+
+test("explicit subjectBlockId or same-actor legacy anchor routes multi-turn work back to the edited block across intervening PR slips", () => {
+  sequence = 0;
+  const spec = said(claude1, "Progress block #13 (edited in place across 5 turns)", 0);
+  const pr1 = pullRequest(claude1, 2749, 1);
+  const pr1Merged = githubFact(2749, 1, { event: "status", state: "merged", title: "Wave A" });
+  const daniel = said(yiming, "What is the status?", 6);
+  const makeTurn = (min, extra = {}) => said(claude1, `Worked for ${min}s`, min, {
+    ...extra,
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: at(min),
+        endedAt: at(min + 1),
+        steps: [{ tool: "Bash", detail: `check-${min}`, at: at(min) }],
+      },
+    },
+  });
+
+  // 5 turns emitted after intervening PRs, anchored via legacy afterMessageId to claude1's own block #13
+  const turns = [2, 3, 4, 5, 6].map((m) => makeTurn(m, { afterMessageId: spec.messageId }));
+  const rows = buildConversationRows([spec, pr1, pr1Merged, ...turns, daniel]);
+  assert.equal(rows.length, 3, "spec block + GitHub slip + Daniel's question; zero standalone work rows");
+  assert.equal(rows[0].messageId, spec.messageId);
+  assert.equal(rows[0].attachedWorkTraces.length, 5, "all 5 turns attach back to #13 instead of misattaching to PR slip or Daniel");
+  assert.equal(rows[1].attachedWorkTraces, undefined, "GitHub slip is not polluted with #13's edits");
+  assert.equal(rows[2].attachedWorkTraces, undefined, "Daniel's block is never polluted");
+
+  // 5 unanchored legacy work rows after an unrelated human message fold into 1 row, never 5 stacked rows.
+  const unanchoredTurns = [10, 11, 12, 13, 14].map((m) => makeTurn(m));
+  const unanchoredRows = buildConversationRows([daniel, ...unanchoredTurns]);
+  assert.equal(unanchoredRows.length, 2, "human message + 1 folded work row (never 5 stacked rows)");
+  assert.equal(unanchoredRows[0].attachedWorkTraces, undefined);
+  assert.equal(unanchoredRows[1].foldedWorkTraces.length, 5);
 });
 
 test("Trace Non-Interference: interleaved work traces never split a GitHub PR slip and settled PRs collapse beneath live Redexes", () => {
@@ -429,10 +468,10 @@ test("recorded read-only connector calls attach as block proof terms while non-r
   assert.equal(lone.length, 1);
   assert.equal(lone[0].connectorCalls, undefined);
 
-  // Different senders do not merge into one group.
+  // Different senders do not merge into one group or misattribute traces across Agents.
   const otherSender = buildConversationRows([c1, r1, said(claude2, "@gmail:search:* foo", 1)]);
-  assert.equal(otherSender.length, 1, "read-only call attaches to the other sender's host block when present");
-  assert.equal(otherSender[0].attachedConnectorTraces.length, 1);
+  assert.equal(otherSender.length, 2, "claude1's read-only call never misattaches to claude2's block");
+  assert.equal(otherSender[1].attachedConnectorTraces, undefined);
 
   // A command with a standalone fix receipt stays unmerged next to its SettingsCard.
   const cFix = said(claude1, "@googleplay:store_reports:sh.xmatrix.app kind=list", 2);
