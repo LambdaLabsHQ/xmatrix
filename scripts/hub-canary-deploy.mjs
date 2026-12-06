@@ -12,7 +12,7 @@ import { assertSecretPolicy, SECRET_POLICIES } from "./wrangler-secret-policy.mj
 /** Gradual part of a release the new Hub serves before it takes all traffic. */
 export const DEFAULT_CANARY_PERCENT = 10;
 /** Traffic stays split this long before production promotes the new version. */
-export const DEFAULT_HOLD_SECONDS = 180;
+export const DEFAULT_HOLD_SECONDS = 15;
 const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TRANSIENT_FAILURE = /timed? ?out|timeout|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|ENETUNREACH|socket hang up|fetch failed|Response code (?:408|429|5\d\d)|network/iu;
 

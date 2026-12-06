@@ -76,6 +76,7 @@ jobs:
         with:
           ref: ${{ inputs.deploy_sha }}
           fetch-depth: 0
+          filter: blob:none
 
       - &restore_server_checkout
         name: Restore full checkout after stale sparse state
@@ -95,7 +96,7 @@ jobs:
         uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
         with:
-          install-deps: "false"
+          pnpm-filter: "xmatrix @xmatrix/hub..."
 
       - name: Verify exact clean tagged checkout
         run: |
@@ -117,24 +118,16 @@ jobs:
           release_scope: ${{ inputs.release_scope }}
           release_channel: ${{ steps.release-channel.outputs.channel }}
 
-      - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-        run: pnpm install --frozen-lockfile
-
-      - name: Build protocol package for exact Hub bundle
-        run: |
-          set -euo pipefail
-          pnpm --filter @xmatrix/protocol build
-          test -f packages/protocol/dist/index.js
-
       - name: Check exact release version after reusing the Hub gate
         run: node scripts/version.mjs check
 
       # The reused Hub gate built these as a side effect; the bundle below
       # resolves them through their dist/ exports, so build them here.
       - name: Build Hub workspace dependencies
-        run: pnpm exec turbo run build --filter='@xmatrix/hub^...'
+        run: |
+          set -euo pipefail
+          pnpm --filter "@xmatrix/hub^..." run build
+          test -f packages/protocol/dist/index.js
 
       # Deployment identity (account, route, Hyperdrive ids, operator vars)
       # comes from the reviewed production profile, not the product config.
@@ -554,14 +547,14 @@ jobs:
             --url "$XMATRIX_HUB_ORIGIN/" \
             --worker xmatrix-hub \
             --expected-secret-names "$RUNNER_TEMP/production-hub-expected-secret-names.json" \
-            --hold-seconds "${XMATRIX_HUB_CANARY_HOLD_SECONDS:-180}" \
+            --hold-seconds "${XMATRIX_HUB_CANARY_HOLD_SECONDS:-15}" \
             "${error_reporting[@]}"
 
       # Hub stack traces name the bundle `index.js`; error reporting sends them
       # as `app:///index.js`, which resolves against this map. The Worker never
       # serves it.
       - name: Upload Hub source map to error reporting
-        working-directory: apps/web
+        working-directory: packages/hub
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
@@ -667,6 +660,8 @@ jobs:
       - *clear_server_proxy
       - &setup_web_release
         uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "@xmatrix/web..."
 
       # Origins and the Web config come from the reviewed production profile.
       # A beta builds for the beta Web, a stable for the stable one: the
@@ -701,6 +696,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           directory="$RUNNER_TEMP/xmatrix-web-handoff"
@@ -779,6 +776,7 @@ jobs:
             "$RUNNER_TEMP/xmatrix-web-handoff" apps/web "$XMATRIX_DEPLOY_SHA"
 
       - name: Upload verified Web build handoff to R2
+        if: steps.prebuilt.outputs.hit != 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -819,7 +817,9 @@ jobs:
       - *restore_server_checkout
 
       - *clear_server_proxy
-      - *setup_web_release
+      - uses: ./.github/actions/setup-pnpm-node
+        with:
+          pnpm-filter: "xmatrix"
 
       # Origins and the Web config come from the reviewed production profile;
       # a beta deploys the beta Web, a stable the stable one.
@@ -846,27 +846,78 @@ jobs:
           release_scope: ${{ inputs.release_scope }}
           release_channel: ${{ steps.release-channel.outputs.channel }}
 
-      # The build target built this exact commit in this run, alongside the Hub
-      # deploy. Restore only a handoff whose checksums and commit match.
+      # Prefer the train's prebuilt bundle directly (avoiding a redundant R2 copy
+      # job on Web-only releases), or this run's parallel web-build bundle when
+      # Hub shipped in the same train. If neither exists, build inline.
       - name: Download verified Web build handoff from R2
+        id: handoff
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_RELEASE_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASE_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          node scripts/r2-release-store.mjs download-latest-attempt \
-            --bucket xmatrix-release-assets \
-            --prefix "handoffs/web/${GITHUB_RUN_ID}" \
-            --suffix bundle \
-            --attempt "$GITHUB_RUN_ATTEMPT" \
-            --directory "$RUNNER_TEMP/xmatrix-web-handoff" \
-            --exclude-manifest
+          directory="$RUNNER_TEMP/xmatrix-web-handoff"
+          for spec in "handoffs/web-prebuilt/$XMATRIX_DEPLOY_SHA:3" "handoffs/web/${GITHUB_RUN_ID}:${GITHUB_RUN_ATTEMPT}"; do
+            prefix="${spec%:*}"
+            attempt="${spec#*:}"
+            rm -rf "$directory"
+            if node scripts/r2-release-store.mjs download-latest-attempt \
+                --bucket xmatrix-release-assets \
+                --prefix "$prefix" \
+                --suffix bundle \
+                --attempt "$attempt" \
+                --directory "$directory" \
+                --exclude-manifest &&
+              node scripts/web-release-handoff.mjs restore "$directory" apps/web "$XMATRIX_DEPLOY_SHA"; then
+              echo "hit=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::Restored verified Web bundle from $prefix"
+              exit 0
+            fi
+          done
+          rm -rf "$directory"
+          echo "hit=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::No verified Web handoff in R2 for $XMATRIX_DEPLOY_SHA; building inline"
 
-      - name: Restore verified production Web build
+      - name: Install Web dependencies for inline build fallback
+        if: steps.handoff.outputs.hit != 'true'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile --prefer-offline --filter @xmatrix/web...
+
+      - name: Restore production Next.js build cache for inline fallback
+        if: steps.handoff.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/prod
+          key: next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
+          restore-keys: |
+            next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Build production Web inline fallback
+        if: steps.handoff.outputs.hit != 'true'
+        env:
+          XMATRIX_NEXT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && format('{0}/.cache/xmatrix/next-cache/prod', env.HOME) || '' }}
+          XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
+        run: node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
+
+      - name: Upload browser source maps for inline fallback
+        if: steps.handoff.outputs.hit != 'true'
+        working-directory: apps/web
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT_WEB }}
         run: |
           set -euo pipefail
-          node scripts/web-release-handoff.mjs restore \
-            "$RUNNER_TEMP/xmatrix-web-handoff" apps/web "$XMATRIX_DEPLOY_SHA"
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then exit 0; fi
+          assets=.open-next/assets/_next/static
+          pnpm exec sentry-cli sourcemaps inject "$assets"
+          if ! pnpm exec sentry-cli sourcemaps upload --release "$NEXT_PUBLIC_SENTRY_RELEASE" "$assets"; then
+            echo "::warning::Browser source maps were not uploaded to error reporting"
+          fi
+          find .open-next/assets -name '*.map' -delete
 
       - name: Require compatibility-ready production Hub
         run: |

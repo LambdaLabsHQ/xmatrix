@@ -65,8 +65,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: ${{ inputs.channel == 'stable' && '0' || '1' }}
+          filter: ${{ inputs.channel == 'stable' && 'blob:none' || '' }}
           persist-credentials: false
       - uses: ./.github/actions/setup-pnpm-node
+        if: runner.environment != 'github-hosted'
         with:
           install-deps: "false"
       - id: intent
