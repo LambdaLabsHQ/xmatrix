@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@50cb9857f5c1582deafa52b5a38f749e7f0861ef; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Type inference for Norn programs (docs/types.md §1–§6a).
  *
@@ -280,7 +280,10 @@ export class Checker {
     lambdas: [], forwardedRuns: [], callSites: [],
   };
   /** Each direct request to a participant whose arguments are all literals, by what it asks of whom (spec §11.2). */
-  private readonly literalRequests = new Map<string, A.Call | A.Pipe>();
+  private requestScope = new Map<string, A.Call | A.Pipe>();
+  private readonly bindingExprs = new Map<ValueBinding, A.Expression>();
+  private readonly bindingIds = new Map<ValueBinding, number>();
+  private nextBindingId = 1;
   /** The program's last expression, if it has one: it must not be a request (§6a). */
   private programValue: { node: A.Expression; type: Type } | null = null;
   /** Errors in patterns so far, to skip the analysis of a match whose patterns are wrong. */
@@ -664,6 +667,9 @@ export class Checker {
         ? { ...value, library: this.libraryName, visibility: node.visibility === "pub" ? "pub" : "private" }
         : value;
       this.scope.bind(boundValue.name, boundValue);
+      if (node.pattern.kind === "VarPattern" && bindings.length === 1) {
+        this.bindingExprs.set(boundValue, node.value);
+      }
       if (topLevel) {
         this.localTopLevel.add(boundValue.name);
         this.topLevel.set(boundValue.name, boundValue);
@@ -1007,29 +1013,185 @@ export class Checker {
   }
 
   /**
-   * Two requests that ask the same participant for the same thing are told
-   * apart only by their order of evaluation. An edit that moved one would
-   * give it the other's answer, so the program must tell them apart itself.
-   * Only calls written entirely with literals can be compared here.
+   * Two requests that ask the same participant for the same thing (or reuse
+   * the same ~key) in one scope fail at runtime because evaluation order is
+   * never part of a request's address (spec §11.2). Immutable `let` bindings
+   * are expanded and pure expressions compared structurally so aliases like
+   * `let a = @auto; let b = @auto` and shared expressions like `task ++ why`
+   * are caught statically before the program runs.
    */
   private sameRequest(node: A.Call | A.Pipe, name: string, first: A.Expression | null, args: readonly A.Argument[]): void {
-    const asked = [...(first === null ? [] : [first]), ...args.filter((arg) => !(arg.kind === "LabelledArg" && arg.label === "by"))];
-    const pending: unknown[] = [...asked];
-    for (let part = pending.pop(); part !== undefined; part = pending.pop()) {
-      if (Array.isArray(part)) pending.push(...part);
-      else if (typeof part === "object" && part !== null) {
-        if ("kind" in part && !LITERAL_KINDS.has(part.kind as string)) return;
-        for (const [key, child] of Object.entries(part)) if (key !== "span") pending.push(child);
-      }
+    const keyArg = args.find((arg): arg is A.LabelledArg => arg.kind === "LabelledArg" && arg.label === "key");
+    if (keyArg !== undefined) {
+      const keyVal = this.canonicalExpr(keyArg.value);
+      if (keyVal === null) return;
+      const scopeKey = JSON.stringify(["key", keyVal]);
+      const earlier = this.requestScope.get(scopeKey);
+      if (earlier === undefined) { this.requestScope.set(scopeKey, node); return; }
+      this.error(
+        "same-request",
+        `this ${name} uses the same ~key as the one at ${position(earlier.span)}; two requests in one scope cannot share a ~key`,
+        node.span,
+      );
+      return;
     }
-    const key = JSON.stringify([name, asked], (field, value: unknown) => (field === "span" ? undefined : value));
-    const earlier = this.literalRequests.get(key);
-    if (earlier === undefined) { this.literalRequests.set(key, node); return; }
+    const positional = [...(first === null ? [] : [first]), ...args.filter((arg): arg is A.Expression => arg.kind !== "LabelledArg")];
+    const posCanonical: unknown[] = [];
+    for (const expr of positional) {
+      const value = this.canonicalExpr(expr);
+      if (value === null) return;
+      posCanonical.push(value);
+    }
+    const labelled = args
+      .filter((arg): arg is A.LabelledArg => arg.kind === "LabelledArg" && arg.label !== "by" && arg.label !== "form" && arg.label !== "key")
+      .sort((a, b) => a.label.localeCompare(b.label));
+    const labelledCanonical: [string, unknown][] = [];
+    for (const arg of labelled) {
+      const value = this.canonicalExpr(arg.value);
+      if (value === null) return;
+      labelledCanonical.push([arg.label, value]);
+    }
+    const scopeKey = JSON.stringify(["content", name, posCanonical, labelledCanonical]);
+    const earlier = this.requestScope.get(scopeKey);
+    if (earlier === undefined) { this.requestScope.set(scopeKey, node); return; }
+    const what = name === "judge" ? "asks the same thing" : "asks the same participant for the same thing";
     this.error(
       "same-request",
-      `this ${name} asks the same participant for the same thing as the one at ${position(earlier.span)}; identical requests are told apart only by their order, so an edit that moved one would give it the other's answer: say what each is about with ~about, or word them differently`,
+      `this ${name} ${what} as the one at ${position(earlier.span)}; give each its own ~key, say what each is about with ~about, or word them differently`,
       node.span,
     );
+  }
+
+  private bindingId(value: ValueBinding): number {
+    let id = this.bindingIds.get(value);
+    if (id === undefined) {
+      id = this.nextBindingId++;
+      this.bindingIds.set(value, id);
+    }
+    return id;
+  }
+
+  /**
+   * Canonical structural form for a pure, deterministic expression within the
+   * current scope. Returns null for calls, pipes, or control flow whose result
+   * cannot be equated statically without false positives.
+   */
+  private canonicalExpr(node: A.Expression, seen: Set<ValueBinding> = new Set()): unknown | null {
+    switch (node.kind) {
+      case "IntLiteral": return ["int", node.value];
+      case "FloatLiteral": return ["float", Object.is(node.value, -0) ? "-0" : node.value];
+      case "StringLiteral": return ["str", node.value];
+      case "BoolLiteral": return ["bool", node.value];
+      case "UnitLiteral": return ["unit"];
+      case "TimeLiteral": return ["time", node.epochMs];
+      case "DurationLiteral": return ["dur", node.amount, node.unit];
+      case "RefLiteral": return ["ref", node.refKind, node.value];
+      case "ParticipantLiteral": {
+        const sortedArgs = [...node.args].sort((a, b) => a.label.localeCompare(b.label));
+        const args: [string, unknown][] = [];
+        for (const arg of sortedArgs) {
+          const value = this.canonicalExpr(arg.value, seen);
+          if (value === null) return null;
+          args.push([arg.label, value]);
+        }
+        return ["who", node.name, node.instance, args];
+      }
+      case "TemplateLiteral": {
+        const exprs: unknown[] = [];
+        let allStr = true;
+        for (const expr of node.expressions) {
+          const value = this.canonicalExpr(expr, seen);
+          if (value === null) return null;
+          if (!Array.isArray(value) || value[0] !== "str") allStr = false;
+          exprs.push(value);
+        }
+        if (allStr) {
+          let folded = node.strings[0] ?? "";
+          for (let i = 0; i < exprs.length; i++) folded += String((exprs[i] as [string, string])[1]) + (node.strings[i + 1] ?? "");
+          return ["str", folded];
+        }
+        return ["tpl", node.strings, exprs];
+      }
+      case "Constructor": {
+        const args: unknown[] = [];
+        for (const arg of node.args) {
+          const value = this.canonicalExpr(arg, seen);
+          if (value === null) return null;
+          args.push(value);
+        }
+        return ["ctor", node.name, args];
+      }
+      case "TupleLiteral": {
+        const elements: unknown[] = [];
+        for (const el of node.elements) {
+          const value = this.canonicalExpr(el, seen);
+          if (value === null) return null;
+          elements.push(value);
+        }
+        return ["tuple", elements];
+      }
+      case "ListLiteral": {
+        const elements: unknown[] = [];
+        for (const el of node.elements) {
+          const value = this.canonicalExpr(el, seen);
+          if (value === null) return null;
+          elements.push(value);
+        }
+        const rest = node.rest === null ? null : this.canonicalExpr(node.rest, seen);
+        if (node.rest !== null && rest === null) return null;
+        return ["list", elements, rest];
+      }
+      case "RecordLiteral": {
+        const spread = node.spread === null ? null : this.canonicalExpr(node.spread, seen);
+        if (node.spread !== null && spread === null) return null;
+        const sortedFields = [...node.fields].sort((a, b) => a.name.localeCompare(b.name));
+        const fields: [string, unknown][] = [];
+        for (const field of sortedFields) {
+          const value = this.canonicalExpr(field.value, seen);
+          if (value === null) return null;
+          fields.push([field.name, value]);
+        }
+        return ["rec", spread, fields];
+      }
+      case "FieldAccess": {
+        const record = this.canonicalExpr(node.record, seen);
+        return record === null ? null : ["field", record, node.field];
+      }
+      case "Unary": {
+        const operand = this.canonicalExpr(node.operand, seen);
+        return operand === null ? null : ["unary", node.op, operand];
+      }
+      case "Binary": {
+        const left = this.canonicalExpr(node.left, seen);
+        if (left === null) return null;
+        const right = this.canonicalExpr(node.right, seen);
+        if (right === null) return null;
+        if (node.op === "++" && Array.isArray(left) && left[0] === "str" && Array.isArray(right) && right[0] === "str") {
+          return ["str", String(left[1]) + String(right[1])];
+        }
+        return ["bin", node.op, left, right];
+      }
+      case "Identifier": {
+        const bound = this.resolutions.get(node);
+        if (bound === undefined) return null;
+        if (!seen.has(bound)) {
+          const rhs = this.bindingExprs.get(bound);
+          if (rhs !== undefined) {
+            seen.add(bound);
+            const expanded = this.canonicalExpr(rhs, seen);
+            seen.delete(bound);
+            if (expanded !== null) return expanded;
+          }
+        }
+        return ["bind", this.bindingId(bound)];
+      }
+      case "QualifiedIdentifier": {
+        const bound = this.resolutions.get(node);
+        return bound === undefined ? null : ["bind", this.bindingId(bound)];
+      }
+      default:
+        return null;
+    }
   }
 
   /** The report type of `run`, given the type of one use of it. */
@@ -1081,7 +1243,6 @@ export class Checker {
       return newVar(this.level);
     }
     if (name !== null && callee.binding?.origin === "builtin" && ["ask", "confirm", "choose", "run"].includes(name)) {
-      this.sameRequest(node, name, first?.expression ?? null, args);
       if (this.requireDeadline && !args.some((a) => a.kind === "LabelledArg" && a.label === "by")) {
         this.error("missing-deadline", `${name} requires an explicit ~by deadline in edition 1 (for example ~by=8h)`, node.span);
       }
@@ -1168,6 +1329,9 @@ export class Checker {
           );
         }
       }
+    }
+    if (name !== null && callee.binding?.origin === "builtin" && ["ask", "confirm", "choose", "run", "judge"].includes(name)) {
+      this.sameRequest(node, name, first?.expression ?? null, args);
     }
     // A required label that an unknown one nearly spells is reported with the unknown one.
     const misspelt = new Set(unknown.map((label) => closest(label, shape.labels.map((l) => l.label))));
@@ -1605,6 +1769,8 @@ export class Checker {
       for (const value of this.parameter(param.pattern, type, names, { lambda: node, label: param.label })) this.scope.bind(value.name, value);
       labels.push({ label: param.label, type, optional: param.defaultValue !== null });
     });
+    const savedRequests = this.requestScope;
+    this.requestScope = new Map();
     this.functions.push(context);
     this.lambdaStack.push(node);
     const body = node.body.kind === "RecordLiteral"
@@ -1612,6 +1778,7 @@ export class Checker {
       : this.infer(node.body);
     this.lambdaStack.pop();
     this.functions.pop();
+    this.requestScope = savedRequests;
     this.expect(body, context.returnType, valueSpan(node.body), {
       where: "as the result of this function",
       hint: (expected, found) => {
@@ -1662,16 +1829,31 @@ export class Checker {
       if (next !== null && next.kind === "Block") last = next;
       at = next !== null && next.kind === "If" ? next : null;
     }
+    const condScope = this.requestScope;
+    const branchScopes: Map<string, A.Call | A.Pipe>[] = [];
     const result = last === null ? t.unit : newVar(this.level);
     let first = true;
     for (const branch of branches) {
       this.cursor = branch;
+      this.requestScope = condScope;
       const condition = this.infer(branch.condition);
       this.expect(condition, t.bool, valueSpan(branch.condition), { where: "for the condition of if" });
+      const branchScope = new Map(condScope);
+      this.requestScope = branchScope;
       this.branch(branch.thenBranch, result, last === null, first);
+      branchScopes.push(branchScope);
       first = false;
     }
-    if (last !== null) this.branch(last, result, false, false);
+    if (last !== null) {
+      const elseScope = new Map(condScope);
+      this.requestScope = elseScope;
+      this.branch(last, result, false, false);
+      branchScopes.push(elseScope);
+    }
+    for (const scope of branchScopes) {
+      for (const [k, v] of scope) if (!condScope.has(k)) condScope.set(k, v);
+    }
+    this.requestScope = condScope;
     return result;
   }
 
@@ -1689,12 +1871,16 @@ export class Checker {
 
   private switchExpression(node: A.Switch): Type {
     const scrutinee = this.infer(node.scrutinee);
+    const baseScope = this.requestScope;
+    const caseScopes: Map<string, A.Call | A.Pipe>[] = [];
     const result = newVar(this.level);
     const rows: Row[] = [];
     const before = this.patternErrors;
     node.cases.forEach((kase, index) => {
       this.cursor = kase;
       const mark = this.scope.mark();
+      const caseScope = new Map(baseScope);
+      this.requestScope = caseScope;
       const binder: Binder = { names: new Map(), parameter: null, within: "pattern" };
       this.pattern(kase.pattern, scrutinee, binder);
       for (const value of binder.names.values()) this.scope.bind(value.name, value);
@@ -1703,8 +1889,13 @@ export class Checker {
       if (index === 0) unify(result, type, this.table);
       else this.expect(type, result, valueSpan(kase.body), { where: ", like the cases before it", hint: () => ": every case of a switch returns one type" });
       this.scope.reset(mark);
+      caseScopes.push(caseScope);
       rows.push({ pattern: kase.pattern, guarded: kase.guard !== null });
     });
+    for (const scope of caseScopes) {
+      for (const [k, v] of scope) if (!baseScope.has(k)) baseScope.set(k, v);
+    }
+    this.requestScope = baseScope;
     this.matches.push({ kind: "switch", node, type: scrutinee, rows, broken: this.patternErrors !== before });
     return result;
   }
@@ -2122,12 +2313,6 @@ const CLASSES: { readonly [C in ClassName]: { code: Code; name: string; members:
 };
 
 /** Calls, pipes, field accesses, `?`, prefix and binary operators: the inner link of each, or null. */
-/** The node kinds of an expression that is the same value wherever it is written. */
-const LITERAL_KINDS = new Set([
-  "StringLiteral", "IntLiteral", "FloatLiteral", "BoolLiteral", "UnitLiteral", "TimeLiteral", "DurationLiteral", "RefLiteral",
-  "ParticipantLiteral", "Constructor", "TupleLiteral", "ListLiteral", "RecordLiteral", "RecordField", "LabelledArg",
-]);
-
 function spineChild(node: A.Expression): A.Expression | null {
   switch (node.kind) {
     case "Pipe":

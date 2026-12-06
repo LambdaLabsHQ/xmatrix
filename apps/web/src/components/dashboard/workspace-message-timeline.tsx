@@ -97,6 +97,7 @@ import { BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
+import { channelWaitingMessageId, MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
@@ -497,6 +498,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   timelineEditBridgeRef,
   consumePendingBlockEdit,
   onHandleApprovalInSidePanel,
+  onMarkDone,
   pendingCrossSpaceGrantIds,
 }: {
   channel: ChannelSnapshot | null;
@@ -563,6 +565,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialBaselineBody?: string;
   } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
+  onMarkDone?: (channelId: string) => void;
   pendingCrossSpaceGrantIds?: ReadonlySet<string>;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
@@ -849,6 +852,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
 
   const stableOnReact = useStableCallback(onReact);
+  const stableOnMarkDone = useStableCallback((channelId: string) => onMarkDone?.(channelId));
+  const hasOnMarkDone = Boolean(onMarkDone);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
@@ -1734,6 +1739,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const sharedRowProps = useMemo(() => ({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
+    onMarkDone: hasOnMarkDone ? stableOnMarkDone : undefined,
     currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
@@ -1741,7 +1747,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
     onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
   }), [
-    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
+    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, hasOnMarkDone, stableOnMarkDone, currentUserIdentityId, token, mediaStore, isJoined,
     coEditBaselineCache,
     stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
@@ -2035,6 +2041,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           };
         })()
       : undefined;
+    const waitsOnReader = Boolean(message.messageId && message.messageId === channelWaitingMessageId(channel));
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
@@ -2220,6 +2227,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
+          waitsOnReader={waitsOnReader}
           attachedWorkRow={attachedWorkRow}
           hideAuthorGutter={Boolean(options?.insideFold)}
           workingCursor={primaryWorkingCursor}
@@ -3300,6 +3308,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand,
   isWriteTarget = false,
   isJumpHighlighted = false,
+  waitsOnReader = false,
+  onMarkDone,
   attachedWorkRow = false,
   hideAuthorGutter = false,
   workingCursor,
@@ -3370,6 +3380,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
+  waitsOnReader?: boolean;
+  onMarkDone?: (channelId: string) => void;
   attachedWorkRow?: boolean;
   hideAuthorGutter?: boolean;
   workingCursor?: InlineRowCursorDescriptor;
@@ -4959,6 +4971,9 @@ const MessageRow = memo(function MessageRow({
         )}
         {unsentStatus && !contextOnly && (
           <MessageUnsentNotice status={unsentStatus} error={message.sendError} onAction={(action) => onUnsentAction(message, action)} />
+        )}
+        {waitsOnReader && !hasCardBody && !recalled && !isOutboundPending && !contextOnly && onMarkDone && channel && (
+          <MessageNeedsYouBar onDone={() => onMarkDone(channel.id)} />
         )}
         {!recalled && !isOutboundPending && (
           <MessageReactions message={message} currentUserIdentityId={currentUserIdentityId} onReact={(emoji) => onReact(message, emoji)} />

@@ -565,5 +565,58 @@ integration("a Run killed mid-turn settles its Norn request Broke without respaw
     const [handedOn] = (await programs.channelWork(scope())).deliveries;
     assert.deepEqual([handedOn.requestId, handedOn.epoch, handedOn.handedOn], [crashedDelivery.requestId, 1, true]);
   }));
+
+integration("starting a new Page program Run or removing a stopped block clears stale norn-end Needs you waits", () =>
+  conversation("norn_page_end_wait_clear", async ({ sql, message, programs, scope }) => {
+    await message("norn-page:run-1", 1, "system", "xmatrix");
+    await message("norn-end:norn-page:run-1", 2, "system", "xmatrix");
+    await message("human-wait-msg", 3, "agent", "channel:1");
+    await sql(`INSERT INTO data.message_attention
+        (space_id,subject_id,channel_id,message_id,kind,timeline_sequence,created_at,awaiting_response)
+      VALUES
+        ('space','user:owner','channel','norn-end:norn-page:run-1','mention',2,now(),TRUE),
+        ('space','user:owner','channel','human-wait-msg','mention',3,now(),TRUE)`);
+
+    // Starting Run 2 of the Page program clears norn-end:norn-page:run-1 without touching unrelated waits.
+    await message("norn-page:run-2", 4, "system", "xmatrix");
+    const started = await programs.start({
+      ...scope("norn-page:run-2"),
+      authorKind: "user",
+      authorId: "owner",
+      authorityUserId: "owner",
+      source,
+      page: { pageId: "page-1", name: "stability" },
+      ledger: nornStartLedger,
+    }, nornStep());
+    assert.equal(started.status, "running");
+
+    const afterStart = await sql(`SELECT message_id, awaiting_response FROM data.message_attention
+      WHERE space_id='space' AND channel_id='channel' ORDER BY timeline_sequence`);
+    assert.deepEqual(afterStart, [
+      { message_id: "norn-end:norn-page:run-1", awaiting_response: false },
+      { message_id: "human-wait-msg", awaiting_response: true },
+    ]);
+    const revAfterStart = await sql(`SELECT revision FROM data.message_attention_revisions
+      WHERE space_id='space' AND subject_id='user:owner' AND channel_id='channel'`);
+    assert.equal(Number(revAfterStart[0].revision), 1);
+
+    // Removing a stopped block via clearPageEndWaits clears a subsequent norn-end wait and bumps revision again.
+    await message("norn-end:norn-page:run-2", 5, "system", "xmatrix");
+    await sql(`INSERT INTO data.message_attention
+        (space_id,subject_id,channel_id,message_id,kind,timeline_sequence,created_at,awaiting_response)
+      VALUES ('space','user:owner','channel','norn-end:norn-page:run-2','mention',5,now(),TRUE)`);
+    await programs.clearPageEndWaits({ requestId: randomUUID(), channelId: "channel" });
+
+    const afterClear = await sql(`SELECT message_id, awaiting_response FROM data.message_attention
+      WHERE space_id='space' AND channel_id='channel' ORDER BY timeline_sequence`);
+    assert.deepEqual(afterClear, [
+      { message_id: "norn-end:norn-page:run-1", awaiting_response: false },
+      { message_id: "human-wait-msg", awaiting_response: true },
+      { message_id: "norn-end:norn-page:run-2", awaiting_response: false },
+    ]);
+    const revAfterClear = await sql(`SELECT revision FROM data.message_attention_revisions
+      WHERE space_id='space' AND subject_id='user:owner' AND channel_id='channel'`);
+    assert.equal(Number(revAfterClear[0].revision), 2);
+  }));
 });
 

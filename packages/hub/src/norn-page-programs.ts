@@ -118,8 +118,13 @@ export async function syncPagePrograms(env: Env, input: { spaceId: string; pageI
   // A deleted conversation is cleared away over minutes, and its program's row with it: the program is gone at once.
   const deleted = await deletedBlocks(db, spaceId, pageId, [...new Set([...blocks, ...programs].map(item => item.name))]);
   for (const program of programs) {
-    if (program.state !== "running" || deleted.has(program.name) || blocks.some(block => block.name === program.name)) continue;
+    if (deleted.has(program.name) || blocks.some(block => block.name === program.name)) continue;
     await each(program.name, async () => {
+      if (program.state !== "running") {
+        const requestId = `norn-page-clear-end-wait:${program.programId}`;
+        await (await repository(program.channelId, requestId)).clearPageEndWaits({ requestId, channelId: program.channelId });
+        return;
+      }
       const requestId = `norn-page-remove:${program.programId}`;
       await (await repository(program.channelId, requestId)).remove({ requestId, channelId: program.channelId, programId: program.programId });
       await wakeAgentLaunchCoordinator(env, program.channelId, ["norn"]);
