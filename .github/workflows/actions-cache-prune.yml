@@ -6,7 +6,7 @@ name: Actions cache prune
 # restore.
 on:
   workflow_run:
-    workflows: [Public Snapshot CI, CLI Release Cache, Production Release Request, CodeQL]
+    workflows: [Public Snapshot CI, CLI Release Cache, CI Cache Warm, Production Release Request, CodeQL]
     types: [completed]
   schedule:
     - cron: "17 */2 * * *"
