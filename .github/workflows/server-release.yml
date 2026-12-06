@@ -96,7 +96,7 @@ jobs:
         uses: ./.github/actions/clear-linux-proxy
       - uses: ./.github/actions/setup-pnpm-node
         with:
-          pnpm-filter: "@xmatrix/hub..."
+          pnpm-filter: "xmatrix @xmatrix/hub..."
 
       - name: Verify exact clean tagged checkout
         run: |
