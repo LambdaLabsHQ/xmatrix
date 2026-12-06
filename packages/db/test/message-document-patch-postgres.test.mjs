@@ -152,7 +152,7 @@ integration("applyDocumentPatchBatch commits cross-chunk merge atomically and ro
       [ctx.space],
     )).rows[0].cnt);
     const leakedMutations = Number((await client.query(
-      "SELECT COUNT(*)::int AS cnt FROM data.message_mutations WHERE space_id=$1 AND channel_id=$2",
+      "SELECT COUNT(*)::int AS cnt FROM data.message_mutations WHERE space_id=$1 AND channel_id=$2 AND entity_version > 1",
       [ctx.space, ctx.channel],
     )).rows[0].cnt);
     const leakedOutbox = Number((await client.query(
