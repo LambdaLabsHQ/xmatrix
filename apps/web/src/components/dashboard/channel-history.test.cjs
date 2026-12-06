@@ -418,3 +418,38 @@ test("historyPageProvesSequenceHead and resolveEffectivePresentedHead prevent re
   assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, manifestGap: 122 }), 120);
   assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, sparseTail: true }), undefined);
 });
+
+test("mergeChannelHistory preserves held attachments when an edit response omits attachments, and clears them on recall", () => {
+  const held = {
+    messageId: "m-att",
+    channelId: "c",
+    sequence: 47,
+    sentAt: "2026-12-06T16:08:00.000Z",
+    body: "Done\n\n![image.png](attachment:1)",
+    entityVersion: 2,
+    editedAt: "2026-12-06T22:04:10.000Z",
+    attachments: [{ id: "att-1", name: "image.png", mimeType: "image/png", size: 1234 }],
+  };
+  const [afterEditWithoutAttachments] = mergeChannelHistory("c", [held], [{
+    messageId: "m-att",
+    channelId: "c",
+    sequence: 47,
+    sentAt: "2026-12-06T16:08:00.000Z",
+    body: "Done\n\n![image.png](attachment:1)\n\nFollow-up",
+    entityVersion: 3,
+    editedAt: "2026-12-06T22:04:16.000Z",
+  }]);
+  assert.equal(afterEditWithoutAttachments.body, "Done\n\n![image.png](attachment:1)\n\nFollow-up");
+  assert.deepEqual(afterEditWithoutAttachments.attachments, held.attachments);
+
+  const [afterRecall] = mergeChannelHistory("c", [afterEditWithoutAttachments], [{
+    messageId: "m-att",
+    channelId: "c",
+    sequence: 47,
+    sentAt: "2026-12-06T16:08:00.000Z",
+    body: "",
+    recalledAt: "2026-12-06T22:05:00.000Z",
+    attachments: [],
+  }]);
+  assert.deepEqual(afterRecall.attachments, []);
+});
