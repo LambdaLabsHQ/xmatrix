@@ -14,6 +14,7 @@ const {
   laterPositionCursor,
   mergeChannelHistory,
   resolveEffectivePresentedHead,
+  resolveIncrementalCatchUpWatermark,
   sortChannelHistory,
   commandResultHistoryMessage,
   editedHistoryMessage,
@@ -407,4 +408,13 @@ test("historyPageProvesSequenceHead and resolveEffectivePresentedHead prevent re
   assert.equal(resolveEffectivePresentedHead(121, 122), 122);
   assert.equal(resolveEffectivePresentedHead(59, undefined), 59);
   assert.equal(resolveEffectivePresentedHead(0, 120), 0);
+
+  // Missing watermark must NEVER infer afterSequence from displayed tail (e.g. #122):
+  // returns undefined so caller rebuilds an authoritative order=position window.
+  assert.equal(resolveIncrementalCatchUpWatermark({ forceRefresh: true }), undefined);
+  assert.equal(resolveIncrementalCatchUpWatermark({ tailContiguous: true }), undefined);
+  assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, forceRefresh: true }), 120);
+  assert.equal(resolveIncrementalCatchUpWatermark({ manifestGap: 120, forceRefresh: true }), 120);
+  assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, manifestGap: 122 }), 120);
+  assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, sparseTail: true }), undefined);
 });

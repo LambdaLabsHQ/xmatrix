@@ -7,7 +7,11 @@ import {
 } from "@/lib/private-connector-result";
 import type { ChannelMessage } from "@xmatrix/protocol";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
-import { earliestPositionCursor, type HistoryPositionCursor } from "./channel-history";
+import {
+  earliestPositionCursor,
+  resolveIncrementalCatchUpWatermark,
+  type HistoryPositionCursor,
+} from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
 import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
@@ -218,27 +222,24 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         if (!readStillCurrent(read)) return false;
       }
       try {
-        // A tail-contiguous painted window only needs rows after its confirmed
-        // sequence watermark; on forceRefresh/reconnect with an already-painted
-        // window we still pull `afterSequence` from the confirmed pre-disconnect
-        // watermark so mid-document `under:`/`after:` inserts above the tail
-        // window are never skipped even when a newer tail row already landed.
+        // Incremental `afterSequence` catch-up strictly requires an authoritative
+        // confirmed watermark (`confirmedHead` or revision-verified `manifestGap`).
+        // Never infer a watermark from `latestSequence(held())`: when no confirmed
+        // watermark exists, rebuild an authoritative `order=position` window instead
+        // of querying past an unretrieved mid-document insert.
         const sparseTail = isSparseTail();
         const heldWindow = historyBook.get(channelId);
         const needsPositionCursor = Boolean(heldWindow?.hasOlderMessages && !heldWindow.olderPositionCursor);
-        const heldLatest = latestSequence(held());
         const confirmedHead = getAuthoritativeHistoryHead?.(channelId);
-        const heldWatermark = confirmedHead !== undefined && confirmedHead > 0 && heldLatest > 0
-          ? Math.min(heldLatest, confirmedHead)
-          : heldLatest;
-        const contiguousAfter = !sparseTail && historyTailContiguous(channelId) && heldWatermark > 0 ? heldWatermark : undefined;
-        const afterSequence = sparseTail ? undefined : manifestGap !== undefined
-          ? (heldWatermark > 0 ? Math.min(manifestGap, heldWatermark) : manifestGap)
-          : forceRefresh
-            ? (heldWatermark > 0 ? heldWatermark : undefined)
-            : contiguousAfter;
+        const afterSequence = resolveIncrementalCatchUpWatermark({
+          confirmedHead,
+          manifestGap,
+          sparseTail,
+          forceRefresh,
+          tailContiguous: historyTailContiguous(channelId),
+        });
         let caughtUpRows: ChannelMessage[] = [];
-        let incrementalExhausted = false;
+        let rebuildAuthoritativeWindow = Boolean(forceRefresh && afterSequence === undefined && held().length > 0);
         if (afterSequence !== undefined && afterSequence > 0) {
           // The revision the held rows were read at: rows after the tail only
           // complete them while no held row has changed since.
@@ -278,7 +279,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
             // Too many missed rows for incremental catch-up: drop partial batch
             // and rebuild a clean contiguous tail window from the server.
             caughtUpRows = [];
-            incrementalExhausted = true;
+            rebuildAuthoritativeWindow = true;
           }
           // A full incremental page can hide more rows beyond it, and a moved
           // content revision means a held row was edited or withdrawn; either
@@ -290,7 +291,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
-        if (incrementalExhausted && replaceChannelHistoryWindow) {
+        if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
           replaceChannelHistoryWindow(
             channelId,
             onlinePage.messages,

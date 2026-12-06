@@ -262,6 +262,38 @@ export function resolveEffectivePresentedHead(
   return presentedHead;
 }
 
+/**
+ * Resolves the authoritative `afterSequence` watermark for incremental catch-up.
+ *
+ * Strictly uses server-confirmed coverage (`confirmedHead`) or the disk cache's
+ * revision-verified `manifestGap` — NEVER infers a watermark from `latestSequence(held)`
+ * because a reconnect `order=position` tail page may have landed `#122` ahead of an
+ * unretrieved mid-document `#121`. Returns `undefined` when no confirmed watermark
+ * exists, signalling the caller to rebuild an authoritative `order=position` window.
+ */
+export function resolveIncrementalCatchUpWatermark(input: {
+  readonly confirmedHead?: number;
+  readonly manifestGap?: number;
+  readonly sparseTail?: boolean;
+  readonly forceRefresh?: boolean;
+  readonly tailContiguous?: boolean;
+}): number | undefined {
+  if (input.sparseTail) return undefined;
+  const confirmed = typeof input.confirmedHead === "number" && Number.isSafeInteger(input.confirmedHead) && input.confirmedHead > 0
+    ? input.confirmedHead
+    : undefined;
+  const gap = typeof input.manifestGap === "number" && Number.isSafeInteger(input.manifestGap) && input.manifestGap > 0
+    ? input.manifestGap
+    : undefined;
+  if (gap !== undefined) {
+    return confirmed !== undefined ? Math.min(gap, confirmed) : gap;
+  }
+  if (input.forceRefresh || input.tailContiguous) {
+    return confirmed;
+  }
+  return undefined;
+}
+
 /** The held message with one command-result annotation the Hub just recorded
  * applied, or undefined when it is not held or is recalled. */
 export function commandResultHistoryMessage<
