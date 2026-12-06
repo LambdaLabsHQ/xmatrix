@@ -10,7 +10,7 @@ import type { PageDocBlock } from "@xmatrix/protocol/page-document";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronLeft, History, ImagePlus, Lock, MessageSquare, Play, Share, Trash2, Undo2, X } from "lucide-react";
+import { Check, ChevronLeft, History, ImagePlus, Lock, MessageSquare, PanelRight, Play, Share, Trash2, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { noticeClass } from "@/components/ui/status-tone";
@@ -34,6 +34,11 @@ import {
   projectPageOutlineEntries,
   type DocumentOutlineEntry,
 } from "@/components/dashboard/document-heading-outline-model";
+import { PageDetailsDrawer } from "./page-details-drawer";
+import {
+  buildPageCollaborators,
+  extractPageSummaryExcerpt,
+} from "./page-details-model";
 import { PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
 import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Face } from "@/components/dashboard/face";
@@ -265,6 +270,7 @@ function PagesView({
   const [mode, setMode] = useState<"page" | "history">("page");
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
+  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
   const { list: changeList, notice: undoNotice } = useSessionChanges(sessionChanges);
   const [dialog, setDialog] = useState<PageDialogState | null>(null);
   const [shareAnchor, setShareAnchor] = useState<HTMLElement | null>(null);
@@ -600,6 +606,22 @@ function PagesView({
   const pageOutlineEntries = useMemo(
     () => (phone || mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
     [phone, mode, blocks, document.data?.body],
+  );
+  const pageSummaryExcerpt = useMemo(
+    () => extractPageSummaryExcerpt(document.data?.body),
+    [document.data?.body],
+  );
+  const pageCollaborators = useMemo(
+    () => buildPageCollaborators({
+      present,
+      presentFace,
+      awarenessUpdates: (awareness.data?.blocks ?? [])
+        .map((block) => block.updated)
+        .filter((updated): updated is NonNullable<typeof updated> => updated !== null),
+      members,
+      currentUser: user ? { id: user.id, name: user.name } : null,
+    }),
+    [awareness.data?.blocks, members, present, presentFace, user],
   );
   const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
     if (drawn && entry.blockId) {
@@ -1033,6 +1055,8 @@ function PagesView({
 
   const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
+  const showPageDetailsDrawer = !phone && mode === "page" && !docked && !marginOn && desktopDetailsOpen && Boolean(page);
+
   const controls = (
     <>
       {!phone && !pending && page && (
@@ -1079,6 +1103,19 @@ function PagesView({
           </Button>
           {canEdit && (
             <Button variant="ghost" size="sm" title="Delete page" aria-label="Delete page" onClick={() => setDialog("delete")}><Trash2 /></Button>
+          )}
+          {!phone && mode === "page" && !docked && !marginOn && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="hidden xl:inline-flex"
+              aria-label="Page details"
+              title="Page details"
+              aria-expanded={desktopDetailsOpen}
+              onClick={() => setDesktopDetailsOpen((open) => !open)}
+            >
+              <PanelRight />
+            </Button>
           )}
         </>
       )}
@@ -1281,6 +1318,16 @@ function PagesView({
           </article>
         </div>
       </div>
+      {showPageDetailsDrawer && page && (
+        <PageDetailsDrawer
+          headRevision={page.headRevision}
+          summaryExcerpt={pageSummaryExcerpt}
+          lastEdit={lastEdit}
+          conversationCount={conversations.length}
+          collaborators={pageCollaborators}
+          onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
+        />
+      )}
       {phone && mode === "page" && drawn && (
         <PagePhoneDock caller={caller?.agent ?? null} starting={caller?.starting ?? false} onCall={() => setDialog({ kind: "write" })} />
       )}
