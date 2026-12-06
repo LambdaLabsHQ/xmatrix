@@ -2678,6 +2678,7 @@ async fn submit_acp_turn_interruptible(
         .or(model)
         .map(ToString::to_string);
     let active_effort = app.current_effort().map(ToString::to_string);
+    app.steered_prompts.reset_turn_cancellation();
     let interrupter = app.interrupter()?;
     let turn = app.submit_turn(
         text,
@@ -3026,7 +3027,14 @@ impl ActiveTurnInterrupter for AcpInterrupter {
     }
 
     async fn interrupt_active_turn(&self) -> error::Result<()> {
-        write_acp_message(&self.write, &acp_cancel_notification(&self.session_id)).await
+        let was_interrupted = self.steered_prompts.begin_interrupt();
+        if let Err(err) =
+            write_acp_message(&self.write, &acp_cancel_notification(&self.session_id)).await
+        {
+            self.steered_prompts.restore_interrupt(was_interrupted);
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Join structured ACP `session/prompt` content blocks to the running turn.
@@ -3572,12 +3580,32 @@ struct AcpSteeredPromptEntry {
     rollback_goal: Option<Option<protocol::AgentGoalStatus>>,
 }
 
+struct AcpSteerRollback {
+    joined_source_message_id: Option<String>,
+    rollback_goal: Option<Option<protocol::AgentGoalStatus>>,
+}
+
+impl AcpSteeredPromptEntry {
+    fn rollback(&self) -> AcpSteerRollback {
+        AcpSteerRollback {
+            joined_source_message_id: self.joined_source_message_id.clone(),
+            rollback_goal: self.rollback_goal.clone(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct AcpSteeredPromptsInner {
     open: Vec<AcpSteeredPromptEntry>,
     /// Set once this ACP session rejects a mid-turn `session/prompt` with a
-    /// JSON-RPC error while the main turn is still running.
+    /// non-transient JSON-RPC error while another prompt is still running.
     disabled: bool,
+    /// Set for the active turn once `session/cancel` is issued so subsequent
+    /// mid-turn steers (including live-sync nudges) do not race cancellation.
+    interrupt_requested: bool,
+    /// Set while the ACP session reports its running prompt is being cancelled
+    /// so steers back off without permanently disabling session steering.
+    cancelling_busy: bool,
     /// Original events whose mid-turn `session/prompt` was rejected (or left
     /// open when the main turn cancelled), replayed on the next turn.
     deferred: Vec<agent_instance_connection::AgentInstanceConnectionEvent>,
@@ -3588,14 +3616,55 @@ struct AcpSteeredPromptsInner {
 #[derive(Clone, Default)]
 pub(crate) struct AcpSteeredPrompts(Arc<std::sync::Mutex<AcpSteeredPromptsInner>>);
 
+/// Clears per-turn cancellation guards when an ACP turn exits (normally, via
+/// error, or when dropped), leaving session-wide `disabled` and `deferred`
+/// intact.
+struct AcpTurnSteerGuard(AcpSteeredPrompts);
+
+impl Drop for AcpTurnSteerGuard {
+    fn drop(&mut self) {
+        self.0.reset_turn_cancellation();
+    }
+}
+
 impl AcpSteeredPrompts {
     fn can_steer(&self) -> bool {
-        !self.0.lock_unpoisoned().disabled
+        let inner = self.0.lock_unpoisoned();
+        !inner.disabled && !inner.interrupt_requested && !inner.cancelling_busy
+    }
+
+    fn begin_interrupt(&self) -> bool {
+        let mut inner = self.0.lock_unpoisoned();
+        let was = inner.interrupt_requested;
+        inner.interrupt_requested = true;
+        was
+    }
+
+    fn restore_interrupt(&self, was: bool) {
+        self.0.lock_unpoisoned().interrupt_requested = was;
+    }
+
+    fn is_interrupt_requested(&self) -> bool {
+        self.0.lock_unpoisoned().interrupt_requested
+    }
+
+    fn set_cancelling_busy(&self, busy: bool) {
+        self.0.lock_unpoisoned().cancelling_busy = busy;
+    }
+
+    fn reset_turn_cancellation(&self) {
+        let mut inner = self.0.lock_unpoisoned();
+        inner.interrupt_requested = false;
+        inner.cancelling_busy = false;
+    }
+
+    fn turn_guard(&self) -> AcpTurnSteerGuard {
+        AcpTurnSteerGuard(self.clone())
     }
 
     fn open(&self, entry: AcpSteeredPromptEntry) -> bool {
         let mut inner = self.0.lock_unpoisoned();
-        if inner.disabled {
+        if inner.disabled || inner.interrupt_requested || inner.cancelling_busy {
             return false;
         }
         inner.open.push(entry);
@@ -3620,21 +3689,30 @@ impl AcpSteeredPrompts {
         }
     }
 
-    /// Preserve any still-open steered events if the primary prompt ended with
-    /// a cancellation so they are neither leaked nor lost.
-    fn defer_open_on_cancel(&self) -> Vec<String> {
+    /// Pause mid-turn steering for the rest of this cancelling turn and retain
+    /// the rejected event for the next turn without permanently disabling
+    /// mid-turn steering for the session.
+    fn defer_while_cancelling(&self, entry: AcpSteeredPromptEntry) {
         let mut inner = self.0.lock_unpoisoned();
-        let mut unjoined_ids = Vec::new();
+        inner.cancelling_busy = true;
+        if let Some(event) = entry.fallback_event {
+            inner.deferred.push(event);
+        }
+    }
+
+    /// Preserve any still-open steered events if the active prompt ended with
+    /// a cancellation so they are neither leaked nor lost.
+    fn defer_open_on_cancel(&self) -> Vec<AcpSteerRollback> {
+        let mut inner = self.0.lock_unpoisoned();
+        let mut rollbacks = Vec::new();
         let open = std::mem::take(&mut inner.open);
         for entry in open {
-            if let Some(msg_id) = entry.joined_source_message_id {
-                unjoined_ids.push(msg_id);
-            }
+            rollbacks.push(entry.rollback());
             if let Some(event) = entry.fallback_event {
                 inner.deferred.push(event);
             }
         }
-        unjoined_ids
+        rollbacks
     }
 
     fn take_deferred(&self) -> Vec<agent_instance_connection::AgentInstanceConnectionEvent> {
@@ -3645,11 +3723,13 @@ impl AcpSteeredPrompts {
         !self.0.lock_unpoisoned().open.is_empty()
     }
 
-    /// Reset per-turn open/deferred tracking while keeping any learned
-    /// `disabled` verdict for the lifetime of this ACP session.
+    /// Reset per-turn open/cancellation/deferred tracking while keeping any
+    /// learned `disabled` verdict for the lifetime of this ACP session.
     fn clear_open(&self) {
         let mut inner = self.0.lock_unpoisoned();
         inner.open.clear();
+        inner.interrupt_requested = false;
+        inner.cancelling_busy = false;
         inner.deferred.clear();
     }
 }
