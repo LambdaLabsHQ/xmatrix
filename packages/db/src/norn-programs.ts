@@ -263,6 +263,29 @@ const AUTHOR_MENTION_SQL = `(SELECT '@'||COALESCE(registration.display_name,bind
                 AND registration.harness=binding.harness
             WHERE p.author_kind='agent' AND instance.instance_id=p.author_id LIMIT 1)`;
 
+/**
+ * Clears any lingering `awaiting_response` waits posted when an earlier Run of
+ * a Page's Norn program ended (`norn-end:norn-page:…`). Once the program starts
+ * a new Run or its block is removed from the Page, the stale failure notice no
+ * longer waits on anyone in Needs you.
+ */
+async function clearPageProgramEndWaits(tx: DatabaseTransaction, spaceId: string, channelId: string): Promise<void> {
+  await tx.query({
+    name: "norn_page_end_wait_clear_v1",
+    text: `WITH cleared AS (
+        UPDATE data.message_attention SET awaiting_response=FALSE
+        WHERE space_id=$1 AND channel_id=$2 AND awaiting_response
+          AND message_id LIKE 'norn-end:norn-page:%'
+        RETURNING subject_id
+      ) INSERT INTO data.message_attention_revisions (space_id,subject_id,channel_id,revision,updated_at)
+      SELECT DISTINCT $1,cleared.subject_id,$2,1,clock_timestamp() FROM cleared
+      ON CONFLICT (space_id,subject_id,channel_id) DO UPDATE SET
+        revision=data.message_attention_revisions.revision+1,updated_at=EXCLUDED.updated_at`,
+    values: [spaceId, channelId],
+    maxRows: 0,
+  });
+}
+
 export class PostgresNornProgramRepository {
   constructor(private readonly database: AuthorityDatabase, private readonly placement: DatabasePlacementContext) {}
 
@@ -369,6 +392,7 @@ export class PostgresNornProgramRepository {
           input.authorityUserId, input.source, input.page?.pageId ?? null, input.page?.name ?? null,
           input.sourceMessageId ?? input.programId], maxRows: 1 });
       if (!created) return undefined;
+      if (input.page) await clearPageProgramEndWaits(tx, this.placement.spaceId, input.channelId);
       return this.pass(tx, { ...created, ledger_json: input.ledger(Number(created.now_millis)) }, step);
     });
   }
@@ -498,10 +522,19 @@ export class PostgresNornProgramRepository {
 
   /** The program's block left its Page: its next pass ends it and cancels what it left open. */
   async remove(input: Scope): Promise<void> {
-    await this.transaction(input.requestId, "remove", tx => tx.query({ name: "norn_program_remove_v2", text: `UPDATE
-      data.norn_programs SET stop_reason=$4,updated_at=clock_timestamp()
-      WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND state='running' AND stop_reason IS NULL`,
-      values: [this.placement.spaceId, input.channelId, input.programId, NORN_REMOVED_FROM_PAGE], maxRows: 0 }));
+    await this.transaction(input.requestId, "remove", async tx => {
+      await tx.query({ name: "norn_program_remove_v2", text: `UPDATE
+        data.norn_programs SET stop_reason=$4,updated_at=clock_timestamp()
+        WHERE space_id=$1 AND channel_id=$2 AND program_id=$3 AND state='running' AND stop_reason IS NULL`,
+        values: [this.placement.spaceId, input.channelId, input.programId, NORN_REMOVED_FROM_PAGE], maxRows: 0 });
+      await clearPageProgramEndWaits(tx, this.placement.spaceId, input.channelId);
+    });
+  }
+
+  /** Clears stale `norn-end:norn-page:…` waits when a stopped Page program block is removed from its Page. */
+  async clearPageEndWaits(input: { requestId: string; channelId: string }): Promise<void> {
+    await this.transaction(input.requestId, "clear-page-end-waits", tx =>
+      clearPageProgramEndWaits(tx, this.placement.spaceId, input.channelId));
   }
 
   /**

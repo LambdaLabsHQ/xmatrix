@@ -2478,6 +2478,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
         onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
+        onMarkDone={!isDraftSurface && canUseSelectedChannel ? markSidebarDone : undefined}
         pendingCrossSpaceGrantIds={isDraftSurface ? undefined : pendingCrossSpaceGrantIds}
       />
       </LiveWorkControlsContext.Provider>
