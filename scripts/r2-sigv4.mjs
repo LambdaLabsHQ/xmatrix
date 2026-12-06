@@ -265,25 +265,14 @@ export class NativeR2Upload {
     const signal = this.controller.signal;
     const iterator = chunkReadable(Body, this.partSize)[Symbol.asyncIterator]();
     const first = await iterator.next();
-    if (first.done) {
+    const second = first.done ? { done: true } : await iterator.next();
+    if (first.done || second.done) {
       await this.client.request({
         method: "PUT",
         bucket: Bucket,
         key: Key,
         headers: ContentType ? { "content-type": ContentType } : {},
-        body: Buffer.alloc(0),
-        signal,
-      });
-      return;
-    }
-    const second = await iterator.next();
-    if (second.done) {
-      await this.client.request({
-        method: "PUT",
-        bucket: Bucket,
-        key: Key,
-        headers: ContentType ? { "content-type": ContentType } : {},
-        body: first.value,
+        body: first.done ? Buffer.alloc(0) : first.value,
         signal,
       });
       return;

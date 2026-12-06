@@ -80,12 +80,8 @@ test("macOS desktop releases use resilient checksum-aware binary mirrors and cac
     path.join(rootDir, ".github", "workflows", "cli-build.yml"),
     "utf8",
   );
-  const cliMacosInstall = cliBuild.indexOf("if: runner.os == 'macOS'");
-  assert.ok(cliMacosInstall >= 0);
-  assert.match(
-    cliBuild.slice(cliMacosInstall, cliBuild.indexOf("\n\n", cliMacosInstall)),
-    /uses: \.\/\.github\/actions\/macos-pnpm-install/,
-  );
+  // CLI build jobs upload via zero-dependency scripts/r2-sigv4.mjs and never install npm deps.
+  assert.doesNotMatch(cliBuild, /uses: \.\/\.github\/actions\/macos-pnpm-install|\bpnpm install\s+--/u);
 
   const packageStart = workflow.indexOf("name: Package macOS artifacts");
   const packageEnd = workflow.indexOf("name: Stage stable macOS release assets on runner");

@@ -19,13 +19,14 @@ test("AWS SigV4 canonicalizes paths, query strings, and produces deterministic s
   assert.equal(canonicalQueryString({ uploadId: "abc/1", partNumber: "2" }), "partNumber=2&uploadId=abc%2F1");
   assert.equal(parseXmlTag("<InitiateMultipartUploadResult><UploadId>u-42</UploadId></InitiateMultipartUploadResult>", "UploadId"), "u-42");
 
-  const signed = signAwsV4({
+  const sampleInput = {
     method: "GET",
     url: "https://acct.r2.cloudflarestorage.com/xmatrix-release-assets/releases/cli-v1.0.0/xmatrix",
     credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "SECRETEXAMPLE" },
     region: "auto",
     now: new Date("2026-12-06T12:00:00Z"),
-  });
+  };
+  const signed = signAwsV4(sampleInput);
   assert.equal(signed["x-amz-date"], "20261206T120000Z");
   assert.equal(signed["x-amz-content-sha256"], "UNSIGNED-PAYLOAD");
   assert.match(
@@ -33,24 +34,17 @@ test("AWS SigV4 canonicalizes paths, query strings, and produces deterministic s
     /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/20261206\/auto\/s3\/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/u,
   );
   // Deterministic for identical inputs.
-  const second = signAwsV4({
-    method: "GET",
-    url: "https://acct.r2.cloudflarestorage.com/xmatrix-release-assets/releases/cli-v1.0.0/xmatrix",
-    credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "SECRETEXAMPLE" },
-    region: "auto",
-    now: new Date("2026-12-06T12:00:00Z"),
-  });
-  assert.equal(signed.Authorization, second.Authorization);
+  assert.equal(signed.Authorization, signAwsV4(sampleInput).Authorization);
 });
 
 async function startMockS3(t, handler) {
-  const server = createServer(handler);
-  server.listen(0, "127.0.0.1");
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => handler(req, res, Buffer.concat(chunks)));
+  }).listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
   return {
     endpoint: `http://127.0.0.1:${server.address().port}`,
     region: "auto",
@@ -62,20 +56,16 @@ async function startMockS3(t, handler) {
 test("NativeR2Upload sends a single PUT for payloads within one part and retries transient 503", async (t) => {
   const received = [];
   let attempts = 0;
-  const configuration = await startMockS3(t, (req, res) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      attempts += 1;
-      received.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: Buffer.concat(chunks) });
-      if (attempts === 1) {
-        res.writeHead(503);
-        res.end("<Error><Code>ServiceUnavailable</Code><Message>retry</Message></Error>");
-        return;
-      }
-      res.writeHead(200, { ETag: '"etag-single"' });
-      res.end();
-    });
+  const configuration = await startMockS3(t, (req, res, body) => {
+    attempts += 1;
+    received.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+    if (attempts === 1) {
+      res.writeHead(503);
+      res.end("<Error><Code>ServiceUnavailable</Code><Message>retry</Message></Error>");
+      return;
+    }
+    res.writeHead(200, { ETag: '"etag-single"' });
+    res.end();
   });
   const client = new NativeR2S3Client(configuration);
   const payload = Buffer.from("hello release artifact");
@@ -98,56 +88,51 @@ test("NativeR2Upload runs S3 multipart upload when stream exceeds partSize and a
   let abortedId = null;
   let failPart2 = false;
 
-  const configuration = await startMockS3(t, (req, res) => {
-    const chunks = [];
-    req.on("data", (c) => chunks.push(c));
-    req.on("end", () => {
-      const body = Buffer.concat(chunks);
-      const parsed = new URL(req.url, "http://localhost");
-      if (req.method === "POST" && parsed.searchParams.has("uploads")) {
-        res.writeHead(200, { "Content-Type": "application/xml" });
-        res.end("<InitiateMultipartUploadResult><UploadId>up-99</UploadId></InitiateMultipartUploadResult>");
+  const configuration = await startMockS3(t, (req, res, body) => {
+    const parsed = new URL(req.url, "http://localhost");
+    if (req.method === "POST" && parsed.searchParams.has("uploads")) {
+      res.writeHead(200, { "Content-Type": "application/xml" });
+      res.end("<InitiateMultipartUploadResult><UploadId>up-99</UploadId></InitiateMultipartUploadResult>");
+      return;
+    }
+    if (req.method === "PUT" && parsed.searchParams.get("uploadId") === "up-99") {
+      const num = Number(parsed.searchParams.get("partNumber"));
+      if (failPart2 && num === 2) {
+        res.writeHead(400);
+        res.end("<Error><Code>BadDigest</Code><Message>bad part</Message></Error>");
         return;
       }
-      if (req.method === "PUT" && parsed.searchParams.get("uploadId") === "up-99") {
-        const num = Number(parsed.searchParams.get("partNumber"));
-        if (failPart2 && num === 2) {
-          res.writeHead(400);
-          res.end("<Error><Code>BadDigest</Code><Message>bad part</Message></Error>");
-          return;
-        }
-        parts.set(num, body);
-        res.writeHead(200, { ETag: `"etag-${num}"` });
-        res.end();
-        return;
-      }
-      if (req.method === "POST" && parsed.searchParams.get("uploadId") === "up-99") {
-        completedXml = body.toString("utf8");
-        res.writeHead(200);
-        res.end("<CompleteMultipartUploadResult/>");
-        return;
-      }
-      if (req.method === "DELETE" && parsed.searchParams.get("uploadId") === "up-99") {
-        abortedId = "up-99";
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      res.writeHead(404);
+      parts.set(num, body);
+      res.writeHead(200, { ETag: `"etag-${num}"` });
       res.end();
-    });
+      return;
+    }
+    if (req.method === "POST" && parsed.searchParams.get("uploadId") === "up-99") {
+      completedXml = body.toString("utf8");
+      res.writeHead(200);
+      res.end("<CompleteMultipartUploadResult/>");
+      return;
+    }
+    if (req.method === "DELETE" && parsed.searchParams.get("uploadId") === "up-99") {
+      abortedId = "up-99";
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
   });
 
   const client = new NativeR2S3Client({ ...configuration, maxAttempts: 1 });
   const data = Buffer.alloc(25, 0x61);
-  const upload = new NativeR2Upload({
+  const startUpload = () => new NativeR2Upload({
     client,
     params: { Bucket: "bucket", Key: "big.bin", Body: Readable.from([data]), ContentType: "application/octet-stream" },
     partSize: 10,
     queueSize: 2,
     leavePartsOnError: false,
   });
-  await upload.done();
+  await startUpload().done();
   assert.deepEqual([...parts.keys()].sort((a, b) => a - b), [1, 2, 3]);
   assert.deepEqual(Buffer.concat([parts.get(1), parts.get(2), parts.get(3)]), data);
   assert.match(completedXml, /<PartNumber>1<\/PartNumber><ETag>&quot;etag-1&quot;<\/ETag>/u);
@@ -155,14 +140,7 @@ test("NativeR2Upload runs S3 multipart upload when stream exceeds partSize and a
 
   // Now verify failure aborts the multipart upload cleanly.
   failPart2 = true;
-  const failing = new NativeR2Upload({
-    client,
-    params: { Bucket: "bucket", Key: "big.bin", Body: Readable.from([data]), ContentType: "application/octet-stream" },
-    partSize: 10,
-    queueSize: 2,
-    leavePartsOnError: false,
-  });
-  await assert.rejects(() => failing.done(), /BadDigest/u);
+  await assert.rejects(() => startUpload().done(), /BadDigest/u);
   assert.equal(abortedId, "up-99");
 });
 
