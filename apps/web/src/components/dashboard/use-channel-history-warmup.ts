@@ -13,6 +13,7 @@ import {
 } from "./channel-history-warmup";
 import { fetchChannelHistory } from "./workspace-admin-views";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
+import { earliestPositionCursor } from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
 
@@ -135,7 +136,10 @@ export function useChannelHistoryWarmup(input: {
                 selectedChannelIdRef.current === channelId ||
                 (newestSequence(held) >= newestSequence(page.messages) && historyTailContiguous(channelId))) continue;
             // Live messages merged into the held window during the read stay.
-            historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore);
+            historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore, undefined, {
+              olderPositionCursor: earliestPositionCursor(page.messages),
+              resetOlderPositionCursor: true,
+            });
             markRead(channelId);
             onWarmed(channelId);
           } catch {

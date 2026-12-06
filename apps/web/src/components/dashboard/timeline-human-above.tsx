@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { faceOfSender, type FaceOf } from "@xmatrix/protocol";
+import { earliestPositionCursor, samePositionCursor, type HistoryPositionCursor } from "./channel-history";
 import { fetchChannelHistory } from "./workspace-admin-views";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -20,7 +21,7 @@ export type SaidByHuman = {
 /** What the timeline shows decides the way back: a person's message in view
  * needs none, one loaded above it is the target, and with none loaded the Hub
  * is asked for the last one before what is loaded. */
-type HumanAbove = { row: SaidByHuman } | { beforeSequence: number } | undefined;
+type HumanAbove = { row: SaidByHuman } | { cursor: HistoryPositionCursor } | undefined;
 
 function saidByHuman(row: TimelineItem | undefined): row is TimelineItem & { messageId: string } {
   return Boolean(row && !row.folded && !row.isEvent && row.senderKind === "user" && row.messageId);
@@ -43,14 +44,18 @@ function humanAboveView(scrollRoot: HTMLElement, rows: readonly TimelineItem[],
     const row = rows[index];
     if (saidByHuman(row)) return { row };
   }
-  const oldest = rows.find((row) => typeof row.sequence === "number" && row.sequence > 0)?.sequence;
-  return oldest && oldest > 1 ? { beforeSequence: oldest } : undefined;
+  const oldestCursor = earliestPositionCursor(
+    rows
+      .filter((row): row is TimelineItem & { messageId: string } => Boolean(row.messageId))
+      .map((row) => ({ messageId: row.messageId, position: row.position, sequence: row.sequence })),
+  );
+  return oldestCursor ? { cursor: oldestCursor } : undefined;
 }
 
 function sameAbove(previous: HumanAbove, next: HumanAbove): boolean {
   if (!previous || !next) return previous === next;
   if ("row" in previous) return "row" in next && previous.row.messageId === next.row.messageId;
-  return "beforeSequence" in next && previous.beforeSequence === next.beforeSequence;
+  return "cursor" in next && samePositionCursor(previous.cursor, next.cursor);
 }
 
 /**
@@ -125,13 +130,20 @@ export function useHumanAboveViewTarget({ scrollRoot, rows, hidden, channelId, t
       resize.disconnect();
     };
   }, [scrollRoot, rows, byId, hidden, mayHaveHumanAbove]);
-  const beforeSequence = above && "beforeSequence" in above && hasOlderMessages ? above.beforeSequence : undefined;
+  const beforePosition = above && "cursor" in above && hasOlderMessages ? above.cursor.beforePosition : undefined;
+  const beforeMessageId = above && "cursor" in above && hasOlderMessages ? above.cursor.beforeMessageId : undefined;
   const earlier = useQuery({
-    queryKey: ["timeline-human-above", channelId, beforeSequence],
-    enabled: Boolean(token && channelId && beforeSequence),
+    queryKey: ["timeline-human-above", channelId, beforePosition, beforeMessageId ?? null],
+    enabled: Boolean(token && channelId && beforePosition),
     staleTime: 60_000,
     queryFn: async ({ signal }): Promise<SaidByHuman | null> => {
-      const page = await fetchChannelHistory(token!, channelId!, { limit: 1, beforeSequence, senderKind: "user", signal });
+      const page = await fetchChannelHistory(token!, channelId!, {
+        limit: 1,
+        beforePosition,
+        ...(beforeMessageId ? { beforeMessageId } : {}),
+        senderKind: "user",
+        signal,
+      });
       const message = page.messages.at(-1);
       return message ? {
         messageId: message.messageId,
@@ -142,6 +154,6 @@ export function useHumanAboveViewTarget({ scrollRoot, rows, hidden, channelId, t
       } : null;
     },
   });
-  const target = above && "row" in above ? above.row : beforeSequence ? earlier.data : undefined;
+  const target = above && "row" in above ? above.row : beforePosition ? earlier.data : undefined;
   return target ?? null;
 }

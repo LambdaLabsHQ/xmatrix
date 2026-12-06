@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useRef, type MutableRefObject } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
+import { earliestPositionCursor, type HistoryPositionCursor } from "./channel-history";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { fetchChannelHistory } from "./workspace-admin-views";
 import { useAuth } from "@/lib/auth-context";
@@ -14,7 +15,12 @@ type Input = {
   selectedChannelIdRef: MutableRefObject<string | null>;
   historyChannelIdRef: MutableRefObject<string | null>;
   channelsRef: MutableRefObject<ChannelSnapshot[]>;
-  applyHistory(channelId: string, messages: ChannelMessage[], hasOlderMessages: boolean): void;
+  applyHistory(
+    channelId: string,
+    messages: ChannelMessage[],
+    hasOlderMessages: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+  ): void;
   recordTailBase(channelId: string): void;
   onChannelNotFound?: (channelId: string) => void;
   setHistoryError(error: string | null): void;
@@ -75,6 +81,7 @@ export function useHumanFocusHistoryHttpFallback(input: Input): HumanFocusHistor
           channelId,
           onlinePage.messages,
           onlinePage.hasMore,
+          earliestPositionCursor(onlinePage.messages),
         );
         next.recordTailBase(channelId);
         next.setHistoryError(null);
