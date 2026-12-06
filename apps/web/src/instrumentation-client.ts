@@ -18,25 +18,22 @@ const isSignedInAppRoute = () => {
   return pathname === "/app" || pathname.startsWith("/app/");
 };
 
-/** Uncaught errors and rejections raised before error reporting has loaded. */
-const early: { error: unknown; facts: ReturnType<typeof onErrorEventFacts> }[] = [];
+/** Uncaught errors held before reporting loads, plus the latest onerror for GlobalHandlers enrichment (XMATRIX-WEB-17). */
+const onErrorBuffer: {
+  early: { error: unknown; facts: ReturnType<typeof onErrorEventFacts> }[];
+  latest: { at: number; error: unknown; facts: ReturnType<typeof onErrorEventFacts> } | null;
+} = { early: [], latest: null };
+
 const holdError = (event: ErrorEvent) => {
-  early.push({ error: event.error ?? event.message, facts: onErrorEventFacts(event) });
+  onErrorBuffer.early.push({ error: event.error ?? event.message, facts: onErrorEventFacts(event) });
 };
 const holdRejection = (event: PromiseRejectionEvent) => {
-  early.push({ error: event.reason, facts: onErrorEventFacts({ error: event.reason }) });
+  onErrorBuffer.early.push({ error: event.reason, facts: onErrorEventFacts({ error: event.reason }) });
 };
 
-/**
- * The most recent window `error` event, captured in the bubble/capture path
- * before Sentry's GlobalHandlers runs, so beforeSend can attach script/line
- * and empty-message flags that GlobalHandlers does not put on extras
- * (XMATRIX-WEB-17).
- */
-let latestOnError: { at: number; error: unknown; facts: ReturnType<typeof onErrorEventFacts> } | null = null;
-
+/** Capture-phase remember so beforeSend can attach extras GlobalHandlers omits (XMATRIX-WEB-17). */
 const rememberOnError = (event: ErrorEvent) => {
-  latestOnError = {
+  onErrorBuffer.latest = {
     at: Date.now(),
     error: event.error ?? event.message,
     facts: onErrorEventFacts(event),
@@ -73,10 +70,10 @@ async function startErrorReporting(dsn: string) {
       // Decided per report, against a current answer from the Hub: a switch
       // turned off, or a move into a country that needs consent, stops it.
       if (!await diagnosticsMaySendNow()) return null;
-      const recent = latestOnError;
+      const recent = onErrorBuffer.latest;
       if (recent && Date.now() - recent.at < 2_000 && sameHeldError(recent.error, hint.originalException)) {
         event.extra = { ...recent.facts, ...event.extra };
-        latestOnError = null;
+        onErrorBuffer.latest = null;
       }
       // The error's class, code and stack locations only: never what it said (protocol error-report-contract).
       return clientErrorReport(event, hint.originalException);
@@ -86,7 +83,7 @@ async function startErrorReporting(dsn: string) {
   removeEventListener("unhandledrejection", holdRejection);
   // Keep observing after init so GlobalHandlers reports get the same extras.
   addEventListener("error", rememberOnError, true);
-  for (const held of early.splice(0)) {
+  for (const held of onErrorBuffer.early.splice(0)) {
     // `mechanism` and `extra` are exclusive on this capture call. The location
     // is capture context, which is what a later report shows.
     captureException(held.error, {
