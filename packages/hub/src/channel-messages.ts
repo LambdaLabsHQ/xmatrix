@@ -63,6 +63,7 @@ import {
   postgresMessageAppend,
   postgresMessageErrorResponse,
   postgresMessageHistory,
+  postgresMessageOutline,
   postgresMessageLiveAgentPresence,
   postgresMessageLiveAudience,
   postgresMessageLiveDeliveryRouting,
@@ -1559,6 +1560,17 @@ export async function channelMessageHistory(
   },
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, (scope) => postgresMessageHistory(env, input, scope));
+}
+
+export async function channelMessageOutline(
+  env: Env,
+  input: {
+    channelId: string;
+    principal: AuthorityPrincipal;
+    limit?: number;
+  },
+) {
+  return withPostgresMessageRequestScope(env, (scope) => postgresMessageOutline(env, input, scope));
 }
 
 export async function acknowledgeChannelMessage(

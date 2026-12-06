@@ -61,18 +61,19 @@ async function mountOutlinePageSocket(browser: Page, doc: Y.Doc) {
   });
 }
 
-async function expectFlatRightOutline(outline: Locator, expectedHeadings: readonly string[]) {
+async function expectSummaryAboveContents(drawer: Locator, expectedHeadings: readonly string[]) {
+  const outline = drawer.getByTestId("document-heading-outline");
   await expect(outline).toBeVisible({ timeout: 20_000 });
   await expect(outline.getByTestId("outline-heading-item")).toHaveText([...expectedHeadings]);
-  const computed = await outline.evaluate((el) => {
-    const style = getComputedStyle(el);
-    return { float: style.float, boxShadow: style.boxShadow };
-  });
-  expect(computed.float).toBe("right");
-  expect(computed.boxShadow).toBe("none");
+
+  const summaryBox = await drawer.getByRole("heading", { name: "Summary" }).boundingBox();
+  const contentsBox = await drawer.getByRole("heading", { name: "Contents" }).boundingBox();
+  expect(summaryBox).not.toBeNull();
+  expect(contentsBox).not.toBeNull();
+  expect(summaryBox!.y).toBeLessThan(contentsBox!.y);
 }
 
-test("Channel renders a flat-paper float-right TOC from real headings, collapses cleanly, and preserves outer details", async ({ page }) => {
+test("Channel renders Contents directly under Summary inside the outer details drawer with an unobstructed prose column", async ({ page }) => {
   const channelWithHeadings = {
     ...E2E_CHANNEL,
     id: "channel-toc",
@@ -149,38 +150,28 @@ test("Channel renders a flat-paper float-right TOC from real headings, collapses
   });
 
   await page.goto("/app/personal-sspaceperso/channels/channel-toc");
-  const outline = page.getByTestId("document-heading-outline");
-  await expectFlatRightOutline(outline, ["1. Background", "2. Rollout Plan", "2.1 Rollback Guard"]);
+  const detailsDrawer = page.getByRole("complementary", { name: "Channel details" });
+  await expect(detailsDrawer.getByText("Canary stays at 5% for 2 hours")).toBeVisible({ timeout: 20_000 });
+  await expectSummaryAboveContents(detailsDrawer, ["1. Background", "2. Rollout Plan", "2.1 Rollback Guard"]);
 
-  // Outer right-hand Summary & Collaborators remain visible alongside the outline
-  await expect(
-    page.getByRole("complementary", { name: "Channel details" }).getByText("Canary stays at 5% for 2 hours"),
-  ).toBeVisible();
+  // Prose column remains completely free of floating outline cards
+  await expect(page.locator(".app-message-timeline").getByTestId("document-heading-outline")).toHaveCount(0);
 
-  // Manual collapse shrinks to hairline ticks and expands back cleanly
-  await page.getByTestId("outline-collapse-btn").click();
-  const collapsed = page.getByTestId("document-heading-outline-collapsed");
-  await expect(collapsed).toBeVisible();
-  expect(await collapsed.evaluate((el) => getComputedStyle(el).boxShadow)).toBe("none");
-
-  await page.getByTestId("outline-expand-btn").click();
-  await expect(outline).toBeVisible();
-
-  // Clicking a heading selects it without error
-  await outline.getByTestId("outline-heading-item").nth(2).click();
+  // Clicking a heading jumps smoothly within the timeline
+  await detailsDrawer.getByTestId("outline-heading-item").nth(2).click();
   await expect(
     page.locator(".app-message-timeline").getByText("Revert immediately if 5xx exceeds 0.5%"),
   ).toBeVisible();
 
-  // Switching to a plain channel (< 2 headings) hides the TOC
+  // Switching to a plain channel (< 2 headings) hides Contents
   await page.locator("[data-channel-row-id='channel-plain']").click();
   await expect(
     page.locator(".app-message-timeline").getByText("Just a quick status check without headings."),
   ).toBeVisible();
-  await expect(page.getByTestId("document-heading-outline")).toHaveCount(0);
+  await expect(detailsDrawer.getByTestId("document-heading-outline")).toHaveCount(0);
 });
 
-test("Page renders a flat-paper float-right TOC projected from live headings with collapse and jump", async ({ page }) => {
+test("Page renders Summary, Contents, and Collaborators in the outer right-hand drawer with an unobstructed prose column", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
   const guideMeta = {
@@ -228,20 +219,16 @@ test("Page renders a flat-paper float-right TOC projected from live headings wit
   await page.getByTestId("page-tree").locator(".app-page-row-title", { hasText: "Release Guide" }).click();
   await expect(page.locator(".page-document")).toBeVisible({ timeout: 20_000 });
 
-  const outline = page.getByTestId("document-heading-outline");
-  await expectFlatRightOutline(outline, ["Release Guide", "1. Rollout Order", "2. Canary Ratio", "3. Verification"]);
-
-  // Outer right-hand Summary & Collaborators drawer renders alongside the float-right TOC
   const pageDetails = page.getByTestId("page-details-drawer");
   await expect(pageDetails).toBeVisible();
   await expect(pageDetails.getByText("Deploy Hub first when authority changes are included")).toBeVisible();
   await expect(pageDetails.getByText("E2E Tester")).toBeVisible();
+  await expectSummaryAboveContents(pageDetails, ["Release Guide", "1. Rollout Order", "2. Canary Ratio", "3. Verification"]);
 
-  await outline.getByTestId("outline-heading-item").nth(3).click();
-  await page.getByTestId("outline-collapse-btn").click();
-  await expect(page.getByTestId("document-heading-outline-collapsed")).toBeVisible();
-  await page.getByTestId("outline-expand-btn").click();
-  await expect(outline).toBeVisible();
+  // Prose column has no floating outline card
+  await expect(page.locator(".page-document").getByTestId("document-heading-outline")).toHaveCount(0);
+
+  await pageDetails.getByTestId("outline-heading-item").nth(3).click();
 
   // Toggling Page details hides and restores the outer drawer cleanly
   const detailsBtn = page.getByRole("button", { name: "Page details" });
@@ -249,4 +236,54 @@ test("Page renders a flat-paper float-right TOC projected from live headings wit
   await expect(pageDetails).toHaveCount(0);
   await detailsBtn.click();
   await expect(pageDetails).toBeVisible();
+});
+
+test("Long paginated Channel shows full-channel Contents under Summary even when latest window has no headings", async ({ page }) => {
+  const longChannel = {
+    ...E2E_CHANNEL,
+    id: "channel-long-toc",
+    name: "long-discussion",
+    title: "long-discussion",
+    summary: "Discussing unified interaction model for Channels and Pages.",
+    messageCount: 398,
+    historyHeadSequence: 398,
+  };
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [longChannel],
+  });
+
+  await fixtureJson(page, "outline-long", "**/api/xmatrix/channels/channel-long-toc/outline**", {
+    channelId: "channel-long-toc",
+    entries: [
+      { level: 2, title: "频道与页面的交互讨论", messageId: "m-100", sequence: 100, headingIndexInMessage: 0 },
+      { level: 3, title: "随手开聊与出处", messageId: "m-100", sequence: 100, headingIndexInMessage: 1 },
+      { level: 3, title: "文档目录", messageId: "m-100", sequence: 100, headingIndexInMessage: 2 },
+    ],
+  });
+
+  const recentMessages = Array.from({ length: 18 }, (_, index) => ({
+    messageId: `m-${381 + index}`,
+    channelId: "channel-long-toc",
+    sequence: 381 + index,
+    body: `Recent follow-up reply #${381 + index} without any markdown headings.`,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+  }));
+
+  await fixtureJson(page, "history-long", "**/api/xmatrix/channels/channel-long-toc/history**", {
+    messages: recentMessages,
+    hasMore: true,
+    historyHeadSequence: 398,
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/channel-long-toc");
+  const detailsDrawer = page.getByRole("complementary", { name: "Channel details" });
+  await expectSummaryAboveContents(detailsDrawer, [
+    "频道与页面的交互讨论",
+    "随手开聊与出处",
+    "文档目录",
+  ]);
+  await expect(page.locator(".app-message-timeline").getByTestId("document-heading-outline")).toHaveCount(0);
 });

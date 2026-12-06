@@ -1,5 +1,12 @@
-import { extractChannelDocumentOutline } from "@xmatrix/protocol";
+import {
+  extractChannelDocumentOutline,
+  isOutlineEligibleChannelBody,
+  plainOutlineHeadingText,
+  type ChannelOutlineEntry,
+} from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
+
+export { plainOutlineHeadingText };
 
 export const MIN_OUTLINE_HEADINGS = 2;
 
@@ -12,6 +19,7 @@ export interface DocumentOutlineEntry {
   readonly messageId?: string;
   readonly anchorId?: string;
   readonly sequence?: number;
+  readonly position?: string;
   readonly headingIndexInMessage?: number;
   readonly blockId?: string;
   readonly headingIndexInDocument?: number;
@@ -21,6 +29,7 @@ export interface ChannelOutlineRow {
   readonly id: string;
   readonly messageId?: string;
   readonly sequence?: number;
+  readonly position?: string;
   readonly body: string;
   readonly recalledAt?: string;
   readonly isEvent?: boolean;
@@ -32,38 +41,14 @@ export interface ChannelOutlineRow {
   readonly metadata?: Record<string, unknown>;
 }
 
-const INLINE_COMMENT_OR_NORN_FENCE_RE = /^\s*```(?:comment|norn)\b/u;
-
-/**
- * Strips common inline Markdown formatting from an ATX heading title so the
- * projected Table of Contents reads like rendered prose while preserving code
- * identifiers (including underscores inside snake_case names).
- */
-export function plainOutlineHeadingText(raw: string): string {
-  return raw
-    .replace(/!\[([^[\]]*)\]\([^()]*\)/gu, "$1")
-    .replace(/\[([^[\]]+)\]\([^()]*\)/gu, "$1")
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/\*\*([^*]+)\*\*/gu, "$1")
-    .replace(/__([^_]+)__/gu, "$1")
-    .replace(/~~([^~]+)~~/gu, "$1")
-    .replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/gu, "$1$2")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
 function isOutlineEligibleChannelRow(row: ChannelOutlineRow): boolean {
-  if (!row.body || !row.body.includes("#")) return false;
+  if (!isOutlineEligibleChannelBody(row.body, row.metadata)) return false;
   if (row.recalledAt || row.isEvent) return false;
   if (row.senderKind === "system") return false;
   if (row.provenance === "system_fact") return false;
   if (row.folded && row.folded.length > 0) return false;
   if (row.autoFold) return false;
   if (row.connectorCalls && row.connectorCalls.length > 0) return false;
-  if (row.metadata && typeof row.metadata.channelActivity === "object" && row.metadata.channelActivity !== null) {
-    return false;
-  }
-  if (INLINE_COMMENT_OR_NORN_FENCE_RE.test(row.body)) return false;
   return true;
 }
 
@@ -95,12 +80,71 @@ export function projectChannelOutlineEntries(
         ...(row.messageId ? { messageId: row.messageId } : {}),
         anchorId,
         ...(typeof row.sequence === "number" ? { sequence: row.sequence } : {}),
+        ...(typeof row.position === "string" && row.position.length > 0 ? { position: row.position } : {}),
         headingIndexInMessage,
       });
       headingIndexInMessage += 1;
     }
   }
   return entries;
+}
+
+function outlineOrderKey(entry: Pick<DocumentOutlineEntry, "position" | "sequence">): string {
+  if (typeof entry.position === "string" && entry.position.length > 0) return entry.position;
+  if (typeof entry.sequence === "number" && Number.isFinite(entry.sequence) && entry.sequence >= 0) {
+    return String(Math.trunc(entry.sequence)).padStart(19, "0");
+  }
+  return "\uffff";
+}
+
+function compareDocumentOutlineEntries(a: DocumentOutlineEntry, b: DocumentOutlineEntry): number {
+  const keyA = outlineOrderKey(a);
+  const keyB = outlineOrderKey(b);
+  if (keyA !== keyB) return keyA < keyB ? -1 : 1;
+  const idA = a.messageId ?? a.id;
+  const idB = b.messageId ?? b.id;
+  if (idA !== idB) return idA < idB ? -1 : 1;
+  return (a.headingIndexInMessage ?? 0) - (b.headingIndexInMessage ?? 0);
+}
+
+/**
+ * Merges the Hub's full-channel heading index with live client timeline rows so
+ * headings outside the currently loaded history window remain visible while
+ * edits, recalls, and new headings in loaded rows reflect immediately.
+ */
+export function mergeChannelOutlineEntries(
+  serverEntries: readonly ChannelOutlineEntry[] | undefined,
+  rows: readonly ChannelOutlineRow[],
+  resolveAnchorId?: (row: ChannelOutlineRow) => string | undefined,
+): DocumentOutlineEntry[] {
+  const liveEntries = projectChannelOutlineEntries(rows, resolveAnchorId);
+  if (!serverEntries || serverEntries.length === 0) return liveEntries;
+
+  const loadedMessageIds = new Set<string>();
+  for (const row of rows) {
+    if (row.messageId) loadedMessageIds.add(row.messageId);
+    if (row.id) loadedMessageIds.add(row.id);
+  }
+
+  const offWindowEntries: DocumentOutlineEntry[] = [];
+  for (const entry of serverEntries) {
+    if (!entry.messageId || loadedMessageIds.has(entry.messageId)) continue;
+    const text = plainOutlineHeadingText(entry.title);
+    if (!text) continue;
+    offWindowEntries.push({
+      id: `ch:${entry.messageId}:${entry.headingIndexInMessage}`,
+      level: entry.level,
+      text,
+      messageId: entry.messageId,
+      anchorId: entry.messageId,
+      sequence: entry.sequence,
+      ...(typeof entry.position === "string" && entry.position.length > 0 ? { position: entry.position } : {}),
+      headingIndexInMessage: entry.headingIndexInMessage,
+    });
+  }
+
+  if (offWindowEntries.length === 0) return liveEntries;
+  return [...offWindowEntries, ...liveEntries].sort(compareDocumentOutlineEntries);
 }
 
 /**
