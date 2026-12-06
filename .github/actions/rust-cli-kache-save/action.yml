@@ -1,0 +1,34 @@
+name: Save hosted Linux Rust CLI kache
+description: >-
+  Trims the Linux Rust CLI kache store to 640 MiB, stops the kache background
+  writer cleanly, and saves the persistent store and SQLite index when the
+  exact commit key was not already present.
+inputs:
+  cache-hit:
+    description: Exact-key hit flag from rust-cli-kache-restore
+    required: false
+    default: ""
+  cache-matched-key:
+    description: Matched key from rust-cli-kache-restore
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Trim and stop the kache cache writer
+      if: runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && inputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
+      shell: bash
+      env:
+        KACHE_MAX_SIZE: 640MiB
+      run: |
+        set -euo pipefail
+        "$RUSTC_WRAPPER" gc
+        bash "${{ github.action_path }}/../../scripts/stop-kache-daemon.sh"
+    - name: Save the kache store
+      if: runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && inputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(inputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ~/.cache/kache/store
+          ~/.cache/kache/index.db*
+        key: kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}

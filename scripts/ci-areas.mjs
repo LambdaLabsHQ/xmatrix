@@ -108,6 +108,8 @@ const rustToolchainPaths = [
   "scripts/ci-cargo-fetch.mjs",
   ".github/actions/cli-release-kache-restore",
   ".github/actions/cli-release-kache-save",
+  ".github/actions/rust-cli-kache-restore",
+  ".github/actions/rust-cli-kache-save",
   ".github/actions/configure-windows-runner",
   ".github/actions/disable-windows-defender",
   ".github/actions/setup-rust-kache",
