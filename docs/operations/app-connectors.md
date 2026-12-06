@@ -291,6 +291,8 @@ section, and none is ever shown again.
 
 Bing Webmaster API calls go through the Cloud Run relay in `deploy/bing-relay` (Bing throttles Cloudflare egress with `ThrottleIP`); see its README for deploying it and the `CONNECTOR_BING_RELAY_URL` / `CONNECTOR_BING_RELAY_TOKEN` production secrets. Without both, the Hub calls Bing directly.
 
+Mail (`mail`) IMAP/SMTP actions go through `deploy/mail-relay` with `CONNECTOR_MAIL_RELAY_URL` / `CONNECTOR_MAIL_RELAY_TOKEN`. Without both, Check and actions refuse with a configuration error (Workers cannot run imapflow). See `docs/connectors/mail.md`.
+
 xmatrix.sh publishes its own IndexNow key at `https://xmatrix.sh/71d38a28828cfa8a824127e9320a4668.txt` (`apps/web/public`), so the company's `bingwebmaster` connection can push xmatrix.sh URLs with that key. The key is public by design; a new key needs a new file.
 
 ### Search Console onboarding

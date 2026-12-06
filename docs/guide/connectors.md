@@ -105,6 +105,7 @@ Each app's actions are listed in its panel under **Apps** and in the composer. T
 | Bing Webmaster Tools | `bingwebmaster` | | `list_sites`, `traffic`, `queries`, `pages`, `crawl_stats`, `submit_urls`, `submit_sitemap`, `indexnow` |
 | Yandex Webmaster | `yandexwebmaster` | | `list_hosts`, `summary`, `queries`, `recrawl` |
 | Gmail | `gmail` | | `search`, `read`, `drafts`; `send`, `send_draft`, `reply` (ask for a Space admin’s approval each time by default). Several mailboxes, each used only by the member or Agent it belongs to |
+| Mail | `mail` | | `list_folders`, `status`, `search`, `read`; `send`, `reply` (ask by default). IMAP/SMTP app-password mailboxes via the Cloud Run mail relay; use Gmail for Google accounts |
 | X | `x` | | `accounts`, `read_post`, `timeline`, `media_status`; `post`, `upload_video`, `publish_video`, `quote` (ask by default). Explicit account selection; quote posting requires X Enterprise API access |
 | Notion | `notion` | | `read_page`, `append`, `create_page` |
 | Slack | `slack` | Messages, reactions | `post` |
