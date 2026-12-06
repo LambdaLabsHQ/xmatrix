@@ -442,3 +442,63 @@ test("live media buffer MoonBit algebra prevents premature clear or blob URL rev
   assert.equal(liveMediaCanRevokeLocalUrl(false, true), false);
   assert.equal(liveMediaCanRevokeLocalUrl(false, false), true);
 });
+
+test("OS window blur keeps inline editor open for voice dictation while in-page blur closes normally, and global tail keydown respects mounted inline editors", () => {
+  const {
+    shouldIgnoreChannelTailKeydown,
+    shouldKeepLiveBlockOpenOnBlur,
+  } = require("./live-block-editor-helpers.ts");
+
+  // Voice HUD / macOS Dictation / app switch: document lost OS focus without an in-app pointer click or relatedTarget.
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: false, hasRelatedTarget: false, pointerDownOutside: false }),
+    true,
+  );
+  // In-app click or Tab move still closes the inline editor as expected.
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: true, hasRelatedTarget: false, pointerDownOutside: false }),
+    false,
+  );
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: false, hasRelatedTarget: true, pointerDownOutside: false }),
+    false,
+  );
+  assert.equal(
+    shouldKeepLiveBlockOpenOnBlur({ hasDocumentFocus: false, hasRelatedTarget: false, pointerDownOutside: true }),
+    false,
+  );
+
+  // Global tail keydown guard blocks hijack whenever an inline editor is mounted, even if event.target is body.
+  const prevElement = globalThis.Element;
+  class FakeElement {
+    constructor(selectorMatch) {
+      this._match = selectorMatch;
+    }
+    closest(sel) {
+      return this._match && sel.includes(this._match) ? this : null;
+    }
+  }
+  globalThis.Element = FakeElement;
+  try {
+    const bodyEl = new FakeElement(null);
+    const editorEl = new FakeElement("[data-live-block-editor]");
+    const docWithInlineEditor = {
+      activeElement: bodyEl,
+      querySelector: (sel) => (sel.includes("[data-live-block-editor='edit']") ? {} : null),
+    };
+    const docWithActiveEditor = {
+      activeElement: editorEl,
+      querySelector: () => null,
+    };
+    const idleDoc = {
+      activeElement: bodyEl,
+      querySelector: () => null,
+    };
+    assert.equal(shouldIgnoreChannelTailKeydown(bodyEl, docWithInlineEditor), true);
+    assert.equal(shouldIgnoreChannelTailKeydown(bodyEl, docWithActiveEditor), true);
+    assert.equal(shouldIgnoreChannelTailKeydown(editorEl, idleDoc), true);
+    assert.equal(shouldIgnoreChannelTailKeydown(bodyEl, idleDoc), false);
+  } finally {
+    globalThis.Element = prevElement;
+  }
+});
