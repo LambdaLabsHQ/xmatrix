@@ -422,3 +422,46 @@ test("Ledger evaluation traces enforce cursor-only exclusivity while running, bi
   );
   assert.equal(projected.visibleRows[1].ledgerEvaluationTraces, undefined);
 });
+
+test("Unanchored legacy work traces (standalone or folded) and unanchored passive reading cursors never render at the document tail", () => {
+  const prose = makeRow("block-1");
+  const makeSettledWork = (id) => makeRow(id, {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    author: "antigravity:3",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-06T20:00:00.000Z",
+        endedAt: "2026-12-06T20:01:00.000Z",
+        steps: [{ tool: "Bash", detail: "git status", at: "2026-12-06T20:00:10.000Z" }],
+      },
+    },
+  });
+  const unanchoredSingle = makeSettledWork("work-standalone");
+  const w1 = makeSettledWork("work-fold-1");
+  const w2 = makeSettledWork("work-fold-2");
+  const unanchoredFolded = {
+    ...w2,
+    id: "work-fold:message:work-fold-1",
+    folded: [w1, w2],
+    foldedWorkTraces: [w1, w2],
+  };
+
+  const projected = projectChannelAttention({
+    foldedRows: [prose, unanchoredSingle, unanchoredFolded],
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-1", name: "antigravity:3" }, verb: "reading", since: 1_000 },
+    ],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:3")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  // Zero unanchored legacy work rows remain in visibleRows (instance_popover_only -> never in document body/tail).
+  assert.deepEqual(projected.visibleRows.map((row) => row.messageId), ["block-1"]);
+  // Unanchored passive reading cursor does NOT yank onto the document tail block.
+  assert.equal(countAgentPlacements(projected, "inst-1"), 0);
+});
