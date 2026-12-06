@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { deriveSmtpHost, isBlockedIp, mailRelay, serve } from "../../../deploy/mail-relay/server.mjs";
+import { deriveSmtpHost, htmlToPlainText, isBlockedIp, mailRelay, serve } from "../../../deploy/mail-relay/server.mjs";
 
 const token = "mail_relay_token_0123456789abcdef01234567";
 const tokenSha256 = createHash("sha256").update(token).digest("hex");
@@ -147,4 +147,23 @@ test("node:http server serves health", async () => {
   } finally {
     server.close();
   }
+});
+
+test("htmlToPlainText decodes HTML entities in a single pass without double-unescaping or ReDoS", () => {
+  assert.equal(
+    htmlToPlainText("<p>&amp;lt;script&amp;gt; &amp;quot;hi&amp;quot; &amp;#39;x&amp;#39; &amp;amp; &lt;b&gt;&apos;ok&apos;&lt;/b&gt;</p>"),
+    "&lt;script&gt; &quot;hi&quot; &#39;x&#39; &amp; <b>'ok'</b>",
+  );
+  assert.equal(
+    htmlToPlainText("<script type=\"text/javascript\">alert(1)</script >Visible<style>body{}</style>Text"),
+    "Visible Text",
+  );
+  assert.equal(htmlToPlainText("Before<script>unclosed tail"), "Before");
+
+  const start = performance.now();
+  assert.equal(htmlToPlainText(`${"<script>".repeat(5_000)}`), "");
+  assert.equal(htmlToPlainText(`${"<".repeat(15_000)}`).length, 15_000);
+  assert.equal(htmlToPlainText(`${" ".repeat(25_000)}x`), "x");
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 300, `expected linear-time htmlToPlainText, took ${elapsedMs.toFixed(1)}ms`);
 });

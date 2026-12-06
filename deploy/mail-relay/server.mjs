@@ -35,21 +35,102 @@ function isValidFolder(value) {
   return true;
 }
 
-function htmlToPlainText(html) {
-  return String(html ?? "")
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/giu, " ")
-    .replace(/<br\s*\/?>/giu, "\n")
-    .replace(/<\/(?:p|div|li|tr|h[1-6])>/giu, "\n")
-    .replace(/<[^>]+>/gu, " ")
-    .replace(/&nbsp;/giu, " ")
-    .replace(/&amp;/giu, "&")
-    .replace(/&lt;/giu, "<")
-    .replace(/&gt;/giu, ">")
-    .replace(/&quot;/giu, '"')
-    .replace(/&#39;/giu, "'")
-    .replace(/[ \t]*\n[ \t]*/gu, "\n")
-    .replace(/\n{3,}/gu, "\n\n")
-    .trim();
+const HTML_ENTITIES = {
+  "&nbsp;": " ",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&apos;": "'",
+  "&amp;": "&",
+};
+
+const BLOCK_CLOSING_TAGS = new Set(["/p", "/div", "/li", "/tr", "/h1", "/h2", "/h3", "/h4", "/h5", "/h6"]);
+
+function isAsciiSpace(code) {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+function findRawTagClose(lower, fromIndex, tagName) {
+  const needle = `</${tagName}`;
+  let search = fromIndex;
+  while (search < lower.length) {
+    const idx = lower.indexOf(needle, search);
+    if (idx === -1) return -1;
+    let cursor = idx + needle.length;
+    while (cursor < lower.length && isAsciiSpace(lower.charCodeAt(cursor))) cursor += 1;
+    if (cursor < lower.length && lower.charCodeAt(cursor) === 0x3e) return cursor + 1;
+    search = idx + needle.length;
+  }
+  return -1;
+}
+
+function trimLineAsciiSpaces(line) {
+  let start = 0;
+  let end = line.length;
+  while (start < end && (line.charCodeAt(start) === 0x20 || line.charCodeAt(start) === 0x09)) start += 1;
+  while (end > start && (line.charCodeAt(end - 1) === 0x20 || line.charCodeAt(end - 1) === 0x09)) end -= 1;
+  return line.slice(start, end);
+}
+
+/** Convert untrusted HTML mail content to plain text in O(n) without double-unescaping. */
+export function htmlToPlainText(html) {
+  const source = String(html ?? "");
+  const lower = source.toLowerCase();
+  const parts = [];
+  let cursor = 0;
+  while (cursor < source.length) {
+    const open = source.indexOf("<", cursor);
+    if (open === -1) {
+      parts.push(source.slice(cursor));
+      break;
+    }
+    if (open > cursor) parts.push(source.slice(cursor, open));
+    const close = source.indexOf(">", open + 1);
+    if (close === -1) {
+      parts.push(source.slice(open));
+      break;
+    }
+    const inner = lower.slice(open + 1, close);
+    let nameEnd = 0;
+    if (inner.startsWith("/")) {
+      nameEnd = 1;
+      while (nameEnd < inner.length && !isAsciiSpace(inner.charCodeAt(nameEnd))) nameEnd += 1;
+    } else {
+      while (nameEnd < inner.length && !isAsciiSpace(inner.charCodeAt(nameEnd)) && inner.charCodeAt(nameEnd) !== 0x2f) {
+        nameEnd += 1;
+      }
+    }
+    const tag = inner.slice(0, nameEnd);
+    const selfClosing = inner.trimEnd().endsWith("/");
+    if ((tag === "script" || tag === "style") && !selfClosing) {
+      parts.push(" ");
+      const afterClose = findRawTagClose(lower, close + 1, tag);
+      if (afterClose === -1) break;
+      cursor = afterClose;
+      continue;
+    }
+    parts.push(tag === "br" || BLOCK_CLOSING_TAGS.has(tag) ? "\n" : " ");
+    cursor = close + 1;
+  }
+
+  const decoded = parts
+    .join("")
+    .replace(/&(?:nbsp|lt|gt|quot|#39|apos|amp);/giu, (entity) => HTML_ENTITIES[entity.toLowerCase()] ?? entity);
+
+  const normalizedLines = [];
+  let blankRun = 0;
+  for (const rawLine of decoded.split("\n")) {
+    const line = trimLineAsciiSpaces(rawLine);
+    if (line.length === 0) {
+      blankRun += 1;
+      if (blankRun <= 1) normalizedLines.push("");
+    } else {
+      blankRun = 0;
+      normalizedLines.push(line);
+    }
+  }
+  return normalizedLines.join("\n").trim();
 }
 
 function isBlockedIpv4Octets(a, b, c) {
