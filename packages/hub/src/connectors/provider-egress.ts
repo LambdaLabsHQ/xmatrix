@@ -15,7 +15,10 @@ export interface ProviderEgress {
   token: string;
 }
 
-const RELAYED = { bingwebmaster: ["CONNECTOR_BING_RELAY_URL", "CONNECTOR_BING_RELAY_TOKEN"] } as const;
+const RELAYED = {
+  bingwebmaster: ["CONNECTOR_BING_RELAY_URL", "CONNECTOR_BING_RELAY_TOKEN"],
+  mail: ["CONNECTOR_MAIL_RELAY_URL", "CONNECTOR_MAIL_RELAY_TOKEN"],
+} as const;
 
 /** The relay a provider's calls go through, or undefined to call it directly. */
 export function providerEgress(env: unknown, providerId: string): ProviderEgress | undefined {

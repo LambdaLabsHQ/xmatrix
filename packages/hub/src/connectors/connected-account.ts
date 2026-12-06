@@ -46,6 +46,7 @@ const IDENTIFY: Record<string, Identify> = {
     return text((me.bot as { workspace_name?: unknown } | undefined)?.workspace_name);
   },
   bingwebmaster: bingConnectedAccount,
+  mail: async (credentials) => text(credentials.email),
 };
 
 /** The name of the account this connection reached, or undefined when the provider names none or the read failed. */
