@@ -39,6 +39,8 @@ async function stubPages(browser: Page, pages: ReturnType<typeof page>[], channe
   });
   // This reader has read every page to its head, so nothing shows as changed unless a test says so.
   await fixtureJson(browser, "page-read", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/read$/u, { revision: 3 });
+  await fixtureJson(browser, "page-comments", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/comments(?:\?.*)?$/u,
+    { comments: [] }, { method: "GET" });
   // Each page's document as read over HTTP, before its live session syncs.
   for (const item of pages) {
     await fixtureJson(browser, `page-document-${item.pageId}`,
@@ -1487,105 +1489,117 @@ test("a drag selects the line under the pointer, wherever the caret was: nothing
   await drag("Under the table.", 400);
 });
 
-for (const target of ["live", "mentioned", "edited", "uncatalogued", "edited-uncatalogued", "unavailable"] as const) {
-  test(target === "unavailable" ? "a passage comment rejects an unavailable destination without creating a Channel"
-    : `a passage comment continues its ${target} conversation without creating a Channel`, async ({ page: browser }) => {
-    const editing = target.startsWith("edited");
-    const unloaded = target.includes("uncatalogued") || target === "unavailable";
-    await stubPages(browser, [page("p-relay", null, "Relay", "V")], unloaded ? [] : [E2E_CHANNEL]);
-    if (unloaded) await fixtureRule(browser, { id: "comment-target", pattern: "**/channels/resolve", method: "POST",
-      responder: { kind: "channelCatalog", channels: target === "unavailable" ? [] : [E2E_CHANNEL] } });
-    await stubWriters(browser, ["grok"]);
-    await stubPageConversation(browser, { ...E2E_CHANNEL, id: "unexpected-new-channel" },
-      { linkId: "l-comment", blockId: "status" });
-    await fixtureJson(browser, "comment-message", /\/api\/xmatrix\/channels\/[^/]+\/messages$/u, { message: {} },
-      { method: "POST" });
-    if (editing) {
-      await fixtureJson(browser, "page-awareness", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/awareness(?:\?.*)?$/u, {
-        pageId: "p-relay", headRevision: 3, blocks: [{ blockId: "status", present: [], discussions: [],
-          updated: { revision: 3, authors: [], conversationIds: [E2E_CHANNEL.id], createdAt: NOW } }],
-      });
-    } else await fixtureJson(browser, "page-agents", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\/agents$/u, {
-      pages: [{ pageId: "p-relay", agents: [{ instanceId: "i-grok", name: "grok:1", status: "busy",
-        conversationId: E2E_CHANNEL.id, activity: "thinking", blockId: "status", harness: "grok" }] }],
-    });
-    await openLivePage(browser);
-    await commentOn(browser, "In progress");
-    const box = browser.getByTestId("page-comment-box");
-    await expect(box.getByRole("textbox", { name: "Comment" })).toBeFocused();
-    if (!editing && !unloaded) await expect(box).toContainText("grok:1");
-    await browser.keyboard.type(target === "mentioned" ? "@grok Is this still accurate?" : "Is this still accurate?");
-    await browser.keyboard.press("Enter");
-    if (target === "unavailable") {
-      await expect(browser.getByText(/This conversation is no longer available\./u)).toBeVisible();
-      expect(await fixtureRequestBodies(browser, "comment-message")).toEqual([]);
-      expect(await fixtureRequestBodies(browser, "channel-create")).toEqual([]);
-      return;
-    }
-    const expected = editing ? "Is this still accurate?" : "@grok:1 Is this still accurate?";
-    await expect.poll(async () => (await fixtureRequestRecords(browser, "comment-message"))
-      .map((request) => ({ path: new URL(request.url).pathname, body: JSON.parse(request.body ?? "{}").body }))).toEqual([
-      { path: `/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`, body: expect.stringContaining(`\n\n${expected}`) },
-    ]);
-    const [sent] = await fixtureRequestBodies(browser, "comment-message");
-    expect(sent!.body).toMatch(/^> In progress\n\n— \[Relay › Status\]\([^)]*page=p-relay#status\)/u);
-    expect(await fixtureRequestBodies(browser, "channel-create")).toEqual([]);
-    await expect.poll(async () => (await fixtureRequestBodies(browser, "link-create"))[0]).toMatchObject({
-      conversationId: E2E_CHANNEL.id, pageId: "p-relay", blockId: "status", anchor: { quote: "In progress" } });
-    await expect(box).toHaveCount(0);
-  });
-}
-
-test("a comment's @ lists the Agents the Space can start, as a conversation's composer does; a picked one starts a new discussion", async ({ page: browser }) => {
+test("selecting a passage opens a pure in-place comment box beside it; sent, it persists on the page with zero Channel creation, supports in-place replies and direct resolve", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1600, height: 900 });
   await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
   await stubWriters(browser, ["grok", "codex"]);
-  // grok is at work on the page, so a comment naming nobody would go to it.
-  await fixtureJson(browser, "page-agents", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\/agents$/u, {
-    pages: [{ pageId: "p-relay", agents: [{ instanceId: "i-grok", name: "grok:1", status: "busy",
-      conversationId: E2E_CHANNEL.id, activity: "thinking", blockId: "status", harness: "grok" }] }],
-  });
-  const discussion = { ...E2E_CHANNEL, name: "Check the numbers" };
-  await stubPageConversation(browser, discussion, { linkId: "l-new", blockId: "status" });
-  await fixtureChannelCreate(browser, "channel-create", discussion);
-  await fixtureJson(browser, "comment-message", /\/api\/xmatrix\/channels\/[^/]+\/messages$/u, { message: {} },
+  await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
+  await stubPageConversation(browser, { ...E2E_CHANNEL, id: "unexpected-new-channel" },
+    { linkId: "l-unexpected", blockId: "status" });
+  await fixtureJson(browser, "channel-message", /\/api\/xmatrix\/channels\/[^/]+\/messages$/u, { message: {} },
     { method: "POST" });
-  await openLivePage(browser);
+
+  const createdComment = {
+    commentId: "c-inplace-1",
+    pageId: "p-relay",
+    blockId: "status",
+    anchor: null,
+    body: "Is this still accurate?",
+    status: "open",
+    authorKind: "user",
+    authorId: E2E_USER_SENDER.id,
+    authorLabel: E2E_USER_SENDER.label,
+    replies: [],
+    promotedConversationId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    resolvedAt: null,
+    resolvedBy: null,
+  };
+  const repliedComment = {
+    ...createdComment,
+    replies: [
+      {
+        id: "r-1",
+        body: "Yes, confirmed for Q4.",
+        authorKind: "user",
+        authorId: E2E_USER_SENDER.id,
+        authorLabel: E2E_USER_SENDER.label,
+        createdAt: NOW,
+      },
+    ],
+  };
+  await fixtureJson(browser, "page-comment-create", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay\/comments$/u,
+    { comment: createdComment }, { method: "POST", status: 201 });
+  await fixtureJson(browser, "page-comment-reply", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay\/comments\/c-inplace-1\/replies$/u,
+    { comment: repliedComment }, { method: "POST", status: 201 });
+  await fixtureJson(browser, "page-comment-patch", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay\/comments\/c-inplace-1$/u,
+    { comment: { ...repliedComment, status: "resolved", resolvedAt: NOW, resolvedBy: E2E_USER_SENDER.label } },
+    { method: "PATCH" });
+
+  const editor = await openLivePage(browser);
   await commentOn(browser, "In progress");
   const box = browser.getByTestId("page-comment-box");
-  await expect(box.getByRole("textbox", { name: "Comment" })).toBeFocused();
-  await browser.keyboard.type("@cod");
-  const candidate = box.getByRole("option").filter({ hasText: /^codex$/u });
-  await expect(candidate).toHaveCount(1);
-  await expect.poll(() => box.locator(".app-composer-box").evaluate((glass) => glass.getAnimations().length)).toBe(0);
-  await browser.screenshot({ path: test.info().outputPath("pages-comment-mention.png") });
-  await candidate.click();
-  await browser.keyboard.type("check the numbers");
+  await expect(box).toBeVisible();
+  const [boxAt, passageAt] = [(await box.boundingBox())!, (await editor.getByText("In progress").boundingBox())!];
+  expect(boxAt.x).toBeGreaterThan(passageAt.x + passageAt.width);
+  expect(Math.abs(boxAt.y - passageAt.y)).toBeLessThan(24);
+  const input = box.getByRole("textbox", { name: "Comment" });
+  await expect(input).toBeFocused();
+  await expect(browser.getByTestId("page-selection-menu")).toHaveCount(0);
+  await expect(editor.locator(".page-discussion")).toHaveText("In progress");
+
+  // Typing `@cod` inside the pure in-place comment box NEVER opens Agent-launch completion.
+  await browser.keyboard.type("@cod ");
+  await expect(box.getByRole("option")).toHaveCount(0);
+  await input.fill("Is this still accurate?");
+
+  // Clicking outside closes the box and keeps the draft for the same passage.
+  await editor.getByText("none", { exact: true }).click();
+  await expect(box).toHaveCount(0);
+  await commentOn(browser, "In progress");
+  await expect(input).toHaveValue("Is this still accurate?");
+  await fixtureJson(browser, "page-comments", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/comments(?:\?.*)?$/u,
+    { comments: [createdComment] }, { method: "GET" });
   await browser.keyboard.press("Enter");
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "channel-create")).length).toBe(1);
-  await expect.poll(async () => (await fixtureRequestRecords(browser, "comment-message"))
-    .map((request) => new URL(request.url).pathname)).toEqual([
-    expect.stringMatching(new RegExp(`^/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"))]);
-  const [sent] = await fixtureRequestBodies(browser, "comment-message");
-  expect(sent!.body).toMatch(/^> In progress\n\n— \[Relay › Status\]\([^)]*\)\n\n@codex check the numbers$/u);
-  const at = sent!.body.indexOf("@codex");
-  expect(sent!.invocationSelections).toMatchObject({ schemaVersion: 1, sourceRevision: 1,
-    selections: [{ start: at, end: at + 6, text: "@codex", target: { kind: "capability", harness: "codex" } }] });
+
+  // Sent: box closes, zero Channels created, zero Channel messages sent, in-place card appears in the margin.
+  await expect(box).toHaveCount(0);
+  await expect(browser.getByTestId("page-conversation")).toHaveCount(0);
+  expect(await fixtureRequestBodies(browser, "channel-create")).toEqual([]);
+  expect(await fixtureRequestBodies(browser, "channel-message")).toEqual([]);
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "page-comment-create"))[0])
+    .toMatchObject({ blockId: "status", body: "Is this still accurate?", anchor: { quote: "In progress" } });
+
+  const card = browser.getByTestId("page-comment-card").filter({ hasText: "Is this still accurate?" });
+  await expect(card).toBeVisible();
+
+  // In-place reply stays inside the card with zero Channel creation.
+  await card.locator("[data-action='reply-page-comment']").click();
+  const replyInput = card.getByRole("textbox", { name: "Reply to comment" });
+  await replyInput.fill("Yes, confirmed for Q4.");
+  await browser.keyboard.press("Enter");
+  await expect(card.getByTestId("page-comment-reply")).toContainText("Yes, confirmed for Q4.");
+  expect(await fixtureRequestBodies(browser, "channel-create")).toEqual([]);
+
+  // Resolving an unpromoted in-place comment with no active Agent resolves directly in place (zero Channels).
+  await card.locator("[data-action='resolve-page-comment']").click();
+  await expect(card).toHaveCount(0);
+  await expect.poll(() => fixtureRequestBodies(browser, "page-comment-patch")).toEqual([{ status: "resolved" }]);
+  expect(await fixtureRequestBodies(browser, "channel-create")).toEqual([]);
 });
 
-test("selecting a passage opens a comment box beside it in the margin; sent, the comment is a discussion anchored there", async ({ page: browser }) => {
+test("explicitly promoting an in-place Page comment ('拆出频道') creates a linked Channel carrying quote, back-link, and replies, while linked Page discussion resolve requests AI crystallization", async ({ page: browser }) => {
   await browser.setViewportSize({ width: 1600, height: 900 });
   await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
   const pageLinks = /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u;
   await fixtureJson(browser, "page-links", pageLinks, { links: [] });
-  const discussion = { ...E2E_CHANNEL, name: "Is this still accurate?" };
+  const discussion = { ...E2E_CHANNEL, id: CREATED_CHANNEL_ID, name: "Need latency benchmark" };
   await stubPageConversation(browser, discussion, { linkId: "l-discuss", blockId: "status" });
-  // The Hub is slow to create it.
-  await fixtureChannelCreate(browser, "channel-create", discussion, { held: true });
   await fixtureJson(browser, "discuss-message", /\/api\/xmatrix\/channels\/[^/]+\/messages$/u, {
     message: {
       messageId: "m-discuss",
-      channelId: E2E_CHANNEL.id,
+      channelId: CREATED_CHANNEL_ID,
       sequence: 1,
       body: "ok",
       sentAt: NOW,
@@ -1595,92 +1609,64 @@ test("selecting a passage opens a comment box beside it in the margin; sent, the
       from: E2E_USER_SENDER,
     },
   }, { method: "POST" });
-  const editor = await openLivePage(browser);
-  await commentOn(browser, "In progress");
-  // Its *Comment* opens the reply box in the margin, level with the passage, with the caret in it, the passage
-  // marked.
-  const box = browser.getByTestId("page-comment-box");
-  await expect(box).toBeVisible();
-  const [boxAt, passageAt] = [(await box.boundingBox())!, (await editor.getByText("In progress").boundingBox())!];
-  expect(boxAt.x).toBeGreaterThan(passageAt.x + passageAt.width);
-  expect(Math.abs(boxAt.y - passageAt.y)).toBeLessThan(24);
-  await expect(box.getByRole("textbox", { name: "Comment" })).toBeFocused();
-  await expect(browser.getByTestId("page-selection-menu")).toHaveCount(0);
-  await expect(editor.locator(".page-discussion")).toHaveText("In progress");
-  await browser.keyboard.type("Is this still accurate?");
-  await browser.screenshot({ path: test.info().outputPath("pages-comment-box.png") });
-  // A click anywhere else closes it, the passage no longer selected; what was typed comes back with the passage.
-  await editor.getByText("none", { exact: true }).click();
-  await expect(box).toHaveCount(0);
-  await expect(editor.locator(".page-discussion")).toHaveCount(0);
-  await commentOn(browser, "In progress");
-  await expectDraft(box.getByRole("textbox", { name: "Comment" }), "Is this still accurate?");
-  await browser.mouse.click(1100, 700);
-  await expect(box).toHaveCount(0);
-  await commentOn(browser, "In progress");
-  await expectDraft(box.getByRole("textbox", { name: "Comment" }), "Is this still accurate?");
-  await expect(box.getByRole("textbox", { name: "Comment" })).toBeFocused();
-  await browser.keyboard.press("Enter");
-  // Sent, the box goes and the page stays in front of the reader; nothing opens over it.
-  await expect(box).toHaveCount(0);
-  await expect(browser.getByTestId("page-conversation")).toHaveCount(0);
-  await expect(editor.locator(".page-document"), "the caret is back in the page").toBeFocused();
-  // The comment is on its card the moment it is sent, as a message in a conversation is, while the Hub is still
-  // making the conversation.
-  await expect(browser.getByTestId("page-margin-card").filter({ hasText: "Is this still accurate?" })).toBeVisible();
-  // Its card and the passage's bubble come with the link.
-  await fixtureJson(browser, "link-resolve", /\/page-links\/l-discuss\/resolution$/u, { link: {} }, { method: "PUT" });
-  await releaseFixture(browser, "channel-create");
-  const created = await fixtureCreatedChannelId(browser, "channel-create");
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "link-create"))[0]).toMatchObject({
-    conversationId: created, pageId: "p-relay", blockId: "status", anchor: { quote: "In progress" } });
-  expect((await fixtureRequestBodies(browser, "channel-create"))[0]!.name, "a discussion is named by what was written")
-    .toBe("Is this still accurate?");
-  // Its first message carries the passage, with a link back, and the comment, which names nobody: no Agent is at
-  // work on the page, so xMatrix gives it to one.
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "discuss-message"))[0]?.body)
-    .toMatch(/^> In progress\n\n— \[Relay › Status\]\([^)]*page=p-relay#status\)\n\n@auto Is this still accurate\?$/u);
-  const [sent] = await fixtureRequestBodies(browser, "discuss-message");
 
-  // The passage stays marked and its bubble opens the discussion, where the margin has no room.
-  await browser.setViewportSize(E2E_DESKTOP_CONTEXT.viewport);
-  const anchor = (await fixtureRequestBodies(browser, "link-create"))[0]!.anchor;
+  const initialComment = {
+    commentId: "c-promote-1",
+    pageId: "p-relay",
+    blockId: "status",
+    anchor: null,
+    body: "Need latency benchmark",
+    status: "open",
+    authorKind: "user",
+    authorId: E2E_USER_SENDER.id,
+    authorLabel: E2E_USER_SENDER.label,
+    replies: [
+      {
+        id: "r-p1",
+        body: "Run p99 under 500 RPS",
+        authorKind: "user",
+        authorId: E2E_USER_SENDER.id,
+        authorLabel: E2E_USER_SENDER.label,
+        createdAt: NOW,
+      },
+    ],
+    promotedConversationId: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    resolvedAt: null,
+    resolvedBy: null,
+  };
+  await fixtureJson(browser, "page-comments", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/[^/]+\/comments(?:\?.*)?$/u,
+    { comments: [initialComment] }, { method: "GET" });
+  await fixtureJson(browser, "page-comment-promote", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-relay\/comments\/c-promote-1$/u,
+    { comment: { ...initialComment, promotedConversationId: CREATED_CHANNEL_ID } }, { method: "PATCH" });
+
+  const editor = await openLivePage(browser);
+  const card = browser.getByTestId("page-comment-card").filter({ hasText: "Need latency benchmark" });
+  await expect(card).toBeVisible();
+  expect(await fixtureRequestBodies(browser, "channel-create")).toEqual([]);
+
+  // Clicking explicit '拆出频道' creates the Channel with full context and records promotedConversationId.
+  await card.locator("[data-action='promote-page-comment']").click();
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "channel-create")).length).toBe(1);
+  const created = await fixtureCreatedChannelId(browser, "channel-create");
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "discuss-message"))[0]?.body)
+    .toMatch(/Relay › Status.*page:p-relay#status.*Need latency benchmark.*Run p99 under 500 RPS/su);
+  await expect.poll(() => fixtureRequestBodies(browser, "page-comment-promote"))
+    .toEqual([{ promotedConversationId: created }]);
+  await expect(card.locator("[data-action='open-promoted-page-comment']")).toBeVisible();
+
+  // Linked Page discussion resolve still initiates AI crystallization with direct-close fallback.
+  await fixtureJson(browser, "link-resolve", /\/page-links\/l-discuss\/resolution$/u, { link: {} }, { method: "PUT" });
   await fixtureJson(browser, "page-links", pageLinks, { links: [{ linkId: "l-discuss", conversationId: E2E_CHANNEL.id,
-    pageId: "p-relay", blockId: "status", source: "manual", createdAt: NOW, lastSeenAt: NOW, anchor, resolvedAt: null }] });
-  await browser.reload();
-  await expect(editor.locator(".page-discussion")).toHaveText("In progress");
-  await expect(editor.getByRole("button", { name: `Open the discussion ${E2E_CHANNEL.name}` })).toBeVisible();
-  await browser.screenshot({ path: test.info().outputPath("pages-discussion.png") });
-  // Opened again where the margin has no room, it is docked and nothing heads it: its first message opens
-  // with the passage and its link back.
-  await fixtureJson(browser, "discussion-history", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/history**`, {
-    messages: [{ messageId: "m-asked", channelId: E2E_CHANNEL.id, sequence: 1, body: String(sent!.body), sentAt: NOW,
-      reactions: [], annotations: [], attachments: [], from: E2E_USER_SENDER }], hasMore: false, historyHeadSequence: 1 });
-  await editor.getByRole("button", { name: `Open the discussion ${E2E_CHANNEL.name}` }).click();
-  const thread = browser.getByTestId("page-conversation");
-  const opening = thread.locator("[data-message-body='m-asked']");
-  await expect(opening.locator("blockquote")).toHaveText("In progress");
-  await expect(opening).toContainText("Is this still accurate?");
-  await browser.screenshot({ path: test.info().outputPath("pages-discussion-docked.png") });
-  // Opened with room in the margin, the passage heads its thread there and is not quoted again in it.
-  await browser.getByRole("button", { name: "Close the conversation" }).click();
-  await expect(thread).toBeHidden();
-  await browser.setViewportSize({ width: 1600, height: 900 });
-  await browser.getByTestId("page-margin").getByRole("button", { name: /^Open .* beside the page$/u }).first().click();
-  await expect(opening).toHaveText("@auto Is this still accurate?");
-  await expect(thread.locator("blockquote")).toHaveCount(0);
-  await browser.screenshot({ path: test.info().outputPath("pages-discussion-thread.png") });
+    pageId: "p-relay", blockId: "status", source: "manual", createdAt: NOW, lastSeenAt: NOW, anchor: null, resolvedAt: null }] });
   await browser.setViewportSize(E2E_DESKTOP_CONTEXT.viewport);
-  await browser.getByRole("button", { name: "Close the conversation" }).click();
-  await expect(browser.getByTestId("page-conversation")).toBeHidden();
-  // The section's conversations list it; clicking Resolve asks AI to summarize and crystallize into the page
-  // instead of directly closing the link, while keeping a direct-close fallback once resolving.
+  await browser.reload();
   await editor.locator("h2", { hasText: "Status" }).getByRole("button", { name: "1 conversation about this section" }).click();
   const list = browser.getByTestId("page-conversations");
-  await expect(list).toContainText("In progress");
   await list.getByRole("button", { name: "Resolve", exact: true }).click();
-  await expect.poll(async () => (await fixtureRequestBodies(browser, "discuss-message"))[1]?.body)
-    .toMatch(/^@auto 发起解决.*In progress.*page:p-relay#status.*link: l-discuss/u);
+  await expect.poll(async () => (await fixtureRequestBodies(browser, "discuss-message")).at(-1)?.body)
+    .toMatch(/^@auto 发起解决.*page:p-relay#status.*link: l-discuss/u);
   expect(await fixtureRequestBodies(browser, "link-resolve")).toEqual([]);
   await expect(list.locator("[data-page-resolve-state='resolving']")).toContainText("结晶中…");
   await list.getByRole("button", { name: "直接关闭", exact: true }).click();

@@ -2235,3 +2235,217 @@ export function evalTraceSurfaceMode(i: {
   );
   return EVAL_TRACE_SURFACE_MODES[code] ?? "instance_popover_only";
 }
+
+// --- Unified Comment Anchor, Slot Conservation & Page In-Place Lifecycle Algebra ---
+
+const COMMENT_MAX_OFFSET = 100_000_000;
+const COMMENT_MAX_SPAN_LEN = 10_000_000;
+
+const clampCommentOffset = (v: number): number =>
+  Math.min(COMMENT_MAX_OFFSET, Math.max(0, Math.trunc(v)));
+
+export interface CommentMappedSpanResult {
+  readonly hit: boolean;
+  readonly start: number;
+  readonly end: number;
+}
+
+export function commentAstRunMapRange(i: {
+  readonly rawStart: number;
+  readonly rawEnd: number;
+  readonly runRawStart: number;
+  readonly runRawEnd: number;
+  readonly runRenderedStart: number;
+  readonly runRenderedEnd: number;
+}): CommentMappedSpanResult {
+  const rawStart = clampCommentOffset(i.rawStart);
+  const rawEnd = Math.max(rawStart, clampCommentOffset(i.rawEnd));
+  const runRawStart = clampCommentOffset(i.runRawStart);
+  const runRawEnd = Math.min(runRawStart + COMMENT_MAX_SPAN_LEN, Math.max(runRawStart, clampCommentOffset(i.runRawEnd)));
+  const runRenderedStart = clampCommentOffset(i.runRenderedStart);
+  const runRenderedEnd = Math.min(
+    runRenderedStart + COMMENT_MAX_SPAN_LEN,
+    Math.max(runRenderedStart, clampCommentOffset(i.runRenderedEnd)),
+  );
+  const raw = mbt.comment_ast_run_map_range(
+    i64(rawStart),
+    i64(rawEnd),
+    i64(runRawStart),
+    i64(runRawEnd),
+    i64(runRenderedStart),
+    i64(runRenderedEnd),
+  ) as { hit: boolean; span_start: bigint; span_end: bigint };
+  return {
+    hit: raw.hit,
+    start: num(raw.span_start),
+    end: num(raw.span_end),
+  };
+}
+
+export function commentPickNearestOccurrence(
+  targetStart: number,
+  bestStart: number,
+  candidateStart: number,
+): boolean {
+  return mbt.comment_pick_nearest_occurrence(
+    clampCommentOffset(targetStart),
+    clampCommentOffset(bestStart),
+    clampCommentOffset(candidateStart),
+  );
+}
+
+export interface CommentSlotPlacementResult {
+  readonly mode: "inline_passage" | "end_fallback";
+  readonly widgetPos: number;
+  readonly highlightFrom: number;
+  readonly highlightTo: number;
+}
+
+export function commentSlotPlacementDecision(i: {
+  readonly hasInlineRange: boolean;
+  readonly fromPos: number;
+  readonly toPos: number;
+  readonly inTextblock: boolean;
+  readonly textblockAfter: number;
+  readonly docEnd: number;
+}): CommentSlotPlacementResult {
+  const docEnd = clampCommentOffset(i.docEnd);
+  const fromPos = clampCommentOffset(i.fromPos);
+  const toPos = clampCommentOffset(i.toPos);
+  const textblockAfter = Math.min(docEnd, clampCommentOffset(i.textblockAfter));
+  const raw = mbt.comment_slot_placement_decision(
+    i.hasInlineRange,
+    fromPos,
+    toPos,
+    i.inTextblock,
+    textblockAfter,
+    docEnd,
+  ) as { mode: number; widget_pos: number; highlight_from: number; highlight_to: number };
+  return {
+    mode: raw.mode === 1 ? "inline_passage" : "end_fallback",
+    widgetPos: raw.widget_pos,
+    highlightFrom: raw.highlight_from,
+    highlightTo: raw.highlight_to,
+  };
+}
+
+export type PageCommentLifecycleStatus = "open" | "resolving" | "resolved";
+export type PageCommentLifecycleAction = "reply" | "promote" | "resolve" | "force_resolve" | "reopen";
+
+const PAGE_COMMENT_STATUS_CODES: Record<PageCommentLifecycleStatus, number> = {
+  open: 0,
+  resolving: 1,
+  resolved: 2,
+};
+const PAGE_COMMENT_STATUS_NAMES: readonly PageCommentLifecycleStatus[] = ["open", "resolving", "resolved"];
+const PAGE_COMMENT_ACTION_CODES: Record<PageCommentLifecycleAction, number> = {
+  reply: 0,
+  promote: 1,
+  resolve: 2,
+  force_resolve: 3,
+  reopen: 4,
+};
+
+export interface PageCommentTransitionResult {
+  readonly allowed: boolean;
+  readonly nextStatus: PageCommentLifecycleStatus;
+  readonly createsChannel: boolean;
+  readonly notifiesAi: boolean;
+  readonly stampsResolved: boolean;
+}
+
+export function pageCommentTransition(i: {
+  readonly currentStatus: PageCommentLifecycleStatus;
+  readonly action: PageCommentLifecycleAction;
+  readonly canEdit: boolean;
+  readonly hasAiTarget: boolean;
+  readonly alreadyPromoted: boolean;
+}): PageCommentTransitionResult {
+  const raw = mbt.page_comment_transition(
+    PAGE_COMMENT_STATUS_CODES[i.currentStatus] ?? 0,
+    PAGE_COMMENT_ACTION_CODES[i.action] ?? 0,
+    i.canEdit,
+    i.hasAiTarget,
+    i.alreadyPromoted,
+  ) as {
+    allowed: boolean;
+    next_status: number;
+    creates_channel: boolean;
+    notifies_ai: boolean;
+    stamps_resolved: boolean;
+  };
+  return {
+    allowed: raw.allowed,
+    nextStatus: PAGE_COMMENT_STATUS_NAMES[raw.next_status] ?? i.currentStatus,
+    createsChannel: raw.creates_channel,
+    notifiesAi: raw.notifies_ai,
+    stampsResolved: raw.stamps_resolved,
+  };
+}
+
+export interface MarkdownLinkSpan {
+  readonly spanStart: number;
+  readonly labelStart: number;
+  readonly labelEnd: number;
+  readonly spanEnd: number;
+}
+
+/**
+ * Finds all non-image Markdown link spans `[label](url)` in O(n) time via the
+ * Z3-proved `markdown_next_bracket_target` scanner.
+ */
+export function findMarkdownLinkSpans(text: string): MarkdownLinkSpan[] {
+  if (!text || !text.includes("[")) return [];
+  const codes = toUtf16Codes(text);
+  const spans: MarkdownLinkSpan[] = [];
+  let cursor = 0;
+  while (cursor < codes.length) {
+    const match = mbt.markdown_next_bracket_target(codes, cursor, false, false) as {
+      found: boolean;
+      span_start: number;
+      label_start: number;
+      label_end: number;
+      span_end: number;
+    };
+    if (!match.found) break;
+    // Skip image syntax `![alt](url)` where `[` is immediately preceded by `!`.
+    if (match.span_start > 0 && codes[match.span_start - 1] === 0x21) {
+      cursor = match.span_end;
+      continue;
+    }
+    spans.push({
+      spanStart: match.span_start,
+      labelStart: match.label_start,
+      labelEnd: match.label_end,
+      spanEnd: match.span_end,
+    });
+    cursor = match.span_end;
+  }
+  return spans;
+}
+
+export interface MarginCommentVisibilityPlanResult {
+  readonly placedVisible: number;
+  readonly overflowVisible: number;
+  readonly totalVisible: number;
+}
+
+export function marginCommentVisibilityPlan(
+  totalOpenComments: number,
+  placedByLayout: number,
+): MarginCommentVisibilityPlanResult {
+  const clampCount = (v: number) => Math.min(10_000, Math.max(0, Math.trunc(v)));
+  const raw = mbt.margin_comment_visibility_plan(
+    clampCount(totalOpenComments),
+    clampCount(placedByLayout),
+  ) as {
+    placed_visible: number;
+    overflow_visible: number;
+    total_visible: number;
+  };
+  return {
+    placedVisible: raw.placed_visible,
+    overflowVisible: raw.overflow_visible,
+    totalVisible: raw.total_visible,
+  };
+}

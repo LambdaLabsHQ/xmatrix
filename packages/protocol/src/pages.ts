@@ -468,6 +468,39 @@ export interface PageLinkAnchor {
   to: unknown;
 }
 
+export type PageCommentStatus = "open" | "resolving" | "resolved";
+
+export interface PageCommentReply {
+  id: string;
+  body: string;
+  authorKind: "user" | "agent";
+  authorId: string;
+  authorLabel: string;
+  createdAt: string;
+}
+
+/**
+ * An in-place comment anchored directly on a Page passage without creating a Channel.
+ * Promoting to a standalone Channel is an explicit user action recorded in `promotedConversationId`.
+ */
+export interface PageComment {
+  commentId: string;
+  pageId: string;
+  blockId: string;
+  anchor: PageLinkAnchor | null;
+  body: string;
+  status: PageCommentStatus;
+  authorKind: "user" | "agent";
+  authorId: string;
+  authorLabel: string;
+  replies: PageCommentReply[];
+  promotedConversationId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+}
+
 /**
  * A Space's move to pages (docs/design/pages-and-conversations-migration.md §3):
  * an Agent reads the Space and drafts a new page tree; a Space owner or admin

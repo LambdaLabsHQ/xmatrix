@@ -2,7 +2,7 @@
 
 import {
   automaticConversationName, channelPresenceInstances, faceOfSender, isLiveAgentStatus, isLiveChannel,
-  pageAuthorColor, pageAuthorLabel, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
+  pageAuthorColor, pageAuthorLabel, pageCommentTransition, pageReferenceToken, pageTitleLine, WEB_PROXY_ROUTES,
   type AgentInvocationSelection, type ChannelSnapshot, type FaceOf, type LiveChannel, type PageAuthor,
   type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
@@ -23,7 +23,7 @@ import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import {
   pageApi, pageChildren,
-  type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
+  type PageComment, type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
 } from "@/lib/pages/page-client";
 import { PageLiveSession } from "@/lib/pages/page-live-session";
 import type { PageBlameSource } from "./page-blame";
@@ -52,6 +52,7 @@ import {
   type PresentPerson,
 } from "./page-chrome";
 import { PageMargin, PageOffscreenCard } from "./page-margin";
+import { PageCommentCard } from "./page-comment-card";
 import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
@@ -65,7 +66,7 @@ import { PageWriteWith } from "./page-write-with";
 import { useOnboardingCopy } from "@/lib/onboarding-locale";
 import { usePageWriters } from "./page-writers";
 import {
-  listedAgents, marginConversations, sectionConversationCounts, withOpenConversation, type LiveConversation,
+  marginConversations, sectionConversationCounts, withOpenConversation, type LiveConversation,
 } from "./page-margin-model";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { OVERVIEW_PAGE_ID } from "./page-overview-model";
@@ -74,9 +75,10 @@ import { discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote }
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
 import { PageMigrationReview, usePageMigration } from "./page-migration-review";
 import {
-  commentBody,
   commentTaker,
+  formatPageCommentResolveMessage,
   formatPageDiscussionResolveMessage,
+  formatPromotedPageCommentMessage,
   selectPageDiscussionResolver,
 } from "./page-comment";
 import type { PageCommentComposerContext } from "./page-comment-box";
@@ -498,10 +500,37 @@ function PagesView({
   const referenceActions = useRef({ conversation, onOpenConversation, onOpenSection });
   referenceActions.current = { conversation, onOpenConversation, onOpenSection };
 
-  const discussions = useMemo<Discussion[]>(() => linkList.filter((l) => l.anchor && !l.resolvedAt).map((l) => ({
-    linkId: l.linkId, conversationId: l.conversationId, from: l.anchor!.from, to: l.anchor!.to,
-    name: conversationName(l.conversationId) ?? l.anchor!.quote,
-  })), [conversationName, linkList]);
+  const pageCommentsQueryKey = useMemo(
+    () => xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-comments", [spaceId, pageId]),
+    [pageId, spaceId, user?.id],
+  );
+  const pageCommentsQuery = useQuery({
+    queryKey: pageCommentsQueryKey,
+    enabled: Boolean(spaceId && pageId && !pending && token),
+    refetchInterval: paneActive ? () => refetchUnlessHumanPush(30_000) : false,
+    queryFn: ({ signal }) => pageApi.comments(spaceId!, pageId!, token, false, signal)
+      .then((result) => result.comments)
+      .catch(() => [] as PageComment[]),
+  });
+  const pageComments = useMemo(() => pageCommentsQuery.data ?? [], [pageCommentsQuery.data]);
+  const [promotingCommentIds, setPromotingCommentIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    setPromotingCommentIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [pageId]);
+
+  const discussions = useMemo<Discussion[]>(() => [
+    ...linkList.filter((l) => l.anchor && !l.resolvedAt).map((l) => ({
+      linkId: l.linkId, conversationId: l.conversationId, from: l.anchor!.from, to: l.anchor!.to,
+      name: conversationName(l.conversationId) ?? l.anchor!.quote,
+    })),
+    ...pageComments.filter((comment) => comment.anchor && comment.status !== "resolved").map((comment) => ({
+      linkId: `comment:${comment.commentId}`,
+      conversationId: `comment:${comment.commentId}`,
+      from: comment.anchor!.from,
+      to: comment.anchor!.to,
+      name: comment.body,
+    })),
+  ], [conversationName, linkList, pageComments]);
   const readCard = useMemo(() => {
     const card = conversations.find((i) => i.conversationId === focused && i.anchor !== "page");
     return card ? { conversationId: card.conversationId, blockId: card.blockId } : null;
@@ -776,10 +805,6 @@ function PagesView({
   const pageLink = () => `${appAddressOrigin()}${pagesViewPath(`/app/${encodeURIComponent(spaceId)}/pages`, page?.pageId ?? null, null)}`;
   const blockLink = (blockId: string) => `${pageLink()}#${blockId}`;
   const takerOf = (blockId: string) => commentTaker(liveOnPage, blockId, (id) => Boolean(conversation(id)));
-  const commentTakerFace: NonNullable<PageSectionActions["commentTaker"]> = (blockId) => {
-    const agent = takerOf(blockId);
-    return agent && listedAgents([agent])[0];
-  };
 
   const startDiscussion = (
     blockId: string,
@@ -809,19 +834,169 @@ function PagesView({
       .finally(() => setStartedLinks((cur) => cur.filter((l) => l.conversationId !== started)));
   };
 
-  const comment: NonNullable<PageSectionActions["comment"]> = async (blockId, anchor, { body: text, selections }) => {
-    const origins = [...new Set(awareness.data?.blocks.find((b) => b.blockId === blockId)?.updated?.conversationIds ?? [])];
-    const knownOrigins = origins.filter((id) => conversation(id));
-    const origin = knownOrigins.length === 1 ? knownOrigins[0] : origins.length === 1 ? origins[0] : undefined;
-    const { body, selections: picks, taker, conversationId } = commentBody(text, writers.agents.map((a) => a.harness),
-      takerOf(blockId) ?? commentTaker(liveOnPage, blockId, () => true), liveOnPage, origin, selections);
-    const target = taker?.conversationId ?? conversationId;
+  const updatePageCommentsCache = (targetPageId: string, updater: (current: PageComment[]) => PageComment[]) => {
+    const key = xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-comments", [spaceId, targetPageId]);
+    queryClient.setQueryData<PageComment[]>(key, (current) => updater(current ?? []));
+  };
+
+  const comment: NonNullable<PageSectionActions["comment"]> = async (blockId, anchor, { body: text }) => {
+    if (!page || !spaceId) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
     try {
-      const home = target ? conversation(target) ?? await onResolveConversation(target) : null;
-      if (target && !home) throw new UserFacingProblem("This conversation is no longer available.");
-      startDiscussion(blockId, anchor, { body, selections: picks ?? [], ...(home ? { existing: home } : {}) });
+      const targetPageId = pending && session ? await session.make() : page.pageId;
+      const { comment: created } = await pageApi.createComment(spaceId, targetPageId, token, {
+        blockId,
+        anchor: anchor ?? null,
+        body: trimmed,
+      });
+      updatePageCommentsCache(targetPageId, (current) => [
+        ...current.filter((item) => item.commentId !== created.commentId),
+        created,
+      ]);
+      void pageCommentsQuery.refetch();
     } catch (cause) {
       setNotice(userErrorMessage(cause, "Couldn't send the message"));
+    }
+  };
+
+  const replyPageComment = async (commentId: string, body: string) => {
+    if (!page || !spaceId) return;
+    try {
+      const { comment: updated } = await pageApi.replyComment(spaceId, page.pageId, commentId, token, { body });
+      updatePageCommentsCache(page.pageId, (current) => current.map((item) => item.commentId === updated.commentId ? updated : item));
+    } catch (cause) {
+      setNotice(userErrorMessage(cause, "Couldn't send the message"));
+      throw cause;
+    }
+  };
+
+  const promotePageComment = async (target: PageComment) => {
+    if (!page || !spaceId || promotingCommentIds.has(target.commentId)) return;
+    const decision = pageCommentTransition({
+      currentStatus: target.status,
+      action: "promote",
+      canEdit,
+      hasAiTarget: Boolean(takerOf(target.blockId)),
+      alreadyPromoted: Boolean(target.promotedConversationId),
+    });
+    if (!decision.createsChannel) {
+      if (target.promotedConversationId) openConversation(target.promotedConversationId);
+      return;
+    }
+    setPromotingCommentIds((prev) => new Set(prev).add(target.commentId));
+    try {
+      const sectionTitle = target.blockId ? blocks.find((b) => b.id === target.blockId)?.title ?? null : null;
+      const firstMessage = formatPromotedPageCommentMessage({
+        pageId: page.pageId,
+        pageTitle: page.title,
+        blockId: target.blockId || null,
+        sectionTitle,
+        pageHref: target.blockId ? blockLink(target.blockId) : pageLink(),
+        quote: target.anchor?.quote ?? null,
+        authorLabel: target.authorLabel,
+        body: target.body,
+        replies: target.replies,
+      });
+      const conversationId = await onDiscuss({
+        spaceId,
+        pageId: page.pageId,
+        blockId: target.blockId,
+        name: automaticConversationName(target.body),
+        restricted,
+        ...(target.anchor ? { anchor: target.anchor } : {}),
+        firstMessage,
+        open: true,
+      });
+      if (typeof conversationId === "string" && conversationId) {
+        const { comment: updated } = await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, {
+          promotedConversationId: conversationId,
+        });
+        updatePageCommentsCache(page.pageId, (current) => current.map((item) => item.commentId === updated.commentId ? updated : item));
+        void links.refetch();
+      }
+    } catch (cause) {
+      setNotice(userErrorMessage(cause, "That didn't work"));
+    } finally {
+      setPromotingCommentIds((prev) => {
+        if (!prev.has(target.commentId)) return prev;
+        const next = new Set(prev);
+        next.delete(target.commentId);
+        return next;
+      });
+    }
+  };
+
+  const forceResolvePageComment = async (commentId: string) => {
+    if (!page || !spaceId) return;
+    const existing = pageComments.find((item) => item.commentId === commentId);
+    const decision = pageCommentTransition({
+      currentStatus: existing?.status ?? "open",
+      action: "force_resolve",
+      canEdit,
+      hasAiTarget: Boolean(existing?.promotedConversationId),
+      alreadyPromoted: Boolean(existing?.promotedConversationId),
+    });
+    if (!decision.allowed) return;
+    try {
+      await pageApi.updateComment(spaceId, page.pageId, commentId, token, { status: decision.nextStatus });
+      updatePageCommentsCache(page.pageId, (current) => current.filter((item) => item.commentId !== commentId));
+    } catch (cause) {
+      setNotice(userErrorMessage(cause, "That didn't work"));
+    }
+  };
+
+  const resolvePageComment = async (target: PageComment) => {
+    if (!page || !spaceId) return;
+    const taker = takerOf(target.blockId);
+    const targetConversationId = target.promotedConversationId ?? taker?.conversationId ?? null;
+    const decision = pageCommentTransition({
+      currentStatus: target.status,
+      action: "resolve",
+      canEdit,
+      hasAiTarget: Boolean(targetConversationId),
+      alreadyPromoted: Boolean(target.promotedConversationId),
+    });
+    if (!decision.allowed) return;
+    if (!decision.notifiesAi || !targetConversationId) {
+      await forceResolvePageComment(target.commentId);
+      return;
+    }
+    try {
+      const home = conversation(targetConversationId) ?? await onResolveConversation(targetConversationId);
+      if (!home) {
+        await forceResolvePageComment(target.commentId);
+        return;
+      }
+      const { comment: resolvingComment } = await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, {
+        status: decision.nextStatus,
+      });
+      updatePageCommentsCache(page.pageId, (current) =>
+        current.map((item) => item.commentId === resolvingComment.commentId ? resolvingComment : item));
+      const instances = isLiveChannel(home) ? channelPresenceInstances(home.presence) : [];
+      const resolverAgentName = selectPageDiscussionResolver({
+        instances,
+        listedAgents: taker ? [{ name: taker.name, status: taker.status }] : [],
+      });
+      const message = formatPageCommentResolveMessage({
+        pageId: page.pageId,
+        blockId: target.blockId || null,
+        quote: target.anchor?.quote ?? null,
+        commentId: target.commentId,
+        body: target.body,
+        replies: target.replies,
+        resolverAgentName,
+      });
+      const sentId = await onSend(home, message);
+      if (!sentId) throw new UserFacingProblem("Couldn't send the resolve request to the conversation.");
+    } catch (cause) {
+      await pageApi.updateComment(spaceId, page.pageId, target.commentId, token, { status: "open" })
+        .then(({ comment: reopened }) => {
+          updatePageCommentsCache(page.pageId, (current) =>
+            current.map((item) => item.commentId === reopened.commentId ? reopened : item));
+        })
+        .catch(() => {});
+      setNotice(userErrorMessage(cause, "That didn't work"));
     }
   };
   const resolveDiscussion = async (linkId: string) => {
@@ -934,7 +1109,7 @@ function PagesView({
   callInstanceRef.current = callInstance;
 
   const openHistory = () => { visit.looked(); setMode("history"); };
-  const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment, commentTaker: commentTakerFace,
+  const sectionActions: PageSectionActions = { discuss: (b, a) => startDiscussion(b, a), comment,
     ...(commentComposer ? { commentComposer } : {}) };
   const headingActions: HeadingActions = {
     canEdit, showConversations: (blockId) => setDialog({ kind: "conversations", blockId }), phone,
@@ -980,6 +1155,15 @@ function PagesView({
   const marginCards = withOpenConversation(conversations, openInMargin ? activeConversationId : null,
     activeConversationId ? conversation(activeConversationId)?.name ?? null : null);
   const openConversation = (conversationId: string, at?: PageRevisionMoment) => {
+    if (conversationId.startsWith("comment:")) {
+      setFocused(conversationId);
+      const commentId = conversationId.slice("comment:".length);
+      if (typeof window !== "undefined") {
+        const card = window.document.querySelector<HTMLElement>(`[data-comment-id="${CSS.escape(commentId)}"]`);
+        card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+      return;
+    }
     setDialog(null);
     onOpenConversation(conversationId, at ? { messageId: at.messageId, sequence: at.sequence } : undefined);
   };
@@ -1009,7 +1193,7 @@ function PagesView({
   };
 
   const suggestedBy = suggesting.count > 0 && suggesting.author ? suggesting.author : null;
-  needsScrollViewportRef.current = Boolean(suggestedBy || people.length > 0 || (marginOn && marginCards.length > 0));
+  needsScrollViewportRef.current = Boolean(suggestedBy || people.length > 0 || (marginOn && (marginCards.length > 0 || pageComments.length > 0)));
   const { suggestionMark, edgePens, marginWriters, editors, marginView, marginEnd, edgeOffscreen, scrollMarks } = projectPageViewport({
     active: mode === "page", drawn, marginOn, openInMargin,
     bottomRoom: phone ? PEN_BOTTOM_ROOM : DESKTOP_PEN_BOTTOM_ROOM,
@@ -1289,6 +1473,32 @@ function PagesView({
                           </span>
                         </div>
                       )}
+                      {!marginOn && drawn && pageComments.length > 0 && (
+                        <section data-testid="page-inline-comments-list" aria-label="Page comments" className="mt-6 space-y-2 border-t border-border/50 pt-4">
+                          <h2 className="text-xs font-semibold tracking-wide text-muted-foreground">页面原位评论 ({pageComments.length})</h2>
+                          <div className="space-y-2">
+                            {pageComments.map((item) => {
+                              const itemKey = `comment:${item.commentId}`;
+                              return (
+                                <PageCommentCard
+                                  key={item.commentId}
+                                  comment={item}
+                                  focused={focused === itemKey}
+                                  canResolve={canEdit}
+                                  promoting={promotingCommentIds.has(item.commentId)}
+                                  hasAiResolver={liveOnPage.length > 0}
+                                  onFocus={(isFocused) => setFocused(isFocused ? itemKey : null)}
+                                  onReply={replyPageComment}
+                                  onResolve={resolvePageComment}
+                                  onForceResolve={forceResolvePageComment}
+                                  onPromote={promotePageComment}
+                                  onOpenPromoted={openConversation}
+                                />
+                              );
+                            })}
+                          </div>
+                        </section>
+                      )}
                     </div>
                   </div>
                   {marginOn && (
@@ -1297,8 +1507,8 @@ function PagesView({
                         <div className="sticky top-4">
                           <PageSessionChangesList list={changeList} changes={sessionChanges} onClose={() => setChangesOpen(false)} />
                         </div>
-                      ) : (drawn || openInMargin || (document.data && links.data)) && (
-                        <PageMargin conversations={marginCards} tops={drawn ? anchorTops : previewTops} focusedId={focused} canResolve={canEdit}
+                      ) : (drawn || openInMargin || pageComments.length > 0 || (document.data && links.data)) && (
+                        <PageMargin conversations={marginCards} comments={pageComments} tops={drawn ? anchorTops : previewTops} focusedId={focused} canResolve={canEdit}
                           writers={marginWriters} editors={editors} view={marginView} end={marginEnd}
                           onJump={(top) => { if (baseColumnTop !== null) scrollToContent(baseColumnTop + top); }}
                           onWriter={(w) => setDialog({ kind: "agent", key: w.key })}
@@ -1318,6 +1528,12 @@ function PagesView({
                           {...(onExpandConversation ? { onExpand: onExpandConversation } : {})}
                           onOpen={openConversation} onResolve={(linkId) => void resolveDiscussion(linkId)}
                           resolvingLinkIds={resolvingLinkIds}
+                          promotingCommentIds={promotingCommentIds}
+                          hasAiResolver={liveOnPage.length > 0}
+                          onReplyComment={replyPageComment}
+                          onResolveComment={resolvePageComment}
+                          onForceResolveComment={forceResolvePageComment}
+                          onPromoteComment={promotePageComment}
                           onForceResolve={(linkId) => void forceResolveDiscussion(linkId)}
                           onFocus={setFocused} />
                       )}

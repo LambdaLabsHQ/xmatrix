@@ -362,3 +362,45 @@ test("formatPromotedCommentOpeningMessage carries quoted passage, source back-li
   assert.match(opening, /- \*\*Daniel\*\*：这个值得单独开频道推进/u);
   assert.match(opening, /- \*\*antigravity:1\*\*：同意，按两个 PR 拆/u);
 });
+
+test("findAnchorQuoteRange matches quotes spanning Markdown links `[label](url)` without jumping to timeline bottom", () => {
+  const body = "See [API spec](https://xmatrix.sh/docs/api) and [PR #2798](https://github.com/LambdaLabsHQ/xmatrix/pull/2798) now.";
+  const range = findAnchorQuoteRange(body, "See API spec and PR #2798 now.");
+  assert.ok(range, "quote spanning multiple Markdown links must still anchor inline");
+  assert.equal(body.slice(range.start, range.end), body);
+
+  const singleLink = findAnchorQuoteRange(body, "API spec and");
+  assert.ok(singleLink);
+  assert.equal(body.slice(singleLink.start, singleLink.end), "API spec](https://xmatrix.sh/docs/api) and");
+});
+
+test("collectInlineCommentThreads never silently drops an open annotation comment after target text truncation", () => {
+  const { threadsByTarget } = collectInlineCommentThreads([
+    {
+      messageId: "m-target",
+      body: "Short edited body",
+      annotations: [
+        {
+          id: "ann-1",
+          namespace: "xmatrix.doc_comment.v1",
+          payload: {
+            charStart: 120,
+            charEnd: 150,
+            quote: "",
+            body: "Keep this comment visible even after the original paragraph was shortened.",
+            status: "open",
+            authorKind: "user",
+            authorId: "u-1",
+            authorLabel: "Daniel",
+            createdAt: "2026-12-06T22:00:00.000Z",
+            replies: [],
+          },
+        },
+      ],
+    },
+  ]);
+  const threads = threadsByTarget.get("m-target") ?? [];
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].id, "ann-1");
+  assert.equal(threads[0].root.body, "Keep this comment visible even after the original paragraph was shortened.");
+});

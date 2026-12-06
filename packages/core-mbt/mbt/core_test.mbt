@@ -1144,3 +1144,90 @@ test "default model boundary: authoritative isDefault always beats earlier param
   // Without native model support, runtime default omits backfill (0).
   assert_eq(@core.default_model_backfill_source(false, true, false, false, true, 4, true), 0)
 }
+
+///|
+test "comment anchor algebra: AST run projection, nearest occurrence, slot conservation, and Page comment lifecycle" {
+  // 1. Exact 1:1 offset preservation on unescaped prose.
+  let exact = @core.comment_ast_run_map_range(12L, 18L, 10L, 25L, 4L, 19L)
+  assert_eq(exact.hit, true)
+  assert_eq(exact.span_start, 6L)
+  assert_eq(exact.span_end, 12L)
+
+  // Extreme compression (100 raw chars -> 1 rendered char) NEVER collapses to empty.
+  let compressed = @core.comment_ast_run_map_range(95L, 100L, 0L, 100L, 10L, 11L)
+  assert_eq(compressed.hit, true)
+  assert_eq(compressed.span_start, 10L)
+  assert_eq(compressed.span_end, 11L)
+
+  // Disjoint raw span cleanly misses.
+  let miss = @core.comment_ast_run_map_range(0L, 5L, 10L, 20L, 0L, 10L)
+  assert_eq(miss.hit, false)
+  assert_eq(miss.span_start, 0L)
+  assert_eq(miss.span_end, 0L)
+
+  // 2. Nearest occurrence disambiguation with deterministic earlier tie-break.
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 10, 45), true)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 45, 10), false)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 60, 40), true)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 40, 60), false)
+  assert_eq(@core.comment_pick_nearest_occurrence(50, 40, 40), false)
+
+  // 3. Slot conservation: valid textblock match stays inline; missing/invalid falls back to doc_end.
+  let inline_slot = @core.comment_slot_placement_decision(true, 4, 12, true, 18, 40)
+  assert_eq(inline_slot.mode, 1)
+  assert_eq(inline_slot.widget_pos, 18)
+  assert_eq(inline_slot.highlight_from, 4)
+  assert_eq(inline_slot.highlight_to, 12)
+
+  let fallback_slot = @core.comment_slot_placement_decision(false, 0, 0, false, 0, 40)
+  assert_eq(fallback_slot.mode, 2)
+  assert_eq(fallback_slot.widget_pos, 40)
+
+  // 4. Page comment lifecycle: reply never creates Channel; only unpromoted promote creates Channel; edit gate enforced.
+  let reply = @core.page_comment_transition(0, 0, false, true, false)
+  assert_eq(reply.allowed, true)
+  assert_eq(reply.next_status, 0)
+  assert_eq(reply.creates_channel, false)
+
+  let promote_new = @core.page_comment_transition(0, 1, false, false, false)
+  assert_eq(promote_new.allowed, true)
+  assert_eq(promote_new.creates_channel, true)
+
+  let promote_existing = @core.page_comment_transition(0, 1, false, false, true)
+  assert_eq(promote_existing.allowed, true)
+  assert_eq(promote_existing.creates_channel, false)
+
+  let viewer_resolve = @core.page_comment_transition(0, 2, false, false, false)
+  assert_eq(viewer_resolve.allowed, false)
+  assert_eq(viewer_resolve.next_status, 0)
+
+  let direct_resolve = @core.page_comment_transition(0, 2, true, false, false)
+  assert_eq(direct_resolve.allowed, true)
+  assert_eq(direct_resolve.next_status, 2)
+  assert_eq(direct_resolve.notifies_ai, false)
+  assert_eq(direct_resolve.creates_channel, false)
+  assert_eq(direct_resolve.stamps_resolved, true)
+
+  let ai_resolve = @core.page_comment_transition(0, 2, true, true, false)
+  assert_eq(ai_resolve.allowed, true)
+  assert_eq(ai_resolve.next_status, 1)
+  assert_eq(ai_resolve.notifies_ai, true)
+  assert_eq(ai_resolve.creates_channel, false)
+  assert_eq(ai_resolve.stamps_resolved, false)
+
+  let force_resolve = @core.page_comment_transition(1, 3, true, true, true)
+  assert_eq(force_resolve.allowed, true)
+  assert_eq(force_resolve.next_status, 2)
+  assert_eq(force_resolve.notifies_ai, false)
+  assert_eq(force_resolve.stamps_resolved, true)
+
+  // 5. Short-page margin conservation: clipped in-place comments move to visible overflow.
+  let overflow_plan = @core.margin_comment_visibility_plan(3, 1)
+  assert_eq(overflow_plan.placed_visible, 1)
+  assert_eq(overflow_plan.overflow_visible, 2)
+  assert_eq(overflow_plan.total_visible, 3)
+
+  let fit_plan = @core.margin_comment_visibility_plan(2, 2)
+  assert_eq(fit_plan.overflow_visible, 0)
+  assert_eq(fit_plan.total_visible, 2)
+}

@@ -284,6 +284,33 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function margin_comment_visibility_plan(total_open_comments: MoonBit.Int,
+                                               placed_by_layout: MoonBit.Int): any;
+
+export function page_comment_transition(current_status: MoonBit.Int,
+                                        action: MoonBit.Int,
+                                        can_edit: MoonBit.Bool,
+                                        has_ai_target: MoonBit.Bool,
+                                        already_promoted: MoonBit.Bool): any;
+
+export function comment_slot_placement_decision(has_inline_range: MoonBit.Bool,
+                                                from_pos: MoonBit.Int,
+                                                to_pos: MoonBit.Int,
+                                                in_textblock: MoonBit.Bool,
+                                                textblock_after: MoonBit.Int,
+                                                doc_end: MoonBit.Int): any;
+
+export function comment_pick_nearest_occurrence(target_start: MoonBit.Int,
+                                                best_start: MoonBit.Int,
+                                                candidate_start: MoonBit.Int): MoonBit.Bool;
+
+export function comment_ast_run_map_range(raw_start: MoonBit.Int64,
+                                          raw_end: MoonBit.Int64,
+                                          run_raw_start: MoonBit.Int64,
+                                          run_raw_end: MoonBit.Int64,
+                                          run_rendered_start: MoonBit.Int64,
+                                          run_rendered_end: MoonBit.Int64): any;
+
 export function cursor_clamp_anchor_x(desired: MoonBit.Int,
                                       width: MoonBit.Int,
                                       avail_width: MoonBit.Int): MoonBit.Int;

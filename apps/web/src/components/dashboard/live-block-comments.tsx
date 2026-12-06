@@ -4,6 +4,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "
 import { createPortal } from "react-dom";
 import type { Node as DocNode } from "prosemirror-model";
 import { Decoration, type EditorView } from "prosemirror-view";
+import { commentSlotPlacementDecision } from "@xmatrix/core-mbt";
 import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "./collaborative-selection";
 import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "./live-block-editor-helpers";
 import { findAnchorQuoteRange, type ReductionAnchorReference } from "./reduction-request";
@@ -44,35 +45,40 @@ export function useLiveBlockComments(
     const decorations: Decoration[] = [];
     for (const { anchor, element } of mountsRef.current) {
       const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
-      if (range) {
-        const from = proseMirrorPosOfMarkdownOffset(doc, range.start, body);
-        const to = proseMirrorPosOfMarkdownOffset(doc, range.end, body);
-        if (from < to) {
-          const start = doc.resolve(Math.min(from + 1, to));
-          if (start.parent.isTextblock) {
-            decorations.push(
-              Decoration.inline(from, to, { style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR) }),
-              Decoration.widget(start.after(), element, {
-                side: -1,
-                key: anchor.commentMessageId,
-                stopEvent: () => true,
-                ignoreSelection: true,
-              }),
-            );
-            continue;
-          }
-        }
+      const from = range ? proseMirrorPosOfMarkdownOffset(doc, range.start, body) : 0;
+      const to = range ? proseMirrorPosOfMarkdownOffset(doc, range.end, body) : 0;
+      const resolved = range && from < to ? doc.resolve(Math.min(from + 1, to)) : null;
+      const inTextblock = Boolean(resolved?.parent.isTextblock);
+      const placement = commentSlotPlacementDecision({
+        hasInlineRange: Boolean(range),
+        fromPos: from,
+        toPos: to,
+        inTextblock,
+        textblockAfter: inTextblock && resolved ? resolved.after() : doc.content.size,
+        docEnd: doc.content.size,
+      });
+      if (placement.mode === "inline_passage") {
+        decorations.push(
+          Decoration.inline(placement.highlightFrom, placement.highlightTo, {
+            style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR),
+          }),
+          Decoration.widget(placement.widgetPos, element, {
+            side: -1,
+            key: anchor.commentMessageId,
+            stopEvent: () => true,
+            ignoreSelection: true,
+          }),
+        );
+      } else {
+        decorations.push(
+          Decoration.widget(placement.widgetPos, element, {
+            side: 1,
+            key: anchor.commentMessageId,
+            stopEvent: () => true,
+            ignoreSelection: true,
+          }),
+        );
       }
-      // Completeness fallback: if the quoted passage was edited away mid-edit,
-      // keep the comment card mounted at the end of the editor instead of vanishing.
-      decorations.push(
-        Decoration.widget(doc.content.size, element, {
-          side: 1,
-          key: anchor.commentMessageId,
-          stopEvent: () => true,
-          ignoreSelection: true,
-        }),
-      );
     }
     cache.current = { doc, decorations };
     return decorations;

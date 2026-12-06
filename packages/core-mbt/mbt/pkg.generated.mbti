@@ -76,6 +76,12 @@ pub fn collaborator_inline_should_reconcile(Bool, Bool, Bool, Bool) -> Bool
 
 pub fn collaborator_slot_transition(Bool, Bool, Bool, Bool, Bool) -> Int32
 
+pub fn comment_ast_run_map_range(Int64, Int64, Int64, Int64, Int64, Int64) -> CommentMappedSpan
+
+pub fn comment_pick_nearest_occurrence(Int32, Int32, Int32) -> Bool
+
+pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
+
 pub fn compat_admit_client(Bool, Bool, Bool, Int32) -> Int32
 
 pub fn compat_compare_core(Int64, Int64, Int64, Int64, Int64, Int64) -> Int32
@@ -252,6 +258,8 @@ pub fn local_cursor_should_show(Bool, Bool) -> Bool
 
 pub fn local_cursor_use_custom_caret(Bool, Bool, Bool, Bool) -> Bool
 
+pub fn margin_comment_visibility_plan(Int32, Int32) -> MarginCommentVisibilityPlan
+
 pub fn markdown_next_bracket_target(FixedArray[Int32], Int32, Bool, Bool) -> MarkdownBracketSpan
 
 pub fn markdown_parse_fence_line(FixedArray[Int32]) -> FenceLineParse
@@ -289,6 +297,8 @@ pub fn norn_split_next_token(FixedArray[Int32], Int32, Bool, Bool) -> TokenScanS
 pub fn norn_strip_trailing_recommended_end(FixedArray[Int32]) -> TrailingBadgeMatch
 
 pub fn page_cache_admitted(Bool, Bool, Bool, Bool, Int32, Int32) -> Bool
+
+pub fn page_comment_transition(Int32, Int32, Bool, Bool, Bool) -> PageCommentTransition
 
 pub fn page_diff_align_budget_ok(Int32, Int32) -> Bool
 
@@ -504,6 +514,19 @@ pub(all) struct ClampedObservedTime {
   observed_ms : Int64
 }
 
+pub(all) struct CommentMappedSpan {
+  hit : Bool
+  span_start : Int64
+  span_end : Int64
+}
+
+pub(all) struct CommentSlotPlacement {
+  mode : Int32
+  widget_pos : Int32
+  highlight_from : Int32
+  highlight_to : Int32
+}
+
 pub(all) struct CrossSpaceGrantDecision {
   outcome : Int32
   next_status : Int32
@@ -595,6 +618,12 @@ pub struct LocalCursorLayoutX2 {
   placement : Int32
 }
 
+pub(all) struct MarginCommentVisibilityPlan {
+  placed_visible : Int32
+  overflow_visible : Int32
+  total_visible : Int32
+}
+
 pub struct MarkdownBracketSpan {
   found : Bool
   span_start : Int32
@@ -623,6 +652,14 @@ pub(all) struct NornMultiBlockPartition {
 pub(all) struct OneLevelPlacementPlan {
   resolved_parent_kind : Int32
   subtree_parent_kind : Int32
+}
+
+pub(all) struct PageCommentTransition {
+  allowed : Bool
+  next_status : Int32
+  creates_channel : Bool
+  notifies_ai : Bool
+  stamps_resolved : Bool
 }
 
 pub(all) struct ProblemSurface {
