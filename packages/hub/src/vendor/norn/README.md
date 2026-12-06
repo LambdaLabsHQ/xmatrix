@@ -1,6 +1,6 @@
 # Norn snapshot
 
-Source: https://github.com/norn-lang/norn/tree/76be4b6e838ed6022f52300197425c79965d6bee
+Source: https://github.com/norn-lang/norn/tree/addf8163a3662424b46b9be2303700ca37c54248
 
 Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator,
 the serializable continuation runtime and the request ledger are included.

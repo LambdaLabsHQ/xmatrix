@@ -645,6 +645,7 @@ function uniqueViolation(error: unknown): boolean {
 
 const CHANNEL_MOVE_FACT_STEPS: ReadonlyArray<readonly [name: string, table: string, kind: "update" | "delete"]> = [
   ["channel_move_messages_v2", "messages", "update"],
+  ["channel_move_block_evaluation_traces_v1", "block_evaluation_traces", "update"],
   ["channel_move_message_reactions_v1", "message_reactions", "update"],
   ["channel_move_message_annotations_v1", "message_annotations", "update"],
   ["channel_move_message_mutations_v1", "message_mutations", "update"],

@@ -11,8 +11,11 @@ import {
   rewriteBirthplaceSummonExpression,
   selectionLaunchConditions,
   summonMentions,
+  SYSTEM_ANNOTATION_AUTHOR,
   type BirthplaceLiveInstance,
+  type BlockEvaluationTraceRecord,
   type CommandResultInterrupt,
+  type ObservabilityEvent,
 } from "@xmatrix/protocol";
 import {
   dispatchRegistrationLaunchesAfterMessage,
@@ -56,8 +59,10 @@ import {
 import { sealMessageAttachments } from "./postgres-content-authority";
 import { messagePushNotifications, pageTitles, pushConfig, pushDevices, pushToPeople } from "./push/notify";
 import {
+  postgresApplyDocumentPatchBatch,
   postgresBlockHistory,
   postgresBlockUndo,
+  type PostgresDocumentPatchPlannedOperation,
   postgresMessageAcknowledge,
   postgresMessageAnnotations,
   postgresMessageAppend,
@@ -73,6 +78,9 @@ import {
   postgresMessageMoves,
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
+  postgresListChannelEvaluationTraces,
+  postgresUpsertChannelEvaluationTrace,
+  type ChannelEvaluationTraceUpsertInput,
   postgresMessageRoute,
   postgresMessageUpdateAppFact,
   postgresMessageUpdateWorkActivity,
@@ -162,13 +170,14 @@ async function broadcastMessageUpdateFrames(
     const wakeAll = options?.wakeAllLiveAgents === true;
     const contentAuthority = options?.contentAuthority;
     const attentionTargets = options?.attentionTargetInstanceIds;
-    for (const raw of messages) {
+    for (let idx = 0; idx < messages.length; idx += 1) {
+      const raw = messages[idx]!;
       const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
         ...message } = raw;
       const delivery = await deliverChannelMessage(env, {
         ...message,
         deliveryKind: "update",
-        ...(messages.length === 1 && contentAuthority ? { contentAuthority } : {}),
+        ...(idx === messages.length - 1 && contentAuthority ? { contentAuthority } : {}),
         ...(wakeAll ? { wakeAllLiveAgents: true } : {}),
         ...(!wakeAll && wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
           ? { wakeSubscriberInstanceIds }
@@ -775,38 +784,8 @@ export async function channelMessageCommand(
         })());
       }
       postWakeTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited));
-      if (
-        input.skipYjsSync !== true &&
-        typeof edited.messageId === "string" &&
-        typeof edited.entityVersion === "number" &&
-        typeof edited.body === "string"
-      ) {
-        const editedBy = edited.editedBy && typeof edited.editedBy === "object"
-          ? edited.editedBy as Record<string, unknown>
-          : undefined;
-        const from = edited.from && typeof edited.from === "object"
-          ? edited.from as Record<string, unknown>
-          : undefined;
-        const authorLabel =
-          (typeof editedBy?.label === "string" && editedBy.label) ||
-          (typeof from?.label === "string" && from.label) ||
-          (typeof from?.agentName === "string" && from.agentName) ||
-          "external";
-        const authorId =
-          actorUserId ||
-          (typeof editedBy?.userId === "string" && editedBy.userId) ||
-          (typeof from?.userId === "string" && from.userId) ||
-          undefined;
-        postWakeTasks.push(
-          syncLiveChannelBlockEdit(env, {
-            channelId,
-            blockId: edited.messageId,
-            entityVersion: edited.entityVersion,
-            body: edited.body,
-            authorLabel,
-            ...(authorId ? { authorId } : {}),
-          }),
-        );
+      if (input.skipYjsSync !== true) {
+        postWakeTasks.push(syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId));
       }
       if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
       if (input.notifyAgents === true) {
@@ -858,6 +837,108 @@ export async function channelMessageCommand(
         });
       }
     }
+    return receipt;
+  });
+}
+
+function syncEditedChannelBlockToYjs(
+  env: Env,
+  channelId: string,
+  edited: Record<string, unknown>,
+  actorUserId?: string,
+): Promise<void> {
+  if (
+    typeof edited.messageId !== "string" ||
+    typeof edited.entityVersion !== "number" ||
+    typeof edited.body !== "string"
+  ) {
+    return Promise.resolve();
+  }
+  const editedBy = edited.editedBy && typeof edited.editedBy === "object"
+    ? edited.editedBy as Record<string, unknown>
+    : undefined;
+  const from = edited.from && typeof edited.from === "object"
+    ? edited.from as Record<string, unknown>
+    : undefined;
+  const authorLabel =
+    (typeof editedBy?.label === "string" && editedBy.label) ||
+    (typeof from?.label === "string" && from.label) ||
+    (typeof from?.agentName === "string" && from.agentName) ||
+    "external";
+  const authorId =
+    actorUserId ||
+    (typeof editedBy?.userId === "string" && editedBy.userId) ||
+    (typeof from?.userId === "string" && from.userId) ||
+    undefined;
+  return syncLiveChannelBlockEdit(env, {
+    channelId,
+    blockId: edited.messageId,
+    entityVersion: edited.entityVersion,
+    body: edited.body,
+    authorLabel,
+    ...(authorId ? { authorId } : {}),
+  });
+}
+
+export async function applyChannelDocumentPatchBatch(
+  env: Env,
+  channelId: string,
+  input: {
+    commandId?: string;
+    channelId: string;
+    operations: readonly PostgresDocumentPatchPlannedOperation[];
+    actorSnapshot?: Record<string, unknown>;
+    principal: AuthorityPrincipal;
+  },
+): Promise<Record<string, unknown>> {
+  return withPostgresMessageRequestScope(env, async (scope) => {
+    const result = await postgresApplyDocumentPatchBatch(env, input, scope);
+    const { editedMessages, tombstoneMessages, fanoutSpaceId, liveRouting, ...receipt } = result;
+    const edits = Array.isArray(editedMessages)
+      ? editedMessages as { message: Record<string, unknown>; previousBody: string }[]
+      : [];
+    const tombstones = Array.isArray(tombstoneMessages)
+      ? tombstoneMessages as Record<string, unknown>[]
+      : [];
+    const updateFrames: Record<string, unknown>[] = [
+      ...edits.map(({ message, previousBody }) => {
+        const body = typeof message.body === "string" ? message.body : "";
+        return previousBody.length > 0 && previousBody !== body
+          ? { ...message, previousBody }
+          : message;
+      }),
+      ...tombstones,
+    ];
+    const precomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
+    await broadcastMessageUpdateFrames(
+      env,
+      channelId,
+      updateFrames,
+      "Document patch",
+      scope,
+      undefined,
+      {
+        contentAuthority: contentAuthorityFromReceipt(receipt),
+        ...(precomputedRouting ? { precomputedRouting } : {}),
+      },
+    );
+    const actorUserId = input.principal.kind === "user" ? input.principal.id : undefined;
+    const postTasks: Promise<unknown>[] = [];
+    for (const { message } of edits) {
+      postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, message));
+      postTasks.push(syncEditedChannelBlockToYjs(env, channelId, message, actorUserId));
+    }
+    for (const tombstone of tombstones) {
+      postTasks.push(maybeFanoutEditedChannelBlock(env, fanoutSpaceId, tombstone, "recalled", receipt.committedAt));
+      if (typeof tombstone.messageId === "string") {
+        postTasks.push(closeLiveChannelBlockSession(env, {
+          channelId,
+          blockId: tombstone.messageId,
+          reason: "recalled",
+        }));
+      }
+    }
+    if (postTasks.length > 0) await Promise.all(postTasks);
     return receipt;
   });
 }
@@ -968,6 +1049,67 @@ export async function updateChannelWorkActivity(
     }
     return receipt;
   });
+}
+
+async function publishChannelEvaluationTraceUpdate(
+  env: Env,
+  channelId: string,
+  trace: BlockEvaluationTraceRecord,
+): Promise<void> {
+  const recipientUserIds = await withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresMessageLiveRecipientUserIds(env, channelId, scope),
+  );
+  if (recipientUserIds.length === 0) return;
+  const event: ObservabilityEvent = {
+    id: crypto.randomUUID(),
+    type: "channel_evaluation_trace_updated",
+    workspaceUserId: SYSTEM_ANNOTATION_AUTHOR,
+    channelId,
+    metadata: { trace },
+    timestamp: trace.updatedAt,
+  };
+  await deliverToAudience({
+    env,
+    label: "Channel evaluation trace",
+    audience: { humans: recipientUserIds },
+    request: (share) => runtimeJsonRequest(RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL, {
+      recipientUserIds: [share.owner],
+      event,
+    }),
+  });
+}
+
+export async function upsertChannelEvaluationTrace(
+  env: Env,
+  channelId: string,
+  input: Omit<ChannelEvaluationTraceUpsertInput, "channelId">,
+  scheduleBackground?: (task: Promise<unknown>) => void,
+): Promise<BlockEvaluationTraceRecord> {
+  const trace = await withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresUpsertChannelEvaluationTrace(env, { ...input, channelId }, scope),
+  );
+  const broadcast = publishChannelEvaluationTraceUpdate(env, channelId, trace).catch((error: unknown) => {
+    console.warn("Channel evaluation trace broadcast failed", {
+      channelId,
+      evaluationId: trace.evaluationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  if (scheduleBackground) scheduleBackground(broadcast);
+  else await broadcast;
+  return trace;
+}
+
+export async function channelEvaluationTraces(
+  env: Env,
+  input: { channelId: string; principal: AuthorityPrincipal; limit?: number },
+): Promise<BlockEvaluationTraceRecord[]> {
+  return withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresListChannelEvaluationTraces(env, input, scope),
+  );
 }
 
 export interface GitHubFactUpsertOutcome {

@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * Checking from source text: host interfaces, the standard library and
  * programs. Nothing here reads a file, so a browser can run it on text it

@@ -1,5 +1,6 @@
 "use client";
 
+import { marginCommentVisibilityPlan } from "@xmatrix/core-mbt";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Check, Loader2, Maximize2, X } from "lucide-react";
 import { Face } from "@/components/dashboard/face";
@@ -11,6 +12,8 @@ import type { PresentPerson } from "./page-chrome";
 import { CardPen, MarginPen, PAGE_WRITER_DOTS_CLASS } from "./page-pen";
 import { discussionTitle } from "@/components/dashboard/selection-discussion";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
+import type { PageComment } from "@/lib/pages/page-client";
+import { PageCommentCard, PageResolvingBadge } from "./page-comment-card";
 
 /** A card's height before it is measured. */
 const ESTIMATED_CARD_HEIGHT = 76;
@@ -167,19 +170,10 @@ function ConversationCard({ conversation, writer, focused, canResolve, resolving
       </button>
       {canResolve && conversation.linkId && (
         resolving ? (
-          <div className="absolute top-2 right-2 flex items-center gap-1" data-page-resolve-state="resolving">
-            <span className="inline-flex h-6 items-center gap-1 rounded-full bg-card/95 px-2 text-[11px] font-medium text-muted-foreground shadow-xs ring-1 ring-border/60">
-              <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-              <span>结晶中…</span>
-            </span>
-            {onForceResolve && (
-              <button type="button" onClick={onForceResolve} title="不等待 AI，直接标记为已解决"
-                aria-label="Mark discussion resolved directly"
-                className="inline-flex size-6 items-center justify-center rounded-full bg-card/95 text-muted-foreground shadow-xs ring-1 ring-border/60 hover:bg-foreground/10 hover:text-foreground">
-                <Check className="size-3" />
-              </button>
-            )}
-          </div>
+          <PageResolvingBadge
+            {...(onForceResolve ? { onForceResolve } : {})}
+            forceLabel="Mark discussion resolved directly"
+          />
         ) : (
           <button type="button" onClick={onResolve} title="发起解决：让 AI 总结并结晶到页面"
             aria-label="Resolve the discussion"
@@ -458,9 +452,13 @@ export function PageOffscreenCard({ side, entries, onJump }: {
  * The open conversation expands in its card's place, level with its anchor,
  * and the other cards make room above and below it.
  */
-export function PageMargin({ conversations, writers = [], editors = [], view = null, end = null, tops, focusedId, openId = null,
-  draft = null, renderOpen, canResolve, resolvingLinkIds, onOpen, onResolve, onForceResolve, onExpand, onClose, onFocus, onJump, onWriter, writerActions }: {
+export function PageMargin({ conversations, comments = [], writers = [], editors = [], view = null, end = null, tops, focusedId, openId = null,
+  draft = null, renderOpen, canResolve, resolvingLinkIds, promotingCommentIds, hasAiResolver = false,
+  onOpen, onResolve, onForceResolve, onReplyComment, onResolveComment, onForceResolveComment, onPromoteComment,
+  onExpand, onClose, onFocus, onJump, onWriter, writerActions }: {
   conversations: MarginConversation[];
+  /** In-place comments anchored directly on the page (without requiring a Channel). */
+  comments?: readonly PageComment[];
   /** The Agents at work on the page. Each stands beside its line, and its channel's card is not drawn again. */
   writers?: readonly MarginWriter[];
   /** People editing the page, at their caret's line: out of view, they are told at the margin's edges with what it holds. */
@@ -481,9 +479,15 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
   renderOpen?: () => ReactNode;
   canResolve: boolean;
   resolvingLinkIds?: ReadonlySet<string>;
+  promotingCommentIds?: ReadonlySet<string>;
+  hasAiResolver?: boolean;
   onOpen: (conversationId: string) => void;
   onResolve: (linkId: string) => void;
   onForceResolve?: (linkId: string) => void;
+  onReplyComment?: (commentId: string, body: string) => Promise<void> | void;
+  onResolveComment?: (comment: PageComment) => Promise<void> | void;
+  onForceResolveComment?: (commentId: string) => Promise<void> | void;
+  onPromoteComment?: (comment: PageComment) => Promise<void> | void;
   /** Gives the open conversation the whole window, or closes it. */
   onExpand?: (conversationId: string) => void;
   onClose?: () => void;
@@ -517,8 +521,18 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
   // place: the Agent going busy or idle only moves it. Keyed by where it stood, it was mounted again, and the reply
   // being written in it lost its focus.
   const writerId = (writer: MarginWriter) => writer === holder ? openId! : `writer:${writer.key}`;
+  const openComments = comments.filter((comment) => comment.status !== "resolved");
+  const commentIdKey = (commentId: string) => `comment:${commentId}`;
   const items = [
     ...cards.map((card) => ({ id: card.conversationId, top: anchorTop(tops, card), estimate: ESTIMATED_CARD_HEIGHT })),
+    ...openComments.map((comment) => ({
+      id: commentIdKey(comment.commentId),
+      top: anchorTop(tops, {
+        anchor: comment.anchor ? `text:comment:${comment.commentId}` : comment.blockId ? `block:${comment.blockId}` : "page",
+        blockId: comment.blockId,
+      }),
+      estimate: ESTIMATED_CARD_HEIGHT,
+    })),
     ...pens.map((writer) => ({ id: writerId(writer), estimate: ESTIMATED_WRITER_HEIGHT, top: writerTop(writer) - WRITER_RISE })),
   ];
   const openItem = openId;
@@ -587,7 +601,29 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
       ? Math.max(end, draft.top + draft.height + (kept && kept.top > draft.top ? MARGIN_GAP + kept.height : 0)) : end);
   positions.delete(DRAFT_ID);
   const shown = items.filter((item) => positions.has(item.id));
+  const placedComments = openComments.filter((comment) => positions.has(commentIdKey(comment.commentId)));
+  const overflowComments = openComments.filter((comment) => !positions.has(commentIdKey(comment.commentId)));
+  const commentVisibility = marginCommentVisibilityPlan(openComments.length, placedComments.length);
   const bottom = Math.max(0, ...shown.map((item) => positions.get(item.id)! + (heights.get(item.id) ?? item.estimate)));
+  const renderCommentCard = (comment: PageComment) => {
+    const itemKey = commentIdKey(comment.commentId);
+    return (
+      <PageCommentCard
+        key={comment.commentId}
+        comment={comment}
+        focused={focusedId === itemKey}
+        canResolve={canResolve}
+        promoting={Boolean(promotingCommentIds?.has(comment.commentId))}
+        hasAiResolver={hasAiResolver}
+        onFocus={(focused) => onFocus(focused ? itemKey : null)}
+        onReply={(commentId, body) => onReplyComment?.(commentId, body)}
+        onResolve={(target) => onResolveComment?.(target)}
+        {...(onForceResolveComment ? { onForceResolve: onForceResolveComment } : {})}
+        onPromote={(target) => onPromoteComment?.(target)}
+        onOpenPromoted={onOpen}
+      />
+    );
+  };
   const openCard = (conversation: MarginConversation, quietAgents: boolean) => renderOpen && (
     <OpenConversationCard conversation={conversation} quietAgents={quietAgents} room={openRoom} canResolve={canResolve}
       resolving={Boolean(conversation.linkId && resolvingLinkIds?.has(conversation.linkId))}
@@ -620,10 +656,18 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
       const top = positions.get(item.id)!;
       const height = heights.get(item.id) ?? item.estimate;
       const card = cards.find((conversation) => conversation.conversationId === item.id);
-      const writer = card ? null : writers.find((entry) => writerId(entry) === item.id);
-      sort(card ? { key: item.id, top, conversation: card }
-        : { key: item.id, top, person: writer!.person,
-          conversation: atPassage(writer!) ? null : writer!.conversation }, height);
+      if (card) {
+        sort({ key: item.id, top, conversation: card }, height);
+        continue;
+      }
+      const writer = writers.find((entry) => writerId(entry) === item.id);
+      if (!writer) continue;
+      sort({
+        key: item.id,
+        top,
+        person: writer.person,
+        conversation: atPassage(writer) ? null : writer.conversation,
+      }, height);
     }
     for (const { person, top } of editors) sort({ key: person.key, top, person }, 0);
     return { above, below };
@@ -656,6 +700,7 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
             {...(onForceResolve && card.linkId ? { onForceResolve: () => onForceResolve(card.linkId!) } : {})}
             onFocus={(focused) => onFocus(focused ? card.conversationId : null)} />
         )))}
+        {placedComments.map((comment) => place(commentIdKey(comment.commentId), renderCommentCard(comment)))}
         {pens.filter((writer) => !(writer === holder && renderOpen)).map((writer) => {
           const conversation = writer.conversation;
           if (conversation && atPassage(writer)) {
@@ -684,6 +729,11 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
           </div>
         ))}
       </div>
+      {commentVisibility.overflowVisible > 0 && (
+        <div data-testid="page-margin-comment-overflow" className="mt-3 space-y-2">
+          {overflowComments.map(renderCommentCard)}
+        </div>
+      )}
     </>
   );
 }

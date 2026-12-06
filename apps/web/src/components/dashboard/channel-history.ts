@@ -5,6 +5,9 @@ import {
 } from "@xmatrix/core-mbt";
 import {
   compareBlockOrder,
+  compareMessagePosition,
+  effectiveBlockPosition,
+  isValidMessagePosition,
   mergeCommandResult,
   mergeCommandResults,
   type CommandResult,
@@ -140,6 +143,157 @@ export function sortChannelHistory<T extends ChannelHistoryLike>(messages: T[]):
   return [...messages].sort(compareHistoryOrder);
 }
 
+/**
+ * Document-order cursor for `order=position` older-history pagination.
+ * Matches PostgreSQL `(COALESCE(position, lpad(timeline_sequence, 19, '0')), message_id)`.
+ */
+export interface HistoryPositionCursor {
+  readonly beforePosition: string;
+  readonly beforeMessageId?: string;
+}
+
+export function samePositionCursor(
+  left: HistoryPositionCursor | undefined,
+  right: HistoryPositionCursor | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.beforePosition === right.beforePosition
+    && (left.beforeMessageId ?? undefined) === (right.beforeMessageId ?? undefined);
+}
+
+function comparePositionCursors(left: HistoryPositionCursor, right: HistoryPositionCursor): number {
+  return compareMessagePosition(
+    { position: left.beforePosition, messageId: left.beforeMessageId ?? "" },
+    { position: right.beforePosition, messageId: right.beforeMessageId ?? "" },
+  );
+}
+
+/**
+ * Smallest valid `(effectiveBlockPosition, messageId)` among `messages`.
+ * Legacy/tail rows without an explicit `position` fall back to `lpad(sequence, 19, '0')`.
+ */
+export function earliestPositionCursor(
+  messages: readonly Pick<ChannelHistoryLike, "messageId" | "position" | "sequence">[],
+): HistoryPositionCursor | undefined {
+  let best: HistoryPositionCursor | undefined;
+  for (const message of messages) {
+    const beforePosition = effectiveBlockPosition(message);
+    if (!beforePosition || !isValidMessagePosition(beforePosition)) continue;
+    const messageId = typeof message.messageId === "string" ? message.messageId.trim() : "";
+    const candidate: HistoryPositionCursor = messageId
+      ? { beforePosition, beforeMessageId: messageId }
+      : { beforePosition };
+    if (!best || comparePositionCursors(candidate, best) < 0) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function pickPositionCursor(
+  left: HistoryPositionCursor | undefined,
+  right: HistoryPositionCursor | undefined,
+  sign: -1 | 1,
+): HistoryPositionCursor | undefined {
+  if (!left) return right;
+  if (!right) return left;
+  return comparePositionCursors(left, right) * sign >= 0 ? left : right;
+}
+
+/** Keeps the earlier (smaller under `COLLATE "C"`) contiguous position boundary. */
+export function earlierPositionCursor(
+  left: HistoryPositionCursor | undefined,
+  right: HistoryPositionCursor | undefined,
+): HistoryPositionCursor | undefined {
+  return pickPositionCursor(left, right, -1);
+}
+
+/** Keeps the later (larger under `COLLATE "C"`) boundary after front-trimming compaction. */
+export function laterPositionCursor(
+  left: HistoryPositionCursor | undefined,
+  right: HistoryPositionCursor | undefined,
+): HistoryPositionCursor | undefined {
+  return pickPositionCursor(left, right, 1);
+}
+
+/**
+ * Whether a history page response proves that the client has seen every
+ * sequence up to `page.historyHeadSequence`.
+ *
+ * A truncated `order=position` page (`hasMore: true`) only covers the tail in
+ * document-position order and CANNOT prove that newer `under:`/`after:` blocks
+ * inserted above the tail window were loaded. Only a complete channel page or a
+ * terminal `afterSequence` catch-up (`!hasMore`) proves sequence-head coverage.
+ */
+export function historyPageProvesSequenceHead(input: {
+  readonly hasMore: boolean;
+  readonly afterSequence?: number;
+  readonly beforeSequence?: number;
+  readonly beforePosition?: string;
+  readonly before?: string;
+}): boolean {
+  if (input.hasMore) return false;
+  if (input.afterSequence !== undefined) return true;
+  return input.beforeSequence === undefined
+    && input.beforePosition === undefined
+    && input.before === undefined;
+}
+
+/**
+ * Resolves the sequence head that `useSelectedChannelHeadCatchUp` should treat
+ * as already contiguously covered.
+ *
+ * - If we hold a `confirmedSequenceHead` from an authoritative contiguous read
+ *   (e.g. `#120` before disconnect) and a reconnect `order=position` tail page
+ *   landed `#122` without proving `#121` (inserted at an earlier document
+ *   position), returns `#120` so catch-up queries `afterSequence=120`.
+ * - If `#122` was hard-deleted so `presentedHead` is `121` while a terminal
+ *   `afterSequence` read proved `122`, returns `122` so catch-up does not loop.
+ */
+export function resolveEffectivePresentedHead(
+  presentedHead: number,
+  confirmedSequenceHead: number | undefined,
+): number {
+  if (presentedHead <= 0) return 0;
+  if (confirmedSequenceHead !== undefined && confirmedSequenceHead > 0) {
+    return confirmedSequenceHead;
+  }
+  return presentedHead;
+}
+
+/**
+ * Resolves the authoritative `afterSequence` watermark for incremental catch-up.
+ *
+ * Strictly uses server-confirmed coverage (`confirmedHead`) or the disk cache's
+ * revision-verified `manifestGap` — NEVER infers a watermark from `latestSequence(held)`
+ * because a reconnect `order=position` tail page may have landed `#122` ahead of an
+ * unretrieved mid-document `#121`. Returns `undefined` when no confirmed watermark
+ * exists, signalling the caller to rebuild an authoritative `order=position` window.
+ */
+export function resolveIncrementalCatchUpWatermark(input: {
+  readonly confirmedHead?: number;
+  readonly manifestGap?: number;
+  readonly sparseTail?: boolean;
+  readonly forceRefresh?: boolean;
+  readonly tailContiguous?: boolean;
+}): number | undefined {
+  if (input.sparseTail) return undefined;
+  const confirmed = typeof input.confirmedHead === "number" && Number.isSafeInteger(input.confirmedHead) && input.confirmedHead > 0
+    ? input.confirmedHead
+    : undefined;
+  const gap = typeof input.manifestGap === "number" && Number.isSafeInteger(input.manifestGap) && input.manifestGap > 0
+    ? input.manifestGap
+    : undefined;
+  if (gap !== undefined) {
+    return confirmed !== undefined ? Math.min(gap, confirmed) : gap;
+  }
+  if (input.forceRefresh || input.tailContiguous) {
+    return confirmed;
+  }
+  return undefined;
+}
+
 /** The held message with one command-result annotation the Hub just recorded
  * applied, or undefined when it is not held or is recalled. */
 export function commandResultHistoryMessage<
@@ -231,6 +385,7 @@ export function mergeChannelHistory<T extends ChannelHistoryLike>(
 const HUB_JUDGMENTS = [
   "questionnaireState",
   "commandResult",
+  "attachments",
   "position",
   "parentMessageId",
   "afterMessageId",

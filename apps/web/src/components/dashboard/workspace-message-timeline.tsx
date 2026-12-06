@@ -34,7 +34,6 @@ import {
   existingInstanceMentionScanner,
   faceKey,
   harnessSignedOutNoticeOf,
-  HUB_ROUTES,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
   messageExternalAppSource,
@@ -86,7 +85,6 @@ import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
-import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { isSupportableFailureNotice, supportHandoffCardOf, useSupportAccessNoteRefresh } from "@/lib/support-handoff";
 import { cn } from "@/lib/utils";
 import { setBounded } from "../../lib/bounded-collection";
@@ -97,12 +95,23 @@ import { BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
+import { channelWaitingMessageId, MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
-import { BlockProofTermBar, GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
+import {
+  BlockProofTermInlineTrigger,
+  BlockProofTermMobileTrigger,
+  BlockProofTermPanel,
+  FoldedWorkActivityRow,
+  GitHubWordsSlip,
+  PullRequestSlip,
+  WorkActivityFold,
+} from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
+import { buildProofTermActorGroups, summarizeProofTermGroups } from "./proof-term-model";
+import { useChannelEvaluationTraces } from "./use-channel-evaluation-traces";
 import {
   buildBoundEditOptions,
   buildInlineBlockCommitInput,
@@ -244,24 +253,25 @@ import {
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
   isPendingHumanCoEdit,
-  READING_SELECTION_DURATION_MS,
-  READING_SELECTION_FADE_MS,
   REDUCTION_ANCHOR_COLOR,
-  resolveCoEditBaselineBody,
-  resolveReadingSelectionPhase,
-  type ChannelBlockRevisionsPayload,
-  type CoEditActorIdentity,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
+import {
+  useCoEditBaselineBody,
+  useTransientReadingSelection,
+  type ReadingFocusDescriptor,
+} from "./message-row-selection-hooks";
 import {
   collectInlineCommentThreads,
   findAnchorQuoteRange,
   parseReductionRequestBlock,
+  selectedAnchorQuoteRange,
+  type CommentDraftAnchor,
   type ReductionAnchorReference,
 } from "./reduction-request";
 import { ReductionRequestCard } from "./reduction-request-card";
 import { useChannelInlineComments } from "./use-channel-inline-comments";
-import { ReductionRequestSelectionPopover, type SelectedPassageAnchor } from "./reduction-request-selection";
+import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -497,6 +507,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   timelineEditBridgeRef,
   consumePendingBlockEdit,
   onHandleApprovalInSidePanel,
+  onMarkDone,
+  onPromoteCommentToChannel,
   pendingCrossSpaceGrantIds,
 }: {
   channel: ChannelSnapshot | null;
@@ -563,6 +575,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialBaselineBody?: string;
   } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
+  onMarkDone?: (channelId: string) => void;
+  onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
   pendingCrossSpaceGrantIds?: ReadonlySet<string>;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
@@ -731,7 +745,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     draftId: string;
     seed: number;
   } | null>(null);
-  const [activeReductionComposer, setActiveReductionComposer] = useState<SelectedPassageAnchor | null>(null);
+  const [activeReductionComposer, setActiveReductionComposer] = useState<CommentDraftAnchor | null>(null);
   const inlineComments = useMemo(() => collectInlineCommentThreads(timeline), [timeline]);
   const messageById = useMemo(
     () => new Map(timeline.filter((item) => item.messageId && !item.recalledAt).map((item) => [item.messageId!, item])),
@@ -849,6 +863,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
 
   const stableOnReact = useStableCallback(onReact);
+  const stableOnMarkDone = useStableCallback((channelId: string) => onMarkDone?.(channelId));
+  const hasOnMarkDone = Boolean(onMarkDone);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
@@ -871,7 +887,13 @@ export const MessageTimeline = memo(function MessageTimeline({
     messageById,
     threadById: inlineComments.threadById,
     onEdit: stableOnEdit,
+    onPromoteCommentToChannel,
     onOpenInternalAppLink: stableOnOpenInternalAppLink,
+  });
+  const handleStartLiveEditorComment = useStableCallback((targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => {
+    setActiveLiveEdit(null);
+    setActiveLiveInsert(null);
+    setActiveReductionComposer({ targetMessageId, quote: anchor.quote, range: anchor.range });
   });
   const stableOnMessageExposed = useStableCallback(onMessageExposed);
   const stableOnJumpToMessage = useStableCallback(onJumpToMessage);
@@ -1055,6 +1077,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     [channel?.id, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
+  const evaluationTraces = useChannelEvaluationTraces(channel?.id, token);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
@@ -1096,6 +1119,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       hasOlderMessages,
       blockAliases,
       loadedMessageIds,
+      evaluationTraces,
     });
 
     const sharedRows = (heldRowsRef.current = shareByKey(
@@ -1124,8 +1148,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     expandedAutoFoldIds,
     cursorDirectory,
     workingCursorColors,
-    viewerUserId,
-    hasOlderMessages,
+    viewerUserId, hasOlderMessages, evaluationTraces,
   ]);
 
   const remoteInsertDraftsMap = useMemo(
@@ -1734,6 +1757,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const sharedRowProps = useMemo(() => ({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
+    onMarkDone: hasOnMarkDone ? stableOnMarkDone : undefined,
     currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
@@ -1741,7 +1765,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
     onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
   }), [
-    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
+    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, hasOnMarkDone, stableOnMarkDone, currentUserIdentityId, token, mediaStore, isJoined,
     coEditBaselineCache,
     stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
@@ -2002,7 +2026,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined;
     const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
     const draftAnchorForRow = activeReductionComposer && message.messageId === activeReductionComposer.targetMessageId
-      ? { commentMessageId: "__draft__", quote: activeReductionComposer.quote }
+      ? { commentMessageId: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
       : null;
     const openReductionAnchors: readonly ReductionAnchorReference[] | undefined =
       rowCommentThreads?.length || draftAnchorForRow
@@ -2010,6 +2034,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             ...(rowCommentThreads ?? []).map((thread) => ({
               commentMessageId: thread.id,
               quote: thread.quote,
+              range: thread.parsed.range,
               ...(thread.root.author ? { author: thread.root.author } : {}),
             })),
             ...(draftAnchorForRow ? [draftAnchorForRow] : []),
@@ -2035,6 +2060,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           };
         })()
       : undefined;
+    const waitsOnReader = Boolean(message.messageId && message.messageId === channelWaitingMessageId(channel));
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
@@ -2220,6 +2246,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
+          waitsOnReader={waitsOnReader}
           attachedWorkRow={attachedWorkRow}
           hideAuthorGutter={Boolean(options?.insideFold)}
           workingCursor={primaryWorkingCursor}
@@ -2228,6 +2255,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           coEditEditorColor={coEditEditorColor}
           openReductionAnchors={openReductionAnchors}
           renderInlineCommentSlot={openReductionAnchors ? renderInlineCommentSlot : undefined}
+          onStartInlineComment={isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock ? handleStartLiveEditorComment : undefined}
           readingFocus={readingFocus}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
@@ -3107,9 +3135,15 @@ export const MessageTimeline = memo(function MessageTimeline({
                 containerRef={timelineScrollRef}
                 enabled={Boolean(isJoined && channel?.id && !inPageMargin && composeContext?.commitInlineBlock)}
                 onStartAnnotation={(anchor) => {
+                  const message = messageById.get(anchor.targetMessageId);
+                  if (!message) return;
+                  const range = selectedAnchorQuoteRange(
+                    message.body, anchor.quote, anchor.passageStart, anchor.passageEnd, anchor.textBeforeSelection,
+                  );
+                  if (!range) return;
                   setActiveLiveEdit(null);
                   setActiveLiveInsert(null);
-                  setActiveReductionComposer(anchor);
+                  setActiveReductionComposer({ targetMessageId: anchor.targetMessageId, quote: anchor.quote, range });
                 }}
               />
               {openCursorPopover && (
@@ -3160,120 +3194,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
 });
 
-interface ReadingFocusDescriptor {
-  readonly actorId: string;
-  readonly actorName: string;
-  readonly color: string;
-  readonly since: number;
-  readonly selectionStart?: number;
-  readonly selectionEnd?: number;
-}
-
-function useTransientReadingSelection(
-  focus: ReadingFocusDescriptor | undefined,
-  span: { readonly start: number; readonly end: number } | undefined,
-): CollaborativeSelectionRange | undefined {
-  const triggerKey = focus ? `${focus.actorId}:${focus.since}` : null;
-  const [dwellState, setDwellState] = useState<{
-    readonly key: string;
-    readonly phase: "visible" | "fading" | "expired";
-  } | null>(null);
-
-  useEffect(() => {
-    if (!triggerKey) return;
-    const reducedMotion = typeof window !== "undefined"
-      && typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const startedAt = Date.now();
-    const fadeDelay = Math.max(0, READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS);
-    const fadeTimer = reducedMotion
-      ? null
-      : window.setTimeout(() => {
-          setDwellState({
-            key: triggerKey,
-            phase: resolveReadingSelectionPhase(Math.max(fadeDelay, Date.now() - startedAt), { reducedMotion }),
-          });
-        }, fadeDelay);
-    const expireTimer = window.setTimeout(() => {
-      setDwellState({
-        key: triggerKey,
-        phase: resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS, { reducedMotion }),
-      });
-    }, READING_SELECTION_DURATION_MS);
-    return () => {
-      if (fadeTimer !== null) window.clearTimeout(fadeTimer);
-      window.clearTimeout(expireTimer);
-    };
-  }, [triggerKey]);
-
-  return useMemo<CollaborativeSelectionRange | undefined>(() => {
-    if (!focus || !triggerKey || !span) return undefined;
-    const phase = dwellState?.key === triggerKey ? dwellState.phase : "visible";
-    if (phase === "expired") return undefined;
-    return {
-      start: span.start,
-      end: span.end,
-      color: focus.color,
-      actorId: focus.actorId,
-      actorKind: "agent",
-      label: focus.actorName,
-      kind: "reading",
-      ...(phase === "fading" ? { fading: true } : {}),
-    };
-  }, [dwellState, focus, span, triggerKey]);
-}
-
-function useCoEditBaselineBody(
-  enabled: boolean,
-  cache: Map<string, string | null> | undefined,
-  channelId: string | undefined,
-  messageId: string | undefined,
-  livePreviousBody: string | undefined,
-  entityVersion: number | undefined,
-  editedAt: string | undefined,
-  editedBy: CoEditActorIdentity | undefined,
-  currentBody: string,
-  token: string | null,
-): string | undefined {
-  const cacheKey = enabled && channelId && messageId
-    ? `${channelId}:${messageId}:${entityVersion ?? editedAt ?? ""}`
-    : null;
-  const cached = cacheKey && cache ? cache.get(cacheKey) : undefined;
-  const [fetched, setFetched] = useState<{ readonly key: string; readonly body: string | null } | null>(null);
-
-  useEffect(() => {
-    if (!enabled || livePreviousBody || !cacheKey || !channelId || !messageId || !token) return;
-    if (cache?.has(cacheKey)) return;
-    let cancelled = false;
-    void xmatrixHubRead<ChannelBlockRevisionsPayload>({
-      hubPath: `${HUB_ROUTES.channel_message_revisions(channelId, messageId)}?limit=10`,
-      webUrl: `${WEB_PROXY_ROUTES.channel_message_revisions(channelId, messageId)}?limit=10`,
-      token,
-    })
-      .then((payload) => {
-        if (cancelled) return;
-        const resolved = resolveCoEditBaselineBody(payload, currentBody, editedBy);
-        if (cache) setBounded(cache, cacheKey, resolved, 128);
-        setFetched({ key: cacheKey, body: resolved });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (cache) setBounded(cache, cacheKey, null, 128);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [cache, cacheKey, channelId, currentBody, editedBy, enabled, livePreviousBody, messageId, token]);
-
-  if (!enabled) return undefined;
-  if (typeof livePreviousBody === "string" && livePreviousBody !== currentBody) return livePreviousBody;
-  if (typeof cached === "string" && cached !== currentBody) return cached;
-  if (fetched && fetched.key === cacheKey && typeof fetched.body === "string" && fetched.body !== currentBody) {
-    return fetched.body;
-  }
-  return undefined;
-}
-
 const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
@@ -3300,6 +3220,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand,
   isWriteTarget = false,
   isJumpHighlighted = false,
+  waitsOnReader = false,
+  onMarkDone,
   attachedWorkRow = false,
   hideAuthorGutter = false,
   workingCursor,
@@ -3309,6 +3231,7 @@ const MessageRow = memo(function MessageRow({
   coEditBaselineCache,
   openReductionAnchors,
   renderInlineCommentSlot,
+  onStartInlineComment,
   readingFocus,
   parkedCursors,
   onCursorFlagClick,
@@ -3370,6 +3293,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
+  waitsOnReader?: boolean;
+  onMarkDone?: (channelId: string) => void;
   attachedWorkRow?: boolean;
   hideAuthorGutter?: boolean;
   workingCursor?: InlineRowCursorDescriptor;
@@ -3379,6 +3304,7 @@ const MessageRow = memo(function MessageRow({
   coEditBaselineCache?: Map<string, string | null>;
   openReductionAnchors?: readonly ReductionAnchorReference[];
   renderInlineCommentSlot?: (commentIds: readonly string[]) => ReactNode;
+  onStartInlineComment?: (targetMessageId: string, anchor: { readonly quote: string; readonly range: CommentDraftAnchor["range"] }) => void;
   readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
@@ -3418,6 +3344,13 @@ const MessageRow = memo(function MessageRow({
 
   // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
   const [expanded, setExpanded] = useState(initiallyExpanded || Boolean(message.writing));
+  const [proofOpen, setProofOpen] = useState(false);
+  const toggleProof = useCallback(() => setProofOpen((open) => !open), []);
+  const proofGroups = useMemo(
+    () => buildProofTermActorGroups(message.attachedWorkTraces, message.attachedConnectorTraces, message.ledgerEvaluationTraces),
+    [message.attachedWorkTraces, message.attachedConnectorTraces, message.ledgerEvaluationTraces],
+  );
+  const proofSummary = useMemo(() => summarizeProofTermGroups(proofGroups), [proofGroups]);
   const [copied, setCopied] = useState(false);
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
@@ -4093,7 +4026,9 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
     const who = { name: message.author, face: message.face };
-    baseCardBody = <WorkActivityFold activity={workActivity} who={who} />;
+    baseCardBody = message.foldedWorkTraces?.length
+      ? <FoldedWorkActivityRow traces={message.foldedWorkTraces} />
+      : <WorkActivityFold activity={workActivity} who={who} />;
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
@@ -4360,12 +4295,18 @@ const MessageRow = memo(function MessageRow({
     () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
     [displayBody, hasCardBody, recalled],
   );
-  const anchorSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
-    if (recalled || editing || hasCardBody || writing || !openReductionAnchors?.length) return undefined;
+  const { anchorSelections, unmatchedAnchorIds } = useMemo(() => {
+    if (recalled || editing || hasCardBody || !openReductionAnchors?.length) {
+      return { anchorSelections: undefined as readonly CollaborativeSelectionRange[] | undefined, unmatchedAnchorIds: [] as string[] };
+    }
     const out: CollaborativeSelectionRange[] = [];
+    const unmatched: string[] = [];
     for (const anchor of openReductionAnchors) {
-      const span = findAnchorQuoteRange(displayBody, anchor.quote);
-      if (!span) continue;
+      const span = findAnchorQuoteRange(displayBody, anchor.quote, anchor.range);
+      if (!span) {
+        unmatched.push(anchor.commentMessageId);
+        continue;
+      }
       out.push({
         start: span.start,
         end: span.end,
@@ -4376,8 +4317,8 @@ const MessageRow = memo(function MessageRow({
         ...(anchor.commentMessageId === "__draft__" ? { active: true } : {}),
       });
     }
-    return out.length > 0 ? out : undefined;
-  }, [displayBody, editing, hasCardBody, openReductionAnchors, recalled, writing]);
+    return { anchorSelections: out.length > 0 ? out : undefined, unmatchedAnchorIds: unmatched };
+  }, [displayBody, editing, hasCardBody, openReductionAnchors, recalled]);
   const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
     const out: CollaborativeSelectionRange[] = [];
     if (anchorSelections && anchorSelections.length > 0) out.push(...anchorSelections);
@@ -4676,6 +4617,7 @@ const MessageRow = memo(function MessageRow({
         {!writing && !recalled && message.editedAt && (
           <BlockEditedTimestamp value={message.editedAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
         )}
+        {!recalled && proofSummary && <BlockProofTermInlineTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} />}
         <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
           {message.senderKind === "agent" && !message.reservedSystemAgent && (
             <NamedAgentIdentityLabels message={message} spaceId={channel?.spaceId} token={token} />
@@ -4718,13 +4660,19 @@ const MessageRow = memo(function MessageRow({
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage && !editing ? requestEdit : undefined}
-          onRecall={canRecallMessage ? () => onRecall(message) : undefined} />
+          onRecall={canRecallMessage ? () => onRecall(message) : undefined}
+          proofLabel={proofSummary?.compactLabel}
+          proofOpen={proofOpen}
+          onToggleProof={proofSummary ? toggleProof : undefined} />
       )}
       {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
         <BlockAuthorGutter
           authors={gutterAuthors}
           timestamp={message.sentAt}
           meta={gutterMeta}
+          proofSummary={proofSummary}
+          proofOpen={proofOpen}
+          onToggleProof={proofSummary ? toggleProof : undefined}
           className={cn(
             "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.25rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
             message.continuation ? "top-[6px]" : "top-[16px]",
@@ -4752,6 +4700,13 @@ const MessageRow = memo(function MessageRow({
               initialDirty={Boolean(liveEditInitialBody && liveEditInitialBody !== liveEditBaselineBody)}
               initialCaret={liveEditCaret}
               initialTableScrollOffsets={tableScrollOffsetsRef.current ?? undefined}
+              commentAnchors={openReductionAnchors}
+              renderCommentSlot={renderInlineCommentSlot}
+              onStartComment={
+                onStartInlineComment && message.messageId
+                  ? (anchor) => onStartInlineComment(message.messageId!, anchor)
+                  : undefined
+              }
               onCaptureTableScrollOffsets={(offsets) => {
                 tableScrollOffsetsRef.current = offsets.length > 0 ? offsets : null;
               }}
@@ -4837,15 +4792,6 @@ const MessageRow = memo(function MessageRow({
                 ? (direction, goalX) => onNavigateAdjacentBlock(direction, goalX)
                 : undefined}
             />
-            {openReductionAnchors && openReductionAnchors.length > 0 && renderInlineCommentSlot && (
-              <div
-                data-inline-comment-slot="true"
-                className="block w-full"
-                onClick={(event) => event.stopPropagation()}
-              >
-                {renderInlineCommentSlot(openReductionAnchors.map((anchor) => anchor.commentMessageId))}
-              </div>
-            )}
             {channelEditRowSlotVisible(
               "attached_cursors",
               editing,
@@ -4871,6 +4817,15 @@ const MessageRow = memo(function MessageRow({
             )}
           >
             {presentedBody}
+            {unmatchedAnchorIds.length > 0 && renderInlineCommentSlot && (
+              <div
+                data-inline-comment-slot="true"
+                className="block w-full"
+                onClick={(event) => event.stopPropagation()}
+              >
+                {renderInlineCommentSlot(unmatchedAnchorIds)}
+              </div>
+            )}
             {channelEditRowSlotVisible(
               "attached_cursors",
               editing,
@@ -4908,9 +4863,10 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
-        {!recalled && (message.attachedWorkTraces?.length || message.attachedConnectorTraces?.length) ? (
-          <BlockProofTermBar workTraces={message.attachedWorkTraces} connectorTraces={message.attachedConnectorTraces} />
-        ) : null}
+        {!recalled && proofSummary && !foldsDiscussionHead && (
+          <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
+        )}
+        {!recalled && proofOpen && proofGroups.length > 0 ? <BlockProofTermPanel groups={proofGroups} /> : null}
         {!recalled && receiptCollapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
@@ -4959,6 +4915,9 @@ const MessageRow = memo(function MessageRow({
         )}
         {unsentStatus && !contextOnly && (
           <MessageUnsentNotice status={unsentStatus} error={message.sendError} onAction={(action) => onUnsentAction(message, action)} />
+        )}
+        {waitsOnReader && !hasCardBody && !recalled && !isOutboundPending && !contextOnly && onMarkDone && channel && (
+          <MessageNeedsYouBar onDone={() => onMarkDone(channel.id)} />
         )}
         {!recalled && !isOutboundPending && (
           <MessageReactions message={message} currentUserIdentityId={currentUserIdentityId} onReact={(emoji) => onReact(message, emoji)} />

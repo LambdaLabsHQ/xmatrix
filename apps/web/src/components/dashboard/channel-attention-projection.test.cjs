@@ -353,3 +353,115 @@ test("Loaded filtered/hosted blocks (inline comments, recalled rows) map to visi
   assert.equal(countAgentPlacements(projected, "inst-unloaded"), 0);
   assert.equal(projected.effectiveWorkingCursors.find((r) => r.actor.id === "inst-unloaded")?.blockId, "unloaded-older");
 });
+
+test("Ledger evaluation traces enforce cursor-only exclusivity while running, bind deterministically by subjectBlockId when settled, and isolate no-op traces", () => {
+  const hostA = makeRow("block-13");
+  const hostB = makeRow("block-32");
+
+  const runningTrace = {
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    evaluationId: "eval-running",
+    subjectBlockId: "block-13",
+    actorInstanceId: "inst-1",
+    actorName: "antigravity:1",
+    status: "running",
+    turns: [{
+      turnId: "turn-live",
+      startedAt: "2026-12-06T10:00:00Z",
+      endedAt: "2026-12-06T10:00:12Z",
+      durationMs: 12_000,
+      steps: [{ tool: "Bash", detail: "pnpm test", at: "2026-12-06T10:00:05Z" }],
+      inProgress: true,
+    }],
+    totalDurationMs: 12_000,
+    actionCount: 1,
+    addedLines: 0,
+    removedLines: 0,
+    createdAt: "2026-12-06T10:00:00Z",
+    updatedAt: "2026-12-06T10:00:12Z",
+  };
+  const settledTrace = {
+    ...runningTrace,
+    evaluationId: "eval-settled",
+    status: "settled",
+    turns: [{
+      ...runningTrace.turns[0],
+      turnId: "turn-done",
+      inProgress: undefined,
+    }],
+  };
+  const noopTrace = {
+    ...settledTrace,
+    evaluationId: "eval-noop",
+    subjectBlockId: null,
+  };
+
+  const projected = projectChannelAttention({
+    foldedRows: [hostA, hostB],
+    workingCursors: [{
+      actor: { kind: "agent", id: "inst-1", name: "antigravity:1" },
+      verb: "tool",
+      blockId: "block-13",
+      since: "2026-12-06T10:00:00Z",
+    }],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:1")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    evaluationTraces: [runningTrace, settledTrace, noopTrace],
+  });
+
+  // Running ledger trace feeds live cursor popover metadata and stays cursor_only (not duplicated onto block badge).
+  assert.equal(projected.persistedWorkStartedAtByInstance.get("inst-1"), "2026-12-06T10:00:00Z");
+  assert.equal(projected.persistedWorkByInstance.get("inst-1")?.activity.steps.length, 1);
+
+  // Only settled trace anchored to block-13 attaches to block-13; running & no-op traces never pollute blocks.
+  assert.deepEqual(
+    projected.visibleRows[0].ledgerEvaluationTraces?.map((t) => t.evaluationId),
+    ["eval-settled"],
+  );
+  assert.equal(projected.visibleRows[1].ledgerEvaluationTraces, undefined);
+});
+
+test("Unanchored legacy work traces (standalone or folded) and unanchored passive reading cursors never render at the document tail", () => {
+  const prose = makeRow("block-1");
+  const makeSettledWork = (id) => makeRow(id, {
+    senderKind: "agent",
+    senderInstanceId: "inst-1",
+    author: "antigravity:3",
+    metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: {
+        kind: "work",
+        startedAt: "2026-12-06T20:00:00.000Z",
+        endedAt: "2026-12-06T20:01:00.000Z",
+        steps: [{ tool: "Bash", detail: "git status", at: "2026-12-06T20:00:10.000Z" }],
+      },
+    },
+  });
+  const unanchoredSingle = makeSettledWork("work-standalone");
+  const w1 = makeSettledWork("work-fold-1");
+  const w2 = makeSettledWork("work-fold-2");
+  const unanchoredFolded = {
+    ...w2,
+    id: "work-fold:message:work-fold-1",
+    folded: [w1, w2],
+    foldedWorkTraces: [w1, w2],
+  };
+
+  const projected = projectChannelAttention({
+    foldedRows: [prose, unanchoredSingle, unanchoredFolded],
+    workingCursors: [
+      { actor: { kind: "agent", id: "inst-1", name: "antigravity:3" }, verb: "reading", since: 1_000 },
+    ],
+    onlineInstances: [makeOnlineInstance("inst-1", "antigravity:3")],
+    cursorDirectory: emptyDir,
+    workingCursorColors: emptyColors,
+    viewerUserId: "user-me",
+  });
+
+  // Zero unanchored legacy work rows remain in visibleRows (instance_popover_only -> never in document body/tail).
+  assert.deepEqual(projected.visibleRows.map((row) => row.messageId), ["block-1"]);
+  // Unanchored passive reading cursor does NOT yank onto the document tail block.
+  assert.equal(countAgentPlacements(projected, "inst-1"), 0);
+});

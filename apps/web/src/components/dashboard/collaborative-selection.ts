@@ -1,4 +1,4 @@
-import { readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
+import { commentAstRunMapRange, readingSelectionPhase, selectionNormalizeSpan } from "@xmatrix/core-mbt";
 import type { BlockRevisionKind } from "@xmatrix/protocol";
 
 /**
@@ -22,11 +22,11 @@ export const COEDIT_TRACE_UNDERLINE_ALPHA = 0.65;
 export const INLINE_COMMENT_SLOT_TAG = "xmatrix-comment-slot";
 
 /** Warm gold paper tint for text passages with an open inline comment. */
-export const REDUCTION_ANCHOR_ALPHA = 0.24;
+export const REDUCTION_ANCHOR_ALPHA = 0.13;
 /** Slightly richer warm gold tint while the passage's comment popover is open. */
-export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.42;
+export const REDUCTION_ANCHOR_ACTIVE_ALPHA = 0.23;
 /** Crisp warm gold underline alpha for open inline comment anchor passages. */
-export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.78;
+export const REDUCTION_ANCHOR_UNDERLINE_ALPHA = 0.64;
 /** Google-Docs warm gold color for open inline comment highlights. */
 export const REDUCTION_ANCHOR_COLOR = "#f2b632";
 /** Total dwell window (ms) before a transient reading highlight fades out cleanly. */
@@ -378,6 +378,12 @@ export function collaborativeSelectionBackground(color: string, alpha = COLLABOR
   return `color-mix(in srgb, ${trimmed || "#888888"} ${pct}%, transparent)`;
 }
 
+export function commentAnchorStyle(color: string, active = false): string {
+  const background = collaborativeSelectionBackground(color, active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA);
+  const underline = collaborativeSelectionBackground(color, REDUCTION_ANCHOR_UNDERLINE_ALPHA);
+  return `background-color: ${background}; border-bottom: 1px solid ${underline}; border-radius: 2px;`;
+}
+
 /**
  * Normalizes a `[start, end)` selection range. Strictly returns `null` unless
  * `start < end` after clamping, ensuring collapsed carets and normal typing emit
@@ -590,6 +596,65 @@ function collectVisibleText(node: SelectionHastNode, out: string[] = []): string
   return out.join("");
 }
 
+interface VisibleHastRun {
+  readonly renderedStart: number;
+  readonly renderedEnd: number;
+  readonly rawStart?: number;
+  readonly rawEnd?: number;
+}
+
+function collectVisibleRuns(
+  node: SelectionHastNode,
+  runs: VisibleHastRun[],
+  cursor: { offset: number },
+): void {
+  if (!Array.isArray(node.children)) return;
+  if (node.type === "element" && node.tagName && SELECTION_SKIP_TAGS.has(node.tagName)) return;
+  for (const child of node.children) {
+    if (child.type === "text" && typeof child.value === "string") {
+      const len = child.value.length;
+      const renderedStart = cursor.offset;
+      const renderedEnd = renderedStart + len;
+      cursor.offset = renderedEnd;
+      const rawStart = child.position?.start?.offset;
+      const rawEnd = child.position?.end?.offset;
+      const hasRaw = typeof rawStart === "number" && typeof rawEnd === "number" && rawEnd >= rawStart;
+      runs.push({
+        renderedStart,
+        renderedEnd,
+        ...(hasRaw ? { rawStart, rawEnd } : {}),
+      });
+    } else {
+      collectVisibleRuns(child, runs, cursor);
+    }
+  }
+}
+
+function mapRawRangeFromAstRuns(
+  runs: readonly VisibleHastRun[],
+  rawStart: number,
+  rawEnd: number,
+): { readonly start: number; readonly end: number } | null {
+  let mappedStart = Number.POSITIVE_INFINITY;
+  let mappedEnd = -1;
+  for (const run of runs) {
+    if (run.rawStart === undefined || run.rawEnd === undefined) continue;
+    const mapped = commentAstRunMapRange({
+      rawStart,
+      rawEnd,
+      runRawStart: run.rawStart,
+      runRawEnd: run.rawEnd,
+      runRenderedStart: run.renderedStart,
+      runRenderedEnd: run.renderedEnd,
+    });
+    if (!mapped.hit) continue;
+    mappedStart = Math.min(mappedStart, mapped.start);
+    mappedEnd = Math.max(mappedEnd, mapped.end);
+  }
+  if (!Number.isFinite(mappedStart) || mappedEnd <= mappedStart) return null;
+  return { start: mappedStart, end: mappedEnd };
+}
+
 /**
  * Wraps every rendered text slice covered by one or more non-empty remote
  * collaborator selections in a translucent cursor-colored `<span>` while keeping
@@ -613,13 +678,20 @@ export function applyCollaborativeSelectionsToHast(
   const totalRendered = renderedText.length;
   if (totalRendered === 0) return false;
 
+  const visibleRuns: VisibleHastRun[] = [];
+  collectVisibleRuns(tree, visibleRuns, { offset: 0 });
+  const hasAstPositions = visibleRuns.some((run) => run.rawStart !== undefined && run.rawEnd !== undefined);
+
   const mappedRanges: CollaborativeSelectionRange[] = [];
   for (const selection of selections) {
     const validRaw = normalizeSelectionRange(selection.start, selection.end);
     if (!validRaw) continue;
-    const mapped = options?.rawSource && options.mapRawRange
+    const astMapped = options?.rawSource && hasAstPositions
+      ? mapRawRangeFromAstRuns(visibleRuns, validRaw.start, validRaw.end)
+      : null;
+    const mapped = astMapped ?? (options?.rawSource && options.mapRawRange
       ? options.mapRawRange(options.rawSource, renderedText, validRaw.start, validRaw.end)
-      : validRaw;
+      : validRaw);
     const clamped = normalizeSelectionRange(mapped.start, mapped.end, totalRendered);
     if (!clamped) continue;
     mappedRanges.push({
@@ -628,7 +700,19 @@ export function applyCollaborativeSelectionsToHast(
       end: clamped.end,
     });
   }
-  if (mappedRanges.length === 0) return false;
+  const expectedAnchorIds: string[] = [];
+  for (const selection of selections) {
+    if (selection.kind === "anchor" && selection.commentId && !expectedAnchorIds.includes(selection.commentId)) {
+      expectedAnchorIds.push(selection.commentId);
+    }
+  }
+  if (mappedRanges.length === 0) {
+    if (expectedAnchorIds.length > 0 && Array.isArray(tree.children)) {
+      tree.children = [...tree.children, makeCommentSlotNode(expectedAnchorIds)];
+      return true;
+    }
+    return false;
+  }
 
   let offset = 0;
   let highlighted = false;
@@ -679,18 +763,13 @@ export function applyCollaborativeSelectionsToHast(
               ? (range.fading ? "transparent" : collaborativeSelectionBackground(range.color, READING_SELECTION_ALPHA))
               : isCoEdit
                 ? collaborativeSelectionBackground(range.color, COEDIT_TRACE_ALPHA)
-                : isAnchor
-                  ? collaborativeSelectionBackground(
-                    range.color,
-                    range.active ? REDUCTION_ANCHOR_ACTIVE_ALPHA : REDUCTION_ANCHOR_ALPHA,
-                  )
-                  : collaborativeSelectionBackground(range.color);
+                : collaborativeSelectionBackground(range.color);
             const style = isReading
               ? `background-color: ${bg}; border-radius: 2px; transition: background-color ${READING_SELECTION_FADE_MS}ms ease-out;`
               : isCoEdit
                 ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, COEDIT_TRACE_UNDERLINE_ALPHA)}; border-radius: 2px;`
                 : isAnchor
-                  ? `background-color: ${bg}; border-bottom: 1.5px solid ${collaborativeSelectionBackground(range.color, REDUCTION_ANCHOR_UNDERLINE_ALPHA)}; border-radius: 2px; cursor: pointer;`
+                  ? `${commentAnchorStyle(range.color, range.active)} cursor: pointer;`
                   : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",
@@ -731,10 +810,10 @@ export function applyCollaborativeSelectionsToHast(
   };
 
   visit(tree);
-  if (highlighted && mappedRanges.some((range) => range.kind === "anchor" && range.commentId)) {
-    insertInlineCommentSlots(tree);
+  if (expectedAnchorIds.length > 0) {
+    insertInlineCommentSlots(tree, expectedAnchorIds);
   }
-  return highlighted;
+  return highlighted || expectedAnchorIds.length > 0;
 }
 
 const LEAF_COMMENT_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table"]);
@@ -765,8 +844,10 @@ function makeCommentSlotNode(ids: readonly string[]): SelectionHastNode {
  * Injects `<xmatrix-comment-slot>` in-flow directly after the exact paragraph,
  * heading, table, code block, or list item containing each highlighted comment
  * passage so comments occupy real document space right where the user selected.
+ * Any expected anchor ID that could not be placed inside a leaf block is appended
+ * at the end of `root` so a hosted comment can never silently vanish in read mode.
  */
-function insertInlineCommentSlots(root: SelectionHastNode): void {
+function insertInlineCommentSlots(root: SelectionHastNode, expectedAnchorIds: readonly string[] = []): void {
   const emitted = new Set<string>();
 
   const takeUnemitted = (ids: ReadonlySet<string>): string[] => {
@@ -835,6 +916,10 @@ function insertInlineCommentSlots(root: SelectionHastNode): void {
   };
 
   walk(root);
+  const missing = expectedAnchorIds.filter((id) => !emitted.has(id));
+  if (missing.length > 0 && Array.isArray(root.children)) {
+    root.children = [...root.children, makeCommentSlotNode(missing)];
+  }
 }
 
 export interface ChannelBlockRevisionAuthor {

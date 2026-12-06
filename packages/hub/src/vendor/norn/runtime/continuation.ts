@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 import type { ReportForm } from "../frontend/check/forms.js";
 import { compileAstJson, type Code } from "./code.js";
 import { advance, collectEnvironments, resume, resumeThrough, runPure, start, startClosure, type Effect, type Machine, type Through } from "./machine.js";
@@ -29,6 +29,7 @@ export type FiberWait =
     name: "wait" | "waitUntil";
     began: number;
     fromOccurrence: number;
+    streams?: Record<string, number>;
     until: number | null;
     scanStates?: Record<string, Value>;
     waitingLogged: boolean;
@@ -118,6 +119,9 @@ export interface ContinuationHelpers {
     now: number, occurrenceAt: number, scanStates?: Map<string, Value>,
   ): Value | null;
   through(waited: Value, given: Value, name: string): { value: Value; steps: Through[] } | null;
+  occurrenceCount(ledger: Ledger): number;
+  arrivedOccurrences(ledger: Ledger, streamKey: string, from: number): Array<Ledger["occurrences"][number] & { index: number }>;
+  compactConsumedOccurrences(ledger: Ledger, reachedStreamCursors: ReadonlyMap<string, number>): number;
   isProgramError(error: unknown): boolean;
   programError(message: string): Error;
 }
@@ -423,7 +427,7 @@ export function* slicesContinuation(
       } else if (target.kind === "stream") {
         const streamKey = eventKey(target.source);
         const from = state.streams[streamKey] ?? state.from;
-        const arrived = ledger.occurrences.flatMap((occurrence, index) => index >= from && occurrence.key === streamKey ? [{ ...occurrence, index }] : []);
+        const arrived = h.arrivedOccurrences(ledger, streamKey, from);
         if (!arrived.length) continue;
         const streamDigest = sha256(streamKey).slice(0, 12);
         const lastIndex = arrived.at(-1)!.index;
@@ -662,7 +666,7 @@ export function* slicesContinuation(
       } else if (target.kind === "stream") {
         const streamKey = eventKey(target.source);
         const from = state.streams[streamKey] ?? state.from;
-        const arrived = ledger.occurrences.flatMap((occurrence, index) => index >= from && occurrence.key === streamKey ? [{ ...occurrence, index }] : []);
+        const arrived = h.arrivedOccurrences(ledger, streamKey, from);
         if (!arrived.length) continue;
         const streamDigest = sha256(streamKey).slice(0, 12);
         const lastIndex = arrived.at(-1)!.index;
@@ -732,12 +736,14 @@ export function* slicesContinuation(
 
     if (scanStates.size) w.scanStates = Object.fromEntries(scanStates);
     else delete w.scanStates;
+    // Advance stream cursors past rejected occurrences (filtering is non-retroactive),
+    // including on non-winning branches of `or(...)` when a timer or sibling stream fires.
+    for (const [streamKey, next] of rejectedStreamProgress) {
+      state.streams[streamKey] = Math.max(state.streams[streamKey] ?? state.from, next);
+    }
     candidates.sort((a, b) => a.at - b.at || a.rank - b.rank);
     const winner = candidates[0];
     if (!winner) {
-      for (const [streamKey, next] of rejectedStreamProgress) {
-        state.streams[streamKey] = Math.max(state.streams[streamKey] ?? state.from, next);
-      }
       if (!state.waitingLogged) {
         log.push({ kind: "waiting", targets, until: null });
         state.waitingLogged = true;
@@ -769,7 +775,7 @@ export function* slicesContinuation(
         if (item.target.kind !== "stream") return false;
         const streamKey = eventKey(item.target.source);
         const activeNext = active.streamTaken?.stream === streamKey ? active.streamTaken.next : (state.streams[streamKey] ?? state.from);
-        const newer = ledger.occurrences.filter((occ, idx) => idx >= activeNext && occ.key === streamKey);
+        const newer = h.arrivedOccurrences(ledger, streamKey, activeNext);
         if (!newer.length) return false;
         if (!loopFrame.perKey) return true;
         return newer.some(occ => {
@@ -1013,7 +1019,7 @@ export function* slicesContinuation(
         };
         const state: LoopState = {
           startedAt: now,
-          from: ledger.occurrences.length,
+          from: h.occurrenceCount(ledger),
           streams,
           lastTimerAt: carryover?.lastTimerAt ?? null,
           timerSpec: carryover?.timerSpec ?? null,
@@ -1048,7 +1054,7 @@ export function* slicesContinuation(
           kind: "wait",
           name,
           began: now,
-          fromOccurrence: ledger.occurrences.length,
+          fromOccurrence: h.occurrenceCount(ledger),
           until,
           waitingLogged: false,
         };
@@ -1066,6 +1072,7 @@ export function* slicesContinuation(
         w.waitingLogged = true;
       }
       const candidates: Candidate[] = [];
+      const rejectedStreamProgress = new Map<string, number>();
       const occurred = (at: number, value: Value, path: ("First" | "Second")[], rank: 0 | 2 = 2, alreadyWrapped = false): void => {
         if (at <= now) {
           const wrapped = alreadyWrapped ? value : path.reduceRight((inner, side) => variant(side, inner), value);
@@ -1123,8 +1130,10 @@ export function* slicesContinuation(
           }
         } else {
           const stream = eventKey(target.source);
-          const arrived = ledger.occurrences.flatMap((occurrence, index) => index >= w.fromOccurrence && occurrence.key === stream ? [{ ...occurrence, index }] : []);
+          const from = w.streams?.[stream] ?? w.fromOccurrence;
+          const arrived = h.arrivedOccurrences(ledger, stream, from);
           const [next] = arrived;
+          const latest = arrived.at(-1);
           if (!usePureEval) {
             if (next && target.gathered) occurred(next.at, { type: "list", values: arrived.map(each => each.value) }, target.path, 2);
             else if (next) occurred(next.at, next.value, target.path, 2);
@@ -1132,20 +1141,31 @@ export function* slicesContinuation(
             if (target.gathered) {
               const transformed = h.applyOps(activeCode, fiber.machine, { type: "list", values: arrived.map(each => each.value) }, ops, now, next.at, scanStates);
               if (transformed !== null) occurred(next.at, transformed, target.path, 2, true);
+              else rejectedStreamProgress.set(stream, latest!.index + 1);
             } else {
+              let matched = false;
               for (const occurrence of arrived) {
                 const transformed = h.applyOps(activeCode, fiber.machine, occurrence.value, ops, now, occurrence.at, scanStates);
                 if (transformed !== null) {
                   occurred(occurrence.at, transformed, target.path, 2, true);
+                  matched = true;
                   break;
                 }
               }
+              if (!matched) rejectedStreamProgress.set(stream, latest!.index + 1);
             }
           }
         }
       }
       if (scanStates.size) w.scanStates = Object.fromEntries(scanStates);
-    else delete w.scanStates;
+      else delete w.scanStates;
+      if (rejectedStreamProgress.size > 0) {
+        const nextStreams: Record<string, number> = { ...(w.streams ?? {}) };
+        for (const [streamKey, next] of rejectedStreamProgress) {
+          nextStreams[streamKey] = Math.max(nextStreams[streamKey] ?? w.fromOccurrence, next);
+        }
+        w.streams = nextStreams;
+      }
       if (until !== null) { if (until <= now) candidates.push({ at: until, value: unit, rank: 1 }); else due(until); }
       candidates.sort((a, b) => a.at - b.at || a.rank - b.rank);
       const winner = candidates[0];
@@ -1398,13 +1418,41 @@ export function* slicesContinuation(
 
   if (pass.status === "waiting") {
     const streams: Source[] = [];
+    const minStreamCursors = new Map<string, number>();
+    const recordMinCursor = (streamKey: string, cursor: number): void => {
+      const prev = minStreamCursors.get(streamKey);
+      if (prev === undefined || cursor < prev) minStreamCursors.set(streamKey, cursor);
+    };
+    const recordLoopStateCursors = (loopState: LoopState, streamExpr: Value): void => {
+      for (const source of h.hostStreams(streamExpr)) {
+        const streamKey = eventKey(source as unknown as Value);
+        const baseCursor = loopState.streams[streamKey] ?? loopState.from;
+        const cursor = loopState.active?.streamTaken?.stream === streamKey
+          ? Math.max(baseCursor, loopState.active.streamTaken.next)
+          : baseCursor;
+        recordMinCursor(streamKey, cursor);
+      }
+    };
     for (const fiber of Object.values(cont.fibers)) {
       for (const frame of fiber.machine.frames) {
         if (frame.kind === "forEach") streams.push(...h.hostStreams(frame.stream));
       }
-      if (fiber.id !== cont.rootFiberId && fiber.wait?.kind === "wait" && fiber.machine.control.kind === "effect") {
+      for (const loopFrame of fiber.loops) {
+        recordLoopStateCursors(loopFrame.state, loopFrame.stream);
+      }
+      if (fiber.wait && fiber.machine.control.kind === "effect") {
         const waited = fiber.machine.control.effect.args[0];
-        if (waited) streams.push(...h.hostStreams(waited));
+        if (waited) {
+          if (fiber.wait.kind === "forEach" || fiber.wait.kind === "together") {
+            recordLoopStateCursors(fiber.wait.state, waited);
+          } else if (fiber.wait.kind === "wait") {
+            if (fiber.id !== cont.rootFiberId) streams.push(...h.hostStreams(waited));
+            for (const source of h.hostStreams(waited)) {
+              const streamKey = eventKey(source as unknown as Value);
+              recordMinCursor(streamKey, fiber.wait.streams?.[streamKey] ?? fiber.wait.fromOccurrence);
+            }
+          }
+        }
       }
     }
     const seenStreams = new Set<string>();
@@ -1414,6 +1462,7 @@ export function* slicesContinuation(
       seenStreams.add(key);
       return true;
     });
+    h.compactConsumedOccurrences(ledger, minStreamCursors);
   } else {
     // Program ended: cancel all remaining open requests and clear fibers.
     for (const request of Object.values(ledger.requests)) {

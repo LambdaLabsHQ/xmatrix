@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-const revision = "76be4b6e838ed6022f52300197425c79965d6bee";
+const revision = "addf8163a3662424b46b9be2303700ca37c54248";
 const legacyV2StdRevision = "1976fc0837f22feb4f2688e31617e551e91e3c0c";
 const legacyV1StdRevision = "38245c85e0afacad4ce937b6b84fa1d72442af9a";
 const checkout = process.argv[2];

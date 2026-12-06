@@ -17,7 +17,7 @@ import {
   verifyNornLedgerMigration,
 } from "../src/norn-host.ts";
 import { extractGmailEventData, nornConnectorEventSpecs } from "../src/norn-libraries.ts";
-import { emptyLedger, evaluate, settle } from "../src/vendor/norn/runtime/ledger.ts";
+import { compactConsumedOccurrences, emptyLedger, evaluate, settle } from "../src/vendor/norn/runtime/ledger.ts";
 import { text } from "../src/vendor/norn/runtime/value.ts";
 
 function makeProgram(source, options = {}) {
@@ -336,4 +336,196 @@ test("cross-page Space libraries resolve transitively in dependency order, isola
   });
   assert.ok("refusal" in cyclic);
   assert.match(cyclic.refusal, /Circular library dependency: Alpha -> Beta -> Alpha/u);
+});
+
+function workflowRunEvent(streams, id, { workflow, branch = "main", conclusion = "success" }) {
+  return {
+    id,
+    streams,
+    what: `Workflow "${workflow}" completed (${conclusion}) on ${branch}`,
+    cloudEvent: {
+      app: "github",
+      kind: "workflow_run.completed",
+      source: "LambdaLabsHQ/xmatrix",
+      id,
+      data: {
+        type: "record",
+        fields: {
+          workflow: text(workflow),
+          conclusion: text(conclusion),
+          branch: text(branch),
+          defaultBranch: text("main"),
+          url: text(`https://github.com/LambdaLabsHQ/xmatrix/actions/runs/${id}`),
+        },
+      },
+    },
+  };
+}
+
+test("v3 continuation forEach compacts filter-rejected and consumed CloudEvents while preserving buffered arrivals during active rounds", () => {
+  const source = `
+    open Std
+    type workflowRun = { workflow: string, conclusion: string, branch: string, defaultBranch: string, url: string }
+    let runs: Events.kind<workflowRun> = Events.kind("github", "workflow_run.completed")
+    let stable = Events.events(runs, ~source="LambdaLabsHQ/xmatrix")->filterMap(env =>
+      if env.data.conclusion == "success" && String.includes(env.data.workflow, "Production Release xmatrix-v")
+         && String.includes(env.data.branch, "-beta.") == false {
+        Some(env.data.branch)
+      } else {
+        None
+      })
+    every(1d)->or(stable)->forEach(~each=Latest, each =>
+      switch each {
+      | First(_) => run(@auto, "daily")->wait
+      | Second(tag) => run(@auto, "release " ++ tag)->wait
+      })
+  `;
+  const prog = makeProgram(source);
+  const init = prog.step();
+  const wfStreams = init.write.waits.filter(eventsStream("github", "workflow_run.completed", "LambdaLabsHQ/xmatrix"));
+  assert.equal(wfStreams.length, 1);
+
+  // Deliver 25 irrelevant CI runs: every rejected occurrence is compacted immediately.
+  for (let i = 1; i <= 25; i++) {
+    const step = prog.step(undefined, workflowRunEvent(wfStreams, `run-ci-${i}`, { workflow: "CI", branch: `pr-${i}` }));
+    assert.equal(step.write.requests.length, 0);
+    assert.equal(prog.state.ledger.occurrences.length, 0);
+    assert.equal(prog.state.ledger.occurrenceOffset, i);
+  }
+
+  // Redelivering an already-seen rejected event stays deduplicated and performs no write.
+  const dup = prog.step(undefined, workflowRunEvent(wfStreams, "run-ci-12", { workflow: "CI", branch: "pr-12" }));
+  assert.equal(dup.write, null);
+  assert.equal(prog.state.ledger.occurrenceOffset, 25);
+
+  // A matching release event opens a round and compacts itself once consumed by the active round.
+  const match1 = prog.step(undefined, workflowRunEvent(wfStreams, "run-rel-1", {
+    workflow: "Production Release xmatrix-v4.17.0",
+    branch: "xmatrix-v4.17.0",
+  }));
+  assert.equal(match1.write.requests.length, 1);
+  assert.equal(prog.state.ledger.occurrences.length, 0);
+  assert.equal(prog.state.ledger.occurrenceOffset, 26);
+
+  // Events arriving while the round is in flight stay buffered (not dropped prematurely).
+  prog.step(undefined, workflowRunEvent(wfStreams, "run-ci-26", { workflow: "CI", branch: "pr-26" }));
+  prog.step(undefined, workflowRunEvent(wfStreams, "run-rel-2", {
+    workflow: "Production Release xmatrix-v4.18.0",
+    branch: "xmatrix-v4.18.0",
+  }));
+  prog.step(undefined, workflowRunEvent(wfStreams, "run-ci-27", { workflow: "CI", branch: "pr-27" }));
+  assert.equal(prog.state.ledger.occurrences.length, 3);
+  assert.equal(prog.state.ledger.occurrenceOffset, 26);
+
+  // Answering the first round consumes the buffered matching release and compacts all 3 buffered occurrences.
+  const firstReq = prog.state.requests[0];
+  const afterAnswer = prog.step({ requestId: firstReq.requestId, epoch: firstReq.epoch, reply: { tag: "Answered", value: text("verified") } });
+  const openReqs = afterAnswer.write.requests.filter(r => !r.settled);
+  assert.equal(openReqs.length, 1);
+  assert.match(prog.state.ledger.requests[openReqs[0].requestId].text, /xmatrix-v4\.18\.0/u);
+  assert.equal(prog.state.ledger.occurrences.length, 0);
+  assert.equal(prog.state.ledger.occurrenceOffset, 29);
+});
+
+test("legacy v1 forEach advances stream cursors past filter-rejected CloudEvents and ignores orphaned pre-edit entries during compaction", () => {
+  const source = `
+    open Std
+    type workflowRun = { workflow: string, conclusion: string, branch: string, defaultBranch: string, url: string }
+    let runs: Events.kind<workflowRun> = Events.kind("github", "workflow_run.completed")
+    let stable = Events.events(runs, ~source="LambdaLabsHQ/xmatrix")->filterMap(env =>
+      if env.data.conclusion == "success" && String.includes(env.data.workflow, "Production Release xmatrix-v")
+         && String.includes(env.data.branch, "-beta.") == false {
+        Some(env.data.branch)
+      } else {
+        None
+      })
+    every(1d)->or(stable)->forEach(each =>
+      switch each {
+      | First(_) => run(@auto, "daily")->wait
+      | Second(tag) => run(@auto, "release " ++ tag)->wait
+      })
+  `;
+  const v1Ledger = emptyLedger(1_000, { identityScheme: 1 });
+  // Simulate orphaned pre-edit v1 loop/wait entries pinned at `from: 0` (matching production ledgers edited onto Events.events).
+  v1Ledger.entries["forEach:orphaned00000000/taken"] = { at: 1_000, value: { from: 0, streams: {} } };
+  v1Ledger.entries["wait:orphaned00000000#1/began"] = { at: 1_000, value: { from: 0, streams: {} } };
+
+  const prog = makeProgram(source);
+  prog.state.ledger = v1Ledger;
+  const init = prog.step();
+  const wfStreams = init.write.waits.filter(eventsStream("github", "workflow_run.completed", "LambdaLabsHQ/xmatrix"));
+  assert.equal(wfStreams.length, 1);
+
+  for (let i = 1; i <= 20; i++) {
+    const res = prog.step(undefined, workflowRunEvent(wfStreams, `v1-ci-${i}`, { workflow: "CI", branch: `pr-${i}` }));
+    assert.equal(res.write.requests.length, 0);
+    assert.equal(prog.state.ledger.occurrences.length, 0);
+    assert.equal(prog.state.ledger.occurrenceOffset, i);
+  }
+
+  // Matching event opens a round; a second matching event arriving during the open round is retained until settlement.
+  const m1 = prog.step(undefined, workflowRunEvent(wfStreams, "v1-rel-1", {
+    workflow: "Production Release xmatrix-v5.0.0",
+    branch: "xmatrix-v5.0.0",
+  }));
+  assert.equal(m1.write.requests.length, 1);
+  assert.equal(prog.state.ledger.occurrences.length, 0);
+  assert.equal(prog.state.ledger.occurrenceOffset, 21);
+
+  prog.step(undefined, workflowRunEvent(wfStreams, "v1-rel-2", {
+    workflow: "Production Release xmatrix-v5.1.0",
+    branch: "xmatrix-v5.1.0",
+  }));
+  assert.equal(prog.state.ledger.occurrences.length, 1);
+  assert.equal(prog.state.ledger.occurrenceOffset, 21);
+
+  const req1 = prog.state.requests[0];
+  const m2 = prog.step({ requestId: req1.requestId, epoch: req1.epoch, reply: { tag: "Answered", value: text("ok") } });
+  const open2 = m2.write.requests.filter(r => !r.settled);
+  assert.equal(open2.length, 1);
+  assert.match(prog.state.ledger.requests[open2[0].requestId].text, /xmatrix-v5\.1\.0/u);
+  assert.equal(prog.state.ledger.occurrences.length, 0);
+  assert.equal(prog.state.ledger.occurrenceOffset, 22);
+});
+
+test("compactConsumedOccurrences preserves Holds.members, legacy outsideEventId, unconsumed suffixes, and non-committed previews", () => {
+  const ledger = emptyLedger(1_000);
+  const k = '{"kind":"stream","name":"Events.events"}';
+  const holdsKey = '{"kind":"stream","name":"Holds.members"}';
+  ledger.occurrences.push(
+    { key: k, at: 1, value: text("a") },
+    { key: k, at: 2, value: text("b") },
+    { key: holdsKey, at: 3, value: text("hold") },
+    { key: k, at: 4, value: text("c") },
+  );
+  // Compacts only up to Holds.members barrier (first 2 items), advancing occurrenceOffset to 2.
+  const dropped = compactConsumedOccurrences(ledger, new Map([[k, 4], [holdsKey, 4]]));
+  assert.equal(dropped, 2);
+  assert.equal(ledger.occurrenceOffset, 2);
+  assert.equal(ledger.occurrences.length, 2);
+  assert.equal(ledger.occurrences[0].key, holdsKey);
+
+  // Legacy outsideEventId occurrences are never compacted away (preserving legacy dedup).
+  const legacy = emptyLedger(1_000);
+  legacy.occurrences.push({ key: k, at: 1, value: text("legacy"), outsideEventId: "evt-1" });
+  assert.equal(compactConsumedOccurrences(legacy, new Map([[k, 1]])), 0);
+  assert.equal(legacy.occurrences.length, 1);
+  assert.equal(legacy.occurrenceOffset, undefined);
+
+  // Non-committed evaluate(commit: false) never mutates source occurrences.
+  const source = `
+    open Std
+    type workflowRun = { workflow: string, conclusion: string, branch: string, defaultBranch: string, url: string }
+    let runs: Events.kind<workflowRun> = Events.kind("github", "workflow_run.completed")
+    Events.events(runs, ~source="LambdaLabsHQ/xmatrix")->filterMap(_ => None)
+      ->forEach(_ => ask(@alice, "hi")->wait)
+  `;
+  const checked = checkNornProgram(source);
+  assert.ok(!("refusal" in checked));
+  const untouched = emptyLedger(1_000);
+  const streamKey = '{"args":[{"args":[{"type":"string","value":"github"},{"type":"string","value":"workflow_run.completed"}],"name":"EventKind","type":"variant"}],"kind":"stream","labels":{"source":{"type":"string","value":"LambdaLabsHQ/xmatrix"}},"name":"Events.events","type":"source"}';
+  untouched.occurrences.push({ key: streamKey, at: 1_500, value: text("raw") });
+  evaluate(checked.code, untouched, 2_000, { commit: false });
+  assert.equal(untouched.occurrences.length, 1);
+  assert.equal(untouched.occurrenceOffset, undefined);
 });

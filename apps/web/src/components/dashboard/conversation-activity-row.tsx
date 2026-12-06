@@ -20,7 +20,13 @@ import {
 import { RichMessageContent, WorkingCursorCaret } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { isGitHubSlipEntrySettled, timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
-import { summarizeConnectorCalls } from "./connector-calls-fold";
+import {
+  buildProofTermActorGroups,
+  formatActorProofLine,
+  formatProofDuration,
+  type ProofTermActorGroup,
+  type ProofTermSummary,
+} from "./proof-term-model";
 import { prFactKey, prReviewBadgeCopy, type PrReviewState } from "./timeline-auto-fold";
 import { summarizeWorkSteps, WORK_FOLD_SUMMARY_CLASS } from "./work-activity-summary";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
@@ -735,82 +741,28 @@ export function WorkActivityFold({ activity, who }: {
   );
 }
 
-function formatTotalWorkDuration(totalMs: number): string {
-  const seconds = Math.max(0, Math.round(totalMs / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remSec = seconds % 60;
-  if (minutes < 60) return remSec > 0 ? `${minutes}m ${remSec}s` : `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const remMin = minutes % 60;
-  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
-}
-
-/**
- * Quiet block-level Proof Term bar: folds all execution traces (`kind: "work"`)
- * and recorded read-only connector queries attributed to a host block into one
- * expandable provenance line beneath that block, keeping the main document pure.
- */
-export function BlockProofTermBar({
-  workTraces,
-  connectorTraces,
-}: {
-  workTraces?: readonly TimelineItem[];
-  connectorTraces?: readonly TimelineItem[];
-}) {
-  const workEntries = (workTraces ?? [])
-    .map((item) => {
-      const activity = timelineItemActivity(item);
-      return activity?.kind === "work" ? { item, activity } : undefined;
-    })
-    .filter((entry): entry is { item: TimelineItem; activity: Extract<ChannelActivity, { kind: "work" }> } => Boolean(entry));
-  const reads = connectorTraces ?? [];
-  if (workEntries.length === 0 && reads.length === 0) return null;
-
-  let totalMs = 0;
-  const allSteps: WorkFoldStep[] = [];
-  const authors: string[] = [];
-  for (const { item, activity } of workEntries) {
-    if (item.author && !authors.includes(item.author)) authors.push(item.author);
-    const start = Date.parse(activity.startedAt);
-    const end = Date.parse(activity.endedAt);
-    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) totalMs += end - start;
-    allSteps.push(...activity.steps);
-  }
-  const diffSummary = sumStepDiffStats(allSteps);
-  const connectorSummary = reads.length > 0 ? summarizeConnectorCalls(reads) : undefined;
-  const parts: string[] = [];
-  if (workEntries.length > 1) parts.push(`${workEntries.length} turns`);
-  if (workEntries.length > 0) {
-    parts.push(`worked ${formatTotalWorkDuration(totalMs)}`);
-    if (allSteps.length > 0) parts.push(`${allSteps.length} ${allSteps.length === 1 ? "action" : "actions"}`);
-  }
-  if (connectorSummary) {
-    parts.push(`${connectorSummary.total} ${connectorSummary.total === 1 ? "read" : "reads"} (${connectorSummary.detailLabel})`);
-  }
-  const actorLabel = authors.length > 0 ? authors.join(", ") : (reads[0]?.author ?? "");
-
+function ProofTermActorBody({ group }: { group: ProofTermActorGroup }) {
+  const showTurnHeaders = group.turns.length > 1;
   return (
-    <details
-      className={cn(WORK_FOLD, "group/proof mt-1.5")}
-      data-testid="block-proof-term"
-      data-work-turns={workEntries.length}
-      data-connector-reads={reads.length}
-    >
-      <summary className={cn(WORK_FOLD_HEAD, "cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden")}>
-        {actorLabel ? (
-          <span className="max-w-[40%] shrink-0 truncate font-semibold text-foreground/75">{actorLabel}</span>
-        ) : (
-          <Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" />
-        )}
-        <span className="min-w-0 truncate tabular-nums">{parts.join(" · ")}</span>
-        <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
-        <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open/proof:rotate-90" />
-      </summary>
-      {allSteps.length > 0 && <WorkFoldSteps steps={allSteps} />}
-      {reads.length > 0 && (
+    <div className="space-y-2" data-testid="block-proof-actor-group" data-actor={group.actorLabel}>
+      {group.turns.map((turn, index) => (
+        <div key={`${turn.turnId}:${index}`} className="space-y-1">
+          {showTurnHeaders && (
+            <div className="flex items-baseline gap-2 text-[11px] text-muted-foreground/80 tabular-nums">
+              <span className="font-medium text-foreground/75">Turn {index + 1}</span>
+              <span>{formatProofDuration(turn.durationMs)}</span>
+              {turn.steps.length > 0 && (
+                <span>{turn.steps.length} {turn.steps.length === 1 ? "action" : "actions"}</span>
+              )}
+              <Time value={turn.startedAt} className="ml-auto text-[10.5px]" />
+            </div>
+          )}
+          {turn.steps.length > 0 && <WorkFoldSteps steps={turn.steps} />}
+        </div>
+      ))}
+      {group.connectorReads.length > 0 && (
         <ul className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3 text-[11.5px] text-muted-foreground">
-          {reads.map((call) => (
+          {group.connectorReads.map((call) => (
             <li key={call.id} className="flex min-w-0 items-baseline gap-2">
               <Time value={call.sentAt} className="text-[11px]" />
               <span className="min-w-0 truncate font-mono text-foreground/80" title={call.body}>{call.body}</span>
@@ -818,6 +770,142 @@ export function BlockProofTermBar({
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+export function BlockProofTermInlineTrigger({
+  summary,
+  open,
+  onToggle,
+}: {
+  summary: ProofTermSummary;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="block-proof-term-inline-trigger"
+      aria-expanded={open}
+      title={summary.fullLabel}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      className="inline-flex cursor-pointer items-center gap-0.5 rounded px-1 text-[11px] tabular-nums text-muted-foreground/80 hover:bg-foreground/[0.06] hover:text-foreground"
+    >
+      <span>· {summary.compactLabel}</span>
+    </button>
+  );
+}
+
+export function BlockProofTermMobileTrigger({
+  summary,
+  open,
+  onToggle,
+  hideOnDesktop,
+}: {
+  summary: ProofTermSummary;
+  open: boolean;
+  onToggle: () => void;
+  hideOnDesktop: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid="block-proof-term-mobile-trigger"
+      aria-expanded={open}
+      title={summary.fullLabel}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
+      }}
+      className={cn(
+        "mt-1 inline-flex cursor-pointer items-center gap-1 text-[11px] leading-tight tabular-nums text-muted-foreground/75 hover:text-foreground",
+        hideOnDesktop && "@[540px]/doc-surface:hidden",
+      )}
+    >
+      <span>{summary.compactLabel}</span>
+      <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")} />
+    </button>
+  );
+}
+
+/**
+ * Expandable per-actor, turn-grouped Proof Term drawer revealed on demand from
+ * the block's left-margin provenance gutter or context menu (zero height at rest).
+ */
+export function BlockProofTermPanel({
+  groups,
+}: {
+  groups: readonly ProofTermActorGroup[];
+}) {
+  if (groups.length === 0) return null;
+  return (
+    <div
+      data-testid="block-proof-term-panel"
+      data-proof-actors={groups.length}
+      className="mt-2 space-y-2.5 border-l-2 border-foreground/12 pl-3 text-[12px] leading-tight text-muted-foreground"
+    >
+      {groups.map((group) => (
+        <div key={group.actorKey} className="space-y-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span className="max-w-[45%] shrink-0 truncate font-semibold text-foreground/80">
+              {group.actorLabel}
+            </span>
+            <span className="min-w-0 truncate tabular-nums">{formatActorProofLine(group)}</span>
+            <DiffStatSummary added={group.metrics.addedLines} removed={group.metrics.removedLines} />
+          </div>
+          <ProofTermActorBody group={group} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Single folded disclosure row for consecutive unanchored legacy work traces
+ * by one actor (host-less pagination windows or no-op checks) — prevents
+ * multi-row `worked for` vertical stacks.
+ */
+export function FoldedWorkActivityRow({
+  traces,
+}: {
+  traces: readonly TimelineItem[];
+}) {
+  const groups = buildProofTermActorGroups(traces);
+  const group = groups[0];
+  if (!group) return null;
+  const line = formatActorProofLine(group);
+  const hasDetail = group.turns.some((turn) => turn.steps.length > 0);
+  const head = (
+    <>
+      <span className="max-w-[45%] shrink-0 truncate font-semibold text-foreground/80">{group.actorLabel}</span>
+      <span className="min-w-0 truncate tabular-nums">{line}</span>
+      <DiffStatSummary added={group.metrics.addedLines} removed={group.metrics.removedLines} />
+    </>
+  );
+  if (!hasDetail) {
+    return (
+      <p className={WORK_FOLD} data-testid="folded-work-activity" data-work-turns={group.metrics.turnCount}>
+        <span className={WORK_FOLD_HEAD}>{head}</span>
+      </p>
+    );
+  }
+  return (
+    <details
+      className={cn(WORK_FOLD, "group")}
+      data-testid="folded-work-activity"
+      data-work-turns={group.metrics.turnCount}
+    >
+      <summary className={cn(WORK_FOLD_HEAD, "cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden")}>
+        {head}
+        <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open:rotate-90" />
+      </summary>
+      <div className="mt-1.5">
+        <ProofTermActorBody group={group} />
+      </div>
     </details>
   );
 }

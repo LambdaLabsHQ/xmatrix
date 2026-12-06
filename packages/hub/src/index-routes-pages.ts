@@ -12,7 +12,7 @@ import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
 import { gitHubFileReferenceHref, gitHubFileReferences, immutableContentObjectKey, pageLineDiff, pageMediaFile,
   pageMediaReferences, pageOutline, pageSection, parseGitHubFileReference, replacePageSection, SettledCache, spaceVisibilityScope, utf8ByteLength, type PageAwareness,
-  type PageBlame, type PageChanges, type PageConversation, type PageLink, type PageLinkAnchor, type PageTreeActivity,
+  type PageBlame, type PageChanges, type PageCommentStatus, type PageConversation, type PageLink, type PageLinkAnchor, type PageTreeActivity,
   type PublicPage } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import type { AuthUser } from "./auth";
@@ -946,6 +946,56 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       replacement: typeof body.replacement === "string" ? body.replacement : "[redacted]",
     } });
     return result;
+  }));
+
+  const pageCommentTarget = async (c: Context<{ Bindings: Env }>) => ({
+    requestId: crypto.randomUUID(),
+    spaceId: c.req.param("spaceId")!,
+    pageId: c.req.param("pageId")!,
+    principal: await principal(c),
+  });
+
+  app.get(`${base}/:pageId/comments`, async (c) => run(c, async () => {
+    const rawInclude = c.req.query("includeResolved");
+    return repository(c.env).listComments({
+      ...(await pageCommentTarget(c)),
+      includeResolved: rawInclude === "true" || rawInclude === "1",
+    });
+  }));
+
+  app.post(`${base}/:pageId/comments`, async (c) => run(c, async () => {
+    const body = await json(c);
+    return repository(c.env).createComment({
+      ...(await pageCommentTarget(c)),
+      ...(typeof body.blockId === "string" ? { blockId: body.blockId } : {}),
+      ...(body.anchor && typeof body.anchor === "object" ? { anchor: body.anchor as PageLinkAnchor } : {}),
+      body: body.body,
+    });
+  }));
+
+  app.post(`${base}/:pageId/comments/:commentId/replies`, async (c) => run(c, async () => {
+    const body = await json(c);
+    return repository(c.env).replyComment({
+      ...(await pageCommentTarget(c)),
+      commentId: c.req.param("commentId"),
+      body: body.body,
+    });
+  }));
+
+  app.patch(`${base}/:pageId/comments/:commentId`, async (c) => run(c, async () => {
+    const body = await json(c);
+    const status = body.status === "open" || body.status === "resolving" || body.status === "resolved"
+      ? (body.status as PageCommentStatus)
+      : undefined;
+    if (body.status !== undefined && !status) {
+      throw new PageControlError("invalid_request", 400, "Invalid comment status");
+    }
+    return repository(c.env).updateComment({
+      ...(await pageCommentTarget(c)),
+      commentId: c.req.param("commentId"),
+      ...(status !== undefined ? { status } : {}),
+      ...(typeof body.promotedConversationId === "string" ? { promotedConversationId: body.promotedConversationId } : {}),
+    });
   }));
 
   app.get("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {

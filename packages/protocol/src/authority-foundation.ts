@@ -334,6 +334,8 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/history`,
     channel_outline: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/outline`,
+    channel_evaluation_traces: (channelId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/evaluation-traces`,
     channel_read: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/read`,
     channel_join: (channelId: string) =>

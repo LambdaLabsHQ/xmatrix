@@ -5,10 +5,17 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   compactChannelHistoryWindow,
   compareHistoryOrder,
+  earlierPositionCursor,
+  earliestPositionCursor,
   filterHistoryForChannel,
   formatMessageDateTime,
   formatMessageTimestamp,
+  historyPageProvesSequenceHead,
+  laterPositionCursor,
   mergeChannelHistory,
+  resolveEffectivePresentedHead,
+  resolveIncrementalCatchUpWatermark,
+  sortChannelHistory,
   commandResultHistoryMessage,
   editedHistoryMessage,
 } = require("./channel-history.ts");
@@ -353,4 +360,96 @@ test("mergeChannelHistory never rolls a newer confirmed edit back to a stale his
     body: "旧消息",
   }]);
   assert.equal(afterStaleRead.body, "更新后的消息");
+});
+
+test("earliestPositionCursor falls back to effectiveBlockPosition for legacy rows and orders by document position", () => {
+  const m41 = { messageId: "m-41", channelId: "c", sequence: 41, sentAt: "2026-12-06T16:05:00.000Z", body: "q" };
+  const m47 = { messageId: "m-47", channelId: "c", sequence: 47, position: "0000000000000000041k", sentAt: "2026-12-06T16:08:00.000Z", body: "a" };
+  const m60 = { messageId: "m-60", channelId: "c", sequence: 60, position: "0000000000000000041v", sentAt: "2026-12-06T18:08:00.000Z", body: "a2" };
+  const m50 = { messageId: "m-50", channelId: "c", sequence: 50, sentAt: "2026-12-06T16:23:00.000Z", body: "pr" };
+  const m59 = { messageId: "m-59", channelId: "c", sequence: 59, sentAt: "2026-12-06T17:16:00.000Z", body: "rel" };
+
+  assert.deepEqual(earliestPositionCursor([m59, m50]), {
+    beforePosition: "0000000000000000050",
+    beforeMessageId: "m-50",
+  });
+  assert.deepEqual(earliestPositionCursor([m50, m60, m47]), {
+    beforePosition: "0000000000000000041k",
+    beforeMessageId: "m-47",
+  });
+  assert.deepEqual(
+    earlierPositionCursor(
+      { beforePosition: "0000000000000000050", beforeMessageId: "m-50" },
+      { beforePosition: "0000000000000000041v", beforeMessageId: "m-60" },
+    ),
+    { beforePosition: "0000000000000000041v", beforeMessageId: "m-60" },
+  );
+  assert.deepEqual(
+    laterPositionCursor(
+      { beforePosition: "0000000000000000041", beforeMessageId: "m-41" },
+      { beforePosition: "0000000000000000050", beforeMessageId: "m-50" },
+    ),
+    { beforePosition: "0000000000000000050", beforeMessageId: "m-50" },
+  );
+  assert.deepEqual(sortChannelHistory([m59, m60, m50, m47, m41]).map((m) => m.messageId), [
+    "m-41", "m-47", "m-60", "m-50", "m-59",
+  ]);
+});
+
+test("historyPageProvesSequenceHead and resolveEffectivePresentedHead prevent reconnect tail jumps from skipping mid-document inserts", () => {
+  assert.equal(historyPageProvesSequenceHead({ hasMore: true }), false);
+  assert.equal(historyPageProvesSequenceHead({ hasMore: false, beforePosition: "0000000000000000050" }), false);
+  assert.equal(historyPageProvesSequenceHead({ hasMore: false, beforeSequence: 50 }), false);
+  assert.equal(historyPageProvesSequenceHead({ hasMore: false }), true);
+  assert.equal(historyPageProvesSequenceHead({ hasMore: false, afterSequence: 120 }), true);
+  assert.equal(historyPageProvesSequenceHead({ hasMore: true, afterSequence: 120 }), false);
+
+  assert.equal(resolveEffectivePresentedHead(122, 120), 120);
+  assert.equal(resolveEffectivePresentedHead(121, 122), 122);
+  assert.equal(resolveEffectivePresentedHead(59, undefined), 59);
+  assert.equal(resolveEffectivePresentedHead(0, 120), 0);
+
+  // Missing watermark must NEVER infer afterSequence from displayed tail (e.g. #122):
+  // returns undefined so caller rebuilds an authoritative order=position window.
+  assert.equal(resolveIncrementalCatchUpWatermark({ forceRefresh: true }), undefined);
+  assert.equal(resolveIncrementalCatchUpWatermark({ tailContiguous: true }), undefined);
+  assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, forceRefresh: true }), 120);
+  assert.equal(resolveIncrementalCatchUpWatermark({ manifestGap: 120, forceRefresh: true }), 120);
+  assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, manifestGap: 122 }), 120);
+  assert.equal(resolveIncrementalCatchUpWatermark({ confirmedHead: 120, sparseTail: true }), undefined);
+});
+
+test("mergeChannelHistory preserves held attachments when an edit response omits attachments, and clears them on recall", () => {
+  const held = {
+    messageId: "m-att",
+    channelId: "c",
+    sequence: 47,
+    sentAt: "2026-12-06T16:08:00.000Z",
+    body: "Done\n\n![image.png](attachment:1)",
+    entityVersion: 2,
+    editedAt: "2026-12-06T22:04:10.000Z",
+    attachments: [{ id: "att-1", name: "image.png", mimeType: "image/png", size: 1234 }],
+  };
+  const [afterEditWithoutAttachments] = mergeChannelHistory("c", [held], [{
+    messageId: "m-att",
+    channelId: "c",
+    sequence: 47,
+    sentAt: "2026-12-06T16:08:00.000Z",
+    body: "Done\n\n![image.png](attachment:1)\n\nFollow-up",
+    entityVersion: 3,
+    editedAt: "2026-12-06T22:04:16.000Z",
+  }]);
+  assert.equal(afterEditWithoutAttachments.body, "Done\n\n![image.png](attachment:1)\n\nFollow-up");
+  assert.deepEqual(afterEditWithoutAttachments.attachments, held.attachments);
+
+  const [afterRecall] = mergeChannelHistory("c", [afterEditWithoutAttachments], [{
+    messageId: "m-att",
+    channelId: "c",
+    sequence: 47,
+    sentAt: "2026-12-06T16:08:00.000Z",
+    body: "",
+    recalledAt: "2026-12-06T22:05:00.000Z",
+    attachments: [],
+  }]);
+  assert.deepEqual(afterRecall.attachments, []);
 });

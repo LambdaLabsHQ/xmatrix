@@ -1,4 +1,4 @@
-import { plainRecord, type ChannelActivity } from "@xmatrix/protocol";
+import { plainRecord, type BlockEvaluationTraceRecord, type ChannelActivity, type WorkActivityStep } from "@xmatrix/protocol";
 import { crossChannelReplyOrigin } from "../product-cross-channel-reply";
 import { RuntimeAuthorityOperationError } from "./runtime-operation-failure";
 import type { Env } from "../types";
@@ -10,6 +10,7 @@ import {
   committedWorkTarget,
   publishChannelLiveDelivery,
   updateChannelWorkActivity,
+  upsertChannelEvaluationTrace,
 } from "../channel-messages";
 import { productMessageSenderPresentation } from "../message-sender-presentation";
 import { dispatchProductMessagePostCommit, productMessageControlFinishesBeforeResponse } from "../product-message-post-commit";
@@ -33,6 +34,23 @@ export interface RuntimeMessages {
     principal: { kind: "agent"; id: string };
     activity: Extract<ChannelActivity, { kind: "work" }>;
   }): Promise<Record<string, unknown> | null>;
+  /** Upsert a block-level evaluation trace into `data.block_evaluation_traces` (outside `channel_messages`). */
+  upsertEvaluationTrace?(input: {
+    commandId?: string;
+    channelId: string;
+    evaluationId: string;
+    subjectBlockId?: string | null;
+    actorInstanceId: string;
+    actorName: string;
+    principal: { kind: "agent"; id: string };
+    turn: {
+      turnId: string;
+      startedAt: string;
+      endedAt: string;
+      steps: readonly WorkActivityStep[];
+      inProgress?: true;
+    };
+  }): Promise<BlockEvaluationTraceRecord>;
 }
 
 /** A runtime socket's message commands, against PostgreSQL; failures carry their classification. */
@@ -48,16 +66,13 @@ export function runtimeMessages(
     },
     async updateWorkActivity(input) {
       const channelId = requiredChannelId("update-work-activity", input);
-      try {
-        return await updateChannelWorkActivity(env, channelId, input, scheduleBackground);
-      } catch (error) {
-        const failure = postgresMessageFailure(error);
-        throw new RuntimeAuthorityOperationError("update-work-activity", failure.status, {
-          ...failure.body,
-          ...(failure.diagnosticId ? { diagnosticId: failure.diagnosticId } : {}),
-          ...(failure.reason ? { reason: failure.reason } : {}),
-        }, failure.reported);
-      }
+      return messageCall("update-work-activity", () =>
+        updateChannelWorkActivity(env, channelId, input, scheduleBackground));
+    },
+    async upsertEvaluationTrace(input) {
+      const channelId = requiredChannelId("upsert-evaluation-trace", input);
+      return messageCall("upsert-evaluation-trace", () =>
+        upsertChannelEvaluationTrace(env, channelId, input, scheduleBackground));
     },
     async append(input, context) {
       const channelId = requiredChannelId("append-message", input);
@@ -160,10 +175,10 @@ export function runtimeMessages(
 }
 
 /** A message call's answer, or its failure classified the way message routes answer it. */
-export async function messageCall(
+export async function messageCall<T = Record<string, unknown>>(
   family: string,
-  work: () => Promise<Record<string, unknown>>,
-): Promise<Record<string, unknown>> {
+  work: () => Promise<T>,
+): Promise<T> {
   try {
     return await work();
   } catch (error) {

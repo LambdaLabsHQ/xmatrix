@@ -19,17 +19,17 @@ import {
 } from "./channel-document-adapter";
 import {
   appendChannelMessage,
+  applyChannelDocumentPatchBatch,
+  channelEvaluationTraces,
   channelMessageCommand,
   channelMessageHistory,
   channelMessageOutline,
   channelMessageResponse,
   channelMessageResult,
-  committedEditPostCommit,
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
 import { retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
-import { dispatchProductMessageEditPostCommit } from "./product-message-post-commit";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
@@ -40,6 +40,8 @@ const MAX_DOCUMENT_WINDOW_CHUNKS = 200;
 interface HistoryPayload {
   readonly messages?: readonly StorageChunkInput[];
   readonly hasMore?: boolean;
+  readonly historyHeadSequence?: number;
+  readonly contentAuthority?: { readonly contentRevision?: number };
 }
 
 interface DocumentReadPrincipal {
@@ -50,6 +52,8 @@ interface DocumentReadPrincipal {
 
 interface DocumentWindowOptions {
   readonly limit?: number;
+  readonly beforePosition?: string;
+  readonly beforeMessageId?: string;
   readonly beforeCursor?: number;
 }
 
@@ -60,14 +64,33 @@ async function readOrderedWindow(
   options: DocumentWindowOptions = {},
 ) {
   const limit = Math.max(1, Math.min(MAX_DOCUMENT_WINDOW_CHUNKS, Math.trunc(options.limit ?? DEFAULT_DOCUMENT_WINDOW_CHUNKS)));
+  const useLegacySequenceCursor = options.beforePosition === undefined && options.beforeCursor !== undefined;
   return channelMessageResponse(() =>
     channelMessageHistory(env, {
       channelId,
       principal,
-      order: "position",
+      order: useLegacySequenceCursor ? "sequence" : "position",
       limit,
-      ...(options.beforeCursor !== undefined ? { beforeSequence: options.beforeCursor } : {}),
+      ...(options.beforePosition !== undefined ? { beforePosition: options.beforePosition } : {}),
+      ...(options.beforePosition !== undefined && options.beforeMessageId !== undefined
+        ? { beforeMessageId: options.beforeMessageId }
+        : {}),
+      ...(useLegacySequenceCursor ? { beforeSequence: options.beforeCursor } : {}),
     }),
+  );
+}
+
+function projectHistoryPayloadWindow(channelId: string, payload: HistoryPayload) {
+  return projectChannelDocumentWindow(
+    channelId,
+    Array.isArray(payload.messages) ? payload.messages : [],
+    Boolean(payload.hasMore),
+    {
+      ...(typeof payload.historyHeadSequence === "number" ? { historyHeadSequence: payload.historyHeadSequence } : {}),
+      ...(typeof payload.contentAuthority?.contentRevision === "number"
+        ? { contentRevision: payload.contentAuthority.contentRevision }
+        : {}),
+    },
   );
 }
 
@@ -82,11 +105,7 @@ async function readDocumentWindow(
   const payload = (await response.json()) as HistoryPayload;
   return {
     ok: true as const,
-    window: projectChannelDocumentWindow(
-      channelId,
-      Array.isArray(payload.messages) ? payload.messages : [],
-      Boolean(payload.hasMore),
-    ),
+    window: projectHistoryPayloadWindow(channelId, payload),
   };
 }
 
@@ -209,28 +228,44 @@ function documentActorSnapshot(actor: Exclude<Awaited<ReturnType<typeof messageM
  * `/document/cursor`) that hide internal storage chunks (`channel_messages`) behind
  * character-level coordinates and unique text anchors with zero DB/DO migration.
  */
+async function serveChannelReadWithCrossSpaceRetry(
+  c: Context<{ Bindings: Env }>,
+  channelId: string,
+  readWithPrincipal: (reader: DocumentReadPrincipal) => Promise<Response>,
+): Promise<Response> {
+  const authUser = await requireAuth(c.req.raw, c.env);
+  let response = await readWithPrincipal(documentReadPrincipal(authUser));
+  if (authUser.agentRun) {
+    response = await retryDeniedAgentReadAcrossSpaces(
+      c.env,
+      authUser.agentRun,
+      { channelId },
+      response,
+      readWithPrincipal,
+    );
+  }
+  if (!response.ok) return response;
+  return c.json(await response.json(), 200, NO_STORE);
+}
+
 export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.get("/api/channels/:channelId/outline", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  app.get("/api/channels/:channelId/outline", (c) => jsonErrors(c, () => {
     const channelId = c.req.param("channelId");
-    const principal = documentReadPrincipal(authUser);
-    const readOutline = (reader: DocumentReadPrincipal) =>
+    return serveChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
       channelMessageResponse(async () => ({
         ...(await channelMessageOutline(c.env, { channelId, principal: reader })),
-      }));
+      })));
+  }));
 
-    let response = await readOutline(principal);
-    if (authUser.agentRun) {
-      response = await retryDeniedAgentReadAcrossSpaces(
-        c.env,
-        authUser.agentRun,
-        { channelId },
-        response,
-        (owner) => readOutline(owner),
-      );
-    }
-    if (!response.ok) return response;
-    return c.json(await response.json(), 200, NO_STORE);
+  app.get("/api/channels/:channelId/evaluation-traces", (c) => jsonErrors(c, () => {
+    const channelId = c.req.param("channelId");
+    const limitParam = c.req.query("limit");
+    const parsedLimit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
+    const limit = parsedLimit !== undefined && Number.isFinite(parsedLimit) ? parsedLimit : undefined;
+    return serveChannelReadWithCrossSpaceRetry(c, channelId, (reader) =>
+      channelMessageResponse(async () => ({
+        traces: await channelEvaluationTraces(c.env, { channelId, principal: reader, ...(limit !== undefined ? { limit } : {}) }),
+      })));
   }));
 
   app.get("/api/channels/:channelId/document", (c) => jsonErrors(c, async () => {
@@ -238,12 +273,21 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     const channelId = c.req.param("channelId");
     const principal = documentReadPrincipal(authUser);
     const limitParam = c.req.query("limit");
+    const beforePositionParam = c.req.query("beforePosition")?.trim() || undefined;
+    const beforeMessageIdParam = c.req.query("beforeMessageId")?.trim() || undefined;
     const beforeCursorParam = c.req.query("beforeCursor");
+    if (beforeMessageIdParam && !beforePositionParam) {
+      return c.json({ error: "beforeMessageId requires beforePosition", code: "invalid_request" }, 400);
+    }
     const limit = limitParam ? Number.parseInt(limitParam, 10) : undefined;
     const beforeCursor = beforeCursorParam ? Number.parseInt(beforeCursorParam, 10) : undefined;
-    const opts = {
+    const opts: DocumentWindowOptions = {
       ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
-      ...(beforeCursor !== undefined && Number.isFinite(beforeCursor) && beforeCursor > 0 ? { beforeCursor } : {}),
+      ...(beforePositionParam ? { beforePosition: beforePositionParam } : {}),
+      ...(beforePositionParam && beforeMessageIdParam ? { beforeMessageId: beforeMessageIdParam } : {}),
+      ...(!beforePositionParam && beforeCursor !== undefined && Number.isFinite(beforeCursor) && beforeCursor > 0
+        ? { beforeCursor }
+        : {}),
     };
 
     let response = await readOrderedWindow(c.env, channelId, principal, opts);
@@ -259,8 +303,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     }
     if (!response.ok) return response;
     const payload = (await response.json()) as HistoryPayload;
-    const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const window = projectChannelDocumentWindow(channelId, messages, Boolean(payload.hasMore));
+    const window = projectHistoryPayloadWindow(channelId, payload);
     if (authUser.agentRun && window.chunks.length > 0) {
       const tail = window.chunks[window.chunks.length - 1]!;
       scheduleAgentRunAttention(c, authUser.agentRun, {
@@ -287,78 +330,63 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     const snapshot = documentActorSnapshot(actor);
     let appendedBlockId: string | undefined;
     let appendedLength = 0;
-    for (let idx = 0; idx < plan.operations.length; idx += 1) {
-      const op = plan.operations[idx]!;
-      if (op.kind === "edit") {
-        const command = {
-          commandId: productCommandId(c.req.raw, `doc-patch-edit-${idx}`, op.chunkId),
-          messageId: op.chunkId,
+    const appendOp = plan.operations.length === 1 && plan.operations[0]!.kind === "append"
+      ? plan.operations[0]!
+      : undefined;
+    if (appendOp) {
+      const messageId = crypto.randomUUID();
+      const appendCommand = {
+        commandId: productCommandId(c.req.raw, "doc-patch-append", messageId),
+        messageId,
+        channelId,
+        body: appendOp.body,
+        sender: snapshot,
+        principal: actor.principal,
+      };
+      const res = await channelMessageResult(() =>
+        appendChannelMessage(c.env, channelId, appendCommand),
+      );
+      if (!res.ok) return res.response;
+      appendedBlockId = messageId;
+      appendedLength = appendOp.body.length;
+      const scheduleTask = (task: Promise<unknown>) => {
+        try {
+          if (typeof c.executionCtx?.waitUntil === "function") {
+            c.executionCtx.waitUntil(task);
+            return;
+          }
+        } catch {
+          /* Hono throws when executionCtx is unavailable in unit tests */
+        }
+        void task;
+      };
+      scheduleChannelLiveDelivery(c.env, scheduleTask, channelId, {
+        messageId,
+        channelId,
+        sequence: res.payload.sequence,
+        body: appendOp.body,
+        sentAt: res.payload.committedAt,
+        from: actor.from,
+      });
+    } else if (plan.operations.length > 0) {
+      const batchOps = plan.operations.filter(
+        (op): op is Exclude<typeof op, { readonly kind: "append" }> => op.kind !== "append",
+      );
+      const batchCommandId = productCommandId(
+        c.req.raw,
+        `doc-patch-${plan.mode}`,
+        batchOps.map((op) => `${op.kind}:${op.chunkId}`).join(",").slice(0, 120),
+      );
+      const res = await channelMessageResult(() =>
+        applyChannelDocumentPatchBatch(c.env, channelId, {
+          commandId: batchCommandId,
           channelId,
-          body: op.nextBody,
-          baseBody: op.previousBody,
+          operations: batchOps,
           actorSnapshot: snapshot,
           principal: actor.principal,
-        };
-        const res = await channelMessageResult(() =>
-          channelMessageCommand(c.env, channelId, "edit-message", command),
-        );
-        if (!res.ok) return res.response;
-        const editPostCommit = committedEditPostCommit(res.payload);
-        if (editPostCommit) {
-          const task = dispatchProductMessageEditPostCommit({ env: c.env, ...editPostCommit }).catch(() => undefined);
-          try {
-            c.executionCtx?.waitUntil?.(task);
-          } catch {
-            await task;
-          }
-        }
-      } else if (op.kind === "recall") {
-        const command = {
-          commandId: productCommandId(c.req.raw, `doc-patch-recall-${idx}`, op.chunkId),
-          messageId: op.chunkId,
-          channelId,
-          principal: actor.principal,
-        };
-        const res = await channelMessageResult(() =>
-          channelMessageCommand(c.env, channelId, "recall-message", command),
-        );
-        if (!res.ok) return res.response;
-      } else if (op.kind === "append") {
-        const messageId = crypto.randomUUID();
-        const appendCommand = {
-          commandId: productCommandId(c.req.raw, "doc-patch-append", messageId),
-          messageId,
-          channelId,
-          body: op.body,
-          sender: snapshot,
-          principal: actor.principal,
-        };
-        const res = await channelMessageResult(() =>
-          appendChannelMessage(c.env, channelId, appendCommand),
-        );
-        if (!res.ok) return res.response;
-        appendedBlockId = messageId;
-        appendedLength = op.body.length;
-        const scheduleTask = (task: Promise<unknown>) => {
-          try {
-            if (typeof c.executionCtx?.waitUntil === "function") {
-              c.executionCtx.waitUntil(task);
-              return;
-            }
-          } catch {
-            /* Hono throws when executionCtx is unavailable in unit tests */
-          }
-          void task;
-        };
-        scheduleChannelLiveDelivery(c.env, scheduleTask, channelId, {
-          messageId,
-          channelId,
-          sequence: res.payload.sequence,
-          body: op.body,
-          sentAt: res.payload.committedAt,
-          from: actor.from,
-        });
-      }
+        }),
+      );
+      if (!res.ok) return res.response;
     }
 
     if (actor.run) {
@@ -501,6 +529,9 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
           },
         ],
       };
+    } else if (updateReq.action === "resolving") {
+      const { resolvedAt: _ra, resolvedBy: _rb, ...rest } = existing.payload;
+      nextPayload = { ...rest, status: "resolving" };
     } else if (updateReq.action === "resolve") {
       nextPayload = {
         ...existing.payload,

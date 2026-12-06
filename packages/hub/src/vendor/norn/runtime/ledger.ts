@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@76be4b6e838ed6022f52300197425c79965d6bee; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@addf8163a3662424b46b9be2303700ca37c54248; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 // The ledger is the only durable state (spec §9, §11). A program keeps no
 // snapshot: every pass evaluates it from the top against the ledger and
 // reports which requests should exist now. Nothing here dispatches anything.
@@ -135,6 +135,8 @@ export interface Ledger {
   holds?: Record<string, Record<string, { at: number; value: Value }>>;
   /** Stream occurrences in the order the ledger recorded them; a wait takes the first one after its own beginning. */
   occurrences: { key: string; at: number; value: Value }[];
+  /** Count of leading occurrences already compacted after all active stream cursors passed them. */
+  occurrenceOffset?: number;
   /** Answers that settled nothing: late, from a former holder, or outside the request's form. */
   evidence: { request: string; holder: string; at: number; reply: Reply; reason: string }[];
   /** Every change of holder a participant made, in order; a ledger written before delegation existed lacks it. */
@@ -252,6 +254,56 @@ export const emptyLedger = (startedAt = 0, options: { identityScheme?: 1 | 2 | 3
     startedAt, requests: {}, entries: {}, facts: {}, occurrences: [], evidence: [], delegations: [], ended: null,
   };
 };
+
+const occurrenceBase = (ledger: Ledger): number => ledger.occurrenceOffset ?? 0;
+export const occurrenceCount = (ledger: Ledger): number => occurrenceBase(ledger) + ledger.occurrences.length;
+
+export function arrivedOccurrences(
+  ledger: Ledger,
+  streamKey: string,
+  from: number,
+): Array<Ledger["occurrences"][number] & { index: number }> {
+  const base = occurrenceBase(ledger);
+  const start = Math.max(0, from - base);
+  const arrived: Array<Ledger["occurrences"][number] & { index: number }> = [];
+  for (let i = start; i < ledger.occurrences.length; i++) {
+    const occurrence = ledger.occurrences[i]!;
+    if (occurrence.key === streamKey) arrived.push({ ...occurrence, index: base + i });
+  }
+  return arrived;
+}
+
+function isCompactableOccurrence(occurrence: Ledger["occurrences"][number] & { outsideEventId?: string }): boolean {
+  if (occurrence.outsideEventId !== undefined) return false;
+  if (occurrence.key.includes('"name":"Holds.members"') || occurrence.key.includes('"name":"notes"')) return false;
+  return true;
+}
+
+/**
+ * Drops leading stream occurrences that every active reader reached in this
+ * pass has already consumed or rejected, advancing `ledger.occurrenceOffset`
+ * so logical occurrence indices remain strictly monotonic and immutable.
+ */
+export function compactConsumedOccurrences(
+  ledger: Ledger,
+  reachedStreamCursors: ReadonlyMap<string, number>,
+): number {
+  if (ledger.occurrences.length === 0 || reachedStreamCursors.size === 0) return 0;
+  const base = occurrenceBase(ledger);
+  let dropCount = 0;
+  while (dropCount < ledger.occurrences.length) {
+    const occurrence = ledger.occurrences[dropCount]!;
+    if (!isCompactableOccurrence(occurrence)) break;
+    const minCursor = reachedStreamCursors.get(occurrence.key);
+    if (minCursor === undefined || base + dropCount >= minCursor) break;
+    dropCount += 1;
+  }
+  if (dropCount > 0) {
+    ledger.occurrences.splice(0, dropCount);
+    ledger.occurrenceOffset = base + dropCount;
+  }
+  return dropCount;
+}
 
 /** Records an explicit address move so a renamed loop or request continues its existing ledger entry. */
 export function recordMove(ledger: Ledger, from: string, to: string, at: number): void {
@@ -1005,6 +1057,7 @@ const continuationHelpers: ContinuationHelpers = {
   VERBS, ACTION_VERBS, LABELS, appHolder, settleDue, replyValue, instant, participant,
   conditionsOf, excludedOf, candidatesOf, addNote, holdKindKey, hostStreams,
   detailedTargetsOf, timerSpecOf, hasFilterOp, applyOps, through,
+  occurrenceCount, arrivedOccurrences, compactConsumedOccurrences,
   isProgramError: (error: unknown): boolean => error instanceof ProgramError,
   programError: (message: string): Error => new ProgramError(message),
 };
@@ -1029,6 +1082,34 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
   const deadlineStack: number[] = [];
   const spawnOwnerStack: string[] = [];
   const childListening: { owner: string | null; source: Source }[] = [];
+  const readerStreamCursors = new Map<string, Map<string, number>>();
+  const recordStreamCursor = (readerId: string, streamKey: string, cursor: number): void => {
+    let map = readerStreamCursors.get(readerId);
+    if (!map) { map = new Map(); readerStreamCursors.set(readerId, map); }
+    map.set(streamKey, cursor);
+  };
+  const recordV2LoopCursors = (readerId: string, loopState: LoopState, streamExpr: Value): void => {
+    for (const source of hostStreams(streamExpr)) {
+      const streamKey = eventKey(source as unknown as Value);
+      const baseCursor = loopState.streams[streamKey] ?? loopState.from;
+      const cursor = loopState.active?.streamTaken?.stream === streamKey
+        ? Math.max(baseCursor, loopState.active.streamTaken.next)
+        : baseCursor;
+      recordStreamCursor(readerId, streamKey, cursor);
+    }
+  };
+  const recordV1ForEachCursors = (frames: readonly { kind: string; stream?: Value }[]): void => {
+    if (v2) return;
+    for (const frame of frames) {
+      if (frame.kind !== "forEach" || !frame.stream) continue;
+      const loopKey = `forEach:${sha256(eventKey(frame.stream)).slice(0, 16)}`;
+      const stands = ledger.entries[`${loopKey}/taken`]?.value as unknown as Taken | undefined;
+      for (const source of hostStreams(frame.stream)) {
+        const streamKey = eventKey(source as unknown as Value);
+        recordStreamCursor(loopKey, streamKey, stands ? (stands.streams[streamKey] ?? stands.from) : occurrenceCount(ledger));
+      }
+    }
+  };
   const currentScope = (): string => scopeStack.at(-1) ?? "root";
   const currentSpawnOwner = (): string | null => spawnOwnerStack.at(-1) ?? null;
   const clampBy = (rawBy: number | null): number | null => {
@@ -1464,7 +1545,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
       const rawEntry = entry(storageKey, () => ({
         at: now,
         value: {
-          startedAt: now, from: ledger.occurrences.length,
+          startedAt: now, from: occurrenceCount(ledger),
           streams: Object.fromEntries(heldSets.map(source => [eventKey(source as unknown as Value), 0])), lastTimerAt: null,
           timerSpec: null, sealedRounds: 0, sealedTimerInstants: [], active: null,
         } as unknown as Json,
@@ -1528,7 +1609,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           } else if (target.kind === "stream") {
             const streamKey = eventKey(target.source);
             const from = state.streams[streamKey] ?? state.from;
-            const arrived = ledger.occurrences.flatMap((occurrence, index) => index >= from && occurrence.key === streamKey ? [{ ...occurrence, index }] : []);
+            const arrived = arrivedOccurrences(ledger, streamKey, from);
             if (!arrived.length) continue;
             const streamDigest = sha256(streamKey).slice(0, 12);
             const lastIndex = arrived.at(-1)!.index;
@@ -1608,6 +1689,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           state.waitingLogged = true;
         }
         ledger.entries[storageKey] = { at: now, value: state as unknown as Json };
+        recordV2LoopCursors(storageKey, state, args[0]!);
         pass.loops.push({
           key: displayKey,
           sealedRounds: state.sealedRounds,
@@ -1648,7 +1730,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
             if (item.target.kind !== "stream") return false;
             const streamKey = eventKey(item.target.source);
             const activeNext = state.active?.streamTaken?.stream === streamKey ? state.active.streamTaken.next : (state.streams[streamKey] ?? state.from);
-            const newer = ledger.occurrences.filter((occ, idx) => idx >= activeNext && occ.key === streamKey);
+            const newer = arrivedOccurrences(ledger, streamKey, activeNext);
             if (!newer.length) return false;
             if (!effect.perKey) return true;
             return newer.some(occ => {
@@ -1677,6 +1759,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         }
         if (!restarted && state.active) {
           // An in-flight round is already active: enter its scope directly without re-evaluating sealed rounds.
+          recordV2LoopCursors(storageKey, state, args[0]!);
           const roundScope = `${displayKey}/round:${state.active.roundKey}`;
           scopeStack.push(roundScope);
           pass.loops.push({ key: displayKey, sealedRounds: state.sealedRounds, activeRound: state.active.roundKey, nextDue: null });
@@ -1699,6 +1782,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
           ...(nextQueued.partKey !== undefined ? { partKey: nextQueued.partKey } : {}),
         };
         ledger.entries[storageKey] = { at: now, value: state as unknown as Json };
+        recordV2LoopCursors(storageKey, state, args[0]!);
         scopeStack.push(`${displayKey}/round:${nextQueued.roundKey}`);
         pass.loops.push({ key: displayKey, sealedRounds: state.sealedRounds, activeRound: nextQueued.roundKey, nextDue: null });
         log.push({ kind: "waited", targets, until: null, at: nextQueued.at, value: nextQueued.value });
@@ -1773,7 +1857,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         } else if (target.kind === "stream") {
           const streamKey = eventKey(target.source);
           const from = state.streams[streamKey] ?? state.from;
-          const arrived = ledger.occurrences.flatMap((occurrence, index) => index >= from && occurrence.key === streamKey ? [{ ...occurrence, index }] : []);
+          const arrived = arrivedOccurrences(ledger, streamKey, from);
           if (!arrived.length) continue;
           const streamDigest = sha256(streamKey).slice(0, 12);
           const lastIndex = arrived.at(-1)!.index;
@@ -1844,18 +1928,21 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
 
       saveScanStates(storageKey, scanStates);
 
+      // Advance stream cursors past rejected occurrences (filtering is non-retroactive),
+      // including on non-winning branches of `or(...)` when a timer or sibling stream fires.
+      for (const [streamKey, next] of rejectedStreamProgress) {
+        state.streams[streamKey] = Math.max(state.streams[streamKey] ?? state.from, next);
+      }
+
       candidates.sort((a, b) => a.at - b.at || a.rank - b.rank);
       const winner = candidates[0];
       if (!winner) {
-        // Advance stream cursors past rejected occurrences (filtering is non-retroactive).
-        for (const [streamKey, next] of rejectedStreamProgress) {
-          state.streams[streamKey] = Math.max(state.streams[streamKey] ?? state.from, next);
-        }
         if (!state.waitingLogged) {
           log.push({ kind: "waiting", targets, until: null });
           state.waitingLogged = true;
         }
         ledger.entries[storageKey] = { at: now, value: state as unknown as Json };
+        recordV2LoopCursors(storageKey, state, args[0]!);
         pass.loops.push({ key: displayKey, sealedRounds: state.sealedRounds, activeRound: null, nextDue: loopNextDue });
         pass.waiting = { targets, until: null };
         return null;
@@ -1875,6 +1962,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         ...(winner.partKey !== undefined ? { partKey: winner.partKey } : {}),
       };
       ledger.entries[storageKey] = { at: now, value: state as unknown as Json };
+      recordV2LoopCursors(storageKey, state, args[0]!);
       const roundScope = `${displayKey}/round:${winner.roundKey!}`;
       scopeStack.push(roundScope);
       pass.loops.push({ key: displayKey, sealedRounds: state.sealedRounds, activeRound: winner.roundKey!, nextDue: loopNextDue });
@@ -1902,8 +1990,8 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
       const targetKey = v2 ? stripSourceFunctions(args[0]) : args[0];
       const key = identity("wait", { target: targetKey, until: args[1] ?? null });
       const fresh = !ledger.entries[`${key}/began`];
-      const taken = loop ? entry(`${loop}/taken`, () => ({ at: now, value: { from: ledger.occurrences.length, streams: {} } })) : null;
-      const beginning = entry(`${key}/began`, () => ({ at: now, value: taken ? structuredClone(taken.value) : ledger.occurrences.length }));
+      const taken = loop ? entry(`${loop}/taken`, () => ({ at: now, value: { from: occurrenceCount(ledger), streams: {} } })) : null;
+      const beginning = entry(`${key}/began`, () => ({ at: now, value: taken ? structuredClone(taken.value) : occurrenceCount(ledger) }));
       const began = beginning.at, position = beginning.value as unknown as number | Taken;
       const cursor = (stream: string): number => typeof position === "number" ? position : position.streams[stream] ?? position.from;
       let ended = ledger.entries[key];
@@ -1916,6 +2004,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         if (lost && args[0].type !== "request") return revoked();
         if (fresh) log.push({ kind: "waiting", targets, until });
         const candidates: Candidate[] = [];
+        const rejectedStreamProgress = new Map<string, number>();
         const occurred = (at: number, value: Value, path: Path, rank: 0 | 2 = 2, from?: Candidate["taken"], alreadyWrapped = false): void => {
           if (at <= now) {
             const wrapped = alreadyWrapped ? value : path.reduceRight((inner, side) => variant(side, inner), value);
@@ -1974,7 +2063,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
             }
           } else {
             const stream = eventKey(target.source), from = cursor(stream);
-            const arrived = ledger.occurrences.flatMap((occurrence, index) => index >= from && occurrence.key === stream ? [{ ...occurrence, index }] : []);
+            const arrived = arrivedOccurrences(ledger, stream, from);
             const [next] = arrived;
             const latest = arrived.at(-1);
             if (!usePureEval) {
@@ -1985,6 +2074,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
               if (target.gathered) {
                 const transformed = applyOps(code, activeMachine, { type: "list", values: arrived.map(each => each.value) }, ops, now, next.at, scanStates);
                 if (transformed !== null) occurred(next.at, transformed, target.path, 2, { stream, next: latest!.index + 1 }, true);
+                else rejectedStreamProgress.set(stream, latest!.index + 1);
               } else {
                 const matched: { at: number; index: number; value: Value }[] = [];
                 for (const occurrence of arrived) {
@@ -1997,16 +2087,45 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
                 if (matched.length) {
                   const picked = loop ? matched.at(-1)! : matched[0];
                   occurred(matched[0].at, picked.value, target.path, 2, { stream, next: loop ? latest!.index + 1 : picked.index + 1 }, true);
+                } else {
+                  rejectedStreamProgress.set(stream, latest!.index + 1);
                 }
               }
             }
           }
         }
         saveScanStates(key, scanStates);
+        if (rejectedStreamProgress.size > 0) {
+          const baseFrom = typeof position === "number" ? position : position.from;
+          const nextStreams: Record<string, number> = typeof position === "number" ? {} : { ...position.streams };
+          for (const [streamKey, next] of rejectedStreamProgress) {
+            nextStreams[streamKey] = Math.max(nextStreams[streamKey] ?? baseFrom, next);
+          }
+          ledger.entries[`${key}/began`] = { at: beginning.at, value: { from: baseFrom, streams: nextStreams } as unknown as Json };
+          if (loop && taken) {
+            const stands = ledger.entries[`${loop}/taken`].value as unknown as Taken;
+            const takenStreams = { ...stands.streams };
+            for (const [streamKey, next] of rejectedStreamProgress) {
+              takenStreams[streamKey] = Math.max(takenStreams[streamKey] ?? stands.from, next);
+            }
+            ledger.entries[`${loop}/taken`] = { at: now, value: { from: stands.from, streams: takenStreams } as unknown as Json };
+          }
+        }
         if (until !== null) { if (until <= now) candidates.push({ at: until, value: unit, rank: 1 }); else due(until); }
         candidates.sort((a, b) => a.at - b.at || a.rank - b.rank);
         const winner = candidates[0];
-        if (!winner) { pass.waiting = { targets, until }; return null; }
+        if (!winner) {
+          for (const item of detailed) {
+            if (item.target.kind === "stream") {
+              const streamKey = eventKey(item.target.source);
+              const cur = rejectedStreamProgress.has(streamKey)
+                ? Math.max(cursor(streamKey), rejectedStreamProgress.get(streamKey)!)
+                : cursor(streamKey);
+              recordStreamCursor(loop ?? key, streamKey, cur);
+            }
+          }
+          pass.waiting = { targets, until }; return null;
+        }
         const elapsed = winner.rank === 1;
         const value = name === "waitUntil" ? (elapsed ? variant("None") : variant("Some", winner.value)) : winner.value;
         ended = ledger.entries[key] = { at: winner.at, value: value as unknown as Json };
@@ -2176,6 +2295,7 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
         if (!resumption) {
           if (pass.status === "waiting") {
             const owner = currentSpawnOwner();
+            recordV1ForEachCursors(target.frames);
             for (const source of target.frames.flatMap(frame => frame.kind === "forEach" ? hostStreams(frame.stream) : [])) {
               childListening.push({ owner, source });
             }
@@ -2257,6 +2377,17 @@ export function* slices(code: Code, source: Ledger, now: number, options: PassOp
     if (step.kind === "opened") pass.opened.push(step.request);
     else if (step.kind === "said") pass.said.push({ to: step.to, text: step.text });
     else if (step.kind === "closed" && step.reply.tag === "Cancelled") pass.cancelled.push(step.id);
+  }
+  if (pass.status === "waiting") {
+    recordV1ForEachCursors(machine.frames);
+    const minStreamCursors = new Map<string, number>();
+    for (const map of readerStreamCursors.values()) {
+      for (const [streamKey, cursor] of map) {
+        const prev = minStreamCursors.get(streamKey);
+        if (prev === undefined || cursor < prev) minStreamCursors.set(streamKey, cursor);
+      }
+    }
+    compactConsumedOccurrences(ledger, minStreamCursors);
   }
   if (options.commit ?? true) Object.assign(source, ledger);
   return pass;
@@ -2454,7 +2585,7 @@ export function migrateLedger(code: Code, legacy: Ledger, now: number): Migratio
       const roundProbe = structuredClone(migrated);
       const stateForProbe: LoopState = {
         startedAt: takenEntry?.at ?? legacy.startedAt,
-        from: takenVal?.from ?? legacy.occurrences.length,
+        from: takenVal?.from ?? occurrenceCount(legacy),
         streams: takenVal?.streams ? { ...takenVal.streams } : {},
         lastTimerAt: lastWaitAt,
         timerSpec: null,
@@ -2476,7 +2607,7 @@ export function migrateLedger(code: Code, legacy: Ledger, now: number): Migratio
 
     const loopState: LoopState = {
       startedAt: takenEntry?.at ?? legacy.startedAt,
-      from: takenVal?.from ?? legacy.occurrences.length,
+      from: takenVal?.from ?? occurrenceCount(legacy),
       streams: takenVal?.streams ? { ...takenVal.streams } : {},
       lastTimerAt: lastWaitAt,
       timerSpec: null,
@@ -2493,6 +2624,7 @@ export function migrateLedger(code: Code, legacy: Ledger, now: number): Migratio
     const probeV2 = emptyLedger(legacy.startedAt, { identityScheme: 2 });
     probeV2.facts = structuredClone(legacy.facts);
     probeV2.occurrences = structuredClone(legacy.occurrences);
+    if (legacy.occurrenceOffset) probeV2.occurrenceOffset = legacy.occurrenceOffset;
     for (const request of Object.values(migrated.requests)) {
       if (request.address) continue;
       // Top-level v1 request IDs differ from v2 only when `~form` was previously hashed into `id`.

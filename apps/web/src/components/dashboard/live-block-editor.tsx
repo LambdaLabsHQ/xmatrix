@@ -25,7 +25,7 @@ import {
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageSchema } from "@xmatrix/protocol/page-document";
-import { ImagePlus, Paperclip, X } from "lucide-react";
+import { ImagePlus, Link2, Paperclip, X } from "lucide-react";
 import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -46,6 +46,7 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { SelectionToolbarPopover, type SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
@@ -61,7 +62,9 @@ import {
 } from "../pages/page-cursor-dom";
 import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
-import { ListItemView, pasteLink, setBlockKind, taskShortcut } from "../pages/page-editor-setup";
+import { linkAt, ListItemView, pasteLink, setBlockKind, setLink, taskShortcut } from "../pages/page-editor-setup";
+import { useLiveBlockComments } from "./live-block-comments";
+import type { AnchorTextRange, ReductionAnchorReference } from "./reduction-request";
 import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import { tableCells } from "../pages/page-table-cells-plugin";
 import {
@@ -230,6 +233,9 @@ export interface LiveBlockEditorProps {
   readonly initialBaselineBody?: string;
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
+  readonly commentAnchors?: readonly ReductionAnchorReference[];
+  readonly renderCommentSlot?: (ids: readonly string[]) => React.ReactNode;
+  readonly onStartComment?: (anchor: { readonly quote: string; readonly range: AnchorTextRange }) => void;
   /** Horizontal `scrollLeft` offsets captured from view-mode `.message-table-scroll` wrappers for 0px jump on enter. */
   readonly initialTableScrollOffsets?: readonly number[];
   /** Captures `.message-table-scroll` `scrollLeft` offsets right before unmount so view mode resumes at the same horizontal scroll. */
@@ -543,6 +549,45 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const { decorationsFor: commentDecorations, portals: commentPortals } =
+    useLiveBlockComments(editorView, props.commentAnchors, props.renderCommentSlot);
+  const commentDecorationsRef = useRef(commentDecorations);
+  commentDecorationsRef.current = commentDecorations;
+  const [selectionBar, setSelectionBar] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly marks: Record<SelectionFormatMark, boolean>;
+    readonly link: string | null;
+  } | null>(null);
+  const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const syncSelectionBarRef = useRef<(view: EditorView) => void>(() => {});
+  syncSelectionBarRef.current = (current: EditorView) => {
+    if (current.isDestroyed || composingRef.current || !current.hasFocus()) {
+      setSelectionBar(null);
+      return;
+    }
+    const { state } = current;
+    const { from, to, empty } = state.selection;
+    if (empty || isLiveBlockCodeSelection(state) || !editorHostWrapRef.current) {
+      setSelectionBar(null);
+      return;
+    }
+    const box = editorHostWrapRef.current.getBoundingClientRect();
+    let coords: { left: number; top: number };
+    try {
+      coords = current.coordsAtPos(from);
+    } catch {
+      setSelectionBar(null);
+      return;
+    }
+    const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+    setSelectionBar({
+      left: Math.max(0, coords.left - box.left - 8),
+      top: coords.top - box.top - 6,
+      marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
+      link: linkAt(state),
+    });
+  };
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const composingRef = useRef(false);
@@ -713,6 +758,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   // Keeps freshly uploaded image metadata across Undo -> Redo so restoring a
   // deleted inline image node immediately regains both preview and upload ref.
   const knownUploadedImagesRef = useRef<Map<string, ChannelAttachment>>(new Map());
+  // Maps canonical 1-based attachment slots committed via HTTP PATCH in this
+  // editor session to their preview metadata so rewriting `attachment:<uuid>`
+  // to `attachment:<N>` keeps the exact same `<img>`/`<video>` mounted with
+  // zero reload or flicker before parent `existingAttachments` catches up.
+  const committedAttachmentsByPlaceRef = useRef<Map<number, ChannelAttachment>>(new Map());
   const imageResolverRef = useRef<LiveBlockImageResolver>({
     resolve: () => null,
   });
@@ -752,13 +802,19 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         };
       }
       if (/^[1-9][0-9]*$/u.test(refId)) {
-        const existing = propsRef.current.existingAttachments?.[Number(refId) - 1];
-        if (existing) {
-          const kind = detectLiveMediaKind(existing);
+        const place = Number(refId);
+        const existing = propsRef.current.existingAttachments?.[place - 1];
+        const committed = committedAttachmentsByPlaceRef.current.get(place);
+        const resolved = existing ?? committed;
+        if (resolved) {
+          const kind = detectLiveMediaKind(resolved);
+          const url = existing?.url || (typeof committed?.url === "string" && committed.url ? committed.url : undefined);
           return {
-            url: existing.url,
-            name: existing.name || (kind === "video" ? "video" : "image"),
+            url,
+            name: resolved.name || (kind === "video" ? "video" : "image"),
             kind: kind === "video" ? "video" : "image",
+            ...(committed?.width !== undefined ? { width: committed.width } : {}),
+            ...(committed?.height !== undefined ? { height: committed.height } : {}),
             removable: false,
           };
         }
@@ -1173,15 +1229,70 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }, LIVE_BLOCK_AUTO_SUMMON_SETTLE_MS);
     };
 
-    const normalizeAttachmentRefs = (markdown: string, attachments: readonly ChannelAttachment[]): string => {
-      if (attachments.length === 0 || !markdown.includes("](attachment:")) return markdown;
+    const buildAttachmentPlaceMap = (
+      newAttachments: readonly ChannelAttachment[],
+    ): { readonly totalCount: number; readonly placeById: Map<string, number> } => {
+      const placeById = new Map<string, number>();
+      const existing = propsRef.current.existingAttachments ?? [];
+      let totalCount = existing.length;
+      for (let i = 0; i < existing.length; i += 1) {
+        const id = existing[i]?.id;
+        if (id && !placeById.has(id)) placeById.set(id, i + 1);
+      }
+      for (const [place, item] of committedAttachmentsByPlaceRef.current) {
+        if (place > totalCount) totalCount = place;
+        if (item.id && !placeById.has(item.id)) placeById.set(item.id, place);
+      }
+      for (const item of newAttachments) {
+        if (!item.id || placeById.has(item.id)) continue;
+        totalCount += 1;
+        placeById.set(item.id, totalCount);
+      }
+      return { totalCount, placeById };
+    };
+
+    const normalizeAttachmentRefs = (markdown: string, newAttachments: readonly ChannelAttachment[]): string => {
+      if (!markdown.includes("](attachment:")) return markdown;
+      const { totalCount, placeById } = buildAttachmentPlaceMap(newAttachments);
+      if (totalCount === 0) return markdown;
       return sentPictures(
         { body: markdown, selections: [] },
         (ref) => {
-          const at = attachments.findIndex((item) => item.id === ref);
-          return at < 0 ? undefined : at + 1;
+          if (/^[1-9][0-9]*$/u.test(ref)) {
+            const idx = Number(ref);
+            return idx >= 1 && idx <= totalCount ? idx : undefined;
+          }
+          return placeById.get(ref);
         },
       ).body;
+    };
+
+    const rewriteInlineAttachmentRefsInDoc = (placeById: ReadonlyMap<string, number>) => {
+      if (view.isDestroyed || placeById.size === 0) return;
+      const updates: Array<{ pos: number; attrs: Record<string, unknown> }> = [];
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name !== "image") return true;
+        const refId = attachmentIdFromImageSrc(String(node.attrs.src ?? ""));
+        if (!refId || /^[1-9][0-9]*$/u.test(refId)) return true;
+        const place = placeById.get(refId);
+        if (place === undefined) return true;
+        updates.push({
+          pos,
+          attrs: {
+            ...node.attrs,
+            src: `attachment:${place}`,
+          },
+        });
+        return true;
+      });
+      if (updates.length === 0) return;
+      const tr = view.state.tr;
+      for (const update of updates) {
+        tr.setNodeMarkup(update.pos, undefined, update.attrs);
+      }
+      tr.setMeta("liveBlockSync", true);
+      tr.setMeta("liveBlockAttachmentRewrite", true);
+      view.dispatch(tr);
     };
 
     const releaseBoundOwnership = () => {
@@ -1453,7 +1564,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         emitDraft(false, true);
       }
       const { body: builtBody, meta } = buildCommitPayload(md, reason, attachments, notifyAgents, landsInPlace);
-      const wireBody = isBoundInsert ? normalizeAttachmentRefs(builtBody, allAttachments) : builtBody;
+      const attachmentPlaceMap = (propsRef.current.mode === "edit" || isBoundInsert) && attachments.length > 0
+        ? buildAttachmentPlaceMap(attachments).placeById
+        : null;
+      const wireBody = isBoundInsert || propsRef.current.mode === "edit"
+        ? normalizeAttachmentRefs(builtBody, attachments)
+        : builtBody;
       const effectiveMeta: LiveBlockCommitMeta = {
         ...meta,
         ...(deferAutoSummon && !isBoundInsert && propsRef.current.mode === "insert" ? { launch: false } : {}),
@@ -1478,8 +1594,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       void commitPromise
         .then((committedId) => {
           preHttpCommitServerBody = httpBaseBody;
-          lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, allAttachments);
+          lastConfirmedServerBody = normalizeAttachmentRefs(wireBody, attachments);
           for (const id of committedIds) committedAttachmentIds.add(id);
+          if (attachmentPlaceMap && attachments.length > 0 && (propsRef.current.mode === "edit" || isBoundInsert)) {
+            for (const item of attachments) {
+              const place = attachmentPlaceMap.get(item.id);
+              if (place !== undefined) {
+                committedAttachmentsByPlaceRef.current.set(place, item);
+              }
+            }
+            rewriteInlineAttachmentRefsInDoc(attachmentPlaceMap);
+            landBaseline(normalizeAttachmentRefs(baselineMarkdown, attachments));
+          }
           if (deferAutoSummon && !closeAfter) {
             scheduleAutoSummonSettle();
           }
@@ -1629,6 +1755,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     };
 
     const activePendingUploads = pendingUploadsRef.current;
+    const activeCommittedAttachmentsByPlace = committedAttachmentsByPlaceRef.current;
     const findImagePosBySrc = (src: string): { pos: number; node: DocNode } | null => {
       if (view.isDestroyed) return null;
       let found: { pos: number; node: DocNode } | null = null;
@@ -2395,7 +2522,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         code_block: liveBlockCodeBlockView(),
         table: liveBlockTableView(),
       },
-      decorations: mentionDecorations,
+      decorations(state) {
+        const mentions = mentionDecorations(state);
+        const comments = commentDecorationsRef.current(state.doc);
+        return comments.length > 0 ? mentions.add(state.doc, comments) : mentions;
+      },
       handleKeyDown: (_view, event) => {
         if (isLiveBlockImeKeyEvent(event)) {
           if (event.isComposing) {
@@ -2504,6 +2635,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             completionRef.current.setCursor(-1);
           }
           setMentionQuery(null);
+          setSelectionBar(null);
           pendingBlurCommit = true;
           // While a pointer press is in flight outside this editor, defer
           // closing/shrinking until after pointerup + click so clicking another
@@ -2525,8 +2657,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const applied = applyLiveBlockTransaction(view, transaction);
         if (!applied) return;
-        if (transaction.docChanged || transaction.selectionSet) {
+        if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
           localCursorSyncRef.current?.();
+          syncSelectionBarRef.current(view);
         }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
@@ -2571,8 +2704,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             setAttachedFiles(nextAttached);
           }
           setIsEmptyDoc(nextMd.trim().length === 0);
-          if (isRemoteYjsChange) {
-            if (!hasUserDocChange) landBaseline(nextMd);
+          if (isRemoteYjsChange || transaction.getMeta("liveBlockAttachmentRewrite")) {
+            if (isRemoteYjsChange && !hasUserDocChange) landBaseline(nextMd);
             setDraftText(nextMd);
             if (canPublishDraft()) {
               propsRef.current.onBodyChange?.(nextMd);
@@ -2876,6 +3009,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
       activePendingUploads.clear();
+      activeCommittedAttachmentsByPlace.clear();
       uploadingCountRef.current = 0;
       delete (view.dom as HTMLElement & { composerField?: ComposerField }).composerField;
       if (uploadHandle?.current === uploadFiles) {
@@ -2975,6 +3109,103 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           </div>
         )}
         <div ref={hostRef} className="min-w-0 max-w-full" />
+        {commentPortals}
+        {linkDraft !== null && (
+          <div
+            className="absolute z-30 -translate-y-full"
+            style={selectionBar ? { left: selectionBar.left, top: selectionBar.top } : { left: 0, top: 0 }}
+          >
+            <PaperPopover
+              as="form"
+              className="flex items-center gap-2 p-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const current = viewRef.current;
+                if (current && !current.isDestroyed) {
+                  setLink(linkDraft)(current.state, current.dispatch, current);
+                  current.focus();
+                }
+                setLinkDraft(null);
+              }}
+            >
+              <Link2 className="size-4 shrink-0 text-muted-foreground" />
+              <input
+                autoFocus
+                value={linkDraft}
+                onChange={(event) => setLinkDraft(event.target.value)}
+                placeholder="Paste a link"
+                aria-label="Link address"
+                className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setLinkDraft(null);
+                    viewRef.current?.focus();
+                  }
+                }}
+              />
+              <button type="submit" className="text-sm font-semibold">Apply</button>
+              {selectionBar?.link && (
+                <button
+                  type="button"
+                  className="text-sm text-muted-foreground"
+                  onClick={() => {
+                    const current = viewRef.current;
+                    if (current && !current.isDestroyed) {
+                      setLink("")(current.state, current.dispatch, current);
+                      current.focus();
+                    }
+                    setLinkDraft(null);
+                  }}
+                >
+                  Remove
+                </button>
+              )}
+            </PaperPopover>
+          </div>
+        )}
+        {selectionBar && linkDraft === null && (
+          <div
+            className="absolute z-20 -translate-y-full"
+            style={{ left: selectionBar.left, top: selectionBar.top }}
+          >
+            <SelectionToolbarPopover
+              testId="live-block-selection-menu"
+              formatting={{
+                marks: selectionBar.marks,
+                link: selectionBar.link,
+                onToggleMark: (mark) => {
+                  const current = viewRef.current;
+                  if (!current || current.isDestroyed) return;
+                  toggleMark(pageSchema.marks[mark])(current.state, current.dispatch, current);
+                  current.focus();
+                  syncSelectionBarRef.current(current);
+                },
+                onOpenLink: () => setLinkDraft(selectionBar.link ?? ""),
+              }}
+              primaryAction={props.onStartComment ? {
+                label: "Comment",
+                ariaLabel: "评论",
+                title: "评论",
+                dataAction: "start-reduction-request",
+                onClick: () => {
+                  const current = viewRef.current;
+                  if (!current || current.isDestroyed) return;
+                  const { from, to, head } = current.state.selection;
+                  const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
+                  if (quote.length < 2) return;
+                  const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
+                  if (offsets.selectionEnd <= offsets.selectionStart) return;
+                  setSelectionBar(null);
+                  props.onStartComment?.({
+                    quote,
+                    range: { start: offsets.selectionStart, end: offsets.selectionEnd },
+                  });
+                },
+              } : null}
+            />
+          </div>
+        )}
         <LocalHumanEditorCursor
           view={editorView}
           containerRef={editorHostWrapRef}
@@ -2984,6 +3215,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           face={localCursorIdentity.face}
           hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
           editable
+          hideFlag={Boolean(selectionBar)}
         />
       </div>
       {/* Images/videos render only as inline document nodes (same as read). Non-media files stay as chips. */}

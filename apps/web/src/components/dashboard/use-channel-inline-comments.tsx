@@ -6,13 +6,14 @@ import { UserFacingProblem } from "@/lib/user-facing-error";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
 import {
+  formatPromotedCommentOpeningMessage,
   initiateChannelCommentResolve,
   parseReductionRequestBlock,
   placementForReductionRequest,
+  type CommentDraftAnchor,
   type InlineCommentThread,
 } from "./reduction-request";
 import { renderInlineCommentSlotItems } from "./reduction-request-card";
-import type { SelectedPassageAnchor } from "./reduction-request-selection";
 import { createMessageMarkdownComponents } from "./workspace-shell-formatters";
 import {
   attachmentSource,
@@ -30,8 +31,8 @@ export function useChannelInlineComments(options: {
   readonly inPageMargin: boolean;
   readonly mediaStore: MessageAttachmentMediaStore;
   readonly composeContext: DocumentComposeContextValue | null;
-  readonly activeReductionComposer: SelectedPassageAnchor | null;
-  readonly setActiveReductionComposer: (next: SelectedPassageAnchor | null) => void;
+  readonly activeReductionComposer: CommentDraftAnchor | null;
+  readonly setActiveReductionComposer: (next: CommentDraftAnchor | null) => void;
   readonly messageById: ReadonlyMap<string, TimelineItem>;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<TimelineItem>>;
   readonly onEdit: (
@@ -39,6 +40,7 @@ export function useChannelInlineComments(options: {
     nextBody: string,
     opts?: { readonly notifyAgents?: boolean; readonly baseBody?: string },
   ) => void | Promise<void>;
+  readonly onPromoteCommentToChannel?: (input: { readonly openingBody: string }) => Promise<{ readonly channelId: string; readonly open?: () => void } | null>;
   readonly onOpenInternalAppLink: (href: string) => boolean;
 }) {
   const {
@@ -53,6 +55,7 @@ export function useChannelInlineComments(options: {
     messageById,
     threadById,
     onEdit,
+    onPromoteCommentToChannel,
     onOpenInternalAppLink,
   } = options;
 
@@ -130,6 +133,32 @@ export function useChannelInlineComments(options: {
     if (thread) await initiateCommentResolve(thread);
   });
 
+  const promoteThreadToChannel = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
+    if (!channel?.id || !onPromoteCommentToChannel) return;
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://xmatrix.sh";
+    const sourceMessageUrl = channel.spaceId
+      ? `${origin}/app/${channel.spaceId}/channels/${channel.id}#message:${thread.targetMessageId}`
+      : undefined;
+    const openingBody = formatPromotedCommentOpeningMessage({
+      quote: thread.quote,
+      sourceChannelId: channel.id,
+      sourceChannelName: channel.name,
+      sourceMessageUrl,
+      entries: [
+        { author: thread.root.author, body: thread.parsed.content },
+        ...thread.replies.map((reply) => ({ author: reply.author, body: reply.body })),
+      ],
+    });
+    const created = await onPromoteCommentToChannel({ openingBody });
+    if (created?.channelId && composeContext?.commitInlineBlock) {
+      await commitCommentMessage(
+        thread.root,
+        `已拆出至独立频道：channel:${created.channelId}`,
+      ).catch(() => undefined);
+    }
+    created?.open?.();
+  });
+
   const renderInlineCommentSlot = useCallback((commentIds: readonly string[]): ReactNode =>
     renderInlineCommentSlotItems({
       commentIds,
@@ -144,6 +173,7 @@ export function useChannelInlineComments(options: {
       onCommitComment: commitCommentMessage,
       onInitiateResolveThread: initiateCommentResolve,
       onDismissThread: (root, nextBody) => onEdit(root, nextBody, { notifyAgents: false, baseBody: root.body }),
+      onPromoteThreadToChannel: onPromoteCommentToChannel ? promoteThreadToChannel : undefined,
       canReply: Boolean(composeContext?.commitInlineBlock),
     }), [
     activeReductionComposer,
@@ -156,6 +186,8 @@ export function useChannelInlineComments(options: {
     isJoined,
     messageById,
     onEdit,
+    onPromoteCommentToChannel,
+    promoteThreadToChannel,
     resolveCommentAttachmentUrl,
     setActiveReductionComposer,
     threadById,

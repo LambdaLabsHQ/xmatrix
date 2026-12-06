@@ -97,6 +97,9 @@ export {
   type MessageOutlineCandidate,
   type MessageOutlineCandidatesInput,
   type MessageSearchCandidate,
+  type PostgresDocumentPatchBatchInput,
+  type PostgresDocumentPatchBatchResult,
+  type PostgresDocumentPatchOperation,
   type PostgresMessagePlacement,
   type PostgresMessageAgentRunIdentity,
   type PostgresMessageCollectionMutation,
@@ -106,6 +109,14 @@ export {
   type PostgresSenderSnapshotRepair,
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
+export {
+  PostgresBlockEvaluationTraceRepository,
+  mergeEvaluationTraceTurns,
+  upsertBlockEvaluationTraceInTx,
+  listBlockEvaluationTracesInTx,
+  type UpsertBlockEvaluationTraceInput,
+  type ListBlockEvaluationTracesInput,
+} from "./block-evaluation-trace-control.js";
 export {
   resolveMessageWorkTarget,
   type MessageWorkTargetInput,

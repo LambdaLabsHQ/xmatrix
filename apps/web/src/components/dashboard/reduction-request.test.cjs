@@ -5,15 +5,18 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   MAX_REDUCTION_QUOTE_CHARS,
   collectInlineCommentThreads,
+  commentBodyForPreview,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
   formatChannelCommentResolveMessage,
+  formatPromotedCommentOpeningMessage,
   formatReductionRequestBlock,
   markReductionRequestResolved,
   markReductionRequestResolving,
   parseReductionRequestBlock,
   placementForReductionRequest,
   selectCommentResolverAgent,
+  selectedAnchorQuoteRange,
 } = require("./reduction-request.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
@@ -308,4 +311,96 @@ test("collectInlineCommentThreads projects Phase 2 character-range annotations w
   assert.equal(threads[0].charEnd, 12);
   assert.equal(threads[0].replies.length, 1);
   assert.equal(result.hostedMessageIds.size, 0);
+});
+
+test("persisted range disambiguates repeated quotes, survives resolving/resolved transitions, and relocates to nearest match after edits", () => {
+  const body = "第一段：方案 A 适合读态。\n\n第二段：方案 A 适合编辑态。";
+  const secondPassageStart = body.indexOf("第二段");
+  const range = selectedAnchorQuoteRange(body, "方案 A", secondPassageStart, body.length, "第二段：");
+  assert.deepEqual(range, {
+    start: body.lastIndexOf("方案 A"),
+    end: body.lastIndexOf("方案 A") + "方案 A".length,
+  });
+
+  const openBlock = formatReductionRequestBlock({
+    targetMessageId: "m-dup",
+    quote: "方案 A",
+    range,
+    content: "这里指编辑态那条",
+  });
+  assert.match(openBlock, new RegExp(`range: ${range.start}:${range.end}`, "u"));
+  assert.equal(commentBodyForPreview(openBlock), "这里指编辑态那条");
+  assert.deepEqual(parseReductionRequestBlock(markReductionRequestResolving(openBlock))?.range, range);
+  assert.deepEqual(parseReductionRequestBlock(markReductionRequestResolved(openBlock))?.range, range);
+
+  // Without range, repeated quotes fail closed as ambiguous; with range, exact second match is selected.
+  assert.equal(findAnchorQuoteRange(body, "方案 A"), null);
+  assert.deepEqual(findAnchorQuoteRange(body, "方案 A", range), range);
+
+  // If earlier text is edited and shifts offsets by +6 chars, nearest-offset relocation still picks the second match.
+  const shiftedBody = `新增前缀文字${body}`;
+  const relocated = findAnchorQuoteRange(shiftedBody, "方案 A", range);
+  assert.deepEqual(relocated, {
+    start: shiftedBody.lastIndexOf("方案 A"),
+    end: shiftedBody.lastIndexOf("方案 A") + "方案 A".length,
+  });
+});
+
+test("formatPromotedCommentOpeningMessage carries quoted passage, source back-link, and thread entries", () => {
+  const opening = formatPromotedCommentOpeningMessage({
+    quote: "复用文档的划词与评论",
+    sourceChannelId: "ch-src",
+    sourceChannelName: "设计收敛",
+    sourceMessageUrl: "https://xmatrix.sh/app/sp-1/channels/ch-src#message:m-1",
+    entries: [
+      { author: "Daniel", body: "这个值得单独开频道推进" },
+      { author: "antigravity:1", body: "同意，按两个 PR 拆" },
+    ],
+  });
+  assert.match(opening, /^> 复用文档的划词与评论\n\n/u);
+  assert.match(opening, /出处：\[设计收敛（channel:ch-src）\]\(https:\/\/xmatrix\.sh\/app\/sp-1\/channels\/ch-src#message:m-1\)/u);
+  assert.match(opening, /- \*\*Daniel\*\*：这个值得单独开频道推进/u);
+  assert.match(opening, /- \*\*antigravity:1\*\*：同意，按两个 PR 拆/u);
+});
+
+test("findAnchorQuoteRange matches quotes spanning Markdown links `[label](url)` without jumping to timeline bottom", () => {
+  const body = "See [API spec](https://xmatrix.sh/docs/api) and [PR #2798](https://github.com/LambdaLabsHQ/xmatrix/pull/2798) now.";
+  const range = findAnchorQuoteRange(body, "See API spec and PR #2798 now.");
+  assert.ok(range, "quote spanning multiple Markdown links must still anchor inline");
+  assert.equal(body.slice(range.start, range.end), body);
+
+  const singleLink = findAnchorQuoteRange(body, "API spec and");
+  assert.ok(singleLink);
+  assert.equal(body.slice(singleLink.start, singleLink.end), "API spec](https://xmatrix.sh/docs/api) and");
+});
+
+test("collectInlineCommentThreads never silently drops an open annotation comment after target text truncation", () => {
+  const { threadsByTarget } = collectInlineCommentThreads([
+    {
+      messageId: "m-target",
+      body: "Short edited body",
+      annotations: [
+        {
+          id: "ann-1",
+          namespace: "xmatrix.doc_comment.v1",
+          payload: {
+            charStart: 120,
+            charEnd: 150,
+            quote: "",
+            body: "Keep this comment visible even after the original paragraph was shortened.",
+            status: "open",
+            authorKind: "user",
+            authorId: "u-1",
+            authorLabel: "Daniel",
+            createdAt: "2026-12-06T22:00:00.000Z",
+            replies: [],
+          },
+        },
+      ],
+    },
+  ]);
+  const threads = threadsByTarget.get("m-target") ?? [];
+  assert.equal(threads.length, 1);
+  assert.equal(threads[0].id, "ann-1");
+  assert.equal(threads[0].root.body, "Keep this comment visible even after the original paragraph was shortened.");
 });

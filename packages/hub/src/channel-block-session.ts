@@ -28,6 +28,10 @@ import {
   readShardFragment,
   writeShardFragment,
 } from "./page-block-shards";
+import {
+  hasNewUnresolvedAttachmentRef,
+  reconcileUnresolvedAttachmentRefs,
+} from "./channel-block-attachment-refs";
 
 /**
  * Pure per-block Y.Doc CRDT engine for Channel collaborative editing (Track D1).
@@ -190,6 +194,7 @@ export class ChannelBlockSession {
    */
   private pauseLanding(): string | null {
     const live = this.currentMarkdown();
+    if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return null;
     const landing = landedCommandProjection(this.committedBody, live);
     if (landing === null || hasIncompleteAgentDeclaration(landing)) return null;
     return landing === live ? live : normalizeBlockBody(landing);
@@ -485,6 +490,7 @@ export class ChannelBlockSession {
     const notifyAgents = options.notifyAgents === true;
     const epochBefore = this.editEpoch;
     const live = readShardFragment(this.fragment);
+    if (hasNewUnresolvedAttachmentRef(this.committedBody, live)) return null;
     const landing = options.holdCommands ? this.pauseLanding() : live;
     // Holding commands back may leave nothing to land yet (a block that is only a new command).
     if (landing === null || (landing !== live && landing.trim().length === 0)) return null;
@@ -606,7 +612,10 @@ export class ChannelBlockSession {
     }
     const sessionActive = Boolean(this.doc && this.fragment);
     const incomingBody = sessionActive ? normalizeBlockBody(input.body) : "";
-    const localBody = this.fragment ? readShardFragment(this.fragment) : "";
+    const rawLocalBody = this.fragment ? readShardFragment(this.fragment) : "";
+    const localBody = sessionActive
+      ? reconcileUnresolvedAttachmentRefs(this.committedBody, rawLocalBody, incomingBody)
+      : "";
     const editingClients = Array.from(this.clients.values()).filter((client) => client.canEdit);
     const isSameSoleEditor = Boolean(
       input.authorId &&
@@ -638,7 +647,7 @@ export class ChannelBlockSession {
       hadConflict = merged.conflicts > 0;
     }
 
-    if (nextBody !== localBody) {
+    if (nextBody !== rawLocalBody) {
       writeShardFragment(this.fragment!, nextBody, ORIGIN_EXTERNAL);
     }
     this.committedBody = incomingBody;
