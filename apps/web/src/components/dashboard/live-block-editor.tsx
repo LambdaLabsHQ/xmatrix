@@ -25,7 +25,7 @@ import {
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { markdownToPageDoc, pageSchema } from "@xmatrix/protocol/page-document";
-import { ImagePlus, Paperclip, X } from "lucide-react";
+import { ImagePlus, Link2, Paperclip, X } from "lucide-react";
 import { baseKeymap, chainCommands, exitCode, splitBlock, toggleMark } from "prosemirror-commands";
 import { dropCursor } from "prosemirror-dropcursor";
 import { gapCursor } from "prosemirror-gapcursor";
@@ -46,6 +46,7 @@ import {
   yXmlFragmentToProseMirrorRootNode,
 } from "y-prosemirror";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { SelectionToolbarPopover, type SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { useAuth } from "@/lib/auth-context";
 import { getDesktopBridge, type NativeAttachmentPickerSource } from "@/lib/desktop/bridge";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
@@ -61,7 +62,9 @@ import {
 } from "../pages/page-cursor-dom";
 import { LocalHumanEditorCursor } from "../pages/local-human-editor-cursor";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
-import { ListItemView, pasteLink, setBlockKind, taskShortcut } from "../pages/page-editor-setup";
+import { linkAt, ListItemView, pasteLink, setBlockKind, setLink, taskShortcut } from "../pages/page-editor-setup";
+import { useLiveBlockComments } from "./live-block-comments";
+import type { AnchorTextRange, ReductionAnchorReference } from "./reduction-request";
 import { referenceChips, referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import { tableCells } from "../pages/page-table-cells-plugin";
 import {
@@ -230,6 +233,9 @@ export interface LiveBlockEditorProps {
   readonly initialBaselineBody?: string;
   readonly initialInvocationDraft?: ComposerInvocationDraft;
   readonly initialCaret?: LiveBlockCaretTarget;
+  readonly commentAnchors?: readonly ReductionAnchorReference[];
+  readonly renderCommentSlot?: (ids: readonly string[]) => React.ReactNode;
+  readonly onStartComment?: (anchor: { readonly quote: string; readonly range: AnchorTextRange }) => void;
   /** Horizontal `scrollLeft` offsets captured from view-mode `.message-table-scroll` wrappers for 0px jump on enter. */
   readonly initialTableScrollOffsets?: readonly number[];
   /** Captures `.message-table-scroll` `scrollLeft` offsets right before unmount so view mode resumes at the same horizontal scroll. */
@@ -543,6 +549,45 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const { decorationsFor: commentDecorations, portals: commentPortals } =
+    useLiveBlockComments(editorView, props.commentAnchors, props.renderCommentSlot);
+  const commentDecorationsRef = useRef(commentDecorations);
+  commentDecorationsRef.current = commentDecorations;
+  const [selectionBar, setSelectionBar] = useState<{
+    readonly left: number;
+    readonly top: number;
+    readonly marks: Record<SelectionFormatMark, boolean>;
+    readonly link: string | null;
+  } | null>(null);
+  const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const syncSelectionBarRef = useRef<(view: EditorView) => void>(() => {});
+  syncSelectionBarRef.current = (current: EditorView) => {
+    if (current.isDestroyed || composingRef.current || !current.hasFocus()) {
+      setSelectionBar(null);
+      return;
+    }
+    const { state } = current;
+    const { from, to, empty } = state.selection;
+    if (empty || isLiveBlockCodeSelection(state) || !editorHostWrapRef.current) {
+      setSelectionBar(null);
+      return;
+    }
+    const box = editorHostWrapRef.current.getBoundingClientRect();
+    let coords: { left: number; top: number };
+    try {
+      coords = current.coordsAtPos(from);
+    } catch {
+      setSelectionBar(null);
+      return;
+    }
+    const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+    setSelectionBar({
+      left: Math.max(0, coords.left - box.left - 8),
+      top: coords.top - box.top - 6,
+      marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
+      link: linkAt(state),
+    });
+  };
   const localCursorSyncRef = useRef<(() => void) | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const composingRef = useRef(false);
@@ -2395,7 +2440,11 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         code_block: liveBlockCodeBlockView(),
         table: liveBlockTableView(),
       },
-      decorations: mentionDecorations,
+      decorations(state) {
+        const mentions = mentionDecorations(state);
+        const comments = commentDecorationsRef.current(state.doc);
+        return comments.length > 0 ? mentions.add(state.doc, comments) : mentions;
+      },
       handleKeyDown: (_view, event) => {
         if (isLiveBlockImeKeyEvent(event)) {
           if (event.isComposing) {
@@ -2504,6 +2553,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             completionRef.current.setCursor(-1);
           }
           setMentionQuery(null);
+          setSelectionBar(null);
           pendingBlurCommit = true;
           // While a pointer press is in flight outside this editor, defer
           // closing/shrinking until after pointerup + click so clicking another
@@ -2525,8 +2575,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }
         const applied = applyLiveBlockTransaction(view, transaction);
         if (!applied) return;
-        if (transaction.docChanged || transaction.selectionSet) {
+        if (transaction.docChanged || transaction.selectionSet || transaction.storedMarksSet) {
           localCursorSyncRef.current?.();
+          syncSelectionBarRef.current(view);
         }
         const { before, next: nextState } = applied;
         if (transaction.docChanged) {
@@ -2975,6 +3026,103 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           </div>
         )}
         <div ref={hostRef} className="min-w-0 max-w-full" />
+        {commentPortals}
+        {linkDraft !== null && (
+          <div
+            className="absolute z-30 -translate-y-full"
+            style={selectionBar ? { left: selectionBar.left, top: selectionBar.top } : { left: 0, top: 0 }}
+          >
+            <PaperPopover
+              as="form"
+              className="flex items-center gap-2 p-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const current = viewRef.current;
+                if (current && !current.isDestroyed) {
+                  setLink(linkDraft)(current.state, current.dispatch, current);
+                  current.focus();
+                }
+                setLinkDraft(null);
+              }}
+            >
+              <Link2 className="size-4 shrink-0 text-muted-foreground" />
+              <input
+                autoFocus
+                value={linkDraft}
+                onChange={(event) => setLinkDraft(event.target.value)}
+                placeholder="Paste a link"
+                aria-label="Link address"
+                className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setLinkDraft(null);
+                    viewRef.current?.focus();
+                  }
+                }}
+              />
+              <button type="submit" className="text-sm font-semibold">Apply</button>
+              {selectionBar?.link && (
+                <button
+                  type="button"
+                  className="text-sm text-muted-foreground"
+                  onClick={() => {
+                    const current = viewRef.current;
+                    if (current && !current.isDestroyed) {
+                      setLink("")(current.state, current.dispatch, current);
+                      current.focus();
+                    }
+                    setLinkDraft(null);
+                  }}
+                >
+                  Remove
+                </button>
+              )}
+            </PaperPopover>
+          </div>
+        )}
+        {selectionBar && linkDraft === null && (
+          <div
+            className="absolute z-20 -translate-y-full"
+            style={{ left: selectionBar.left, top: selectionBar.top }}
+          >
+            <SelectionToolbarPopover
+              testId="live-block-selection-menu"
+              formatting={{
+                marks: selectionBar.marks,
+                link: selectionBar.link,
+                onToggleMark: (mark) => {
+                  const current = viewRef.current;
+                  if (!current || current.isDestroyed) return;
+                  toggleMark(pageSchema.marks[mark])(current.state, current.dispatch, current);
+                  current.focus();
+                  syncSelectionBarRef.current(current);
+                },
+                onOpenLink: () => setLinkDraft(selectionBar.link ?? ""),
+              }}
+              primaryAction={props.onStartComment ? {
+                label: "Comment",
+                ariaLabel: "评论",
+                title: "评论",
+                dataAction: "start-reduction-request",
+                onClick: () => {
+                  const current = viewRef.current;
+                  if (!current || current.isDestroyed) return;
+                  const { from, to, head } = current.state.selection;
+                  const quote = current.state.doc.textBetween(from, to, " ").replace(/\s+/gu, " ").trim();
+                  if (quote.length < 2) return;
+                  const offsets = markdownCursorOffsetsOf(current.state.doc, from, to, head);
+                  if (offsets.selectionEnd <= offsets.selectionStart) return;
+                  setSelectionBar(null);
+                  props.onStartComment?.({
+                    quote,
+                    range: { start: offsets.selectionStart, end: offsets.selectionEnd },
+                  });
+                },
+              } : null}
+            />
+          </div>
+        )}
         <LocalHumanEditorCursor
           view={editorView}
           containerRef={editorHostWrapRef}
@@ -2984,6 +3132,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           face={localCursorIdentity.face}
           hasPlaceholder={Boolean(props.placeholder && isEmptyDoc)}
           editable
+          hideFlag={Boolean(selectionBar)}
         />
       </div>
       {/* Images/videos render only as inline document nodes (same as read). Non-media files stay as chips. */}

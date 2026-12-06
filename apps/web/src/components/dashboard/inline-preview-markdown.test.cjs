@@ -95,4 +95,10 @@ test("the preview line keeps the author in front of the body", () => {
   }), { kind: "plain", text: "Yiming" });
   assert.deepEqual(channelPreviewModel({ topic: "Where trains ship" }), { kind: "plain", text: "Where trains ship" });
   assert.deepEqual(channelPreviewModel({}), { kind: "plain", text: "No messages yet" });
+  assert.deepEqual(channelPreviewModel({
+    lastMessage: {
+      from: { label: "Daniel" },
+      bodyPreview: "```comment\ntarget: m-1\nquote: 原文\nrange: 0:2\n```\n批注正文",
+    },
+  }), { kind: "rich", label: "Daniel", body: "批注正文" });
 });

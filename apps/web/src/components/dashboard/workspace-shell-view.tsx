@@ -1005,6 +1005,24 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       setNewConversationError(userErrorMessage(error, "Couldn't start the conversation"));
       openNewConversation();
     }));
+  const promoteCommentToChannel = useStableCallback(async (input: { readonly openingBody: string }) => {
+    const mode = selectedChannel?.mode === "closed" ? "closed" : "open";
+    const created = await createNewConversation(input.openingBody, mode);
+    await sendNewConversationMessage(
+      created,
+      {
+        body: input.openingBody,
+        attachments: [],
+        uploads: [],
+        launch: false,
+      },
+      { deferChannelSwitch: true },
+    );
+    return {
+      channelId: created.id,
+      open: () => activateCreatedConversation(created),
+    };
+  });
   // The extension's side panel: the companion of the page beside it (Daniel 2026-11-23). It shows that page's
   // conversation and nothing else of the workspace; with none, a new conversation about the page.
   const companion = useExtensionCompanion();
@@ -2478,6 +2496,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onInlineDraftStateChange={unifiedDocumentTail ? setInlineDraftState : undefined}
         onFocusTailComposer={unifiedDocumentTail && (selectedChannel || isDraftSurface) ? focusTailLiveEditor : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
+        onPromoteCommentToChannel={!isDraftSurface && canUseSelectedChannel ? promoteCommentToChannel : undefined}
         onMarkDone={!isDraftSurface && canUseSelectedChannel ? markSidebarDone : undefined}
         pendingCrossSpaceGrantIds={isDraftSurface ? undefined : pendingCrossSpaceGrantIds}
       />

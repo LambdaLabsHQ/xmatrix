@@ -68,7 +68,7 @@ function drawProgramOpenCards(
     topRow.className = "flex flex-wrap items-center justify-between gap-2";
     const meta = document.createElement("span");
     meta.className = "inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-muted-foreground";
-    meta.textContent = card.header ?? card.about ?? "待规约";
+    meta.textContent = card.header ?? card.about ?? "待处理";
     topRow.append(meta);
 
     const openLink = document.createElement("button");
