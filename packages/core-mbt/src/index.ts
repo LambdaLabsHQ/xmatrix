@@ -2382,3 +2382,70 @@ export function pageCommentTransition(i: {
     stampsResolved: raw.stamps_resolved,
   };
 }
+
+export interface MarkdownLinkSpan {
+  readonly spanStart: number;
+  readonly labelStart: number;
+  readonly labelEnd: number;
+  readonly spanEnd: number;
+}
+
+/**
+ * Finds all non-image Markdown link spans `[label](url)` in O(n) time via the
+ * Z3-proved `markdown_next_bracket_target` scanner.
+ */
+export function findMarkdownLinkSpans(text: string): MarkdownLinkSpan[] {
+  if (!text || !text.includes("[")) return [];
+  const codes = toUtf16Codes(text);
+  const spans: MarkdownLinkSpan[] = [];
+  let cursor = 0;
+  while (cursor < codes.length) {
+    const match = mbt.markdown_next_bracket_target(codes, cursor, false, false) as {
+      found: boolean;
+      span_start: number;
+      label_start: number;
+      label_end: number;
+      span_end: number;
+    };
+    if (!match.found) break;
+    // Skip image syntax `![alt](url)` where `[` is immediately preceded by `!`.
+    if (match.span_start > 0 && codes[match.span_start - 1] === 0x21) {
+      cursor = match.span_end;
+      continue;
+    }
+    spans.push({
+      spanStart: match.span_start,
+      labelStart: match.label_start,
+      labelEnd: match.label_end,
+      spanEnd: match.span_end,
+    });
+    cursor = match.span_end;
+  }
+  return spans;
+}
+
+export interface MarginCommentVisibilityPlanResult {
+  readonly placedVisible: number;
+  readonly overflowVisible: number;
+  readonly totalVisible: number;
+}
+
+export function marginCommentVisibilityPlan(
+  totalOpenComments: number,
+  placedByLayout: number,
+): MarginCommentVisibilityPlanResult {
+  const clampCount = (v: number) => Math.min(10_000, Math.max(0, Math.trunc(v)));
+  const raw = mbt.margin_comment_visibility_plan(
+    clampCount(totalOpenComments),
+    clampCount(placedByLayout),
+  ) as {
+    placed_visible: number;
+    overflow_visible: number;
+    total_visible: number;
+  };
+  return {
+    placedVisible: raw.placed_visible,
+    overflowVisible: raw.overflow_visible,
+    totalVisible: raw.total_visible,
+  };
+}

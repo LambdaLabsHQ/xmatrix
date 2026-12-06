@@ -284,6 +284,9 @@ export function collaborator_slot_transition(in_prev_scope: MoonBit.Bool,
                                              identity_changed: MoonBit.Bool,
                                              config_changed: MoonBit.Bool): MoonBit.Int;
 
+export function margin_comment_visibility_plan(total_open_comments: MoonBit.Int,
+                                               placed_by_layout: MoonBit.Int): any;
+
 export function page_comment_transition(current_status: MoonBit.Int,
                                         action: MoonBit.Int,
                                         can_edit: MoonBit.Bool,

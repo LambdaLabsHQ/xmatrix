@@ -1220,4 +1220,14 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(force_resolve.next_status, 2)
   assert_eq(force_resolve.notifies_ai, false)
   assert_eq(force_resolve.stamps_resolved, true)
+
+  // 5. Short-page margin conservation: clipped in-place comments move to visible overflow.
+  let overflow_plan = @core.margin_comment_visibility_plan(3, 1)
+  assert_eq(overflow_plan.placed_visible, 1)
+  assert_eq(overflow_plan.overflow_visible, 2)
+  assert_eq(overflow_plan.total_visible, 3)
+
+  let fit_plan = @core.margin_comment_visibility_plan(2, 2)
+  assert_eq(fit_plan.overflow_visible, 0)
+  assert_eq(fit_plan.total_visible, 2)
 }

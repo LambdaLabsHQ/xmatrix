@@ -1,5 +1,6 @@
 "use client";
 
+import { marginCommentVisibilityPlan } from "@xmatrix/core-mbt";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Check, Loader2, Maximize2, X } from "lucide-react";
 import { Face } from "@/components/dashboard/face";
@@ -600,7 +601,29 @@ export function PageMargin({ conversations, comments = [], writers = [], editors
       ? Math.max(end, draft.top + draft.height + (kept && kept.top > draft.top ? MARGIN_GAP + kept.height : 0)) : end);
   positions.delete(DRAFT_ID);
   const shown = items.filter((item) => positions.has(item.id));
+  const placedComments = openComments.filter((comment) => positions.has(commentIdKey(comment.commentId)));
+  const overflowComments = openComments.filter((comment) => !positions.has(commentIdKey(comment.commentId)));
+  const commentVisibility = marginCommentVisibilityPlan(openComments.length, placedComments.length);
   const bottom = Math.max(0, ...shown.map((item) => positions.get(item.id)! + (heights.get(item.id) ?? item.estimate)));
+  const renderCommentCard = (comment: PageComment) => {
+    const itemKey = commentIdKey(comment.commentId);
+    return (
+      <PageCommentCard
+        key={comment.commentId}
+        comment={comment}
+        focused={focusedId === itemKey}
+        canResolve={canResolve}
+        promoting={Boolean(promotingCommentIds?.has(comment.commentId))}
+        hasAiResolver={hasAiResolver}
+        onFocus={(focused) => onFocus(focused ? itemKey : null)}
+        onReply={(commentId, body) => onReplyComment?.(commentId, body)}
+        onResolve={(target) => onResolveComment?.(target)}
+        {...(onForceResolveComment ? { onForceResolve: onForceResolveComment } : {})}
+        onPromote={(target) => onPromoteComment?.(target)}
+        onOpenPromoted={onOpen}
+      />
+    );
+  };
   const openCard = (conversation: MarginConversation, quietAgents: boolean) => renderOpen && (
     <OpenConversationCard conversation={conversation} quietAgents={quietAgents} room={openRoom} canResolve={canResolve}
       resolving={Boolean(conversation.linkId && resolvingLinkIds?.has(conversation.linkId))}
@@ -677,24 +700,7 @@ export function PageMargin({ conversations, comments = [], writers = [], editors
             {...(onForceResolve && card.linkId ? { onForceResolve: () => onForceResolve(card.linkId!) } : {})}
             onFocus={(focused) => onFocus(focused ? card.conversationId : null)} />
         )))}
-        {openComments.map((comment) => {
-          const itemKey = commentIdKey(comment.commentId);
-          return place(itemKey, (
-            <PageCommentCard
-              comment={comment}
-              focused={focusedId === itemKey}
-              canResolve={canResolve}
-              promoting={Boolean(promotingCommentIds?.has(comment.commentId))}
-              hasAiResolver={hasAiResolver}
-              onFocus={(focused) => onFocus(focused ? itemKey : null)}
-              onReply={(commentId, body) => onReplyComment?.(commentId, body)}
-              onResolve={(target) => onResolveComment?.(target)}
-              {...(onForceResolveComment ? { onForceResolve: onForceResolveComment } : {})}
-              onPromote={(target) => onPromoteComment?.(target)}
-              onOpenPromoted={onOpen}
-            />
-          ));
-        })}
+        {placedComments.map((comment) => place(commentIdKey(comment.commentId), renderCommentCard(comment)))}
         {pens.filter((writer) => !(writer === holder && renderOpen)).map((writer) => {
           const conversation = writer.conversation;
           if (conversation && atPassage(writer)) {
@@ -723,6 +729,11 @@ export function PageMargin({ conversations, comments = [], writers = [], editors
           </div>
         ))}
       </div>
+      {commentVisibility.overflowVisible > 0 && (
+        <div data-testid="page-margin-comment-overflow" className="mt-3 space-y-2">
+          {overflowComments.map(renderCommentCard)}
+        </div>
+      )}
     </>
   );
 }

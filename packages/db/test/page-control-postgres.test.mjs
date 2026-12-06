@@ -1438,7 +1438,7 @@ integration("pages: in-place comments persist on the page, support replies/resol
   try {
     const call = (method, input) => pages[method]({ spaceId: ids.space, ...input, requestId: crypto.randomUUID() });
     const { page } = await call("create", { principal: owner, title: "Spec", body: "# Spec\n\n## API\n\nStatus quo.\n" });
-    const anchor = { from: "AAAA", to: "BBBB", quote: "Status quo." };
+    const anchor = { quote: "Status quo.", from: { assoc: 0 }, to: { assoc: 0 } };
 
     // A reader (viewer) can create an in-place comment and reply without creating any Channel.
     const { comment: created } = await call("createComment", {

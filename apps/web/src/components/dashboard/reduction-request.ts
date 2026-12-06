@@ -1,4 +1,8 @@
-import { commentPickNearestOccurrence } from "@xmatrix/core-mbt";
+import {
+  commentPickNearestOccurrence,
+  findMarkdownLinkSpans,
+  replaceMarkdownBracketTargets,
+} from "@xmatrix/core-mbt";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   isAddressableAgentInstance,
@@ -356,12 +360,29 @@ export function placementForReductionRequest(targetMessage: {
 }
 
 function matchQuoteRanges(body: string, quote: string): AnchorTextRange[] {
-  const needle = quote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
+  const plainQuote = replaceMarkdownBracketTargets(quote, {
+    isImage: false,
+    allowEmptyLabel: false,
+    replace: (label) => label,
+  });
+  const needle = plainQuote.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
   if (needle.length < 2) return [];
+  const linkSpans = findMarkdownLinkSpans(body);
+  let linkIdx = 0;
   const rawOffsets: number[] = [];
   let normalized = "";
-  // Preserve an offset for every UTF-16 unit, including emoji and combining marks.
+  // Preserve an offset for every UTF-16 unit, including emoji, combining marks, and
+  // text spanning Markdown links `[label](url)` (using the Z3-proved link scanner).
   for (let i = 0; i < body.length; i += 1) {
+    while (linkIdx < linkSpans.length && i >= linkSpans[linkIdx]!.spanEnd) linkIdx += 1;
+    const activeLink = linkIdx < linkSpans.length ? linkSpans[linkIdx]! : null;
+    if (activeLink) {
+      if (i === activeLink.spanStart) continue;
+      if (i >= activeLink.labelEnd && i < activeLink.spanEnd) {
+        i = activeLink.spanEnd - 1;
+        continue;
+      }
+    }
     const ch = body[i]!;
     if (ch === "*" || ch === "`" || ch === "~") continue;
     if (/\s/u.test(ch) && normalized.endsWith(" ")) continue;
@@ -562,11 +583,11 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
       if (!annotationId || threadById.has(annotationId)) continue;
       const payload = parseChannelDocumentCommentPayload(raw.payload);
       if (!payload || payload.status === "resolved") continue;
-      const quote = payload.quote || target.body.slice(payload.charStart, payload.charEnd).trim();
-      if (!quote) continue;
-      const anchored = payload.charEnd > payload.charStart
-        || Boolean(findAnchorQuoteRange(target.body, quote));
-      if (!anchored) continue;
+      const slicedQuote = payload.charEnd > payload.charStart
+        ? target.body.slice(Math.min(payload.charStart, target.body.length), Math.min(payload.charEnd, target.body.length)).trim()
+        : "";
+      const quote = payload.quote || slicedQuote || "（原文已修改）";
+      if (!payload.body.trim() && !payload.quote && !slicedQuote) continue;
       const syntheticRoot = {
         messageId: annotationId,
         body: payload.body,
