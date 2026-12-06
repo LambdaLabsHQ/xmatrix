@@ -130,6 +130,12 @@ export type ChannelActivity =
       steps: WorkActivityStep[];
       /** Present while the Agent is still running this work stretch; omitted once finished. */
       inProgress?: true;
+      /** Stable logical evaluation cycle id shared across multi-turn edits of the same block. */
+      evaluationId?: string;
+      /** Stable per-turn id for idempotent checkpoint updates and Monoid turn folding. */
+      turnId?: string;
+      /** Explicit causal host block id created or edited by this evaluation (absent on no-op turns). */
+      subjectBlockId?: string;
     };
 
 const PULL_REQUEST_URL =
@@ -219,10 +225,23 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
     return { kind: "pull_request", repository, number, url: input.url as string };
   }
   if (input.kind === "work") {
-    onlyKeys(input, ["kind", "startedAt", "endedAt", "steps", "inProgress"], "work_fields");
+    onlyKeys(
+      input,
+      ["kind", "startedAt", "endedAt", "steps", "inProgress", "evaluationId", "turnId", "subjectBlockId"],
+      "work_fields",
+    );
     if (input.inProgress !== undefined && input.inProgress !== true) {
       throw new ChannelActivityInvalid("work_in_progress");
     }
+    const evaluationId = input.evaluationId === undefined
+      ? undefined
+      : singleLineText(input.evaluationId, 300, "work_evaluation_id");
+    const turnId = input.turnId === undefined
+      ? undefined
+      : singleLineText(input.turnId, 300, "work_turn_id");
+    const subjectBlockId = input.subjectBlockId === undefined
+      ? undefined
+      : singleLineText(input.subjectBlockId, 300, "work_subject_block_id");
     const startedNs = rfc3339TimestampEpochNanoseconds(input.startedAt);
     const endedNs = rfc3339TimestampEpochNanoseconds(input.endedAt);
     if (startedNs === undefined || endedNs === undefined || endedNs < startedNs) {
@@ -248,6 +267,9 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
       endedAt: input.endedAt as string,
       steps,
       ...(input.inProgress === true ? { inProgress: true as const } : {}),
+      ...(evaluationId !== undefined ? { evaluationId } : {}),
+      ...(turnId !== undefined ? { turnId } : {}),
+      ...(subjectBlockId !== undefined ? { subjectBlockId } : {}),
     };
   }
   throw new ChannelActivityInvalid("kind");

@@ -11,8 +11,11 @@ import {
   rewriteBirthplaceSummonExpression,
   selectionLaunchConditions,
   summonMentions,
+  SYSTEM_ANNOTATION_AUTHOR,
   type BirthplaceLiveInstance,
+  type BlockEvaluationTraceRecord,
   type CommandResultInterrupt,
+  type ObservabilityEvent,
 } from "@xmatrix/protocol";
 import {
   dispatchRegistrationLaunchesAfterMessage,
@@ -73,6 +76,9 @@ import {
   postgresMessageMoves,
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
+  postgresListChannelEvaluationTraces,
+  postgresUpsertChannelEvaluationTrace,
+  type ChannelEvaluationTraceUpsertInput,
   postgresMessageRoute,
   postgresMessageUpdateAppFact,
   postgresMessageUpdateWorkActivity,
@@ -968,6 +974,67 @@ export async function updateChannelWorkActivity(
     }
     return receipt;
   });
+}
+
+async function publishChannelEvaluationTraceUpdate(
+  env: Env,
+  channelId: string,
+  trace: BlockEvaluationTraceRecord,
+): Promise<void> {
+  const recipientUserIds = await withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresMessageLiveRecipientUserIds(env, channelId, scope),
+  );
+  if (recipientUserIds.length === 0) return;
+  const event: ObservabilityEvent = {
+    id: crypto.randomUUID(),
+    type: "channel_evaluation_trace_updated",
+    workspaceUserId: SYSTEM_ANNOTATION_AUTHOR,
+    channelId,
+    metadata: { trace },
+    timestamp: trace.updatedAt,
+  };
+  await deliverToAudience({
+    env,
+    label: "Channel evaluation trace",
+    audience: { humans: recipientUserIds },
+    request: (share) => runtimeJsonRequest(RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL, {
+      recipientUserIds: [share.owner],
+      event,
+    }),
+  });
+}
+
+export async function upsertChannelEvaluationTrace(
+  env: Env,
+  channelId: string,
+  input: Omit<ChannelEvaluationTraceUpsertInput, "channelId">,
+  scheduleBackground?: (task: Promise<unknown>) => void,
+): Promise<BlockEvaluationTraceRecord> {
+  const trace = await withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresUpsertChannelEvaluationTrace(env, { ...input, channelId }, scope),
+  );
+  const broadcast = publishChannelEvaluationTraceUpdate(env, channelId, trace).catch((error: unknown) => {
+    console.warn("Channel evaluation trace broadcast failed", {
+      channelId,
+      evaluationId: trace.evaluationId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  if (scheduleBackground) scheduleBackground(broadcast);
+  else await broadcast;
+  return trace;
+}
+
+export async function channelEvaluationTraces(
+  env: Env,
+  input: { channelId: string; principal: AuthorityPrincipal; limit?: number },
+): Promise<BlockEvaluationTraceRecord[]> {
+  return withPostgresMessageRequestScope(
+    env,
+    (scope) => postgresListChannelEvaluationTraces(env, input, scope),
+  );
 }
 
 export interface GitHubFactUpsertOutcome {

@@ -16,6 +16,7 @@ import {
   pipeValue,
   workingPresenceActorKey,
   type AgentInstancePresence,
+  type BlockEvaluationTraceRecord,
   type ChannelActivity,
   type FaceOf,
   type WorkingPresenceRecord,
@@ -288,6 +289,8 @@ export function projectChannelAttention(params: {
   readonly blockAliases?: ReadonlyMap<string, string>;
   /** Optional set of all loaded message IDs in `timeline` so filtered-out loaded rows are never misclassified as unloaded older history. */
   readonly loadedMessageIds?: ReadonlySet<string>;
+  /** Authoritative block-level evaluation traces from `data.block_evaluation_traces` (outside `channel_messages`). */
+  readonly evaluationTraces?: readonly BlockEvaluationTraceRecord[];
 }): ChannelAttentionProjection {
   const {
     foldedRows,
@@ -299,6 +302,7 @@ export function projectChannelAttention(params: {
     hasOlderMessages = false,
     blockAliases,
     loadedMessageIds,
+    evaluationTraces = [],
   } = params;
 
   const index = indexTimelineHosts(foldedRows);
@@ -313,6 +317,42 @@ export function projectChannelAttention(params: {
     index.knownNonHostIds.has(rawBlockId) || Boolean(loadedMessageIds?.has(rawBlockId));
   const onlineById = new Map<string, AgentInstancePresence>();
   for (const inst of onlineInstances) onlineById.set(inst.id, inst);
+
+  const persistedWorkStartedAtByInstance = new Map<string, string>(index.persistedWorkStartedAtByInstance);
+  const persistedWorkByInstance = new Map<string, PersistedLiveWorkMeta>(index.persistedWorkByInstance);
+  const ledgerTracesByHostKey = new Map<string, BlockEvaluationTraceRecord[]>();
+
+  for (const trace of evaluationTraces) {
+    const hasActiveCursorForActor = Boolean(
+      trace.actorInstanceId && (onlineById.size === 0 || onlineById.has(trace.actorInstanceId)),
+    );
+    const activeTurn = trace.status === "running"
+      ? ([...trace.turns].reverse().find((t) => t.inProgress) ?? trace.turns[trace.turns.length - 1])
+      : undefined;
+    if (activeTurn && trace.actorInstanceId) {
+      if (activeTurn.startedAt) persistedWorkStartedAtByInstance.set(trace.actorInstanceId, activeTurn.startedAt);
+      persistedWorkByInstance.set(trace.actorInstanceId, {
+        activity: {
+          kind: "work",
+          startedAt: activeTurn.startedAt,
+          endedAt: activeTurn.endedAt,
+          steps: [...activeTurn.steps],
+          inProgress: true,
+        },
+        messageId: trace.evaluationId,
+      });
+    }
+    const resolvedSubject = trace.subjectBlockId ? resolveHostBlock(trace.subjectBlockId) : undefined;
+    const mode = evalTraceSurfaceMode({
+      isRunning: trace.status === "running",
+      hasActiveCursorForActor,
+      hasSubjectBlock: Boolean(resolvedSubject),
+    });
+    if (mode !== "block_provenance_badge" || !resolvedSubject) continue;
+    const list = ledgerTracesByHostKey.get(resolvedSubject);
+    if (list) list.push(trace);
+    else ledgerTracesByHostKey.set(resolvedSubject, [trace]);
+  }
 
   const agentCursorsByBlock = new Map<string, PlacedAgentCursor[]>();
   const tailAgentCursors: PlacedAgentCursor[] = [];
@@ -379,7 +419,7 @@ export function projectChannelAttention(params: {
         }
 
         const display = resolveAgentDisplay(instanceId, record, onlineById, cursorDirectory, workingCursorColors);
-        const persistedStartedAt = index.persistedWorkStartedAtByInstance.get(instanceId);
+        const persistedStartedAt = persistedWorkStartedAtByInstance.get(instanceId);
         const isReading = record.verb === "reading";
         const showCaret = active && !isReading;
         const verbText = !active
@@ -455,18 +495,22 @@ export function projectChannelAttention(params: {
       continue;
     }
     if (isHiddenOnlineLiveWork(row, Boolean(resolveExplicitTraceSubjectBlockId(row)))) continue;
-    if (!row.attachedWorkTraces?.length) {
-      visibleRows.push(row);
-      continue;
-    }
+    const hostKey = rowBlockKey(row);
+    const ledgerTraces = ledgerTracesByHostKey.get(hostKey);
     const rowHasSubject = Boolean(row.messageId || row.id);
-    const visibleTraces = row.attachedWorkTraces.filter((trace) => !isHiddenOnlineLiveWork(trace, rowHasSubject));
-    if (visibleTraces.length === row.attachedWorkTraces.length) {
+    const visibleTraces = row.attachedWorkTraces?.length
+      ? row.attachedWorkTraces.filter((trace) => !isHiddenOnlineLiveWork(trace, rowHasSubject))
+      : undefined;
+    const tracesChanged = Boolean(
+      row.attachedWorkTraces?.length && visibleTraces && visibleTraces.length !== row.attachedWorkTraces.length,
+    );
+    if (!tracesChanged && !ledgerTraces?.length) {
       visibleRows.push(row);
     } else {
       visibleRows.push({
         ...row,
-        attachedWorkTraces: visibleTraces.length > 0 ? visibleTraces : undefined,
+        ...(tracesChanged ? { attachedWorkTraces: visibleTraces && visibleTraces.length > 0 ? visibleTraces : undefined } : {}),
+        ...(ledgerTraces?.length ? { ledgerEvaluationTraces: ledgerTraces } : {}),
       });
     }
   }
@@ -476,8 +520,8 @@ export function projectChannelAttention(params: {
     agentCursorsByBlock,
     tailAgentCursors,
     effectiveWorkingCursors,
-    persistedWorkStartedAtByInstance: index.persistedWorkStartedAtByInstance,
-    persistedWorkByInstance: index.persistedWorkByInstance,
+    persistedWorkStartedAtByInstance,
+    persistedWorkByInstance,
   };
 }
 

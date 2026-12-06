@@ -1,5 +1,10 @@
 import { evalTraceMonoidFold, type EvalTraceMetrics } from "@xmatrix/core-mbt";
-import { channelActivityOf, type ChannelActivity } from "@xmatrix/protocol";
+import {
+  channelActivityOf,
+  evaluationTurnDurationMs,
+  type BlockEvaluationTraceRecord,
+  type ChannelActivity,
+} from "@xmatrix/protocol";
 import { summarizeConnectorCalls } from "./connector-calls-fold";
 import { sumStepDiffStats } from "./unified-diff-view";
 import type { TimelineItem } from "./workspace-shell-message-model";
@@ -64,13 +69,6 @@ function proofActorKey(item: Pick<TimelineItem, "senderInstanceId" | "senderKind
   return `author:${item.author || "agent"}`;
 }
 
-function durationBetween(startedAt: string, endedAt: string): number {
-  const start = Date.parse(startedAt);
-  const end = Date.parse(endedAt);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
-  return end - start;
-}
-
 /**
  * Resolve an explicit causal subject block ID stamped on a work trace item,
  * checking explicit activity/metadata subjectBlockId first, then legacy
@@ -99,13 +97,33 @@ export function resolveExplicitTraceSubjectBlockId(
 }
 
 /**
- * Pure Monoid projection: groups work traces and read-only connector queries
- * strictly by `(actorInstanceId | actorKey)` so concurrent Agents never merge
- * their durations, step counts, or diffs into one mixed summary.
+ * Idempotently upsert a live `BlockEvaluationTraceRecord` into a Channel's
+ * cached list (newest-first, bounded to 500 records).
+ */
+export function mergeEvaluationTraceRecord(
+  current: readonly BlockEvaluationTraceRecord[] | undefined,
+  incoming: BlockEvaluationTraceRecord,
+): readonly BlockEvaluationTraceRecord[] {
+  const list = current ? [...current] : [];
+  const idx = list.findIndex((entry) => entry.evaluationId === incoming.evaluationId);
+  if (idx >= 0) {
+    list[idx] = incoming;
+  } else {
+    list.unshift(incoming);
+  }
+  return list.length > 500 ? list.slice(0, 500) : list;
+}
+
+/**
+ * Pure Monoid projection: groups work traces (both authoritative ledger records
+ * from `data.block_evaluation_traces` and historical legacy `kind: "work"` rows)
+ * plus read-only connector queries strictly by `(actorInstanceId | actorKey)` so
+ * concurrent Agents never merge their durations, step counts, or diffs.
  */
 export function buildProofTermActorGroups(
   workTraces?: readonly TimelineItem[],
   connectorTraces?: readonly TimelineItem[],
+  ledgerTraces?: readonly BlockEvaluationTraceRecord[],
 ): readonly ProofTermActorGroup[] {
   const buckets = new Map<
     string,
@@ -114,36 +132,68 @@ export function buildProofTermActorGroups(
       actorLabel: string;
       actorInstanceId?: string;
       turns: ProofTermTurn[];
+      seenTurnIds: Set<string>;
       connectorReads: TimelineItem[];
       metrics: EvalTraceMetrics;
     }
   >();
 
-  const ensureBucket = (item: TimelineItem) => {
-    const key = proofActorKey(item);
-    let bucket = buckets.get(key);
+  const ensureBucketByKey = (actorKey: string, actorLabel: string, actorInstanceId?: string) => {
+    let bucket = buckets.get(actorKey);
     if (!bucket) {
       bucket = {
-        actorKey: key,
-        actorLabel: item.author || "Agent",
-        ...(item.senderInstanceId ? { actorInstanceId: item.senderInstanceId } : {}),
+        actorKey,
+        actorLabel: actorLabel || "Agent",
+        ...(actorInstanceId ? { actorInstanceId } : {}),
         turns: [],
+        seenTurnIds: new Set<string>(),
         connectorReads: [],
         metrics: ZERO_METRICS,
       };
-      buckets.set(key, bucket);
+      buckets.set(actorKey, bucket);
     }
     return bucket;
   };
+
+  const ensureBucket = (item: TimelineItem) =>
+    ensureBucketByKey(proofActorKey(item), item.author || "Agent", item.senderInstanceId);
+
+  for (const record of ledgerTraces ?? []) {
+    const key = record.actorInstanceId ? `instance:${record.actorInstanceId}` : `author:${record.actorName}`;
+    const bucket = ensureBucketByKey(key, record.actorName, record.actorInstanceId);
+    for (const turn of record.turns) {
+      if (bucket.seenTurnIds.has(turn.turnId)) continue;
+      bucket.seenTurnIds.add(turn.turnId);
+      const diff = sumStepDiffStats(turn.steps);
+      bucket.turns.push({
+        turnId: turn.turnId,
+        startedAt: turn.startedAt,
+        endedAt: turn.endedAt,
+        durationMs: turn.durationMs,
+        steps: turn.steps,
+        ...(turn.inProgress ? { inProgress: true } : {}),
+      });
+      bucket.metrics = evalTraceMonoidFold(bucket.metrics, {
+        durationMs: turn.durationMs,
+        actionCount: turn.steps.length,
+        turnCount: 1,
+        addedLines: diff.added,
+        removedLines: diff.removed,
+      });
+    }
+  }
 
   for (const item of workTraces ?? []) {
     const activity = channelActivityOf(item.metadata) as Extract<ChannelActivity, { kind: "work" }> | undefined;
     if (!activity || activity.kind !== "work") continue;
     const bucket = ensureBucket(item);
-    const durationMs = durationBetween(activity.startedAt, activity.endedAt);
+    const turnId = item.messageId ?? item.id;
+    if (bucket.seenTurnIds.has(turnId)) continue;
+    bucket.seenTurnIds.add(turnId);
+    const durationMs = evaluationTurnDurationMs(activity.startedAt, activity.endedAt);
     const diff = sumStepDiffStats(activity.steps);
     bucket.turns.push({
-      turnId: item.messageId ?? item.id,
+      turnId,
       startedAt: activity.startedAt,
       endedAt: activity.endedAt,
       durationMs,
