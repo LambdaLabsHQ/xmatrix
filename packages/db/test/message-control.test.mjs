@@ -1292,3 +1292,111 @@ test("xMatrix's own messages never use a Space's writes", () => {
   assert.equal(isBillableMessage("user", "xmatrix.onboarding.v1"), false);
   assert.equal(isBillableMessage("system", "xmatrix.message.text"), false);
 });
+
+test("applyDocumentPatchBatch locks targets in sorted messageId order inside one transaction and aborts before any update on conflict", async () => {
+  const lockedIds = [];
+  const updatedIds = [];
+  const makeRow = (id, seq, version) => ({
+    message_id: id,
+    channel_id: "channel-1",
+    timeline_sequence: seq,
+    position: null,
+    parent_message_id: null,
+    entity_version: version,
+    author_kind: "user",
+    author_id: "user-1",
+    message_kind: "xmatrix.message.text",
+    content_hash: "2".repeat(64),
+    payload_kind: "inline",
+    payload_ref: null,
+    reactions_json: [],
+    annotations_json: [],
+    attachments_json: [],
+    sent_at: "2026-12-06T00:00:00.000Z",
+    edited_at: null,
+    recalled_at: null,
+    deleted_at: null,
+    updated_at: "2026-12-06T00:00:00.000Z",
+    search_rank_sequence: seq,
+    codec_id: "canonical-clone-cbor-v1",
+    payload_schema_version: 1,
+    field_presence_base64: "AA",
+    payload_bundle_base64: "AA",
+    body_hash: "2".repeat(64),
+    sender_snapshot_digest: "3".repeat(64),
+    record_digest: "4".repeat(64),
+    record_encoded_bytes: 10,
+  });
+
+  const makeDb = (versions) => database((query) => {
+    const resolved = placement(query);
+    if (resolved) return resolved;
+    if (query.name === "message_mutation_idempotency_read_v1") return [];
+    if (query.name?.startsWith("channel_capability_message_")) return [{ authorized: true, mode: "open" }];
+    if (query.name === "message_mutation_candidate_lock_v1") {
+      const id = query.values[2];
+      lockedIds.push(id);
+      return [makeRow(id, id === "m-a" ? 1 : 2, versions[id])];
+    }
+    if (query.name === "message_edit_update_v1" || query.name === "message_recall_update_v1") {
+      const id = query.values[2];
+      updatedIds.push(id);
+      return [{ message_id: id }];
+    }
+    if (query.name === "message_mutation_content_revision_v2") return [{ content_revision: 5 }];
+    return [];
+  });
+
+  const batchArgs = (id, operations) => ({
+    requestId: `req-${id}`,
+    commandId: `cmd-${id}`,
+    requestDigest: "1".repeat(64),
+    spaceId: "space-1",
+    channelId: "channel-1",
+    principal: { kind: "user", id: "user-1" },
+    operations,
+  });
+
+  // Input intentionally supplies m-z before m-a; lock order must be sorted [m-a, m-z].
+  const dbOk = makeDb({ "m-a": 1, "m-z": 1 });
+  const repoOk = new PostgresMessageRepository(dbOk);
+  const committed = await repoOk.applyDocumentPatchBatch(batchArgs("batch-1", [
+    { kind: "edit", messageId: "m-z", expectedEntityVersion: 1, editedAt: "2026-12-06T01:00:00.000Z", prepared: preparedMessage() },
+    { kind: "recall", messageId: "m-a", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+  ]));
+  assert.deepEqual(lockedIds, ["m-a", "m-z"]);
+  assert.deepEqual(updatedIds, ["m-z", "m-a"]);
+  assert.equal(committed.operations.length, 2);
+  assert.equal(committed.contentRevision, 5);
+  assert.equal(
+    dbOk.calls.filter((call) => call.name === "message_mutation_content_revision_v2").length,
+    1,
+    "content_revision advances once for the whole atomic document patch",
+  );
+
+  // Version mismatch on second locked row aborts before ANY UPDATE runs.
+  lockedIds.length = 0;
+  updatedIds.length = 0;
+  const repoConflict = new PostgresMessageRepository(makeDb({ "m-a": 1, "m-z": 9 }));
+  await assert.rejects(
+    () => repoConflict.applyDocumentPatchBatch(batchArgs("batch-2", [
+      { kind: "edit", messageId: "m-a", expectedEntityVersion: 1, editedAt: "2026-12-06T01:00:00.000Z", prepared: preparedMessage() },
+      { kind: "recall", messageId: "m-z", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+    ])),
+    (err) => err instanceof MessageAuthorityError && err.code === "message_version_conflict",
+  );
+  assert.deepEqual(updatedIds, [], "no UPDATE may execute when any target fails optimistic version check");
+
+  // Duplicate target IDs and empty operations fail closed with 400 invalid_command.
+  await assert.rejects(
+    () => repoOk.applyDocumentPatchBatch(batchArgs("batch-empty", [])),
+    (err) => err instanceof MessageAuthorityError && err.code === "invalid_command",
+  );
+  await assert.rejects(
+    () => repoOk.applyDocumentPatchBatch(batchArgs("batch-dup", [
+      { kind: "recall", messageId: "m-a", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+      { kind: "recall", messageId: "m-a", expectedEntityVersion: 1, redactedContentHash: "5".repeat(64) },
+    ])),
+    (err) => err instanceof MessageAuthorityError && err.code === "invalid_command",
+  );
+});
