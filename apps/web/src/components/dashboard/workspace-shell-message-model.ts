@@ -300,6 +300,11 @@ export type TimelineItem = {
    */
   attachedWorkTraces?: TimelineItem[];
   /**
+   * Unanchored legacy execution traces folded by actor into a single collapsed row when
+   * no causal host block exists (prevents multi-row `worked for` stacks).
+   */
+  foldedWorkTraces?: TimelineItem[];
+  /**
    * Read-only connector calls (`xmatrixConnectorResultVisibility`) attributed as block-level
    * proof terms to this host block instead of polluting the prose stream.
    */
