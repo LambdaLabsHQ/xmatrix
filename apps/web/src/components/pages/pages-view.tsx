@@ -270,6 +270,19 @@ function PagesView({
   const [sessionChanges, setSessionChanges] = useState<PageSessionChanges | null>(null);
   const [changesOpen, setChangesOpen] = useState(false);
   const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
+  const [overlayDetailsOpen, setOverlayDetailsOpen] = useState(false);
+  const [isDesktopDetailsViewport, setIsDesktopDetailsViewport] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 1280px)");
+    const update = () => setIsDesktopDetailsViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    setOverlayDetailsOpen(false);
+  }, [page?.pageId, mode, isDesktopDetailsViewport]);
   const { list: changeList, notice: undoNotice } = useSessionChanges(sessionChanges);
   const [dialog, setDialog] = useState<PageDialogState | null>(null);
   const [shareAnchor, setShareAnchor] = useState<HTMLElement | null>(null);
@@ -603,8 +616,8 @@ function PagesView({
   }, [page?.headRevision, pageId, queryClient, spaceId, userId]);
   const document = useQuery({ ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token), enabled: Boolean(spaceId && pageId && token) });
   const pageOutlineEntries = useMemo(
-    () => (phone || mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
-    [phone, mode, blocks, document.data?.body],
+    () => (mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
+    [mode, blocks, document.data?.body],
   );
   const pageSummaryExcerpt = useMemo(
     () => extractPageSummaryExcerpt(document.data?.body),
@@ -1054,7 +1067,11 @@ function PagesView({
 
   const historyBar = <PageHistoryBar history={history} canEdit={canEdit} onClose={() => setMode("page")} replayControls={!phone} />;
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
-  const showPageDetailsDrawer = !phone && mode === "page" && !docked && !marginOn && desktopDetailsOpen && Boolean(page);
+  const canDockPageDetails = !phone && mode === "page" && !docked && !marginOn && isDesktopDetailsViewport;
+  const showPageDetailsOverlay = Boolean(page) && mode === "page" && !docked && !marginOn && !canDockPageDetails && overlayDetailsOpen;
+  const showPageDetailsDrawer = Boolean(page) && ((canDockPageDetails && desktopDetailsOpen) || showPageDetailsOverlay);
+  const pageDetailsExpanded = canDockPageDetails ? desktopDetailsOpen : overlayDetailsOpen;
+  const currentPageTitle = page ? (pageTitleLine(document.data?.body ?? "")?.title || page.title || "Page") : undefined;
 
   const controls = (
     <>
@@ -1103,15 +1120,17 @@ function PagesView({
           {canEdit && (
             <Button variant="ghost" size="sm" title="Delete page" aria-label="Delete page" onClick={() => setDialog("delete")}><Trash2 /></Button>
           )}
-          {!phone && mode === "page" && !docked && !marginOn && (
+          {mode === "page" && !docked && !marginOn && (
             <Button
               variant="ghost"
               size="sm"
-              className="hidden xl:inline-flex"
               aria-label="Page details"
               title="Page details"
-              aria-expanded={desktopDetailsOpen}
-              onClick={() => setDesktopDetailsOpen((open) => !open)}
+              aria-expanded={pageDetailsExpanded}
+              onClick={() => {
+                if (canDockPageDetails) setDesktopDetailsOpen((open) => !open);
+                else setOverlayDetailsOpen((open) => !open);
+              }}
             >
               <PanelRight />
             </Button>
@@ -1312,6 +1331,7 @@ function PagesView({
       </div>
       {showPageDetailsDrawer && page && (
         <PageDetailsDrawer
+          pageTitle={currentPageTitle}
           headRevision={page.headRevision}
           summaryExcerpt={pageSummaryExcerpt}
           lastEdit={lastEdit}
@@ -1320,6 +1340,8 @@ function PagesView({
           onSelectOutlineEntry={handleSelectPageOutlineEntry}
           collaborators={pageCollaborators}
           onOpenConversations={() => setDialog({ kind: "conversations", blockId: null })}
+          overlayOpen={showPageDetailsOverlay}
+          onCloseOverlay={() => setOverlayDetailsOpen(false)}
         />
       )}
       {phone && mode === "page" && drawn && (

@@ -171,7 +171,7 @@ test("Channel renders Contents directly under Summary inside the outer details d
   await expect(detailsDrawer.getByTestId("document-heading-outline")).toHaveCount(0);
 });
 
-test("Page renders Summary, Contents, and Collaborators in the outer right-hand drawer with an unobstructed prose column", async ({ page }) => {
+async function setupGuidePageFixtures(page: Page) {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
 
   const guideMeta = {
@@ -213,11 +213,15 @@ test("Page renders Summary, Contents, and Collaborators in the outer right-hand 
   });
 
   await mountOutlinePageSocket(page, pageDocument(GUIDE_BODY));
+}
+
+test("Page renders Summary, Contents, and Collaborators in the outer right-hand drawer with an unobstructed prose column", async ({ page }) => {
+  await setupGuidePageFixtures(page);
 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Pages", exact: true }).first().click();
   await page.getByTestId("page-tree").locator(".app-page-row-title", { hasText: "Release Guide" }).click();
-  await expect(page.locator(".page-document")).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(".page-document").first()).toBeVisible({ timeout: 20_000 });
 
   const pageDetails = page.getByTestId("page-details-drawer");
   await expect(pageDetails).toBeVisible();
@@ -226,7 +230,7 @@ test("Page renders Summary, Contents, and Collaborators in the outer right-hand 
   await expectSummaryAboveContents(pageDetails, ["Release Guide", "1. Rollout Order", "2. Canary Ratio", "3. Verification"]);
 
   // Prose column has no floating outline card
-  await expect(page.locator(".page-document").getByTestId("document-heading-outline")).toHaveCount(0);
+  await expect(page.locator(".page-document").first().getByTestId("document-heading-outline")).toHaveCount(0);
 
   await pageDetails.getByTestId("outline-heading-item").nth(3).click();
 
@@ -286,4 +290,45 @@ test("Long paginated Channel shows full-channel Contents under Summary even when
     "文档目录",
   ]);
   await expect(page.locator(".app-message-timeline").getByTestId("document-heading-outline")).toHaveCount(0);
+});
+
+test.describe("Mobile Page details overlay", () => {
+  test.use({
+    viewport: { width: 393, height: 852 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("Phone opens Page details overlay sheet with Summary, Contents, and Collaborators, closing on heading jump", async ({ page }) => {
+    await setupGuidePageFixtures(page);
+
+    await page.goto("/app", { waitUntil: "domcontentloaded" });
+    const dock = page.getByRole("navigation", { name: "Primary" });
+    await dock.getByRole("button", { name: "Pages" }).tap();
+    const list = page.getByTestId("page-list");
+    await expect(list).toContainText("Release Guide", { timeout: 20_000 });
+    await list.getByRole("button", { name: "Release Guide" }).click();
+    await expect(page.locator(".page-document").first()).toBeVisible({ timeout: 20_000 });
+
+    const detailsBtn = page.getByRole("button", { name: "Page details" });
+    await expect(detailsBtn).toBeVisible();
+    await detailsBtn.click();
+
+    const overlay = page.getByTestId("page-details-drawer");
+    await expect(overlay).toBeVisible();
+    await expect(overlay.locator("[data-details-drawer='overlay']")).toBeVisible();
+    await expect(overlay.getByText("Deploy Hub first when authority changes are included")).toBeVisible();
+    await expect(overlay.getByText("E2E Tester")).toBeVisible();
+    await expectSummaryAboveContents(overlay, ["Release Guide", "1. Rollout Order", "2. Canary Ratio", "3. Verification"]);
+
+    // Selecting a heading closes the sheet automatically so the reader lands back on the page
+    await overlay.getByTestId("outline-heading-item").nth(2).click();
+    await expect(overlay).toHaveCount(0);
+
+    // Re-opening and tapping Back to page closes cleanly
+    await detailsBtn.click();
+    await expect(overlay).toBeVisible();
+    await overlay.getByRole("button", { name: "Back to page" }).click();
+    await expect(overlay).toHaveCount(0);
+  });
 });
