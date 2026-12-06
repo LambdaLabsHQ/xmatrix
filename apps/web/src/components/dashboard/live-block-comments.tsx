@@ -47,7 +47,16 @@ export function useLiveBlockComments(
       const range = findAnchorQuoteRange(body, anchor.quote, anchor.range);
       const from = range ? proseMirrorPosOfMarkdownOffset(doc, range.start, body) : 0;
       const to = range ? proseMirrorPosOfMarkdownOffset(doc, range.end, body) : 0;
-      const resolved = range && from < to ? doc.resolve(Math.min(from + 1, to)) : null;
+      let resolved = range && from < to ? doc.resolve(Math.min(from + 1, to)) : null;
+      if (range && from < to && (!resolved || !resolved.parent.isTextblock)) {
+        for (let pos = from; pos <= to; pos += 1) {
+          const candidate = doc.resolve(pos);
+          if (candidate.parent.isTextblock) {
+            resolved = candidate;
+            break;
+          }
+        }
+      }
       const inTextblock = Boolean(resolved?.parent.isTextblock);
       const placement = commentSlotPlacementDecision({
         hasInlineRange: Boolean(range),

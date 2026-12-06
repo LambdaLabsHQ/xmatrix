@@ -78,6 +78,10 @@ pub fn collaborator_slot_transition(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn comment_ast_run_map_range(Int64, Int64, Int64, Int64, Int64, Int64) -> CommentMappedSpan
 
+pub fn comment_block_slot_decision(Int32, Int32, Bool, Bool, Int32, Int32) -> CommentBlockSlotDecision
+
+pub fn comment_inline_code_raw_span(Int32, Int32, Int32) -> InlineCodeRawSpan
+
 pub fn comment_pick_nearest_occurrence(Int32, Int32, Int32) -> Bool
 
 pub fn comment_slot_placement_decision(Bool, Int32, Int32, Bool, Int32, Int32) -> CommentSlotPlacement
@@ -374,11 +378,15 @@ pub fn quota_retry_decide_choice(Int32, Int32) -> QuotaRetryChoiceDecision
 
 pub fn quota_retry_evaluate_readiness(Bool, Bool, Bool, Bool, Bool) -> QuotaRetryReadinessVerdict
 
+pub fn read_selection_trigger_decision(Bool, Bool, Bool, Int32, Bool, Bool, Int32, Int32) -> ReadSelectionTriggerDecision
+
 pub fn read_through_sequence_valid(Bool, Bool, Int64) -> Bool
 
 pub fn reading_selection_phase(Int64, Int64, Int64, Bool) -> Int32
 
 pub fn reborn_reuse_session_key(Bool, Bool, Bool) -> Bool
+
+pub fn resolve_comment_anchor_span(Int32, Int32, Int32) -> CommentAnchorSpanChoice
 
 pub fn retry_backoff_ms(Int32) -> Int32
 
@@ -408,7 +416,11 @@ pub fn scroll_plan_reading_compensate_x10(Int32, Int32, Int32, Bool, Bool, Int32
 
 pub fn scroll_plan_reading_scroll_event_x10(Int32, Int32, Bool, Int32) -> ScrollReadingScrollEventPlan
 
+pub fn selection_bar_vertical_placement(Int32, Int32, Int32, Int32, Int32) -> SelectionBarVerticalPlacement
+
 pub fn selection_normalize_span(Int32, Int32, Bool, Int32) -> NormalizedSelectionSpan
+
+pub fn selection_toolbar_capabilities(Bool, Bool, Bool, Bool, Int32, Bool, Bool, Int32, Int32) -> SelectionToolbarCapabilities
 
 pub fn setup_intent_attach_status(Bool, Bool) -> Int32
 
@@ -514,6 +526,16 @@ pub(all) struct ClampedObservedTime {
   observed_ms : Int64
 }
 
+pub(all) struct CommentAnchorSpanChoice {
+  source_kind : Int32
+  match_index : Int32
+}
+
+pub(all) struct CommentBlockSlotDecision {
+  should_emit : Bool
+  reason : Int32
+}
+
 pub(all) struct CommentMappedSpan {
   hit : Bool
   span_start : Int64
@@ -593,6 +615,12 @@ pub(all) struct HistoryCompactionPlan {
 pub(all) struct InkSpan {
   span_start : Int32
   span_end : Int32
+}
+
+pub(all) struct InlineCodeRawSpan {
+  valid : Bool
+  inner_start : Int32
+  inner_end : Int32
 }
 
 pub(all) struct InstanceDeletionFence {
@@ -692,6 +720,13 @@ pub(all) struct QuotaWindowExpiry {
   expires_ms : Int64
 }
 
+pub(all) struct ReadSelectionTriggerDecision {
+  should_show : Bool
+  use_passage_scope : Bool
+  passage_start : Int32
+  passage_end : Int32
+}
+
 pub(all) struct ScrollDeviationPlan {
   next_dev_x10 : Int32
   scroll_by_x10 : Int32
@@ -708,6 +743,18 @@ pub(all) struct ScrollReadingCompensatePlan {
 pub(all) struct ScrollReadingScrollEventPlan {
   action : Int32
   correction_x10 : Int32
+}
+
+pub(all) struct SelectionBarVerticalPlacement {
+  place_below : Bool
+  top_px : Int32
+}
+
+pub(all) struct SelectionToolbarCapabilities {
+  show_toolbar : Bool
+  show_formatting : Bool
+  show_comment : Bool
+  hide_local_cursor_flag : Bool
 }
 
 pub struct SpanBounds {

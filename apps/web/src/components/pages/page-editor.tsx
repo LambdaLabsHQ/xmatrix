@@ -3,6 +3,10 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
+  selectionBarVerticalPlacement,
+  selectionToolbarCapabilities,
+} from "@xmatrix/core-mbt";
+import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
 import {
@@ -66,7 +70,7 @@ import { mountSummonChip, PageMentionSummons, type PageSummons } from "./page-me
 import type { PageSessionChanges } from "./page-session-changes";
 import {
   addColumnAfter, addRowAfter, anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, deleteColumn, deleteRow, deleteTable, discussionsKey,
-  editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, scrollToSection,
+  editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, readEditorSelectionContext, readEditorSelectionViewportCoords, scrollToSection,
   sectionsKey, selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
   type HeadingActions, type ReadCard, type SectionNote,
 } from "./page-editor-setup";
@@ -118,6 +122,10 @@ interface Toolbar {
   link: string | null;
   empty: boolean;
   focused: boolean;
+  composing: boolean;
+  whollyInCodeBlock: boolean;
+  hasInlineCodeMark: boolean;
+  quoteLen: number;
   /** The selection is in a table, which shows its row and column controls. */
   inTable: boolean;
   trigger: PageTrigger | null;
@@ -127,15 +135,20 @@ interface Toolbar {
 
 function readToolbar(view: EditorView): Toolbar {
   const { state } = view;
-  const { from, to } = state.selection;
+  const { from, to, empty } = state.selection;
   const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+  const selCtx = readEditorSelectionContext(state);
   return {
     marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
     kind: blockKind(state),
     link: linkAt(state),
-    empty: state.selection.empty,
+    empty,
     inTable: isInTable(state),
     focused: view.hasFocus(),
+    composing: view.composing,
+    whollyInCodeBlock: selCtx.whollyInCodeBlock,
+    hasInlineCodeMark: selCtx.hasInlineCodeMark,
+    quoteLen: selCtx.quoteLen,
     trigger: triggersKey.getState(state) ?? null,
   };
 }
@@ -760,7 +773,6 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const openComment = useCallback((current: EditorView, caretBlock: boolean) => {
     if (!passageActions.current?.comment || !frame.current) return false;
     const { selection } = current.state;
-    if (selection.$from.parent.type.spec.code) return false;
     const anchor = selectionAnchor(current.state, session.fragment)
       ?? (caretBlock ? caretBlockAnchor(current.state, session.fragment) : null);
     if (!anchor) return false;
@@ -1233,8 +1245,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const place = (pos: number) => {
     if (!current || !frame.current) return null;
     const box = frame.current.getBoundingClientRect();
-    const at = current.coordsAtPos(pos);
-    return { left: at.left - box.left, top: at.top - box.top, bottom: at.bottom - box.top };
+    const at = readEditorSelectionViewportCoords(current, pos);
+    if (!at) return null;
+    return { left: at.left - box.left, top: at.top - box.top, bottom: at.bottom - box.top, viewportTop: at.top };
   };
   const placeTable = ($pos: ResolvedPos) => {
     if (!current || !frame.current) return null;
@@ -1250,8 +1263,21 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   };
   const section = current ? pageDocBlockAt(current.state.doc, current.state.selection.from) : "";
   const selectionActions = Boolean(actions?.discuss || actions?.comment);
-  const selectionMenu = toolbar && !toolbar.empty && toolbar.focused && current && toolbar.kind !== "code"
-    && (selectionActions || canEdit) && !commentDraft ? place(current.state.selection.from) : null;
+  const selectionCaps = toolbar && current
+    ? selectionToolbarCapabilities({
+        hasNonEmptySelection: !toolbar.empty,
+        hasFocus: toolbar.focused,
+        isComposing: toolbar.composing,
+        hasActiveDraft: Boolean(commentDraft) || linkDraft !== null,
+        whollyInCodeBlock: toolbar.whollyInCodeBlock,
+        hasInlineCodeMark: toolbar.hasInlineCodeMark,
+        canEdit,
+        canComment: selectionActions,
+        quoteLen: toolbar.quoteLen,
+        minCommentQuoteLen: 1,
+      })
+    : null;
+  const selectionMenu = selectionCaps?.showToolbar && current ? place(current.state.selection.from) : null;
   const tableAt = toolbar?.inTable && current ? placeTable(current.state.selection.$from) : null;
   const linkAtPos = linkDraft !== null && current ? place(current.state.selection.from) : null;
   const fileAtPos = fileDraft !== null && current ? place(current.state.selection.from) : null;
@@ -1410,10 +1436,10 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         face={localCursorIdentity.face}
         hasPlaceholder={Boolean(placeholder && (!drawn || drawn.doc.textContent.length === 0))}
         editable={canEdit}
-        hideFlag={Boolean(selectionMenu)}
+        hideFlag={Boolean(selectionMenu && selectionCaps?.hideLocalCursorFlag)}
       />
-      {selectionMenu && (() => {
-        const formatting = canEdit && toolbar
+      {selectionMenu && selectionCaps && (() => {
+        const formatting = selectionCaps.showFormatting && toolbar
           ? {
               marks: toolbar.marks,
               link: toolbar.link,
@@ -1421,17 +1447,19 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
               onOpenLink: () => setLinkDraft(toolbar.link ?? ""),
             }
           : null;
-        const primaryAction = actions?.comment
-          ? {
-              label: "Comment",
-              onClick: () => { if (current) openComment(current, false); },
-            }
-          : actions?.discuss
-            ? {
-                label: "Discuss",
-                onClick: () => actions.discuss!(section, current ? selectionAnchor(current.state, session.fragment) ?? undefined : undefined),
-              }
-            : null;
+        const primaryAction = selectionCaps.showComment
+          ? (actions?.comment
+              ? {
+                  label: "Comment",
+                  onClick: () => { if (current) openComment(current, false); },
+                }
+              : actions?.discuss
+                ? {
+                    label: "Discuss",
+                    onClick: () => actions.discuss!(section, current ? selectionAnchor(current.state, session.fragment) ?? undefined : undefined),
+                  }
+                : null)
+          : null;
         const isCoarseMobile = typeof window !== "undefined"
           && typeof window.matchMedia === "function"
           && (window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches);
@@ -1459,9 +1487,16 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
             document.body,
           );
         }
+        const vertical = selectionBarVerticalPlacement({
+          selectionTopViewport: selectionMenu.viewportTop,
+          selectionTopLocal: selectionMenu.top,
+          selectionBottomLocal: selectionMenu.bottom,
+          clearancePx: 56,
+          gapPx: 6,
+        });
         return (
-          <div className="absolute z-20 -translate-y-full"
-            style={{ left: Math.max(0, selectionMenu.left - 8), top: selectionMenu.top - 6 }}>
+          <div className={vertical.placeBelow ? "absolute z-20" : "absolute z-20 -translate-y-full"}
+            style={{ left: Math.max(0, selectionMenu.left - 8), top: vertical.topPx }}>
             <SelectionToolbarPopover
               testId="page-selection-menu"
               formatting={formatting}

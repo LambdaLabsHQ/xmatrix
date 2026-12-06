@@ -412,3 +412,461 @@ pub fn margin_comment_visibility_plan(
     total_visible: clamped_placed + overflow,
   }
 }
+
+///|
+/// Unified selection toolbar capability policy shared by PageEditor and
+/// Channel LiveBlockEditor. Proved exhaustively by Z3 via `moon prove`.
+pub(all) struct SelectionToolbarCapabilities {
+  show_toolbar : Bool
+  show_formatting : Bool
+  show_comment : Bool
+  hide_local_cursor_flag : Bool
+}
+
+///|
+/// Decides whether the selection toolbar, rich-text formatting buttons,
+/// Comment button, and local-cursor flag suppression are active for an editor
+/// selection across every state combination.
+///
+/// `code_context`:
+///   - `0`: plain prose / heading / list / table
+///   - `1`: inline `` `code` `` mark (starts in, ends in, or spans inline code)
+///   - `2`: wholly inside a fenced `code_block`
+///
+/// Z3-proved invariants:
+///   1. Empty selection, unfocused editor, active IME composition, or an open
+///      comment/link draft strictly hides the toolbar and restores the cursor flag.
+///   2. Inline `code` marks (`code_context == 1`) NEVER suppress the toolbar,
+///      formatting, or Comment (fixing selections starting inside inline `` `code` ``).
+///   3. Selections wholly inside a fenced `code_block` (`code_context == 2`)
+///      hide formatting ONLY, keeping toolbar + Comment available whenever `quote_len` suffices.
+///   4. `show_comment` holds iff `active && can_comment && quote_len >= min_comment_quote_len`,
+///      making a dead/no-op Comment button impossible.
+///   5. `hide_local_cursor_flag == show_toolbar` so the local cursor pill never
+///      overlaps an open toolbar and never gets stuck hidden.
+#export_name("selection_toolbar_capabilities")
+pub fn selection_toolbar_capabilities(
+  has_non_empty_selection : Bool,
+  has_focus : Bool,
+  is_composing : Bool,
+  has_active_draft : Bool,
+  code_context : Int,
+  can_edit : Bool,
+  can_comment : Bool,
+  quote_len : Int,
+  min_comment_quote_len : Int,
+) -> SelectionToolbarCapabilities where {
+  proof_require: code_context >= 0 && code_context <= 2,
+  proof_require: quote_len >= 0 && quote_len <= 100_000,
+  proof_require: min_comment_quote_len >= 1 && min_comment_quote_len <= 16,
+  proof_ensure: res => res.hide_local_cursor_flag == res.show_toolbar,
+  proof_ensure: res => if res.show_toolbar {
+    res.show_formatting || res.show_comment
+  } else {
+    !res.show_formatting && !res.show_comment
+  },
+  proof_ensure: res => if !has_non_empty_selection || !has_focus || is_composing || has_active_draft {
+    !res.show_toolbar && !res.show_formatting && !res.show_comment && !res.hide_local_cursor_flag
+  } else {
+    true
+  },
+  proof_ensure: res => if has_non_empty_selection && has_focus && !is_composing && !has_active_draft && code_context == 1 {
+    res.show_formatting == can_edit &&
+    res.show_comment == (can_comment && quote_len >= min_comment_quote_len)
+  } else {
+    true
+  },
+  proof_ensure: res => if has_non_empty_selection && has_focus && !is_composing && !has_active_draft && code_context == 2 {
+    !res.show_formatting &&
+    res.show_comment == (can_comment && quote_len >= min_comment_quote_len)
+  } else {
+    true
+  },
+  proof_ensure: res => if has_non_empty_selection && has_focus && !is_composing && !has_active_draft && code_context == 0 {
+    res.show_formatting == can_edit &&
+    res.show_comment == (can_comment && quote_len >= min_comment_quote_len)
+  } else {
+    true
+  },
+  proof_ensure: res => if res.show_comment {
+    can_comment && quote_len >= min_comment_quote_len
+  } else {
+    true
+  },
+} {
+  if !has_non_empty_selection || !has_focus || is_composing || has_active_draft {
+    {
+      show_toolbar: false,
+      show_formatting: false,
+      show_comment: false,
+      hide_local_cursor_flag: false,
+    }
+  } else if code_context == 2 {
+    if can_comment && quote_len >= min_comment_quote_len {
+      {
+        show_toolbar: true,
+        show_formatting: false,
+        show_comment: true,
+        hide_local_cursor_flag: true,
+      }
+    } else {
+      {
+        show_toolbar: false,
+        show_formatting: false,
+        show_comment: false,
+        hide_local_cursor_flag: false,
+      }
+    }
+  } else if can_edit {
+    if can_comment && quote_len >= min_comment_quote_len {
+      {
+        show_toolbar: true,
+        show_formatting: true,
+        show_comment: true,
+        hide_local_cursor_flag: true,
+      }
+    } else {
+      {
+        show_toolbar: true,
+        show_formatting: true,
+        show_comment: false,
+        hide_local_cursor_flag: true,
+      }
+    }
+  } else if can_comment && quote_len >= min_comment_quote_len {
+    {
+      show_toolbar: true,
+      show_formatting: false,
+      show_comment: true,
+      hide_local_cursor_flag: true,
+    }
+  } else {
+    {
+      show_toolbar: false,
+      show_formatting: false,
+      show_comment: false,
+      hide_local_cursor_flag: false,
+    }
+  }
+}
+
+///|
+/// Exhaustive trigger and passage-scope decision for read-only DOM selections
+/// (`ReductionRequestSelectionPopover`). Proved by Z3 via `moon prove`.
+pub(all) struct ReadSelectionTriggerDecision {
+  should_show : Bool
+  use_passage_scope : Bool
+  passage_start : Int
+  passage_end : Int
+}
+
+///|
+/// Decides whether the read-only Channel selection popover fires and resolves
+/// its passage bounds.
+///
+/// Z3-proved invariants:
+///   1. Selections inside excluded nodes (`.ProseMirror`, `textarea`, `input`,
+///      comment cards), across multiple message hosts, or outside `[2, 400]`
+///      chars strictly suppress the read-only popover (mutual exclusion with
+///      LiveBlockEditor).
+///   2. Every valid read-only selection inside a single message host ALWAYS
+///      triggers (`should_show == true`), even when `data-comment-passage`
+///      attributes are missing or dragged past a paragraph boundary.
+///   3. Valid `data-comment-passage` bounds (`0 <= start < end`) are preserved
+///      verbatim; missing/invalid bounds cleanly fall back to `[0, -1)` (full
+///      message body).
+#export_name("read_selection_trigger_decision")
+pub fn read_selection_trigger_decision(
+  enabled : Bool,
+  in_excluded_node : Bool,
+  same_host : Bool,
+  quote_len : Int,
+  has_rect : Bool,
+  has_passage_attrs : Bool,
+  raw_passage_start : Int,
+  raw_passage_end : Int,
+) -> ReadSelectionTriggerDecision where {
+  proof_require: quote_len >= 0 && quote_len <= 100_000,
+  proof_require: raw_passage_start >= -1 && raw_passage_start <= 1_000_000,
+  proof_require: raw_passage_end >= -1 && raw_passage_end <= 1_000_000,
+  proof_ensure: res => if !enabled ||
+    in_excluded_node ||
+    !same_host ||
+    !has_rect ||
+    quote_len < 2 ||
+    quote_len > 400 {
+    !res.should_show &&
+    !res.use_passage_scope &&
+    res.passage_start == 0 &&
+    res.passage_end == -1
+  } else {
+    res.should_show &&
+    (if has_passage_attrs && raw_passage_start >= 0 && raw_passage_end > raw_passage_start {
+      res.use_passage_scope &&
+      res.passage_start == raw_passage_start &&
+      res.passage_end == raw_passage_end
+    } else {
+      !res.use_passage_scope &&
+      res.passage_start == 0 &&
+      res.passage_end == -1
+    })
+  },
+} {
+  if !enabled ||
+    in_excluded_node ||
+    !same_host ||
+    !has_rect ||
+    quote_len < 2 ||
+    quote_len > 400 {
+    {
+      should_show: false,
+      use_passage_scope: false,
+      passage_start: 0,
+      passage_end: -1,
+    }
+  } else if has_passage_attrs &&
+    raw_passage_start >= 0 &&
+    raw_passage_end > raw_passage_start {
+    {
+      should_show: true,
+      use_passage_scope: true,
+      passage_start: raw_passage_start,
+      passage_end: raw_passage_end,
+    }
+  } else {
+    {
+      should_show: true,
+      use_passage_scope: false,
+      passage_start: 0,
+      passage_end: -1,
+    }
+  }
+}
+
+///|
+/// Vertical placement decision for floating editor selection toolbars so
+/// selections near the top edge of the viewport flip cleanly below instead of
+/// clipping out of view. Proved by Z3 via `moon prove`.
+pub(all) struct SelectionBarVerticalPlacement {
+  place_below : Bool
+  top_px : Int
+}
+
+///|
+/// Chooses above-selection vs below-selection placement for a floating toolbar
+/// anchored inside a relative container.
+///
+/// Z3-proved invariants:
+///   1. Whenever `selection_top_viewport < clearance_px`, flips below the
+///      selected line (`place_below == true`, `top_px == selection_bottom_local + gap_px`).
+///   2. Otherwise floats above (`place_below == false`, `top_px == selection_top_local - gap_px`).
+///   3. Strictly non-overlapping with the selected line span.
+#export_name("selection_bar_vertical_placement")
+pub fn selection_bar_vertical_placement(
+  selection_top_viewport : Int,
+  selection_top_local : Int,
+  selection_bottom_local : Int,
+  clearance_px : Int,
+  gap_px : Int,
+) -> SelectionBarVerticalPlacement where {
+  proof_require: selection_top_viewport >= -100_000 && selection_top_viewport <= 100_000,
+  proof_require: selection_top_local >= -100_000 && selection_top_local <= 100_000,
+  proof_require: selection_bottom_local >= selection_top_local && selection_bottom_local <= 100_000,
+  proof_require: clearance_px >= 1 && clearance_px <= 200,
+  proof_require: gap_px >= 0 && gap_px <= 64,
+  proof_ensure: res => if selection_top_viewport < clearance_px {
+    res.place_below &&
+    res.top_px == selection_bottom_local + gap_px &&
+    res.top_px >= selection_bottom_local
+  } else {
+    !res.place_below &&
+    res.top_px == selection_top_local - gap_px &&
+    res.top_px <= selection_top_local
+  },
+} {
+  if selection_top_viewport < clearance_px {
+    { place_below: true, top_px: selection_bottom_local + gap_px }
+  } else {
+    { place_below: false, top_px: selection_top_local - gap_px }
+  }
+}
+
+///|
+/// Match-source and bounded index selection for resolving a browser selection's
+/// anchor range (`selectedAnchorQuoteRange`).
+///   - `source_kind == 0`: no matches anywhere
+///   - `source_kind == 1`: matched inside the passage slice
+///   - `source_kind == 2`: matched in full-body fallback
+pub(all) struct CommentAnchorSpanChoice {
+  source_kind : Int
+  match_index : Int
+}
+
+///|
+/// Resolves whether to pick from passage matches (`source_kind == 1`), fall
+/// back to full-body matches (`source_kind == 2`), or report absence (`0`),
+/// guaranteeing an in-bounds `match_index` whenever any match exists.
+#export_name("resolve_comment_anchor_span")
+pub fn resolve_comment_anchor_span(
+  passage_match_count : Int,
+  fallback_match_count : Int,
+  raw_occurrence : Int,
+) -> CommentAnchorSpanChoice where {
+  proof_require: passage_match_count >= 0 && passage_match_count <= 100_000,
+  proof_require: fallback_match_count >= 0 && fallback_match_count <= 100_000,
+  proof_require: raw_occurrence >= 0 && raw_occurrence <= 100_000,
+  proof_ensure: res => if passage_match_count > 0 {
+    res.source_kind == 1 &&
+    res.match_index >= 0 &&
+    res.match_index < passage_match_count &&
+    (if raw_occurrence < passage_match_count {
+      res.match_index == raw_occurrence
+    } else {
+      res.match_index == passage_match_count - 1
+    })
+  } else if fallback_match_count > 0 {
+    res.source_kind == 2 &&
+    res.match_index >= 0 &&
+    res.match_index < fallback_match_count &&
+    (if raw_occurrence < fallback_match_count {
+      res.match_index == raw_occurrence
+    } else {
+      res.match_index == fallback_match_count - 1
+    })
+  } else {
+    res.source_kind == 0 && res.match_index == 0
+  },
+} {
+  if passage_match_count > 0 {
+    let idx = if raw_occurrence < passage_match_count {
+      raw_occurrence
+    } else {
+      passage_match_count - 1
+    }
+    { source_kind: 1, match_index: idx }
+  } else if fallback_match_count > 0 {
+    let idx = if raw_occurrence < fallback_match_count {
+      raw_occurrence
+    } else {
+      fallback_match_count - 1
+    }
+    { source_kind: 2, match_index: idx }
+  } else {
+    { source_kind: 0, match_index: 0 }
+  }
+}
+
+///|
+/// Exact inner UTF-16 span of an inline `<code>` element inside Markdown
+/// backtick fences (e.g. `` `foo` `` with `delimiter_len = 1`, or ```` ``foo`` ````
+/// with `delimiter_len = 2`), so HAST text nodes inside `<code>` inherit exact
+/// raw offsets for `comment_ast_run_map_range`. Proved by Z3 via `moon prove`.
+pub(all) struct InlineCodeRawSpan {
+  valid : Bool
+  inner_start : Int
+  inner_end : Int
+}
+
+///|
+/// Strips matching leading/trailing backtick delimiters from a `<code>` HAST
+/// element's Markdown position span.
+///
+/// Z3-proved invariants:
+///   1. Whenever `elem_raw_start + 2 * delimiter_len < elem_raw_end`, returns
+///      exact inner span `[elem_raw_start + delimiter_len, elem_raw_end - delimiter_len)`
+///      strictly inside `[elem_raw_start, elem_raw_end)`.
+///   2. Otherwise falls back to `[elem_raw_start, elem_raw_end)` whenever
+///      `elem_raw_end > elem_raw_start`, never inverting or escaping bounds.
+#export_name("comment_inline_code_raw_span")
+pub fn comment_inline_code_raw_span(
+  elem_raw_start : Int,
+  elem_raw_end : Int,
+  delimiter_len : Int,
+) -> InlineCodeRawSpan where {
+  proof_require: elem_raw_start >= 0 && elem_raw_start <= 1_000_000,
+  proof_require: elem_raw_end >= 0 && elem_raw_end <= 1_000_000,
+  proof_require: delimiter_len >= 0 && delimiter_len <= 16,
+  proof_ensure: res => if elem_raw_end <= elem_raw_start {
+    !res.valid && res.inner_start == elem_raw_start && res.inner_end == elem_raw_start
+  } else if elem_raw_start + delimiter_len + delimiter_len < elem_raw_end {
+    res.valid &&
+    res.inner_start == elem_raw_start + delimiter_len &&
+    res.inner_end == elem_raw_end - delimiter_len &&
+    res.inner_start >= elem_raw_start &&
+    res.inner_end <= elem_raw_end &&
+    res.inner_start < res.inner_end
+  } else {
+    res.valid &&
+    res.inner_start == elem_raw_start &&
+    res.inner_end == elem_raw_end &&
+    res.inner_start < res.inner_end
+  },
+} {
+  if elem_raw_end <= elem_raw_start {
+    { valid: false, inner_start: elem_raw_start, inner_end: elem_raw_start }
+  } else if elem_raw_start + delimiter_len + delimiter_len < elem_raw_end {
+    {
+      valid: true,
+      inner_start: elem_raw_start + delimiter_len,
+      inner_end: elem_raw_end - delimiter_len,
+    }
+  } else {
+    { valid: true, inner_start: elem_raw_start, inner_end: elem_raw_end }
+  }
+}
+
+///|
+/// Exact HAST leaf-block placement decision for an inline comment slot.
+///   - `reason == 0`: block does not own this comment
+///   - `reason == 1`: block contains the highlighted `<span data-comment-id>`
+///   - `reason == 2`: block's AST raw Markdown span overlaps the anchor span
+///     (e.g. `<pre>` Shiki code block or reference chip), keeping the slot
+///     immediately under its exact block instead of falling to message bottom.
+pub(all) struct CommentBlockSlotDecision {
+  should_emit : Bool
+  reason : Int
+}
+
+///|
+/// Proves exact leaf-block ownership for inline comment slot injection:
+///   1. Highlighted spans always bind the comment to their containing block.
+///   2. Unhighlighted blocks (such as `<pre>` code blocks) bind the comment iff
+///      their AST raw span overlaps `[anchor_raw_start, anchor_raw_end)`.
+///   3. Disjoint blocks NEVER steal a comment slot (`should_emit == false`).
+#export_name("comment_block_slot_decision")
+pub fn comment_block_slot_decision(
+  anchor_raw_start : Int,
+  anchor_raw_end : Int,
+  block_has_highlighted_span : Bool,
+  block_has_pos : Bool,
+  block_raw_start : Int,
+  block_raw_end : Int,
+) -> CommentBlockSlotDecision where {
+  proof_require: anchor_raw_start >= 0 && anchor_raw_start <= 1_000_000,
+  proof_require: anchor_raw_end >= 0 && anchor_raw_end <= 1_000_000,
+  proof_require: block_raw_start >= 0 && block_raw_start <= 1_000_000,
+  proof_require: block_raw_end >= 0 && block_raw_end <= 1_000_000,
+  proof_ensure: res => if block_has_highlighted_span {
+    res.should_emit && res.reason == 1
+  } else if block_has_pos &&
+    anchor_raw_start < anchor_raw_end &&
+    block_raw_start < block_raw_end &&
+    anchor_raw_start < block_raw_end &&
+    anchor_raw_end > block_raw_start {
+    res.should_emit && res.reason == 2
+  } else {
+    !res.should_emit && res.reason == 0
+  },
+} {
+  if block_has_highlighted_span {
+    { should_emit: true, reason: 1 }
+  } else if block_has_pos &&
+    anchor_raw_start < anchor_raw_end &&
+    block_raw_start < block_raw_end &&
+    anchor_raw_start < block_raw_end &&
+    anchor_raw_end > block_raw_start {
+    { should_emit: true, reason: 2 }
+  } else {
+    { should_emit: false, reason: 0 }
+  }
+}

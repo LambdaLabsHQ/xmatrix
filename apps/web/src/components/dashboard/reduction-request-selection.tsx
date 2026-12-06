@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { readSelectionTriggerDecision } from "@xmatrix/core-mbt";
 import { SelectionToolbarPopover } from "@/components/ui/selection-toolbar-popover";
 import { clearSelectionWithin } from "@/lib/clear-selection-within";
 import {
@@ -23,8 +24,6 @@ interface FloatingSelectionState {
   readonly placement: SelectionPopoverPlacement;
 }
 
-const MIN_SELECTION_CHARS = 2;
-const MAX_SELECTION_CHARS = 400;
 const POPOVER_PRESS_HOLD_MS = 350;
 const POINTER_FRESH_MS = 600;
 
@@ -54,7 +53,7 @@ function isExcludedSelectionNode(node: Node | null): boolean {
   if (!node) return false;
   const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
   if (!el) return false;
-  return Boolean(el.closest("textarea, input, [data-reduction-request-card]"));
+  return Boolean(el.closest("textarea, input, .ProseMirror, [data-reduction-request-card]"));
 }
 
 function messageBodyHost(node: Node | null): HTMLElement | null {
@@ -116,23 +115,40 @@ function isCoarsePointerDevice(): boolean {
 
 function readFloatingSelection(
   container: HTMLElement | null,
+  enabled: boolean,
   lastPointer: { readonly x: number; readonly y: number; readonly at: number } | null,
 ): FloatingSelectionState | null {
   if (!container || typeof window === "undefined") return null;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
   const quote = selection.toString().replace(/\s+/gu, " ").trim();
-  if (quote.length < MIN_SELECTION_CHARS || quote.length > MAX_SELECTION_CHARS) return null;
-
   const range = selection.getRangeAt(0);
-  const host = resolveSelectionBodyHost(range, container);
-  if (!host) return null;
+  const inExcludedNode =
+    isExcludedSelectionNode(range.startContainer) || isExcludedSelectionNode(range.endContainer);
+  const host = inExcludedNode ? null : resolveSelectionBodyHost(range, container);
+  const targetMessageId = host?.getAttribute(MESSAGE_BODY_ATTRIBUTE)?.trim() ?? "";
+  const rect = host && targetMessageId ? measureRangeRect(range) : null;
 
-  const targetMessageId = host.getAttribute(MESSAGE_BODY_ATTRIBUTE)?.trim();
-  if (!targetMessageId) return null;
-
-  const rect = measureRangeRect(range);
-  if (!rect) return null;
+  const passageOf = (node: Node) =>
+    (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-comment-passage]");
+  const startPassage = host ? passageOf(range.startContainer) : null;
+  const endPassage = host ? passageOf(range.endContainer) : null;
+  const hasPassages = Boolean(
+    host && startPassage && endPassage && host.contains(startPassage) && host.contains(endPassage),
+  );
+  const parsedStart = hasPassages ? Number(startPassage!.dataset.commentPassage?.split(":")[0]) : -1;
+  const parsedEnd = hasPassages ? Number(endPassage!.dataset.commentPassage?.split(":")[1]) : -1;
+  const decision = readSelectionTriggerDecision({
+    enabled,
+    inExcludedNode,
+    sameHost: Boolean(host && targetMessageId),
+    quoteLen: quote.length,
+    hasRect: Boolean(rect),
+    hasPassageAttrs: hasPassages,
+    rawPassageStart: Number.isSafeInteger(parsedStart) ? parsedStart : -1,
+    rawPassageEnd: Number.isSafeInteger(parsedEnd) ? parsedEnd : -1,
+  });
+  if (!decision.shouldShow || !host || !targetMessageId || !rect) return null;
 
   const freshPointer = lastPointer && Date.now() - lastPointer.at <= POINTER_FRESH_MS
     ? { x: lastPointer.x, y: lastPointer.y }
@@ -148,16 +164,9 @@ function readFloatingSelection(
     ...(focusRect ? { focusRect } : {}),
     ...(vv ? { visualViewportHeight: vv.height, visualViewportOffsetTop: vv.offsetTop } : {}),
   });
-  const passageOf = (node: Node) =>
-    (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-comment-passage]");
-  const startPassage = passageOf(range.startContainer);
-  const endPassage = passageOf(range.endContainer);
-  if (!startPassage || !endPassage || !host.contains(startPassage) || !host.contains(endPassage)) return null;
-  const passageStart = Number(startPassage.dataset.commentPassage?.split(":")[0]);
-  const passageEnd = Number(endPassage.dataset.commentPassage?.split(":")[1]);
-  if (!Number.isSafeInteger(passageStart) || !Number.isSafeInteger(passageEnd)) return null;
+  const prefixScope = decision.usePassageScope && startPassage ? startPassage : host;
   const prefix = document.createRange();
-  prefix.selectNodeContents(startPassage);
+  prefix.selectNodeContents(prefixScope);
   prefix.setEnd(range.startContainer, range.startOffset);
   const fragment = prefix.cloneContents();
   for (const embedded of fragment.querySelectorAll("[data-inline-comment-slot], [data-page-cursor]")) embedded.remove();
@@ -165,8 +174,8 @@ function readFloatingSelection(
     anchor: {
       targetMessageId,
       quote,
-      passageStart,
-      passageEnd,
+      passageStart: decision.passageStart,
+      passageEnd: decision.passageEnd,
       textBeforeSelection: fragment.textContent ?? "",
     },
     placement,
@@ -212,7 +221,7 @@ export function ReductionRequestSelectionPopover({
     let frameId = 0;
     const sync = () => {
       frameId = 0;
-      const next = readFloatingSelection(containerRef.current, lastPointerRef.current);
+      const next = readFloatingSelection(containerRef.current, enabled, lastPointerRef.current);
       if (!next && pressingPopoverRef.current) return;
       setFloating(next);
     };
