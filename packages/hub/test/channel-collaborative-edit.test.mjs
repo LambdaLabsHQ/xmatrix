@@ -1114,3 +1114,47 @@ test("edit-message reads liveRouting and openQuestionsByInstance inside its comm
   assert.equal(queries.filter((name) => name === "message_live_routing_v1").length, 1);
   assert.equal(queries.includes("norn_open_question_cards_by_asker_v1"), false);
 });
+
+test("edit-message canonicalizes attachment UUIDs against committed attachments without Concurrent edit conflict and returns attachments", async () => {
+  const uploadUuid = "869b08e2-87b2-408e-a70b-5396cfe21b0e";
+  const originalBody = "本频道此前规划的所有整改项至此已全部闭环。";
+  const row = await makeStoredBlock({
+    messageId: "msg-agent-attachment-merge",
+    body: `${originalBody}\n\n![image.png](attachment:${uploadUuid})`,
+    appMetadata: {
+      xmatrixLastEditedBy: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    },
+  });
+  row.attachments_json = [
+    {
+      id: uploadUuid,
+      name: "image.png",
+      mimeType: "image/png",
+      size: 34814,
+      mediaId: "media-1",
+    },
+  ];
+  const { db } = makeEditDb(row);
+  const canonicalBody = `${originalBody}\n\n![image.png](attachment:1)`;
+  const editInput = {
+    commandId: "cmd-attachment-canonical-merge",
+    channelId: "ch-1",
+    messageId: row.message_id,
+    baseBody: originalBody,
+    body: canonicalBody,
+    principal: { kind: "user", id: "user-daniel" },
+    actorSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  };
+  const result = await postgresMessageMutation(ENV_BASE, "edit-message", editInput, {
+    database: db,
+    spaceId: "sp-1",
+    placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 },
+  });
+
+  assert.equal(result.editedMessage.body, canonicalBody);
+  assert.equal(result.editedMessage.body.includes("Concurrent edit"), false);
+  assert.equal(result.editedMessage.body.includes(uploadUuid), false);
+  assert.equal(Array.isArray(result.attachments), true);
+  assert.equal(result.attachments.length, 1);
+  assert.equal(result.attachments[0].id, uploadUuid);
+});

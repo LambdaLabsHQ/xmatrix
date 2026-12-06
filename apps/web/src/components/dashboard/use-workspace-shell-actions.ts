@@ -3201,50 +3201,70 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               },
             )
           : { body, selections: options?.selections ? [...options.selections] : [] };
-        if (newAttachments.length && channel) {
-          const bindings = messageAttachmentBindings(newAttachments);
-          const committed = await commitMessageAttachmentRefs({
-            token: accessToken,
-            messageId,
-            visibilityScopeId: channelVisibilityScope({
-              mode: channel.mode,
-              channelId: channel.id,
-              spaceId: channel.spaceId,
-            }),
-            attachments: bindings,
-          });
-          await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
-        }
-        const invocationSelections = normalized.selections.length && spaceId
-          ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, spaceId)
-          : undefined;
-        // Optimistically reflect the edited body in the local history entry so closing
-        // a bound tail editor or clicking back into the block never flashes the old body
-        // while the PATCH round-trip is still in flight; roll back if the PATCH fails.
+        // Optimistically reflect the edited body and newly committed attachments
+        // before the network round-trips start so closing the editor never flashes
+        // the old body or missing `image.png` alt text while commits are in flight;
+        // roll back cleanly if any request fails.
         const heldMessages = s.historyBook.get(channelId)?.messages;
         const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
-        if (previousHeld && !previousHeld.recalledAt && previousHeld.body !== normalized.body) {
+        const optimisticUpdateNeeded = Boolean(
+          previousHeld
+          && !previousHeld.recalledAt
+          && (previousHeld.body !== normalized.body || newAttachments.length > 0),
+        );
+        if (newAttachments.length > 0 && s.user?.id) {
+          seedChannelAttachmentMedia(
+            { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
+            newAttachments,
+            allAttachments,
+          );
+        }
+        if (optimisticUpdateNeeded && previousHeld) {
           mergeAndRememberChannelHistory(channelId, [{
             ...previousHeld,
             body: normalized.body,
+            ...(newAttachments.length > 0 ? { attachments: allAttachments } : {}),
           }], undefined, false);
         }
         try {
+          if (newAttachments.length && channel) {
+            const bindings = messageAttachmentBindings(newAttachments);
+            const committed = await commitMessageAttachmentRefs({
+              token: accessToken,
+              messageId,
+              visibilityScopeId: channelVisibilityScope({
+                mode: channel.mode,
+                channelId: channel.id,
+                spaceId: channel.spaceId,
+              }),
+              attachments: bindings,
+            });
+            await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
+          }
+          const invocationSelections = normalized.selections.length && spaceId
+            ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, spaceId)
+            : undefined;
           const updated = await updateChannelMessage(accessToken, channelId, messageId, normalized.body, {
             notifyAgents: options?.notifyAgents,
             ...(options?.baseBody !== undefined ? { baseBody: options.baseBody } : {}),
             ...(invocationSelections ? { invocationSelections } : {}),
           });
+          const mergedAttachments = updated.attachments && updated.attachments.length > 0
+            ? updated.attachments
+            : (allAttachments.length > 0 ? allAttachments : updated.attachments);
+          const resolvedUpdated = mergedAttachments !== updated.attachments
+            ? { ...updated, attachments: mergedAttachments }
+            : updated;
           if (newAttachments.length > 0 && s.user?.id) {
             seedChannelAttachmentMedia(
               { channelId, viewerId: `user:${s.user.id}`, authenticated: true },
               newAttachments,
-              updated.attachments,
+              resolvedUpdated.attachments,
             );
           }
-          return updated;
+          return resolvedUpdated;
         } catch (err) {
-          if (previousHeld && !previousHeld.recalledAt && previousHeld.body !== normalized.body) {
+          if (optimisticUpdateNeeded && previousHeld) {
             const currentHeld = s.historyBook.get(channelId)?.messages;
             if (currentHeld) {
               const restored = currentHeld.map((entry) => (

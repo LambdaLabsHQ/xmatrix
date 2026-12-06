@@ -47,6 +47,7 @@ import {
 } from "./relay-v2-primitives";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { compactMessageBodyPreview } from "./message-body-preview";
+import { canonicalizeAttachmentRefsByList } from "./channel-block-attachment-refs";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import {
   postgresRetryAfterSeconds, postgresTransactionConflict, retryablePostgresFailure, TRANSACTION_CONFLICT,
@@ -1432,12 +1433,24 @@ async function prepareEditedCandidate(
     typeof bundle.residual.appMetadata === "object" && !Array.isArray(bundle.residual.appMetadata)
     ? bundle.residual.appMetadata as Record<string, unknown>
     : undefined;
-  let body = incomingBody;
+  const candidateAttachments = Array.isArray(candidate.attachments) ? candidate.attachments : [];
+  let body = family === "edit-message"
+    ? canonicalizeAttachmentRefsByList(incomingBody, candidateAttachments)
+    : incomingBody;
   if (family === "edit-message") {
     if (input.baseBody !== undefined) {
-      const normalizedBase = normalizeMessageBodyForMerge(input.baseBody);
-      const normalizedCurrent = normalizeMessageBodyForMerge(bundle.body);
-      const normalizedIncoming = normalizeMessageBodyForMerge(incomingBody);
+      const normalizedBase = canonicalizeAttachmentRefsByList(
+        normalizeMessageBodyForMerge(input.baseBody),
+        candidateAttachments,
+      );
+      const normalizedCurrent = canonicalizeAttachmentRefsByList(
+        normalizeMessageBodyForMerge(bundle.body),
+        candidateAttachments,
+      );
+      const normalizedIncoming = canonicalizeAttachmentRefsByList(
+        normalizeMessageBodyForMerge(body),
+        candidateAttachments,
+      );
       if (normalizedBase !== normalizedCurrent && normalizedIncoming !== normalizedCurrent) {
         const sameAuthorSoleWriter = isOriginalAuthor &&
           !Object.prototype.hasOwnProperty.call(existingAppMetadata ?? {}, LAST_EDITED_BY_METADATA_KEY);
@@ -1449,7 +1462,7 @@ async function prepareEditedCandidate(
           );
           body = wordMerge.ok
             ? normalizeMessageBodyForMerge(wordMerge.text)
-            : incomingBody;
+            : body;
         } else {
           const actorLabel =
             (typeof actorSnapshot?.label === "string" && actorSnapshot.label.trim()) ||
@@ -1646,6 +1659,7 @@ export async function postgresMessageMutation(
             ? { parentMessageId: candidate.parentMessageId } : {}),
           from: editedMessage.from,
           ...(editedMessage.editedBy ? { editedBy: editedMessage.editedBy } : {}),
+          ...(Array.isArray(editedMessage.attachments) ? { attachments: editedMessage.attachments } : {}),
           fanoutSpaceId: spaceId,
           previousBody: bundle.body,
           ...(liveRouting !== undefined ? { liveRouting } : {}),

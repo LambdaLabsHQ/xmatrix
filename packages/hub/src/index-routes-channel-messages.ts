@@ -743,6 +743,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       ...(typeof result.payload.position === "string" ? { position: result.payload.position } : {}),
       ...(typeof result.payload.parentMessageId === "string" ? { parentMessageId: result.payload.parentMessageId } : {}),
       ...(result.payload.editedBy ? { editedBy: result.payload.editedBy } : {}),
+      ...(Array.isArray(result.payload.attachments) ? { attachments: result.payload.attachments } : {}),
       ...(Array.isArray(result.payload.wokenInstanceIds)
         ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
       body: typeof result.payload.body === "string"
