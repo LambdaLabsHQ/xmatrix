@@ -1,6 +1,6 @@
 # Norn snapshot
 
-Source: https://github.com/norn-lang/norn/tree/1976fc0837f22feb4f2688e31617e551e91e3c0c
+Source: https://github.com/norn-lang/norn/tree/50cb9857f5c1582deafa52b5a38f749e7f0861ef
 
 Apache-2.0; see LICENSE. The parser, the checker, the compiler, the evaluator and
 the request ledger are included. A program stores no state of its own: each pass

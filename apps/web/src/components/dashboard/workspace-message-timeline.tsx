@@ -34,7 +34,6 @@ import {
   existingInstanceMentionScanner,
   faceKey,
   harnessSignedOutNoticeOf,
-  HUB_ROUTES,
   legacyStripeEventFacts,
   machineOfflineNoticeOf,
   messageExternalAppSource,
@@ -86,7 +85,6 @@ import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { openNativeAttachmentPanel } from "./composer-attachment-picker";
 import { useMountScope, useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { errorFromResponse, xmatrixRawResponse } from "@/lib/query/api-client";
-import { xmatrixHubRead } from "@/lib/query/hub-read";
 import { isSupportableFailureNotice, supportHandoffCardOf, useSupportAccessNoteRefresh } from "@/lib/support-handoff";
 import { cn } from "@/lib/utils";
 import { setBounded } from "../../lib/bounded-collection";
@@ -97,6 +95,7 @@ import { BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
+import { channelWaitingMessageId, MessageNeedsYouBar } from "./message-needs-you-bar";
 import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
@@ -254,15 +253,14 @@ import {
   extractReadingFocusRange,
   extractWorkingPresenceSelection,
   isPendingHumanCoEdit,
-  READING_SELECTION_DURATION_MS,
-  READING_SELECTION_FADE_MS,
   REDUCTION_ANCHOR_COLOR,
-  resolveCoEditBaselineBody,
-  resolveReadingSelectionPhase,
-  type ChannelBlockRevisionsPayload,
-  type CoEditActorIdentity,
   type CollaborativeSelectionRange,
 } from "./collaborative-selection";
+import {
+  useCoEditBaselineBody,
+  useTransientReadingSelection,
+  type ReadingFocusDescriptor,
+} from "./message-row-selection-hooks";
 import {
   collectInlineCommentThreads,
   findAnchorQuoteRange,
@@ -507,6 +505,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   timelineEditBridgeRef,
   consumePendingBlockEdit,
   onHandleApprovalInSidePanel,
+  onMarkDone,
   pendingCrossSpaceGrantIds,
 }: {
   channel: ChannelSnapshot | null;
@@ -573,6 +572,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     initialBaselineBody?: string;
   } | null;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
+  onMarkDone?: (channelId: string) => void;
   pendingCrossSpaceGrantIds?: ReadonlySet<string>;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onOpenThread" | "onMentionSender" |
@@ -859,6 +859,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   });
 
   const stableOnReact = useStableCallback(onReact);
+  const stableOnMarkDone = useStableCallback((channelId: string) => onMarkDone?.(channelId));
+  const hasOnMarkDone = Boolean(onMarkDone);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
@@ -1745,6 +1747,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const sharedRowProps = useMemo(() => ({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
+    onMarkDone: hasOnMarkDone ? stableOnMarkDone : undefined,
     currentUserIdentityId, token, mediaStore, isJoined, coEditBaselineCache,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
     onUnsentAction: stableOnUnsentAction, onOpenThread: stableOnOpenThread,
@@ -1752,7 +1755,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
     onOpenHumanProfile: stableOnOpenHumanProfile, onOpenInternalAppLink: stableOnOpenInternalAppLink,
   }), [
-    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
+    retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, hasOnMarkDone, stableOnMarkDone, currentUserIdentityId, token, mediaStore, isJoined,
     coEditBaselineCache,
     stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
@@ -2046,6 +2049,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           };
         })()
       : undefined;
+    const waitsOnReader = Boolean(message.messageId && message.messageId === channelWaitingMessageId(channel));
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
@@ -2231,6 +2235,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
+          waitsOnReader={waitsOnReader}
           attachedWorkRow={attachedWorkRow}
           hideAuthorGutter={Boolean(options?.insideFold)}
           workingCursor={primaryWorkingCursor}
@@ -3171,120 +3176,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
 });
 
-interface ReadingFocusDescriptor {
-  readonly actorId: string;
-  readonly actorName: string;
-  readonly color: string;
-  readonly since: number;
-  readonly selectionStart?: number;
-  readonly selectionEnd?: number;
-}
-
-function useTransientReadingSelection(
-  focus: ReadingFocusDescriptor | undefined,
-  span: { readonly start: number; readonly end: number } | undefined,
-): CollaborativeSelectionRange | undefined {
-  const triggerKey = focus ? `${focus.actorId}:${focus.since}` : null;
-  const [dwellState, setDwellState] = useState<{
-    readonly key: string;
-    readonly phase: "visible" | "fading" | "expired";
-  } | null>(null);
-
-  useEffect(() => {
-    if (!triggerKey) return;
-    const reducedMotion = typeof window !== "undefined"
-      && typeof window.matchMedia === "function"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const startedAt = Date.now();
-    const fadeDelay = Math.max(0, READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS);
-    const fadeTimer = reducedMotion
-      ? null
-      : window.setTimeout(() => {
-          setDwellState({
-            key: triggerKey,
-            phase: resolveReadingSelectionPhase(Math.max(fadeDelay, Date.now() - startedAt), { reducedMotion }),
-          });
-        }, fadeDelay);
-    const expireTimer = window.setTimeout(() => {
-      setDwellState({
-        key: triggerKey,
-        phase: resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS, { reducedMotion }),
-      });
-    }, READING_SELECTION_DURATION_MS);
-    return () => {
-      if (fadeTimer !== null) window.clearTimeout(fadeTimer);
-      window.clearTimeout(expireTimer);
-    };
-  }, [triggerKey]);
-
-  return useMemo<CollaborativeSelectionRange | undefined>(() => {
-    if (!focus || !triggerKey || !span) return undefined;
-    const phase = dwellState?.key === triggerKey ? dwellState.phase : "visible";
-    if (phase === "expired") return undefined;
-    return {
-      start: span.start,
-      end: span.end,
-      color: focus.color,
-      actorId: focus.actorId,
-      actorKind: "agent",
-      label: focus.actorName,
-      kind: "reading",
-      ...(phase === "fading" ? { fading: true } : {}),
-    };
-  }, [dwellState, focus, span, triggerKey]);
-}
-
-function useCoEditBaselineBody(
-  enabled: boolean,
-  cache: Map<string, string | null> | undefined,
-  channelId: string | undefined,
-  messageId: string | undefined,
-  livePreviousBody: string | undefined,
-  entityVersion: number | undefined,
-  editedAt: string | undefined,
-  editedBy: CoEditActorIdentity | undefined,
-  currentBody: string,
-  token: string | null,
-): string | undefined {
-  const cacheKey = enabled && channelId && messageId
-    ? `${channelId}:${messageId}:${entityVersion ?? editedAt ?? ""}`
-    : null;
-  const cached = cacheKey && cache ? cache.get(cacheKey) : undefined;
-  const [fetched, setFetched] = useState<{ readonly key: string; readonly body: string | null } | null>(null);
-
-  useEffect(() => {
-    if (!enabled || livePreviousBody || !cacheKey || !channelId || !messageId || !token) return;
-    if (cache?.has(cacheKey)) return;
-    let cancelled = false;
-    void xmatrixHubRead<ChannelBlockRevisionsPayload>({
-      hubPath: `${HUB_ROUTES.channel_message_revisions(channelId, messageId)}?limit=10`,
-      webUrl: `${WEB_PROXY_ROUTES.channel_message_revisions(channelId, messageId)}?limit=10`,
-      token,
-    })
-      .then((payload) => {
-        if (cancelled) return;
-        const resolved = resolveCoEditBaselineBody(payload, currentBody, editedBy);
-        if (cache) setBounded(cache, cacheKey, resolved, 128);
-        setFetched({ key: cacheKey, body: resolved });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        if (cache) setBounded(cache, cacheKey, null, 128);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [cache, cacheKey, channelId, currentBody, editedBy, enabled, livePreviousBody, messageId, token]);
-
-  if (!enabled) return undefined;
-  if (typeof livePreviousBody === "string" && livePreviousBody !== currentBody) return livePreviousBody;
-  if (typeof cached === "string" && cached !== currentBody) return cached;
-  if (fetched && fetched.key === cacheKey && typeof fetched.body === "string" && fetched.body !== currentBody) {
-    return fetched.body;
-  }
-  return undefined;
-}
-
 const MessageRow = memo(function MessageRow({
   message,
   agentLaunches,
@@ -3311,6 +3202,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand,
   isWriteTarget = false,
   isJumpHighlighted = false,
+  waitsOnReader = false,
+  onMarkDone,
   attachedWorkRow = false,
   hideAuthorGutter = false,
   workingCursor,
@@ -3381,6 +3274,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
+  waitsOnReader?: boolean;
+  onMarkDone?: (channelId: string) => void;
   attachedWorkRow?: boolean;
   hideAuthorGutter?: boolean;
   workingCursor?: InlineRowCursorDescriptor;
@@ -4987,6 +4882,9 @@ const MessageRow = memo(function MessageRow({
         )}
         {unsentStatus && !contextOnly && (
           <MessageUnsentNotice status={unsentStatus} error={message.sendError} onAction={(action) => onUnsentAction(message, action)} />
+        )}
+        {waitsOnReader && !hasCardBody && !recalled && !isOutboundPending && !contextOnly && onMarkDone && channel && (
+          <MessageNeedsYouBar onDone={() => onMarkDone(channel.id)} />
         )}
         {!recalled && !isOutboundPending && (
           <MessageReactions message={message} currentUserIdentityId={currentUserIdentityId} onReact={(emoji) => onReact(message, emoji)} />
