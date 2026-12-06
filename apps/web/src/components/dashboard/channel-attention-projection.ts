@@ -22,7 +22,6 @@ import {
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import { timelineItemActivity } from "./conversation-activity-rows";
-import { resolveExplicitTraceSubjectBlockId } from "./proof-term-model";
 import { extractWorkingPresenceSelection } from "./collaborative-selection";
 import {
   formatWorkingCursorAction,
@@ -391,6 +390,7 @@ export function projectChannelAttention(params: {
         seenAgentIds.add(instanceId);
 
         const active = isActiveWorkingPresenceVerb(record.verb);
+        const allowTailHostFallback = active && record.verb !== "reading";
         const rawBlockId = record.blockId;
         let resolvedBlockId: string | undefined;
         if (rawBlockId) {
@@ -400,13 +400,13 @@ export function projectChannelAttention(params: {
               // Unloaded older history block: preserve rawBlockId so offscreen viewport
               // partitioning surfaces it at the top edge until older history is loaded.
               resolvedBlockId = rawBlockId;
-            } else if (active) {
+            } else if (allowTailHostFallback) {
               // All history is loaded (or rawBlockId was a loaded filtered/recalled/comment row):
-              // keep active cursors anchored to a visible host block instead of disappearing.
+              // keep active non-reading cursors anchored to a visible host block instead of vanishing.
               resolvedBlockId = index.lastHostBlockId;
             }
           }
-        } else if (active) {
+        } else if (allowTailHostFallback) {
           resolvedBlockId = index.lastHostBlockId;
         }
 
@@ -465,24 +465,29 @@ export function projectChannelAttention(params: {
     },
   );
 
-  const isHiddenOnlineLiveWork = (item: TimelineItem, hasSubjectBlock: boolean): boolean => {
+  const isWorkTraceExcludedFromDocumentFlow = (item: TimelineItem, hasSubjectBlock: boolean): boolean => {
     const activity = item.recalledAt ? undefined : timelineItemActivity(item);
     if (activity?.kind !== "work") return false;
     const hasActiveCursorForActor = Boolean(
       item.senderInstanceId && (onlineById.size === 0 || onlineById.has(item.senderInstanceId)),
     );
-    return evalTraceSurfaceMode({
+    const mode = evalTraceSurfaceMode({
       isRunning: Boolean(activity.inProgress),
       hasActiveCursorForActor,
       hasSubjectBlock,
-    }) === "cursor_only";
+    });
+    return mode !== "block_provenance_badge";
   };
 
   const visibleRows: TimelineItem[] = [];
   for (const row of foldedRows) {
+    // Unanchored work rows (standalone or folded) failed causal host attachment in
+    // `buildConversationRows`, so `hasSubjectBlock` is false: `evalTraceSurfaceMode`
+    // routes them strictly to `cursor_only` or `instance_popover_only` — never into the
+    // document prose stream or document tail.
     if (row.foldedWorkTraces?.length) {
       const visibleFolded = row.foldedWorkTraces.filter(
-        (trace) => !isHiddenOnlineLiveWork(trace, Boolean(resolveExplicitTraceSubjectBlockId(trace))),
+        (trace) => !isWorkTraceExcludedFromDocumentFlow(trace, false),
       );
       if (visibleFolded.length === 0) continue;
       if (visibleFolded.length === row.foldedWorkTraces.length) {
@@ -494,12 +499,12 @@ export function projectChannelAttention(params: {
       }
       continue;
     }
-    if (isHiddenOnlineLiveWork(row, Boolean(resolveExplicitTraceSubjectBlockId(row)))) continue;
+    if (isWorkTraceExcludedFromDocumentFlow(row, false)) continue;
     const hostKey = rowBlockKey(row);
     const ledgerTraces = ledgerTracesByHostKey.get(hostKey);
     const rowHasSubject = Boolean(row.messageId || row.id);
     const visibleTraces = row.attachedWorkTraces?.length
-      ? row.attachedWorkTraces.filter((trace) => !isHiddenOnlineLiveWork(trace, rowHasSubject))
+      ? row.attachedWorkTraces.filter((trace) => !isWorkTraceExcludedFromDocumentFlow(trace, rowHasSubject))
       : undefined;
     const tracesChanged = Boolean(
       row.attachedWorkTraces?.length && visibleTraces && visibleTraces.length !== row.attachedWorkTraces.length,
