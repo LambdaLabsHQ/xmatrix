@@ -182,6 +182,18 @@ alters Next.js's webpack cache version, so they keep that separate
 `next-cache-prod-` family, restored by both `web-prebuild` and fallback
 `web-build` and saved only by trusted `refs/heads/main` `web-prebuild` runs
 (pruned to the newest entry per ref by `actions-cache-prune.yml`).
+Because pull requests can read `refs/heads/main` caches but not sibling PR
+caches — and `ci.yml` does not run on `push: main` while release trains skip
+ledgered partitions — `.github/workflows/ci-cache-warm.yml` (`CI Cache Warm`)
+incrementally warms `main`'s `node-tests` (`turbo-Linux-node`,
+`chrome-extension-build-app`, `test-pass-cache-Linux-node`), `web-build`
+(`next-cache-<lockfile>-*`, `turbo-Linux-product`), and `rust-clippy`
+(`kache-Linux-rust-cli-v2-*`) caches on `push: main` only
+for scopes whose inputs changed (`scripts/ci-cache-warm.mjs`), with read-only
+permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
+pruning via `actions-cache-prune.yml`. Full-tier `ci.yml` jobs guard exact-SHA
+saves with `cache-hit != 'true'` and `lookup-only` probes on `test-pass-cache`
+so release trains never collide with caches already warmed for that commit.
 Reusable callers can set `linux_runner`, `offload_runner`, and `windows_runner`
 to a JSON runner label or array, for example `'"ubuntu-24.04"'`. These inputs
 select compute only; they do not change the tests or release authorization.

@@ -16,6 +16,7 @@ const pureContractFiles = Object.freeze([
   "scripts/ci-android-toolchain.test.mjs",
   "scripts/ci-areas.test.mjs",
   "scripts/ci-budget.test.mjs",
+  "scripts/ci-cache-warm.test.mjs",
   "scripts/ci-cargo-fetch.test.mjs",
   "scripts/ci-host-admission.test.mjs",
   "scripts/ci-playwright-port.test.mjs",

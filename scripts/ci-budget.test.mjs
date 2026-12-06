@@ -139,6 +139,17 @@ test("summarizeRunMetrics separates queue delay from active execution, computes 
   // Non-PR and failed runs are excluded from fast-tier sliding windows.
   assert.equal(summarizeRunMetrics({ ...run, event: "push" }, jobs), null);
   assert.equal(summarizeRunMetrics({ ...run, conclusion: "failure" }, jobs), null);
+
+  // Unsharded `hub (tests)` fast-tier runs are recorded as Hub samples.
+  const unshardedEntry = summarizeRunMetrics(run, [
+    makeJob("changes", 2, 18, { createdOffsetSec: 0 }),
+    makeJob("hub (tests)", 24, 102),
+    makeJob("ci", 130, 5, { createdOffsetSec: 130 }),
+  ]);
+  assert.ok(unshardedEntry);
+  assert.equal(unshardedEntry.hasHub, true);
+  assert.equal(unshardedEntry.jobs["hub (tests)"], 102);
+  assert.equal(unshardedEntry.criticalJob, "hub (tests)");
 });
 
 test("appendHistoryEntry deduplicates by runId, sorts chronologically, and bounds length", () => {

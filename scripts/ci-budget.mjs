@@ -29,6 +29,7 @@ const FAST_TIER_JOB_NAMES = new Set([
   "rust-clippy",
   "hub (static)",
   "hub (packages)",
+  "hub (tests)",
 ]);
 
 const CONTROL_JOB_NAMES = new Set(["changes", "ci", "matrix.name"]);
@@ -127,7 +128,7 @@ export function summarizeRunMetrics(run, jobs) {
     if (activeSec === null) continue;
 
     if (isFastTierJob(name)) hasFastTierJob = true;
-    if (name === "hub (static)" || name === "hub (packages)" || isNumberedHubShard(name)) {
+    if (name === "hub (static)" || name === "hub (packages)" || name === "hub (tests)" || isNumberedHubShard(name)) {
       hasHub = true;
     }
     if (isNumberedHubShard(name)) {
