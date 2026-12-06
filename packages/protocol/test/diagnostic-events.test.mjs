@@ -71,20 +71,20 @@ test("a browser error report is the error's class, code and code locations; noth
 
 test("XMATRIX-WEB-17: browser stack frames and script extras redact app-shell Space and Channel ids", () => {
   assert.equal(
-    redactAppShellLocation("/app/lambda-labs-s5xjaltgngp/channels/xmatrix--ae61ae71-a7f5-495b-8555-7cf7b84cf8e0"),
+    redactAppShellLocation("/app/example-space/channels/example-channel-7cf7b84cf8e0"),
     "/app/*/channels/*",
   );
   const report = clientErrorReport({
     type: undefined,
     exception: { values: [{ type: "Error",
       stacktrace: { frames: [{
-        filename: "/app/lambda-labs-s5xjaltgngp/channels/xmatrix--ae61ae71-a7f5-495b-8555-7cf7b84cf8e0",
-        function: "app/lambda-labs-s5xjaltgngp/channels/xmatrix--ae61ae71-a7f5-495b-8555",
+        filename: "/app/example-space/channels/example-channel-7cf7b84cf8e0",
+        function: "app/example-space/channels/example-channel",
         lineno: 1777,
         colno: 34,
       }] } }] },
     extra: {
-      script: "/app/lambda-labs-s5xjaltgngp/channels/xmatrix--ae61ae71-a7f5-495b-8555-7cf7b84cf8e0",
+      script: "/app/example-space/channels/example-channel-7cf7b84cf8e0",
       line: 1777,
       emptyMessage: true,
       hasError: true,
@@ -101,8 +101,8 @@ test("XMATRIX-WEB-17: browser stack frames and script extras redact app-shell Sp
     hasError: true,
     routeFrame: true,
   });
-  assert.ok(!JSON.stringify(report).includes("lambda-labs"));
-  assert.ok(!JSON.stringify(report).includes("ae61ae71"));
+  assert.ok(!JSON.stringify(report).includes("example-space"));
+  assert.ok(!JSON.stringify(report).includes("example-channel"));
 });
 
 // The Hub's structured evidence (attempts, phases, codes, durations) leaves in

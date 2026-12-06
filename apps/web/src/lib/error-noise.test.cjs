@@ -53,7 +53,7 @@ test("XMATRIX-WEB-10/11: an early script error keeps its path, line and column, 
 
 test("XMATRIX-WEB-17: app-shell locations drop Space and Channel ids; chunk URLs stay", () => {
   assert.equal(
-    redactAppShellLocation("/app/lambda-labs-s5xjaltgngp/channels/xmatrix--ae61ae71-a7f5-495b-8555-7cf7b84cf8e0"),
+    redactAppShellLocation("/app/example-space/channels/example-channel-7cf7b84cf8e0"),
     "/app/*/channels/*",
   );
   assert.equal(
@@ -70,7 +70,7 @@ test("XMATRIX-WEB-17: app-shell locations drop Space and Channel ids; chunk URLs
 
 test("XMATRIX-WEB-17: onerror facts keep location flags without the error text", () => {
   const empty = onErrorEventFacts({
-    filename: "/app/space/channels/chan-id",
+    filename: "/app/example-space/channels/example-channel",
     lineno: 1777,
     colno: 34,
     error: new Error(""),
@@ -83,7 +83,7 @@ test("XMATRIX-WEB-17: onerror facts keep location flags without the error text",
   assert.equal(empty.messageLen, 0);
   assert.equal(empty.errorName, "Error");
   assert.equal(empty.routeFrame, true);
-  assert.ok(!JSON.stringify(empty).includes("chan-id"));
+  assert.ok(!JSON.stringify(empty).includes("example-channel"));
 
   const resource = onErrorEventFacts({
     filename: "https://xmatrix.sh/_next/static/chunks/x.js",
