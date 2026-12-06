@@ -1363,3 +1363,28 @@ test("nornHarnessQuestionSource and nornRequestCard bridge harness questionnaire
   assert.deepEqual(resolved.formAnswers, { rollout: ["canary"], checks: ["e2e", "perf"] });
 });
 
+test("vendored Norn checker statically catches duplicate requests across let aliases, expressions, and ~key", () => {
+  const brokenStability = `let task = "Run production stability check"
+let anyone = @auto(~repo="LambdaLabsHQ/xmatrix")
+let fallback = @auto(~repo="LambdaLabsHQ/xmatrix")
+every(1d)->forEach(~key="stability", each => {
+  let why = switch each { | _ => "daily" }
+  switch run(anyone, task ++ why, ~by=8h)->wait {
+  | Answered(report) => Answered(report)
+  | _ => run(fallback, task ++ why, ~by=8h)->wait
+  }
+})`;
+  const broken = checkNornProgram(brokenStability);
+  assert.ok("refusal" in broken, "missing ~key across let aliases must be rejected statically");
+  assert.match(broken.refusal, /give each its own ~key/u);
+
+  const fixedStability = brokenStability
+    .replace("run(anyone, task ++ why, ~by=8h)", 'run(anyone, task ++ why, ~key="primary", ~by=8h)')
+    .replace("run(fallback, task ++ why, ~by=8h)", 'run(fallback, task ++ why, ~key="fallback", ~by=8h)');
+  assert.ok(!("refusal" in checkNornProgram(fixedStability)), "distinct ~key values pass static check");
+
+  const dupKey = checkNornProgram(`ignore(run(@auto, "A", ~key="same", ~by=1h)->wait)\nignore(run(@codex, "B", ~key="same", ~by=1h)->wait)`);
+  assert.ok("refusal" in dupKey, "duplicate ~key in one scope must be rejected statically");
+  assert.match(dupKey.refusal, /uses the same ~key/u);
+});
+

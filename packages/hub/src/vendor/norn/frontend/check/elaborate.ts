@@ -1,4 +1,4 @@
-// Vendored from norn-lang/norn@1976fc0837f22feb4f2688e31617e551e91e3c0c; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
+// Vendored from norn-lang/norn@50cb9857f5c1582deafa52b5a38f749e7f0861ef; Apache-2.0. Regenerate with scripts/vendor-norn-core.mjs.
 /**
  * A runtime sees values, not types. `elaborate` writes the form of each
  * `run`'s report into a copy of the program as that call's `~form` argument,
