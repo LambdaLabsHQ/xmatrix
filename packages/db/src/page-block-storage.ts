@@ -29,6 +29,11 @@ import type { DatabaseTransaction } from "./contracts.js";
 
 const MAX_BLOCK_BYTES = 256 * 1024;
 const MAX_PAGE_BLOCKS = 2_000;
+/** Per-page row budget for batch active-block reads; must keep `pages × budget ≤` client `MAX_RESULT_ROWS`. */
+const ACTIVE_BLOCKS_PER_PAGE_BUDGET = 200;
+/** Client query contract upper bound (`packages/db/src/client.ts`); batch so declared maxRows never exceeds it. */
+const MAX_RESULT_ROWS = 10_000;
+const PAGES_PER_ACTIVE_BLOCKS_BATCH = Math.floor(MAX_RESULT_ROWS / ACTIVE_BLOCKS_PER_PAGE_BUDGET);
 
 export type PageBlockKind = "heading" | "program" | "prose";
 
@@ -899,7 +904,12 @@ export async function assemblePageHeadBody(
   return reassemblePageMarkdownFromBlocks(blocks);
 }
 
-/** Batch-assemble head bodies for multiple `storage_mode = 'blocks'` pages in one query. */
+/**
+ * Batch-assemble head bodies for multiple `storage_mode = 'blocks'` pages.
+ * Queries in chunks so declared `maxRows` stays within the client contract
+ * (HUB-FM: `pageIds.length * 200` alone exceeds 10_000 when a Space has >50
+ * unmirrored block pages, e.g. page search).
+ */
 export async function assemblePageHeadBodies(
   tx: DatabaseTransaction,
   spaceId: string,
@@ -907,33 +917,36 @@ export async function assemblePageHeadBodies(
 ): Promise<Map<string, string>> {
   if (pageIds.length === 0) return new Map();
   const out = new Map<string, string>(pageIds.map((id) => [id, ""]));
-  const rows = await tx.query<QueryResultRow & { container_id: string; body: string | null }>({
-    name: "page_blocks_active_batch_read_v2",
-    text: `SELECT cb.container_id, br.body
-      FROM data.container_blocks cb
-      JOIN data.messages m
-        ON m.space_id = cb.space_id AND m.message_id = cb.block_id
-      JOIN data.block_revisions br
-        ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
-      WHERE cb.space_id = $1 AND cb.container_id = ANY($2::text[])
-        AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
-        AND cb.removed_at IS NULL
-        AND m.container_kind = 'page' AND m.deleted_at IS NULL
-      ORDER BY cb.container_id, cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC`,
-    values: [spaceId, [...pageIds]],
-    maxRows: pageIds.length * 200,
-  });
-  const grouped = new Map<string, Array<{ body: string }>>();
-  for (const row of rows) {
-    let list = grouped.get(row.container_id);
-    if (!list) {
-      list = [];
-      grouped.set(row.container_id, list);
+  for (let start = 0; start < pageIds.length; start += PAGES_PER_ACTIVE_BLOCKS_BATCH) {
+    const batch = pageIds.slice(start, start + PAGES_PER_ACTIVE_BLOCKS_BATCH);
+    const rows = await tx.query<QueryResultRow & { container_id: string; body: string | null }>({
+      name: "page_blocks_active_batch_read_v2",
+      text: `SELECT cb.container_id, br.body
+        FROM data.container_blocks cb
+        JOIN data.messages m
+          ON m.space_id = cb.space_id AND m.message_id = cb.block_id
+        JOIN data.block_revisions br
+          ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+        WHERE cb.space_id = $1 AND cb.container_id = ANY($2::text[])
+          AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
+          AND cb.removed_at IS NULL
+          AND m.container_kind = 'page' AND m.deleted_at IS NULL
+        ORDER BY cb.container_id, cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC`,
+      values: [spaceId, [...batch]],
+      maxRows: batch.length * ACTIVE_BLOCKS_PER_PAGE_BUDGET,
+    });
+    const grouped = new Map<string, Array<{ body: string }>>();
+    for (const row of rows) {
+      let list = grouped.get(row.container_id);
+      if (!list) {
+        list = [];
+        grouped.set(row.container_id, list);
+      }
+      list.push({ body: row.body ?? "" });
     }
-    list.push({ body: row.body ?? "" });
-  }
-  for (const [pageId, blocks] of grouped) {
-    out.set(pageId, reassemblePageMarkdownFromBlocks(blocks));
+    for (const [pageId, blocks] of grouped) {
+      out.set(pageId, reassemblePageMarkdownFromBlocks(blocks));
+    }
   }
   return out;
 }
