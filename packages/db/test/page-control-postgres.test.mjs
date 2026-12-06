@@ -92,7 +92,7 @@ async function addSleepingInstance(client, ids) {
 }
 
 async function cleanup(client, ids) {
-  for (const table of ["page_briefing_readers", "page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing", "page_guests",
+  for (const table of ["page_briefing_readers", "page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing", "page_comments", "page_guests",
     "page_links", "page_unlinks", "page_access", "page_revisions", "pages"]) {
     await client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [ids.space]).catch(() => {});
   }
@@ -1427,6 +1427,80 @@ integration("pages: one page's read carries its own ancestors' access, not the S
     assert.equal(listed.length, 42);
     assert.ok(listed.filter((item) => /^Page \d+$/u.test(item.title) && item.summary?.text === "s".repeat(240)).length === 40,
       "the tree view still names and summarizes every page");
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+integration("pages: in-place comments persist on the page, support replies/resolve/promotion, and enforce page permissions", async () => {
+  const { client, ids, pages, owner, member, viewer, agent } = await pageTest("page-comments");
+  try {
+    const call = (method, input) => pages[method]({ spaceId: ids.space, ...input, requestId: crypto.randomUUID() });
+    const { page } = await call("create", { principal: owner, title: "Spec", body: "# Spec\n\n## API\n\nStatus quo.\n" });
+    const anchor = { from: "AAAA", to: "BBBB", quote: "Status quo." };
+
+    // A reader (viewer) can create an in-place comment and reply without creating any Channel.
+    const { comment: created } = await call("createComment", {
+      principal: viewer, pageId: page.pageId, blockId: "api", anchor, body: "  Need latency target?  ",
+    });
+    assert.equal(created.body, "Need latency target?");
+    assert.equal(created.status, "open");
+    assert.equal(created.blockId, "api");
+    assert.deepEqual(created.anchor, anchor);
+    assert.equal(created.authorKind, "user");
+    assert.equal(created.authorId, ids.viewer);
+    assert.equal(created.promotedConversationId, null);
+    assert.deepEqual(created.replies, []);
+
+    const { comment: replied } = await call("replyComment", {
+      principal: member, pageId: page.pageId, commentId: created.commentId, body: "Target is p99 < 150ms.",
+    });
+    assert.equal(replied.replies.length, 1);
+    assert.equal(replied.replies[0].body, "Target is p99 < 150ms.");
+    assert.equal(replied.replies[0].authorId, ids.member);
+
+    // Viewer cannot resolve (requires edit permission), nor attach an unreadable Channel.
+    await assert.rejects(
+      call("updateComment", { principal: viewer, pageId: page.pageId, commentId: created.commentId, status: "resolved" }),
+      code("page_edit_forbidden"),
+    );
+    await assert.rejects(
+      call("updateComment", { principal: member, pageId: page.pageId, commentId: created.commentId, promotedConversationId: ids.closed }),
+      code("channel_not_found"),
+    );
+
+    // Recording promotion to a readable Channel succeeds, and editors/agents can transition open -> resolving -> resolved.
+    const { comment: promoted } = await call("updateComment", {
+      principal: member, pageId: page.pageId, commentId: created.commentId, promotedConversationId: ids.open,
+    });
+    assert.equal(promoted.promotedConversationId, ids.open);
+    assert.equal(promoted.status, "open");
+
+    const { comment: resolving } = await call("updateComment", {
+      principal: owner, pageId: page.pageId, commentId: created.commentId, status: "resolving",
+    });
+    assert.equal(resolving.status, "resolving");
+    assert.equal(resolving.resolvedAt, null);
+
+    const { comment: resolved } = await call("updateComment", {
+      principal: agent, pageId: page.pageId, commentId: created.commentId, status: "resolved",
+    });
+    assert.equal(resolved.status, "resolved");
+    assert.ok(resolved.resolvedAt);
+    assert.equal(resolved.resolvedBy, "claude:1");
+
+    // Default listing returns open/resolving only; includeResolved returns resolved too.
+    assert.deepEqual((await call("listComments", { principal: owner, pageId: page.pageId })).comments, []);
+    const all = (await call("listComments", { principal: owner, pageId: page.pageId, includeResolved: true })).comments;
+    assert.equal(all.length, 1);
+    assert.equal(all[0].commentId, created.commentId);
+
+    // Removing the page cleans up its in-place comments.
+    await call("remove", { principal: owner, pageId: page.pageId });
+    const remaining = await client.query("SELECT 1 FROM data.page_comments WHERE space_id=$1 AND page_id=$2",
+      [ids.space, page.pageId]);
+    assert.equal(remaining.rowCount, 0);
   } finally {
     await cleanup(client, ids);
     await client.end();

@@ -1,3 +1,4 @@
+import { commentPickNearestOccurrence } from "@xmatrix/core-mbt";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   isAddressableAgentInstance,
@@ -392,13 +393,10 @@ export function findAnchorQuoteRange(
   if (matches.length === 1) return matches[0]!;
   if (matches.length > 1 && range) {
     let best = matches[0]!;
-    let bestDistance = Math.abs(best.start - range.start);
     for (let i = 1; i < matches.length; i += 1) {
       const candidate = matches[i]!;
-      const distance = Math.abs(candidate.start - range.start);
-      if (distance < bestDistance) {
+      if (commentPickNearestOccurrence(range.start, best.start, candidate.start)) {
         best = candidate;
-        bestDistance = distance;
       }
     }
     return best;
