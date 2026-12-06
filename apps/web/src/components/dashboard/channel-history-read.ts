@@ -7,9 +7,14 @@ import {
 } from "@/lib/private-connector-result";
 import type { ChannelMessage } from "@xmatrix/protocol";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
+import {
+  earliestPositionCursor,
+  resolveIncrementalCatchUpWatermark,
+  type HistoryPositionCursor,
+} from "./channel-history";
 import type { HistoryBook } from "./channel-history-book";
 import type { ChannelHistoryPreload } from "./channel-history-preload";
-import type { ChannelHistoryPage } from "./workspace-admin-views";
+import type { ChannelHistoryPage, fetchChannelHistory } from "./workspace-admin-views";
 import type { MobileListFixture } from "./workspace-shell-helpers";
 import type { AppView } from "./workspace-shell-navigation";
 import { HISTORY_REFRESH_INTERVAL_MS, conversationViewOpen, HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS, latestSequence, OLDER_HISTORY_LIMIT } from "./workspace-shell-modules";
@@ -18,12 +23,26 @@ import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 import { userErrorMessage } from "../../lib/user-facing-error";
 import { listenForForegroundRefresh } from "./foreground-refresh";
 
+const MAX_INCREMENTAL_CATCH_UP_PAGES = 5;
+
 export interface ChannelHistoryReadContext {
   adoptIncrementalHistory: (channelId: string, messages: ChannelMessage[], markTailRead?: ((channelId: string) => void) | undefined) => void;
-  applyChannelHistory: (channelId: string, messages: ChannelMessage[], nextHasOlderMessages: boolean) => void;
+  applyChannelHistory: (
+    channelId: string,
+    messages: ChannelMessage[],
+    nextHasOlderMessages: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+  ) => void;
+  replaceChannelHistoryWindow?: (
+    channelId: string,
+    messages: ChannelMessage[],
+    nextHasOlderMessages: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+  ) => void;
+  getAuthoritativeHistoryHead?: (channelId: string) => number | undefined;
   beginHistoryTailRead: () => (channelId: string) => void;
   enteredChannelIdRef: React.RefObject<string | null>;
-  fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: { limit: number; before?: string | undefined; beforeSequence?: number | undefined; afterSequence?: number | undefined; senderKind?: "user" | "agent" | "app" | undefined; signal?: AbortSignal | undefined; }) => Promise<ChannelHistoryPage>;
+  fetchChannelHistoryQuery: (accessToken: string, channelId: string, options: Parameters<typeof fetchChannelHistory>[2]) => Promise<ChannelHistoryPage>;
   historyBook: HistoryBook;
   historyChannelIdRef: React.RefObject<string | null>;
   historyPreloadKey: (accessToken: string, channelId: string) => string;
@@ -58,7 +77,8 @@ export interface ChannelHistoryReadContext {
  */
 export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => void) | undefined {
   const {
-    adoptIncrementalHistory, applyChannelHistory, beginHistoryTailRead, enteredChannelIdRef,
+    adoptIncrementalHistory, applyChannelHistory, replaceChannelHistoryWindow, getAuthoritativeHistoryHead,
+    beginHistoryTailRead, enteredChannelIdRef,
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
     historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, mobileListFixture, preloadChannelHistory, productTailCacheGapRef,
@@ -202,15 +222,24 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
         if (!readStillCurrent(read)) return false;
       }
       try {
-        // A tail-contiguous painted window only needs rows after its latest
-        // sequence; anything else (including a sparse live-push tail) re-pulls
-        // a full latest page.
+        // Incremental `afterSequence` catch-up strictly requires an authoritative
+        // confirmed watermark (`confirmedHead` or revision-verified `manifestGap`).
+        // Never infer a watermark from `latestSequence(held())`: when no confirmed
+        // watermark exists, rebuild an authoritative `order=position` window instead
+        // of querying past an unretrieved mid-document insert.
         const sparseTail = isSparseTail();
-        const heldLatest = latestSequence(held());
-        const contiguousAfter = !sparseTail && historyTailContiguous(channelId) && heldLatest > 0 ? heldLatest : undefined;
-        const afterSequence = forceRefresh || sparseTail ? undefined : manifestGap !== undefined
-          ? Math.max(manifestGap, heldLatest)
-          : contiguousAfter;
+        const heldWindow = historyBook.get(channelId);
+        const needsPositionCursor = Boolean(heldWindow?.hasOlderMessages && !heldWindow.olderPositionCursor);
+        const confirmedHead = getAuthoritativeHistoryHead?.(channelId);
+        const afterSequence = resolveIncrementalCatchUpWatermark({
+          confirmedHead,
+          manifestGap,
+          sparseTail,
+          forceRefresh,
+          tailContiguous: historyTailContiguous(channelId),
+        });
+        let caughtUpRows: ChannelMessage[] = [];
+        let rebuildAuthoritativeWindow = Boolean(forceRefresh && afterSequence === undefined && held().length > 0);
         if (afterSequence !== undefined && afterSequence > 0) {
           // The revision the held rows were read at: rows after the tail only
           // complete them while no held row has changed since.
@@ -218,18 +247,39 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           // Capture socket generation BEFORE the HTTP request starts so a
           // disconnect/reconnect during the fetch cannot claim tail contiguity.
           const markIncrementalTailRead = beginHistoryTailRead();
-          const newerPage = await fetchChannelHistoryQuery(accessToken, channelId, {
-            limit: OLDER_HISTORY_LIMIT,
-            afterSequence,
-          });
-          if (!readStillCurrent(read)) return false;
-          const heldRowsChanged = heldRevision !== undefined && newerPage.contentRevision !== undefined &&
-            newerPage.contentRevision !== heldRevision;
-          if (!newerPage.hasMore && !heldRowsChanged) {
+          let cursor = afterSequence;
+          let heldRowsChanged = false;
+          let stillHasMore = false;
+          for (let pageIdx = 0; pageIdx < MAX_INCREMENTAL_CATCH_UP_PAGES; pageIdx += 1) {
+            const newerPage = await fetchChannelHistoryQuery(accessToken, channelId, {
+              limit: OLDER_HISTORY_LIMIT,
+              afterSequence: cursor,
+            });
+            if (!readStillCurrent(read)) return false;
+            if (heldRevision !== undefined && newerPage.contentRevision !== undefined &&
+                newerPage.contentRevision !== heldRevision) {
+              heldRowsChanged = true;
+            }
+            if (newerPage.messages.length > 0) {
+              caughtUpRows.push(...newerPage.messages);
+            }
+            stillHasMore = newerPage.hasMore;
+            if (!stillHasMore) break;
+            const nextCursor = latestSequence(newerPage.messages);
+            if (nextCursor <= cursor) break;
+            cursor = nextCursor;
+          }
+          if (!stillHasMore && !heldRowsChanged && !forceRefresh && !needsPositionCursor) {
             // Merging never shrinks the window, and passing false keeps the
             // current hasOlderMessages untouched.
-            adoptIncrementalHistory(channelId, newerPage.messages, markIncrementalTailRead);
+            adoptIncrementalHistory(channelId, caughtUpRows, markIncrementalTailRead);
             return true;
+          }
+          if (stillHasMore) {
+            // Too many missed rows for incremental catch-up: drop partial batch
+            // and rebuild a clean contiguous tail window from the server.
+            caughtUpRows = [];
+            rebuildAuthoritativeWindow = true;
           }
           // A full incremental page can hide more rows beyond it, and a moved
           // content revision means a held row was edited or withdrawn; either
@@ -241,11 +291,21 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           limit: INITIAL_HISTORY_LIMIT,
         });
         if (!readStillCurrent(read)) return false;
-        applyChannelHistory(
-          channelId,
-          onlinePage.messages,
-          onlinePage.hasMore,
-        );
+        if (rebuildAuthoritativeWindow && replaceChannelHistoryWindow) {
+          replaceChannelHistoryWindow(
+            channelId,
+            onlinePage.messages,
+            onlinePage.hasMore,
+            earliestPositionCursor(onlinePage.messages),
+          );
+        } else {
+          applyChannelHistory(
+            channelId,
+            caughtUpRows.length > 0 ? [...onlinePage.messages, ...caughtUpRows] : onlinePage.messages,
+            onlinePage.hasMore,
+            earliestPositionCursor(onlinePage.messages),
+          );
+        }
         productTailCacheGapRef.current.delete(channelId);
         // This window is now network-authoritative; the hydration stamp
         // barrier only guards windows still made of disk bytes.

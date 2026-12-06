@@ -521,6 +521,8 @@ export async function fetchChannelHistory(
     before?: string;
     beforeSequence?: number;
     afterSequence?: number;
+    beforePosition?: string;
+    beforeMessageId?: string;
     /** Only what this kind of sender wrote. */
     senderKind?: "user" | "agent" | "app";
     signal?: AbortSignal;
@@ -528,19 +530,25 @@ export async function fetchChannelHistory(
 ): Promise<ChannelHistoryPage> {
   const params = new URLSearchParams({ limit: String(options.limit) });
   if (options.senderKind) params.set("senderKind", options.senderKind);
-  if (options.beforeSequence !== undefined) {
-    params.set("beforeSequence", String(options.beforeSequence));
-  }
-  if (options.before) params.set("before", options.before);
-  if (options.afterSequence !== undefined) {
-    params.set("afterSequence", String(options.afterSequence));
-  }
-  if (
-    options.beforeSequence === undefined &&
-    options.afterSequence === undefined &&
-    !options.before
-  ) {
+  if (options.beforePosition !== undefined) {
+    params.set("beforePosition", options.beforePosition);
+    if (options.beforeMessageId) params.set("beforeMessageId", options.beforeMessageId);
     params.set("order", "position");
+  } else {
+    if (options.beforeSequence !== undefined) {
+      params.set("beforeSequence", String(options.beforeSequence));
+    }
+    if (options.before) params.set("before", options.before);
+    if (options.afterSequence !== undefined) {
+      params.set("afterSequence", String(options.afterSequence));
+    }
+    if (
+      options.beforeSequence === undefined &&
+      options.afterSequence === undefined &&
+      !options.before
+    ) {
+      params.set("order", "position");
+    }
   }
   // From the Hub straight when it answers this page (lib/query/hub-read.ts), else through the Web.
   const res = await hubReadResponse({

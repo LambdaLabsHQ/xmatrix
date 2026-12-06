@@ -1,10 +1,39 @@
 import { historyShouldRetainWindow } from "@xmatrix/core-mbt";
 import type { ChannelMessage } from "@xmatrix/protocol";
 import { sameValue } from "../../lib/same-value";
-import { compactChannelHistoryWindow, filterHistoryForChannel, mergeChannelHistory, sortChannelHistory } from "./channel-history";
+import {
+  compactChannelHistoryWindow,
+  earlierPositionCursor,
+  earliestPositionCursor,
+  filterHistoryForChannel,
+  laterPositionCursor,
+  mergeChannelHistory,
+  samePositionCursor,
+  sortChannelHistory,
+  type HistoryPositionCursor,
+} from "./channel-history";
 
-/** One Channel's held history: its newest rows, and whether older ones exist on the Hub. */
-export type HistoryWindow = Readonly<{ messages: ChannelMessage[]; hasOlderMessages: boolean; cachedAt: number }>;
+/** One Channel's held history: its newest rows, whether older ones exist, and the contiguous position-page boundary. */
+export type HistoryWindow = Readonly<{
+  messages: ChannelMessage[];
+  hasOlderMessages: boolean;
+  cachedAt: number;
+  olderPositionCursor?: HistoryPositionCursor;
+}>;
+
+export type HistoryWindowWriteOptions = {
+  /**
+   * Controls how the contiguous `order=position` older-page watermark updates:
+   * - `HistoryPositionCursor`: advances downward (`min`) from an authoritative `order=position` server page.
+   * - omitted / `"preserve"`: preserves the held watermark so isolated live WS, `afterSequence`, jump, or sequence-trimmed disk cache rows never pull it backward.
+   */
+  readonly olderPositionCursor?: HistoryPositionCursor | "preserve";
+  /**
+   * When true, replaces the window's `olderPositionCursor` directly (used when
+   * rebuilding a fresh contiguous tail window after a large disconnect gap).
+   */
+  readonly resetOlderPositionCursor?: boolean;
+};
 
 export type HistoryBookLimits = { maxMessages: number; maxChannels: number; maxAgeMs: number };
 
@@ -37,10 +66,18 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       .sort(([leftId, left], [rightId, right]) =>
         Number(rightId === pinned) - Number(leftId === pinned) || right.cachedAt - left.cachedAt)
       .slice(0, limits.maxChannels)
-      .map(([id, window]) => id === pinned || window.messages.length <= limits.maxMessages ? [id, window] as const : [id, {
-        ...compactChannelHistoryWindow(id, window.messages, window.hasOlderMessages, limits.maxMessages),
-        cachedAt: window.cachedAt,
-      }] as const);
+      .map(([id, window]) => {
+        if (id === pinned || window.messages.length <= limits.maxMessages) return [id, window] as const;
+        const compacted = compactChannelHistoryWindow(id, window.messages, window.hasOlderMessages, limits.maxMessages);
+        const keptCursor = window.olderPositionCursor
+          ? laterPositionCursor(window.olderPositionCursor, earliestPositionCursor(compacted.messages))
+          : undefined;
+        return [id, {
+          ...compacted,
+          cachedAt: window.cachedAt,
+          ...(keptCursor ? { olderPositionCursor: keptCursor } : {}),
+        }] as const;
+      });
     windows = new Map(kept);
   };
 
@@ -51,22 +88,59 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     has: (channelId: string) => windows.has(channelId),
     channelIds: () => [...windows.keys()],
     /** Replaces a Channel's window with these rows (only its own, sorted). An unchanged window is not rewritten. */
-    set(channelId: string, messages: readonly ChannelMessage[], hasOlderMessages?: boolean, cachedAt = now()): HistoryWindow {
+    set(
+      channelId: string,
+      messages: readonly ChannelMessage[],
+      hasOlderMessages?: boolean,
+      cachedAt = now(),
+      options?: HistoryWindowWriteOptions,
+    ): HistoryWindow {
       const held = windows.get(channelId);
       const rows = sortChannelHistory(filterHistoryForChannel(channelId, [...messages]));
       const older = hasOlderMessages ?? held?.hasOlderMessages ?? false;
-      if (held && held.hasOlderMessages === older && sameRows(held.messages, rows)) return held;
-      const window: HistoryWindow = { messages: rows, hasOlderMessages: older, cachedAt };
+      const cursorOpt = options?.olderPositionCursor;
+      const resolvedCursor = options?.resetOlderPositionCursor
+        ? (cursorOpt === "preserve" ? undefined : cursorOpt)
+        : cursorOpt === undefined || cursorOpt === "preserve"
+          ? held?.olderPositionCursor
+          : earlierPositionCursor(held?.olderPositionCursor, cursorOpt);
+      const nextCursor = samePositionCursor(held?.olderPositionCursor, resolvedCursor)
+        ? held?.olderPositionCursor
+        : resolvedCursor;
+      if (
+        held
+        && held.hasOlderMessages === older
+        && samePositionCursor(held.olderPositionCursor, nextCursor)
+        && sameRows(held.messages, rows)
+      ) {
+        return held;
+      }
+      const window: HistoryWindow = {
+        messages: rows,
+        hasOlderMessages: older,
+        cachedAt,
+        ...(nextCursor ? { olderPositionCursor: nextCursor } : {}),
+      };
       windows.set(channelId, window);
       compact();
       notify(channelId);
       return windows.get(channelId) ?? window;
     },
     /** Merges incoming rows into a Channel's window; the window never shrinks. */
-    merge(channelId: string, incoming: readonly ChannelMessage[], hasOlderMessages?: boolean): HistoryWindow {
+    merge(
+      channelId: string,
+      incoming: readonly ChannelMessage[],
+      hasOlderMessages?: boolean,
+      options?: HistoryWindowWriteOptions,
+    ): HistoryWindow {
       const held = windows.get(channelId);
-      return this.set(channelId, mergeChannelHistory(channelId, held?.messages ?? [], [...incoming]),
-        hasOlderMessages ?? held?.hasOlderMessages ?? true);
+      return this.set(
+        channelId,
+        mergeChannelHistory(channelId, held?.messages ?? [], [...incoming]),
+        hasOlderMessages ?? held?.hasOlderMessages ?? true,
+        now(),
+        options,
+      );
     },
     delete(channelId?: string): void {
       if (channelId === undefined) {
