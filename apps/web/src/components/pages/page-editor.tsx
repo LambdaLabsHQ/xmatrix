@@ -7,8 +7,7 @@ import {
 } from "@xmatrix/protocol/page-document";
 import {
   BetweenHorizontalEnd, BetweenVerticalEnd, Code2, Columns3, FileCode2, ImagePlus, Rows3, Trash2, Heading1, Heading2, Heading3, Link2,
-  FileText, Hash, List, ListChecks, ListOrdered, MessageSquare, Minus, Pilcrow, Quote, Table,
-  Bold, Italic, Strikethrough,
+  FileText, Hash, List, ListChecks, ListOrdered, Minus, Pilcrow, Quote, Table,
 } from "lucide-react";
 import { toggleMark } from "prosemirror-commands";
 import type { Node as DocNode, ResolvedPos } from "prosemirror-model";
@@ -46,6 +45,7 @@ import {
   channelReferenceCandidates, pageReferenceCandidates, sectionReferenceCandidates, type ReferenceCandidate,
 } from "@/components/dashboard/reference-complete";
 import { PaperPopover } from "@/components/ui/material-surfaces";
+import { SelectionToolbarPopover, type SelectionFormatMark } from "@/components/ui/selection-toolbar-popover";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { sameValue } from "@/lib/same-value";
 import type { PageLiveSession } from "@/lib/pages/page-live-session";
@@ -122,15 +122,13 @@ interface Toolbar {
   inTable: boolean;
   trigger: PageTrigger | null;
   /** The marks the selection carries anywhere, which its button then takes off, as the shortcut does. */
-  marks: Record<FormatMark, boolean>;
+  marks: Record<SelectionFormatMark, boolean>;
 }
-
-type FormatMark = "strong" | "em" | "code" | "strike";
 
 function readToolbar(view: EditorView): Toolbar {
   const { state } = view;
   const { from, to } = state.selection;
-  const has = (mark: FormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
+  const has = (mark: SelectionFormatMark) => state.doc.rangeHasMark(from, to, pageSchema.marks[mark]);
   return {
     marks: { strong: has("strong"), em: has("em"), code: has("code"), strike: has("strike") },
     kind: blockKind(state),
@@ -1414,44 +1412,64 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         editable={canEdit}
         hideFlag={Boolean(selectionMenu)}
       />
-      {selectionMenu && (
-        <div className="absolute z-20 -translate-y-full"
-          style={{ left: Math.max(0, selectionMenu.left - 8), top: selectionMenu.top - 6 }}>
-        <PaperPopover role="toolbar" aria-label="Selection" data-testid="page-selection-menu"
-          className="flex items-center">
-          {/* Formatting, for whoever may edit: each mark's button sets it on the selection, or takes it off. */}
-          {canEdit && toolbar && (
-            <>
-              {([["strong", "Bold", <Bold key="b" />], ["em", "Italic", <Italic key="i" />], ["code", "Code", <Code2 key="c" />]] as const)
-                .map(([mark, label, icon]) => (
-                  <ToolButton key={mark} label={label} active={toolbar.marks[mark]}
-                    onRun={() => run(toggleMark(pageSchema.marks[mark]))}>{icon}</ToolButton>
-                ))}
-              <ToolButton label="Link" active={Boolean(toolbar.link)} onRun={() => setLinkDraft(toolbar.link ?? "")}>
-                <Link2 />
-              </ToolButton>
-              <ToolButton label="Strikethrough" active={toolbar.marks.strike}
-                onRun={() => run(toggleMark(pageSchema.marks.strike))}><Strikethrough /></ToolButton>
-              {selectionActions && <span aria-hidden className="app-paper-popover-divider self-stretch w-px bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]" />}
-            </>
-          )}
-          {actions?.comment ? (
-            <button type="button" onMouseDown={(event) => event.preventDefault()}
-              onClick={() => { if (current) openComment(current, false); }}
-              className="flex items-center gap-1.5 px-3 text-sm [&_svg]:size-4">
-              <MessageSquare /> Comment
-            </button>
-          ) : actions?.discuss && (
-            <button type="button" onMouseDown={(event) => event.preventDefault()}
-              onClick={() => actions.discuss!(section, current ? selectionAnchor(current.state, session.fragment) ?? undefined
-                : undefined)}
-              className="flex items-center gap-1.5 px-3 text-sm [&_svg]:size-4">
-              <MessageSquare /> Discuss
-            </button>
-          )}
-        </PaperPopover>
-        </div>
-      )}
+      {selectionMenu && (() => {
+        const formatting = canEdit && toolbar
+          ? {
+              marks: toolbar.marks,
+              link: toolbar.link,
+              onToggleMark: (mark: SelectionFormatMark) => run(toggleMark(pageSchema.marks[mark])),
+              onOpenLink: () => setLinkDraft(toolbar.link ?? ""),
+            }
+          : null;
+        const primaryAction = actions?.comment
+          ? {
+              label: "Comment",
+              onClick: () => { if (current) openComment(current, false); },
+            }
+          : actions?.discuss
+            ? {
+                label: "Discuss",
+                onClick: () => actions.discuss!(section, current ? selectionAnchor(current.state, session.fragment) ?? undefined : undefined),
+              }
+            : null;
+        const isCoarseMobile = typeof window !== "undefined"
+          && typeof window.matchMedia === "function"
+          && (window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches);
+        if (isCoarseMobile && primaryAction && current && typeof document !== "undefined") {
+          const selectedText = current.state.doc.textBetween(current.state.selection.from, current.state.selection.to, " ").replace(/\s+/gu, " ").trim();
+          const vv = window.visualViewport;
+          const bottomInset = vv ? Math.max(0, Math.round(window.innerHeight - (vv.offsetTop + vv.height))) : 0;
+          return createPortal(
+            <div
+              data-popover-mode="mobile-dock"
+              style={{
+                position: "fixed",
+                left: "50%",
+                bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottomInset + 16}px)`,
+                transform: "translateX(-50%)",
+              }}
+              className="z-50"
+            >
+              <SelectionToolbarPopover
+                testId="page-selection-menu"
+                primaryAction={primaryAction}
+                mobileQuote={selectedText}
+              />
+            </div>,
+            document.body,
+          );
+        }
+        return (
+          <div className="absolute z-20 -translate-y-full"
+            style={{ left: Math.max(0, selectionMenu.left - 8), top: selectionMenu.top - 6 }}>
+            <SelectionToolbarPopover
+              testId="page-selection-menu"
+              formatting={formatting}
+              primaryAction={primaryAction}
+            />
+          </div>
+        );
+      })()}
       {commentDraft && (
         <div ref={commentBox} className={commentInMargin ? "absolute z-30 w-80" : "absolute z-30 w-[28rem] max-w-full"}
           style={{ left: commentInMargin ? "calc(100% + 1.5rem)" : commentDraft.left, top: commentDraft.top }}>

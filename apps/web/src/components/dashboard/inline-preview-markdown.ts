@@ -7,6 +7,8 @@
  * untrusted, and this never builds markup from them.
  */
 
+import { commentBodyForPreview } from "./reduction-request";
+
 export type PreviewMark = "text" | "strong" | "em" | "code" | "strike";
 
 export interface PreviewSegment {
@@ -29,7 +31,7 @@ const ESCAPED = new Set(["\\", "`", "*", "_", "{", "}", "[", "]", "(", ")", "#",
 /** The row's second line: author and body when there is one, otherwise the channel's own line. */
 export function channelPreviewModel(channel: ChannelPreviewSource): ChannelPreviewModel {
   const last = channel.lastMessage;
-  if (last?.bodyPreview) return { kind: "rich", label: last.from.label, body: last.bodyPreview };
+  if (last?.bodyPreview) return { kind: "rich", label: last.from.label, body: commentBodyForPreview(last.bodyPreview) };
   if (last) return { kind: "plain", text: last.from.label };
   return { kind: "plain", text: channel.topic || channel.summary || "No messages yet" };
 }
