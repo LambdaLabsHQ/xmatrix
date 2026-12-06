@@ -585,6 +585,9 @@ export function useWorkspaceShellTailCache(deps: {
         if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
           return false;
         }
+        // Disk tail cache slices by sequence rather than document position, so
+        // never fabricate an `olderPositionCursor` from disk bytes; the live
+        // `order=position` tail read establishes the authoritative boundary.
         historyBook.set(channelId, messages, admission.entry.hasOlderMessages, admission.entry.cachedAt);
         productTailCacheHydratedStampsRef.current.set(channelId, {
           appliedContentRevision: entry.appliedContentRevision,

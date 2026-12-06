@@ -30,7 +30,14 @@ import { setHumanPushConnected, invalidateWorkspaceResources, markHumanPushRetry
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
 import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
 import { applyMemberReadEvent } from "./mention-read-state";
-import { commandResultHistoryMessage, filterHistoryForChannel, editedHistoryMessage } from "@/components/dashboard/channel-history";
+import {
+  commandResultHistoryMessage,
+  earliestPositionCursor,
+  editedHistoryMessage,
+  filterHistoryForChannel,
+  historyPageProvesSequenceHead,
+  type HistoryPositionCursor,
+} from "@/components/dashboard/channel-history";
 import { forwardEmbedBrowserRead, announceEmbedOutboxAck, isExtensionCompanion, isExtensionInlinePopover } from "@/lib/extension-embed";
 import { patchChannelsRegistrationQuota } from "./registration-quota-patch";
 import { mergeEvaluationTraceRecord } from "./proof-term-model";
@@ -70,7 +77,12 @@ export interface HumanRelayContext {
   productTailCacheGapRef: React.RefObject<Map<string, number>>;
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
-  applyChannelHistory: (channelId: string, messages: ChannelMessage[], nextHasOlderMessages: boolean) => void;
+  applyChannelHistory: (
+    channelId: string,
+    messages: ChannelMessage[],
+    nextHasOlderMessages: boolean,
+    olderPositionCursor?: HistoryPositionCursor,
+  ) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
   channelLive: ChannelLive;
@@ -93,6 +105,7 @@ export interface HumanRelayContext {
   mergeAndRememberChannelHistory: (channelId: string, incoming: ChannelMessage[], nextHasOlderMessages?: boolean | undefined, summarize?: boolean) => ChannelMessage[];
   nativeNotifiedMessageIdsRef: React.RefObject<Set<string>>;
   noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
+  noteConsecutiveSequenceHead?: (channelId: string, sequence: number | undefined) => void;
   observeChannelReadSequence: (channelId: string, sequence: number) => void;
   scheduleProductTailCachePersist?: (channelId: string) => void;
   outboundClientIdsByMessageIdRef: React.RefObject<Map<string, string>>;
@@ -147,7 +160,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
-    mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, observeChannelReadSequence,
+    mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, noteAuthoritativeHistoryHead, noteConsecutiveSequenceHead,
+    observeChannelReadSequence,
     outboundClientIdsByMessageIdRef, outboundPreviewByClientIdRef, outgoingMessagesRef, queryClient,
     queueChannelTimelineScroll, realtimeAgents, realtimeChannels, reconcileAgentTraceChannelAccess,
     reconcileInstances, reconcileUnconfirmedOnReconnectRef, recordHistoryTailBase, relayPushConnectedRef,
@@ -677,17 +691,34 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             if (socketContentRevision !== undefined) {
               noteChannelContentRevision(message.channelId, socketContentRevision);
             }
-            noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
+            const onlineMaxSequence = onlineMessages.reduce(
+              (max, item) => Math.max(max, typeof item.sequence === "number" ? item.sequence : 0),
+              0,
+            );
+            const provesSequenceHead = historyPageProvesSequenceHead({ hasMore: message.hasMore });
+            const hasConfirmedGap =
+              typeof message.historyHeadSequence === "number" &&
+              message.historyHeadSequence > onlineMaxSequence;
+            if (provesSequenceHead) {
+              noteAuthoritativeHistoryHead?.(message.channelId, message.historyHeadSequence);
+            } else if (!hasConfirmedGap && !historyBook.has(message.channelId) && onlineMaxSequence > 0) {
+              // First visit to an empty window whose tail already reaches the
+              // channel's sequence head establishes the pre-disconnect watermark.
+              noteAuthoritativeHistoryHead?.(message.channelId, onlineMaxSequence);
+            }
             applyChannelHistory(
               message.channelId,
               onlineMessages,
               message.hasMore,
+              earliestPositionCursor(onlineMessages),
             );
             productTailCacheGapRef.current.delete(message.channelId);
             // This window is now network-authoritative; the hydration stamp
             // barrier only guards windows still made of disk bytes.
             productTailCacheHydratedStampsRef.current.delete(message.channelId);
-            recordHistoryTailBase(message.channelId);
+            if (!hasConfirmedGap && (provesSequenceHead || !historyBook.get(message.channelId)?.hasOlderMessages)) {
+              recordHistoryTailBase(message.channelId);
+            }
             setHistoryError(null);
             setLoadingHistory(false);
             // Count the focus response only after validation and merge. A
@@ -773,6 +804,9 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
           }
           const merged = mergeAndRememberChannelHistory(entry.channelId, [entry], undefined, false);
+          if (tailContiguity.contiguous(entry.channelId)) {
+            noteConsecutiveSequenceHead?.(entry.channelId, entry.sequence);
+          }
           if (tokenRef.current && hasMissingPrivateConnectorResults(queryClient, userId, entry.channelId, [entry])) {
             void prefetchChannelPrivateConnectorResults(queryClient, {
               userId, token: tokenRef.current, channelId: entry.channelId, messages: [entry],
