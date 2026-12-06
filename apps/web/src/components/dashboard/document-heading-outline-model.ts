@@ -41,8 +41,8 @@ const INLINE_COMMENT_OR_NORN_FENCE_RE = /^\s*```(?:comment|norn)\b/u;
  */
 export function plainOutlineHeadingText(raw: string): string {
   return raw
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/!\[([^[\]]*)\]\([^()]*\)/gu, "$1")
+    .replace(/\[([^[\]]+)\]\([^()]*\)/gu, "$1")
     .replace(/`([^`]+)`/gu, "$1")
     .replace(/\*\*([^*]+)\*\*/gu, "$1")
     .replace(/__([^_]+)__/gu, "$1")

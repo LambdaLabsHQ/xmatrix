@@ -1,6 +1,7 @@
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
+import type { Locator, Page } from "@playwright/test";
 import * as Y from "yjs";
 
 import { expect, test } from "./fixtures";
@@ -40,26 +41,35 @@ test.use({
   hasTouch: false,
 });
 
-async function serveLivePage(browser: Parameters<Parameters<typeof test>[2]>[0]["page"], doc: Y.Doc) {
-  await browser.routeWebSocket(/\/ws\/pages\//u, async (socket) => {
-    const send = (data: Uint8Array) => socket.send(Buffer.from(data));
-    send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, doc)));
-    const notice = encoding.createEncoder();
-    encoding.writeVarUint(notice, 2);
-    encoding.writeVarString(notice, JSON.stringify({ type: "session", headRevision: 2, canEdit: true }));
-    send(encoding.toUint8Array(notice));
-    socket.onMessage((message) => {
-      if (typeof message === "string") return;
-      const data = new Uint8Array(message);
-      const decoder = decoding.createDecoder(data);
-      const type = decoding.readVarUint(decoder);
-      if (type !== 0) return;
-      const reply = encoding.createEncoder();
-      encoding.writeVarUint(reply, 0);
-      syncProtocol.readSyncMessage(decoder, reply, doc, socket);
-      if (encoding.length(reply) > 1) send(encoding.toUint8Array(reply));
+async function mountOutlinePageSocket(browser: Page, doc: Y.Doc) {
+  await browser.routeWebSocket(/\/ws\/pages\//u, async (ws) => {
+    const pushBinary = (payload: Uint8Array) => ws.send(Buffer.from(payload));
+    pushBinary(encodePageSync((enc) => syncProtocol.writeSyncStep1(enc, doc)));
+    const sessionFrame = encoding.createEncoder();
+    encoding.writeVarUint(sessionFrame, 2);
+    encoding.writeVarString(sessionFrame, JSON.stringify({ type: "session", headRevision: 2, canEdit: true }));
+    pushBinary(encoding.toUint8Array(sessionFrame));
+    ws.onMessage((incoming) => {
+      if (typeof incoming === "string") return;
+      const dec = decoding.createDecoder(new Uint8Array(incoming));
+      if (decoding.readVarUint(dec) !== 0) return;
+      const out = encoding.createEncoder();
+      encoding.writeVarUint(out, 0);
+      syncProtocol.readSyncMessage(dec, out, doc, ws);
+      if (encoding.length(out) > 1) pushBinary(encoding.toUint8Array(out));
     });
   });
+}
+
+async function expectFlatRightOutline(outline: Locator, expectedHeadings: readonly string[]) {
+  await expect(outline).toBeVisible({ timeout: 20_000 });
+  await expect(outline.getByTestId("outline-heading-item")).toHaveText([...expectedHeadings]);
+  const computed = await outline.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { float: style.float, boxShadow: style.boxShadow };
+  });
+  expect(computed.float).toBe("right");
+  expect(computed.boxShadow).toBe("none");
 }
 
 test("Channel renders a flat-paper float-right TOC from real headings, collapses cleanly, and preserves outer details", async ({ page }) => {
@@ -140,18 +150,7 @@ test("Channel renders a flat-paper float-right TOC from real headings, collapses
 
   await page.goto("/app/personal-sspaceperso/channels/channel-toc");
   const outline = page.getByTestId("document-heading-outline");
-  await expect(outline).toBeVisible({ timeout: 20_000 });
-
-  const items = outline.getByTestId("outline-heading-item");
-  await expect(items).toHaveText(["1. Background", "2. Rollout Plan", "2.1 Rollback Guard"]);
-
-  // Verify flat-paper right-float geometry (no drop shadow, no separate column)
-  const styles = await outline.evaluate((el) => {
-    const computed = getComputedStyle(el);
-    return { float: computed.float, boxShadow: computed.boxShadow };
-  });
-  expect(styles.float).toBe("right");
-  expect(styles.boxShadow).toBe("none");
+  await expectFlatRightOutline(outline, ["1. Background", "2. Rollout Plan", "2.1 Rollback Guard"]);
 
   // Outer right-hand Summary & Collaborators remain visible alongside the outline
   await expect(
@@ -162,14 +161,13 @@ test("Channel renders a flat-paper float-right TOC from real headings, collapses
   await page.getByTestId("outline-collapse-btn").click();
   const collapsed = page.getByTestId("document-heading-outline-collapsed");
   await expect(collapsed).toBeVisible();
-  const collapsedShadow = await collapsed.evaluate((el) => getComputedStyle(el).boxShadow);
-  expect(collapsedShadow).toBe("none");
+  expect(await collapsed.evaluate((el) => getComputedStyle(el).boxShadow)).toBe("none");
 
   await page.getByTestId("outline-expand-btn").click();
   await expect(outline).toBeVisible();
 
   // Clicking a heading selects it without error
-  await items.nth(2).click();
+  await outline.getByTestId("outline-heading-item").nth(2).click();
   await expect(
     page.locator(".app-message-timeline").getByText("Revert immediately if 5xx exceeds 0.5%"),
   ).toBeVisible();
@@ -223,27 +221,17 @@ test("Page renders a flat-paper float-right TOC projected from live headings wit
     },
   });
 
-  await serveLivePage(page, pageDocument(GUIDE_BODY));
+  await mountOutlinePageSocket(page, pageDocument(GUIDE_BODY));
 
   await page.goto("/app", { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Pages", exact: true }).first().click();
   await page.getByTestId("page-tree").locator(".app-page-row-title", { hasText: "Release Guide" }).click();
-  const editor = page.locator(".page-document");
-  await expect(editor).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(".page-document")).toBeVisible({ timeout: 20_000 });
 
   const outline = page.getByTestId("document-heading-outline");
-  await expect(outline).toBeVisible();
-  const items = outline.getByTestId("outline-heading-item");
-  await expect(items).toHaveText(["Release Guide", "1. Rollout Order", "2. Canary Ratio", "3. Verification"]);
+  await expectFlatRightOutline(outline, ["Release Guide", "1. Rollout Order", "2. Canary Ratio", "3. Verification"]);
 
-  const styles = await outline.evaluate((el) => {
-    const computed = getComputedStyle(el);
-    return { float: computed.float, boxShadow: computed.boxShadow };
-  });
-  expect(styles.float).toBe("right");
-  expect(styles.boxShadow).toBe("none");
-
-  await items.nth(3).click();
+  await outline.getByTestId("outline-heading-item").nth(3).click();
   await page.getByTestId("outline-collapse-btn").click();
   await expect(page.getByTestId("document-heading-outline-collapsed")).toBeVisible();
   await page.getByTestId("outline-expand-btn").click();
