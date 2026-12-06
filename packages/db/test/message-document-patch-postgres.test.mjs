@@ -78,7 +78,7 @@ integration("applyDocumentPatchBatch commits cross-chunk merge atomically and ro
     );
 
     const afterConflict = await client.query(
-      "SELECT message_id, entity_version, edited_at, recalled_at FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id IN ('m-1','m-2') ORDER BY message_id",
+      "SELECT message_id, entity_version::int AS entity_version, edited_at, recalled_at FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id IN ('m-1','m-2') ORDER BY message_id",
       [ctx.space, ctx.channel],
     );
     assert.deepEqual(afterConflict.rows, [
@@ -140,7 +140,7 @@ integration("applyDocumentPatchBatch commits cross-chunk merge atomically and ro
     );
 
     const m1AfterFault = (await client.query(
-      "SELECT entity_version, edited_at, payload_bundle_base64 FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id='m-1'",
+      "SELECT entity_version::int AS entity_version, edited_at, payload_bundle_base64 FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id='m-1'",
       [ctx.space, ctx.channel],
     )).rows[0];
     assert.equal(m1AfterFault.entity_version, 1);
@@ -212,7 +212,7 @@ integration("applyDocumentPatchBatch commits cross-chunk merge atomically and ro
     assert.equal(committed.contentRevision, initialCounter + 1);
 
     const rowsAfterCommit = await client.query(
-      "SELECT message_id, entity_version, edited_at IS NOT NULL AS edited, recalled_at IS NOT NULL AS recalled FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id IN ('m-1','m-2','m-3') ORDER BY message_id",
+      "SELECT message_id, entity_version::int AS entity_version, edited_at IS NOT NULL AS edited, recalled_at IS NOT NULL AS recalled FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id IN ('m-1','m-2','m-3') ORDER BY message_id",
       [ctx.space, ctx.channel],
     );
     assert.deepEqual(rowsAfterCommit.rows, [
@@ -256,7 +256,6 @@ integration("applyDocumentPatchBatch commits cross-chunk merge atomically and ro
     }
     assert.deepEqual(visitedIds, ["m-1", "m-under-1", "m-2", "m-3", "m-4"]);
   } finally {
-    await database.close();
     await isolated.close();
   }
 });
