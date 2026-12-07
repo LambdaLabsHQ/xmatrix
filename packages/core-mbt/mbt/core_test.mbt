@@ -1425,4 +1425,32 @@ test "comment anchor algebra: AST run projection, nearest occurrence, slot conse
   assert_eq(wide_margin.mode, 2)
   assert_eq(wide_margin.left_px, 920)
   assert_eq(wide_margin.top_px, 176)
+
+  // 12. Comment thread reply order comparator: sequence monotonicity, confirmed-before-pending even under clock skew, deterministic tie-break.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 1000L, true, 7L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(true, 7L, true, 2000L, true, 6L, true, 1000L, -1), 1)
+  // Confirmed reply precedes pending/writing reply even when local client clock lags behind server clock.
+  assert_eq(@core.comment_reply_order_cmp(true, 6L, true, 5000L, false, 0L, true, 1000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, true, 6L, true, 5000L, -1), 1)
+  // Two unsequenced replies (pending or annotation) order by timestamp ascending, then id tie-break.
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 1000L, false, 0L, true, 2000L, 1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, true, 2000L, false, 0L, true, 2000L, -1), -1)
+  assert_eq(@core.comment_reply_order_cmp(false, 0L, false, 0L, false, 0L, false, 0L, 0), 0)
+
+  // 13. Comment reply placement decision: append after last confirmed reply whenever one exists; else under top-level root or after child root.
+  let first_on_top = @core.comment_reply_placement_decision(false, 0)
+  assert_eq(first_on_top.mode, 1)
+  assert_eq(first_on_top.anchor_kind, 0)
+
+  let first_on_child = @core.comment_reply_placement_decision(true, 0)
+  assert_eq(first_on_child.mode, 2)
+  assert_eq(first_on_child.anchor_kind, 0)
+
+  let followup_on_child = @core.comment_reply_placement_decision(true, 1)
+  assert_eq(followup_on_child.mode, 2)
+  assert_eq(followup_on_child.anchor_kind, 1)
+
+  let followup_on_top = @core.comment_reply_placement_decision(false, 2)
+  assert_eq(followup_on_top.mode, 2)
+  assert_eq(followup_on_top.anchor_kind, 1)
 }
