@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { commentComposerHandoffDecision } from "@xmatrix/core-mbt";
-import { channelPresenceInstances, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
+import { channelPresenceInstances, formatChannelDocumentHash, type ChannelAttachment, type LiveChannel } from "@xmatrix/protocol";
 import { UserFacingProblem } from "@/lib/user-facing-error";
 import { buildInlineBlockCommitInput, type DocumentComposeContextValue } from "./document-block-controls";
 import type { MessageAttachmentMediaStore } from "./message-attachment-media-store";
@@ -191,7 +191,7 @@ export function useChannelInlineComments(options: {
     if (!channel?.id || !onPromoteCommentToChannel) return;
     const origin = typeof window !== "undefined" ? window.location.origin : "https://xmatrix.sh";
     const sourceMessageUrl = channel.spaceId
-      ? `${origin}/app/${channel.spaceId}/channels/${channel.id}#message:${thread.targetMessageId}`
+      ? `${origin}/app/${channel.spaceId}/channels/${channel.id}${formatChannelDocumentHash({ kind: "block", blockId: thread.targetMessageId })}`
       : undefined;
     const openingBody = formatPromotedCommentOpeningMessage({
       quote: thread.quote,

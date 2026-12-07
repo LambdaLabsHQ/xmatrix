@@ -20,6 +20,7 @@ export * from "./client-compatibility.js";
 export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
 export * from "./channel-document.js";
+export * from "./channel-document-address.js";
 export * from "./collaborator-declaration.js";
 export * from "./channel-activity.js";
 export * from "./block-evaluation-trace.js";

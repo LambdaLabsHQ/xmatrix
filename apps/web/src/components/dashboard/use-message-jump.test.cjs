@@ -9,6 +9,7 @@ const {
   finishJumpSeek,
   isTimelineJumpTargetLanded,
   promoteLocationHashJump,
+  promoteLocationHashSectionJump,
   reconcileJumpForChannel,
   resolveTimelineJumpTarget,
   shouldHighlightMessageJump,
@@ -90,11 +91,34 @@ test("Law 5 (No Same-Commit Stale-Hash Re-Arm): cold hash promotes only when win
   assert.equal(promoteLocationHashJump(null, "#message:msg-1", null), null);
   assert.equal(promoteLocationHashJump("ch-a", "#channel-details", null), null);
 
-  // A live cold deep link promotes when not yet armed for the selected channel.
-  assert.equal(promoteLocationHashJump("ch-a", "#message:msg-1", null), "msg-1");
+  // A live cold deep link promotes when not yet armed for the selected channel
+  // across canonical `#doc:…`, `#doc:…:h<n>`, and legacy `#message:…` fragments.
+  assert.deepEqual(promoteLocationHashJump("ch-a", "#doc:msg-1", null), {
+    blockId: "msg-1",
+    target: { kind: "message" },
+  });
+  assert.deepEqual(promoteLocationHashJump("ch-a", "#doc:msg-1:h2", null), {
+    blockId: "msg-1",
+    target: { kind: "heading", headingIndexInMessage: 2 },
+  });
+  assert.deepEqual(promoteLocationHashJump("ch-a", "#message:msg-1", null), {
+    blockId: "msg-1",
+    target: { kind: "message" },
+  });
   const armed = armJump(0, "ch-a", "msg-1");
-  assert.equal(promoteLocationHashJump("ch-a", "#message:msg-1", armed), null);
-  assert.equal(promoteLocationHashJump("ch-b", "#message:msg-1", armed), "msg-1");
+  assert.equal(promoteLocationHashJump("ch-a", "#doc:msg-1", armed), null);
+  assert.deepEqual(promoteLocationHashJump("ch-b", "#doc:msg-1", armed), {
+    blockId: "msg-1",
+    target: { kind: "message" },
+  });
+
+  // `#section:<slug>` promotes through the dedicated section resolver (not block jump).
+  assert.equal(promoteLocationHashJump("ch-a", "#section:2-rollout-plan", null), null);
+  assert.deepEqual(promoteLocationHashSectionJump("ch-a", "#section:2-rollout-plan", null), {
+    slug: "2-rollout-plan",
+    occurrence: 0,
+  });
+  assert.equal(promoteLocationHashSectionJump("ch-a", "#section:2-rollout-plan", armed), null);
 });
 
 test("Law 6 (Cursor-Targeted Jump): armJump carries cursor target and trims empty values", () => {

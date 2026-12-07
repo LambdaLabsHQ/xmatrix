@@ -1,11 +1,37 @@
-import type { ChannelSnapshot, SerializedSpace } from "@xmatrix/protocol";
+import {
+  formatChannelDocumentHash,
+  parseChannelDocumentHash,
+  type ChannelDocumentFragment,
+  type ChannelSnapshot,
+  type SerializedSpace,
+} from "@xmatrix/protocol";
 import { appAddressOrigin } from "../../lib/app-address";
 
 export type InternalChannelLink = {
   spaceKey: string | null;
   channelKey: string;
+  /** Canonical document address parsed from `#section:…`, `#doc:…`, or legacy `#message:…`. */
+  documentAddress?: ChannelDocumentFragment;
   messageId?: string;
 };
+
+export function channelDocumentPath(
+  channel: ChannelSnapshot,
+  spaces: SerializedSpace[],
+  address?: ChannelDocumentFragment,
+): string {
+  const base = channelAppPath(channel, spaces);
+  return address ? `${base}${formatChannelDocumentHash(address)}` : base;
+}
+
+export function absoluteChannelDocumentUrl(
+  channel: ChannelSnapshot,
+  spaces: SerializedSpace[],
+  address?: ChannelDocumentFragment,
+  origin = appAddressOrigin(),
+): string {
+  return new URL(channelDocumentPath(channel, spaces, address), origin).toString();
+}
 
 export function absoluteChannelUrl(
   channel: ChannelSnapshot,
@@ -114,7 +140,14 @@ export function parseInternalChannelLink(
   // The short address an Agent or the CLI writes: `/channels/<channel id>`, no Space.
   if ((segments[0] === "channels" || segments[0] === "c") && segments.length === 2) {
     const channelKey = segments[1]?.trim();
-    return channelKey ? { spaceKey: null, channelKey, messageId: appLinkMessageIdFromHash(url.hash) } : null;
+    if (!channelKey) return null;
+    const documentAddress = appLinkDocumentAddressFromHash(url.hash);
+    return {
+      spaceKey: null,
+      channelKey,
+      ...(documentAddress ? { documentAddress } : {}),
+      messageId: documentAddress && documentAddress.kind !== "section" ? documentAddress.blockId : undefined,
+    };
   }
   if (segments[0] !== "app") return null;
 
@@ -126,10 +159,12 @@ export function parseInternalChannelLink(
       : url.searchParams.get("channel")?.trim();
   if (!channelKey) return null;
 
+  const documentAddress = appLinkDocumentAddressFromHash(url.hash);
   return {
     spaceKey,
     channelKey,
-    messageId: appLinkMessageIdFromHash(url.hash),
+    ...(documentAddress ? { documentAddress } : {}),
+    messageId: documentAddress && documentAddress.kind !== "section" ? documentAddress.blockId : undefined,
   };
 }
 
@@ -178,16 +213,14 @@ export function resolveChannelRouteKey(
   return scopedChannels.find((channel) => entityToken(channel.id, "c") === token) || null;
 }
 
+export function appLinkDocumentAddressFromHash(hash: string): ChannelDocumentFragment | undefined {
+  return parseChannelDocumentHash(hash) ?? undefined;
+}
+
 export function appLinkMessageIdFromHash(hash: string): string | undefined {
-  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
-  if (!raw.startsWith("message:")) return undefined;
-  const encoded = raw.slice("message:".length);
-  if (!encoded) return undefined;
-  try {
-    return decodeURIComponent(encoded);
-  } catch {
-    return encoded;
-  }
+  const parsed = parseChannelDocumentHash(hash);
+  if (!parsed || parsed.kind === "section") return undefined;
+  return parsed.blockId;
 }
 
 function decodePathSegment(segment: string): string {
