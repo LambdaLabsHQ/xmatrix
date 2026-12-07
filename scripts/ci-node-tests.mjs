@@ -35,6 +35,7 @@ const pureContractFiles = Object.freeze([
   "scripts/hub-live-signal.test.mjs",
   "scripts/hub-network-reconnect-catchup.test.mjs",
   "scripts/hub-postdeploy-smoke.test.mjs",
+  "scripts/hub-release-handoff.test.mjs",
   "scripts/install-daemon-setup.test.mjs",
   "scripts/install-daemon-setup.windows.test.mjs",
   "scripts/ios-app-store.test.mjs",

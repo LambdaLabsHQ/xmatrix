@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { appendFileSync, existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { computeGitTreeContentKey, sha256Hex } from "./content-tree-key.mjs";
 import {
   createReleaseAssetHandoff,
   verifyReleaseAssetHandoff,
@@ -51,10 +51,6 @@ const VERSION_STAMPED_MANIFESTS = new Set([
 
 const CHANNELS = new Set(["beta", "stable"]);
 
-function sha256Hex(value) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
 function assertDeploySha(deploySha) {
   if (!/^[0-9a-f]{40}$/u.test(deploySha ?? "")) {
     throw new Error(`Web handoff requires an exact 40-character commit, got ${JSON.stringify(deploySha)}`);
@@ -89,31 +85,13 @@ export function computeWebTreeKey({
   cwd,
 } = {}) {
   assertChannel(channel);
-  const listing = git(["ls-tree", "-r", "--full-tree", rev, "--", ...WEB_CONTENT_INPUT_PATHS], { cwd });
-  const entries = listing
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const tab = line.indexOf("\t");
-      if (tab === -1) throw new Error(`Unexpected git ls-tree line: ${line}`);
-      const [mode, , oid] = line.slice(0, tab).split(" ");
-      const filePath = line.slice(tab + 1);
-      if (VERSION_STAMPED_MANIFESTS.has(filePath)) {
-        const parsed = JSON.parse(git(["cat-file", "-p", oid], { cwd }));
-        const { version: _ignored, ...rest } = parsed;
-        return `${mode} manifest:${sha256Hex(JSON.stringify(rest))} ${filePath}`;
-      }
-      return `${mode} ${oid} ${filePath}`;
-    })
-    .sort();
-  if (!entries.length) {
-    throw new Error(`No Web content input files found at revision ${rev}`);
-  }
-  return sha256Hex(JSON.stringify({
-    schema: 1,
-    channel,
-    entries,
-  }));
+  return computeGitTreeContentKey({
+    rev,
+    paths: WEB_CONTENT_INPUT_PATHS,
+    versionStampedManifests: VERSION_STAMPED_MANIFESTS,
+    extra: { channel },
+    cwd,
+  });
 }
 
 /**

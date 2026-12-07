@@ -35,7 +35,7 @@ const hubBase = {
 
 test("renders deployment identity from the profile and env references", () => {
   const resolved = resolveProfile(profile({ hub: { omitBindings: ["OPTIONAL"] } }), env);
-  const hub = renderHubConfig(hubBase, resolved);
+  const hub = renderHubConfig(hubBase, resolved, { sentryRelease: "xmatrix-v4.16.1-beta.421" });
   assert.equal(hub.name, "acme-hub");
   assert.equal(hub.account_id, "0123456789abcdef0123456789abcdef");
   assert.deepEqual(hub.routes, [{ pattern: "hub.acme.example", custom_domain: true }]);
@@ -46,7 +46,13 @@ test("renders deployment identity from the profile and env references", () => {
     AUTH_COOKIE_DOMAIN: ".acme.example",
     APP_URL: "https://acme.example",
     HUB_URL: "https://hub.acme.example",
+    XMATRIX_SENTRY_RELEASE: "xmatrix-v4.16.1-beta.421",
   });
+  assert.equal("XMATRIX_SENTRY_RELEASE" in renderHubConfig(hubBase, resolved).vars, false);
+  assert.throws(
+    () => renderHubConfig(hubBase, resolved, { sentryRelease: "bad release!" }),
+    /invalid characters/u,
+  );
   assert.equal("placement" in hub, false);
   assert.equal("workers_dev" in hub, false);
 
