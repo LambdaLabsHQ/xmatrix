@@ -60,7 +60,7 @@ test("rail destinations reuse the chat list resize handle", async ({ page }) => 
   await page.mouse.up();
   await expect.poll(async () => (await list.boundingBox())?.width ?? 0).toBeGreaterThan(before + 32);
 
-  await page.getByRole("button", { name: "Channels", exact: true }).click();
+  await page.getByRole("button", { name: "Flow", exact: true }).click();
   const sidebar = page.locator(".app-workspace-panel > .app-sidebar");
   await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(before + 32);
 });
@@ -162,11 +162,12 @@ test("hovered and selected rows take the conversation's paper, a shade off the l
   expect(await rowTone(selected)).toEqual({ background: paper, shadow: "none" });
 });
 
-test("the desktop column is the Channels list itself, with no category header", async ({ page }) => {
+test("the desktop column unifies Flow above Memory with no legacy Channels accordion", async ({ page }) => {
   await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const list = page.locator('.app-sidebar .app-sidebar-pane-body');
   await expect(list.locator("[data-channel-row-id]").first()).toBeVisible();
-  await expect(page.locator(".app-sidebar").getByText("Channels", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".app-sidebar").getByTestId("flow-section-header")).toHaveText("Flow");
+  await expect(page.locator(".app-sidebar").getByTestId("memory-section-header")).toContainText("Memory");
   await expect(page.locator(".app-sidebar button[aria-expanded]").filter({ hasText: "Channels" })).toHaveCount(0);
 });
 

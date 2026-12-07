@@ -152,7 +152,7 @@ import {
   type ChosenWorkspace,
 } from "./space-first-task-choose-workspace";
 import { SpaceFirstTaskCard } from "./space-first-task-card";
-import { ListCreate, type CreateAction } from "./list-create";
+import type { CreateAction } from "./list-create";
 import {
   DESKTOP_DETAILS_DRAWER_CLASS_NAME,
   DOCUMENT_COLUMN_CLASS_NAME,
@@ -1109,6 +1109,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   }, [renderableHistory, user?.id]);
   const companionPageRef = useRef(companionPage);
   companionPageRef.current = companionPage;
+  const selectedPageIdRef = useRef(selectedPageId);
+  selectedPageIdRef.current = selectedPageId;
   const lastBoundThreadPathRef = useRef<string | null>(null);
   // Single invariant: whichever conversation this tab's side panel shows IS this tab's bound thread
   // (including switching via channel links, threads, or Recent), so side panel / inline card / dock stay in sync.
@@ -1146,11 +1148,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const createNewPage = useStableCallback(() => void pageCreation.create(null));
   // One object while what it offers is the same: the list column that shows it is memoized.
   const listCreate = useMemo<CreateAction | null>(() => view === "messages" && canCreateChannel
-    ? { label: "New conversation", onCreate: startNewConversation, active: composingConversation, shortcut: true }
+    ? { label: "New flow", onCreate: startNewConversation, active: composingConversation, shortcut: true }
     : view === "pages"
-      ? { label: "New page", onCreate: createNewPage, disabled: !currentSpaceId, shortcut: true }
+      ? { label: "New memory", onCreate: createNewPage, disabled: !currentSpaceId, shortcut: true }
       : null,
   [canCreateChannel, composingConversation, createNewPage, currentSpaceId, startNewConversation, view]);
+  const flowSidebarCreate = useMemo<CreateAction | null>(
+    () => (!isMobileViewport && !agentConfigDialog && canCreateChannel && (view === "messages" || view === "pages")
+      ? { label: "New flow", onCreate: startNewConversation, active: view === "messages" && composingConversation, shortcut: view === "messages" }
+      : null),
+    [agentConfigDialog, canCreateChannel, composingConversation, isMobileViewport, startNewConversation, view],
+  );
   const mobileCreate = !nativeMobileTabVisible || agentConfigDialog ? null : listCreate;
   // The bar a dock tab's own screen shows, for the copies drawn while screens change.
   const tabRootBar = { spaces, currentSpaceId, onOpenSearch: openWorkspaceSearch, onSelectSpace: selectSpace,
@@ -2386,7 +2394,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     const isDraftSurface = placement === "main" && isMainDraftChannel;
     const draftHeadingLabel = newConversationTitleBody.trim()
       ? automaticConversationName(newConversationTitleBody)
-      : "New conversation";
+      : "New flow";
     const draftModeLabel = newConversationMode === "closed"
       ? "Closed: only people you add can see it"
       : "Open: everyone in the Space can see it";
@@ -2660,7 +2668,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const pagesViewSurface = (
     <PagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
       overview={{ channels: spaceChannels, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
-        onLand: () => openPage(OVERVIEW_PAGE_ID, { replace: true }),
+        onLand: () => {
+          if (selectedPageIdRef.current === null) openPage(OVERVIEW_PAGE_ID, { replace: true });
+        },
         onOpenSection: (pageId, blockId) => { setPageFromOverview(pageId); openPageAt(pageId, blockId); } }}
       members={currentSpace?.members}
       commentComposer={{ space: currentSpace, token: token ?? null, workspaces: projects,
@@ -2718,7 +2728,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <ChannelAttachmentDropBridge
       sinkId={isMainDraftChannel ? "channel-live-tail:new-conversation" : selectedChannel ? `channel-live-tail:${selectedChannel.id}` : "channel-live-tail:none"}
       active={channelMediaIntakeActive}
-      label={isMainDraftChannel ? "New conversation" : selectedChannel ? `#${channelTitle(selectedChannel)}` : null}
+      label={isMainDraftChannel ? "New flow" : selectedChannel ? `#${channelTitle(selectedChannel)}` : null}
       onDropFiles={(files) => {
         if (isMainDraftChannel) {
           tailUploadHandleRef.current?.(files);
@@ -2831,11 +2841,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               className={cn("app-sidebar hidden w-[var(--app-desktop-sidebar-width)] flex-col bg-sidebar text-sidebar-foreground",
                 !SPLIT_TOOL_VIEWS.includes(view) && "md:flex")}
             >
-              {view === "pages" ? (
-                <PageTreePanel spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId}
-                  onSelectPage={openPage} channels={spaceChannels} creation={pageCreation}
-                  create={<ListCreate action={desktopCreate} />} />
-              ) : <ChannelSidebar
+              <ChannelSidebar
                 events={events}
                 spaces={spaces}
                 currentSpaceId={currentSpaceId}
@@ -2859,8 +2865,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 onSelectSpace={selectSidebarSpace}
                 onCopyChannelLink={copySidebarChannelLink}
                 onSelect={selectSidebarChannel}
-                create={desktopCreate}
-              />}
+                create={flowSidebarCreate}
+                memorySection={
+                  !isMobileViewport && (view === "messages" || view === "pages") ? (
+                    <PageTreePanel
+                      embedded
+                      active={view === "pages"}
+                      spaceId={currentSpaceId}
+                      token={token ?? ""}
+                      selectedPageId={selectedPageId}
+                      onSelectPage={openPage}
+                      channels={spaceChannels}
+                      creation={pageCreation}
+                    />
+                  ) : null
+                }
+              />
             </aside>
 
             <ListColumnResizeHandle className={cn(!SPLIT_TOOL_VIEWS.includes(view) && "md:flex")} />

@@ -153,7 +153,7 @@ export function ConversationPageCards({ spaceId, conversationId, conversationNam
   const pages = useConversationPages({ spaceId, conversationId, token, excludePageId });
   if (pages.length === 0) return null;
   return (
-    <nav aria-label="Pages" className="conversation-page-bookmarks hidden shrink-0 items-start gap-1 overflow-x-auto px-2 py-1.5 bg-[color-mix(in_oklch,var(--foreground)_3%,var(--background))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex"
+    <nav aria-label="Memory" className="conversation-page-bookmarks hidden shrink-0 items-start gap-1 overflow-x-auto px-2 py-1.5 bg-[color-mix(in_oklch,var(--foreground)_3%,var(--background))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex"
       data-testid="conversation-page-cards">
       {pages.map((entry) => (
         <ConversationPageBookmark key={entry.pageId} spaceId={spaceId} conversationId={conversationId} token={token}
@@ -190,6 +190,7 @@ function ConversationPageBookmark({ spaceId, conversationId, token, entry: { pag
       label={<>
         <span className="conversation-page-bookmark-head flex min-w-0 items-baseline gap-2">
           <span className="conversation-page-bookmark-title flex-1 min-w-0 truncate text-[13px] font-medium leading-[20px]">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Memory ·</span>
             {page.title}{section && <span className="conversation-page-bookmark-section font-normal text-muted-foreground"> › {section.title}</span>}
           </span>
           {!quote && change && (

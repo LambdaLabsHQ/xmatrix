@@ -1529,8 +1529,15 @@ function PagesOverview({ spaceId, pages, overview, page }: {
   useScopedEffect("visit", "pages-overview-escape", (scope) => {
     if (!docked || !onCloseConversation) return;
     scope.listen(window, "keydown", (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable], [role='dialog'], [role='menu']")) return;
+      if (event.key !== "Escape") return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, [role='dialog'], [role='menu'], [data-live-block-completion-popover], .app-mention-suggestions")) return;
+      const liveEditor = target?.closest("[data-live-block-editor]");
+      if (liveEditor) {
+        if ((liveEditor.textContent ?? "").trim().length > 0) return;
+      } else if (event.defaultPrevented || target?.closest("[contenteditable]")) {
+        return;
+      }
       onCloseConversation();
     });
   }, [docked, onCloseConversation]);

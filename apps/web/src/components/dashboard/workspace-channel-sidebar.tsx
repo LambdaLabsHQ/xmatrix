@@ -15,6 +15,7 @@ import {
 import { CountPill } from "./count-pill";
 import { ListCreate, type CreateAction } from "./list-create";
 import { ListSectionHeading, RECENT_SECTION, type ListSectionMark } from "./list-section-heading";
+import { partitionFlowSidebarChannels } from "./flow-sidebar-model";
 import { markAllDoneAction, NEEDS_YOU_SECTION_LABEL, useMarkAllDoneArmed } from "./needs-you-mark-all";
 
 import {
@@ -168,11 +169,12 @@ import { getDesktopBridge } from "@/lib/desktop/bridge";
 
 import { cn } from "@/lib/utils";
 
-import type {
-  ObservabilityEvent,
-  ChannelSnapshot,
-  LiveChannel,
-  SerializedSpace,
+import {
+  isLiveChannel,
+  type ObservabilityEvent,
+  type ChannelSnapshot,
+  type LiveChannel,
+  type SerializedSpace,
 } from "@xmatrix/protocol";
 
 // Semantic module extracted from workspace-app-shell (AST-safe)
@@ -209,8 +211,10 @@ export type ChannelSidebarProps = {
   catalogPaging: SpaceChannelCatalog;
   /** Durable catalog rows, painted until this Space's live answer arrives. */
   fallbackChannels?: readonly ChannelSnapshot[];
-  /** The list's +, first under the Space: a new conversation. */
+  /** The list's +, first under the Space: a new flow. */
   create?: CreateAction | null;
+  /** Unified desktop Memory tree rendered directly below Flow in the same sidebar. */
+  memorySection?: ReactNode;
 };
 
 export const ChannelSidebar = memo(function ChannelSidebar({
@@ -238,7 +242,12 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   catalogPaging,
   fallbackChannels = NO_CHANNELS,
   create = null,
+  memorySection = null,
 }: ChannelSidebarProps) {
+  const [earlierFlowsOpen, setEarlierFlowsOpen] = useState(false);
+  useEffect(() => {
+    setEarlierFlowsOpen(false);
+  }, [currentSpaceId]);
   const [channelContextMenu, setChannelContextMenu] = useState<{
     channel: ChannelSnapshot;
     x: number;
@@ -292,6 +301,37 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     () => ({ pinnedChannelIds: new Set(pinState.pinnedChannelIds) }),
     [pinState]
   );
+
+  const flowPartition = useMemo(() => {
+    if (!memorySection) {
+      return { visibleChannels, foldedCount: 0 };
+    }
+    const unreadByChannelId = new Map<string, number>();
+    const activeAgentChannelIds = new Set<string>();
+    for (const channel of visibleChannels) {
+      const unread = channelUnreadCount(channel, readCounts, readCountsBaselineReady);
+      if (unread > 0) unreadByChannelId.set(channel.id, unread);
+      if (isLiveChannel(channel) && channelOnlineAgentAvatarItems(channel).length > 0) activeAgentChannelIds.add(channel.id);
+    }
+    return partitionFlowSidebarChannels({
+      channels: visibleChannels,
+      pinnedChannelIds: channelPinLookup.pinnedChannelIds,
+      selectedChannelId: view === "messages" ? selectedChannelId : null,
+      unreadByChannelId,
+      activeAgentChannelIds,
+      expanded: earlierFlowsOpen,
+    });
+  }, [
+    channelPinLookup.pinnedChannelIds,
+    earlierFlowsOpen,
+    memorySection,
+    readCounts,
+    readCountsBaselineReady,
+    selectedChannelId,
+    view,
+    visibleChannels,
+  ]);
+  const displayedChannels = flowPartition.visibleChannels;
 
   useLayoutEffect(() => {
     if (view !== "messages" || !selectedChannelId) return;
@@ -410,6 +450,11 @@ export const ChannelSidebar = memo(function ChannelSidebar({
         className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto text-[15px]"
       >
         <div className="app-material-scroll-content min-h-full py-2 md:pt-0">
+          {memorySection && (
+            <div className="px-4 pt-1 pb-0.5" data-testid="flow-section-header">
+              <span className="text-[11px] font-black uppercase tracking-[0.06em] text-muted-foreground">Flow</span>
+            </div>
+          )}
           {showChannelSkeleton && (
             <ChannelListSkeleton />
           )}
@@ -426,7 +471,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
             </div>
           )}
           {paintedChannels.confirmed && !rootCatalogPage.error && visibleChannels.length === 0 && (
-            <div className="px-2 py-2 text-sm text-sidebar-foreground/60">No channels</div>
+            <div className="px-4 py-2 text-sm text-sidebar-foreground/60">No active flows</div>
           )}
           {intakeChannels.length > 0 && (
             <div data-testid="intake-list">
@@ -450,13 +495,11 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               ))}
             </div>
           )}
-          {/* Conversations are flat and ordered by activity; how the work is
-              organized lives in Pages. A Space can
-              hold a thousand: only the rows near the viewport are mounted. */}
+          {/* Active Flows ordered by activity; settled older Flows fold quietly above Memory. */}
           <VirtualChannelSections
             scrollRoot={listScrollRoot}
             scrollToChannelRef={scrollToConversationRef}
-            channels={visibleChannels}
+            channels={displayedChannels}
             pinnedChannelIds={channelPinLookup.pinnedChannelIds}
             onMarkDone={onMarkDone}
             row={(channel) => {
@@ -482,12 +525,34 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               );
             }}
           />
-          {rootCatalogPage.nextCursor && (
+          {flowPartition.foldedCount > 0 && (
+            <button
+              type="button"
+              data-testid="flow-earlier-toggle"
+              onClick={() => setEarlierFlowsOpen(true)}
+              className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+            >
+              <span>Earlier flows</span>
+              <span className="tabular-nums">{flowPartition.foldedCount}</span>
+            </button>
+          )}
+          {earlierFlowsOpen && memorySection && visibleChannels.length > 5 && (
+            <button
+              type="button"
+              data-testid="flow-earlier-collapse"
+              onClick={() => setEarlierFlowsOpen(false)}
+              className="mx-3 mt-1 flex w-[calc(100%-1.5rem)] items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+            >
+              <span>Hide earlier flows</span>
+            </button>
+          )}
+          {rootCatalogPage.nextCursor && (flowPartition.foldedCount === 0 || earlierFlowsOpen) && (
             <ChannelCatalogPageSentinel
               loading={rootCatalogPage.loading}
               onVisible={() => void catalogPaging.load(CONVERSATION_QUERY, { append: true })}
             />
           )}
+          {memorySection}
         </div>
       </div>
       {channelContextMenu && createPortal(
@@ -1045,13 +1110,13 @@ export function StartupShell({
           {view === "pages" ? (
             <div className="flex min-h-0 flex-1 flex-col" data-testid="page-tree">
               <div className="app-band-header flex items-center px-5 pt-3 pb-2">
-                <span className="text-xs font-black uppercase tracking-wide text-muted-foreground">Pages</span>
+                <span className="text-xs font-black uppercase tracking-wide text-muted-foreground">Memory</span>
               </div>
               <div className="pointer-events-none" aria-hidden>
-                <ListCreate action={{ label: "New page", onCreate: inert, disabled: true }} />
+                <ListCreate action={{ label: "New memory", onCreate: inert, disabled: true }} />
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-                <PageListSkeleton label="Loading pages" rows={6} />
+                <PageListSkeleton label="Loading memory" rows={6} />
               </div>
             </div>
           ) : (
@@ -1061,7 +1126,7 @@ export function StartupShell({
               <div className="pointer-events-none" aria-hidden>
                 <SidebarSpaceHeader spaces={[]} currentSpaceId={STARTUP_PENDING_SPACE} renamingSpaceId={null}
                   error={null} currentUserId="" onSelectSpace={inert} onRenameSpace={inert} onManageSpaces={inert} />
-                <ListCreate action={{ label: "New conversation", onCreate: inert, disabled: true }} />
+                <ListCreate action={{ label: "New flow", onCreate: inert, disabled: true }} />
               </div>
               <div className="app-material-scroll-viewport app-sidebar-pane-body min-h-0 flex-1 overflow-y-auto">
                 <div className="app-material-scroll-content pointer-events-none min-h-full py-2 text-[15px] md:pt-0">

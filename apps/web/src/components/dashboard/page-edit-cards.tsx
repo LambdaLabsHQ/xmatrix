@@ -153,8 +153,9 @@ function PageEditCard({ edit, spaceId, token, onOpen }: {
       <button type="button" className={`app-page-edit-head flex w-full min-w-0 items-center gap-[7px] p-0 text-left text-[14px] leading-[1.4] ${btnFocus}`} aria-expanded={open} aria-controls={body}
         onClick={() => setOpen((was) => !was)}>
         <FileText aria-hidden="true" className="app-page-edit-icon size-[15px] flex-none opacity-70" />
+        <span data-testid="page-edit-memory-badge" className="shrink-0 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Memory ·</span>
         <span className="app-page-edit-title max-w-[60%] flex-none truncate font-[650]">{edit.title}</span>
-        {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">{named.join(" · ")}</span>}
+        {named.length > 0 && <span className="app-page-edit-sections min-w-0 truncate text-[12.5px] text-muted-foreground">› {named.join(" · ")}</span>}
         <span className="app-page-edit-stat ml-auto inline-flex flex-none gap-1.5 text-[12.5px] font-semibold tabular-nums" aria-label={`${added} lines added, ${removed} taken out`}>
           {added > 0 && <span data-kind="added" className="text-[var(--m-ink-attention,var(--accent))]">+{added}</span>}
           {removed > 0 && <span data-kind="removed" className="text-muted-foreground">−{removed}</span>}

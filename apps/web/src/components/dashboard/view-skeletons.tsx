@@ -347,19 +347,23 @@ export function ToolPaperSkeleton({
  * shift when the tree lands.
  */
 export function PageListSkeleton({
-  label = "Loading pages",
+  label = "Loading memory",
   rows = PAGE_SKELETON_ROWS.length,
+  embedded = false,
 }: {
   label?: string;
   rows?: number;
+  embedded?: boolean;
 }) {
   return (
     <div className="app-list-skeleton" role="status" aria-label={label}>
       <div aria-hidden="true" inert>
         {/* The Overview's entry leads a Space's pages: its heading's room and its taller row are held too. */}
-        <div className="invisible">
-          <ListSectionHeading label="Up to date" mark={{ icon: Files, tone: "plain" }} />
-        </div>
+        {!embedded && (
+          <div className="invisible">
+            <ListSectionHeading label="Up to date" mark={{ icon: Files, tone: "plain" }} />
+          </div>
+        )}
         <ul>
           <li>
             <div className="app-page-overview-row app-list-row flex min-w-0 flex-col justify-center">
@@ -371,9 +375,11 @@ export function PageListSkeleton({
             </div>
           </li>
         </ul>
-        <div className="invisible">
-          <ListSectionHeading label="All pages" mark={{ icon: Files, tone: "primary" }} />
-        </div>
+        {!embedded && (
+          <div className="invisible">
+            <ListSectionHeading label="Memory" mark={{ icon: Files, tone: "primary" }} />
+          </div>
+        )}
         <ul>
           {PAGE_SKELETON_ROWS.slice(0, rows).map(([title, meta], index) => (
             <li key={index}>

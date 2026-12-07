@@ -54,9 +54,11 @@ async function expectListSkeletonLanded(options: {
   firstLabel: string;
   /** The section heading the rows stand under, where the list has more than one. */
   heading?: string;
+  /** Set false when the section header stays outside the skeleton (unified desktop Memory). */
+  hasHeading?: boolean;
   release: () => Promise<void>;
 }) {
-  const { page, list, rowSelector, titleSelector, metaSelector, hashSelector, firstLabel, heading, release } = options;
+  const { page, list, rowSelector, titleSelector, metaSelector, hashSelector, firstLabel, heading, hasHeading = true, release } = options;
   const headingIn = (scope: Locator | Page, visible: string) => heading
     ? scope.locator(`.app-list-section-label${visible}`).filter({ hasText: heading })
     : scope.locator(`.app-list-section-label${visible}`).first();
@@ -68,14 +70,14 @@ async function expectListSkeletonLanded(options: {
     hash: hashSelector ? await box(row.locator(hashSelector)) : null,
   });
   const skeleton = [await measure(skeletonRows.nth(0), true), await measure(skeletonRows.nth(2), true)];
-  const skeletonHeading = await box(headingIn(list, ""));
+  const skeletonHeading = hasHeading ? await box(headingIn(list, "")) : null;
 
   await release();
   const rows = page.locator(`${rowSelector}:visible`);
   await expect(rows.filter({ hasText: firstLabel })).toBeVisible();
   await expect(list).toHaveCount(0);
 
-  expectSameBox(skeletonHeading, await box(headingIn(page, ":visible")));
+  if (skeletonHeading) expectSameBox(skeletonHeading, await box(headingIn(page, ":visible")));
   for (const [at, index] of [[0, 0], [1, 2]] as const) {
     const row = await measure(rows.nth(index), false);
     expectSameBox(skeleton[at].row, row.row);
@@ -370,7 +372,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       }
 
       // The Overview's entry leads the list: the skeleton holds its taller row, so the pages under it do not move.
-      const pagesSkeleton = page.getByRole("status", { name: "Loading pages" }).locator("visible=true");
+      const pagesSkeleton = page.getByRole("status", { name: "Loading memory" }).locator("visible=true");
       await expect(pagesSkeleton).toBeVisible();
       await waitForSettledAnimations(pagesSkeleton);
       const overviewSkeletonBox = await box(pagesSkeleton.locator(".app-page-overview-row"));
@@ -381,7 +383,8 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         titleSelector: ".app-page-row-title",
         metaSelector: ".app-list-row-meta",
         firstLabel: "Architecture",
-        heading: "All pages",
+        heading: "Memory",
+        hasHeading: device === "mobile",
         release: () => releaseFixture(page, HELD_PAGE_TREE_RULE),
       });
       expectSameBox(overviewSkeletonBox, await box(page.locator(".app-page-overview-row:visible")));

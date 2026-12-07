@@ -228,8 +228,8 @@ export async function startNewConversation(page: Page) {
 
 export async function startMobileNewConversation(page: Page) {
   await page.goto("/app", { waitUntil: "domcontentloaded" });
-  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Channels" }).tap();
-  await page.getByRole("button", { name: "New conversation" }).tap();
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Flow" }).tap();
+  await page.getByRole("button", { name: "New flow" }).tap();
   return page.getByTestId("new-conversation");
 }
 

@@ -19,12 +19,12 @@ test.describe("Phone startup navigation", () => {
     await expect.poll(async () => (await fixtureRequests(page, "held-startup-session")).length).toBeGreaterThan(0);
     const loading = page.locator(".xmatrix-app-shell[aria-busy=true]");
     await expect(loading).toBeVisible();
-    for (const name of ["Pages", "Channels", "Agents", "More"]) {
+    for (const name of ["Memory", "Flow", "Agents", "More"]) {
       await expect(loading.getByRole("button", { name, exact: true })).toBeDisabled();
     }
     await releaseFixture(page, "held-startup-session");
     await expect(loading).toHaveCount(0);
-    const pages = page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Pages", exact: true });
+    const pages = page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Memory", exact: true });
     await expect(pages).toBeEnabled();
     await pages.tap();
     await expect(page).toHaveURL(/\/pages$/u);
