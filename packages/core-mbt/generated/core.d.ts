@@ -329,10 +329,13 @@ export function compat_compare_core(a_maj: MoonBit.Int64,
                                     b_min: MoonBit.Int64,
                                     b_pat: MoonBit.Int64): MoonBit.Int;
 
-export function collaborator_birthplace_stop_outcome(is_collaborator_fence: MoonBit.Bool,
-                                                     has_remaining_declarations: MoonBit.Bool,
-                                                     has_other_content: MoonBit.Bool,
-                                                     has_live_siblings: MoonBit.Bool): MoonBit.Int;
+export function collaborator_birthplace_target_match(has_exact_ordinal: MoonBit.Bool,
+                                                     has_unbound_selection: MoonBit.Bool,
+                                                     has_unique_unbound_agent: MoonBit.Bool): MoonBit.Int;
+
+export function collaborator_birthplace_stop_outcome(target_found: MoonBit.Bool,
+                                                     is_collaborator_fence: MoonBit.Bool,
+                                                     has_remaining_declarations: MoonBit.Bool): MoonBit.Int;
 
 export function collaborator_birthplace_edit_dispatch(is_human_author: MoonBit.Bool,
                                                       is_live_born_instance: MoonBit.Bool,
@@ -900,12 +903,12 @@ export function page_diff_block_words_ok(a_len: MoonBit.Int,
 export function page_diff_align_budget_ok(removed_len: MoonBit.Int,
                                           added_len: MoonBit.Int): MoonBit.Bool;
 
-export function pr_slip_visible_row_count(settled_count: MoonBit.Int,
-                                          live_count: MoonBit.Int,
-                                          settled_expanded: MoonBit.Bool): MoonBit.Int;
+export function pr_slip_tail_visible_row_count(total_count: MoonBit.Int,
+                                               visible_tail: MoonBit.Int,
+                                               expanded: MoonBit.Bool): MoonBit.Int;
 
-export function pr_slip_should_collapse_settled(settled_count: MoonBit.Int,
-                                                live_count: MoonBit.Int): MoonBit.Bool;
+export function pr_slip_collapsed_prefix_count(total_count: MoonBit.Int,
+                                               visible_tail: MoonBit.Int): MoonBit.Int;
 
 export function pr_status_rank(status_code: MoonBit.Int): MoonBit.Int;
 

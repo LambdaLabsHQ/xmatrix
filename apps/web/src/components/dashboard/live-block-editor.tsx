@@ -86,6 +86,7 @@ import {
   ChannelBlockYjsSession,
   createChannelBlockLocalUndoManager,
 } from "./channel-block-yjs-client";
+import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
 import { ComposerAttachmentPanel } from "./composer-attachment-panel";
@@ -232,6 +233,7 @@ export interface LiveBlockCrdtSessionConfig {
   readonly channelId: string;
   readonly token: string;
   readonly userColor?: string;
+  readonly sessionPool?: ChannelBlockYjsPool;
   readonly resolveCursorFace?: (user: PageCursorAwarenessUser) => PageCursorRenderOptions | undefined;
   readonly onAttachAttachments?: (attachments: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCommitted?: (body: string, entityVersion: number) => void;
@@ -355,6 +357,15 @@ function uploadProgressLabel(status: DocumentAttachmentUploadStatus, progress: n
   if (status === "compressing") return `Compressing ${pct}%`;
   if (status === "uploading") return `Uploading ${pct}%`;
   return "Preparing…";
+}
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
 }
 
 const UNDO_GROUP_MS = 600;
@@ -594,11 +605,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   const syncSelectionBarRef = useRef<(view: EditorView) => void>(() => {});
   syncSelectionBarRef.current = (current: EditorView) => {
     if (current.isDestroyed || !editorHostWrapRef.current) {
-      setSelectionBar(null);
+      setSelectionBar((prev) => (prev === null ? prev : null));
       return;
     }
     const { state } = current;
     const { from, to, empty } = state.selection;
+    if (empty && linkDraftRef.current === null) {
+      setSelectionBar((prev) => (prev === null ? prev : null));
+      return;
+    }
     const selCtx = readEditorSelectionContext(state);
     const caps = selectionToolbarCapabilities({
       hasNonEmptySelection: !empty,
@@ -1891,13 +1906,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       });
       return found;
     };
+    const updateInlineImageIds = (nextIds: ReadonlySet<string>) => {
+      setInlineImageIds((prev) => (sameStringSet(prev, nextIds) ? prev : nextIds));
+    };
     const removeInlineImageBySrc = (src: string) => {
       const found = findImagePosBySrc(src);
       if (!found || view.isDestroyed) return;
       const tr = view.state.tr.delete(found.pos, found.pos + found.node.nodeSize);
       tr.setMeta("liveBlockSync", true);
       view.dispatch(tr);
-      setInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+      updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
     };
     removeInlineImageBySrcRef.current = removeInlineImageBySrc;
 
@@ -1932,7 +1950,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         tr.setSelection(TextSelection.create(tr.doc, insertPos + mediaPara.nodeSize + 1));
       }
       view.dispatch(tr.scrollIntoView());
-      setInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+      updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
     };
     const insertInlineImageAtCaret = (src: string, alt: string) => {
       insertInlineMediaAtCaret([{ src, alt }]);
@@ -2056,7 +2074,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
               });
               tr.setMeta("liveBlockSync", true);
               view.dispatch(tr);
-              setInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+              updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
             } else {
               insertInlineImageAtCaret(
                 `attachment:${mergedUploaded.id}`,
@@ -2468,25 +2486,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       gapCursor(),
     ];
 
-    const attachCrdt = () => {
-      if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
-      const preSyncDoc = view.state.doc;
-      const preSyncMd = editableMarkdownOf(preSyncDoc);
-      const preSyncBaseline = baselineMarkdown;
-      const preSyncHasUserChange = hasUserDocChange;
-      const preSyncHasLocalHttpCommit = hasLocalHttpCommit;
-      const preSyncPreHttpServerBody = preHttpCommitServerBody;
-      const { from, to, head } = view.state.selection;
-      const preSyncOffsets = markdownCursorOffsetsOf(preSyncDoc, from, to, head);
-      const hadFocus = view.hasFocus();
-
-      const syncedDoc = crdtSession.fragment.length > 0
-        ? yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema)
-        : preSyncDoc;
-      const undoManager = createChannelBlockLocalUndoManager(crdtSession.fragment);
-      const session = crdtSession;
-
-      const crdtPlugins: Plugin[] = [
+    const buildCrdtPlugins = (session: ChannelBlockYjsSession): Plugin[] => {
+      const undoManager = createChannelBlockLocalUndoManager(session.fragment);
+      return [
         ySyncPlugin(session.fragment),
         yCursorPlugin(session.awareness, {
           awarenessStateFilter: (own: number, clientId: number) =>
@@ -2510,6 +2512,24 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         }),
         yUndoPlugin({ undoManager }),
       ];
+    };
+
+    const attachCrdt = () => {
+      if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
+      const preSyncDoc = view.state.doc;
+      const preSyncMd = editableMarkdownOf(preSyncDoc);
+      const preSyncBaseline = baselineMarkdown;
+      const preSyncHasUserChange = hasUserDocChange;
+      const preSyncHasLocalHttpCommit = hasLocalHttpCommit;
+      const preSyncPreHttpServerBody = preHttpCommitServerBody;
+      const { from, to, head } = view.state.selection;
+      const preSyncOffsets = markdownCursorOffsetsOf(preSyncDoc, from, to, head);
+      const hadFocus = view.hasFocus();
+
+      const syncedDoc = crdtSession.fragment.length > 0
+        ? yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema)
+        : preSyncDoc;
+      const crdtPlugins = buildCrdtPlugins(crdtSession);
 
       crdtAttached = true;
       pendingCrdtAttach = false;
@@ -2645,11 +2665,73 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       attachCrdt();
     };
 
+    let crdtPoolRef: ChannelBlockYjsPool | null = null;
+    let crdtChannelId: string | null = null;
+    let crdtBlockId: string | null = null;
+    let crdtToken: string | null = null;
+    let mountDoc = initialDoc;
+    let mountPlugins = buildBasePlugins();
+
+    if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
+      const crdtConfig = propsRef.current.crdtSession;
+      if (crdtConfig && crdtConfig.channelId && crdtConfig.token) {
+        const currentUser = authUserRef.current;
+        const displayName = currentUser?.name?.trim()
+          || currentUser?.email?.split("@")[0]?.trim()
+          || "You";
+        const resolvedColor = crdtConfig.userColor
+          || resolveWorkingCursorColor({
+            kind: "user",
+            id: currentUser?.id ?? "me",
+            name: displayName,
+          });
+        const sessionInput = {
+          channelId: crdtConfig.channelId,
+          blockId: propsRef.current.blockId,
+          token: crdtConfig.token,
+          user: {
+            ...(currentUser?.id ? { id: currentUser.id } : {}),
+            name: displayName,
+            color: resolvedColor,
+          },
+        };
+        crdtChannelId = crdtConfig.channelId;
+        crdtBlockId = propsRef.current.blockId;
+        crdtToken = crdtConfig.token;
+        if (crdtConfig.sessionPool) {
+          crdtPoolRef = crdtConfig.sessionPool;
+          crdtSession = crdtConfig.sessionPool.acquire(sessionInput).session;
+        } else {
+          crdtSession = new ChannelBlockYjsSession(sessionInput);
+          crdtSession.start();
+        }
+        const canMountCrdtFrameZero = Boolean(
+          crdtSession.synced
+          && !crdtSession.fallback
+          && crdtSession.fragment.length > 0
+          && !propsRef.current.initialDirty
+          && propsRef.current.initialBaselineBody === undefined,
+        );
+        if (canMountCrdtFrameZero) {
+          mountDoc = yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema);
+          mountPlugins = [...buildCrdtPlugins(crdtSession), ...mountPlugins];
+          crdtAttached = true;
+          const frameZeroMd = editableMarkdownOf(mountDoc);
+          baselineMarkdown = frameZeroMd;
+          lastConfirmedServerBody = frameZeroMd;
+          preHttpCommitServerBody = frameZeroMd;
+          setDraftText(frameZeroMd);
+          setLandedDraft(frameZeroMd);
+          setIsEmptyDoc(frameZeroMd.trim().length === 0);
+        }
+      }
+    }
+
     const view: EditorView = new EditorView(host, {
       state: EditorState.create({
         schema: pageSchema,
-        doc: initialDoc,
-        plugins: buildBasePlugins(),
+        doc: mountDoc,
+        plugins: mountPlugins,
       }),
       attributes: {
         class: cn(
@@ -2845,7 +2927,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           const isRemoteYjsChange = Boolean(ySyncMeta?.isChangeOrigin && !ySyncMeta?.isUndoRedoOperation);
           const nextMd = editableMarkdownOf(nextState.doc);
           const nextInlineImageIds = inlineImageAttachmentIdsOfDoc(nextState.doc);
-          setInlineImageIds(nextInlineImageIds);
+          updateInlineImageIds(nextInlineImageIds);
           if (!transaction.getMeta("liveBlockSync")) {
             for (const [pendingId, pendingItem] of pendingUploadsRef.current) {
               if (
@@ -3061,29 +3143,12 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
       reportHumanCursorRef.current({ verb: "editing", blockId: propsRef.current.blockId });
-      const crdtConfig = propsRef.current.crdtSession;
-      if (crdtConfig && crdtConfig.channelId && crdtConfig.token) {
-        const currentUser = authUserRef.current;
-        const displayName = currentUser?.name?.trim()
-          || currentUser?.email?.split("@")[0]?.trim()
-          || "You";
-        const resolvedColor = crdtConfig.userColor
-          || resolveWorkingCursorColor({
-            kind: "user",
-            id: currentUser?.id ?? "me",
-            name: displayName,
-          });
-        view.dom.dataset.liveBlockCrdt = "connecting";
-        crdtSession = new ChannelBlockYjsSession({
-          channelId: crdtConfig.channelId,
-          blockId: propsRef.current.blockId,
-          token: crdtConfig.token,
-          user: {
-            ...(currentUser?.id ? { id: currentUser.id } : {}),
-            name: displayName,
-            color: resolvedColor,
-          },
-        });
+      if (crdtSession) {
+        view.dom.dataset.liveBlockCrdt = crdtAttached
+          ? "active"
+          : crdtSession.fallback
+            ? "fallback"
+            : "connecting";
         crdtUnsubscribe = crdtSession.on((event) => {
           if (dismissed || view.isDestroyed) return;
           if (event.type === "synced") {
@@ -3159,7 +3224,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
             }
           }
         });
-        crdtSession.start();
+        if (!crdtAttached && !crdtFallback && crdtSession.synced) {
+          scheduleCrdtAttach();
+        }
       }
     }
     emitDraft(true, true);
@@ -3230,8 +3297,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       clearTimers();
       crdtUnsubscribe?.();
       crdtUnsubscribe = null;
-      crdtSession?.destroy({ drainFlush: flushedBeforeDestroy });
-      crdtSession = null;
       releaseBoundOwnership();
       if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
         reportHumanCursorRef.current({ verb: "idle", blockId: propsRef.current.blockId });
@@ -3251,7 +3316,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       fieldRef.current = null;
       viewRef.current = null;
       setEditorView(null);
+      // Destroy ProseMirror view BEFORE parking so ySyncPlugin detaches its fragment observer cleanly.
       view.destroy();
+      if (crdtSession) {
+        if (crdtPoolRef && crdtChannelId && crdtBlockId && crdtToken && !crdtFallback && crdtSession.canPark()) {
+          crdtPoolRef.release(crdtChannelId, crdtBlockId, crdtToken, crdtSession, {
+            drainFlush: flushedBeforeDestroy,
+          });
+        } else {
+          crdtSession.destroy({ drainFlush: flushedBeforeDestroy });
+        }
+        crdtSession = null;
+      }
     };
   }, [props.draftId, props.mode, props.blockId, props.afterBlockId, props.underBlockId]);
 

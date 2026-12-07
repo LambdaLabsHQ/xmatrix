@@ -979,7 +979,17 @@ function normalizeEditableMarkdown(markdown: string): string {
     .replace(/!\\\[([^\]]+)\]\((attachment:[^)]+)\)/gu, "![$1]($2)");
 }
 
+const editableMarkdownCache = new WeakMap<DocNode, string>();
+
 export function editableMarkdownOf(doc: DocNode): string {
+  const cached = editableMarkdownCache.get(doc);
+  if (cached !== undefined) return cached;
+  const computed = computeEditableMarkdown(doc);
+  editableMarkdownCache.set(doc, computed);
+  return computed;
+}
+
+function computeEditableMarkdown(doc: DocNode): string {
   const canonical = normalizeEditableMarkdown(trimTrailingNewlines(pageDocToMarkdown(doc)));
   const fullPlain = doc.textBetween(0, doc.content.size, "\n\n", "\n").replace(/\u00A0/gu, " ");
   let result = canonical;

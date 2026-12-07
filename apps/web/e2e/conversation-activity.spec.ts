@@ -476,9 +476,21 @@ test("a followed workflow run's verdict is an entry on GitHub's slip, not a line
 
   const slips = page.locator("[data-pull-requests]");
   await expect(slips).toHaveCount(1);
-  // PR entries and workflow runs stay interleaved in chronological order: #121 (11), 4 runs (12-15), #122 (16).
+  // Folding collapses the earlier prefix at the top and keeps the newest 2 (bottommost) entries visible.
+  const collapsedGroup = slips.getByTestId("pr-slip-collapsed-group");
+  await expect(collapsedGroup).toHaveCount(1);
+  await expect(collapsedGroup).toHaveAttribute("data-collapsed-count", "4");
   const slipEntries = slips.locator(".app-connector-receipt-entry");
   await expect(slipEntries).toHaveCount(6);
+  await expect(slipEntries.nth(0)).toBeHidden();
+  await expect(slipEntries.nth(3)).toBeHidden();
+  await expect(slipEntries.nth(4)).toBeVisible();
+  await expect(slipEntries.nth(5)).toBeVisible();
+  await expect(slipEntries.nth(4)).toContainText("Deploy 6507b9f #1547");
+  await expect(slipEntries.nth(5)).toHaveAttribute("data-pull-request", "#122");
+  // Expanding the top summary reveals the earlier 4 entries above the newest 2 in strict chronological order.
+  await collapsedGroup.locator("summary").click();
+  await expect(slipEntries.nth(0)).toBeVisible();
   await expect(slipEntries.nth(0)).toHaveAttribute("data-pull-request", "#121");
   await expect(slipEntries.nth(1)).toHaveAttribute("data-workflow-run", "passed");
   await expect(slipEntries.nth(5)).toHaveAttribute("data-pull-request", "#122");
@@ -546,6 +558,100 @@ test("a followed workflow run's verdict is an entry on GitHub's slip, not a line
   expect(slipLayout.subjectLeft).toBeGreaterThan(slipLayout.iconRight);
   expect(Math.abs(slipLayout.iconTop - slipLayout.subjectTop)).toBeLessThan(8);
   expect(slipLayout.detailPaddingLeft).toBe("22px");
+});
+
+test("GitHub slip folding keeps the newest bottom entries visible and collapses earlier items above them", async ({ page }) => {
+  sequence = 0;
+  const repo = "LambdaLabsHQ/xmatrix";
+  const prUrlFor = (num: number) => `https://github.com/${repo}/pull/${num}`;
+  const runUrlFor = (id: number) => `https://github.com/${repo}/actions/runs/${id}`;
+  const messages = [
+    entry(reviewer, 10, "Ship the fix and monitor beta."),
+    entry(github, 11, `Merged ${repo}#2869`, {
+      metadata: {
+        xmatrixGitHubPullRequest: {
+          repository: repo, number: 2869, url: prUrlFor(2869), event: "status",
+          state: "merged", title: "fix(web): earlier merged PR", actor: "Danielmelody",
+        },
+      },
+    }),
+    entry(github, 12, `Merged ${repo}#2870`, {
+      metadata: {
+        xmatrixGitHubPullRequest: {
+          repository: repo, number: 2870, url: prUrlFor(2870), event: "status",
+          state: "merged", title: "fix(protocol,hub,web): preserve pending empty paragraphs", actor: "Danielmelody",
+        },
+      },
+    }),
+    entry(github, 13, "Commit 9178082 failed", {
+      messageId: "app:github:commit:lambdalabshq/xmatrix@9178082:channel-general",
+      metadata: {
+        xmatrixGitHubWorkflowRun: {
+          kind: "group",
+          repository: repo,
+          commitSha: "9178082",
+          state: "failed",
+          runs: [
+            { runId: 801, name: "Deploy Server Beta hub,web at 9178082", number: 8, url: runUrlFor(801), status: "failed" },
+            { runId: 802, name: "Deploy Server Beta hub,web at 9178082", number: 9, url: runUrlFor(802), status: "passed" },
+          ],
+        },
+      },
+    }),
+    entry(github, 14, "Commit 6671412 passed", {
+      messageId: "app:github:commit:lambdalabshq/xmatrix@6671412:channel-general",
+      metadata: {
+        xmatrixGitHubWorkflowRun: {
+          kind: "group",
+          repository: repo,
+          commitSha: "6671412",
+          state: "passed",
+          runs: [
+            { runId: 803, name: "Production Release train from 6671412", number: 5370, url: runUrlFor(803), status: "passed" },
+          ],
+        },
+      },
+    }),
+  ];
+
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL,
+    messageCount: messages.length,
+    lastMessageSequence: messages.length,
+    updatedAt: at(14),
+  }, messages);
+
+  const slip = page.locator("[data-pull-requests]").first();
+  const collapsedGroup = slip.getByTestId("pr-slip-collapsed-group");
+  await expect(collapsedGroup).toHaveAttribute("data-collapsed-count", "2");
+  await expect(collapsedGroup.locator("summary")).toContainText("较早 2 个已合并 PR（#2869, #2870）");
+
+  const entries = slip.locator(".app-connector-receipt-entry");
+  await expect(entries).toHaveCount(4);
+  // Earlier 2 merged PRs stay folded inside the top disclosure; newest 2 (bottommost) entries stay visible below.
+  await expect(entries.nth(0)).toBeHidden();
+  await expect(entries.nth(1)).toBeHidden();
+  await expect(entries.nth(2)).toBeVisible();
+  await expect(entries.nth(3)).toBeVisible();
+  await expect(entries.nth(2)).toContainText("9178082");
+  await expect(entries.nth(3)).toContainText("6671412");
+
+  // Collapsed summary sits visually ABOVE the newest visible entries, and 6671412 sits below 9178082.
+  const positions = await Promise.all([
+    collapsedGroup.locator("summary").boundingBox(),
+    entries.nth(2).boundingBox(),
+    entries.nth(3).boundingBox(),
+  ]);
+  expect(positions[0]!.y).toBeLessThan(positions[1]!.y);
+  expect(positions[1]!.y).toBeLessThan(positions[2]!.y);
+
+  // Expanding reveals the earlier entries above the newest entries in chronological order.
+  await collapsedGroup.locator("summary").click();
+  await expect(entries.nth(0)).toBeVisible();
+  await expect(entries.nth(1)).toBeVisible();
+  const times = await entries.locator("time").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("datetime") ?? ""));
+  expect(times).toEqual([at(11), at(12), at(13), at(14)]);
 });
 
 test("an in-progress persisted work activity survives reload as a live pill with steps and file diffs", async ({ page }) => {

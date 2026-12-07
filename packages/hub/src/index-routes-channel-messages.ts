@@ -791,6 +791,10 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           channelId,
           blockId,
           canEdit,
+          head: {
+            body: typeof block.payload.body === "string" ? block.payload.body : "",
+            entityVersion,
+          },
           principal: {
             id: authUser.id,
             label,

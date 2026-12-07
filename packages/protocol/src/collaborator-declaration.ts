@@ -1,6 +1,7 @@
 import {
   collaboratorBirthplaceEditDispatch,
   collaboratorBirthplaceStopOutcome,
+  collaboratorBirthplaceTargetMatch,
   collaboratorFenceStep,
   collaboratorSlotTransition,
   findTrailingConditionSummonField,
@@ -34,6 +35,7 @@ import {
   launchHarnessParameters,
   machineMentionValue,
   parseAutoLaunchMentions,
+  parseLaunchConditions,
   type AutoLaunchTags,
 } from "./agent-auto-mention.js";
 import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
@@ -890,8 +892,20 @@ function factFromInstance(
 
 export type BirthplaceRewriteMode =
   | {
+      readonly kind: "bind";
+      readonly agent?: string;
+      readonly ordinal: number;
+      readonly machine?: string;
+      readonly model?: string;
+      readonly effort?: string;
+      readonly repo?: string;
+      readonly pwd?: string;
+    }
+  | {
       readonly kind: "update";
       readonly agent?: string;
+      /** Strips `:N` when handing off to a successor that has not connected yet. */
+      readonly clearOrdinal?: boolean;
       readonly model?: string | null;
       readonly effort?: string | null;
       readonly machine?: string | null;
@@ -907,7 +921,7 @@ export interface BirthplaceRewriteInput {
   readonly selectionIndex?: number;
   /** Agent/harness name without leading `@`, e.g. `antigravity`, `codex`. */
   readonly agentName?: string;
-  /** Assigned Channel-local ordinal (`:N`), used when matching inside fenced ` ```collaborators ` blocks. */
+  /** Assigned Channel-local ordinal (`:N`), primary anchor in bound declarations and ` ```collaborators ` blocks. */
   readonly ordinal?: number;
   readonly mode: BirthplaceRewriteMode;
 }
@@ -917,22 +931,13 @@ export interface BirthplaceStopPlanInput {
   readonly selectionIndex?: number;
   /** Agent/harness name without leading `@`, e.g. `antigravity`, `codex`. */
   readonly agentName?: string;
-  /** Assigned Channel-local ordinal (`:N`), used when matching inside fenced ` ```collaborators ` blocks. */
+  /** Assigned Channel-local ordinal (`:N`), primary anchor in bound declarations and ` ```collaborators ` blocks. */
   readonly ordinal?: number;
-  /** True when the birthplace block carries non-text attachments (images, files). */
-  readonly hasAttachments?: boolean;
-  /**
-   * True when another Agent Instance born from this same block is still live/resident.
-   * When omitted on a multi-summon prose block, defaults conservatively to `true` so
-   * sibling summons are never deleted without liveness knowledge.
-   */
-  readonly hasLiveSiblings?: boolean;
 }
 
 export type BirthplaceStopMutation =
   | { readonly kind: "keep_unchanged" }
-  | { readonly kind: "edit"; readonly body: string }
-  | { readonly kind: "delete_block" };
+  | { readonly kind: "edit"; readonly body: string };
 
 export interface BirthplaceLiveInstance {
   readonly instanceId: string;
@@ -972,7 +977,81 @@ interface ParsedSummonSpan {
   readonly isCondition: boolean;
   readonly isAuto: boolean;
   readonly harness?: string;
+  readonly ordinal?: number;
   readonly parsed: ReturnType<typeof selectionLaunchConditions>;
+}
+
+/**
+ * A bound collaborator declaration (`@agent:N [key:value ...]`) inside a document block.
+ * Outside the instance's birthplace block, `@agent:N` is only an ordinary mention.
+ */
+export interface BoundCollaboratorDeclaration {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+  readonly headEnd: number;
+  readonly headText: string;
+  readonly agent: string;
+  readonly ordinal: number;
+  readonly parsed: ReturnType<typeof parseLaunchConditions>;
+}
+
+const BOUND_DECLARATION_HEAD_RE = /^[@＠]([A-Za-z0-9][A-Za-z0-9._-]{0,63}):([1-9]\d{0,8})(?![A-Za-z0-9_.:-])/u;
+
+/**
+ * Parses operational bound collaborator declarations (`@agent:N [k:v ...]`)
+ * in `body`, skipping code fences, inline code, links, and retired lifecycle
+ * suffixes (`:stop`, `:reborn`, `:handoff:`, `:interrupt`).
+ */
+export function parseBoundCollaboratorDeclarations(body: string): BoundCollaboratorDeclaration[] {
+  if (!body || (!body.includes("@") && !body.includes("＠"))) return [];
+  const excluded = nonOperationalMentionRanges(body);
+  const found: BoundCollaboratorDeclaration[] = [];
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body.charCodeAt(i);
+    if (ch !== 0x40 && ch !== 0xff20) continue; // '@' or '＠'
+    if (i > 0 && !CONDITION_SUMMON_BOUNDARY_RE.test(body[i - 1]!)) continue;
+    if (!isOperationalMentionStart(i, excluded)) continue;
+    const match = BOUND_DECLARATION_HEAD_RE.exec(body.slice(i));
+    if (!match) continue;
+    const agent = match[1]!;
+    const ordinal = Number(match[2]!);
+    if (!Number.isSafeInteger(ordinal) || ordinal < 1) continue;
+    const headEnd = i + match[0].length;
+    const parsed = parseLaunchConditions(body, headEnd);
+    found.push({
+      start: i,
+      end: parsed.end,
+      text: body.slice(i, parsed.end),
+      headEnd,
+      headText: match[0],
+      agent,
+      ordinal,
+      parsed,
+    });
+    i = Math.max(headEnd, parsed.end) - 1;
+  }
+  return found;
+}
+
+/** True when `body` holds any unbound summon or bound `:N` collaborator declaration. */
+export function hasBirthplaceDeclarationCandidates(body: string): boolean {
+  return summonMentions(body).length > 0 || parseBoundCollaboratorDeclarations(body).length > 0;
+}
+
+function boundDeclarationToSpan(decl: BoundCollaboratorDeclaration): ParsedSummonSpan {
+  return {
+    start: decl.start,
+    end: decl.end,
+    text: decl.text,
+    headEnd: decl.headEnd,
+    headText: decl.headText,
+    isCondition: false,
+    isAuto: false,
+    harness: decl.agent,
+    ordinal: decl.ordinal,
+    parsed: decl.parsed,
+  };
 }
 
 function parseSummonSpan(
@@ -1006,7 +1085,60 @@ function summonMatchesAgent(span: ParsedSummonSpan, agentName?: string): boolean
   return span.isAuto || span.isCondition;
 }
 
-function locateBirthplaceSummon(
+function findUniqueUnboundAgentSpan(
+  spans: readonly ParsedSummonSpan[],
+  agentName?: string,
+): ParsedSummonSpan | undefined {
+  if (!agentName) return spans.length === 1 ? spans[0] : undefined;
+  const exactHarnessMatches = spans.filter(
+    (span) =>
+      (span.harness && sameCaseInsensitive(span.harness, agentName)) ||
+      (span.parsed.tags.harness && sameCaseInsensitive(span.parsed.tags.harness, agentName)),
+  );
+  if (exactHarnessMatches.length === 1) return exactHarnessMatches[0];
+  if (spans.length === 1 && summonMatchesAgent(spans[0]!, agentName)) return spans[0];
+  return undefined;
+}
+
+function locateBirthplaceTarget(
+  body: string,
+  query: { readonly ordinal?: number; readonly selectionIndex?: number; readonly agentName?: string },
+): ParsedSummonSpan | null {
+  const boundDecls = parseBoundCollaboratorDeclarations(body);
+  const exactBound = query.ordinal !== undefined
+    ? boundDecls.find((decl) => decl.ordinal === query.ordinal)
+    : undefined;
+
+  const unboundSpans = summonMentions(body).map((summon) => parseSummonSpan(body, summon));
+  const selectionCandidate =
+    query.selectionIndex !== undefined &&
+    Number.isInteger(query.selectionIndex) &&
+    query.selectionIndex >= 0 &&
+    query.selectionIndex < unboundSpans.length &&
+    summonMatchesAgent(unboundSpans[query.selectionIndex]!, query.agentName)
+      ? unboundSpans[query.selectionIndex]!
+      : undefined;
+
+  const uniqueAgentCandidate = findUniqueUnboundAgentSpan(unboundSpans, query.agentName);
+
+  const matchedKind = collaboratorBirthplaceTargetMatch({
+    hasExactOrdinal: Boolean(exactBound),
+    hasUnboundSelection: Boolean(selectionCandidate),
+    hasUniqueUnboundAgent: Boolean(uniqueAgentCandidate),
+  });
+
+  const target =
+    matchedKind === "bound_ordinal" && exactBound
+      ? boundDeclarationToSpan(exactBound)
+      : matchedKind === "unbound_selection" && selectionCandidate
+        ? selectionCandidate
+        : matchedKind === "unbound_unique_agent" && uniqueAgentCandidate
+          ? uniqueAgentCandidate
+          : undefined;
+  return target && !target.parsed.error ? target : null;
+}
+
+function locateUnboundBirthplaceSummon(
   spans: readonly ParsedSummonSpan[],
   query: { readonly selectionIndex?: number; readonly agentName?: string },
 ): ParsedSummonSpan | undefined {
@@ -1019,17 +1151,56 @@ function locateBirthplaceSummon(
     const atIndex = spans[query.selectionIndex]!;
     if (summonMatchesAgent(atIndex, query.agentName)) return atIndex;
   }
-  if (query.agentName) {
-    const exactHarnessMatches = spans.filter(
-      (span) =>
-        (span.harness && sameCaseInsensitive(span.harness, query.agentName)) ||
-        (span.parsed.tags.harness && sameCaseInsensitive(span.parsed.tags.harness, query.agentName)),
-    );
-    if (exactHarnessMatches.length === 1) return exactHarnessMatches[0]!;
-    if (spans.length === 1 && summonMatchesAgent(spans[0]!, query.agentName)) return spans[0]!;
-    return undefined;
+  return findUniqueUnboundAgentSpan(spans, query.agentName);
+}
+
+/**
+ * Surgically splices out `[start, end]` from `body` while preserving surrounding
+ * prose, sibling declarations, and paragraph breaks cleanly (never deleting the block).
+ */
+function spliceOutDeclarationSpan(body: string, start: number, end: number): string {
+  const prevNewline = body.lastIndexOf("\n", Math.max(0, start - 1));
+  const lineStart = prevNewline === -1 ? 0 : prevNewline + 1;
+  const nextNewline = body.indexOf("\n", end);
+  const lineEnd = nextNewline === -1 ? body.length : (body[nextNewline - 1] === "\r" ? nextNewline - 1 : nextNewline);
+
+  const beforeOnLine = body.slice(lineStart, start);
+  const afterOnLine = body.slice(end, lineEnd);
+
+  // Case 1: declaration sat alone on its own line.
+  if (beforeOnLine.trim() === "" && afterOnLine.trim() === "") {
+    const before = body.slice(0, lineStart);
+    const afterLineBreak = nextNewline === -1 ? body.length : nextNewline + 1;
+    let after = body.slice(afterLineBreak);
+    if (before === "" && after === "") return "";
+    if (before === "") return after.replace(/^(?:\r?\n)+/u, "");
+    if (after === "") return before.replace(/(?:\r?\n)+$/u, "");
+    if (/(?:\r?\n){2}$/u.test(before) && /^\r?\n/u.test(after)) {
+      after = after.replace(/^\r?\n/u, "");
+    }
+    return `${before}${after}`;
   }
-  return spans.length === 1 ? spans[0]! : undefined;
+
+  // Case 2: declaration sat inline with prose or sibling declarations on the same line.
+  let removeStart = start;
+  let removeEnd = end;
+  if (beforeOnLine.trim() === "") {
+    while (removeEnd < lineEnd && (body[removeEnd] === " " || body[removeEnd] === "\t")) {
+      removeEnd += 1;
+    }
+  } else if (afterOnLine.trim() === "") {
+    while (removeStart > lineStart && (body[removeStart - 1] === " " || body[removeStart - 1] === "\t")) {
+      removeStart -= 1;
+    }
+  } else if (
+    removeStart > lineStart &&
+    removeEnd < lineEnd &&
+    (body[removeStart - 1] === " " || body[removeStart - 1] === "\t") &&
+    (body[removeEnd] === " " || body[removeEnd] === "\t")
+  ) {
+    removeEnd += 1;
+  }
+  return `${body.slice(0, removeStart)}${body.slice(removeEnd)}`;
 }
 
 interface InlineCollaboratorFenceMatch {
@@ -1052,15 +1223,6 @@ function scanBodyCollaboratorFences(body: string): {
   const lines = body.split(/\r?\n/u);
   const spans = scanCollaboratorFences(lines);
   return spans.length > 0 ? { eol, lines, spans } : null;
-}
-
-function locateValidBirthplaceSummon(
-  body: string,
-  query: { readonly selectionIndex?: number; readonly agentName?: string },
-): { readonly spans: readonly ParsedSummonSpan[]; readonly target: ParsedSummonSpan } | null {
-  const spans = summonMentions(body).map((summon) => parseSummonSpan(body, summon));
-  const target = locateBirthplaceSummon(spans, query);
-  return target && !target.parsed.error ? { spans, target } : null;
 }
 
 function locateInlineCollaboratorFenceTarget(
@@ -1101,15 +1263,14 @@ function locateInlineCollaboratorFenceTarget(
 }
 
 /**
- * Plans the zero-relic document mutation when stopping an Agent Instance anchored
- * at a birthplace block (`Runtime -> Doc`, proved by `collaborator_birthplace_stop_outcome`):
+ * Plans the surgical document mutation when removing a collaborator anchored at
+ * a birthplace block (`Runtime -> Doc`, proved by `collaborator_birthplace_stop_outcome`):
  *
- * - Pure summon blocks or standalone ` ```collaborators ` blocks whose last live
- *   instance stops -> `delete_block` (clean removal, zero `~~` or `# stopped` relics).
- * - Inline ` ```collaborators ` fences with remaining declarations or surrounding
- *   prose -> `edit` (removes the stopped line or empty fence in place).
- * - Mixed prose / attachment blocks (or multi-summon blocks with live siblings) ->
- *   `keep_unchanged` (preserves human prose verbatim; UI renders stopped runtime state).
+ * - NEVER deletes the host document block (even if removing the declaration leaves `""`).
+ * - Inline ` ```collaborators ` fences remove only the matching line (and strip
+ *   the now-empty fence wrapper when it was the last declaration).
+ * - Inline bound (`@agent:N ...`) or legacy unbound summons surgically splice out
+ *   only the target declaration span while preserving surrounding prose and siblings.
  */
 export function planBirthplaceStopMutation(
   body: string,
@@ -1128,17 +1289,13 @@ export function planBirthplaceStopMutation(
       const trimmed = l.trim();
       return trimmed.length > 0 && !trimmed.startsWith("#");
     });
-    const hasProseOutside = nextLines.some((l, idx) => (idx < startLine || idx > endLine - 1) && l.trim().length > 0);
-    const hasOtherContent = hasProseOutside || Boolean(input.hasAttachments);
     const outcome = collaboratorBirthplaceStopOutcome({
+      targetFound: true,
       isCollaboratorFence: true,
       hasRemainingDeclarations,
-      hasOtherContent,
-      hasLiveSiblings: Boolean(input.hasLiveSiblings),
     });
-    if (outcome === "delete_block") return { kind: "delete_block" };
     if (outcome === "keep_unchanged") return { kind: "keep_unchanged" };
-    if (!hasRemainingDeclarations) {
+    if (outcome === "edit_strip_empty_fence") {
       nextLines.splice(startLine, endLine - startLine);
       while (nextLines.length > 0 && nextLines[0]!.trim() === "") nextLines.shift();
       while (nextLines.length > 0 && nextLines[nextLines.length - 1]!.trim() === "") nextLines.pop();
@@ -1147,32 +1304,15 @@ export function planBirthplaceStopMutation(
     return nextBody === body ? { kind: "keep_unchanged" } : { kind: "edit", body: nextBody };
   }
 
-  const located = locateValidBirthplaceSummon(body, input);
-  if (!located) return { kind: "keep_unchanged" };
-  const { spans } = located;
-
-  let hasProse = false;
-  let cursor = 0;
-  for (const span of spans) {
-    if (span.start > cursor && body.slice(cursor, span.start).trim().length > 0) {
-      hasProse = true;
-      break;
-    }
-    if (span.end > cursor) cursor = span.end;
-  }
-  if (!hasProse && cursor < body.length && body.slice(cursor).trim().length > 0) {
-    hasProse = true;
-  }
-
-  const hasOtherContent = hasProse || Boolean(input.hasAttachments);
-  const hasLiveSiblings = input.hasLiveSiblings ?? spans.length > 1;
+  const target = locateBirthplaceTarget(body, input);
   const outcome = collaboratorBirthplaceStopOutcome({
+    targetFound: Boolean(target),
     isCollaboratorFence: false,
     hasRemainingDeclarations: false,
-    hasOtherContent,
-    hasLiveSiblings,
   });
-  return outcome === "delete_block" ? { kind: "delete_block" } : { kind: "keep_unchanged" };
+  if (outcome === "keep_unchanged" || !target) return { kind: "keep_unchanged" };
+  const nextBody = spliceOutDeclarationSpan(body, target.start, target.end);
+  return nextBody === body ? { kind: "keep_unchanged" } : { kind: "edit", body: nextBody };
 }
 
 function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteInput): string | null {
@@ -1207,38 +1347,47 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
     return null;
   }
 
-  const match = locateInlineCollaboratorFenceTarget(body, input);
+  const match = locateInlineCollaboratorFenceTarget(body, {
+    agentName: input.mode.kind === "bind" ? (input.agentName ?? input.mode.agent) : input.agentName,
+    ordinal: input.mode.kind === "bind" ? input.mode.ordinal : input.ordinal,
+  });
   if (!match) return null;
   const { target } = match;
 
+  const prev = target.fact;
+  const pick = (nextVal: string | null | undefined, prevVal: string | undefined, keepExisting: boolean): string | undefined =>
+    keepExisting
+      ? (prevVal ?? nextVal?.trim() ?? undefined)
+      : (nextVal === null ? undefined : (nextVal?.trim() || prevVal));
+  const isBind = input.mode.kind === "bind";
+  const machine = pick(input.mode.machine, prev.machine, isBind);
+  const model = pick(input.mode.model, prev.model, isBind);
+  const effort = pick(input.mode.effort, prev.effort, isBind);
+  const repo = pick(input.mode.repo, prev.repo, isBind);
+  const pwd = pick(input.mode.pwd, prev.pwd, isBind);
+  const goal = isBind ? prev.goal : pick(input.mode.goal, prev.goal, false);
+  const nextAgent = isBind
+    ? (input.mode.agent?.trim() && prev.agent.toLowerCase() === "auto" ? input.mode.agent.trim() : prev.agent)
+    : (input.mode.agent?.trim() || prev.agent);
+  const nextOrdinal = isBind
+    ? (prev.ordinal ?? input.mode.ordinal)
+    : (!input.mode.clearOrdinal ? prev.ordinal : undefined);
+  const nextFact: CollaboratorFact = {
+    agent: nextAgent,
+    ...(nextOrdinal !== undefined ? { ordinal: nextOrdinal } : {}),
+    ...(machine ? { machine } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(repo ? { repo } : {}),
+    ...(pwd ? { pwd } : {}),
+    ...(goal ? { goal } : {}),
+    ...(prev.parameters ? { parameters: prev.parameters } : {}),
+  };
+  const formattedLine = formatCollaboratorDeclaration([nextFact]);
+  if (formattedLine === lines[target.lineIndex]!.trim()) return null;
+  const leadingWhitespace = /^\s*/u.exec(lines[target.lineIndex]!)?.[0] ?? "";
   const nextLines = [...lines];
-  {
-    const mode = input.mode;
-    const prev = target.fact;
-    const pick = (nextVal: string | null | undefined, prevVal: string | undefined): string | undefined =>
-      nextVal === null ? undefined : (nextVal?.trim() || prevVal);
-    const machine = pick(mode.machine, prev.machine);
-    const model = pick(mode.model, prev.model);
-    const effort = pick(mode.effort, prev.effort);
-    const repo = pick(mode.repo, prev.repo);
-    const pwd = pick(mode.pwd, prev.pwd);
-    const goal = pick(mode.goal, prev.goal);
-    const nextFact: CollaboratorFact = {
-      agent: mode.agent?.trim() || prev.agent,
-      ...(prev.ordinal !== undefined ? { ordinal: prev.ordinal } : {}),
-      ...(machine ? { machine } : {}),
-      ...(model ? { model } : {}),
-      ...(effort ? { effort } : {}),
-      ...(repo ? { repo } : {}),
-      ...(pwd ? { pwd } : {}),
-      ...(goal ? { goal } : {}),
-      ...(prev.parameters ? { parameters: prev.parameters } : {}),
-    };
-    const formattedLine = formatCollaboratorDeclaration([nextFact]);
-    if (formattedLine === lines[target.lineIndex]!.trim()) return null;
-    const leadingWhitespace = /^\s*/u.exec(lines[target.lineIndex]!)?.[0] ?? "";
-    nextLines[target.lineIndex] = `${leadingWhitespace}${formattedLine}`;
-  }
+  nextLines[target.lineIndex] = `${leadingWhitespace}${formattedLine}`;
 
   const nextBody = nextLines.join(eol);
   return nextBody === body ? null : nextBody;
@@ -1248,11 +1397,10 @@ function rewriteInlineCollaboratorFence(body: string, input: BirthplaceRewriteIn
  * Rewrites an Agent Instance's summon/declaration expression IN PLACE at its
  * birthplace block (`Runtime -> Doc` birthplace projection).
  *
- * Supports inline fenced ` ```collaborators ` blocks and canonical
- * unparenthesized summons (`@antigravity model:... effort:...`, `@auto ...`,
- * `@machine:...`). Returns `null` when the birthplace expression cannot be
- * safely located, already reflects the requested state, or requires block-level
- * handling (see `planBirthplaceStopMutation`).
+ * Supports inline fenced ` ```collaborators ` blocks, bound `@agent:N k:v`
+ * declarations, and unbound `@agent k:v` / `@auto ...` / `@machine:...` summons.
+ * Returns `null` when the birthplace expression cannot be safely located or
+ * already reflects the requested state.
  */
 export function rewriteBirthplaceSummonExpression(
   body: string,
@@ -1275,24 +1423,94 @@ export function rewriteBirthplaceSummonExpression(
     return struckPlain !== body ? struckPlain : null;
   }
 
-  const located = locateValidBirthplaceSummon(body, input);
-  if (!located) return null;
-  const { target } = located;
+  if (input.mode.kind === "bind") {
+    const mode = input.mode;
+    const target = locateBirthplaceTarget(body, {
+      ordinal: mode.ordinal,
+      selectionIndex: input.selectionIndex,
+      agentName: input.agentName ?? mode.agent,
+    });
+    if (!target) return null;
+
+    const edits: Array<{ start: number; end: number; text: string }> = [];
+    const appendParts: string[] = [];
+    const atChar = target.headText.startsWith("＠") ? "＠" : "@";
+    const resolvedAgent =
+      mode.agent?.trim() ||
+      target.harness ||
+      target.parsed.tags.harness ||
+      input.agentName?.trim();
+
+    if (target.ordinal === undefined && resolvedAgent) {
+      if (target.isCondition) {
+        edits.push({
+          start: target.start,
+          end: target.start + 1,
+          text: `${atChar}${resolvedAgent}:${mode.ordinal} `,
+        });
+      } else {
+        edits.push({
+          start: target.start,
+          end: target.headEnd,
+          text: `${atChar}${resolvedAgent}:${mode.ordinal}`,
+        });
+      }
+    }
+
+    for (const field of ["machine", "model", "effort", "repo", "pwd"] as const) {
+      const rawVal = mode[field];
+      if (!rawVal?.trim()) continue;
+      const existing = target.parsed.conditions.find((cond) => cond.field === field);
+      if (existing) continue;
+      appendParts.push(`${field}:${formatLaunchConditionValue(rawVal.trim())}`);
+    }
+
+    if (appendParts.length > 0) {
+      edits.push({
+        start: target.end,
+        end: target.end,
+        text: ` ${appendParts.join(" ")}`,
+      });
+    }
+
+    if (edits.length === 0) return null;
+    edits.sort((left, right) => right.start - left.start || right.end - left.end);
+    let nextBody = body;
+    for (const edit of edits) {
+      nextBody = `${nextBody.slice(0, edit.start)}${edit.text}${nextBody.slice(edit.end)}`;
+    }
+    return nextBody === body ? null : nextBody;
+  }
+
+  const target = locateBirthplaceTarget(body, input);
+  if (!target) return null;
 
   const mode = input.mode;
   const edits: Array<{ start: number; end: number; text: string }> = [];
   const appendParts: string[] = [];
 
-  if (mode.agent?.trim() && (target.harness || target.isAuto) && !sameCaseInsensitive(target.harness, mode.agent)) {
-    const atChar = target.headText.startsWith("＠") ? "＠" : "@";
+  const atChar = target.headText.startsWith("＠") ? "＠" : "@";
+  const nextAgent = mode.agent?.trim();
+  const keepOrdinalSuffix = !mode.clearOrdinal && target.ordinal !== undefined ? `:${target.ordinal}` : "";
+
+  if (nextAgent && (target.harness || target.isAuto)) {
+    const nextHead = `${atChar}${nextAgent}${keepOrdinalSuffix}`;
+    if (nextHead.toLowerCase() !== target.headText.toLowerCase()) {
+      edits.push({
+        start: target.start,
+        end: target.headEnd,
+        text: nextHead,
+      });
+    }
+  } else if (mode.clearOrdinal && target.ordinal !== undefined && target.harness) {
     edits.push({
       start: target.start,
       end: target.headEnd,
-      text: `${atChar}${mode.agent.trim()}`,
+      text: `${atChar}${target.harness}`,
     });
-  } else if (mode.agent?.trim() && target.isCondition) {
+  } else if (nextAgent && target.isCondition) {
     const existingHarness = target.parsed.conditions.find((cond) => cond.field === "harness");
-    const replacement = `harness:${formatLaunchConditionValue(mode.agent.trim())}`;
+    const replacement = `harness:${formatLaunchConditionValue(nextAgent)}`;
     if (existingHarness) {
       if (body.slice(existingHarness.start, existingHarness.end) !== replacement) {
         edits.push({ start: existingHarness.start, end: existingHarness.end, text: replacement });
@@ -1352,12 +1570,9 @@ export function rewriteBirthplaceSummonExpression(
  * Computes declarative runtime reconcile actions when a Human directly edits
  * an instance's birthplace block in the document (`Doc -> Runtime` direction).
  *
- * - Editing prose around a summon produces zero actions.
- * - Changing `model:` or `effort:` on a born instance's summon emits `reconfigure`.
- * - Changing `@harness`, `machine:`, `repo:`, or `pwd:` emits `handoff`.
- * - Deleting the summon emits `stop`.
- * - Reports `modifiedSummonTexts` so edit-launch dispatch does not spawn a
- *   duplicate Run for an in-place edited birthplace summon.
+ * Matches bound declarations strictly by `:N` ordinal (immune to sibling
+ * insertion/deletion/reordering), falling back to unbound summons only for
+ * pre-bind/legacy blocks.
  */
 export function diffBirthplaceSummonDelta(
   previousBody: string,
@@ -1368,11 +1583,21 @@ export function diffBirthplaceSummonDelta(
     return { actions: [], modifiedSummonTexts: [] };
   }
 
-  const prevSpans = summonMentions(previousBody).map((summon) => parseSummonSpan(previousBody, summon));
-  if (prevSpans.length === 0) {
+  const prevBoundByOrdinal = new Map<number, ParsedSummonSpan>();
+  for (const decl of parseBoundCollaboratorDeclarations(previousBody)) {
+    prevBoundByOrdinal.set(decl.ordinal, boundDeclarationToSpan(decl));
+  }
+  const nextBoundByOrdinal = new Map<number, ParsedSummonSpan>();
+  for (const decl of parseBoundCollaboratorDeclarations(nextBody)) {
+    nextBoundByOrdinal.set(decl.ordinal, boundDeclarationToSpan(decl));
+  }
+
+  const prevUnboundSpans = summonMentions(previousBody).map((summon) => parseSummonSpan(previousBody, summon));
+  const nextUnboundSpans = summonMentions(nextBody).map((summon) => parseSummonSpan(nextBody, summon));
+
+  if (prevBoundByOrdinal.size === 0 && prevUnboundSpans.length === 0) {
     return { actions: [], modifiedSummonTexts: [] };
   }
-  const nextSpans = summonMentions(nextBody).map((summon) => parseSummonSpan(nextBody, summon));
 
   const stops: CollaboratorReconcileAction[] = [];
   const handoffs: CollaboratorReconcileAction[] = [];
@@ -1380,29 +1605,45 @@ export function diffBirthplaceSummonDelta(
   const modifiedSummonTexts: string[] = [];
 
   for (const inst of bornInstances) {
-    const prevSpan = locateBirthplaceSummon(prevSpans, {
-      selectionIndex: inst.selectionIndex,
-      agentName: inst.agent,
-    });
-    if (!prevSpan) continue;
-
-    // Match the corresponding summon in `nextBody` by selectionIndex (even if the
-    // user changed `@antigravity` -> `@codex` for handoff!) or unique agent match.
+    const prevBound = prevBoundByOrdinal.get(inst.ordinal);
+    let prevSpan: ParsedSummonSpan | undefined;
     let nextSpan: ParsedSummonSpan | undefined;
-    if (
-      inst.selectionIndex !== undefined &&
-      inst.selectionIndex >= 0 &&
-      inst.selectionIndex < nextSpans.length
-    ) {
-      nextSpan = nextSpans[inst.selectionIndex];
+    let isBoundMatch = false;
+
+    if (prevBound) {
+      prevSpan = prevBound;
+      nextSpan = nextBoundByOrdinal.get(inst.ordinal);
+      isBoundMatch = true;
     } else {
-      nextSpan = locateBirthplaceSummon(nextSpans, { agentName: inst.agent });
+      prevSpan = locateUnboundBirthplaceSummon(prevUnboundSpans, {
+        selectionIndex: inst.selectionIndex,
+        agentName: inst.agent,
+      });
+      if (!prevSpan) continue;
+      // If user manually added `:N` or instance bound concurrently, honor exact `:N` first.
+      nextSpan = nextBoundByOrdinal.get(inst.ordinal);
+      if (!nextSpan) {
+        // Legacy positional fallback: only trust `selectionIndex` when span count
+        // did not shrink or the agent still matches at that index, preventing
+        // deleting summon #0 from mis-attributing summon #1 as a handoff.
+        if (
+          inst.selectionIndex !== undefined &&
+          inst.selectionIndex >= 0 &&
+          inst.selectionIndex < nextUnboundSpans.length &&
+          (nextUnboundSpans.length === prevUnboundSpans.length ||
+            summonMatchesAgent(nextUnboundSpans[inst.selectionIndex]!, inst.agent))
+        ) {
+          nextSpan = nextUnboundSpans[inst.selectionIndex];
+        } else {
+          nextSpan = locateUnboundBirthplaceSummon(nextUnboundSpans, { agentName: inst.agent });
+        }
+      }
     }
 
     const target = `${inst.agent}:${inst.ordinal}`;
     const summonRemoved = !nextSpan;
     if (nextSpan?.parsed.error) {
-      modifiedSummonTexts.push(nextSpan.text.trim());
+      if (!isBoundMatch) modifiedSummonTexts.push(nextSpan.text.trim());
       continue;
     }
 
@@ -1475,7 +1716,7 @@ export function diffBirthplaceSummonDelta(
 
     if (!nextSpan) continue;
 
-    if (!decision.allowNewLaunch && prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
+    if (!isBoundMatch && !decision.allowNewLaunch && prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
       modifiedSummonTexts.push(nextSpan.text.trim());
     }
 
@@ -1694,6 +1935,15 @@ export function hasIncompleteAgentDeclaration(markdown: string): boolean {
     ) return true;
   }
 
+  const boundDeclarations = parseBoundCollaboratorDeclarations(markdown);
+  for (const decl of boundDeclarations) {
+    if (
+      decl.parsed.error
+      || scanImmediateIncompleteFieldLength(markdown, decl.end) > 0
+      || hasTrailingIncompleteFieldWord(markdown, decl.end)
+    ) return true;
+  }
+
   const handoffMentions = parseHandoffInstanceMentions(markdown);
   for (const handoff of handoffMentions) {
     if (
@@ -1763,6 +2013,18 @@ export function writtenBlockCommands(markdown: string): WrittenBlockCommand[] {
     if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
     const end = typedEnd(item.end);
     commands.push({ kind: "summon", start: item.start, end, key: `summon:${markdown.slice(item.start, end).trim().toLowerCase()}` });
+  }
+  for (const decl of parseBoundCollaboratorDeclarations(markdown)) {
+    if (commands.some((existing) => decl.start >= existing.start && decl.start < existing.end)) continue;
+    const end = typedEnd(decl.end);
+    const hasConditionsOrTyping = decl.parsed.conditions.length > 0 || Boolean(decl.parsed.error) || end > decl.end;
+    if (!hasConditionsOrTyping) continue;
+    commands.push({
+      kind: "summon",
+      start: decl.start,
+      end,
+      key: `bound-summon:${markdown.slice(decl.start, end).trim().toLowerCase()}`,
+    });
   }
   for (const span of scanIncompleteConditionSummons(markdown)) {
     if (commands.some((existing) => span.start >= existing.start && span.start < existing.end)) continue;

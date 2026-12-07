@@ -128,6 +128,7 @@ import {
   hasNonEmptyDocumentSelection,
   isInlineEditBypassTarget,
 } from "./live-block-dom-helpers";
+import { useBlockEditPrewarmHandlers, useChannelBlockYjsPool } from "./use-channel-block-yjs-pool";
 import {
   LazyLiveBlockEditor as LiveBlockEditor,
   preloadLiveBlockEditor,
@@ -175,7 +176,6 @@ import {
 } from "./mention-read-chip";
 import {
   buildMentionReadIndex,
-  liveResidentMentionInstanceIds,
   machineOfflineMentionSubjects,
   withInvocationMentionTargets,
   type MentionReadIndex,
@@ -1085,6 +1085,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       ),
     [cursorDirectory.names, viewerUserId, workingCursorColors],
   );
+  const { pool: crdtSessionPool, prewarmBlock: prewarmBlockCrdt } = useChannelBlockYjsPool({
+    channelId: channel?.id,
+    token,
+    viewerUserId,
+    viewerDisplayName: cursorDirectory.names.get(`user:${viewerUserId}`) ?? "You",
+    localCrdtUserColor,
+  });
   const liveEditCrdtConfig = useMemo<LiveBlockCrdtSessionConfig | undefined>(
     () =>
       channel?.id && token
@@ -1092,10 +1099,11 @@ export const MessageTimeline = memo(function MessageTimeline({
             channelId: channel.id,
             token,
             userColor: localCrdtUserColor,
+            sessionPool: crdtSessionPool,
             resolveCursorFace: resolveCrdtCursorFace,
           }
         : undefined,
-    [channel?.id, localCrdtUserColor, resolveCrdtCursorFace, token],
+    [channel?.id, crdtSessionPool, localCrdtUserColor, resolveCrdtCursorFace, token],
   );
 
   const evaluationTraces = useChannelEvaluationTraces(channel?.id, token, !draftChannelMode);
@@ -1748,17 +1756,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     return (mentionIndexRef.current = held && sameValue(held, next) ? held : next);
   }, [channel, localContext, space, launchedMentions]);
   const machineOfflineRef = useRef<ReadonlySet<string> | null>(null);
-  const liveResidentRef = useRef<ReadonlySet<string> | undefined>(undefined);
   const channelPresence = channel?.presence;
   const machineOfflineSubjectIds = useMemo(() => {
     const next = machineOfflineMentionSubjects({ presence: channelPresence });
     const held = machineOfflineRef.current;
     return (machineOfflineRef.current = held && sameValue(held, next) ? held : next);
-  }, [channelPresence]);
-  const liveResidentInstanceIds = useMemo(() => {
-    const next = liveResidentMentionInstanceIds({ presence: channelPresence });
-    const held = liveResidentRef.current;
-    return (liveResidentRef.current = held !== undefined && next !== undefined && sameValue(held, next) ? held : next);
   }, [channelPresence]);
   const memberReadSequences = channel?.memberReadSequences;
   const mentionReadScope = useMemo<MentionReadChannelScope>(() => ({
@@ -1766,8 +1768,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     ...(memberReadSequences ? { memberReadSequences } : {}),
     ...(currentUserIdentityId ? { currentUserIdentityId } : {}),
     machineOfflineSubjectIds,
-    ...(liveResidentInstanceIds !== undefined ? { liveResidentInstanceIds } : {}),
-  }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds, liveResidentInstanceIds]);
+  }), [mentionIndex, memberReadSequences, currentUserIdentityId, machineOfflineSubjectIds]);
 
   const pageReferenceScope = useMemo(() => {
     const spaceId = space?.id ?? channel?.spaceId;
@@ -2281,6 +2282,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           liveEditCrdtConfig={isLiveEditingRow ? liveEditCrdtConfig : undefined}
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
           onRequestLiveEdit={openLiveEditBlock}
+          onPrewarmLiveEdit={prewarmBlockCrdt}
           onCancelLiveEdit={closeLiveEditBlock}
           onMergeBlockWithPrevious={isLiveEditingRow && message.messageId && !inPageMargin ? (currentBody: string): boolean => {
             if (!message.own || message.recalledAt) return false;
@@ -2288,6 +2290,9 @@ export const MessageTimeline = memo(function MessageTimeline({
             if (!prev?.messageId) return false;
             const trimmedCurrent = currentBody.trim();
             const merged = trimmedCurrent ? `${prev.body.trimEnd()}\n${currentBody}` : prev.body;
+            if (channel?.id) {
+              crdtSessionPool.evict(channel.id, prev.messageId);
+            }
             if (trimmedCurrent) {
               void stableOnEdit(prev, merged, { notifyAgents: true, baseBody: prev.body });
             }
@@ -3266,6 +3271,7 @@ const MessageRow = memo(function MessageRow({
   liveEditCrdtConfig,
   remoteEditDraft,
   onRequestLiveEdit,
+  onPrewarmLiveEdit,
   onCancelLiveEdit,
   onMergeBlockWithPrevious,
   onNavigateAdjacentBlock,
@@ -3351,6 +3357,7 @@ const MessageRow = memo(function MessageRow({
     initialBodyOverride?: string,
     initialBaselineBody?: string,
   ) => void;
+  onPrewarmLiveEdit?: (blockId: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
   onMergeBlockWithPrevious?: (currentBody: string) => boolean;
   onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
@@ -4108,6 +4115,11 @@ const MessageRow = memo(function MessageRow({
 
   const viewBodyRef = useRef<HTMLDivElement | null>(null);
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
+  const prewarmHandlers = useBlockEditPrewarmHandlers(
+    Boolean(canCoEditBlock && !editing),
+    message.messageId,
+    onPrewarmLiveEdit,
+  );
 
   useLayoutEffect(() => {
     if (editing || !tableScrollOffsetsRef.current?.length) return;
@@ -4731,14 +4743,12 @@ const MessageRow = memo(function MessageRow({
                       onEdit(message, "", { attachments, attachmentsOnly: true }),
                     ),
                     onCommitted: (committedBody, entityVersion) => {
-                      if (committedBody.trim()) {
-                        setCrdtCommittedBody({
-                          body: committedBody,
-                          entityVersion,
-                          baseEditedAt: message.editedAt,
-                          setAt: Date.now(),
-                        });
-                      }
+                      setCrdtCommittedBody({
+                        body: committedBody,
+                        entityVersion,
+                        baseEditedAt: message.editedAt,
+                        setAt: Date.now(),
+                      });
                     },
                   }
                 : undefined}
@@ -4815,11 +4825,13 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <div
             ref={viewBodyRef}
+            {...prewarmHandlers}
             onClick={handleProseClick}
             data-coeditable-block={canCoEditBlock ? "true" : undefined}
             className={cn(
               "relative",
               canCoEditBlock && "[@media(hover:hover)]:cursor-text",
+              canCoEditBlock && !displayBody.trim() && underWords.length === 0 && !hasCardBody && "min-h-[1.75em]",
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >
