@@ -376,6 +376,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     baseBody?: string;
     attachments?: readonly ChannelAttachment[];
     selections?: readonly AgentInvocationSelection[];
+    attachmentsOnly?: boolean;
   };
 
   const handleTimelineEdit = useStableCallback((
@@ -3451,10 +3452,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // roll back cleanly if any request fails.
         const heldMessages = s.historyBook.get(channelId)?.messages;
         const previousHeld = heldMessages?.find((entry) => entry.messageId === messageId);
+        const attachmentsOnly = options?.attachmentsOnly === true;
         const optimisticUpdateNeeded = Boolean(
           previousHeld
           && !previousHeld.recalledAt
-          && (previousHeld.body !== normalized.body || newAttachments.length > 0),
+          && (newAttachments.length > 0 || (!attachmentsOnly && previousHeld.body !== normalized.body)),
         );
         if (newAttachments.length > 0 && s.user?.id) {
           seedChannelAttachmentMedia(
@@ -3466,7 +3468,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         if (optimisticUpdateNeeded && previousHeld) {
           mergeAndRememberChannelHistory(channelId, [{
             ...previousHeld,
-            body: normalized.body,
+            ...(!attachmentsOnly ? { body: normalized.body } : {}),
             ...(newAttachments.length > 0 ? { attachments: allAttachments } : {}),
           }], undefined, false);
         }
@@ -3484,6 +3486,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
               attachments: bindings,
             });
             await attachChannelMessageAttachments(accessToken, channelId, messageId, committed);
+          }
+          if (attachmentsOnly) {
+            // Single-writer CRDT path: bind attachments without issuing a racing HTTP body PATCH.
+            if (previousHeld) {
+              return { ...previousHeld, attachments: allAttachments };
+            }
+            return {
+              messageId,
+              channelId,
+              body: message.body,
+              sentAt: message.sentAt,
+              from: { kind: "user", id: message.senderId ?? `user:${s.user?.id ?? ""}`, label: message.author },
+              attachments: allAttachments,
+            } as unknown as ChannelMessage;
           }
           const invocationSelections = normalized.selections.length && spaceId
             ? await invocationSelectionsEnvelope(normalized.body, normalized.selections, spaceId)

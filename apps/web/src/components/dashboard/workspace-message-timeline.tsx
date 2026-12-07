@@ -4731,6 +4731,9 @@ const MessageRow = memo(function MessageRow({
               crdtSession={liveEditCrdtConfig
                 ? {
                     ...liveEditCrdtConfig,
+                    onAttachAttachments: (attachments) => Promise.resolve(
+                      onEdit(message, "", { attachments, attachmentsOnly: true }),
+                    ),
                     onCommitted: (committedBody, entityVersion) => {
                       if (committedBody.trim()) {
                         setCrdtCommittedBody({

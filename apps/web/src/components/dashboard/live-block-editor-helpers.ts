@@ -9,6 +9,12 @@ import {
 } from "@xmatrix/protocol";
 import { pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { isImeKeyDown } from "../../lib/ime-keydown";
+import {
+  isAgentBinding,
+  updateComposerInvocationDraft,
+  type ComposerInvocationBinding,
+  type ComposerInvocationDraft,
+} from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
 
 /** True when the caret sits inside a code block or inline code mark where `@` / `/` completion must stay closed. */
@@ -1165,6 +1171,71 @@ export function filterMentionCandidates(
     }
   }
   return [...exactPrefix, ...substring].slice(0, limit);
+}
+
+export interface ReferenceBindingRewrite {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+  readonly reference: string;
+}
+
+/**
+ * Purely extracts valid non-agent reference rewrites (`#channel` -> `channel:<id>`,
+ * `[[page]]` -> `page:<id>`) from `draft` against `markdown`, ordered right-to-left
+ * so a single ProseMirror/Yjs transaction can apply them in place without shifting
+ * earlier offsets or bypassing CRDT via HTTP `PATCH`.
+ */
+export function planReferenceBindingRewrites(
+  markdown: string,
+  draft: ComposerInvocationDraft | undefined,
+): {
+  readonly rewritesDescending: readonly ReferenceBindingRewrite[];
+  readonly canonicalMarkdown: string;
+  readonly nextDraft: ComposerInvocationDraft | undefined;
+} {
+  if (!draft || !markdown) {
+    return { rewritesDescending: [], canonicalMarkdown: markdown, nextDraft: draft };
+  }
+  const aligned = updateComposerInvocationDraft(draft, markdown);
+  const matchedRefs: ReferenceBindingRewrite[] = [];
+  let cursor = 0;
+  let canonical = "";
+  const shiftedAgentBindings: ComposerInvocationBinding[] = [];
+
+  for (const binding of aligned.bindings) {
+    if (binding.start < cursor || markdown.slice(binding.start, binding.end) !== binding.text) continue;
+    canonical += markdown.slice(cursor, binding.start);
+    cursor = binding.end;
+    if (isAgentBinding(binding)) {
+      shiftedAgentBindings.push({
+        ...structuredClone(binding),
+        start: canonical.length,
+        end: canonical.length + binding.text.length,
+      });
+      canonical += binding.text;
+    } else {
+      matchedRefs.push({
+        start: binding.start,
+        end: binding.end,
+        text: binding.text,
+        reference: binding.reference,
+      });
+      canonical += binding.reference;
+    }
+  }
+  canonical += markdown.slice(cursor);
+
+  if (matchedRefs.length === 0) {
+    return { rewritesDescending: [], canonicalMarkdown: markdown, nextDraft: draft };
+  }
+  return {
+    rewritesDescending: [...matchedRefs].sort((a, b) => b.start - a.start),
+    canonicalMarkdown: canonical,
+    nextDraft: shiftedAgentBindings.length > 0
+      ? { body: canonical, bindings: shiftedAgentBindings }
+      : undefined,
+  };
 }
 
 export {

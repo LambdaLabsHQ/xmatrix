@@ -1278,14 +1278,7 @@ test("ChannelBlockSession.submitExternalEdit single-writer path serializes behin
     // 2) Active dirty human typing in Paragraph A + overlapping Agent edit in Paragraph A & B:
     //    Non-overlapping Paragraph B change lands, human's live typing in Paragraph A stays intact,
     //    and ZERO conflict markers are ever injected!
-    const typing = daniel.mutate((doc, frag) => {
-      updateYFragment(
-        doc,
-        frag,
-        markdownToPageDoc("Paragraph A edited by Daniel\n\nParagraph B refined by Agent"),
-        { mapping: new Map(), isOMark: new Map() },
-      );
-    });
+    const typing = replacePeerMarkdown(daniel, "Paragraph A edited by Daniel\n\nParagraph B refined by Agent");
     await h.session.receive(daniel.id, typing);
     assert.equal(h.session.hasPendingEdits, true);
 
@@ -1330,4 +1323,41 @@ test("ChannelBlockSession.submitExternalEdit single-writer path serializes behin
   assert.equal(fastRes.status, 200);
   const fastJson = await fastRes.json();
   assert.deepEqual(fastJson, { handled: false, reason: "no_live_editors" });
+});
+
+function replacePeerMarkdown(peer, markdown) {
+  return peer.mutate((doc, frag) => {
+    updateYFragment(doc, frag, markdownToPageDoc(markdown), { mapping: new Map(), isOMark: new Map() });
+  });
+}
+
+test("ChannelBlockSession.submitExternalEdit never lets a stale same-author REST PATCH truncate newer live Yjs typing", async () => {
+  const h = createHarness({ initialBody: "Initial note", initialVersion: 1 });
+  const daniel = makeYjsPeer("c-daniel-sole", { id: "u-daniel", label: "Daniel" });
+  await h.join(daniel);
+  try {
+    // Daniel types a full sentence over Yjs while an earlier REST PATCH carrying only the prefix is still in flight.
+    const fullLiveSentence = "Initial note — channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3 full follow-up typed after pause";
+    await h.session.receive(daniel.id, replacePeerMarkdown(daniel, fullLiveSentence));
+    assert.equal(h.session.hasPendingEdits, true);
+
+    const receipt = await h.session.submitExternalEdit({
+      incomingBody: "Initial note — channel:2493668a-86ef-5d07-6422-a5ecd9cbc2b3",
+      baseBody: "Initial note",
+      authorLabel: "Daniel",
+      authorId: "u-daniel",
+      commitExternal: async (convergedBody) => ({
+        entityVersion: 2,
+        body: convergedBody,
+        editedAt: "2026-12-07T11:32:45.000Z",
+      }),
+    });
+
+    assert.equal(receipt.body, fullLiveSentence);
+    assert.equal(readClientMarkdown(daniel.doc), fullLiveSentence);
+  } finally {
+    await h.session.disconnect(daniel.id);
+    h.peers.delete(daniel.id);
+    daniel.destroy();
+  }
 });
