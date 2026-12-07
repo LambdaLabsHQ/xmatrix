@@ -186,7 +186,7 @@ jobs:
             "$directory" apps/web "$XMATRIX_DEPLOY_SHA" beta "${{ steps.keys.outputs.content_key }}"
           node scripts/r2-release-store.mjs upload-directory \
             --bucket xmatrix-release-assets \
-            --prefix "handoffs/web-content/beta/${{ steps.keys.outputs.content_key }}/attempt-1/bundle" \
+            --prefix "handoffs/web-content/beta/${{ steps.keys.outputs.content_key }}/1/bundle" \
             --directory "$directory"
           rm -rf "$directory"
 

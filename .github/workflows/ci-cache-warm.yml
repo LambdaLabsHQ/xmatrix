@@ -113,6 +113,17 @@ jobs:
           turbo-cache-hit: ${{ steps.node-caches.outputs.turbo-cache-hit }}
           chrome-extension-cache-hit: ${{ steps.node-caches.outputs.chrome-extension-cache-hit }}
           test-pass-cache-hit: ${{ steps.node-caches.outputs.test-pass-cache-hit }}
+      - name: Save built Hub workspace dist cache on main for release tags
+        if: success()
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: |
+            packages/core-mbt/dist
+            packages/protocol/dist
+            packages/billing/dist
+            packages/db/dist
+          key: hub-workspace-dist-${{ hashFiles('pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core-mbt/**', 'packages/protocol/src/**', 'packages/protocol/tsconfig*.json', 'packages/billing/src/**', 'packages/billing/tsconfig*.json', 'packages/db/src/**', 'packages/db/tsconfig*.json') }}
 
   warm-web:
     needs: detect
