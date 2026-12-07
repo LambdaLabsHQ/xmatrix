@@ -85,4 +85,17 @@ test("content-addressed Hub keys ignore version stamps and Web-only edits, and i
 
   appendFileSync(path.join(handoff, HUB_HANDOFF_ARCHIVE), "tamper");
   await assert.rejects(verifyHubContentHandoff(handoff, keyA), /size mismatch|SHA-256 mismatch/u);
+
+  const cliTree = execFileSync(
+    process.execPath,
+    [path.resolve("scripts/hub-release-handoff.mjs"), "tree-key", baseSha],
+    { cwd: repo, encoding: "utf8" },
+  ).trim();
+  assert.equal(cliTree, baseTree);
+  const cliContent = execFileSync(
+    process.execPath,
+    [path.resolve("scripts/hub-release-handoff.mjs"), "content-key", baseSha],
+    { cwd: repo, encoding: "utf8", env: { ...process.env, SENTRY_DSN_HUB: "https://a@sentry.example/1", XMATRIX_HUB_SOURCE_MAPS: "" } },
+  ).trim();
+  assert.equal(cliContent, keyA);
 });
