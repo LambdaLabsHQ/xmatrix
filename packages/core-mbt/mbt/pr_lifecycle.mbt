@@ -112,57 +112,57 @@ pub fn pr_status_rank(status_code : Int) -> Int where {
 }
 
 ///|
-/// Declarative Redex vs Normal Form stratification for a GitHub fact slip.
+/// Chronological tail-preserving collapse for a GitHub fact slip.
 ///
-/// Settled (terminal: merged, closed, released, passed workflow) entries collapse
-/// into a single quiet disclosure row whenever:
-///   - at least 2 settled entries exist (eliminates multi-row history pileup), OR
-///   - at least 1 settled entry sits alongside 1+ live Redexes (spotlights live items).
-/// A lone settled entry with 0 live Redexes renders directly as 1 row (no extra click).
-#export_name("pr_slip_should_collapse_settled")
-pub fn pr_slip_should_collapse_settled(
-  settled_count : Int,
-  live_count : Int,
-) -> Bool where {
-  proof_require: settled_count >= 0 && live_count >= 0,
-  proof_ensure: res => if settled_count == 0 {
-    !res
-  } else if live_count == 0 {
-    res == (settled_count >= 2)
+/// Entries in a GitHub slip are ordered oldest-to-newest (top-to-bottom).
+/// When a slip folds, it always preserves chronological order by collapsing
+/// only the older prefix into a disclosure row at the top and keeping the
+/// newest `visible_tail` (bottommost) entries visible directly beneath it.
+/// Folding triggers only when at least 2 older entries would be collapsed
+/// (`total_count >= visible_tail + 2`), avoiding a 1-entry disclosure bar.
+#export_name("pr_slip_collapsed_prefix_count")
+pub fn pr_slip_collapsed_prefix_count(
+  total_count : Int,
+  visible_tail : Int,
+) -> Int where {
+  proof_require: total_count >= 0 && total_count <= 1000000 && visible_tail >= 1 && visible_tail <= 1000000,
+  proof_ensure: res => res >= 0 && res <= total_count,
+  proof_ensure: res => if total_count >= visible_tail + 2 {
+    res == total_count - visible_tail && total_count - res == visible_tail
   } else {
-    res == true
+    res == 0
   },
 } {
-  settled_count >= 2 || (settled_count >= 1 && live_count >= 1)
+  if total_count >= visible_tail + 2 {
+    total_count - visible_tail
+  } else {
+    0
+  }
 }
 
 ///|
-/// Terminal monotonicity & live-Redex conservation for visible rows in a GitHub slip.
+/// Visible row count for a chronologically folded GitHub fact slip.
 ///
-/// Always preserves every live Redex (`res >= live_count`) and never exceeds the
-/// raw entry total (`res <= settled_count + live_count`). When settled entries
-/// collapse, all settled entries compress to exactly 1 summary row (`live_count + 1`).
-#export_name("pr_slip_visible_row_count")
-pub fn pr_slip_visible_row_count(
-  settled_count : Int,
-  live_count : Int,
-  settled_expanded : Bool,
+/// When expanded or below the fold threshold, every entry renders (`total_count`).
+/// When collapsed, the older prefix compresses into 1 top summary row above
+/// the `visible_tail` newest entries (`1 + visible_tail`).
+#export_name("pr_slip_tail_visible_row_count")
+pub fn pr_slip_tail_visible_row_count(
+  total_count : Int,
+  visible_tail : Int,
+  expanded : Bool,
 ) -> Int where {
-  proof_require: settled_count >= 0 && settled_count <= 1000000 && live_count >= 0 && live_count <= 1000000,
-  proof_ensure: res => res >= live_count && res <= settled_count + live_count,
-  proof_ensure: res => if settled_expanded {
-    res == settled_count + live_count
-  } else if settled_count >= 2 || (settled_count >= 1 && live_count >= 1) {
-    res == live_count + 1
+  proof_require: total_count >= 0 && total_count <= 1000000 && visible_tail >= 1 && visible_tail <= 1000000,
+  proof_ensure: res => res >= 0 && res <= total_count,
+  proof_ensure: res => if expanded || total_count < visible_tail + 2 {
+    res == total_count
   } else {
-    res == settled_count + live_count
+    res == visible_tail + 1
   },
 } {
-  if settled_expanded {
-    settled_count + live_count
-  } else if settled_count >= 2 || (settled_count >= 1 && live_count >= 1) {
-    live_count + 1
+  if expanded || total_count < visible_tail + 2 {
+    total_count
   } else {
-    settled_count + live_count
+    visible_tail + 1
   }
 }

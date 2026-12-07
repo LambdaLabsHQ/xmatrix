@@ -952,12 +952,12 @@ export function page_diff_block_words_ok(a_len: MoonBit.Int,
 export function page_diff_align_budget_ok(removed_len: MoonBit.Int,
                                           added_len: MoonBit.Int): MoonBit.Bool;
 
-export function pr_slip_visible_row_count(settled_count: MoonBit.Int,
-                                          live_count: MoonBit.Int,
-                                          settled_expanded: MoonBit.Bool): MoonBit.Int;
+export function pr_slip_tail_visible_row_count(total_count: MoonBit.Int,
+                                               visible_tail: MoonBit.Int,
+                                               expanded: MoonBit.Bool): MoonBit.Int;
 
-export function pr_slip_should_collapse_settled(settled_count: MoonBit.Int,
-                                                live_count: MoonBit.Int): MoonBit.Bool;
+export function pr_slip_collapsed_prefix_count(total_count: MoonBit.Int,
+                                               visible_tail: MoonBit.Int): MoonBit.Int;
 
 export function pr_status_rank(status_code: MoonBit.Int): MoonBit.Int;
 
