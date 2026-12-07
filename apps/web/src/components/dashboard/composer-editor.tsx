@@ -527,24 +527,41 @@ export function buildMentionSpanDecorations(
   const covered = new Set<number>();
   const editingIndexOf = (start: number, end: number) =>
     editing.findIndex((range) => range.start < end && start < range.end);
+  const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
   for (const span of draftSpans(text, inputs)) {
+    const data = chipData(span);
+    if (span.kind === "reference") {
+      const from = posOf(span.start);
+      const to = posOf(span.end);
+      if (to > from) {
+        decorations.push(Decoration.inline(from, to, { nodeName: "span", class: PAGE_REFERENCE_CHIP_CLASS, ...data }));
+      }
+      continue;
+    }
+    const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
+    const editingIndex = editingIndexOf(span.start, span.end);
+    if (editingIndex >= 0) {
+      if (covered.has(editingIndex)) continue;
+      const range = editing[editingIndex]!;
+      covered.add(editingIndex);
+      const from = posOf(Math.min(span.start, range.start));
+      const to = posOf(Math.max(span.end, range.end));
+      if (to <= from) continue;
+      decorations.push(Decoration.inline(from, to, {
+        nodeName: "span",
+        class: `${chip} ${COMMAND_EDITING_CLASS}`,
+        ...data,
+        "data-command-state": "editing",
+      }));
+      continue;
+    }
     const from = posOf(span.start);
     const to = posOf(span.end);
     if (to <= from) continue;
-    const data = chipData(span);
-    if (span.kind === "reference") {
-      decorations.push(Decoration.inline(from, to, { nodeName: "span", class: PAGE_REFERENCE_CHIP_CLASS, ...data }));
-      continue;
-    }
-    const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
-    const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
-    const editingIndex = editingIndexOf(span.start, span.end);
-    if (editingIndex >= 0) covered.add(editingIndex);
     decorations.push(Decoration.inline(from, to, {
       nodeName: "span",
-      class: editingIndex >= 0 ? `${chip} ${COMMAND_EDITING_CLASS}` : chip,
+      class: chip,
       ...data,
-      ...(editingIndex >= 0 ? { "data-command-state": "editing" } : {}),
     }));
   }
   editing.forEach((range, index) => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   collaboratorFactsFromPresence,
+  diffBlockCommands,
   diffBirthplaceSummonDelta,
   diffCollaboratorDeclarations,
   diffInlineCollaboratorBlocks,
@@ -13,6 +14,7 @@ import {
   landedCommandProjection,
   pendingBlockCommands,
   planBirthplaceStopMutation,
+  resolveBlockFlushPlan,
   rewriteBirthplaceSummonExpression,
   shouldBufferCollaborationDeclarationEdit,
   WEB_PROXY_ROUTES,
@@ -688,6 +690,74 @@ test("landedCommandProjection lands prose live and holds only the commands being
   assert.equal(landedCommandProjection("hello", "hello world"), "hello world");
   // Deleting a landed command is a command edit with nowhere to hold it.
   assert.equal(landedCommandProjection("@antigravity model:opus fix", "fix"), null);
+  // Mid-block incomplete fields (followed by prose or another paragraph) are still part of the command.
+  assert.equal(
+    landedCommandProjection("@antigravity 帮我看 bug", "@antigravity model: 帮我看 bug"),
+    "@antigravity 帮我看 bug",
+  );
+  assert.equal(
+    landedCommandProjection("@antigravity\n\n第二行", "@antigravity model:\n\n第二行"),
+    "@antigravity\n\n第二行",
+  );
+  assert.equal(hasIncompleteAgentDeclaration("@antigravity model: 帮我看 bug"), true);
+  assert.equal(hasIncompleteAgentDeclaration("@antigravity model:\n\n第二行"), true);
+  assert.equal(hasIncompleteAgentDeclaration("@antigravity pwd:\"/work/my\n\n第二行"), true);
+  assert.equal(hasIncompleteAgentDeclaration("@repo:\n\n第二行"), true);
+  assert.equal(hasIncompleteAgentDeclaration("Use `@repo:` in code\n\n第二行"), false);
+});
+
+test("writtenBlockCommands and diffBlockCommands track mid-block incomplete fields, condition-first summons, and command deletions", () => {
+  const midField = writtenBlockCommands("@antigravity model: 帮我看 bug");
+  assert.equal(midField.length, 1);
+  assert.equal(midField[0].kind, "summon");
+  assert.equal("@antigravity model: 帮我看 bug".slice(midField[0].start, midField[0].end), "@antigravity model:");
+
+  const condFirst = writtenBlockCommands("第一行 @repo:\n\n第二行");
+  assert.equal(condFirst.length, 1);
+  assert.equal(condFirst[0].kind, "summon");
+  assert.equal("第一行 @repo:\n\n第二行".slice(condFirst[0].start, condFirst[0].end), "@repo:");
+
+  // Deleting a landed summon is reported by diffBlockCommands().deleted so the editor can confirm via Enter.
+  const removed = diffBlockCommands("修 bug @antigravity", "修 bug").deleted;
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].kind, "summon");
+  assert.equal(diffBlockCommands("修 bug @antigravity", "修 bug @antigravity").deleted.length, 0);
+  // Deleting one of two identical summons reports exactly one removal.
+  assert.equal(diffBlockCommands("@antigravity\n\n@antigravity", "@antigravity").deleted.length, 1);
+});
+
+test("resolveBlockFlushPlan makes non-shortcut command landing unrepresentable across every flush reason", () => {
+  const landed = "修 bug @antigravity";
+  const edited = "修登录 bug @antigravity model:opus";
+  for (const reason of ["pause", "keepup", "blur", "navigate", "split", "disconnect", "idle"]) {
+    const plan = resolveBlockFlushPlan(reason, landed, edited);
+    assert.equal(plan.action, "commit", `prose change should still commit for ${reason}`);
+    assert.equal(plan.body, "修登录 bug @antigravity", `${reason} must hold edited command back`);
+    assert.equal(plan.holdsCommands, true);
+    assert.equal(plan.allowAutoSummon, false);
+
+    // Command-only deletion or command-only new draft must hold outright on every non-shortcut reason.
+    assert.equal(resolveBlockFlushPlan(reason, landed, "修 bug").action, "hold", `${reason} must hold command deletion`);
+    assert.equal(resolveBlockFlushPlan(reason, "", "@antigravity model:opus").action, "hold", `${reason} must hold new command`);
+  }
+
+  // Only explicit shortcut lands commands, and rejects incomplete commands.
+  const shortcutEdit = resolveBlockFlushPlan("shortcut", landed, edited);
+  assert.equal(shortcutEdit.action, "commit");
+  assert.equal(shortcutEdit.body, edited);
+  assert.equal(shortcutEdit.holdsCommands, false);
+
+  const shortcutDelete = resolveBlockFlushPlan("shortcut", landed, "修 bug");
+  assert.equal(shortcutDelete.action, "commit");
+  assert.equal(shortcutDelete.body, "修 bug");
+
+  assert.equal(resolveBlockFlushPlan("shortcut", landed, "修 bug @antigravity model: 详情").action, "reject_incomplete");
+
+  // Single diffBlockCommands source of truth keeps pending/deleted/nonShortcutBody consistent.
+  const diff = diffBlockCommands(landed, "修 bug");
+  assert.equal(diff.deleted.length, 1);
+  assert.equal(diff.nonShortcutBody, null);
+  assert.equal(diff.hasDraftCommandChanges, true);
 });
 
 test("pendingBlockCommands marks only the commands that have not landed", () => {

@@ -1,4 +1,4 @@
-import { pendingBlockCommands, type WrittenBlockCommand } from "@xmatrix/protocol";
+import { diffBlockCommands, type WrittenBlockCommand } from "@xmatrix/protocol";
 import type { Node as DocNode } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
 
@@ -12,20 +12,30 @@ import { Decoration } from "prosemirror-view";
 export interface LiveBlockCommandState {
   readonly inline: readonly WrittenBlockCommand[];
   readonly fences: readonly WrittenBlockCommand[];
+  /** True when one or more landed commands were deleted outright without replacement. */
+  readonly hasDeletedCommand: boolean;
 }
 
-const NO_COMMANDS: LiveBlockCommandState = { inline: [], fences: [] };
+const NO_COMMANDS: LiveBlockCommandState = { inline: [], fences: [], hasDeletedCommand: false };
+
+function mayContainCommandSyntax(markdown: string): boolean {
+  return markdown.includes("@")
+    || markdown.includes("＠")
+    || markdown.includes("```")
+    || markdown.includes("~~~");
+}
 
 export function liveBlockCommandState(landedMarkdown: string, currentMarkdown: string): LiveBlockCommandState {
-  if (!currentMarkdown.includes("@") && !currentMarkdown.includes("＠")
-    && !currentMarkdown.includes("```") && !currentMarkdown.includes("~~~")) {
+  if (!mayContainCommandSyntax(currentMarkdown) && !mayContainCommandSyntax(landedMarkdown)) {
     return NO_COMMANDS;
   }
-  const pending = pendingBlockCommands(landedMarkdown, currentMarkdown);
-  if (pending.length === 0) return NO_COMMANDS;
+  const diff = diffBlockCommands(landedMarkdown, currentMarkdown);
+  const hasDeletedCommand = diff.deleted.length > 0;
+  if (diff.pending.length === 0 && !hasDeletedCommand) return NO_COMMANDS;
   return {
-    inline: pending.filter((command) => command.kind !== "norn" && command.kind !== "collaborators"),
-    fences: pending.filter((command) => command.kind === "norn" || command.kind === "collaborators"),
+    inline: diff.pending.filter((command) => command.kind !== "norn" && command.kind !== "collaborators"),
+    fences: diff.pending.filter((command) => command.kind === "norn" || command.kind === "collaborators"),
+    hasDeletedCommand,
   };
 }
 
@@ -39,6 +49,13 @@ const LAND_HINT_CLASS =
 function fenceBody(markdown: string, command: WrittenBlockCommand): string {
   const lines = markdown.slice(command.start, command.end).split(/\r?\n/u);
   return lines.slice(1, -1).join("\n").trim();
+}
+
+function fenceKindOfLanguage(language: string | undefined): "norn" | "collaborators" | null {
+  const normalized = String(language ?? "").trim().toLowerCase();
+  if (/^norn(?:\s|$)/u.test(normalized)) return "norn";
+  if (/^collaborators(?:\s|$)/u.test(normalized)) return "collaborators";
+  return null;
 }
 
 /**
@@ -55,8 +72,7 @@ export function commandFenceDecorations(
   const decorations: Decoration[] = [];
   doc.descendants((node, pos) => {
     if (node.type.name !== "code_block") return true;
-    const language = String(node.attrs.language ?? "").trim().toLowerCase();
-    const kind = /^norn(?:\s|$)/u.test(language) ? "norn" : /^collaborators(?:\s|$)/u.test(language) ? "collaborators" : null;
+    const kind = fenceKindOfLanguage(node.attrs.language);
     if (!kind) return false;
     const body = node.textContent.trim();
     const index = remaining.findIndex((item) => item.kind === kind && item.body === body);
@@ -71,17 +87,29 @@ export function commandFenceDecorations(
   return decorations;
 }
 
+export interface LiveBlockCaretLine {
+  readonly lineStart: number;
+  readonly lineEnd: number;
+  readonly inCode: boolean;
+  readonly codeLanguage?: string;
+  readonly codeText?: string;
+}
+
 /**
  * Whether `↵` lands the block instead of splitting it: the caret stands in a
- * text line (never inside a code block, where `↵` writes a new line) and an
- * inline command on that line has not landed. Offsets are mapped by `posOf`.
+ * text line (never inside a code block, where `↵` writes a new line) and either
+ * an inline command on that line has not landed or a landed command was deleted
+ * outright and awaits explicit confirmation. Offsets are mapped by `posOf`.
  */
 export function caretLineHoldsEditingCommand(
-  caret: { readonly lineStart: number; readonly lineEnd: number; readonly inCode: boolean },
+  caret: LiveBlockCaretLine,
   inline: readonly WrittenBlockCommand[],
   posOf: (offset: number) => number,
+  hasDeletedCommand = false,
 ): boolean {
-  if (caret.inCode || inline.length === 0) return false;
+  if (caret.inCode) return false;
+  if (hasDeletedCommand) return true;
+  if (inline.length === 0) return false;
   return inline.some((command) => {
     const from = posOf(command.start);
     const to = posOf(command.end);
@@ -89,21 +117,48 @@ export function caretLineHoldsEditingCommand(
   });
 }
 
-/** Faint `↵` at the end of the caret's line while it holds an editing command: the key that lands it. */
+function caretInsidePendingFence(
+  caret: LiveBlockCaretLine,
+  markdown: string,
+  fences: readonly WrittenBlockCommand[],
+): boolean {
+  if (!caret.inCode || fences.length === 0) return false;
+  const kind = fenceKindOfLanguage(caret.codeLanguage);
+  if (!kind) return false;
+  const body = (caret.codeText ?? "").trim();
+  return fences.some((command) => command.kind === kind && fenceBody(markdown, command) === body);
+}
+
+/**
+ * Faint `↵` at the end of the caret's line while it holds an editing/deleted
+ * command, or `⌘↵` at the end of a pending `norn`/`collaborators` code fence.
+ */
 export function landHintDecoration(
-  caret: { readonly lineStart: number; readonly lineEnd: number; readonly inCode: boolean },
-  inline: readonly WrittenBlockCommand[],
+  caret: LiveBlockCaretLine,
+  commandsOrInline: readonly WrittenBlockCommand[] | LiveBlockCommandState,
   posOf: (offset: number) => number,
+  markdown = "",
 ): Decoration | null {
-  if (!caretLineHoldsEditingCommand(caret, inline, posOf)) return null;
+  const isState = "inline" in commandsOrInline;
+  const inline = isState ? commandsOrInline.inline : commandsOrInline;
+  const fences = isState ? commandsOrInline.fences : [];
+  const hasDeletedCommand = isState ? commandsOrInline.hasDeletedCommand : false;
+  let glyph: string | null = null;
+  if (caretLineHoldsEditingCommand(caret, inline, posOf, hasDeletedCommand)) {
+    glyph = "↵";
+  } else if (caretInsidePendingFence(caret, markdown, fences)) {
+    glyph = "⌘↵";
+  }
+  if (!glyph) return null;
   const at = caret.lineEnd;
+  const label = glyph;
   return Decoration.widget(at, () => {
     const hint = document.createElement("span");
     hint.className = LAND_HINT_CLASS;
     hint.setAttribute("aria-hidden", "true");
     hint.setAttribute("contenteditable", "false");
     hint.setAttribute("data-testid", "live-block-command-land-hint");
-    hint.textContent = "↵";
+    hint.textContent = label;
     return hint;
-  }, { side: 1, key: `land-hint-${at}`, ignoreSelection: true });
+  }, { side: 1, key: `land-hint-${label}-${at}`, ignoreSelection: true });
 }
