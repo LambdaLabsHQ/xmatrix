@@ -214,7 +214,8 @@ import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMeta
 import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelForComposer } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
-import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
+import { resolveBlockStreamView } from "./channel-block-stream-store";
+import { useBlockStreamEntry, useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
 import {
   filterTimelineForAttention,
   projectChannelAttention,
@@ -3426,10 +3427,19 @@ const MessageRow = memo(function MessageRow({
   const identityShown = !writing || liveIdentityOpen;
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
+  // Unified `block_stream_v1` monotonic lattice overlay (single-writer DO truth).
+  const blockStreamView = resolveBlockStreamView(
+    useBlockStreamEntry(!liveEditActive ? message.messageId : undefined),
+    message.entityVersion,
+  );
+  const unifiedStream = useSmoothStreamState(blockStreamView?.streaming ? blockStreamView.text : undefined);
+  const unifiedBody = blockStreamView
+    ? (blockStreamView.streaming ? (unifiedStream.text ?? blockStreamView.text) : blockStreamView.text)
+    : undefined;
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
-  const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
+  const liveStream = useSmoothStreamState(useLiveReplyText(writing && !blockStreamView ? message.messageId : undefined));
   const writingBody = liveStream.text;
-  const liveBlockEdit = useLiveBlockEdit(!liveEditActive ? message.messageId : undefined);
+  const liveBlockEdit = useLiveBlockEdit(!liveEditActive && !blockStreamView ? message.messageId : undefined);
   const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
   const liveEditBaseBody = writing ? (writingBody ?? "") : message.body;
   const liveEditDisplayedBody = liveBlockEdit && liveEditStream.text !== undefined
@@ -3444,15 +3454,17 @@ const MessageRow = memo(function MessageRow({
     !liveEditActive && Boolean(remoteEditDraft),
     optimisticCrdtBody !== undefined,
   );
-  const messageBody = bodySource === "live_block_edit"
-    ? (liveEditDisplayedBody ?? "")
-    : bodySource === "writing_reply_body"
-      ? (writingBody ?? "")
-      : bodySource === "remote_edit_draft"
-        ? (remoteEditDraft?.draft.body ?? message.body)
-        : bodySource === "optimistic_crdt_body"
-          ? (optimisticCrdtBody ?? message.body)
-          : message.body;
+  const messageBody = unifiedBody !== undefined
+    ? unifiedBody
+    : bodySource === "live_block_edit"
+      ? (liveEditDisplayedBody ?? "")
+      : bodySource === "writing_reply_body"
+        ? (writingBody ?? "")
+        : bodySource === "remote_edit_draft"
+          ? (remoteEditDraft?.draft.body ?? message.body)
+          : bodySource === "optimistic_crdt_body"
+            ? (optimisticCrdtBody ?? message.body)
+            : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -4425,7 +4437,7 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: activeInlineCursor.liveInstanceId,
         persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
-        typing: writing && liveStream.advancing,
+        typing: (writing && liveStream.advancing) || Boolean(blockStreamView?.streaming && unifiedStream.advancing),
         ...(typeof activeInlineCursor.caretOffset === "number"
           ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
           : activeEditRange && activeEditRange.end < displayBody.length
@@ -4486,7 +4498,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, workingCursor, writing]);
+  }, [activeEditRange, activeInlineCursor, blockStreamView?.streaming, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, unifiedStream.advancing, workingCursor, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({
