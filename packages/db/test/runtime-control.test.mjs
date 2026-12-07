@@ -217,8 +217,22 @@ test("the first Agent reply is recorded once against its exact Launch", async ()
     ["channel-1", "run-1", "2026-09-04T00:00:01.250Z"]);
 });
 
+function launchEnvelope(overrides = {}) {
+  return [{
+    authorized: true,
+    launches: [],
+    outcomes: [],
+    continuations: [],
+    executions: [],
+    targets: [],
+    launch_choices: [],
+    asks: [],
+    stops: [],
+    ...overrides,
+  }];
+}
+
 test("Agent Launch history remains readable after its Channel is archived", async () => {
-  const archivedChannel = { ...channel, archived_at: "2026-09-13T09:47:24.026Z" };
   const launch = {
     launch_id: "launch-archived", channel_id: "channel-1", trigger_id: "message-1", target_name: "Alpha", target_runtime: "codex",
     target_metadata_json: {}, launch_kind: "agent_mention_spawn", run_id: "run-1",
@@ -226,8 +240,7 @@ test("Agent Launch history remains readable after its Channel is archived", asyn
     created_at: "2026-09-13T08:35:24.705Z", updated_at: "2026-09-13T08:35:25.705Z",
   };
   const db = database((query) => placedChannel(query) ?? (
-    query.name === "channel_capability_runtime_history_read_v3" ? [archivedChannel]
-        : query.name === "runtime_agent_launches_query_v5" ? [launch] : []));
+    query.name === "runtime_agent_launches_envelope_v1" ? launchEnvelope({ launches: [launch] }) : []));
 
   const value = await new PostgresRuntimeRepository(db).queryAgentLaunches({
     requestId: "archived-launch-history", channelId: "channel-1",
@@ -235,10 +248,10 @@ test("Agent Launch history remains readable after its Channel is archived", asyn
   });
 
   assert.equal(value.launches[0].launchId, "launch-archived");
-  const authorization = db.calls.find((call) =>
-    call.name === "channel_capability_runtime_history_read_v3");
-  assert.ok(authorization);
-  assert.doesNotMatch(authorization.text, /archived_at IS NULL/u);
+  const envelopeQuery = db.calls.find((call) =>
+    call.name === "runtime_agent_launches_envelope_v1");
+  assert.ok(envelopeQuery);
+  assert.doesNotMatch(envelopeQuery.text, /archived_at IS NULL/u);
 });
 
 function connectedLaunch() {
@@ -312,8 +325,7 @@ test("Runtime reads route Run IDs into the placed physical shard", async () => {
 
 /** Answers the reads Agent Launch history makes for channel-1 of space-1. */
 function agentLaunchReads(query) {
-  return placedChannel(query) ?? (query.name === "channel_capability_runtime_history_read_v3"
-    ? [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {}, version: 4 }] : []);
+  return placedChannel(query) ?? (query.name === "runtime_agent_launches_envelope_v1" ? launchEnvelope() : []);
 }
 
 test("a lost connection reading Agent Launch history replays the read once on a fresh session", async () => {
@@ -718,7 +730,12 @@ test(`routing rejection ${rejectionCode} binds publication, replays once, and ne
     if (query.name === 'space_placement_resolve_v1') return [activePlacementRow()];
     if (['channel_capability_runtime_new_work_v3', 'channel_capability_runtime_history_read_v3'].includes(query.name)) return allowed ? [channel] : [];
     if (query.name === 'runtime_initial_message_source_v7') return published ? [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 1 }] : [];
-    if (query.name === 'runtime_invocation_rejections_v5') return saved ? [{ ...saved, command_id: 'routing-preflight:message', created_at: '2026-09-22T18:00:00Z', expires_at: '2026-09-23T18:00:00Z' }] : [];
+    if (query.name === 'runtime_agent_launches_envelope_v1') {
+      return launchEnvelope({
+        authorized: allowed,
+        outcomes: saved ? [{ ...saved, command_id: 'routing-preflight:message', created_at: '2026-09-22T18:00:00Z', expires_at: '2026-09-23T18:00:00Z' }] : [],
+      });
+    }
     if (query.name === 'runtime_replay_read_v1') return saved ? [saved] : [];
     if (query.name === 'runtime_replay_upsert_v1') saved = { command_kind: query.values[3], request_digest: query.values[4], result_json: JSON.parse(query.values[5]) };
     return [];
@@ -776,11 +793,13 @@ test('resting-wake rejections store targetRef and commandPrefix separately and q
     if (query.name === 'runtime_replay_upsert_v1') {
       saved = { command_id: query.values[2], command_kind: query.values[3], request_digest: query.values[4], result_json: JSON.parse(query.values[5]) };
     }
-    if (query.name === 'runtime_invocation_rejections_v5') {
-      queriedCommandIds = query.values[1];
-      return saved && queriedCommandIds.includes(saved.command_id)
-        ? [{ ...saved, created_at: '2026-12-03T12:00:02Z', expires_at: '2026-12-04T12:00:02Z' }]
-        : [];
+    if (query.name === 'runtime_agent_launches_envelope_v1') {
+      queriedCommandIds = query.values[10];
+      return launchEnvelope({
+        outcomes: saved && queriedCommandIds.includes(saved.command_id)
+          ? [{ ...saved, created_at: '2026-12-03T12:00:02Z', expires_at: '2026-12-04T12:00:02Z' }]
+          : [],
+      });
     }
     return [];
   });

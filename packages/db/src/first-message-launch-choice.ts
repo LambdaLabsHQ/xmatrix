@@ -331,16 +331,8 @@ export async function requireRoutableHarness(tx: DatabaseTransaction, spaceId: s
   if (!rows[0]) throw new RegistrationAccessError("launch_choice_harness_unavailable", 409);
 }
 
-/** Caller has checked the reader may read this Channel's history. */
-export async function readFirstMessageLaunchChoices(tx: DatabaseTransaction, channelId: string,
-  messageIds: readonly string[]): Promise<SerializedFirstMessageLaunchChoice[]> {
-  if (!messageIds.length) return [];
-  const rows = await tx.query<FirstMessageLaunchChoiceRow>({ name: "first_message_launch_read_v3", text: `SELECT choice.*,
-    choice.choice IS NULL AND clock_timestamp()<choice.deadline_at AS open
-    FROM data.first_message_launch_choices choice
-    WHERE choice.channel_id=$1 AND choice.message_id=ANY($2::text[]) ORDER BY choice.message_id LIMIT 100`,
-  values: [channelId, [...messageIds]], maxRows: 100 });
-  return rows.map(row => ({
+export function serializeFirstMessageLaunchChoice(row: Record<string, unknown>): SerializedFirstMessageLaunchChoice {
+  return {
     channelId: String(row.channel_id), messageId: String(row.message_id), deadlineAt: iso(row.deadline_at), open: row.open === true,
     ...(row.recommendation === "start" ? { recommendation: { start: true as const, harness: String(row.recommended_harness) } }
       : row.recommendation === "none" ? { recommendation: { start: false as const } } : {}),
@@ -348,5 +340,29 @@ export async function readFirstMessageLaunchChoices(tx: DatabaseTransaction, cha
       by: row.chosen_by as FirstMessageLaunchChooser, at: iso(row.chosen_at) } }
       : row.choice === "none" ? { choice: { start: false as const, by: row.chosen_by as FirstMessageLaunchChooser, at: iso(row.chosen_at) } } : {}),
     ...(row.failure_code ? { failureCode: asOpaqueErrorCode(String(row.failure_code)) } : {}),
-  }));
+  };
+}
+
+export function firstMessageLaunchChoicesSelectSql(channelParam: string, messageIdsParam: string): string {
+  return `SELECT choice.*,
+    choice.choice IS NULL AND clock_timestamp()<choice.deadline_at AS open
+    FROM data.first_message_launch_choices choice
+    WHERE choice.channel_id=${channelParam} AND choice.message_id=ANY(${messageIdsParam}::text[])
+    ORDER BY choice.message_id LIMIT 100`;
+}
+
+/**
+ * @testonly
+ * Caller has checked the reader may read this Channel's history.
+ */
+export async function readFirstMessageLaunchChoices(tx: DatabaseTransaction, channelId: string,
+  messageIds: readonly string[]): Promise<SerializedFirstMessageLaunchChoice[]> {
+  if (!messageIds.length) return [];
+  const rows = await tx.query<FirstMessageLaunchChoiceRow>({
+    name: "first_message_launch_read_v3",
+    text: firstMessageLaunchChoicesSelectSql("$1", "$2"),
+    values: [channelId, [...messageIds]],
+    maxRows: 100,
+  });
+  return rows.map(serializeFirstMessageLaunchChoice);
 }

@@ -7,7 +7,12 @@ import {
   type WorkActivityStep,
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
-import { requireChannelCapability, type ChannelPrincipal } from "./channel-capability-policy.js";
+import {
+  channelCapabilityCte,
+  requireAuthorizedChannel,
+  requireChannelCapability,
+  type ChannelPrincipal,
+} from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import type { PostgresMessagePlacement } from "./message-control.js";
@@ -243,40 +248,6 @@ export async function upsertBlockEvaluationTraceInTx(
   return rowToRecord(rows[0]!);
 }
 
-export async function listBlockEvaluationTracesInTx(
-  transaction: DatabaseTransaction,
-  input: ListBlockEvaluationTracesInput,
-): Promise<BlockEvaluationTraceRecord[]> {
-  await requireChannelCapability(transaction, {
-    spaceId: input.spaceId,
-    channelId: input.channelId,
-    principal: input.principal,
-    capability: "message_content_read",
-    error: capabilityError,
-  });
-
-  const boundedLimit = Math.max(
-    1,
-    Math.min(MAX_LIST_TRACES, Math.trunc(input.limit ?? DEFAULT_LIST_TRACES)),
-  );
-
-  const rows = await transaction.query<StoredBlockEvaluationTraceRow>({
-    name: "block_evaluation_trace_list_channel_v1",
-    text: `SELECT space_id, channel_id, evaluation_id, subject_block_id,
-                  actor_instance_id, actor_name, status, turns_json,
-                  total_duration_ms, action_count, added_lines, removed_lines,
-                  created_at, updated_at
-             FROM data.block_evaluation_traces
-            WHERE space_id = $1 AND channel_id = $2
-            ORDER BY updated_at DESC, evaluation_id ASC
-            LIMIT $3`,
-    values: [input.spaceId, input.channelId, boundedLimit],
-    maxRows: boundedLimit,
-  });
-
-  return rows.map(rowToRecord);
-}
-
 export class PostgresBlockEvaluationTraceRepository {
   constructor(private readonly database: AuthorityDatabase) {}
 
@@ -292,13 +263,54 @@ export class PostgresBlockEvaluationTraceRepository {
   }
 
   list(input: ListBlockEvaluationTracesInput): Promise<BlockEvaluationTraceRecord[]> {
+    const boundedLimit = Math.max(
+      1,
+      Math.min(MAX_LIST_TRACES, Math.trunc(input.limit ?? DEFAULT_LIST_TRACES)),
+    );
     return this.database.transaction(
       {
         requestId: input.requestId,
         operation: "block_evaluation_trace.list",
+        statement: "single_read",
         ...(input.placement ? { placement: input.placement } : {}),
       },
-      (tx) => listBlockEvaluationTracesInTx(tx, input),
+      async (tx) => {
+        const rows = await tx.query<QueryResultRow & Partial<StoredBlockEvaluationTraceRow> & {
+          traces_authorized: boolean;
+        }>({
+          name: "block_evaluation_trace_list_channel_v2",
+          text: `WITH trace_input AS (
+              SELECT $1::text AS space_id, $2::text AS channel_id,
+                $3::text AS principal_kind, $4::text AS principal_id
+            ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "trace_input" })},
+            trace_meta AS MATERIALIZED (
+              SELECT COALESCE(granted.authorized, FALSE) AS traces_authorized
+              FROM (SELECT 1) one LEFT JOIN authorized_channel granted ON TRUE
+            ),
+            trace_rows AS MATERIALIZED (
+              SELECT space_id, channel_id, evaluation_id, subject_block_id,
+                     actor_instance_id, actor_name, status, turns_json,
+                     total_duration_ms, action_count, added_lines, removed_lines,
+                     created_at, updated_at
+                FROM data.block_evaluation_traces
+               WHERE EXISTS (SELECT 1 FROM authorized_channel)
+                 AND space_id = $1 AND channel_id = $2
+               ORDER BY updated_at DESC, evaluation_id ASC
+               LIMIT $5
+            )
+            SELECT meta.traces_authorized, r.*
+              FROM trace_meta meta
+              LEFT JOIN trace_rows r ON meta.traces_authorized
+             ORDER BY r.updated_at DESC, r.evaluation_id ASC`,
+          values: [input.spaceId, input.channelId, input.principal.kind, input.principal.id, boundedLimit],
+          maxRows: boundedLimit + 1,
+        });
+        requireAuthorizedChannel(rows[0]?.traces_authorized, capabilityError);
+        return rows
+          .filter((row): row is StoredBlockEvaluationTraceRow & { traces_authorized: boolean } =>
+            typeof row.evaluation_id === "string" && row.evaluation_id.length > 0)
+          .map(rowToRecord);
+      },
     );
   }
 }

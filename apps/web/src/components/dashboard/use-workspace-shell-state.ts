@@ -15,6 +15,7 @@ import { createRealtimeChannels } from "./instance-store";
 import { createPresentedChannelTail } from "./presented-channel-tail";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
+import { applyChannelOpenBundleToCaches } from "./channel-open-bundle-cache";
 import { ChannelHistoryPreload } from "./channel-history-preload";
 import {
   PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
@@ -305,8 +306,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       return;
     }
     historyPreloadRef.current.start(historyPreloadKey(token, channelId), async (signal) => {
-      const page = await fetchChannelHistory(token, channelId, { limit: INITIAL_HISTORY_LIMIT, signal });
-      await prefetchChannelPrivateConnectorResults(queryClient, {
+      const page = await fetchChannelHistory(token, channelId, {
+        limit: INITIAL_HISTORY_LIMIT,
+        includeOpenBundle: true,
+        signal,
+      });
+      if (page.openBundle) {
+        applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
+      }
+      void prefetchChannelPrivateConnectorResults(queryClient, {
         userId: authenticatedUserId, token, channelId, messages: page.messages,
         signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
       });
@@ -364,10 +372,17 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             return preloaded;
           }
         }
+        const isInitialTail = options.limit === INITIAL_HISTORY_LIMIT && options.before === undefined &&
+          options.beforeSequence === undefined && options.beforePosition === undefined &&
+          options.afterSequence === undefined;
         const page = await fetchChannelHistory(accessToken, channelId, {
           ...sharedOptions,
+          ...(isInitialTail ? { includeOpenBundle: true } : {}),
           signal,
         });
+        if (page.openBundle && authenticatedUserId) {
+          applyChannelOpenBundleToCaches(queryClient, authenticatedUserId, page.openBundle);
+        }
         void prefetchChannelPrivateConnectorResults(queryClient, {
           userId: authenticatedUserId, token: accessToken, channelId, messages: page.messages,
           signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
@@ -2175,6 +2190,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     markChannelReadToSequence,
     handleTimelineMessageExposed,
     applyChannelHistory,
+    preloadChannelHistory,
+    selectedChannelCreating,
     cachedCatalogChannels,
     requestLiveChannelSnapshot,
     broadcastChannelUpsert,

@@ -16,6 +16,12 @@ type BetterAuthJwksRow = {
 type BetterAuthPublicKey = Awaited<ReturnType<typeof importJWK>>;
 
 const publicKeysByDatabase = new WeakMap<object, SettledCache<string, BetterAuthPublicKey>>();
+const publicKeysByConnection = new Map<string, SettledCache<string, BetterAuthPublicKey>>();
+
+/** @testonly */
+export function clearBetterAuthPublicKeyCache(): void {
+  publicKeysByConnection.clear();
+}
 
 /**
  * Cache only imported public verification keys. JWT claims and verification
@@ -27,9 +33,24 @@ export async function getBetterAuthPublicKey(
   env: Env,
   kid: string,
 ): Promise<BetterAuthPublicKey | null> {
-  const database = authorityCacheKey(env);
-  let cache = publicKeysByDatabase.get(database);
-  if (!cache) publicKeysByDatabase.set(database, cache = new SettledCache(BETTER_AUTH_PUBLIC_KEY_CACHE_MAX_ENTRIES));
+  const connectionKey = authAuthority(env) === "postgres"
+    ? env.RELAY_POSTGRES?.connectionString?.trim()
+    : undefined;
+  let cache: SettledCache<string, BetterAuthPublicKey> | undefined;
+  if (connectionKey) {
+    cache = publicKeysByConnection.get(connectionKey);
+    if (!cache) {
+      cache = new SettledCache(BETTER_AUTH_PUBLIC_KEY_CACHE_MAX_ENTRIES);
+      publicKeysByConnection.set(connectionKey, cache);
+    }
+  } else {
+    const database = authorityCacheKey(env);
+    cache = publicKeysByDatabase.get(database);
+    if (!cache) {
+      cache = new SettledCache(BETTER_AUTH_PUBLIC_KEY_CACHE_MAX_ENTRIES);
+      publicKeysByDatabase.set(database, cache);
+    }
+  }
   return cache.read(kid, BETTER_AUTH_PUBLIC_KEY_CACHE_TTL_MS, () => loadBetterAuthPublicKey(env, kid));
 }
 

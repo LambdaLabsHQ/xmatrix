@@ -30,6 +30,9 @@ export const HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1 = "working_presence_ch
 /** Hub capability: serves blockless continuous Channel document read/patch/cursor routes. */
 export const HUB_CAPABILITY_CHANNEL_DOCUMENT_V1 = "channel_document_v1";
 
+/** Hub capability: streams `channel_open_bundle` sidecar data on `user_focus_channel` and serves `POST /api/channels/open`. */
+export const HUB_CAPABILITY_CHANNEL_OPEN_BUNDLE_V1 = "channel_open_bundle_v1";
+
 const CLIENT_PLATFORM_SET = new Set<string>(CLIENT_PLATFORMS);
 const CLIENT_RELEASE_CHANNEL_SET = new Set<string>(CLIENT_RELEASE_CHANNELS);
 

@@ -707,12 +707,12 @@ export class PostgresPageRepository {
    * it did; nothing else is said in the conversation. Only pages the reader can open are named.
    */
   async conversationPageEdits(input: { requestId: string; conversationId: string; messageIds: readonly string[];
-    principal: PagePrincipal }): Promise<{ spaceId: string; edits: PageMessageEdit[] }> {
+    principal: PagePrincipal; spaceId?: string }): Promise<{ spaceId: string; edits: PageMessageEdit[] }> {
     const messageIds = [...new Set(input.messageIds.map((id) => bounded(id, "messageId")))];
     if (messageIds.length > MAX_PAGE_EDIT_MESSAGES) {
       throw new PageControlError("invalid_request", 400, `at most ${MAX_PAGE_EDIT_MESSAGES} messages`);
     }
-    return this.inConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
+    return this.readInConversation(input, "page.conversation.edits", async (tx, spaceId, actor) => {
       if (messageIds.length === 0) return { spaceId, edits: [] };
       const edited = new Set((await linkRows(tx, spaceId, null, input.conversationId))
         .filter((link) => link.source === "edit").map((link) => link.page_id));
@@ -759,6 +759,31 @@ export class PostgresPageRepository {
           basedOnRevision: row.based_on_revision === null ? null : Number(row.based_on_revision) });
       }
       return { spaceId, edits: [...edits.values()] };
+    });
+  }
+
+  /** Runs a lock-free read `callback` in the conversation's Space, as a reader who may read the conversation. */
+  private async readInConversation<T>(
+    input: { requestId: string; conversationId: string; principal: PagePrincipal; spaceId?: string },
+    operation: string,
+    callback: (tx: DatabaseTransaction, spaceId: string, actor: Actor) => Promise<T>,
+  ): Promise<T> {
+    const conversationId = bounded(input.conversationId, "conversationId");
+    const requestId = bounded(input.requestId, "requestId");
+    let spaceId = input.spaceId ? bounded(input.spaceId, "spaceId") : undefined;
+    if (!spaceId) {
+      const route = await new PostgresChannelSpaceDirectory(this.database).resolve(
+        { requestId, operation: "page.conversation.resolve" }, conversationId);
+      if (!route) throw new PageControlError("channel_not_found", 404);
+      spaceId = route.spaceId;
+    }
+    const resolvedSpaceId = spaceId;
+    return this.readInSpace(requestId, operation, resolvedSpaceId, async (tx) => {
+      const actor = await pageActor(tx, resolvedSpaceId, input.principal, false);
+      await requireChannelCapability(tx, { capability: "message_content_read", channelId: conversationId,
+        spaceId: resolvedSpaceId, principal: { kind: "user", id: actor.userId },
+        error: (failure) => new PageControlError(failure.code, failure.status) });
+      return callback(tx, resolvedSpaceId, actor);
     });
   }
 
@@ -2595,7 +2620,7 @@ export class PostgresPageRepository {
   async listComments(input: PageScopeInput & { includeResolved?: boolean }): Promise<{ comments: PageComment[] }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.comments.list", spaceId, async (tx) => {
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.comments.list", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const comments = await listPageCommentsInTx(tx, spaceId, pageId, Boolean(input.includeResolved));

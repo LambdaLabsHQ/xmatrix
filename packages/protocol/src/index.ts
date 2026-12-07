@@ -84,6 +84,8 @@ export * from "./relay-v2/canonical-clone-cbor.js";
 export { canonicalJsonStringify } from "./relay-v2/canonical-json.js";
 
 export type {
+  ChannelOpenBundle,
+  HumanChannelOpenBundleMessage,
   HumanClientMessage,
   HumanChannelCatalogChangedMessage,
   HumanWorkspaceResourceChangedMessage,

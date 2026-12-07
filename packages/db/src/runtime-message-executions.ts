@@ -10,13 +10,19 @@ async function hash(value: unknown): Promise<string> {
   return sha256Hex(JSON.stringify(value));
 }
 
-/** The caller must authorize current Channel access in this same transaction. */
-export async function queryMessageExecutions(tx: DatabaseTransaction, input: {
-  spaceId: string; channelId: string; messageIds: readonly string[]; limit: number;
-  position?: [string, string] | null; runId?: string; viewerUserId?: string;
-}): Promise<{ records: SerializedAgentMessageExecution[]; next: [string, string] | null }> {
-  if (input.position === null) return { records: [], next: null };
-  const rows = await tx.query<QueryResultRow>({ name: "runtime_message_execution_query_v7", text: `SELECT report.*,
+export interface InvocationSubqueryParams {
+  spaceId: string;
+  channelId: string;
+  messageIds: string;
+  cursorAt: string;
+  cursorId: string;
+  limit: string;
+  runId: string;
+  extraWhere?: string;
+}
+
+export function messageExecutionsSelectSql(params: InvocationSubqueryParams): string {
+  return `SELECT report.*,
       reply.message_id AS final_reply_message_id,reply.sent_at AS final_reply_at,run.owner_user_id,
       run.status AS run_status,COALESCE(source.invocation_input_version,source.entity_version) AS source_input_version,
       to_char(report.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
@@ -38,14 +44,19 @@ export async function queryMessageExecutions(tx: DatabaseTransaction, input: {
         AND COALESCE(message.invocation_input_version,message.entity_version)=1
         AND message.deleted_at IS NULL AND message.recalled_at IS NULL
       ORDER BY message.timeline_sequence DESC LIMIT 1) reply ON true
-    WHERE report.space_id=$1 AND report.channel_id=$2 AND report.source_message_id=ANY($3::text[])
+    WHERE ${params.extraWhere ? `${params.extraWhere} AND ` : ""}report.space_id=${params.spaceId} AND report.channel_id=${params.channelId} AND report.source_message_id=ANY(${params.messageIds}::text[])
       AND report.expires_at>clock_timestamp()
-      AND ($4::timestamptz IS NULL OR (report.created_at,report.binding_id)>($4::timestamptz,$5::text))
-      AND ($7::text IS NULL OR report.run_id=$7)
-    ORDER BY report.created_at,report.binding_id LIMIT $6`, values: [input.spaceId, input.channelId,
-      input.messageIds, input.position?.[0] ?? null, input.position?.[1] ?? null, input.limit + 1,
-      input.runId ?? null], maxRows: input.limit + 1 });
-  const page = rows.slice(0, input.limit);
+      AND (${params.cursorAt}::timestamptz IS NULL OR (report.created_at,report.binding_id)>(${params.cursorAt}::timestamptz,${params.cursorId}::text))
+      AND (${params.runId}::text IS NULL OR report.run_id=${params.runId})
+    ORDER BY report.created_at,report.binding_id LIMIT ${params.limit}`;
+}
+
+export function serializeMessageExecutionRows(
+  rows: readonly QueryResultRow[],
+  limit: number,
+  viewerUserId?: string,
+): { records: SerializedAgentMessageExecution[]; next: [string, string] | null } {
+  const page = rows.slice(0, limit);
   const last = page.at(-1);
   return { records: page.map(row => ({
     id: String(row.binding_id), channelId: String(row.channel_id), sourceMessageId: String(row.source_message_id),
@@ -60,11 +71,11 @@ export async function queryMessageExecutions(tx: DatabaseTransaction, input: {
     updatedAt: new Date(Number(row.updated_at_millis)).toISOString(),
     ...(row.finished_at_millis !== null ? { finishedAt: new Date(Number(row.finished_at_millis)).toISOString() } : {}),
     observedAt: new Date(row.observed_at).toISOString(), runStatus: String(row.run_status),
-    ...(input.viewerUserId && row.owner_user_id === input.viewerUserId && ["starting", "running"].includes(String(row.run_status)) &&
+    ...(viewerUserId && row.owner_user_id === viewerUserId && ["starting", "running"].includes(String(row.run_status)) &&
       TERMINAL.has(String(row.state)) ? { recoveryAvailable: true } : {}),
     ...(row.final_reply_message_id ? { finalReply: { messageId: String(row.final_reply_message_id),
       committedAt: new Date(row.final_reply_at).toISOString() } } : {}),
-  })), next: rows.length > input.limit && last ? [String(last.cursor_at), String(last.binding_id)] : null };
+  })), next: rows.length > limit && last ? [String(last.cursor_at), String(last.binding_id)] : null };
 }
 
 export interface MessageExecutionRecordContext {

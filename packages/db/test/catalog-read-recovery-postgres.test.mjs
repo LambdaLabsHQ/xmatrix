@@ -191,7 +191,7 @@ integration("Channel details recover each lost read and recheck access (XMATRIX-
       assert.ok(JSON.stringify(expected.channel.memberPresence).includes(f.ids.instance));
       const memberRead = mode === "open" ? /SELECT user_id FROM data\.space_members/u
         : /SELECT m\.user_id FROM data\.space_members m/u;
-      for (const matches of [channelRead, /FROM data\.instances i/u, /SELECT \* FROM \(SELECT i\.instance_id/u, memberRead]) {
+      for (const matches of [channelRead, /FROM data\.instances i/u, /resting_candidates/u, memberRead]) {
         await assertReadRecovery(read, expected, clients, () =>
           fault = { matches, remaining: 1, error: new Error("Query read timeout"), checkouts: [] });
       }
