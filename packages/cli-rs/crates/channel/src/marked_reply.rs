@@ -23,6 +23,8 @@ pub struct ReplyAuthor<'a> {
 pub struct MarkedReply<'a> {
     /// The message id chosen when the reply opened.
     pub message_id: &'a str,
+    /// Causal live-output segment id streamed for this reply, when streamed.
+    pub stream_segment_id: Option<&'a str>,
     pub body: &'a str,
     pub reply_to: Option<&'a str>,
     /// Insert immediately after this block (`⟦say after:<messageId>⟧`).
@@ -95,31 +97,13 @@ pub struct EditMessageOptions<'a> {
     pub base_body: Option<&'a str>,
     /// Wake newly `@mentioned` peer Agents symmetrically when `launch` is set.
     pub notify_agents: bool,
+    /// Causal live-output segment id streamed for this in-place edit, when streamed.
+    pub stream_segment_id: Option<&'a str>,
 }
 
-/// Edit an existing Channel message in place (`⟦say edit:<messageId>⟧`).
-pub async fn edit_marked_reply(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    message_id: &str,
-    body: &str,
-) -> std::result::Result<(), String> {
-    edit_marked_reply_with_options(
-        hub_url,
-        token,
-        channel_id,
-        message_id,
-        body,
-        EditMessageOptions::default(),
-    )
-    .await
-    .map(|_| ())
-}
-
-/// Edit an existing Channel message in place with optional 3-way merge base and
-/// peer-wake (`notifyAgents`) semantics, returning the committed body when the
-/// Hub echoes it back.
+/// Edit an existing Channel message in place with optional 3-way merge base,
+/// peer-wake (`notifyAgents`) semantics, and causal `streamSegmentId`, returning
+/// the committed body when the Hub echoes it back.
 pub async fn edit_marked_reply_with_options(
     hub_url: &str,
     token: &str,
@@ -150,6 +134,7 @@ fn outgoing<'a>(
     OutgoingMessage {
         channel_id,
         client_message_id: message_id,
+        stream_segment_id: reply.stream_segment_id,
         body: reply.body.to_string(),
         final_for: reply.final_for,
         reply_to: reply.reply_to,
@@ -179,6 +164,7 @@ mod tests {
     fn a_marked_reply_is_an_agent_message_that_starts_no_one_by_default() {
         let reply = MarkedReply {
             message_id: "m-1",
+            stream_segment_id: Some("seg-1"),
             body: "@builder:2 please look",
             reply_to: Some("m-0"),
             after: None,
@@ -197,6 +183,7 @@ mod tests {
             serde_json::json!({
                 "body": "@builder:2 please look",
                 "clientMessageId": "m-1",
+                "streamSegmentId": "seg-1",
                 "replyToMessageId": "m-0",
                 "finalReplyExecutionId": "11111111-1111-4111-8111-111111111111",
                 "senderAgentId": "agent:1",
@@ -210,10 +197,38 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_payload_carries_causal_stream_segment_id_when_present() {
+        let payload = serde_json::Value::Object(super::super::edit_message_payload(
+            "updated body",
+            EditMessageOptions {
+                base_body: Some("old body"),
+                notify_agents: true,
+                stream_segment_id: Some("seg-edit-7"),
+            },
+        ));
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "body": "updated body",
+                "baseBody": "old body",
+                "notifyAgents": true,
+                "streamSegmentId": "seg-edit-7",
+            })
+        );
+
+        let bare = serde_json::Value::Object(super::super::edit_message_payload(
+            "plain",
+            EditMessageOptions::default(),
+        ));
+        assert_eq!(bare, serde_json::json!({ "body": "plain" }));
+    }
+
+    #[test]
     fn a_marked_reply_with_launch_wait_and_attachments_carries_them_on_the_payload() {
         let attachment_path = PathBuf::from("/tmp/diagram.png");
         let reply = MarkedReply {
             message_id: "m-2",
+            stream_segment_id: None,
             body: "@builder:2 see attached",
             reply_to: None,
             after: Some("m-1"),
@@ -243,6 +258,7 @@ mod tests {
 
         let under_reply = MarkedReply {
             message_id: "m-2b",
+            stream_segment_id: None,
             body: "child block",
             reply_to: None,
             after: None,
@@ -274,6 +290,7 @@ mod tests {
             },
             MarkedReply {
                 message_id: "m-3",
+                stream_segment_id: None,
                 body: "attached",
                 reply_to: None,
                 after: None,
@@ -288,9 +305,16 @@ mod tests {
         .expect_err("missing attachment must fail locally");
         assert!(err.contains("Cannot read"), "unexpected error: {err}");
 
-        let empty_edit = edit_marked_reply("http://127.0.0.1:1", "token", "channel-1", "m-1", "  ")
-            .await
-            .expect_err("empty edit must fail locally");
+        let empty_edit = edit_marked_reply_with_options(
+            "http://127.0.0.1:1",
+            "token",
+            "channel-1",
+            "m-1",
+            "  ",
+            EditMessageOptions::default(),
+        )
+        .await
+        .expect_err("empty edit must fail locally");
         assert!(empty_edit.contains("body is required"), "{empty_edit}");
     }
 }
