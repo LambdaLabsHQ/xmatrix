@@ -1094,3 +1094,119 @@ pub fn comment_mount_key_source(
     0
   }
 }
+///|
+/// Canonical total-order comparator for replies inside an inline comment thread.
+/// Returns `-1` if `a < b`, `0` if equal, `1` if `a > b`.
+///
+/// Z3-proved invariants:
+///   1. Output is strictly in `{-1, 0, 1}`.
+///   2. Confirmed server-sequenced replies (`has_seq == true`) ALWAYS precede
+///      unsequenced replies (`has_seq == false`, i.e. locally pending user replies
+///      or live-streaming Agent replies), guaranteeing zero visual jump across
+///      pending/writing -> confirmed transitions even under client/server clock skew.
+///   3. Two confirmed replies strictly follow monotonic server `sequence` order,
+///      making inline comment threads immune to fractional `position` inversion
+///      when multiple replies share `afterMessageId`.
+///   4. Equal-tier entries fall back deterministically to `time_ms` ascending
+///      (timestamped before untimestamped) and finally bytewise `id_cmp`.
+#export_name("comment_reply_order_cmp")
+pub fn comment_reply_order_cmp(
+  a_has_seq : Bool,
+  a_seq : Int64,
+  a_has_time : Bool,
+  a_time_ms : Int64,
+  b_has_seq : Bool,
+  b_seq : Int64,
+  b_has_time : Bool,
+  b_time_ms : Int64,
+  id_cmp : Int,
+) -> Int where {
+  proof_require: id_cmp >= -1 && id_cmp <= 1,
+  proof_ensure: res => res >= -1 && res <= 1,
+  proof_ensure: res => if a_has_seq && !b_has_seq {
+    res == -1
+  } else if !a_has_seq && b_has_seq {
+    res == 1
+  } else if a_has_seq && b_has_seq && a_seq < b_seq {
+    res == -1
+  } else if a_has_seq && b_has_seq && a_seq > b_seq {
+    res == 1
+  } else if a_has_time && b_has_time && a_time_ms < b_time_ms {
+    res == -1
+  } else if a_has_time && b_has_time && a_time_ms > b_time_ms {
+    res == 1
+  } else if a_has_time && !b_has_time {
+    res == -1
+  } else if !a_has_time && b_has_time {
+    res == 1
+  } else {
+    res == id_cmp
+  },
+} {
+  if a_has_seq && !b_has_seq {
+    -1
+  } else if !a_has_seq && b_has_seq {
+    1
+  } else if a_has_seq && a_seq < b_seq {
+    -1
+  } else if a_has_seq && a_seq > b_seq {
+    1
+  } else if a_has_time && !b_has_time {
+    -1
+  } else if !a_has_time && b_has_time {
+    1
+  } else if a_has_time && a_time_ms < b_time_ms {
+    -1
+  } else if a_has_time && a_time_ms > b_time_ms {
+    1
+  } else {
+    id_cmp
+  }
+}
+
+///|
+/// Placement decision for appending a new reply to an inline comment thread.
+///   - `mode == 1`: `under` (top-level comment root with no confirmed replies yet)
+///   - `mode == 2`: `after` (immediately after the last confirmed reply, or after
+///     a child comment root when no confirmed replies exist yet)
+///   - `anchor_kind == 0`: anchor to `thread.root`
+///   - `anchor_kind == 1`: anchor to the last confirmed reply in chronological order
+pub(all) struct CommentReplyPlacement {
+  mode : Int
+  anchor_kind : Int
+}
+
+///|
+/// Computes the exact placement target for appending a reply to a comment thread.
+///
+/// Z3-proved invariants:
+///   1. Whenever at least one confirmed reply exists (`confirmed_reply_count > 0`),
+///      ALWAYS places `after` (`mode == 2`) the last confirmed reply (`anchor_kind == 1`)
+///      so sequential replies never invert ahead of earlier replies in `order=position`.
+///   2. When no confirmed reply exists (`confirmed_reply_count == 0`), anchors to
+///      `thread.root` (`anchor_kind == 0`) with `under` (`mode == 1`) for top-level
+///      roots and `after` (`mode == 2`) for child roots (1-level nesting law).
+#export_name("comment_reply_placement_decision")
+pub fn comment_reply_placement_decision(
+  root_has_parent : Bool,
+  confirmed_reply_count : Int,
+) -> CommentReplyPlacement where {
+  proof_require: confirmed_reply_count >= 0,
+  proof_ensure: res => (res.mode == 1 || res.mode == 2) &&
+    (res.anchor_kind == 0 || res.anchor_kind == 1),
+  proof_ensure: res => if confirmed_reply_count > 0 {
+    res.mode == 2 && res.anchor_kind == 1
+  } else if !root_has_parent {
+    res.mode == 1 && res.anchor_kind == 0
+  } else {
+    res.mode == 2 && res.anchor_kind == 0
+  },
+} {
+  if confirmed_reply_count > 0 {
+    { mode: 2, anchor_kind: 1 }
+  } else if !root_has_parent {
+    { mode: 1, anchor_kind: 0 }
+  } else {
+    { mode: 2, anchor_kind: 0 }
+  }
+}

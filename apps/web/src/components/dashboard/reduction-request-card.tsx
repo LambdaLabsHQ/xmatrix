@@ -30,6 +30,9 @@ import {
   type CommentDraftAnchor,
   type InlineCommentThread,
 } from "./reduction-request";
+import { useSmoothStreamState } from "./smooth-stream-text";
+import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
+import { WorkingCursorCaret } from "./workspace-shell-rich-message";
 
 const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
 const INLINE_PAPER_CARD_CLASS = "my-2 w-full max-w-[28rem] min-w-0 p-3";
@@ -316,12 +319,63 @@ interface CommentThreadEntry {
   readonly author: string;
   readonly face?: FaceOf;
   readonly sentAt: string;
-  readonly renderedBody: ReactNode;
+  readonly body?: string;
+  readonly renderedBody?: ReactNode;
+  readonly writing?: boolean;
   readonly attachments?: readonly ChannelAttachment[];
   readonly sendStatus?: "pending" | "unconfirmed" | "failed";
   readonly sendError?: string;
   readonly onRetryFailed?: () => void;
   readonly onDiscardFailed?: () => void;
+}
+
+/**
+ * Renders a comment root/reply body identically across live-streaming (`writing`),
+ * in-place Agent edits (`useLiveBlockEdit`), optimistic pending sends, and persisted
+ * history so writing and committed replies never diverge in layout or content.
+ */
+function InlineCommentEntryBody({
+  messageId,
+  body,
+  renderedBody,
+  writing,
+  renderBody,
+}: {
+  readonly messageId?: string;
+  readonly body?: string;
+  readonly renderedBody?: ReactNode;
+  readonly writing?: boolean;
+  readonly renderBody?: (markdown: string) => ReactNode;
+}) {
+  const liveStream = useSmoothStreamState(useLiveReplyText(writing ? messageId : undefined));
+  const liveBlockEdit = useLiveBlockEdit(!writing ? messageId : undefined);
+  const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
+  const liveEditBody = liveBlockEdit && liveEditStream.text !== undefined
+    ? (liveEditStream.text && liveBlockEdit.mode === "append" && body
+        ? `${body}\n\n${liveEditStream.text}`
+        : liveEditStream.text)
+    : undefined;
+  const effectiveBody = writing
+    ? (liveStream.text ?? body ?? "")
+    : (liveEditBody ?? body);
+  return (
+    <>
+      {renderBody && effectiveBody !== undefined
+        ? (effectiveBody ? renderBody(effectiveBody) : null)
+        : renderedBody}
+      {writing && (
+        <span className="inline-flex items-center align-baseline" data-comment-entry-writing="true">
+          <WorkingCursorCaret color="var(--primary)" />
+        </span>
+      )}
+    </>
+  );
+}
+
+interface CommentCardSharedProps {
+  readonly canEdit: boolean;
+  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
+  readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
 }
 
 /** Unified in-flow paper comment thread card embedded directly in the document body. */
@@ -330,6 +384,7 @@ export function InlineCommentThreadCard({
   status,
   entries,
   canEdit,
+  renderBody,
   serverActionsEnabled = true,
   replySubmitEnabled = true,
   onUploadImage,
@@ -338,25 +393,25 @@ export function InlineCommentThreadCard({
   onDismiss,
   onPromoteToChannel,
   onReply,
-}: {
+}: CommentCardSharedProps & {
   readonly commentId: string;
   readonly status: "open" | "resolving";
   readonly entries: readonly CommentThreadEntry[];
-  readonly canEdit: boolean;
+  readonly renderBody?: (markdown: string) => ReactNode;
   /** Gates server mutations (`resolve`, `dismiss`, `promote`) while keeping identical card chrome across pending -> persisted. */
   readonly serverActionsEnabled?: boolean;
   /** Gates reply submission while keeping the reply bar rendered with identical layout height across pending -> persisted. */
   readonly replySubmitEnabled?: boolean;
-  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
-  readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
   readonly onInitiateResolve?: () => Promise<void>;
   readonly onDismiss?: () => Promise<void>;
   readonly onPromoteToChannel?: () => Promise<void>;
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
   const [replyText, setReplyText] = useState("");
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const paste = useCommentPasteAttachments(onUploadImage);
   const actions = useCommentActionRunner();
+  const viewerFace = useViewerCommentFace();
 
   const submitting = actions.busyAction === "reply";
   const resolving = actions.busyAction === "resolve" || actions.busyAction === "dismiss";
@@ -373,10 +428,11 @@ export function InlineCommentThreadCard({
     if (!canReply || !onReply) return;
     const bodyToSend = replyText.trim();
     const attachmentsToSend = paste.attachments.length > 0 ? paste.attachments : undefined;
-    // Clear optimistically before awaiting so the pending reply renders once inside
-    // the thread without duplicating text in the input box.
+    // Clear composer optimistically before awaiting so the pending reply renders
+    // once inside the thread without duplicating text in the input box.
     setReplyText("");
     paste.clearAttachments();
+    if (replyInputRef.current) replyInputRef.current.style.height = "auto";
     void actions.run("reply", async () => {
       try {
         await onReply(bodyToSend, attachmentsToSend);
@@ -417,7 +473,12 @@ export function InlineCommentThreadCard({
   const entryList = (
     <div className="min-w-0 flex-1 space-y-2.5 break-words [overflow-wrap:anywhere]">
       {entries.map((entry) => (
-        <div key={entry.id} className="min-w-0">
+        <div
+          key={entry.id}
+          data-comment-entry-id={entry.messageId ?? entry.id}
+          data-comment-entry-status={entry.sendStatus}
+          className="min-w-0"
+        >
           <div className="flex items-center gap-1.5">
             <CommentAuthorMeta author={entry.author} face={entry.face} timestamp={entry.sentAt} />
             {entry.sendStatus === "pending" && (
@@ -425,7 +486,13 @@ export function InlineCommentThreadCard({
             )}
           </div>
           <div className="mt-1 pl-[26px] text-[13.5px] leading-[1.55] text-foreground/90 [&_.rich-message]:mt-0 [&_.rich-message]:text-[13.5px] [&_.rich-message]:leading-[1.55]">
-            {entry.renderedBody}
+            <InlineCommentEntryBody
+              messageId={entry.messageId}
+              body={entry.body}
+              renderedBody={entry.renderedBody}
+              writing={entry.writing}
+              renderBody={renderBody}
+            />
           </div>
           {(entry.sendStatus === "failed" || entry.sendStatus === "unconfirmed") && (
             <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 pl-[26px] text-[11.5px]">
@@ -495,21 +562,31 @@ export function InlineCommentThreadCard({
             uploadingCount={paste.uploadingCount}
             onRemove={paste.removeAttachment}
           />
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
+          <div className="flex items-start gap-2">
+            {viewerFace && (
+              <span className="mt-0.5 shrink-0">
+                <Face of={viewerFace} size="xs" shape="circle" />
+              </span>
+            )}
+            <textarea
+              ref={replyInputRef}
+              rows={1}
               value={replyText}
               disabled={submitting}
               onPaste={paste.handlePaste}
-              onChange={(event) => setReplyText(event.target.value)}
+              onChange={(event) => {
+                setReplyText(event.target.value);
+                event.currentTarget.style.height = "auto";
+                event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 140)}px`;
+              }}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   handleReplySubmit();
                 }
               }}
               placeholder="回复…"
-              className="min-w-0 flex-1 bg-transparent text-[16px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13px]"
+              className="min-w-0 flex-1 resize-none bg-transparent text-[16px] leading-[1.55] text-foreground placeholder:text-muted-foreground/70 focus:outline-none md:text-[13.5px]"
             />
             <button
               type="button"
@@ -517,7 +594,7 @@ export function InlineCommentThreadCard({
               disabled={!canReply}
               onClick={handleReplySubmit}
               aria-label="发送回复"
-              className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+              className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
             >
               <ArrowUp aria-hidden="true" className="size-3.5" />
             </button>
@@ -536,23 +613,25 @@ export interface CommentSlotMessageLike {
   readonly face?: FaceOf;
   readonly sentAt: string;
   readonly body: string;
-  readonly attachments?: readonly ChannelAttachment[];
+  readonly writing?: boolean;
   readonly sendStatus?: "pending" | "unconfirmed" | "failed";
   readonly sendError?: string;
+  readonly attachments?: readonly ChannelAttachment[];
 }
 
-export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(options: {
+export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(options: CommentCardSharedProps & {
   readonly commentIds: readonly string[];
   readonly activeComposer: CommentDraftAnchor | null;
   readonly getMessageById: (id: string) => T | undefined;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
-  readonly canEdit: boolean;
   readonly renderBody: (markdown: string) => ReactNode;
-  readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
-  readonly resolveAttachmentUrl?: (messageId: string, attachment: ChannelAttachment) => Promise<string | null>;
   readonly onCancelComposer: () => void;
   readonly onCommitComposerDraft: (anchor: T, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
-  readonly onCommitComment: (anchor: T, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
+  readonly onReplyToThread: (
+    thread: InlineCommentThread<T>,
+    body: string,
+    attachments?: readonly ChannelAttachment[],
+  ) => Promise<void>;
   readonly onInitiateResolveThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly onDismissThread: (root: T, nextBody: string) => void | Promise<void>;
   readonly onPromoteThreadToChannel?: (thread: InlineCommentThread<T>) => void | Promise<void>;
@@ -590,13 +669,14 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
       canReply: options.canReply,
       hasServerMessageId: Boolean(thread.root.messageId),
     });
-    const toEntry = (item: T, renderedBody: ReactNode): CommentThreadEntry => ({
+    const toEntry = (item: T, body: string): CommentThreadEntry => ({
       id: item.id,
       ...(item.messageId ? { messageId: item.messageId } : {}),
       author: item.author,
       ...(item.face ? { face: item.face } : {}),
       sentAt: item.sentAt,
-      renderedBody,
+      body,
+      ...(item.writing ? { writing: true } : {}),
       ...(item.attachments?.length ? { attachments: item.attachments } : {}),
       ...(item.sendStatus ? { sendStatus: item.sendStatus } : {}),
       ...(item.sendError ? { sendError: item.sendError } : {}),
@@ -608,8 +688,8 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         : {}),
     });
     const entries: CommentThreadEntry[] = [
-      toEntry(thread.root, options.renderBody(thread.parsed.content)),
-      ...thread.replies.map((reply) => toEntry(reply, options.renderBody(reply.body))),
+      toEntry(thread.root, thread.parsed.content),
+      ...thread.replies.map((reply) => toEntry(reply, reply.body)),
     ];
     const mountKey = commentThreadMountKey(thread.root) || thread.id;
     nodes.push(
@@ -619,6 +699,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         status={thread.parsed.status === "resolving" ? "resolving" : "open"}
         entries={entries}
         canEdit={cardState.showThreadChrome}
+        renderBody={options.renderBody}
         serverActionsEnabled={cardState.enableServerActions}
         replySubmitEnabled={cardState.enableReplySubmit}
         onUploadImage={options.onUploadImage}
@@ -639,7 +720,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         onReply={
           cardState.showReplyBar
             ? async (replyBody, attachments) => {
-                await options.onCommitComment(thread.root, replyBody, attachments);
+                await options.onReplyToThread(thread, replyBody, attachments);
               }
             : undefined
         }

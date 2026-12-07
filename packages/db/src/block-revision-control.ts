@@ -216,6 +216,49 @@ async function insertBlockRevisionRow(
   });
 }
 
+async function insertBlockRevisionPair(
+  tx: DatabaseTransaction,
+  first: Parameters<typeof insertBlockRevisionRow>[1],
+  second: Parameters<typeof insertBlockRevisionRow>[1],
+): Promise<void> {
+  await tx.query({
+    name: "block_revision_insert_pair_v1",
+    text: `INSERT INTO data.block_revisions
+      (space_id, block_id, revision, kind, body, payload_bundle_base64, content_hash,
+       based_on_revision, authors_json, source_container_id, source_execution_id,
+       created_at, updated_at)
+      VALUES
+        ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12::timestamptz, $13::timestamptz),
+        ($1, $2, $14, $15, $16, $17, $18, $19, $20::jsonb, $10, $21, $22::timestamptz, $23::timestamptz)`,
+    values: [
+      first.spaceId,
+      first.blockId,
+      first.revision,
+      first.kind,
+      first.snapshot.body,
+      first.snapshot.payloadBundleBase64,
+      first.snapshot.contentHash,
+      first.basedOnRevision,
+      JSON.stringify(first.authors),
+      first.sourceContainerId,
+      first.sourceExecutionId,
+      first.createdAt,
+      first.updatedAt,
+      second.revision,
+      second.kind,
+      second.snapshot.body,
+      second.snapshot.payloadBundleBase64,
+      second.snapshot.contentHash,
+      second.basedOnRevision,
+      JSON.stringify(second.authors),
+      second.sourceExecutionId,
+      second.createdAt,
+      second.updatedAt,
+    ],
+    maxRows: 0,
+  });
+}
+
 /**
  * Record a block content mutation into `data.block_revisions` inside the
  * caller's row-locked message mutation transaction.
@@ -244,9 +287,10 @@ export async function recordBlockRevisionMutation(
 
   let outcome: RecordBlockRevisionOutcome;
   if (!latest) {
-    // Copy-on-first-edit: capture the pre-mutation baseline first so undo can
-    // always step back to the original content.
-    await insertBlockRevisionRow(tx, {
+    // Copy-on-first-edit: seed the pre-mutation baseline and the new revision
+    // in one round trip so undo can always step back to the original content.
+    const nextRevision = Math.max(input.nextVersion, input.previousVersion + 1);
+    await insertBlockRevisionPair(tx, {
       spaceId: input.spaceId,
       blockId: input.blockId,
       revision: input.previousVersion,
@@ -258,9 +302,7 @@ export async function recordBlockRevisionMutation(
       sourceExecutionId: null,
       createdAt: input.previousCreatedAt,
       updatedAt: input.previousCreatedAt,
-    });
-    const nextRevision = Math.max(input.nextVersion, input.previousVersion + 1);
-    await insertBlockRevisionRow(tx, {
+    }, {
       spaceId: input.spaceId,
       blockId: input.blockId,
       revision: nextRevision,
