@@ -711,6 +711,27 @@ struct OutgoingMessage<'a> {
     attachments: Vec<serde_json::Value>,
 }
 
+/// Single source of truth for keys permitted on journaled channel message
+/// append payloads (shared with `runtime_daemon_message_send::private_payload`).
+pub const JOURNALED_MESSAGE_PAYLOAD_FIELDS: &[&str] = &[
+    "body",
+    "clientMessageId",
+    "streamSegmentId",
+    "senderAgentId",
+    "senderAgentName",
+    "senderAgentInstanceId",
+    "senderRunId",
+    "senderExecutionKey",
+    "attachments",
+    "finalReplyExecutionId",
+    "replyToMessageId",
+    "afterMessageId",
+    "underMessageId",
+    "awaitsResponse",
+    "readThroughSequence",
+    "launch",
+];
+
 /// The body of the append request for `message` from `sender`.
 fn message_payload(
     sender: AgentSenderIdentity,
@@ -4246,5 +4267,37 @@ mod tests {
             super::CHANNEL_HISTORY_PAGE_SIZE + 1
         )));
         assert!(super::should_use_daemon_history_cache(None));
+    }
+
+    #[test]
+    fn message_payload_keys_are_all_listed_in_journaled_allowlist() {
+        let sender = super::AgentSenderIdentity {
+            agent_name: Some("antigravity".to_string()),
+            agent_id: Some("agent:1".to_string()),
+            instance_id: Some("ch-1:1".to_string()),
+            run_id: Some("ch-1:1#1".to_string()),
+            execution_key: Some("exec-key".to_string()),
+        };
+        let message = super::OutgoingMessage {
+            channel_id: "ch-1",
+            client_message_id: "client-1",
+            stream_segment_id: Some("seg-1"),
+            body: "hello".to_string(),
+            final_for: Some("exec-1"),
+            reply_to: Some("msg-0"),
+            after: Some("msg-1"),
+            under: Some("msg-2"),
+            wait: true,
+            launch: true,
+            attachments: vec![serde_json::json!({ "attachmentId": "att-1" })],
+        };
+        let payload = super::message_payload(sender, message);
+        assert_eq!(payload["streamSegmentId"], "seg-1");
+        for key in payload.keys() {
+            assert!(
+                super::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()),
+                "message_payload emitted key `{key}` missing from JOURNALED_MESSAGE_PAYLOAD_FIELDS"
+            );
+        }
     }
 }
