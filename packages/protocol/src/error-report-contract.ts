@@ -159,6 +159,9 @@ const SERVER_EXTRA: Readonly<Record<string, { json: boolean; shape: ExtraShape }
   harness_release_watch_failure: { json: true, shape: record({
     phase: code, durationMs, responseStatus: httpStatus, retryable: flag, overloaded: flag,
   }) },
+  scheduled_minute_failure: { json: true, shape: record({
+    phase: code, durationMs, responseStatus: httpStatus, retryable: flag, overloaded: flag, remote: remoteFlag,
+  }) },
   durable_object_failure: { json: true, shape: record({
     // A code boundary (`PageSession.fetch`) or a route template (`POST /api/spaces/:id`).
     operation: operationTarget, retryable: flag, overloaded: flag, socket: socketFailure,

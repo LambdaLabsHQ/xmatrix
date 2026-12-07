@@ -1,5 +1,7 @@
 import {
+  commentMountKeySource,
   commentPickNearestOccurrence,
+  commentTimelineHostingDecision,
   findMarkdownLinkSpans,
   replaceMarkdownBracketTargets,
   resolveCommentAnchorSpan,
@@ -46,6 +48,8 @@ export interface ParsedReductionRequest {
 
 export interface ReductionAnchorReference {
   readonly commentMessageId: string;
+  /** Stable DOM/React key across pending (`client:<uuid>`) -> confirmed (`messageId`) transitions. */
+  readonly stableKey?: string;
   readonly quote: string;
   readonly range?: AnchorTextRange;
   readonly author?: string;
@@ -55,6 +59,8 @@ export interface CommentDraftAnchor {
   readonly targetMessageId: string;
   readonly quote: string;
   readonly range: AnchorTextRange;
+  /** Pre-allocated clientMessageId once submitted so `__draft__` hands off atomically to the optimistic hosted thread. */
+  readonly pendingClientMessageId?: string;
 }
 
 export interface AnchorTextRange {
@@ -507,14 +513,72 @@ export function computeSelectionPopoverPlacement(input: {
 }
 
 export interface CommentTimelineLike {
+  readonly id?: string;
   readonly messageId?: string;
+  readonly clientMessageId?: string;
   readonly parentMessageId?: string;
   readonly afterMessageId?: string;
   readonly body: string;
   readonly author?: string;
   readonly sentAt?: string;
   readonly recalledAt?: string;
+  readonly sendStatus?: "pending" | "unconfirmed" | "failed";
+  readonly sendError?: string;
   readonly annotations?: readonly Record<string, unknown>[];
+}
+
+/**
+ * Returns the canonical identifier for a comment/reply timeline item, falling back
+ * to its stable optimistic client identity (`client:<clientMessageId>` or `id`)
+ * before the server assigns `messageId` so pending comments never escape inline hosting.
+ */
+export function commentItemIdentity(
+  item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">,
+): string | null {
+  const messageId = item.messageId?.trim();
+  if (messageId) return messageId;
+  const clientId = item.clientMessageId?.trim();
+  if (clientId) return `client:${clientId}`;
+  const itemId = item.id?.trim();
+  return itemId || null;
+}
+
+/**
+ * Returns the stable mount/portal key for a comment thread backed by Z3-proved
+ * `commentMountKeySource`: prefers `client:<clientMessageId>` so React &
+ * ProseMirror reuse the exact same DOM node across optimistic pending -> persisted
+ * confirmed transitions with zero unmount/remount flicker.
+ */
+export function commentThreadMountKey(
+  item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">,
+): string {
+  const clientId = item.clientMessageId?.trim();
+  const itemId = item.id?.trim();
+  const messageId = item.messageId?.trim();
+  const source = commentMountKeySource({
+    hasClientId: Boolean(clientId),
+    hasItemId: Boolean(itemId),
+    hasServerMessageId: Boolean(messageId),
+  });
+  if (source === "client_id" && clientId) return `client:${clientId}`;
+  if (source === "item_id" && itemId) return itemId;
+  if (source === "message_id" && messageId) return messageId;
+  return "";
+}
+
+/**
+ * Checks whether a timeline item (confirmed or optimistic pending) is hosted
+ * inside an inline comment slot and must be filtered out of the main timeline.
+ */
+export function isHostedCommentItem(
+  item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">,
+  hostedMessageIds: ReadonlySet<string>,
+): boolean {
+  if (hostedMessageIds.size === 0) return false;
+  if (item.messageId && hostedMessageIds.has(item.messageId)) return true;
+  if (item.id && hostedMessageIds.has(item.id)) return true;
+  if (item.clientMessageId && hostedMessageIds.has(`client:${item.clientMessageId}`)) return true;
+  return false;
 }
 
 export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
@@ -555,27 +619,40 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
   }
 
   const parsedByCommentId = new Map<string, { readonly message: T; readonly parsed: ParsedReductionRequest }>();
+  const registerKeys = (map: Map<string, string>, message: T, canonicalId: string) => {
+    map.set(canonicalId, canonicalId);
+    if (message.messageId) map.set(message.messageId, canonicalId);
+    if (message.id) map.set(message.id, canonicalId);
+    if (message.clientMessageId) {
+      map.set(`client:${message.clientMessageId}`, canonicalId);
+      map.set(message.clientMessageId, canonicalId);
+    }
+  };
   for (const message of messages) {
-    if (message.recalledAt || !message.messageId) continue;
+    if (message.recalledAt) continue;
+    const commentId = commentItemIdentity(message);
+    if (!commentId) continue;
     const parsed = parseReductionRequestBlock(message.body);
-    if (parsed) parsedByCommentId.set(message.messageId, { message, parsed });
+    if (parsed) parsedByCommentId.set(commentId, { message, parsed });
   }
 
-  // Assign non-comment replies to their owning comment root (following parentMessageId / afterMessageId chains).
+  // Assign non-comment replies (both confirmed and optimistic pending) to their
+  // owning comment root (following parentMessageId / afterMessageId chains).
   const ownerOfMessage = new Map<string, string>();
   const repliesByCommentId = new Map<string, T[]>();
-  for (const commentId of parsedByCommentId.keys()) {
-    ownerOfMessage.set(commentId, commentId);
+  for (const [commentId, { message }] of parsedByCommentId.entries()) {
+    registerKeys(ownerOfMessage, message, commentId);
     repliesByCommentId.set(commentId, []);
   }
 
   for (const message of messages) {
-    if (message.recalledAt || !message.messageId) continue;
-    if (parsedByCommentId.has(message.messageId)) continue;
+    if (message.recalledAt) continue;
+    const itemKey = commentItemIdentity(message);
+    if (!itemKey || parsedByCommentId.has(itemKey)) continue;
     const owner = (message.parentMessageId && ownerOfMessage.get(message.parentMessageId))
       ?? (message.afterMessageId && ownerOfMessage.get(message.afterMessageId));
     if (!owner) continue;
-    ownerOfMessage.set(message.messageId, owner);
+    registerKeys(ownerOfMessage, message, owner);
     repliesByCommentId.get(owner)?.push(message);
   }
 
@@ -587,11 +664,17 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
     list.push(thread);
     threadsByTarget.set(targetId, list);
   };
-  const markHosted = (commentId: string, replies: readonly T[]) => {
+  const addHostedItemKeys = (item: T) => {
+    const itemKey = commentItemIdentity(item);
+    if (itemKey) hostedMessageIds.add(itemKey);
+    if (item.messageId) hostedMessageIds.add(item.messageId);
+    if (item.id) hostedMessageIds.add(item.id);
+    if (item.clientMessageId) hostedMessageIds.add(`client:${item.clientMessageId}`);
+  };
+  const markHosted = (commentId: string, root: T, replies: readonly T[]) => {
     hostedMessageIds.add(commentId);
-    for (const reply of replies) {
-      if (reply.messageId) hostedMessageIds.add(reply.messageId);
-    }
+    addHostedItemKeys(root);
+    for (const reply of replies) addHostedItemKeys(reply);
   };
 
   // Phase 2: project character-range document comments stored outside `channel_messages`
@@ -653,15 +736,24 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
 
   for (const [commentId, { message, parsed }] of parsedByCommentId.entries()) {
     const replies = repliesByCommentId.get(commentId) ?? [];
-    if (parsed.status === "resolved") {
-      markHosted(commentId, replies);
-      continue;
-    }
-
     const target = byId.get(parsed.targetMessageId);
     const anchoredInTarget = Boolean(
       target && parsed.quote && findAnchorQuoteRange(target.body, parsed.quote, parsed.range),
     );
+    const decision = commentTimelineHostingDecision({
+      isRecalled: Boolean(message.recalledAt),
+      hasStableId: Boolean(commentId),
+      hasServerMessageId: Boolean(message.messageId),
+      isCommentRoot: true,
+      isResolved: parsed.status === "resolved",
+      hasTargetAnchor: anchoredInTarget,
+      isHostedReply: false,
+    });
+    if (decision.filterFromMainTimeline && !decision.renderInInlineSlot) {
+      markHosted(commentId, message, replies);
+      continue;
+    }
+
     const thread: InlineCommentThread<T> = {
       id: commentId,
       targetMessageId: parsed.targetMessageId,
@@ -672,10 +764,12 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
       replies,
     };
     threadById.set(commentId, thread);
-    if (!anchoredInTarget) continue;
+    if (!decision.renderInInlineSlot) continue;
 
     pushTargetThread(parsed.targetMessageId, thread);
-    markHosted(commentId, replies);
+    if (decision.filterFromMainTimeline) {
+      markHosted(commentId, message, replies);
+    }
   }
 
   return { threadsByTarget, threadById, hostedMessageIds };

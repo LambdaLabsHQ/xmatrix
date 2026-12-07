@@ -222,6 +222,11 @@ export async function lockChannelMoves(
   });
 }
 
+export function parseContentRevision(rawRevision: string | number | null | undefined): number | undefined {
+  const parsedRevision = rawRevision === undefined || rawRevision === null ? Number.NaN : Number(rawRevision);
+  return Number.isSafeInteger(parsedRevision) && parsedRevision >= 0 ? parsedRevision : undefined;
+}
+
 export async function bumpChannelContentRevision(
   transaction: DatabaseTransaction,
   input: { name: string; spaceId: string; channelId: string; delta: number; now: string },
@@ -237,9 +242,7 @@ export async function bumpChannelContentRevision(
     values: [input.spaceId, input.channelId, input.delta, input.now],
     maxRows: 1,
   });
-  const rawRevision = counterRows[0]?.content_revision;
-  const parsedRevision = rawRevision === undefined || rawRevision === null ? Number.NaN : Number(rawRevision);
-  return Number.isSafeInteger(parsedRevision) && parsedRevision >= 0 ? parsedRevision : undefined;
+  return parseContentRevision(counterRows[0]?.content_revision);
 }
 
 export async function finalizeMoveCommit(
