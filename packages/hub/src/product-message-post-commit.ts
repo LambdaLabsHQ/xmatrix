@@ -19,6 +19,7 @@ import { dispatchProductBlockRevisionCommand } from "./product-block-revision-co
 import { connectorForCommand } from "./connectors/registry";
 import {
   createChannelCollaboratorReconcilePort,
+  reconcileBirthplaceBlockDeleted,
   reconcileBirthplaceSummonEditDelta,
   reconcileInlineCollaboratorBlockDelta,
 } from "./channel-collaborators-reconcile";
@@ -706,4 +707,58 @@ export async function dispatchProductMessageEditPostCommit(
   if (tasks.length > 0) {
     await Promise.all(tasks);
   }
+}
+
+export interface ProductMessageTombstonePostCommitInput {
+  readonly env: ProductAgentMentionAuthorityEnv;
+  readonly channelId: string;
+  readonly messageId: string;
+  readonly actorUserId: string;
+  readonly committedAt?: string;
+}
+
+/**
+ * Post-commit hook when a Human deletes or recalls a Channel block:
+ * stops any live Agent Instances whose birthplace was that block (`Doc -> Runtime` symmetry).
+ */
+export async function dispatchProductMessageTombstonePostCommit(
+  input: ProductMessageTombstonePostCommitInput,
+): Promise<void> {
+  if (!input.actorUserId || !input.messageId) return;
+  await reconcileBirthplaceBlockDeleted({
+    sourceMessageId: input.messageId,
+    port: createChannelCollaboratorReconcilePort({
+      env: input.env as Env,
+      channelId: input.channelId,
+      actorUserId: input.actorUserId,
+      requestId: `birthplace-delete:${input.messageId}:${input.committedAt || ""}`,
+    }),
+    isHumanAuthor: true,
+  }).catch((error) => {
+    captureServerErrorDiagnostic("tombstone_post_commit.birthplace_stop", error, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      actorUserId: input.actorUserId,
+    });
+  });
+}
+
+/** Schedules a best-effort post-commit task on Cloudflare `executionCtx.waitUntil`, or awaits it in tests. */
+export async function scheduleBestEffortPostCommit(
+  ctx: { readonly executionCtx?: { waitUntil?: (promise: Promise<unknown>) => void } },
+  task: Promise<unknown>,
+): Promise<void> {
+  const safeTask = task.catch(() => {
+    /* best-effort post-commit reconciliation */
+  });
+  let scheduled = false;
+  try {
+    if (typeof ctx.executionCtx?.waitUntil === "function") {
+      ctx.executionCtx.waitUntil(safeTask);
+      scheduled = true;
+    }
+  } catch {
+    /* Hono throws when executionCtx is unavailable in unit tests */
+  }
+  if (!scheduled) await safeTask;
 }

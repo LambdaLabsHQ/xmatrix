@@ -195,3 +195,43 @@ pub fn collaborator_birthplace_edit_dispatch(
     { reconcile_action: 0, allow_new_launch: false }
   }
 }
+
+// --- Zero-Relic Birthplace Stop Outcome Algebra ---
+//
+// Outcome codes when stopping an Agent Instance anchored at a birthplace block:
+//   0 = keep_unchanged (mixed prose / attachments / live sibling summons — never mutate prose or write `~~` relics)
+//   1 = edit_in_place  (inline ```collaborators fence with remaining lines or surrounding prose)
+//   2 = delete_block   (pure summon block or standalone empty ```collaborators block with no prose, attachments, or live siblings)
+
+///|
+#export_name("collaborator_birthplace_stop_outcome")
+pub fn collaborator_birthplace_stop_outcome(
+  is_collaborator_fence : Bool,
+  has_remaining_declarations : Bool,
+  has_other_content : Bool,
+  has_live_siblings : Bool,
+) -> Int where {
+  proof_ensure: result => result >= 0 && result <= 2,
+  // Theorem ZR-1 (Prose & Attachment Preservation): non-fence blocks with prose/attachments or live siblings are never mutated.
+  proof_ensure: result => !(!is_collaborator_fence && (has_other_content || has_live_siblings)) || result == 0,
+  // Theorem ZR-2 (Zero Empty-Block Relic): stopping the last live summon or declaration in a contentless block deletes the block cleanly.
+  proof_ensure: result => !(!has_other_content && !has_live_siblings && (!is_collaborator_fence || !has_remaining_declarations)) || result == 2,
+  // Theorem ZR-3 (Collaborator Fence Precision): a fence with remaining lines or surrounding prose is edited in place, never deleted whole.
+  proof_ensure: result => !(is_collaborator_fence && (has_remaining_declarations || has_other_content)) || result == 1,
+  // Theorem ZR-4 (No Orphan Delete While Siblings Live): a block with live sibling instances is never deleted.
+  proof_ensure: result => !has_live_siblings || result != 2,
+} {
+  if is_collaborator_fence {
+    if has_remaining_declarations || has_other_content {
+      1
+    } else if has_live_siblings {
+      0
+    } else {
+      2
+    }
+  } else if has_other_content || has_live_siblings {
+    0
+  } else {
+    2
+  }
+}

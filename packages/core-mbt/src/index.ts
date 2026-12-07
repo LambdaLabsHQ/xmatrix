@@ -968,6 +968,30 @@ export function collaboratorBirthplaceEditDispatch(i: {
   };
 }
 
+const BIRTHPLACE_STOP_OUTCOMES = ["keep_unchanged", "edit_in_place", "delete_block"] as const;
+export type BirthplaceStopOutcome = (typeof BIRTHPLACE_STOP_OUTCOMES)[number];
+
+/**
+ * Z3-proved zero-relic stop outcome classifier for a birthplace block:
+ * - pure summon / empty `collaborators` blocks with no prose, attachments, or live siblings -> `"delete_block"`
+ * - `collaborators` fences with remaining lines or surrounding prose -> `"edit_in_place"`
+ * - mixed prose / attachment blocks or blocks with live sibling instances -> `"keep_unchanged"`
+ */
+export function collaboratorBirthplaceStopOutcome(i: {
+  readonly isCollaboratorFence: boolean;
+  readonly hasRemainingDeclarations: boolean;
+  readonly hasOtherContent: boolean;
+  readonly hasLiveSiblings: boolean;
+}): BirthplaceStopOutcome {
+  const code = mbt.collaborator_birthplace_stop_outcome(
+    i.isCollaboratorFence,
+    i.hasRemainingDeclarations,
+    i.hasOtherContent,
+    i.hasLiveSiblings,
+  ) as number;
+  return BIRTHPLACE_STOP_OUTCOMES[code] ?? "keep_unchanged";
+}
+
 // --- 26. Problem-surface presentation (codes never become the primary reading) ---
 
 const PROBLEM_SURFACE_PRIMARY_KINDS = [
@@ -1443,21 +1467,6 @@ export function collaboratorFenceStep(i: {
     spanEnd: raw.span_end,
   };
 }
-
-function trimHorizontalWhitespace(text: string, side: "start" | "end"): string {
-  if (!text) return text;
-  const bounds = mbt.trim_horizontal_ws_bounds(toUtf16Codes(text)) as {
-    span_start: number;
-    span_end: number;
-  };
-  if (side === "start") {
-    return bounds.span_start === 0 ? text : text.slice(bounds.span_start);
-  }
-  return bounds.span_end === text.length ? text : text.slice(0, bounds.span_end);
-}
-
-export const trimHorizontalWhitespaceStart = (text: string): string => trimHorizontalWhitespace(text, "start");
-export const trimHorizontalWhitespaceEnd = (text: string): string => trimHorizontalWhitespace(text, "end");
 
 export function nornStripTrailingRecommended(text: string): {
   readonly matched: boolean;

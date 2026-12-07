@@ -76,6 +76,8 @@ pub fn channel_edit_tail_slot_open(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
 
 pub fn collaborator_birthplace_edit_dispatch(Bool, Bool, Bool, Bool, Bool, Bool) -> BirthplaceEditDispatch
 
+pub fn collaborator_birthplace_stop_outcome(Bool, Bool, Bool, Bool) -> Int32
+
 pub fn collaborator_birthplace_sync_plan(Int32, Int32, Bool, Bool) -> BirthplaceSyncPlan
 
 pub fn collaborator_fence_step(Int32, Int32, Int32, Int32, Int32, Int32, Bool, Bool) -> FenceScanStep
