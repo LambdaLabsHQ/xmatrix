@@ -246,7 +246,24 @@ function gitAuthEnv(token) {
   };
 }
 
-/** Atomically claims the next monotonic semver beta tag directly on `sha` via Git CAS. */
+/**
+ * Creates a detached sibling commit (`parent = sha`, identical tree) so the
+ * immutable semver tag never sits on `main`'s ancestor chain (preserving
+ * `check-release-order --merged-tags-only` on `main` at `1.0.0`) while
+ * remaining a valid `release-commit.mjs` child of `sha`.
+ */
+export function createSiblingReleaseCommit({ root = REPOSITORY_ROOT, sha, tag, env = process.env }) {
+  const tree = execFileSync("git", ["rev-parse", `${sha}^{tree}`], {
+    cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  return execFileSync(
+    "git",
+    [...RELEASE_IDENTITY, "commit-tree", tree, "-p", sha, "-m", `release: ${tag}`],
+    { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  ).trim();
+}
+
+/** Atomically claims the next monotonic semver beta tag on a sibling commit of `sha` via Git CAS. */
 export async function claimAndTagServerBeta({
   root = REPOSITORY_ROOT,
   sha,
@@ -281,14 +298,15 @@ export async function claimAndTagServerBeta({
     Object.assign(process.env, authEnv);
     try {
       await claimRelease({ root, tag, runId, sha, readHolderRun });
+      const tagCommitSha = createSiblingReleaseCommit({ root, sha, tag, env: authEnv });
       const message = serverBetaTagMessage({ tag, scope: components, sha, runId });
-      execFileSync("git", [...RELEASE_IDENTITY, "tag", "--force", "--annotate", "--message", message, tag, sha], {
+      execFileSync("git", [...RELEASE_IDENTITY, "tag", "--force", "--annotate", "--message", message, tag, tagCommitSha], {
         cwd: root, env: authEnv, stdio: ["ignore", "pipe", "pipe"],
       });
       execFileSync("git", ["push", "--no-verify", "origin", `refs/tags/${tag}:refs/tags/${tag}`], {
         cwd: root, env: authEnv, stdio: ["ignore", "pipe", "pipe"],
       });
-      return { tag, version, scope: components, sha };
+      return { tag, version, scope: components, sha, tagCommitSha };
     } catch (error) {
       if (attempt === maxAttempts || !/Lost the race|held by running request|already exists/iu.test(error?.message ?? "")) {
         throw error;
@@ -369,8 +387,8 @@ async function runDeployCli(argv) {
   const ledger = verifyCiLedgerForScope({ scope, rev: deploySha, cwd: REPOSITORY_ROOT });
   console.log(`[server-beta] CI ledger verified for tree ${ledger.treeKey}: ${JSON.stringify(ledger.proofs)}`);
 
-  // 2. Atomically claim and push immutable semver beta tag directly on main SHA.
-  const { tag, version } = await claimAndTagServerBeta({
+  // 2. Atomically claim and push immutable semver beta tag on a 5ms sibling commit of main.
+  const { tag, version, tagCommitSha } = await claimAndTagServerBeta({
     root: REPOSITORY_ROOT,
     sha: deploySha,
     scope,
@@ -378,7 +396,7 @@ async function runDeployCli(argv) {
     token: releaseToken,
     repository,
   });
-  console.log(`[server-beta] claimed and pushed immutable tag ${tag} -> ${deploySha}`);
+  console.log(`[server-beta] claimed and pushed immutable tag ${tag} -> ${tagCommitSha} (source ${deploySha})`);
 
   // 3. Render Hub and Beta Web configs with runtime release identity.
   const hubOrigin = profile.hub.origin;
@@ -663,6 +681,7 @@ async function runDeployCli(argv) {
       await runAsync(process.execPath, ["scripts/release-notes.mjs"], {
         env: {
           ...env,
+          GITHUB_SHA: tagCommitSha,
           GITHUB_TOKEN: releaseToken || env.GITHUB_TOKEN,
           RELEASE_TAG: tag,
           RELEASE_TITLE: `xMatrix v${version}`,

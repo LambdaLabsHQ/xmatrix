@@ -170,6 +170,30 @@ test("renderServerBetaConfigs resolves async production profile and stamps beta 
   assert.equal(webJson.vars.XMATRIX_RELEASE_VERSION, "4.16.1-beta.434");
 });
 
+test("createSiblingReleaseCommit keeps beta tags off main's merged history and passes release-commit check", () => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "xmatrix-sibling-tag-"));
+  try {
+    const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+    git(["init", "-q"]);
+    git(["config", "user.email", "beta@xmatrix.sh"]);
+    git(["config", "user.name", "Beta"]);
+    writeFileSync(path.join(repo, "version.json"), '{"version":"1.0.0"}\n');
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "main"]);
+    const mainSha = git(["rev-parse", "HEAD"]);
+
+    const tagCommitSha = createSiblingReleaseCommit({ root: repo, sha: mainSha, tag: "xmatrix-v4.16.1-beta.434" });
+    assert.notEqual(tagCommitSha, mainSha);
+    git(["tag", "-a", "xmatrix-v4.16.1-beta.434", "-m", "beta", tagCommitSha]);
+
+    assert.equal(releaseCommitProblemAt(repo, tagCommitSha, mainSha), null);
+    assert.deepEqual(listReleaseTags(repo, { mergedOnly: true }), []);
+    assert.deepEqual(listReleaseTags(repo, { mergedOnly: false }), ["xmatrix-v4.16.1-beta.434"]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("deploy-server-beta.yml and server-release.yml never dump toJSON(secrets) and share explicit Hub secrets", () => {
   const betaRaw = readFileSync(new URL("../.github/workflows/deploy-server-beta.yml", import.meta.url), "utf8");
   const serverRaw = readFileSync(new URL("../.github/workflows/server-release.yml", import.meta.url), "utf8");
