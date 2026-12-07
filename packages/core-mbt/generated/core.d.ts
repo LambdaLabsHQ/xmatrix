@@ -761,7 +761,6 @@ export function live_insert_unmount_flush_action(dismissed: MoonBit.Bool,
                                                  has_dirty_content: MoonBit.Bool,
                                                  is_bound_or_edit: MoonBit.Bool,
                                                  committing: MoonBit.Bool,
-                                                 pending_blur_commit: MoonBit.Bool,
                                                  should_commit_on_unmount: MoonBit.Bool): MoonBit.Int;
 
 export function live_insert_post_commit_action(dismissed: MoonBit.Bool,

@@ -2952,17 +2952,23 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     summon?: { body?: string },
     composerSnapshot?: ComposerSendSnapshot
   ) {
-    if (!s.token || !s.selectedChannel || !s.canUseSelectedChannel) {
+    // Resolve explicit channelId BEFORE checking selectedChannel so an unmount
+    // commit from Channel A succeeds even after switching to Channel B, Activity,
+    // or a new-conversation draft view.
+    const explicitChannel = composerSnapshot?.channelId
+      ? s.channelsRef.current.find((candidate) => candidate.id === composerSnapshot.channelId)
+      : undefined;
+    const channel = explicitChannel ?? s.selectedChannel;
+    const canUseTarget = explicitChannel
+      ? (explicitChannel.id === s.selectedChannel?.id ? s.canUseSelectedChannel : true)
+      : s.canUseSelectedChannel;
+    if (!s.token || !channel || !canUseTarget) {
       return;
     }
 
     // Capture target channel & draft snapshot BEFORE any await so channel switches
     // or mid-send typing can never clear another channel or lose newly typed text.
     const fromComposer = !summon?.body;
-    const channel =
-      (composerSnapshot?.channelId
-        ? s.channelsRef.current.find((candidate) => candidate.id === composerSnapshot.channelId)
-        : undefined) ?? s.selectedChannel;
     const channelId = channel.id;
     const targetKey = channelKey(composerSnapshot?.draftIdentity ?? channelId);
     const currentDraft = composerDraftAtom.read(targetKey);

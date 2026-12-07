@@ -3188,7 +3188,6 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         hasDirtyContent: hasDirtyOnUnmount,
         isBoundOrEdit,
         committing: writeLoop.isInFlight(),
-        pendingBlurCommit,
         shouldCommitOnUnmount: propsRef.current.shouldCommitOnUnmount?.() ?? true,
       });
       if (unmountAction === "commit_now") {
@@ -3210,8 +3209,13 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           attachments: unsentOnUnmount,
           picks: picksRef.current,
         };
-      } else if (!activeImeComposing) {
-        crdtSession?.setComposing(false);
+      } else {
+        if (!dismissed && hasDirtyOnUnmount && canPublishDraft()) {
+          propsRef.current.onBodyChange?.(currentMdOnUnmount);
+        }
+        if (!activeImeComposing) {
+          crdtSession?.setComposing(false);
+        }
       }
       deferredCommitAfterIme = null;
       if (!dismissed) {
