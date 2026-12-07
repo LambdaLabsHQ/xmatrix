@@ -4,12 +4,7 @@ import { test } from "node:test";
 import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutRequest } from "../src/channel-about.ts";
 import {
   channelAboutTriggerDelayMs,
-  EDIT_DEBOUNCE_MS,
-  FINAL_TURN_DEBOUNCE_MS,
-  FIRST_MESSAGE_DEBOUNCE_MS,
-  FIRST_MESSAGE_EDIT_DEBOUNCE_MS,
   isSubstantiveChannelEdit,
-  NEW_MESSAGE_DEBOUNCE_MS,
   selectLightweightTextTaskOptions,
   shouldGenerateChannelName,
 } from "../src/channel-about-policy.ts";
@@ -126,11 +121,11 @@ test("channelAboutInput tags new and edited messages relative to previous summar
 });
 
 test("channel-about policy decouples title settling, filters trivial edits, and derives lightweight models from observed catalogs", () => {
-  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message" }), FIRST_MESSAGE_DEBOUNCE_MS);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message_edit" }), FIRST_MESSAGE_EDIT_DEBOUNCE_MS);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "final_turn" }), FINAL_TURN_DEBOUNCE_MS);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "edit" }), EDIT_DEBOUNCE_MS);
-  assert.equal(channelAboutTriggerDelayMs({ kind: "new_message" }), NEW_MESSAGE_DEBOUNCE_MS);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message" }), 6_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "first_message_edit" }), 8_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "final_turn" }), 6_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "edit" }), 18_000);
+  assert.equal(channelAboutTriggerDelayMs({ kind: "new_message" }), 25_000);
 
   assert.equal(isSubstantiveChannelEdit({ previousBody: "当前", nextBody: "当前 标题更新不及时", sequence: 1 }), true);
   assert.equal(isSubstantiveChannelEdit({ previousBody: "hello world", nextBody: "hello  world", sequence: 2 }), false);

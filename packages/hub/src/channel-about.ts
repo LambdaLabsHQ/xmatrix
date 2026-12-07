@@ -1,3 +1,4 @@
+import { channelAboutWatermarkStaleness } from "@xmatrix/core-mbt";
 import {
   clearChannelAboutSchedule,
   ControlError,
@@ -218,16 +219,16 @@ export function channelAboutBehind(
   if (!Number.isInteger(sequence) || sequence < 1) return false;
   const summary = typeof metadata?.summary === "string" ? metadata.summary.trim() : "";
   const source = channelSummarySource(metadata);
-  if (!summary || !source) return true;
-  if (sequence > (source.throughSequence ?? 0)) return true;
-  if (
-    contentRevision !== undefined &&
-    Number.isSafeInteger(contentRevision) &&
-    contentRevision > (source.throughContentRevision ?? 0)
-  ) {
-    return true;
-  }
-  return false;
+  return channelAboutWatermarkStaleness({
+    hasSummary: summary.length > 0,
+    hasSource: source !== undefined,
+    currentSequence: sequence,
+    ...(source?.throughSequence !== undefined ? { throughSequence: source.throughSequence } : {}),
+    ...(contentRevision !== undefined ? { currentContentRevision: contentRevision } : {}),
+    ...(source?.throughContentRevision !== undefined
+      ? { throughContentRevision: source.throughContentRevision }
+      : {}),
+  }).behind;
 }
 
 function unreadable(error: unknown): boolean {

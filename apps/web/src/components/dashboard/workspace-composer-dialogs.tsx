@@ -116,6 +116,7 @@ import {
   MESSAGE_VIDEO_ATTACHMENT_CLASS,
   messageVideoAspectStyle,
 } from "./message-media-frame";
+import { channelAboutWatermarkStaleness } from "@xmatrix/core-mbt";
 import { BranchBadge, UsageMeterFill } from "./status-tag";
 
 import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
@@ -2039,19 +2040,22 @@ export function ComposerIcon({
   );
 }
 
-/** Messages or in-place edits landed since a summary was written. */
+/** Messages or in-place edits landed since a summary was written (backed by MoonBit core). */
 function summaryStaleness(
   source: ChannelSummarySource | undefined,
   historyHeadSequence: number | undefined,
   currentContentRevision: number | undefined,
 ): { newerMessages: number; editedSince: boolean } {
-  const newerMessages = source?.throughSequence
-    ? Math.max(0, (historyHeadSequence ?? 0) - source.throughSequence)
-    : 0;
-  const editedSince =
-    source?.throughContentRevision !== undefined &&
-    currentContentRevision !== undefined &&
-    currentContentRevision > source.throughContentRevision;
+  const { newerMessages, editedSince } = channelAboutWatermarkStaleness({
+    hasSummary: true,
+    hasSource: source !== undefined,
+    currentSequence: historyHeadSequence ?? 0,
+    ...(source?.throughSequence !== undefined ? { throughSequence: source.throughSequence } : {}),
+    ...(currentContentRevision !== undefined ? { currentContentRevision } : {}),
+    ...(source?.throughContentRevision !== undefined
+      ? { throughContentRevision: source.throughContentRevision }
+      : {}),
+  });
   return { newerMessages, editedSince };
 }
 

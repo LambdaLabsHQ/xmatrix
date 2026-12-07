@@ -52,6 +52,16 @@ pub fn cache_entry_alive(Int64, Int64) -> Bool
 
 pub fn cache_evict_count(Int32, Int32) -> Int32
 
+pub fn channel_about_coalesce_schedule(Int64, Int64, Bool, Int64, Int64) -> ChannelAboutScheduleDecision
+
+pub fn channel_about_name_decision(Bool, Bool, Bool, Int32) -> ChannelAboutNameDecision
+
+pub fn channel_about_trigger_delay_ms(Int32) -> Int64
+
+pub fn channel_about_watermark_staleness(Bool, Bool, Int32, Int32, Bool, Int32, Bool, Int32) -> ChannelAboutStaleness
+
+pub fn channel_about_write_supersedes(Int32, Bool, Int32, Bool, Int32, Bool, Int32) -> Bool
+
 pub fn channel_doc_clamp_char_span(Int32, Int32, Int32) -> ChannelDocCharSpan
 
 pub fn channel_doc_local_offset(Int32, Int32, Int32) -> Int32
@@ -554,6 +564,22 @@ pub(all) struct BirthplaceSyncPlan {
   rewrite_mode : Int32
   notify_agents : Bool
   run_post_commit : Bool
+}
+
+pub(all) struct ChannelAboutNameDecision {
+  generate_name : Bool
+  settle_after_write : Bool
+}
+
+pub(all) struct ChannelAboutScheduleDecision {
+  dirty_since_ms : Int64
+  due_at_ms : Int64
+}
+
+pub(all) struct ChannelAboutStaleness {
+  behind : Bool
+  newer_messages : Int32
+  edited_since : Bool
 }
 
 pub(all) struct ChannelDocCharSpan {
