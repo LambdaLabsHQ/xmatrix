@@ -7,6 +7,7 @@ const {
   collectInlineCommentThreads,
   commentBodyForPreview,
   commentItemIdentity,
+  commentThreadMountKey,
   compareCommentReplyOrder,
   computeSelectionPopoverPlacement,
   findAnchorQuoteRange,
@@ -612,4 +613,58 @@ test("initiateChannelCommentResolve posts resolution trigger after the last conf
   assert.equal(posted.length, 1);
   assert.deepEqual(posted[0].placement, { anchorId: "r1", placement: "after" });
   assert.match(posted[0].body, /^@antigravity:1 发起解决/u);
+});
+
+test("collectInlineCommentThreads hosts optimistic pending comments and replies identically to persisted rows (zero escape)", () => {
+  const target = {
+    id: "message:m1",
+    messageId: "m1",
+    body: "第一段正文。\n\n第二段里单文件里塞了 4 套卡片变体，可以合并成一套。",
+  };
+  const pendingComment = {
+    id: "client:tmp-c1",
+    clientMessageId: "tmp-c1",
+    // messageId is intentionally undefined while HTTP POST is in flight!
+    parentMessageId: "m1",
+    author: "Daniel",
+    sendStatus: "pending",
+    body: formatReductionRequestBlock({
+      targetMessageId: "m1",
+      quote: "单文件里塞了 4 套卡片变体",
+      content: "都是些什么变体？",
+    }),
+  };
+
+  // 1. While pending (no server messageId), the comment MUST be hosted inline and filtered from main timeline.
+  const pendingResult = collectInlineCommentThreads([target, pendingComment]);
+  const pendingThreads = pendingResult.threadsByTarget.get("m1") ?? [];
+  assert.equal(pendingThreads.length, 1);
+  assert.equal(pendingThreads[0].id, "client:tmp-c1");
+  assert.equal(commentItemIdentity(pendingComment), "client:tmp-c1");
+  assert.equal(isHostedCommentItem(pendingComment, pendingResult.hostedMessageIds), true);
+  assert.equal(commentThreadMountKey(pendingComment), "client:tmp-c1");
+
+  // 2. Once server confirms with messageId (keeping clientMessageId), mount key and hosting stay 100% identical.
+  const confirmedComment = {
+    ...pendingComment,
+    messageId: "c-real-1",
+    sendStatus: undefined,
+  };
+  const pendingReply = {
+    id: "client:tmp-r1",
+    clientMessageId: "tmp-r1",
+    parentMessageId: "c-real-1",
+    author: "Daniel",
+    sendStatus: "pending",
+    body: "正在发送的追问",
+  };
+  const replyResult = collectInlineCommentThreads([target, confirmedComment, pendingReply]);
+  const replyThreads = replyResult.threadsByTarget.get("m1") ?? [];
+  assert.equal(replyThreads.length, 1);
+  assert.equal(replyThreads[0].id, "c-real-1");
+  assert.equal(commentThreadMountKey(confirmedComment), "client:tmp-c1");
+  assert.equal(replyThreads[0].replies.length, 1);
+  assert.equal(replyThreads[0].replies[0].id, "client:tmp-r1");
+  assert.equal(isHostedCommentItem(confirmedComment, replyResult.hostedMessageIds), true);
+  assert.equal(isHostedCommentItem(pendingReply, replyResult.hostedMessageIds), true);
 });

@@ -302,6 +302,10 @@ test("inline comment Resolve initiates AI crystallization and keeps the thread v
     { method: "POST" },
   );
 
+  const pin = page.locator("[data-comment-pin-id='c-open']");
+  await expect(pin).toBeVisible();
+  await pin.click();
+
   const card = page.locator("[data-comment-card-id='c-open']");
   await expect(card).toBeVisible();
   await expect(card).toHaveAttribute("data-reduction-request-card", "open");
@@ -323,12 +327,13 @@ test("inline comment Resolve initiates AI crystallization and keeps the thread v
   await expect(card).toHaveAttribute("data-reduction-request-card", "resolving");
   await expect(card.locator("[data-comment-resolve-state='resolving']")).toContainText("AI 结晶中…");
 
-  // Direct dismiss fallback marks status: resolved and hides the card.
+  // Direct dismiss fallback marks status: resolved and hides both card and inline pin.
   await card.locator("[data-action='mark-reduction-resolved']").click();
   await expect.poll(async () => (await fixtureRequestBodies(page, "comment-patch")).length).toBe(2);
   const [, secondPatch] = await fixtureRequestBodies(page, "comment-patch");
   expect(String(secondPatch?.body)).toContain("status: resolved");
   await expect(card).toHaveCount(0);
+  await expect(pin).toHaveCount(0);
 });
 
 test("unified Comment toolbar anchors repeated passages with links across read and edit mode and supports Turn into Channel", async ({ page }) => {
@@ -374,6 +379,7 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   const secondPara = targetBody.locator("p").filter({ hasText: "Second paragraph" });
   const thirdPara = targetBody.getByText("Third trailing paragraph.", { exact: true });
   await expect(secondPara).toBeVisible();
+  await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
   await expect(page.locator(".app-message-timeline [data-testid='document-tail-trigger']")).toBeVisible();
   await secondPara.evaluate((p) => {
     const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
@@ -405,34 +411,47 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   const [createdBody] = await fixtureRequestBodies(page, "comment-create");
   expect(String(createdBody?.body)).toContain(`range: ${secondStart}:${secondEnd}`);
 
-  // In read mode, the comment card sits between paragraph 2 and paragraph 3 (never paragraph 1, never missing).
-  const card = page.locator("[data-comment-card-id='c-second']");
+  // In read mode, the inline avatar pin sits directly on paragraph 2 (never paragraph 1, never missing)
+  // and the anchored comment popover opens right at paragraph 2's selection coordinates.
+  const pin = targetBody.locator("[data-comment-pin-id='c-second']");
+  const card = page.locator("[data-anchored-comment-layer='true'] [data-comment-card-id='c-second']");
+  await expect(pin).toBeVisible();
   await expect(card).toBeVisible();
-  const [p2Box, cardBox, p3Box] = await Promise.all([
+  const [p2Box, pinBox, p3Box] = await Promise.all([
     secondPara.boundingBox(),
-    card.boundingBox(),
+    pin.boundingBox(),
     thirdPara.boundingBox(),
   ]);
-  expect(p2Box && cardBox && p3Box).toBeTruthy();
-  expect(cardBox!.y).toBeGreaterThan(p2Box!.y);
-  expect(cardBox!.y).toBeLessThan(p3Box!.y);
+  expect(p2Box && pinBox && p3Box).toBeTruthy();
+  expect(pinBox!.y).toBeGreaterThanOrEqual(p2Box!.y - 2);
+  expect(pinBox!.y).toBeLessThan(p3Box!.y);
 
-  // Enter edit mode on the third paragraph: the comment stays anchored beside paragraph 2 (above paragraph 3).
+  // Close the floating popover (which sits directly under paragraph 2 over paragraph 3 in under_selection mode),
+  // then enter edit mode on the third paragraph: the inline pin stays anchored inside paragraph 2 (above paragraph 3),
+  // and clicking the pin opens the anchored comment popover in edit mode too.
+  await card.getByRole("button", { name: "收起评论卡片" }).click();
+  await expect(card).toHaveCount(0);
   await thirdPara.click();
   const editor = page.locator('[data-live-block-editor="edit"]').first();
   await expect(editor).toBeVisible();
-  await expect(card).toBeVisible();
-  const [editP2Box, editCardBox, editP3Box] = await Promise.all([
+  const editPin = editor.locator("[data-comment-pin-id='c-second']");
+  await expect(editPin).toBeVisible();
+  const [editP2Box, editPinBox, editP3Box] = await Promise.all([
     editor.locator("p").filter({ hasText: "Second paragraph" }).boundingBox(),
-    card.boundingBox(),
+    editPin.boundingBox(),
     editor.getByText("Third trailing paragraph.", { exact: true }).boundingBox(),
   ]);
-  expect(editCardBox!.y).toBeGreaterThan(editP2Box!.y);
-  expect(editCardBox!.y).toBeLessThan(editP3Box!.y);
+  expect(editP2Box && editPinBox && editP3Box).toBeTruthy();
+  expect(editPinBox!.y).toBeGreaterThanOrEqual(editP2Box!.y - 2);
+  expect(editPinBox!.y).toBeLessThan(editP3Box!.y);
+  await editPin.click();
+  await expect(card).toBeVisible();
 
-  // Exit edit mode by clicking outside: the comment card remains visible beside paragraph 2 (never disappears).
+  // Exit edit mode by clicking outside: the inline pin remains visible on paragraph 2 (never disappears).
   await page.locator(".app-message-timeline").click({ position: { x: 8, y: 8 } });
   await expect(editor).toHaveCount(0);
+  await expect(pin).toBeVisible();
+  await pin.click();
   await expect(card).toBeVisible();
 
   // Explicit "拆出频道" creates a new Channel with quoted passage + source back-link.
@@ -465,6 +484,171 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(String(opening?.body)).toContain(`channel:${E2E_CHANNEL.id}`);
   expect(String(opening?.body)).toContain("锚定第二段");
   expect(opening?.launch).toBe(false);
+});
+
+test("optimistic inline comment and reply stay hosted in place with zero jump to message bottom while POST is in flight", async ({ page }) => {
+  const targetBody = [
+    "1. 第一条背景说明，保证列表有足够高度。",
+    "2. 这里的 `card.tsx` 单文件里塞了 4 套卡片变体（新旧两套 composer + thread + 兜底），可以合并成一套统一组件。",
+    "3. 第三条后续条目，用来确认评论绝不会先插到整条消息下方。",
+  ].join("\n");
+  const trailingBody = "紧跟在后的下一条独立消息，绝不应被 pending 评论顶下去再弹回来。";
+  const quote = "单文件里塞了 4 套卡片变体";
+  const quoteStart = targetBody.indexOf(quote);
+  const quoteEnd = quoteStart + quote.length;
+
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+    {
+      messageId: "m-target",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      sentAt: E2E_NOW,
+      from: E2E_USER_SENDER,
+      body: targetBody,
+    },
+    {
+      messageId: "m-next",
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      sentAt: new Date(Date.parse(E2E_NOW) + 500).toISOString(),
+      from: E2E_USER_SENDER,
+      body: trailingBody,
+    },
+  ]);
+
+  await fixtureRule(page, {
+    id: "held-comment-post",
+    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      json: {
+        message: {
+          messageId: "c-confirmed-1",
+          channelId: E2E_CHANNEL.id,
+          sequence: 3,
+          parentMessageId: "m-target",
+          sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
+          from: E2E_USER_SENDER,
+          body: `\`\`\`comment\ntarget: m-target\nquote: ${quote}\nrange: ${quoteStart}:${quoteEnd}\n\`\`\`\n都是些什么变体？`,
+        },
+      },
+    },
+  });
+
+  const targetMsg = page.locator("[data-message-body='m-target']");
+  const nextMsg = page.locator("[data-message-body='m-next']");
+  const item2 = targetMsg.locator("li").nth(1);
+  const item3 = targetMsg.locator("li").nth(2);
+  await expect(item2).toBeVisible();
+  await expect(nextMsg).toBeVisible();
+  await expect(page.locator(".app-message-timeline [data-testid='virtuoso-item-list']")).toBeVisible();
+  await expect(page.locator(".app-message-timeline [data-testid='document-tail-trigger']")).toBeVisible();
+
+  const initialNextBox = await nextMsg.boundingBox();
+  expect(initialNextBox).toBeTruthy();
+
+  await item2.evaluate((li, q) => {
+    const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const idx = node.textContent?.indexOf(q) ?? -1;
+      if (idx < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + q.length);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+      return;
+    }
+  }, quote);
+  await item2.dispatchEvent("mouseup");
+
+  const popover = page.getByTestId("reduction-selection-popover");
+  await expect(popover).toBeVisible();
+  await popover.locator("[data-action='start-reduction-request']").click();
+
+  const composer = page.getByTestId("reduction-request-composer");
+  await expect(composer).toBeVisible();
+  await composer.locator("textarea").fill("都是些什么变体？");
+  await composer.locator("textarea").press("Enter");
+
+  // While POST #1 is STILL in flight:
+  // 1) Composer hands off atomically (zero overlap).
+  await expect(composer).toHaveCount(0);
+  // 2) Inline pin sits directly on item 2 (never at message bottom) and anchored popover renders the optimistic thread.
+  const pendingPin = targetMsg.locator("[data-comment-pin-id]");
+  await expect(pendingPin).toHaveCount(1);
+  const [item2Box, pendingPinBox, item3Box] = await Promise.all([
+    item2.boundingBox(),
+    pendingPin.boundingBox(),
+    item3.boundingBox(),
+  ]);
+  expect(item2Box && pendingPinBox && item3Box).toBeTruthy();
+  expect(pendingPinBox!.y).toBeGreaterThanOrEqual(item2Box!.y - 2);
+  expect(pendingPinBox!.y).toBeLessThan(item3Box!.y);
+
+  const anchoredLayer = page.locator("[data-anchored-comment-layer='true']");
+  const inlineCard = anchoredLayer.getByTestId("inline-comment-thread");
+  await expect(inlineCard).toHaveCount(1);
+  await expect(inlineCard).toContainText("都是些什么变体？");
+  await expect(page.getByTestId("inline-comment-thread")).toHaveCount(1);
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
+  const pendingNextBox = await nextMsg.boundingBox();
+  expect(pendingNextBox).toBeTruthy();
+  expect(Math.abs(pendingNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
+
+  const pendingBox = await inlineCard.boundingBox();
+  expect(pendingBox).toBeTruthy();
+
+  // Release POST #1 and verify optimistic -> persisted keeps identical popover geometry & zero page vertical jump.
+  await releaseFixture(page, "held-comment-post");
+  const confirmedCard = anchoredLayer.locator("[data-comment-card-id='c-confirmed-1']");
+  await expect(confirmedCard).toBeVisible();
+  await expect(targetMsg.locator("[data-comment-pin-id='c-confirmed-1']")).toHaveCount(1);
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
+  const confirmedBox = await confirmedCard.boundingBox();
+  expect(confirmedBox).toBeTruthy();
+  expect(Math.abs(confirmedBox!.height - pendingBox!.height)).toBeLessThanOrEqual(4);
+  expect(Math.abs(confirmedBox!.y - pendingBox!.y)).toBeLessThanOrEqual(4);
+  const confirmedNextBox = await nextMsg.boundingBox();
+  expect(confirmedNextBox).toBeTruthy();
+  expect(Math.abs(confirmedNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
+
+  // Now send a reply while POST #2 is held in flight: reply MUST appear inside the card with zero extra rows or jump.
+  await fixtureRule(page, {
+    id: "held-reply-post",
+    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
+    method: "POST",
+    responder: {
+      kind: "deferred",
+      json: {
+        message: {
+          messageId: "r-confirmed-1",
+          channelId: E2E_CHANNEL.id,
+          sequence: 4,
+          parentMessageId: "c-confirmed-1",
+          sentAt: new Date(Date.parse(E2E_NOW) + 2000).toISOString(),
+          from: E2E_USER_SENDER,
+          body: "确认一下 pending 回复也不会跳",
+        },
+      },
+    },
+  });
+  const replyInput = confirmedCard.locator("textarea[placeholder='回复…']");
+  await replyInput.fill("确认一下 pending 回复也不会跳");
+  await replyInput.press("Enter");
+
+  await expect(confirmedCard).toContainText("确认一下 pending 回复也不会跳");
+  await expect(replyInput).toHaveValue("");
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
+  const pendingReplyNextBox = await nextMsg.boundingBox();
+  expect(Math.abs(pendingReplyNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
+
+  await releaseFixture(page, "held-reply-post");
+  await expect(confirmedCard).toContainText("确认一下 pending 回复也不会跳");
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
+  const confirmedReplyNextBox = await nextMsg.boundingBox();
+  expect(Math.abs(confirmedReplyNextBox!.y - initialNextBox!.y)).toBeLessThanOrEqual(2);
 });
 
 test("child-block inline comment replies stay in chronological order across inverted DB positions and pending-to-persisted send", async ({ page }) => {

@@ -270,7 +270,7 @@ import {
   type ReductionAnchorReference,
 } from "./reduction-request";
 import { AnchoredCommentLayer } from "./anchored-comment-layer";
-import { ReductionRequestCard } from "./reduction-request-card";
+import { renderFallbackCommentCard } from "./reduction-request-card";
 import { useChannelInlineComments } from "./use-channel-inline-comments";
 import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
@@ -880,6 +880,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnOpenInternalAppLink = useStableCallback(onOpenInternalAppLink);
   const {
     initiateFallbackCommentResolve,
+    resolveRowCommentState,
     renderInlineCommentSlot,
     renderAnchoredComment,
     toggleCommentPopover,
@@ -896,6 +897,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     setActiveCommentId,
     messageById,
     threadById: inlineComments.threadById,
+    threadsByTarget: inlineComments.threadsByTarget,
     onEdit: stableOnEdit,
     onUnsentAction: stableOnUnsentAction,
     onPromoteCommentToChannel,
@@ -2035,21 +2037,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         )
       : undefined;
     const rowCommentThreads = message.messageId ? inlineComments.threadsByTarget.get(message.messageId) : undefined;
-    const draftAnchorForRow = activeReductionComposer && message.messageId === activeReductionComposer.targetMessageId
-      ? { commentMessageId: "__draft__", quote: activeReductionComposer.quote, range: activeReductionComposer.range }
-      : null;
-    const openReductionAnchors: readonly ReductionAnchorReference[] | undefined =
-      rowCommentThreads?.length || draftAnchorForRow
-        ? [
-            ...(rowCommentThreads ?? []).map((thread) => ({
-              commentMessageId: thread.id,
-              quote: thread.quote,
-              range: thread.parsed.range,
-              ...(thread.root.author ? { author: thread.root.author } : {}),
-            })),
-            ...(draftAnchorForRow ? [draftAnchorForRow] : []),
-          ]
-        : undefined;
+    const { openReductionAnchors, activeAnchoredCommentId } = resolveRowCommentState(message.messageId, rowCommentThreads);
     const readingAgentRecord = cursorAssignment?.readingAgentRecord;
     const readingFocus: ReadingFocusDescriptor | undefined = readingAgentRecord
       ? (() => {
@@ -2264,11 +2252,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           coEditEditorColor={coEditEditorColor}
           openReductionAnchors={openReductionAnchors}
-          activeAnchoredCommentId={
-            draftAnchorForRow
-              ? "__draft__"
-              : (activeCommentId && rowCommentThreads?.some((t) => t.id === activeCommentId) ? activeCommentId : null)
-          }
+          activeAnchoredCommentId={activeAnchoredCommentId}
           renderInlineCommentSlot={openReductionAnchors ? renderInlineCommentSlot : undefined}
           renderAnchoredComment={openReductionAnchors ? renderAnchoredComment : undefined}
           onToggleInlineComment={openReductionAnchors ? toggleCommentPopover : undefined}
@@ -4540,31 +4524,19 @@ const MessageRow = memo(function MessageRow({
     </MentionReadMessageScopeProvider>
   );
   const presentedBody = cardBody ?? (
-    parsedReductionRequest ? (
-      <ReductionRequestCard
-        parsed={parsedReductionRequest}
-        rawBody={displayBody}
-        author={message.author}
-        face={message.face}
-        sentAt={message.sentAt}
-        canEdit={Boolean(isJoined && !contextOnly && message.messageId)}
-        presentedContent={renderedProseContent}
-        onJumpToTarget={onJumpToMessage}
-        onInitiateResolve={
-          message.messageId && onInitiateCommentResolve
-            ? () => onInitiateCommentResolve(message)
-            : undefined
-        }
-        onSaveEdit={
-          message.messageId
-            ? async (nextBody) => {
-                await onEdit(message, nextBody, { notifyAgents: false, baseBody: message.body });
-              }
-            : undefined
-        }
-        onReplyHere={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
-      />
-    ) : renderedProseContent
+    parsedReductionRequest
+      ? renderFallbackCommentCard({
+          message,
+          parsed: parsedReductionRequest,
+          displayBody,
+          renderedContent: renderedProseContent,
+          canEdit: Boolean(isJoined && !contextOnly),
+          onJumpToTarget: onJumpToMessage,
+          onInitiateResolve: onInitiateCommentResolve,
+          onEditBody: onEdit,
+          onReplyHere: onWriteAtBlock,
+        })
+      : renderedProseContent
   );
   const browserPage = message.own ? browserPageOf(message.metadata) : null;
   const underWords = (message.attachments ?? []).filter((_a, i) => !richMessage.picturedPlaces.has(i + 1));
