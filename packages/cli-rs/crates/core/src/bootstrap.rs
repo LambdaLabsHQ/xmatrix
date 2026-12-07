@@ -380,9 +380,11 @@ mod tests {
                 .unwrap()
                 .contains("⟦doc goal set⟧")
         );
+        assert!(prompt.contains("Pages (Memory)"));
+        assert!(prompt.contains("governance/suggest-only"));
         // Launch token budget: keep the full command reference out of context.
         assert!(
-            prompt.len() < 9_000,
+            prompt.len() < 10_000,
             "launch prompt has {} bytes",
             prompt.len()
         );
