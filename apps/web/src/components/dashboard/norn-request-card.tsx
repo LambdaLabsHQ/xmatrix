@@ -193,7 +193,7 @@ export function NornRequestCard({
   resolution?: NornRequestResolution;
   /** Active/parked collaborative cursors anchored to this card block. */
   liveCursors?: readonly NornCardLiveCursor[];
-  /** Renders any cursors not already displayed inside the open card header (e.g. settled or parked cursors). */
+  /** Renders collaborative cursors below the card so live thinking status never affects card layout. */
   renderAttachedCursors?: (cursors: readonly NornCardLiveCursor[]) => ReactNode;
   token?: string | null;
   userId: string;
@@ -415,13 +415,10 @@ export function NornRequestCard({
   const delegatedAway = isHolder && settledLabel?.startsWith(NORN_DELEGATED_NOTE) === true;
 
   // Determine tri-state visual treatment (`open` | `evaluating` | `settled`) & live AI cursors.
+  // Keep collaborative cursors outside `<AskCard>` so thinking/tool status never squeezes or reflows card layout.
   const activeCursors = !isSettled && liveCursors?.length
     ? liveCursors.filter((cursor) => cursor.live)
     : [];
-  const headerCursorKeys = new Set(activeCursors.map((cursor) => `${cursor.actorKind}:${cursor.actorId}`));
-  const footerCursors = (liveCursors ?? []).filter(
-    (cursor) => !headerCursorKeys.has(`${cursor.actorKind}:${cursor.actorId}`),
-  );
   const primaryActiveCursor = activeCursors[0];
   const visualState: AskCardVisualState = isSettled
     ? "settled"
@@ -431,29 +428,35 @@ export function NornRequestCard({
         ? "open"
         : "settled";
 
-  const liveCursorSlot = !isSettled && activeCursors.length > 0 ? (
-    <div className="flex flex-wrap items-center justify-end gap-1.5" data-testid="norn-card-live-cursors">
-      {activeCursors.map((cursor) => {
-        const actorKey = `${cursor.actorKind}:${cursor.actorId}`;
-        return (
-          <button
-            key={actorKey}
-            type="button"
-            data-cursor-actor-key={actorKey}
-            data-working-cursor-flag="true"
-            onClick={cursor.onClick}
-            className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold text-white shadow-none transition-opacity hover:opacity-90"
-            style={{ backgroundColor: cursor.color }}
-            title={cursor.verbText ? `${cursor.label} · ${cursor.verbText}` : cursor.label}
-          >
-            <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-white/90" aria-hidden="true" />
-            <span className="truncate">{cursor.label}</span>
-            {cursor.verbText ? <span className="truncate font-medium text-white/85">· {cursor.verbText}</span> : null}
-          </button>
-        );
-      })}
-    </div>
-  ) : null;
+  const attachedCursorsNode = liveCursors?.length
+    ? renderAttachedCursors
+      ? renderAttachedCursors(liveCursors)
+      : activeCursors.length > 0
+        ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5" data-testid="norn-card-live-cursors">
+              {activeCursors.map((cursor) => {
+                const actorKey = `${cursor.actorKind}:${cursor.actorId}`;
+                return (
+                  <button
+                    key={actorKey}
+                    type="button"
+                    data-cursor-actor-key={actorKey}
+                    data-working-cursor-flag="true"
+                    onClick={cursor.onClick}
+                    className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold text-white shadow-none transition-opacity hover:opacity-90"
+                    style={{ backgroundColor: cursor.color }}
+                    title={cursor.verbText ? `${cursor.label} · ${cursor.verbText}` : cursor.label}
+                  >
+                    <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-white/90" aria-hidden="true" />
+                    <span className="truncate">{cursor.label}</span>
+                    {cursor.verbText ? <span className="truncate font-medium text-white/85">· {cursor.verbText}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          )
+        : null
+    : null;
 
   // Settled option comparison state.
   const settledSelectedValues = effectiveResolution?.selectedValues?.length
@@ -540,7 +543,6 @@ export function NornRequestCard({
       open={open}
       visualState={visualState}
       accentColor={primaryActiveCursor?.color}
-      liveStatus={liveCursorSlot}
       aside={open && !onHandleInSidePanel && decline}
       questionTone={questionTone}
       question={<div className="app-ask-question [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(p,li)]:[letter-spacing:inherit]">{render(asked)}</div>}
@@ -1015,11 +1017,11 @@ export function NornRequestCard({
     </AskCard>
   );
 
-  if (footerCursors.length === 0 || !renderAttachedCursors) return cardNode;
+  if (!attachedCursorsNode) return cardNode;
   return (
     <>
       {cardNode}
-      {renderAttachedCursors(footerCursors)}
+      {attachedCursorsNode}
     </>
   );
 }
