@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  buildServerBetaReceipt,
+  orchestrateServerBetaDeploy,
+  parseServerBetaScope,
+  requiredLedgerJobsForScope,
+  serverBetaTagMessage,
+  verifyCiLedgerForScope,
+} from "./server-beta-deploy.mjs";
+import { verifyProductionDeploymentReceipt } from "./verify-production-deployment-receipt.mjs";
+
+const SHA = "c".repeat(40);
+const TREE = "d".repeat(40);
+
+test("parseServerBetaScope canonicalizes server components and rejects non-server or invalid inputs", () => {
+  assert.deepEqual(parseServerBetaScope("hub"), ["hub"]);
+  assert.deepEqual(parseServerBetaScope("web"), ["web"]);
+  assert.deepEqual(parseServerBetaScope("hub,web"), ["hub", "web"]);
+  assert.deepEqual(parseServerBetaScope("web,hub"), ["hub", "web"]);
+  for (const bad of ["", "cli", "all", "hub,hub", "hub,cli", "desktop"]) {
+    assert.throws(() => parseServerBetaScope(bad), /unique subset of hub,web/u);
+  }
+});
+
+test("requiredLedgerJobsForScope enforces node-checks for all scopes and hub-suite whenever Hub ships", () => {
+  assert.deepEqual(requiredLedgerJobsForScope(["web"]), ["node-checks"]);
+  assert.deepEqual(requiredLedgerJobsForScope(["hub"]), ["node-checks", "hub-suite"]);
+  assert.deepEqual(requiredLedgerJobsForScope(["hub", "web"]), ["node-checks", "hub-suite"]);
+});
+
+test("verifyCiLedgerForScope fails closed when any required ledger proof is missing", () => {
+  const ok = verifyCiLedgerForScope({
+    scope: ["hub", "web"],
+    ledgerKeyImpl: () => TREE,
+    remoteCommitsImpl: () => new Map([
+      [`refs/ci-ledger/node-checks/${TREE}`, SHA],
+      [`refs/ci-ledger/hub-suite/${TREE}`, SHA],
+    ]),
+  });
+  assert.equal(ok.treeKey, TREE);
+  assert.deepEqual(ok.proofs, { "node-checks": SHA, "hub-suite": SHA });
+
+  assert.throws(
+    () => verifyCiLedgerForScope({
+      scope: ["hub", "web"],
+      ledgerKeyImpl: () => TREE,
+      remoteCommitsImpl: () => new Map([[`refs/ci-ledger/node-checks/${TREE}`, SHA]]),
+    }),
+    /missing required passing proof\(s\).*hub-suite/u,
+  );
+});
+
+test("serverBetaTagMessage and buildServerBetaReceipt satisfy release-train and R2 receipt contracts", () => {
+  const msg = serverBetaTagMessage({ tag: "xmatrix-v4.16.1-beta.422", scope: ["hub", "web"], sha: SHA, runId: 999 });
+  assert.match(msg, /^scope: hub,web$/mu);
+  assert.match(msg, new RegExp(`^source: ${SHA}$`, "mu"));
+  assert.match(msg, /^channel: beta$/mu);
+  assert.match(msg, /^workflow: deploy-server-beta\.yml$/mu);
+  assert.match(msg, /^run: 999$/mu);
+
+  const receipt = buildServerBetaReceipt({
+    tag: "xmatrix-v4.16.1-beta.422",
+    version: "4.16.1-beta.422",
+    scope: ["hub", "web"],
+    deploySha: SHA,
+    runId: 999,
+    runAttempt: 1,
+    serverUrl: "https://github.com",
+    repository: "LambdaLabsHQ/xmatrix",
+    hubUrl: "https://xmatrix-hub.xmatrix.sh",
+    webUrl: "https://beta.xmatrix.sh",
+  });
+  const verified = verifyProductionDeploymentReceipt(receipt, {
+    scope: "hub,web",
+    sha: SHA,
+    tag: "xmatrix-v4.16.1-beta.422",
+    runId: 999,
+    runAttempt: 1,
+  });
+  assert.equal(verified.releaseTag, "xmatrix-v4.16.1-beta.422");
+});
+
+test("orchestrateServerBetaDeploy enforces strict causal ordering: PG -> Hub -> compat -> Web -> receipt", async () => {
+  const events = [];
+  const step = (name, delayMs = 0) => async () => {
+    events.push(`start:${name}`);
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    events.push(`end:${name}`);
+    return name;
+  };
+
+  await orchestrateServerBetaDeploy({
+    scope: ["hub", "web"],
+    prepareHub: step("prepareHub", 5),
+    verifyPostgres: step("verifyPostgres", 15),
+    prepareWeb: step("prepareWeb", 5),
+    deployAndVerifyHub: step("deployHub", 20),
+    stageWebInactive: step("stageWeb", 10),
+    verifyHubCompatForWeb: step("compat"),
+    activateAndVerifyWeb: step("activateWeb"),
+    persistReceipt: step("receipt"),
+    publishGitHubRelease: step("release"),
+    log: () => {},
+  });
+
+  const idx = (label) => events.indexOf(label);
+  assert.ok(idx("end:verifyPostgres") < idx("start:deployHub"), "PG expand must finish before Hub deploy");
+  assert.ok(idx("end:prepareHub") < idx("start:deployHub"), "Hub bundle prep must finish before Hub deploy");
+  assert.ok(idx("end:deployHub") < idx("start:compat"), "Hub must be live before Web compatibility check");
+  assert.ok(idx("end:stageWeb") < idx("start:activateWeb"), "Web must finish staging before activation");
+  assert.ok(idx("end:compat") < idx("start:activateWeb"), "Compat check must finish before Web activation");
+  assert.ok(idx("end:activateWeb") < idx("start:receipt"), "Receipt must wait for Web activation");
+  assert.ok(idx("end:activateWeb") < idx("start:release"), "Release must wait for Web activation");
+});
+
+test("orchestrateServerBetaDeploy halts before Web activation and receipts if PG or Hub fails", async () => {
+  const ran = [];
+  await assert.rejects(
+    () => orchestrateServerBetaDeploy({
+      scope: ["hub", "web"],
+      prepareHub: async () => { ran.push("prepareHub"); },
+      verifyPostgres: async () => { ran.push("verifyPostgres"); throw new Error("pg expand failed"); },
+      prepareWeb: async () => { ran.push("prepareWeb"); },
+      deployAndVerifyHub: async () => { ran.push("deployHub"); },
+      stageWebInactive: async () => { ran.push("stageWeb"); },
+      verifyHubCompatForWeb: async () => { ran.push("compat"); },
+      activateAndVerifyWeb: async () => { ran.push("activateWeb"); },
+      persistReceipt: async () => { ran.push("receipt"); },
+      publishGitHubRelease: async () => { ran.push("release"); },
+      log: () => {},
+    }),
+    /pg expand failed/u,
+  );
+  assert.equal(ran.includes("deployHub"), false);
+  assert.equal(ran.includes("activateWeb"), false);
+  assert.equal(ran.includes("receipt"), false);
+  assert.equal(ran.includes("release"), false);
+});
