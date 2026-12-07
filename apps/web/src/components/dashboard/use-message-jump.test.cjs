@@ -7,10 +7,17 @@ const {
   beginJumpSeek,
   findTimelineJumpRowIndex,
   finishJumpSeek,
+  isTimelineJumpTargetLanded,
   promoteLocationHashJump,
   reconcileJumpForChannel,
+  resolveTimelineJumpTarget,
+  shouldHighlightMessageJump,
   stepJumpSettle,
 } = require("./use-message-jump.ts");
+const {
+  scrollElementIntoContainerTop,
+  TIMELINE_HEADING_TOP_OFFSET_PX,
+} = require("./workspace-shell-helpers.tsx");
 
 test("Law 1 (No Return-Visit Scroll Hijack): leaving channel A for B (or null) drops A's unlanded jump so returning to A never hijacks scroll", () => {
   const armed = armJump(0, "ch-a", "msg-1", 42);
@@ -90,13 +97,69 @@ test("Law 5 (No Same-Commit Stale-Hash Re-Arm): cold hash promotes only when win
   assert.equal(promoteLocationHashJump("ch-b", "#message:msg-1", armed), "msg-1");
 });
 
-test("Law 6 (Cursor-Targeted Jump): armJump carries optional actorKey and trims empty values", () => {
+test("Law 6 (Cursor-Targeted Jump): armJump carries cursor target and trims empty values", () => {
   const withActor = armJump(0, "ch-a", "msg-1", undefined, "agent:inst-2");
-  assert.equal(withActor.actorKey, "agent:inst-2");
+  assert.deepEqual(withActor.target, { kind: "cursor", actorKey: "agent:inst-2" });
+  assert.equal(shouldHighlightMessageJump(withActor), true);
 
   const withBlank = armJump(1, "ch-a", "msg-1", 10, "   ");
-  assert.equal(withBlank.actorKey, undefined);
+  assert.deepEqual(withBlank.target, { kind: "message" });
   assert.equal(withBlank.sequence, 10);
+  assert.equal(shouldHighlightMessageJump(withBlank), true);
+});
+
+test("Law 8 (Document Heading Jump): heading targets never highlight the host message row and land at the viewport top", () => {
+  const headingJump = armJump(0, "ch-a", "msg-1", 12, undefined, {
+    kind: "heading",
+    headingIndexInMessage: 2,
+  });
+  assert.deepEqual(headingJump.target, { kind: "heading", headingIndexInMessage: 2 });
+  assert.equal(shouldHighlightMessageJump(headingJump), false);
+
+  // Build minimal DOM geometry stubs to verify heading resolution + top-edge scroll & settle contract.
+  let scrollTop = 200;
+  const containerTop = 60;
+  const headingY = [240, 620, 980];
+  const makeHeading = (index) => ({
+    getBoundingClientRect: () => ({ top: containerTop + headingY[index] - scrollTop, bottom: containerTop + headingY[index] - scrollTop + 28 }),
+  });
+  const headings = [makeHeading(0), makeHeading(1), makeHeading(2)];
+  const rowEl = {
+    id: "message:msg-1",
+    querySelectorAll: () => headings,
+    getBoundingClientRect: () => ({ top: containerTop + 200 - scrollTop, bottom: containerTop + 1200 - scrollTop }),
+  };
+  const container = {
+    get scrollTop() { return scrollTop; },
+    set scrollTop(v) { scrollTop = v; },
+    scrollHeight: 2400,
+    clientHeight: 600,
+    contains: (el) => el === rowEl || headings.includes(el),
+    querySelector: (sel) => (sel === "#message\\:msg-1" ? rowEl : null),
+    getBoundingClientRect: () => ({ top: containerTop, bottom: containerTop + 600, height: 600 }),
+  };
+
+  const prevDocument = globalThis.document;
+  globalThis.document = {
+    getElementById: (id) => (id === "message:msg-1" ? rowEl : null),
+  };
+  try {
+    const resolved = resolveTimelineJumpTarget(container, { id: "message:msg-1", messageId: "msg-1" }, "msg-1", headingJump.target);
+    assert.equal(resolved.rowEl, rowEl);
+    assert.equal(resolved.focusEl, headings[2]);
+    assert.equal(resolved.hasHeadingEl, true);
+    assert.equal(isTimelineJumpTargetLanded(resolved, container, headingJump.target), false);
+
+    scrollElementIntoContainerTop(resolved.focusEl, container);
+    assert.equal(scrollTop, headingY[2] - TIMELINE_HEADING_TOP_OFFSET_PX);
+    assert.equal(isTimelineJumpTargetLanded(resolved, container, headingJump.target), true);
+  } finally {
+    if (prevDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDocument;
+    }
+  }
 });
 
 test("Law 7 (Complete Row Lookup): findTimelineJumpRowIndex matches direct id, attached traces, autoFold items, and filtered aliases", () => {

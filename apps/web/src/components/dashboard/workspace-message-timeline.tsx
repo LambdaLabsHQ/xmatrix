@@ -223,6 +223,7 @@ import {
   findTimelineJumpRowIndex,
   isTimelineJumpTargetLanded,
   resolveTimelineJumpTarget,
+  type TimelineJumpTarget,
 } from "./use-message-jump";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
@@ -361,6 +362,7 @@ import {
   productMessageAttachmentMediaClient,
   relayV2AttachmentMediaIdentity,
   scrollElementIntoContainerCenter,
+  scrollElementIntoContainerTop,
   scrollTimelineToBottom,
   timelineRowIsInFullView,
   useStableCallback,
@@ -391,7 +393,7 @@ export { timelineBelongsToChannel } from "./timeline-view-model";
 
 export type TimelineJumpOutcome = "landed" | "settling" | "opening" | "unavailable";
 export type TimelineJumpOptions = {
-  readonly actorKey?: string;
+  readonly target?: TimelineJumpTarget;
   readonly requestId?: number;
 };
 export type TimelineJumpHandle = {
@@ -541,7 +543,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   writeTargetMessageId?: string | null;
   reborningSenderKeys: ReadonlySet<string>;
   onOpenPage: PageReferenceScope["onOpenPage"];
-  onJumpToMessage: (messageId: string, sequence?: number, actorKey?: string) => void;
+  onJumpToMessage: (
+    messageId: string,
+    sequence?: number,
+    actorKey?: string,
+    target?: TimelineJumpTarget,
+  ) => void;
   onMessageExposed: (channelId: string, sequence: number) => void;
   highlightMessageId?: string;
   threadRootMessage?: TimelineItem;
@@ -1397,18 +1404,28 @@ export const MessageTimeline = memo(function MessageTimeline({
     options?: TimelineJumpOptions,
   ): TimelineJumpOutcome => {
     const container = timelineScrollRef.current;
-    const actorKey = options?.actorKey?.trim() || undefined;
+    const target: TimelineJumpTarget = options?.target ?? { kind: "message" };
+    const isHeadingJump = target.kind === "heading";
     const index = findTimelineJumpRowIndex(rows, messageId, filteredBlockAliases);
     if (index < 0) return "unavailable";
     const matchedRow = rows[index]!;
-    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, actorKey);
-    const jumpKey = `${options?.requestId ?? 0}:${messageId}:${actorKey ?? ""}`;
+    const resolveTarget = () => resolveTimelineJumpTarget(container, matchedRow, messageId, target);
+    const targetKey =
+      target.kind === "heading"
+        ? `heading:${target.headingIndexInMessage}`
+        : target.kind === "cursor"
+          ? `cursor:${target.actorKey}`
+          : "message";
+    const jumpKey = `${options?.requestId ?? 0}:${messageId}:${targetKey}`;
     if (jumpStartRef.current?.key !== jumpKey) {
       jumpScrollTargetRef.current = null;
       const initial = resolveTarget();
       jumpStartRef.current = {
         key: jumpKey,
-        wasInView: (!actorKey || initial.hasCursorEl) && timelineRowIsInFullView(initial.focusEl, container),
+        wasInView:
+          !isHeadingJump
+          && (target.kind !== "cursor" || initial.hasCursorEl)
+          && timelineRowIsInFullView(initial.focusEl, container),
       };
     }
     if (matchedRow.autoFold?.collapsed) expandAutoFoldGroup(matchedRow.autoFold.id);
@@ -1417,7 +1434,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     readingAnchor.release();
     if (opening) {
       const current = resolveTarget();
-      if (jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
+      if (!isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
         jumpStartRef.current = null;
         return "landed";
       }
@@ -1433,20 +1450,34 @@ export const MessageTimeline = memo(function MessageTimeline({
     const current = resolveTarget();
     if (!list) {
       if (!current.focusEl || !container) return "unavailable";
-      scrollElementIntoContainerCenter(current.focusEl, container);
-      if (isTimelineJumpTargetLanded(current, container)) {
+      if (isHeadingJump) {
+        scrollElementIntoContainerTop(current.focusEl, container);
+      } else {
+        scrollElementIntoContainerCenter(current.focusEl, container);
+      }
+      if (isTimelineJumpTargetLanded(current, container, target)) {
         holdLanded(current.rowEl);
         return "landed";
       }
       return "settling";
     }
     if (jumpScrollTargetRef.current === jumpKey
-      ? isTimelineJumpTargetLanded(current, container)
-      : jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
+      ? isTimelineJumpTargetLanded(current, container, target)
+      : !isHeadingJump && jumpStartRef.current.wasInView && timelineRowIsInFullView(current.focusEl, container)) {
       holdLanded(current.rowEl);
       return "landed";
     }
-    if (current.hasCursorEl && current.focusEl && container) {
+    if (isHeadingJump) {
+      if (current.focusEl && container) {
+        scrollElementIntoContainerTop(current.focusEl, container);
+      } else {
+        list.scrollToIndex({ index, align: "start" });
+        const mounted = resolveTarget();
+        if (mounted.focusEl && container) {
+          scrollElementIntoContainerTop(mounted.focusEl, container);
+        }
+      }
+    } else if (current.hasCursorEl && current.focusEl && container) {
       scrollElementIntoContainerCenter(current.focusEl, container);
     } else {
       list.scrollToIndex({ index, align: "center" });
@@ -1457,7 +1488,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     }
     jumpScrollTargetRef.current = jumpKey;
     const placed = resolveTarget();
-    if (isTimelineJumpTargetLanded(placed, container)) {
+    if (isTimelineJumpTargetLanded(placed, container, target)) {
       holdLanded(placed.rowEl);
       return "landed";
     }

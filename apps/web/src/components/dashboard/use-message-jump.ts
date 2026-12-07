@@ -9,12 +9,19 @@ import { findBlockElement, findCursorElement } from "./use-working-cursor";
 import { timelineRowMemberKeys, type TimelineRowIdentityLike } from "./timeline-view-model";
 import {
   resolveTimelineAnchor,
+  scrollElementIntoContainerTop,
+  timelineElementIsAtTop,
   timelineRowIsInFullView,
   timelineRowIsOnScreen,
   timelineRowIsSettled,
 } from "./workspace-shell-helpers";
 import { appLinkMessageIdFromHash, clearBrowserHash } from "./workspace-shell-navigation";
-import type { TimelineJumpHandle, TimelineJumpOutcome } from "./workspace-message-timeline";
+import type { TimelineJumpHandle, TimelineJumpOptions, TimelineJumpOutcome } from "./workspace-message-timeline";
+
+export type TimelineJumpTarget =
+  | { readonly kind: "message" }
+  | { readonly kind: "cursor"; readonly actorKey: string }
+  | { readonly kind: "heading"; readonly headingIndexInMessage: number };
 
 /** One armed jump intent; seek progress and settle retries live on the value itself. */
 export type MessageJumpIntent = {
@@ -22,8 +29,8 @@ export type MessageJumpIntent = {
   readonly messageId: string;
   readonly requestId: number;
   readonly sequence?: number;
-  /** Optional collaborative cursor actor key (`agent:<id>` / `user:<id>`) so landing centres the exact cursor. */
-  readonly actorKey?: string;
+  /** Document-level target kind: heading jumps align top without highlighting the host message row. */
+  readonly target: TimelineJumpTarget;
   readonly seekState: "idle" | "in_flight" | "attempted";
   readonly settleFrames: number;
 };
@@ -31,20 +38,37 @@ export type MessageJumpIntent = {
 const MESSAGE_JUMP_HIGHLIGHT_MS = 6_000;
 const NOOP: Disposer = () => {};
 
+/** Document heading jumps navigate cleanly to the heading top without highlighting the host message row. */
+export function shouldHighlightMessageJump(intent: MessageJumpIntent | null): boolean {
+  return intent?.target.kind !== "heading";
+}
+
+function normalizeJumpTarget(actorKey?: string, target?: TimelineJumpTarget): TimelineJumpTarget {
+  if (target?.kind === "heading") {
+    const idx = Number.isInteger(target.headingIndexInMessage) && target.headingIndexInMessage >= 0
+      ? target.headingIndexInMessage
+      : 0;
+    return { kind: "heading", headingIndexInMessage: idx };
+  }
+  const normalizedActorKey = (target?.kind === "cursor" ? target.actorKey : actorKey)?.trim() || undefined;
+  if (normalizedActorKey) return { kind: "cursor", actorKey: normalizedActorKey };
+  return { kind: "message" };
+}
+
 export function armJump(
   prevRequestId: number,
   channelId: string,
   messageId: string,
   sequence?: number,
   actorKey?: string,
+  target?: TimelineJumpTarget,
 ): MessageJumpIntent {
-  const normalizedActorKey = actorKey?.trim() || undefined;
   return {
     channelId,
     messageId,
     requestId: prevRequestId + 1,
     ...(typeof sequence === "number" && Number.isFinite(sequence) && sequence > 0 ? { sequence } : {}),
-    ...(normalizedActorKey ? { actorKey: normalizedActorKey } : {}),
+    target: normalizeJumpTarget(actorKey, target),
     seekState: "idle",
     settleFrames: 0,
   };
@@ -102,6 +126,17 @@ export interface ResolvedTimelineJumpTarget {
   readonly rowEl: HTMLElement | null;
   readonly focusEl: HTMLElement | null;
   readonly hasCursorEl: boolean;
+  readonly hasHeadingEl: boolean;
+}
+
+/** Finds the 0-based h1–h3 heading inside a rendered message row. */
+export function findHeadingElementInMessageRow(
+  rowEl: HTMLElement | null,
+  headingIndexInMessage?: number,
+): HTMLElement | null {
+  if (!rowEl || typeof headingIndexInMessage !== "number" || headingIndexInMessage < 0) return null;
+  const headings = rowEl.querySelectorAll<HTMLElement>("h1, h2, h3");
+  return headings[headingIndexInMessage] ?? null;
 }
 
 /** Finds the rendered row index matching `messageId` (direct, folded/attached member, or alias). */
@@ -120,12 +155,12 @@ export function findTimelineJumpRowIndex(
   return aliased ? match(aliased) : -1;
 }
 
-/** Resolves the mounted row element and, when `actorKey` is given, the exact cursor element inside it. */
+/** Resolves the mounted row element and the exact document heading or collaborative cursor inside it. */
 export function resolveTimelineJumpTarget(
   container: HTMLElement | null,
   matchedRow: { readonly id: string; readonly messageId?: string },
   messageId: string,
-  actorKey?: string,
+  target: TimelineJumpTarget = { kind: "message" },
 ): ResolvedTimelineJumpTarget {
   const rowEl =
     resolveTimelineAnchor(`#message:${messageId}`, container)
@@ -133,26 +168,39 @@ export function resolveTimelineJumpTarget(
       ? resolveTimelineAnchor(`#message:${matchedRow.messageId}`, container)
       : null)
     ?? (container ? findBlockElement(container, matchedRow.id) : null);
-  if (!actorKey || !container) return { rowEl, focusEl: rowEl, hasCursorEl: false };
-  const { caretEl } = findCursorElement(container, matchedRow.messageId || matchedRow.id, actorKey);
+  if (target.kind === "heading") {
+    const headingEl = findHeadingElementInMessageRow(rowEl, target.headingIndexInMessage);
+    if (headingEl) {
+      return { rowEl, focusEl: headingEl, hasCursorEl: false, hasHeadingEl: true };
+    }
+    return { rowEl, focusEl: rowEl, hasCursorEl: false, hasHeadingEl: false };
+  }
+  if (target.kind !== "cursor" || !container) {
+    return { rowEl, focusEl: rowEl, hasCursorEl: false, hasHeadingEl: false };
+  }
+  const { caretEl } = findCursorElement(container, matchedRow.messageId || matchedRow.id, target.actorKey);
   if (caretEl) {
     const rect = caretEl.getBoundingClientRect();
     if (rect.width > 0 || rect.height > 0) {
-      return { rowEl, focusEl: caretEl, hasCursorEl: true };
+      return { rowEl, focusEl: caretEl, hasCursorEl: true, hasHeadingEl: false };
     }
   }
-  return { rowEl, focusEl: rowEl, hasCursorEl: false };
+  return { rowEl, focusEl: rowEl, hasCursorEl: false, hasHeadingEl: false };
 }
 
-/** True when a jump target (exact cursor when mounted, else its host row) is visibly settled. */
+/** True when a jump target (exact heading/cursor when mounted, else its host row) is visibly settled. */
 export function isTimelineJumpTargetLanded(
-  target: ResolvedTimelineJumpTarget,
+  resolved: ResolvedTimelineJumpTarget,
   container: HTMLElement | null,
+  target: TimelineJumpTarget = { kind: "message" },
 ): boolean {
-  if (!target.focusEl || !container) return false;
-  return target.hasCursorEl
-    ? timelineRowIsInFullView(target.focusEl, container) && timelineRowIsSettled(target.focusEl, container)
-    : timelineRowIsOnScreen(target.focusEl, container) && timelineRowIsSettled(target.focusEl, container);
+  if (!resolved.focusEl || !container) return false;
+  if (target.kind === "heading") {
+    return timelineElementIsAtTop(resolved.focusEl, container);
+  }
+  return resolved.hasCursorEl
+    ? timelineRowIsInFullView(resolved.focusEl, container) && timelineRowIsSettled(resolved.focusEl, container)
+    : timelineRowIsOnScreen(resolved.focusEl, container) && timelineRowIsSettled(resolved.focusEl, container);
 }
 
 export function useMessageJump({
@@ -238,14 +286,23 @@ export function useMessageJump({
     }, MESSAGE_JUMP_HIGHLIGHT_MS);
   }, []);
 
-  const queueMessageJump = useCallback((channelId: string, messageId: string, sequence?: number, actorKey?: string) => {
+  const queueMessageJump = useCallback((
+    channelId: string,
+    messageId: string,
+    sequence?: number,
+    actorKey?: string,
+    target?: TimelineJumpTarget,
+  ) => {
     cancelSettle();
     abortSeek();
-    const next = armJump(requestIdRef.current, channelId, messageId, sequence, actorKey);
+    const next = armJump(requestIdRef.current, channelId, messageId, sequence, actorKey, target);
+    if (!shouldHighlightMessageJump(next)) {
+      clearHighlight();
+    }
     requestIdRef.current = next.requestId;
     pendingMessageJumpRef.current = next;
     bumpMessageJumpRevision();
-  }, [abortSeek, bumpMessageJumpRevision, cancelSettle]);
+  }, [abortSeek, bumpMessageJumpRevision, cancelSettle, clearHighlight]);
 
   const beginMessageJumpSeek = useCallback((requestId: number): AbortSignal | null => {
     const scope = scopeRef.current;
@@ -267,13 +324,22 @@ export function useMessageJump({
   const landMessageJump = useCallback((
     hash: string,
     messageId?: string,
-    options?: { readonly actorKey?: string; readonly requestId?: number },
+    options?: TimelineJumpOptions,
   ): TimelineJumpOutcome => {
     const outcome = messageId ? timelineJumpRef.current?.scrollToMessage(messageId, options) : undefined;
     if (outcome && outcome !== "unavailable") return outcome;
     const container = timelineScrollRef.current;
     const element = resolveTimelineAnchor(hash, container);
     if (!element) return "unavailable";
+    if (options?.target?.kind === "heading") {
+      const targetEl = findHeadingElementInMessageRow(element, options.target.headingIndexInMessage) ?? element;
+      if (container) {
+        scrollElementIntoContainerTop(targetEl, container);
+        return timelineElementIsAtTop(targetEl, container) ? "landed" : "settling";
+      }
+      targetEl.scrollIntoView({ block: "start" });
+      return "landed";
+    }
     element.scrollIntoView({ block: "center" });
     return timelineRowIsOnScreen(element, container) ? "landed" : "settling";
   }, [timelineScrollRef]);

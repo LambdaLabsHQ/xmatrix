@@ -188,7 +188,11 @@ import { spaceMemberCanCreate } from "./space-member-permissions";
 import { questionnaireAnswerPayload, type QuestionnaireAnswer } from "./questionnaire-card";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { SentUploadFailed, settleSentUploads } from "./sent-upload";
-import { promoteLocationHashJump } from "./use-message-jump";
+import {
+  promoteLocationHashJump,
+  shouldHighlightMessageJump,
+  type TimelineJumpTarget,
+} from "./use-message-jump";
 
 
 export function useWorkspaceShellActions(s: WorkspaceShellState) {
@@ -354,10 +358,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   /* Jumping to a message inside the open channel arms the same intent a
      cross-channel navigation does. */
-  const handleTimelineJumpToMessage = useStableCallback((messageId: string, sequence?: number, actorKey?: string) => {
+  const handleTimelineJumpToMessage = useStableCallback((
+    messageId: string,
+    sequence?: number,
+    actorKey?: string,
+    target?: TimelineJumpTarget,
+  ) => {
     const channelId = s.selectedChannelIdRef.current;
     if (!channelId || !messageId) return;
-    queueMessageJump(channelId, messageId, sequence, actorKey);
+    queueMessageJump(channelId, messageId, sequence, actorKey, target);
   });
 
   const handleTimelineOpenThread = useStableCallback((message: TimelineItem) => {
@@ -642,7 +651,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const jumpTargetMessageId =
       pendingJumpForChannel?.messageId || appLinkMessageIdFromHash(jumpHash);
     const jumpOutcome = landMessageJump(jumpHash, jumpTargetMessageId, {
-      actorKey: pendingJumpForChannel?.actorKey,
+      target: pendingJumpForChannel?.target,
       requestId: pendingJumpForChannel?.requestId,
     });
     // The timeline is still opening; it bumps the jump revision when the
@@ -666,8 +675,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       }
       s.timelinePinnedToBottomRef.current = false;
       // The intent is consumed right here, so the highlight must outlive it —
-      // hold the target row visible long enough for the reader to find it.
-      if (jumpTargetMessageId) {
+      // hold the target row visible long enough for the reader to find it,
+      // unless this is a document-heading TOC jump.
+      if (jumpTargetMessageId && shouldHighlightMessageJump(pendingJumpForChannel)) {
         armMessageJumpHighlight(jumpTargetMessageId);
       }
       return;

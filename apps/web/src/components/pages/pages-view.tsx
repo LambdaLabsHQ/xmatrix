@@ -33,6 +33,7 @@ import {
   projectPageOutlineEntries,
   type DocumentOutlineEntry,
 } from "@/components/dashboard/document-heading-outline-model";
+import { scrollElementIntoContainerTop } from "@/components/dashboard/workspace-shell-helpers";
 import { PageDetailsDrawer } from "./page-details-drawer";
 import {
   buildPageCollaborators,
@@ -550,8 +551,9 @@ function PagesView({
     return who ? `Last edit by ${who} · ${when}` : `Last edit ${when}`;
   }, [awareness.data]);
 
-  const [follow, setFollow] = useState<{ blockId: string; seq: number } | null>(null);
-  const followBlock = (blockId: string) => setFollow((cur) => ({ blockId, seq: (cur?.seq ?? 0) + 1 }));
+  const [follow, setFollow] = useState<{ blockId: string; seq: number; align?: "center" | "start" } | null>(null);
+  const followBlock = (blockId: string, align?: "center" | "start") =>
+    setFollow((cur) => ({ blockId, seq: (cur?.seq ?? 0) + 1, ...(align ? { align } : {}) }));
   useEffect(() => {
     if (!pendingSection || pendingSection.pageId !== pageId || !blocks.some((b) => b.id === pendingSection.blockId)) return;
     setPendingSection(null);
@@ -665,16 +667,23 @@ function PagesView({
     [awareness.data?.blocks, members, present, presentFace, user],
   );
   const handleSelectPageOutlineEntry = useCallback((entry: DocumentOutlineEntry) => {
-    if (drawn && entry.blockId) {
-      followBlock(entry.blockId);
-    }
     const root = docColumn.current;
     if (root && typeof entry.headingIndexInDocument === "number") {
       const selector = drawn
         ? ".ProseMirror h1, .ProseMirror h2, .ProseMirror h3"
         : "[data-testid='page-preview'] h1, [data-testid='page-preview'] h2, [data-testid='page-preview'] h3";
       const target = root.querySelectorAll<HTMLElement>(selector)[entry.headingIndexInDocument];
-      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (target) {
+        if (articleElement.current) {
+          scrollElementIntoContainerTop(target, articleElement.current, { behavior: "smooth" });
+        } else {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        return;
+      }
+    }
+    if (drawn && entry.blockId) {
+      followBlock(entry.blockId, "start");
     }
   }, [drawn]);
   const [hasProgram, setHasProgram] = useState(false);
