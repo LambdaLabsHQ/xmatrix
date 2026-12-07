@@ -61,11 +61,24 @@ runs:
           END { for (name in rss) printf "%12d %8d %s\n", rss[name], count[name], name }
         ' | sort -nr | head -n 20 || true
 
+    - name: Cache pinned PNPM binary on GitHub-hosted runners
+      if: runner.environment == 'github-hosted'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/xmatrix-pnpm-11.3.0
+        key: pnpm-bin-${{ runner.os }}-node22-pnpm-11.3.0
+
     - name: Enable PNPM
       shell: bash
       run: |
         set -euo pipefail
         pnpm_prefix="$RUNNER_TEMP/xmatrix-pnpm-11.3.0"
+        if [ -x "$pnpm_prefix/bin/pnpm" ]; then
+          node --version
+          "$pnpm_prefix/bin/pnpm" --version
+          echo "$pnpm_prefix/bin" >> "$GITHUB_PATH"
+          exit 0
+        fi
         log=$(mktemp)
         trap 'rm -f "$log"' EXIT
         # npm can surface a tarball ECONNRESET or an idle timeout without

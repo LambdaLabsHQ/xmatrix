@@ -218,36 +218,22 @@ jobs:
         run: echo "Every ${{ needs.plan.outputs.scope }} gate passed on ${{ needs.plan.outputs.deploy_sha }} (gates_reused=${{ needs.plan.outputs.gates_reused }})"
 
   # Its name binds this run's passed gates to the exact scope and tag; the
-  # Production Release and Hub/Web deploys look for it by that name.
+  # Production Release and Hub/Web deploys look for it by that name. It also
+  # waits for any optional `web-prebuild` and conflicting active releases,
+  # creates the immutable tag, and dispatches `Production Release` in one job
+  # (eliminating a serial VM hop and redundant repo checkout).
   authorization:
     name: authorize ${{ needs.plan.outputs.scope }} production ${{ needs.plan.outputs.tag }}
-    needs: [plan, gates]
+    needs: [plan, gates, web-prebuild]
+    # A gate skipped outside the scope (iOS) sits upstream of `gates`, and a
+    # skipped or failed `web-prebuild` decides nothing (`Production Release`
+    # builds its own); `plan` and `gates` already decided authorization.
     if: always() && needs.plan.result == 'success' && needs.gates.result == 'success'
-    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["xmatrix-ci-offload"]') || 'ubuntu-24.04' }}
-    steps:
-      - name: Record the exact selected authorization
-        run: echo "Selected ${{ needs.plan.outputs.scope }} production gates passed for ${{ needs.plan.outputs.deploy_sha }}"
-
-  authorize-and-dispatch:
-    # It waits for the Web build the train makes beside its gates, whatever
-    # that build's result: dispatching earlier would only make the release
-    # build the bundle a second time. A failed or skipped prebuild decides
-    # nothing; the release then builds its own.
-    needs: [plan, gates, authorization, web-prebuild]
-    # A gate skipped outside the scope (iOS) sits upstream of `gates`, and the
-    # default success() would skip this job too; `gates` already decided.
-    if: always() && needs.plan.result == 'success' && needs.gates.result == 'success' && needs.authorization.result == 'success'
     runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-us-release"]') || 'ubuntu-24.04' }}
     permissions:
       actions: write
       contents: read
     steps:
-      # The dependency rule, from the reviewed main revision this train runs.
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
-          persist-credentials: false
       # This train's gates may run while earlier trains deploy, but it tags and
       # dispatches only once no Production Release it waits for (one that ships
       # a component it ships or depends on, scripts/release-dependencies.mjs),
@@ -262,7 +248,13 @@ jobs:
           # A runner-side "fetch failed" is retried rather than failing the job.
           retries: 3
           script: |
-            const { waitsFor } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/release-dependencies.mjs`);
+            const { data: depFile } = await github.rest.repos.getContent({
+              ...context.repo,
+              path: "scripts/release-dependencies.mjs",
+              ref: context.sha,
+            });
+            const depSource = Buffer.from(depFile.content, "base64").toString("utf8");
+            const { waitsFor } = await import(`data:text/javascript;base64,${Buffer.from(depSource).toString("base64")}`);
             // Each release's tag records the scope its train shipped. A scope
             // that cannot be read is waited for.
             const scopes = new Map();
