@@ -462,12 +462,17 @@ jobs:
       release_scope: ${{ needs.preflight.outputs.scope }}
     secrets: inherit
 
+  # Starts alongside `hub / deploy` (after PG readiness and `web-build`) so
+  # checkout, Wrangler install, request re-verification, and R2 bundle download
+  # overlap with Hub's deploy. When Hub ships in the same train, `web / deploy`
+  # waits on Hub's R2 live signal + live Hub compatibility smoke before running
+  # `wrangler deploy`, so Web never mutates production ahead of Hub.
   web:
-    needs: [preflight, hub, web-build]
+    needs: [preflight, verify-production-postgres, web-build]
     if: >-
       always() && needs.preflight.result == 'success' &&
       contains(format(',{0},', needs.preflight.outputs.scope), ',web,') &&
-      (needs.hub.result == 'skipped' || needs.hub.result == 'success') &&
+      (needs.verify-production-postgres.result == 'skipped' || needs.verify-production-postgres.result == 'success') &&
       (needs.web-build.result == 'success' || (!contains(format(',{0},', needs.preflight.outputs.scope), ',hub,') && needs.web-build.result == 'skipped'))
     uses: ./.github/workflows/server-release.yml
     permissions:
@@ -625,7 +630,7 @@ jobs:
     environment: production
     runs-on: *release_runner
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -727,25 +732,6 @@ jobs:
             --bucket xmatrix-release-receipts \
             --prefix "production/${{ needs.preflight.outputs.tag }}/deployment" \
             --directory "$receipt_dir"
-
-  receipt:
-    name: selected train receipt
-    needs: [preflight, deployment-receipt]
-    if: always() && needs.preflight.result == 'success' && needs.deployment-receipt.result == 'success'
-    environment: production
-    runs-on: *release_runner
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.preflight.outputs.deploy_sha }}
-          fetch-depth: 1
-      - *restore_release_checkout9
-      - uses: ./.github/actions/setup-pnpm-node
-        if: runner.environment != 'github-hosted'
-        with:
-          install-deps: "false"
       - name: Publish immutable selected release receipt
         env:
           GITHUB_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN || github.token }}

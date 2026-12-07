@@ -75,7 +75,7 @@ test("shard readiness skips redundant GRANT convergence when no migrations are p
   assert.equal(appliedCalls, 0);
   assert.equal(converged, 0);
   assert.equal(passedPreloaded.manifest, MANIFEST);
-  assert.deepEqual(client.queries, ["SET lock_timeout = '5s'", "SET statement_timeout = '25s'"]);
+  assert.deepEqual(client.queries, []);
   assert.deepEqual(result.plan.pending, []);
   assert.deepEqual(result.apply.applied, []);
   assert.equal(result.apply.runtimeAccess.converged, "already-granted");

@@ -78,7 +78,7 @@ test("a release serves a canary split, verifies the new version, then takes 100%
   assert.equal(result.previousVersionId, PREVIOUS);
   assert.equal(result.versionId, NEXT);
   assert.equal(DEFAULT_CANARY_PERCENT, 10);
-  assert.equal(DEFAULT_HOLD_SECONDS, 15);
+  assert.equal(DEFAULT_HOLD_SECONDS, 2);
   assert.match(parts.calls[0], /^deployments status --config wrangler\.generated\.production\.toml --name xmatrix-hub --json$/u);
   assert.ok(parts.calls[1].startsWith("versions upload"));
   assert.match(parts.calls[1], /--tag a{40}/u);
@@ -94,6 +94,57 @@ test("a release serves a canary split, verifies the new version, then takes 100%
   ]);
   assert.deepEqual(parts.sleeps, [120_000]);
   assert.match(parts.calls[5], new RegExp(`versions deploy .*--version-id ${NEXT} --percentage 100`, "u"));
+});
+
+test("direct Cloudflare REST API skips all wrangler control-plane spawns and uses uploaded Worker Version ID", async () => {
+  const uploadedId = "3501810e-5a59-406b-ba73-19daa2e380c3";
+  const wranglerCalls = [];
+  const apiCalls = [];
+  const healthCalls = [];
+  const result = await deployWithCanary({
+    run: async (args) => {
+      wranglerCalls.push(args.join(" "));
+      return { stdout: `Total Upload: 100 KiB\nWorker Version ID: ${uploadedId}\n` };
+    },
+    api: {
+      async getCurrentDeployment() {
+        apiCalls.push("getCurrentDeployment");
+        return { versions: [{ version_id: PREVIOUS, percentage: 100 }] };
+      },
+      async listVersions() {
+        apiCalls.push("listVersions");
+        return [];
+      },
+      async viewVersion(id) {
+        apiCalls.push(`viewVersion:${id}`);
+        return { resources: { bindings: [{ type: "secret_text", name: "XMATRIX_SECRET_CATALOG_KEY" }] } };
+      },
+      async createDeployment({ versions }) {
+        apiCalls.push(`deploy:${versions.map((v) => `${v.versionId}@${v.percentage}`).join(",")}`);
+        return { id: "dep" };
+      },
+    },
+    health: async (opts) => { healthCalls.push(opts); },
+    sleep: async () => {},
+    log: () => {},
+    workerName: "xmatrix-hub",
+    tag: TAG,
+    config: "wrangler.generated.production.toml",
+    secretsFile: "/tmp/secrets.json",
+    outdir: "/tmp/bundle",
+    url: "https://xmatrix-hub.example.test/",
+    holdMs: 2_000,
+  });
+  assert.equal(result.versionId, uploadedId);
+  assert.equal(wranglerCalls.length, 1, "only versions upload runs Wrangler CLI");
+  assert.ok(wranglerCalls[0].startsWith("versions upload"));
+  assert.deepEqual(apiCalls, [
+    "getCurrentDeployment",
+    `viewVersion:${uploadedId}`,
+    `deploy:${uploadedId}@10,${PREVIOUS}@90`,
+    `deploy:${uploadedId}@100`,
+  ]);
+  assert.equal(healthCalls.length, 3);
 });
 
 test("the uploaded version carries the selected secrets before any traffic", async () => {
