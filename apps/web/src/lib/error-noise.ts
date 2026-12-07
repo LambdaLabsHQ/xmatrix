@@ -31,6 +31,12 @@ export function isBrowserNoticeReport(originalException: unknown,
   return isBrowserNotice(originalException) || isBrowserNotice(event.exception?.values?.[0]?.value);
 }
 
+/** Only signed-in app routes may initialize browser Sentry. */
+export function isSignedInAppRoute(pathname?: string): boolean {
+  const path = pathname ?? (typeof window === "undefined" ? "" : window.location.pathname);
+  return path === "/app" || path.startsWith("/app/");
+}
+
 /**
  * Whether a script location is the soft-nav app shell route (not a real JS
  * chunk). Sentry often synthesizes a single frame from the document URL when

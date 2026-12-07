@@ -6,6 +6,7 @@ import { diagnosticsMaySendNow, isDiagnosticsEnabled, subscribeDiagnosticsPrefer
 import {
   isBrowserNotice,
   isBrowserNoticeReport,
+  isSignedInAppRoute,
   isStaleBuild,
   onErrorEventFacts,
   rejectionEventFacts,
@@ -13,18 +14,14 @@ import {
 } from "./error-noise";
 import { currentWebRelease } from "./web-release-meta";
 
+export { isSignedInAppRoute };
+
 type HeldFacts = ReturnType<typeof onErrorEventFacts>;
 type BrowserSentryModule = Pick<typeof SentryBrowser, "captureException" | "init">;
 
 export type ScreenErrorBoundaryKind = "route" | "global";
 
 const MAX_EARLY_ERRORS = 20;
-
-/** Only signed-in app routes may initialize browser Sentry. */
-export function isSignedInAppRoute(pathname?: string): boolean {
-  const path = pathname ?? (typeof window === "undefined" ? "" : window.location.pathname);
-  return path === "/app" || path.startsWith("/app/");
-}
 
 function sameHeldError(held: unknown, original: unknown): boolean {
   if (held === original) return true;

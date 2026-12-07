@@ -41,7 +41,7 @@ import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
 import { hubReadResponse } from "@/lib/query/hub-read";
 import { configureDiagnosticsConsent, refreshDiagnosticsConsent } from "@/lib/diagnostics-preference";
-import { isSignedInAppRoute } from "@/lib/browser-error-reporting";
+import { isSignedInAppRoute } from "@/lib/error-noise";
 import {
   announceEmbedAccount,
   announceEmbedSignOut,
